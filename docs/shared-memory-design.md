@@ -50,11 +50,10 @@ bounded non-blocking namespace-lock attempt; if cleanup cannot run, the next
 `connect` reclaims it. After a crash, the next `connect` reclaims when the
 coordination anchor and frozen ownership prefix authenticate. A creator that
 dies after `shm_open` but before committing that prefix leaves an
-unauthenticated empty/partial object. The `.live` `creating` record (nonce +
-public-name hash, written before `shm_open`) lets a later holder-free
-connector reclaim only its own interrupted creation. If the sidecar is also
-lost or replaced, the name requires manual recovery; that is the only
-unrecoverable window. Persistence across a no-participant gap is
+unauthenticated empty/partial object. That **pre-prefix window is manual
+recovery**: an intent record is not ownership, and two scopes can collide on
+one shm key. Automatic reclaim resumes only once the frozen ownership prefix
+exists. Sidecar replacement also requires manual recovery. Persistence across a no-participant gap is
 not provided by v1.
 
 ## 2. Goals and non-goals
@@ -343,7 +342,7 @@ without an ABI change.
   contains a **prefix magic** stored last within the prefix with a release
   store, a prefix version, the exact public name bytes, name length, anchor
   nonce, `.live` nonce, generation nonce, and header extent. A torn prefix
-  reads as "no prefix" and takes the `creating` recovery path. Before
+  reads as "no prefix" and is a pre-prefix manual-recovery case. Before
   reclaiming/unlinking a known-magic object of an unknown version, the library
   authenticates this prefix exactly; otherwise it fails closed. Explicit
   decoders are added only for supported older formats that lack the prefix;
@@ -377,12 +376,12 @@ without an ABI change.
   `Permission`/`NameCollision`.
 - Generation: 128-bit random nonce.
 - Anchor nonce: 128-bit random value stored in the persistent anchor file and
-  every header. `.live` record: `{nonce, creating, name_hash, checksum}`,
-  written by the creator under EX before `shm_open`; `creating=1` marks an
-  in-progress creation, the name hash identifies the intended public name, and
-  the nonce is stored in the header. The creator clears `creating` on commit,
-  rollback, or a failed create. Readers tolerate a short/zero record by
-  retrying under `LOCK_SH`.
+  every header. `.live` record: `{nonce, state, name_hash, checksum}`, written
+  by the creator under EX before `shm_open`; `state=creating` is diagnostic
+  only and **never authorizes an unlink**, because it proves intent, not
+  ownership. The name hash identifies the intended public name; the nonce is
+  stored in the header. The creator advances the state on commit/rollback;
+  readers tolerate a short/zero record by retrying under `LOCK_SH`.
 
 ### Persistent coordination anchor
 
@@ -435,16 +434,11 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
     a crash between nonce write and `shm_open`, and a crash between reclaim's
     unlink and create.
   - shm object exists but the frozen ownership prefix is missing, empty,
-    short, or cannot be authenticated:
-    - If `.live` EX succeeds, `creating==1`, the record's public-name hash
-      matches, and the object is owned by `euid` with no group/other bits,
-      unlink/recreate **without mapping the object** on macOS (the touch can
-      SIGBUS again). The namespace EX + `.live` EX + matching creating record
-      prove this is the interrupted creation.
-    - Otherwise map the header only if `st_size >= 4096`; if the prefix
-      authenticates, apply the normal identity checks; if not, fail closed and
-      require manual recovery. Never unlink a known-magic object that
-      authenticates to a different identity.
+    short, or cannot be authenticated: **fail closed and require manual
+    recovery**. Do not unlink or mark. An intent record is not ownership; two
+    scopes can collide on one shm key, so no automatic unlink is authorized
+    before an authenticated prefix. Automatic recovery resumes only after the
+    prefix exists.
   - shm object exists and is ours with an authenticated prefix, but `.live`/
     anchor nonce differs: fail closed (`Mismatch`/`VersionMismatch`); do not
     mark, reclaim, or unlink. No automatic recovery across anchor replacement.
@@ -479,33 +473,29 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
 5. No holders: inspect existing shm. If it has this library's prefix magic and
    the exact frozen prefix matches (name, anchor nonce, live nonce, generation,
    extent), reclaim regardless of version/ABI after EX: unlink and create
-   fresh. If the prefix is missing/empty/short, reclaim only when `.live` EX
-   holds a `creating` record with the matching public-name hash and the object
-   is owned by `euid` with no group/other bits; on macOS unlink/recreate
-   **without mapping** in that case. Otherwise map only after
-   `st_size >= 4096`, require prefix identity, and fail closed if it cannot be
-   authenticated.
+   fresh. If the prefix is missing/empty/short, fail closed and require manual
+   recovery; do not unlink or map a wedged macOS object. An intent record is
+   not ownership. Automatic recovery resumes only after the prefix
+   authenticates.
    Creation itself is exclusive: `shm_open(O_CREAT|O_EXCL)`. `EEXIST` means a
    different scope or creator won the name; re-inspect, and fail closed
    (`NameCollision`/`Busy`) if the exact prefix/identity does not authenticate.
    Never initialize a pre-existing object. Track `created_by_us` and roll back
    only an object this call successfully created.
-6. Create: under namespace EX and `.live` EX, write the `.live` record with
-   `creating=1`, the public-name hash, and a fresh nonce **before**
-   `shm_open(O_CREAT|O_EXCL)`; `ftruncate` once. On Linux, reserve the prefix page
-   **through the fd** with `posix_fallocate(fd, 0, 4096)` before touching any
-   mapping, so a full `/dev/shm` returns `NoSpace` instead of SIGBUS; map the
-   header, commit the frozen ownership prefix, then reserve the remainder
+6. Create: under namespace EX and `.live` EX, write the `.live` diagnostic
+   record (`state=creating`, public-name hash, fresh nonce) **before**
+   `shm_open(O_CREAT|O_EXCL)`; `ftruncate` once. On Linux, reserve the prefix
+   page **through the fd** with `posix_fallocate(fd, 0, 4096)` before touching
+   any mapping, so a full `/dev/shm` returns `NoSpace` instead of SIGBUS; map
+   the header, commit the frozen ownership prefix, then reserve the remainder
    (`posix_fallocate(fd, 4096, total-4096)`); on a failure, unlink/rollback.
    On macOS the mapping is sparse; a prefix-page touch can SIGBUS on a full
-   backing store; the `creating` record still allows a later holder-free
-   connector to reclaim the interrupted object. Initialize; seed free queue
-   with kernel pushes; magic last. On any rollback or failed create, clear
-   `creating`; on commit, clear it and downgrade EX→SH. A crash after the
-   prefix is committed but before magic is automatically reclaimable; a crash
-   after `shm_open` but before the prefix is reclaimable through the matching
-   `creating` record. If that sidecar record is also lost, recovery is
-   manual.
+   backing store, which is a pre-prefix manual-recovery case. Initialize; seed
+   free queue with kernel pushes; magic last. On any rollback or failed create,
+   advance the diagnostic state; on commit, clear it and downgrade EX→SH. A
+   crash after the prefix is committed but before magic is automatically
+   reclaimable; a crash after `shm_open` but before the prefix is manual
+   recovery. An intent record never authorizes unlinking.
 7. Commit: EX→SH under namespace lock; release. Any failure before commit
    rolls back the new shm.
 8. macOS cannot `read`/`pread` a shm fd; map the 4096-byte header after
@@ -523,11 +513,10 @@ gap). `Busy` is retryable and distinct from lock timeout.
   writing. If `.live` EX succeeds and the prefix authenticates, a
   prefix-authenticated but unready or incompatible object is unlinked directly
   **without touching the version-specific `removed` field**; `removed` is
-  written only for a fully validated, ready, compatible header. If `.live` EX
-  and `creating==1` with the matching public-name hash authenticate an
-  interrupted pre-prefix object, unlink it directly. If ready and ours, set
-  `removed`; if `.live` EX succeeds, unlink immediately; otherwise leave
-  marked.
+  written only for a fully validated, ready, compatible header. If the prefix
+  is missing/empty/short, fail closed and require manual recovery; a diagnostic
+  intent record is not ownership. If ready and ours, set `removed`; if `.live`
+  EX succeeds, unlink immediately; otherwise leave marked.
 - Sends/reservations return `Removed` at entry; existing reservations may
   publish. `try_recv` drains; after an empty pop it observes `removed`, then
   makes one more pop. If that pop is a message, it returns the message; if
@@ -794,8 +783,8 @@ Within the contract:
   this interference, not just a passing 4P4C test, before lifting the
   experimental qualification. If hardware is unavailable, report the gap and
   keep non-LSE experimental. A creator death before the ownership-prefix commit
-  is auto-reclaimed through the matching `.live` `creating` record; only loss
-  or replacement of that sidecar is a manual-recovery window.
+  is a manual-recovery window; after the prefix it is automatically
+  reclaimable. A diagnostic intent record never authorizes an unlink.
 
 ### Weak memory
 
@@ -821,10 +810,11 @@ Within the contract:
    2-slot exhaustion; leak bound by outstanding tokens; last-close unlink;
    reclaim after crash; hooks compiled out of shipped/benchmark builds.
 6. Init/lifecycle: 32 concurrent connects; different `TMPDIR`/`XDG_RUNTIME_DIR`;
-   creator killed after the `creating` write but before `shm_open`, after
-   `shm_open`, after `ftruncate`, after prefix-page fallocate, after prefix
-   commit, and after magic; `creating` cleared on rollback; full `/dev/shm`
-   returns `NoSpace` with rollback; removed-before-unlink; `.live` held/free;
+   creator killed after the diagnostic `creating` write but before
+   `shm_open`, after `shm_open`, after `ftruncate`, after prefix-page
+   fallocate, after prefix commit, and after magic; pre-prefix cases never
+   unlink and require manual recovery; post-prefix cases reclaim; full
+   `/dev/shm` returns `NoSpace` with rollback; removed-before-unlink; `.live` held/free;
    anchor/.live replacement with live holders; two anchors/different locks
    computing the same shm key; `O_EXCL` `EEXIST` collision; last close during
    attach; fork/kill during EX→SH conversion; 10k iterations.
@@ -923,9 +913,9 @@ RMW polling/progress is qualified until 4P4C hardware evidence.
    unavailable, mark non-LSE experimental.
 10. 4P4C has no shared-memory competing-consumer comparator.
 11. Sidecar accumulation; no online deletion in v1.
-12. Anchor replacement or sidecar/prefix loss is a manual recovery event;
-    a pre-prefix creator death with a matching `creating` record is
-    automatically reclaimed.
+12. Anchor replacement, sidecar/prefix loss, and pre-prefix creator death are
+    manual recovery events; after the prefix, crashes are automatically
+    reclaimable. Intent records are diagnostic only.
 13. Non-LSE progress is not claimed until the split-read lemma and real-hardware
     ERG test pass; until then it is experimental.
 

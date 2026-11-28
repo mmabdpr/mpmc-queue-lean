@@ -7,6 +7,9 @@
 # Abdollahpour. See LICENSE and NOTICE.
 @PACKAGE_INIT@
 
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
 include("${CMAKE_CURRENT_LIST_DIR}/mpmcTargets.cmake")
 
 check_required_components(mpmc)

@@ -196,6 +196,85 @@ static inline int mpmc_valid(const mpmc_queue *q) {
 }
 
 /*
+ * Number of bytes needed by an in-place queue with `capacity` slots,
+ * including its 384-byte header.  Returns 0 for an invalid geometry or a
+ * size that cannot be represented in size_t.
+ */
+static inline size_t mpmc_queue_bytes(uint64_t capacity) {
+  if (capacity < 2 || capacity > MPMC_MAX_CAPACITY ||
+      (capacity & (capacity - 1)) != 0) {
+    return 0;
+  }
+  if (capacity > (SIZE_MAX - MPMC_HEADER_BYTES) / MPMC_SLOT_BYTES) {
+    return 0;
+  }
+  return (size_t)MPMC_HEADER_BYTES + (size_t)capacity * MPMC_SLOT_BYTES;
+}
+
+/*
+ * Initialise a queue in caller-provided storage.
+ *
+ * The caller must provide at least mpmc_queue_bytes(capacity) bytes, aligned
+ * to MPMC_SLOT_BYTES.  This is used for a queue embedded in a shared-memory
+ * mapping; the header is zeroed and every cell is reset, but `magic` is
+ * deliberately left zero.  Publish the queue with mpmc_publish_in_place()
+ * after any external state (for example a free-list seed) has been written.
+ *
+ * Returns 1 on success and 0 for an invalid geometry or a platform without
+ * lock-free 16-byte atomics, matching mpmc_new()'s validation.
+ */
+static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
+                                     uint64_t limit) {
+  if (q == NULL) {
+    return 0;
+  }
+  if (((uintptr_t)q & (MPMC_SLOT_BYTES - 1)) != 0) {
+    return 0;
+  }
+  if (capacity < 2 || capacity > MPMC_MAX_CAPACITY) {
+    return 0;
+  }
+  if ((capacity & (capacity - 1)) != 0) {
+    return 0;
+  }
+  const uint64_t max_limit = (UINT64_C(1) << 63) - capacity;
+  if (limit == 0 || limit > max_limit) {
+    return 0;
+  }
+  if (!mpmc_cell_lock_free()) {
+    return 0;
+  }
+
+  MPMC_MEMSET(q, 0, MPMC_HEADER_BYTES);
+  q->version = MPMC_VERSION;
+  q->cell_bytes = (uint32_t)sizeof(mpmc_cell);
+  q->capacity = capacity;
+  q->mask = capacity - 1;
+  q->limit = limit;
+  q->slot_bytes = MPMC_SLOT_BYTES;
+  q->header_bytes = MPMC_HEADER_BYTES;
+  q->abi_tag = MPMC_ABI_TAG;
+
+  __atomic_store_n(&q->write_index, 0, __ATOMIC_RELAXED);
+  __atomic_store_n(&q->read_index, 0, __ATOMIC_RELAXED);
+  mpmc_slot *slots = mpmc_slots(q);
+  for (uint64_t j = 0; j < capacity; ++j) {
+    mpmc_cell initial = {j << 1, 0};
+    __atomic_store(&slots[j].value, &initial, __ATOMIC_RELAXED);
+  }
+  return 1;
+}
+
+/* Publish an in-place queue after all of its externally visible state has
+ * been written.  A reader that observes the magic is guaranteed to observe
+ * the preceding initialisation on an acquire load. */
+static inline void mpmc_publish_in_place(mpmc_queue *q) {
+  if (q != NULL) {
+    __atomic_store_n(&q->magic, MPMC_MAGIC, __ATOMIC_RELEASE);
+  }
+}
+
+/*
  * Allocate and initialise a queue.  `limit` is the publication horizon;
  * the public constructor uses 2^63 - capacity.  Returns NULL for an invalid
  * geometry, a platform without lock-free 16-byte atomics, or allocation
@@ -215,36 +294,21 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
   if (!mpmc_cell_lock_free()) {
     return NULL;
   }
-  if (capacity > (SIZE_MAX - MPMC_HEADER_BYTES) / MPMC_SLOT_BYTES) {
+  const size_t bytes = mpmc_queue_bytes(capacity);
+  if (bytes == 0) {
     return NULL;
   }
-
-  const size_t bytes =
-      (size_t)MPMC_HEADER_BYTES + (size_t)capacity * MPMC_SLOT_BYTES;
   void *memory = MPMC_ALIGNED_ALLOC(128, bytes);
   if (memory == NULL) {
     return NULL;
   }
 
   mpmc_queue *q = (mpmc_queue *)memory;
-  MPMC_MEMSET(q, 0, MPMC_HEADER_BYTES);
-  q->magic = MPMC_MAGIC;
-  q->version = MPMC_VERSION;
-  q->cell_bytes = (uint32_t)sizeof(mpmc_cell);
-  q->capacity = capacity;
-  q->mask = capacity - 1;
-  q->limit = limit;
-  q->slot_bytes = MPMC_SLOT_BYTES;
-  q->header_bytes = MPMC_HEADER_BYTES;
-  q->abi_tag = MPMC_ABI_TAG;
-
-  __atomic_store_n(&q->write_index, 0, __ATOMIC_RELAXED);
-  __atomic_store_n(&q->read_index, 0, __ATOMIC_RELAXED);
-  mpmc_slot *slots = mpmc_slots(q);
-  for (uint64_t j = 0; j < capacity; ++j) {
-    mpmc_cell initial = {j << 1, 0};
-    __atomic_store(&slots[j].value, &initial, __ATOMIC_RELAXED);
+  if (!mpmc_init_in_place(q, capacity, limit)) {
+    MPMC_FREE(memory);
+    return NULL;
   }
+  mpmc_publish_in_place(q);
   return q;
 }
 

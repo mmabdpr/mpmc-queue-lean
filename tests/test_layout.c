@@ -59,5 +59,57 @@ int main(void) {
     return 1;
   }
   mpmc_destroy(q);
+
+  /*
+   * In-place initialisation: the queue is not valid until the caller
+   * publishes its magic, and the storage helper reports the exact extent.
+   */
+  {
+    const uint64_t capacity = 4;
+    const size_t bytes = mpmc_queue_bytes(capacity);
+    if (bytes != MPMC_HEADER_BYTES + capacity * MPMC_SLOT_BYTES) {
+      return 1;
+    }
+    if (mpmc_queue_bytes(1) != 0 || mpmc_queue_bytes(3) != 0 ||
+        mpmc_queue_bytes((UINT64_C(1) << 25)) != 0) {
+      return 1;
+    }
+    void *memory = MPMC_ALIGNED_ALLOC(128, bytes);
+    if (memory == NULL) {
+      return 1;
+    }
+    mpmc_queue *in_place = (mpmc_queue *)memory;
+    if (mpmc_init_in_place(in_place, capacity,
+                           (UINT64_C(1) << 63) - capacity) != 1) {
+      MPMC_FREE(memory);
+      return 1;
+    }
+    if (mpmc_valid(in_place)) {
+      MPMC_FREE(memory);
+      return 1;
+    }
+    mpmc_publish_in_place(in_place);
+    if (!mpmc_valid(in_place)) {
+      MPMC_FREE(memory);
+      return 1;
+    }
+    if (!mpmc_push(in_place, 7)) {
+      MPMC_FREE(memory);
+      return 1;
+    }
+    {
+      uint64_t value = 0;
+      if (!mpmc_pop(in_place, &value) || value != 7) {
+        MPMC_FREE(memory);
+        return 1;
+      }
+    }
+    if (mpmc_init_in_place((mpmc_queue *)((char *)memory + 1), capacity,
+                           (UINT64_C(1) << 63) - capacity) != 0) {
+      MPMC_FREE(memory);
+      return 1;
+    }
+    MPMC_FREE(memory);
+  }
   return 0;
 }

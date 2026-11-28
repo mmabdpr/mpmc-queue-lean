@@ -587,6 +587,138 @@ so every recorded return's caller-visible local is exactly the global state
 at that schedule position.  The endpoint-indexed `initial_linearizable`
 remains available for callers that only know the endpoints.
 
+## 9. Shared-memory channel (`Mpmc/ShmLayout.lean`, `Mpmc/Shm.lean`)
+
+### 9.1 Layout arithmetic
+
+`Mpmc/ShmLayout.lean` fixes the design constants in one place:
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `headerBytes` | `4096` | channel header/ownership-prefix page |
+| `dataAlign` | `65536` | data start alignment |
+| `slotAlign` | `128` | slot stride and queue-cell alignment |
+| `guardBytes` | `2048` | data/metadata guard granule |
+| `queueHeaderBytes` | `384` | existing `MPMC_HEADER_BYTES` |
+| `descSlotBits` | `24` | descriptor slot-id field |
+| `maxSlots` | `2^24` | validated slot bound |
+| `maxSlotSize` | `2^30` | 1 GiB validated payload bound |
+| `defaultCap` | `2^36` | default 64 GiB mapping cap |
+
+A `Geometry` is `(slots, slotSize)`.  `Valid` records
+`2 <= slots <= 2^24`, `slots` a power of two, and
+`1 <= slotSize <= 2^30`.  The offsets are
+`dataOff = align_up(4096, 65536)`,
+`dataBytes = slots * align_up(slotSize, 128)`,
+`dataqOff = dataOff + dataBytes + 2048`,
+`freeqOff = dataqOff + queueBytes + 2048`,
+`totalBytes = freeqOff + queueBytes`, with
+`queueBytes = 384 + 128 * slots`.
+
+Proved:
+
+- `alignUp_mod`, `le_alignUp`, `alignUp_le_add` for the rounding function;
+- `slotStride_mod`, `slotStride_ge_slotSize`, `slotStride_le`,
+  `slotStride_pos`, `dataOff_eq`, `dataOff_mod_64k`,
+  `dataqOff_mod_128`, `freeqOff_mod_128`, `totalBytes_mod_128`;
+- non-overlap: `header_le_data`, `data_end_le_dataq`,
+  `dataq_end_le_freeq`, `freeq_end_eq_total`,
+  `payloadEnd_le_data_end`, `payloadEnd_le_dataqOff`,
+  `payload_before_queues`, `payload_pairwise_disjoint`,
+  `payload_within_mapping`, `payload_range_within_mapping`, and
+  `payloadStart_mod_128`;
+- no signed-64-bit overflow: `totalBytes_lt_two_pow_63` under `Valid`;
+  the cap is a real check because `cap_can_reject_valid` exhibits a valid
+  geometry larger than `defaultCap`;
+- descriptor arithmetic: `decodeSlot_encode`, `decodeLen_encode`,
+  `descriptor_roundtrip`, `descriptor_length_within_slot`, and
+  `descriptor_payload_within`: validated geometry plus a descriptor whose
+  decoded slot is in range places the whole payload range inside the
+  mapping;
+- the bundled contract `LayoutOK` / `layoutOK`.
+
+The C core must compute the same `(slots, slotSize)` formulas and reject the
+same configurations.  That equality is a test/CBMC obligation, not a Lean
+result.
+
+### 9.2 Abstract slot-ownership and FIFO model
+
+`Mpmc/Shm.lean` fixes `slots` and models one channel with
+
+```lean
+inductive SlotState (Owner : Type)
+  | free | writing (owner : Owner) | published | reading (owner : Owner) | leaked
+```
+
+`State` carries `status : Fin slots -> SlotState`, a payload heap
+`payload : Fin slots -> Option Payload`, the free queue `freeq`, the data
+queue `dataq` of `Descriptor = (slot, len)` in publication order, the
+`reservations` and `messages` tables, and per-queue push counters
+`dataPushed`/`freePushed`.  `Ticket`/`liveTickets` are derived views of the
+reservation and message tables; there is no separate ticket store that can
+drift.  `Inv` records:
+
+- `freeq` is exactly the Free ids; `dataq` is exactly the Published ids, in
+  FIFO order, with `len <= slotSize`; `reservations` is exactly the Writing
+  ids; `messages` is exactly the Reading ids, with `len <= slotSize`;
+- `payload` is `none` for Free/Leaked and `some` for every live state;
+- `dataPushed <= dataLimit` and `freePushed <= freeLimit`.
+
+Transitions are `reserve`, `cancel` (recycle or leak), `publish` (append,
+too-large recycle/leak, exhausted recycle/leak, defensive FULL), `receive`
+(pop head, or defensive corrupt-descriptor leak), `release` (recycle/leak,
+or defensive corrupt release), and `crash`, all at the successful-CAS
+effect.  `crash` is `leakOwned`: it marks exactly the crashed owner's
+Writing/Reading slots Leaked and filters that owner's reservation/message
+tickets; Published messages and Free slots are untouched.
+
+Proved:
+
+- `initial_inv'`, `Step.inv`, `Steps.inv`: the invariant is preserved by
+  every transition and every finite run;
+- `counts_partition`:
+  `freeq.length + reservations.length + dataq.length + messages.length +
+  leakedSlots.length = slots`, the F/R/D/M/L partition;
+- `Inv.ids_duplicate_free` (each id list is duplicate-free and pairwise
+  disjoint) and `Inv.liveTickets_nodup`;
+- `dataq_descriptor_valid` / `msg_descriptor_valid`: every live descriptor
+  length is `<= slotSize`;
+- `publish_full_impossible`,
+  `recycle_full_impossible_reservation`,
+  `recycle_full_impossible_message`: a valid reservation/message leaves
+  queue room, so FULL is unreachable for a valid token; the FULL and corrupt
+  `Step` constructors are excluded by `Step.inv`;
+- `cancel_disposition` / `release_disposition`: a cancel or release changes
+  one slot to Free or Leaked and drops exactly one live ticket;
+  `cancel_recycled_of_room` / `release_recycled_of_room` and
+  `cancel_leaked_of_exhausted` / `release_leaked_of_exhausted` split the
+  disposition by the free-queue horizon;
+- `Step.published_payload_stable`: a Published payload is never written by
+  any transition; `crash_published_payload` is the crash case;
+- `crash_status_eq_or_leaked`, `crash_preserves_free`,
+  `crash_preserves_published`, `crash_leaked_origin`, and
+  `crash_tickets_removed`: a crash only marks the crashed owner's live
+  tokens Leaked and removes exactly those tickets;
+- ticket linearity: `reserve_ticket_created` (exactly one new reservation
+  ticket), `receive_ticket_created` (exactly one new message ticket),
+  `publish_ticket_consumed`, `cancel_ticket_consumed`,
+  `cancel_leaked_ticket_consumed`, `release_ticket_consumed`, and
+  `release_leaked_ticket_consumed` (one consumed ticket each);
+- queue discipline: `publishOk_appends` appends at the data-queue tail,
+  `receive_pops_head` pops the head (also for the defensive corrupt case),
+  and `publish_nonok_status` shows a non-enqueuing publish recycles or
+  leaks.
+
+**Scope of the shared-memory model.**  It is sequentially consistent and
+models one successful abstract transition at a time.  It does not model
+`FULL`/`EMPTY`/`EXHAUSTED` return codes of the kernel itself (those are the
+kernel theorems above), the composition of the two kernel instances into the
+channel, weak memory, the C channel implementation, mmap/OS behavior,
+16-byte atomic lowering, process lifecycle, or progress.  The model assumes
+the queue push/pop effect and the per-queue horizon; it does not prove that
+the generated C kernel implements that effect.  No lock-freedom claim is
+made.
+
 ## What is actually proved
 
 Proved, with no `sorry`:
@@ -693,6 +825,17 @@ Proved, with no `sorry`:
   by other threads; `pending_failures_bounded` states the finite form.  The
   chain premises are not yet extracted from a kernel execution, and no
   lock-freedom theorem is claimed.
+- **shared-memory layout**: `LayoutOK` (`Mpmc/ShmLayout.lean`) proves
+  alignment, non-overlap, no signed-64-bit overflow under the stated
+  geometry bounds, payload containment, and descriptor containment for every
+  validated geometry; `cap_can_reject_valid` shows the configured cap is a
+  real validation predicate;
+- **shared-memory slot protocol**: `Step.inv`/`Steps.inv`,
+  `counts_partition`, `Inv.ids_duplicate_free`, `publish_full_impossible`,
+  `cancel_disposition`, `release_disposition`,
+  `Step.published_payload_stable`, the crash status/ticket lemmas, and the
+  ticket-linearity lemmas prove the abstract slot-ownership/FIFO invariants
+  in `Mpmc/Shm.lean`.
 
 Proved with stated qualification:
 
@@ -752,6 +895,20 @@ Not proved:
   accepted after CPUID because the GNU libatomic used in CI dispatches its
   16-byte operations to CX16, even though its predicate returns false.
   That runtime lowering is trusted, not proved.
+- **Shared-memory C refinement and composition**: the C channel core,
+  `compute_layout`/`validate_header`, the two in-place kernel instances, and
+  the seed/ownership-prefix/lifecycle code are tested, not proved.  The Lean
+  layout arithmetic and the C arithmetic are separate implementations; the
+  equality obligation is not mechanized.  The `Shm` model abstracts queue
+  pushes/pops to their successful-CAS effect and does not compose the two
+  kernel instances into one channel trace.
+- **Shared-memory weak memory / atomics / OS**: the `Shm` model is
+  sequentially consistent.  Cross-process coherence, the 16-byte atomic
+  lowering, `mmap`/POSIX shm behavior, `SIGBUS`, `flock`/nonce lifecycle,
+  fork/exec, and crash recovery are not mechanized.
+- **Shared-memory progress**: no lock-freedom, wait-freedom, or liveness
+  theorem is claimed for the channel.  Dead peers, leaked capacity, and
+  queue exhaustion are modeled as states, not as progress guarantees.
 - **x86-64**: exercised by the Linux CI jobs (GCC and Clang). The code needs a compiler that
   lowers 16-byte atomics to `cmpxchg16b`. The CMake build probes for `-mcx16`
   and links `libatomic` if that is the only working lowering.
@@ -785,6 +942,20 @@ Not proved:
    path, and `StepClass.ret_status` gives the exact return code.  The
    **weak-memory refinement** and **kernel-level progress instantiation**
    are not mechanized, as described above.
+6. **The shared-memory C core and layout arithmetic** (`src/`, shm
+   headers).  The Lean layout model fixes the constants and bounds, but the
+   C `compute_layout`/`validate_header` and the channel operations are not
+   proved; their agreement with the Lean formulas is a test/CBMC obligation.
+   The in-place kernel instances are generated from the checked kernel, but
+   their seeding, queue headers, and two-instance composition are wrapper
+   code.
+7. **Shared-memory OS, lifecycle, and atomics.**  POSIX shm naming,
+   `mmap`/`ftruncate`/`fallocate`, page and `SIGBUS` behavior, the anchor and
+   `.live` nonce protocol, namespace/`.live` locks, `flock`/`fstat`
+   revalidation, last-close cleanup, reclaim, fork/exec epochs, and the
+   cross-process memory model are trusted or tested, not proved.  The
+   16-byte atomic backend and its marker/payload split-read lemma are part of
+   this TCB; no weak-memory refinement is mechanized.
 
 ## Reproduce
 

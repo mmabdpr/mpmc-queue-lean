@@ -40,6 +40,8 @@ if(MPMC_BUILD_TESTS OR MPMC_BUILD_BENCH)
   endif()
 endif()
 
+find_package(Threads REQUIRED)
+
 if(MPMC_TOP_LEVEL)
   set(CMAKE_C_STANDARD 11)
   set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -65,12 +67,9 @@ endif()
 set(MPMC_PC_CFLAGS "")
 set(MPMC_PC_LIBS "")
 
-if(MPMC_BUILD_TESTS OR MPMC_BUILD_BENCH)
-  find_package(Threads REQUIRED)
-endif()
-
 add_library(mpmc
   src/mpmc.c
+  src/mpmc_shm.c
 )
 add_library(mpmc::mpmc ALIAS mpmc)
 set_target_properties(mpmc PROPERTIES
@@ -88,6 +87,7 @@ target_include_directories(mpmc
 )
 target_compile_features(mpmc PUBLIC c_std_11)
 target_compile_features(mpmc INTERFACE cxx_std_17)
+target_link_libraries(mpmc PUBLIC Threads::Threads)
 target_compile_options(mpmc PRIVATE
   $<$<CONFIG:Release>:-O3>
   -Wall
@@ -243,6 +243,42 @@ add_executable(mpmc_test_ffi tests/test_ffi.c)
 target_link_libraries(mpmc_test_ffi PRIVATE mpmc)
 add_test(NAME ffi COMMAND mpmc_test_ffi)
 
+add_executable(mpmc_test_shm_api tests/test_shm_api.c)
+target_link_libraries(mpmc_test_shm_api PRIVATE mpmc Threads::Threads)
+add_test(NAME shm_api COMMAND mpmc_test_shm_api)
+
+add_executable(mpmc_test_shm_process tests/test_shm_process.c)
+target_link_libraries(mpmc_test_shm_process PRIVATE mpmc Threads::Threads)
+add_test(NAME shm_process COMMAND mpmc_test_shm_process)
+
+# This test compiles the implementation with test-only hooks.  It does not
+# link mpmc, so the library's production mpmc_shm.o is not pulled in.
+add_executable(mpmc_test_shm_core tests/test_shm_core.c src/mpmc_shm.c)
+target_include_directories(mpmc_test_shm_core PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(mpmc_test_shm_core PRIVATE MPMC_SHM_TESTING=1)
+target_compile_features(mpmc_test_shm_core PRIVATE c_std_11)
+target_compile_options(mpmc_test_shm_core PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(mpmc_test_shm_core PRIVATE Threads::Threads)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  target_compile_options(mpmc_test_shm_core PRIVATE -mcx16)
+endif()
+if(MPMC_LOCKFREE_LIBATOMIC OR MPMC_GCC_X86_ATOMIC)
+  target_link_libraries(mpmc_test_shm_core PRIVATE atomic)
+endif()
+if(MPMC_SANITIZE)
+  target_compile_options(mpmc_test_shm_core PRIVATE
+    -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(mpmc_test_shm_core PRIVATE -fsanitize=address,undefined)
+endif()
+if(MPMC_TSAN)
+  target_compile_options(mpmc_test_shm_core PRIVATE
+    -fsanitize=thread -fno-omit-frame-pointer)
+  target_link_options(mpmc_test_shm_core PRIVATE -fsanitize=thread)
+endif()
+add_test(NAME shm_core COMMAND mpmc_test_shm_core)
+
 add_executable(mpmc_test_kernel_trace tests/test_kernel_trace.c)
 target_link_libraries(mpmc_test_kernel_trace PRIVATE mpmc)
 add_test(NAME kernel_trace
@@ -261,6 +297,7 @@ set(MPMC_TEST_NAMES
   basic stress stress_1p1c stress_2cap stress_2cap_4p4c stress_4p1c
   stress_1p4c stress_ffi mixed_2p2c_cap2 mixed_4p4c_cap8
   exhaustion_concurrent mixed_abi cpp header_only layout ffi
+  shm_api shm_process shm_core
   kernel_trace kernel_trace_exhaust)
 foreach(fuzz_id RANGE 1 6)
   list(APPEND MPMC_TEST_NAMES kernel_trace_fuzz_${fuzz_id})
@@ -304,6 +341,12 @@ endif()
 # ---------------------------------------------------------------------------
 # Install / package configuration
 # ---------------------------------------------------------------------------
+
+# The shared-memory lifecycle uses pthread_atfork, so pkg-config consumers
+# need the thread compile/link flags in addition to the CMake target's
+# Threads::Threads dependency.
+string(APPEND MPMC_PC_CFLAGS " -pthread")
+string(APPEND MPMC_PC_LIBS " -pthread")
 
 if(MPMC_INSTALL)
 include(CMakePackageConfigHelpers)
