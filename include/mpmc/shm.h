@@ -27,10 +27,14 @@
  * Fail-closed recovery: a creator death before the ownership-prefix commit,
  * a replaced anchor or .live sidecar, or a foreign object at the same shm
  * key makes connect/remove fail with MPMC_SHM_CORRUPT or MPMC_SHM_MISMATCH.
- * The library does not unlink an unauthenticated object.  Recovery is a
- * manual operator action: stop all participants, delete the shm object and
- * its .live/lock sidecars, and reconnect.  Do not delete a sidecar while a
- * channel using it is live.
+ * The library does not unlink an unauthenticated object.  A creator that
+ * wrote its object-bound witness may be recovered explicitly with
+ * mpmc_shm_recover (or Channel::recover); a crash before the witness, a
+ * replaced anchor/sidecar, or a lost witness requires stopping all
+ * participants and manual cleanup.  Do not delete a sidecar while a channel
+ * using it is live.  Do not cancel threads inside cold connect/close/remove/
+ * recover paths; cancellation can leave an uncommitted object for explicit
+ * or manual recovery.
  *
  * C usage:
  *
@@ -230,14 +234,16 @@ void mpmc_shm_close(mpmc_shm *channel);
 mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
 
 /*
- * Explicit recovery for a creator that died after creating the shm object but
- * before committing the ownership prefix.  It succeeds only under the
- * namespace and .live locks when the object is owned by the effective user,
- * the .live record names this channel, and no prefix magic is present; it
- * then unlinks the pre-prefix object.  A ready/authenticated generation is
- * never touched by this call (use mpmc_shm_remove).  Missing object:
- * NOT_FOUND.  A live creator or holder: BUSY.  No cross-scope unlink is
- * authorized by the diagnostic record.
+ * Explicit recovery for a creator that died after publishing the object-bound
+ * recovery witness but before committing the ownership prefix.  It succeeds
+ * only under the namespace and .live locks when the object is owned by the
+ * effective user, the .live record is CREATING and names this channel, the
+ * object's witness carries the matching live nonce, anchor nonce, and public
+ * name hash, and no prefix magic is present; it then unlinks the pre-prefix
+ * object.  A ready/authenticated generation is never touched by this call
+ * (use mpmc_shm_remove).  Missing object: NOT_FOUND.  A live creator or
+ * holder: BUSY.  A missing, foreign, or mismatched witness: MISMATCH and the
+ * object is left in place.
  */
 mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error);
 

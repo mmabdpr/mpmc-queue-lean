@@ -995,7 +995,7 @@ Not proved:
      unchanged), and `lock cmpxchgq` for the 64-bit hint CAS;
    - arm64 LSE (`__ARM_FEATURE_ATOMICS`): `caspal` (acquire-release pair CAS)
      followed by `dmb ish` for seq_cst, used for both the cell CAS and the
-     RMW cell load; 64-bit hints use `ldaxr`/`stlxr` plus `dmb ish`;
+     RMW cell load; 64-bit hints use `casal` plus `dmb ish` for seq_cst;
    - baseline arm64: `ldaxp`/`stlxp` for the cell CAS, and a validated load
      loop that retries on reservation loss and stores the observed pair back
      unchanged before accepting it; 64-bit hints use `ldaxr`/`stlxr`.

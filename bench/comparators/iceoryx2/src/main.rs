@@ -22,8 +22,9 @@ use iceoryx2::prelude::*;
 use std::env;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::os::fd::AsRawFd;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const HEADER: usize = 16;
 const TAG: u32 = 0x4d504d43;
@@ -354,63 +355,131 @@ fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn spawn_role(
-    role: &str,
-    opts: &Options,
-) -> Result<(std::process::Child, BufReader<std::process::ChildStdout>), Box<dyn Error>> {
-    let exe = env::current_exe()?;
-    let mut command = Command::new(exe);
-    command
-        .arg("--role")
-        .arg(role)
-        .arg("--mode")
-        .arg(&opts.mode)
-        .arg("--payload")
-        .arg(opts.payload.to_string())
-        .arg("--count")
-        .arg(opts.count.to_string())
-        .arg("--batch")
-        .arg(opts.batch.to_string())
-        .arg("--batches")
-        .arg(opts.batches.to_string())
-        .arg("--warmup-batches")
-        .arg(opts.warmup_batches.to_string())
-        .arg("--service")
-        .arg(&opts.service)
-        .arg("--ack-service")
-        .arg(&opts.ack_service)
-        .arg("--buffer")
-        .arg(opts.buffer.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    let mut child = command.spawn()?;
-    let stdout = child.stdout.take().ok_or("no child stdout")?;
-    Ok((child, BufReader::new(stdout)))
+struct Worker {
+    child: Child,
+    out: BufReader<std::process::ChildStdout>,
 }
 
-fn read_ready(reader: &mut BufReader<std::process::ChildStdout>) -> Result<(), Box<dyn Error>> {
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    if !line.starts_with("READY") {
-        return Err(format!("unexpected child output: {line:?}").into());
+impl Worker {
+    fn spawn(role: &str, opts: &Options) -> Result<Self, Box<dyn Error>> {
+        let exe = env::current_exe()?;
+        let mut command = Command::new(exe);
+        command
+            .arg("--role")
+            .arg(role)
+            .arg("--mode")
+            .arg(&opts.mode)
+            .arg("--payload")
+            .arg(opts.payload.to_string())
+            .arg("--count")
+            .arg(opts.count.to_string())
+            .arg("--batch")
+            .arg(opts.batch.to_string())
+            .arg("--batches")
+            .arg(opts.batches.to_string())
+            .arg("--warmup-batches")
+            .arg(opts.warmup_batches.to_string())
+            .arg("--service")
+            .arg(&opts.service)
+            .arg("--ack-service")
+            .arg(&opts.ack_service)
+            .arg("--buffer")
+            .arg(opts.buffer.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().ok_or("no child stdout")?;
+        Ok(Self {
+            child,
+            out: BufReader::new(stdout),
+        })
     }
-    Ok(())
+
+    fn send(&mut self, line: &[u8]) -> Result<(), Box<dyn Error>> {
+        let stdin = self.child.stdin.as_mut().ok_or("worker stdin")?;
+        stdin.write_all(line)?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn read_line(&mut self, deadline: Duration, what: &str) -> Result<String, Box<dyn Error>> {
+        if self.out.buffer().is_empty() {
+            let fd = self.out.get_ref().as_raw_fd();
+            let timeout_ms = deadline.as_millis().min(i32::MAX as u128) as i32;
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            loop {
+                let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+                if rc > 0 {
+                    break;
+                }
+                if rc == 0 {
+                    return Err(format!("{what} timed out after {:?}", deadline).into());
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(format!("{what} poll failed: {err}").into());
+            }
+        }
+        let mut line = String::new();
+        if self.out.read_line(&mut line)? == 0 {
+            return Err(format!("{what} closed its stdout").into());
+        }
+        Ok(line)
+    }
+
+    fn expect_ready(&mut self, deadline: Duration) -> Result<(), Box<dyn Error>> {
+        let line = self.read_line(deadline, "worker READY")?;
+        if !line.starts_with("READY") {
+            return Err(format!("unexpected worker output: {line:?}").into());
+        }
+        Ok(())
+    }
+
+    fn wait_ok(&mut self, deadline: Duration) -> Result<(), Box<dyn Error>> {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!("iceoryx2 worker exited with {status}").into());
+            }
+            if start.elapsed() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err(format!("iceoryx2 worker timed out after {:?}", deadline).into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+const WORKER_DEADLINE: Duration = Duration::from_secs(120);
 
 fn run_throughput_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
-    let (mut subscriber, mut subscriber_out) = spawn_role("sub", opts)?;
-    read_ready(&mut subscriber_out)?;
-    let (mut publisher, mut publisher_out) = spawn_role("pub", opts)?;
-    read_ready(&mut publisher_out)?;
+    let mut subscriber = Worker::spawn("sub", opts)?;
+    subscriber.expect_ready(WORKER_DEADLINE)?;
+    let mut publisher = Worker::spawn("pub", opts)?;
+    publisher.expect_ready(WORKER_DEADLINE)?;
 
-    subscriber
-        .stdin
-        .as_mut()
-        .ok_or("subscriber stdin")?
-        .write_all(b"GO\n")?;
-    let mut armed_line = String::new();
-    subscriber_out.read_line(&mut armed_line)?;
+    subscriber.send(b"GO\n")?;
+    let armed_line = subscriber.read_line(WORKER_DEADLINE, "subscriber ARMED")?;
     if !armed_line.starts_with("ARMED") {
         return Err(format!("subscriber did not arm: {armed_line:?}").into());
     }
@@ -418,22 +487,13 @@ fn run_throughput_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
     // connection before the first message; otherwise early samples are lost
     // before the port is connected.
     std::thread::sleep(std::time::Duration::from_millis(300));
-    publisher
-        .stdin
-        .as_mut()
-        .ok_or("publisher stdin")?
-        .write_all(b"GO\n")?;
+    publisher.send(b"GO\n")?;
 
-    let mut sent_line = String::new();
-    publisher_out.read_line(&mut sent_line)?;
-    let mut done_line = String::new();
-    subscriber_out.read_line(&mut done_line)?;
+    let _sent_line = publisher.read_line(WORKER_DEADLINE, "publisher SENT")?;
+    let done_line = subscriber.read_line(WORKER_DEADLINE, "subscriber DONE")?;
 
-    let publisher_status = publisher.wait()?;
-    let subscriber_status = subscriber.wait()?;
-    if !publisher_status.success() || !subscriber_status.success() {
-        return Err("iceoryx2 worker failed".into());
-    }
+    publisher.wait_ok(WORKER_DEADLINE)?;
+    subscriber.wait_ok(WORKER_DEADLINE)?;
     // DONE <wall_nanos> <elapsed_nanos> <count>
     let fields: Vec<&str> = done_line.split_whitespace().collect();
     if fields.len() != 4 || fields[0] != "DONE" {
@@ -455,32 +515,21 @@ fn run_throughput_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_latency_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
-    let (mut pong, mut pong_out) = spawn_role("pong", opts)?;
-    read_ready(&mut pong_out)?;
-    let (mut ping, mut ping_out) = spawn_role("ping", opts)?;
-    read_ready(&mut ping_out)?;
-    pong.stdin
-        .as_mut()
-        .ok_or("pong stdin")?
-        .write_all(b"GO\n")?;
-    let mut armed_line = String::new();
-    pong_out.read_line(&mut armed_line)?;
+    let mut pong = Worker::spawn("pong", opts)?;
+    pong.expect_ready(WORKER_DEADLINE)?;
+    let mut ping = Worker::spawn("ping", opts)?;
+    ping.expect_ready(WORKER_DEADLINE)?;
+    pong.send(b"GO\n")?;
+    let armed_line = pong.read_line(WORKER_DEADLINE, "pong ARMED")?;
     if !armed_line.starts_with("ARMED") {
         return Err(format!("pong did not arm: {armed_line:?}").into());
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
-    ping.stdin
-        .as_mut()
-        .ok_or("ping stdin")?
-        .write_all(b"GO\n")?;
+    ping.send(b"GO\n")?;
 
-    let mut result_line = String::new();
-    ping_out.read_line(&mut result_line)?;
-    let ping_status = ping.wait()?;
-    let pong_status = pong.wait()?;
-    if !ping_status.success() || !pong_status.success() {
-        return Err("iceoryx2 latency worker failed".into());
-    }
+    let result_line = ping.read_line(WORKER_DEADLINE, "ping RESULT")?;
+    ping.wait_ok(WORKER_DEADLINE)?;
+    pong.wait_ok(WORKER_DEADLINE)?;
     let fields: Vec<&str> = result_line.split_whitespace().collect();
     if fields.len() != 5 || fields[0] != "RESULT" {
         return Err(format!("bad ping output: {result_line:?}").into());

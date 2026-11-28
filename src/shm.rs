@@ -514,12 +514,14 @@ impl Channel {
     /// Explicitly recovers a creator that died after creating the shared
     /// object but before committing its ownership prefix.
     ///
-    /// This is the operator escape hatch for the documented pre-prefix
-    /// manual-recovery window.  It succeeds only when the object is owned by
-    /// the effective user, the `.live` record names this channel, and no
-    /// ownership prefix is present; otherwise it fails closed.  A ready or
-    /// authenticated channel is never touched by this call; use
-    /// [`Channel::remove`] for it.  A missing object is treated as success.
+    /// This is the operator escape hatch for the documented post-witness,
+    /// pre-prefix window.  It succeeds only when the object is owned by the
+    /// effective user, the `.live` record is `CREATING` and names this
+    /// channel, the object carries the matching live/anchor nonces and public
+    /// name hash, and no ownership prefix is present; a missing, foreign, or
+    /// mismatched witness fails closed.  A ready or authenticated channel is
+    /// never touched by this call; use [`Channel::remove`] for it.  A missing
+    /// object is treated as success.
     ///
     /// # Errors
     ///

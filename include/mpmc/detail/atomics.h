@@ -395,18 +395,31 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
 
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
                                     uint64_t desired, int order) {
-  /* LSE has a single-instruction 64-bit compare-and-swap.  Using it instead
-   * of an LDXR/STXR loop keeps the hint CAS out of the exclusive-reservation
-   * granule interference that affects the baseline path. */
-  uint64_t observed = expected;
-  __asm__ __volatile__("casal %[observed], %[desired], [%[ptr]]"
-                       : [observed] "+r"(observed)
-                       : [ptr] "r"(p), [desired] "r"(desired)
-                       : "cc", "memory");
+  /* ARMv8.0 has no LSE CAS.  Use an acquire/release LL/SC loop; a failed
+   * compare clears the reservation with CLREX.  The seq_cst barrier is after
+   * the successful store (or the failed clear), matching the hook contract. */
+  uint64_t observed = 0;
+  uint32_t success = 0;
+  __asm__ __volatile__("1:\n\t"
+                       "ldaxr %[observed], [%[ptr]]\n\t"
+                       "cmp %[observed], %[expected]\n\t"
+                       "b.ne 2f\n\t"
+                       "stlxr w3, %[desired], [%[ptr]]\n\t"
+                       "cbnz w3, 1b\n\t"
+                       "mov %w[success], #1\n\t"
+                       "b 3f\n\t"
+                       "2:\n\t"
+                       "clrex\n\t"
+                       "mov %w[success], #0\n\t"
+                       "3:\n\t"
+                       : [observed] "=&r"(observed), [success] "=&r"(success)
+                       : [ptr] "r"(p), [expected] "r"(expected),
+                         [desired] "r"(desired)
+                       : "x3", "cc", "memory");
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
-  return observed == expected ? 1 : 0;
+  return success;
 }
 
 #endif /* backend */

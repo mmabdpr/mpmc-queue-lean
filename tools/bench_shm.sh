@@ -342,7 +342,7 @@ for path in sorted(glob.glob(pattern)):
     m = re.search(r"([0-9.]+) M msg/s, ([0-9.]+) GiB/s, ([0-9.]+) ns/msg", text)
     if m:
         values.append(float(m.group(1)) * 1e6)
-failed = int(failed) + (int(reps) - len(values))
+failed = max(int(failed), int(reps) - len(values))
 if not values:
     json.dump({
         "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "throughput",
@@ -391,7 +391,7 @@ for path in sorted(glob.glob(pattern)):
     m = re.search(r"half-RTT ([0-9.]+) ns", text)
     if m:
         values.append(float(m.group(1)))
-failed = int(failed) + (int(reps) - len(values))
+failed = max(int(failed), int(reps) - len(values))
 if not values:
     json.dump({
         "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "latency",

@@ -103,6 +103,10 @@ case "$ARCH" in
         echo "audit: LSE build is missing the seq_cst dmb ish barrier" >&2
         exit 1
       fi
+      if grep -Eq '\b(ldaxr|stlxr|ldaxp|stlxp|clrex)\b' "$DIS"; then
+        echo "audit: LSE build contains a baseline LL/SC sequence" >&2
+        exit 1
+      fi
       echo "audit: found inline caspal, casal, and dmb ish"
       grep -E 'caspal|casal' "$DIS" | head -4
     else
@@ -110,7 +114,15 @@ case "$ARCH" in
         echo "audit: baseline arm64 build is missing ldaxp/stlxp" >&2
         exit 1
       fi
-      echo "audit: found inline ldaxp/stlxp"
+      if ! grep -q 'ldaxr' "$DIS" || ! grep -q 'stlxr' "$DIS"; then
+        echo "audit: baseline arm64 build is missing the hint ldaxr/stlxr sequence" >&2
+        exit 1
+      fi
+      if grep -Eq '\b(casal|caspal|cas[abhl]?)\b' "$DIS"; then
+        echo "audit: baseline arm64 build contains an LSE CAS instruction" >&2
+        exit 1
+      fi
+      echo "audit: found inline ldaxp/stlxp and ldaxr/stlxr, no LSE CAS"
       grep -E 'ldaxp|stlxp' "$DIS" | head -4
     fi
     ;;

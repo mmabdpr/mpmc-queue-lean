@@ -204,7 +204,7 @@ typedef struct mpmc_shm_message {
   mpmc_shm *owner;
   uint64_t slot;
   uint64_t len;
-  uint8_t *data;
+  const uint8_t *data;
 } mpmc_shm_message;
 
 typedef struct mpmc_shm_nonce { uint64_t lo, hi; } mpmc_shm_nonce;
@@ -312,12 +312,13 @@ for (;;) {
 `connect` throws `error` for connection failures. `try_send`, `send_with`,
 and `try_recv` return `status` and do not throw; `send_with` cancels on an
 exception and throws `std::length_error` if the callback returns more than the
-capacity. A channel must outlive its messages. Calling `try_recv(out)` while
+capacity. The callback must not close or destroy the channel, but it may move
+the wrapper; the reservation remains bound to its originating handle. A channel must outlive its messages. Calling `try_recv(out)` while
 `out` already owns a message returns `invalid` without modifying `out`. An
 outstanding-message counter aborts on close with a live message in every build;
 the documented precondition still applies. `recover` is the explicit
-pre-prefix creator-death escape hatch and never removes an authenticated
-generation.
+post-witness, pre-prefix creator-death escape hatch: it requires the exact
+object-bound witness and never removes an authenticated generation.
 
 ### Rust
 

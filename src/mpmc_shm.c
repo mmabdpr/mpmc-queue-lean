@@ -136,6 +136,8 @@ static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
 #endif
 
 #define MPMC_SHM_PREFIX_BYTES 512u
+#define MPMC_SHM_RECOVERY_MAGIC UINT64_C(0x4d504d4352574954) /* "MPMCRWIT" */
+#define MPMC_SHM_RECOVERY_VERSION 1u
 #define MPMC_SHM_HEADER_OFFSET MPMC_SHM_PREFIX_BYTES
 #define MPMC_SHM_HEADER_BYTES 4096u
 #define MPMC_SHM_DATA_OFFSET (UINT64_C(64) * 1024)
@@ -216,6 +218,26 @@ static_assert(offsetof(mpmc_shm_prefix, live_nonce) == 240,
               "prefix live nonce offset");
 static_assert(offsetof(mpmc_shm_prefix, generation) == 256,
               "prefix generation offset");
+
+/* A pre-prefix object carries this object-bound witness at offset 0.  It is
+ * written immediately after O_EXCL creation, before any other cold-path
+ * step, and binds the object to the creating .live record's nonce.  recover
+ * accepts only an exact witness match; an absent, foreign, or mismatched
+ * witness is never unlinked. */
+typedef struct mpmc_shm_recovery_witness {
+  uint64_t magic;          /* +0 */
+  uint32_t version;        /* +8 */
+  uint32_t reserved0;      /* +12 */
+  uint8_t live_nonce[16];  /* +16 */
+  uint8_t anchor_nonce[16];/* +32 */
+  uint64_t name_hash;      /* +48 */
+  uint64_t checksum;       /* +56 */
+} mpmc_shm_recovery_witness;
+
+static_assert(sizeof(mpmc_shm_recovery_witness) == 64,
+              "recovery witness is 64 bytes");
+static_assert(offsetof(mpmc_shm_recovery_witness, checksum) == 56,
+              "recovery witness checksum offset");
 static_assert(offsetof(mpmc_shm_header, removed) == 384,
               "removed must start its own cache line");
 static_assert(sizeof(mpmc_shm_header) <=
@@ -538,6 +560,50 @@ static void mpmc_shm_live_record_set(mpmc_shm_live_record *rec,
   rec->state = state;
   rec->name_hash = name_hash;
   rec->checksum = mpmc_shm_live_checksum(rec);
+}
+
+static uint64_t mpmc_shm_recovery_checksum(
+    const mpmc_shm_recovery_witness *witness) {
+  return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), witness,
+                            offsetof(mpmc_shm_recovery_witness, checksum));
+}
+
+static void mpmc_shm_recovery_witness_set(
+    mpmc_shm_recovery_witness *witness, const uint8_t live_nonce[16],
+    const uint8_t anchor_nonce[16], uint64_t name_hash) {
+  memset(witness, 0, sizeof(*witness));
+  witness->magic = MPMC_SHM_RECOVERY_MAGIC;
+  witness->version = MPMC_SHM_RECOVERY_VERSION;
+  memcpy(witness->live_nonce, live_nonce, 16);
+  memcpy(witness->anchor_nonce, anchor_nonce, 16);
+  witness->name_hash = name_hash;
+  witness->checksum = mpmc_shm_recovery_checksum(witness);
+}
+
+static int mpmc_shm_recovery_witness_valid(
+    const mpmc_shm_recovery_witness *witness) {
+  return witness->magic == MPMC_SHM_RECOVERY_MAGIC &&
+         witness->version == MPMC_SHM_RECOVERY_VERSION &&
+         witness->checksum == mpmc_shm_recovery_checksum(witness);
+}
+
+static int mpmc_shm_write_recovery_witness(
+    int fd, const uint8_t live_nonce[16], const uint8_t anchor_nonce[16],
+    uint64_t name_hash) {
+  mpmc_shm_recovery_witness witness;
+  mpmc_shm_recovery_witness_set(&witness, live_nonce, anchor_nonce,
+                                name_hash);
+  /* POSIX shm descriptors reject pwrite on macOS (ESPIPE).  The object has
+   * already been truncated to at least one prefix page, so publish the
+   * witness through a shared mapping instead. */
+  void *map = mmap(NULL, MPMC_SHM_PREFIX_BYTES, PROT_READ | PROT_WRITE,
+                   MAP_SHARED, fd, 0);
+  if (map == MAP_FAILED) {
+    return 0;
+  }
+  memcpy(map, &witness, sizeof(witness));
+  (void)munmap(map, MPMC_SHM_PREFIX_BYTES);
+  return 1;
 }
 
 static int mpmc_shm_status_from_errno(int error) {
@@ -925,17 +991,6 @@ static int mpmc_shm_write_exact_at(int fd, const void *buf, size_t len,
   return 1;
 }
 
-static int mpmc_shm_lock_blocking(int fd, int operation) {
-  for (;;) {
-    if (flock(fd, operation) == 0) {
-      return 0;
-    }
-    if (errno != EINTR) {
-      return -errno;
-    }
-  }
-}
-
 /* Return 0, -EWOULDBLOCK/other negative errno for a non-blocking probe, or
  * -ETIMEDOUT after `timeout_ms`. */
 static int mpmc_shm_lock_timeout(int fd, int operation, uint64_t timeout_ms) {
@@ -1296,50 +1351,18 @@ static int mpmc_shm_write_live_record(int fd, const uint8_t nonce[16],
 
 /*
  * Read the .live record while the caller holds .live EX.  A short/zero record
- * is retried under SH (which lets a pending writer make progress) for a
- * bounded interval, then EX is re-acquired.  The returned record is only a
+ * is incomplete: do not drop EX (the namespace lock prevents a conforming
+ * writer from repairing it) and fail closed.  The returned record is only a
  * nonce witness; a diagnostic state never authorizes an unlink.
  */
 static int mpmc_shm_read_live_record_ex(int fd, mpmc_shm_live_record *rec) {
-  if (mpmc_shm_read_live_record(fd, rec)) {
-    return 1;
-  }
-  uint64_t start = mpmc_shm_now_ms();
-  for (;;) {
-    if (mpmc_shm_now_ms() - start >= MPMC_SHM_LIVE_RECORD_RETRY_MS) {
-      return 0;
-    }
-    if (mpmc_shm_lock_blocking(fd, LOCK_SH) != 0) {
-      return 0;
-    }
-    int have_record = 0;
-    while (mpmc_shm_now_ms() - start < MPMC_SHM_LIVE_RECORD_RETRY_MS) {
-      if (mpmc_shm_read_live_record(fd, rec)) {
-        have_record = 1;
-        break;
-      }
-      mpmc_shm_sleep_ms(1);
-    }
-    if (mpmc_shm_lock_timeout(fd, LOCK_EX,
-                              MPMC_SHM_LIVE_RECORD_RETRY_MS) != 0) {
-      return 0;
-    }
-    if (have_record) {
-      return 1;
-    }
-    if (mpmc_shm_read_live_record(fd, rec)) {
-      return 1;
-    }
-    if (mpmc_shm_now_ms() - start >= MPMC_SHM_LIVE_RECORD_RETRY_MS) {
-      return 0;
-    }
-  }
+  return mpmc_shm_read_live_record(fd, rec);
 }
 
 /*
- * Read the .live record as a reader.  On a short/zero record, take SH and
- * retry for a bounded interval.  The SH lock is left held (the design releases
- * .live only by close); callers that need EX convert the lock themselves.
+ * Read the .live record as a reader.  If the first read is incomplete, take
+ * SH for a bounded interval and read once; an incomplete witness still fails
+ * closed.  The SH lock is left held; callers that need EX convert it.
  */
 static int mpmc_shm_read_live_record_reader(int fd, mpmc_shm_live_record *rec) {
   if (mpmc_shm_read_live_record(fd, rec)) {
@@ -1348,16 +1371,7 @@ static int mpmc_shm_read_live_record_reader(int fd, mpmc_shm_live_record *rec) {
   if (mpmc_shm_lock_timeout(fd, LOCK_SH, MPMC_SHM_LIVE_RECORD_RETRY_MS) != 0) {
     return 0;
   }
-  uint64_t start = mpmc_shm_now_ms();
-  for (;;) {
-    if (mpmc_shm_read_live_record(fd, rec)) {
-      return 1;
-    }
-    if (mpmc_shm_now_ms() - start >= MPMC_SHM_LIVE_RECORD_RETRY_MS) {
-      return 0;
-    }
-    mpmc_shm_sleep_ms(1);
-  }
+  return mpmc_shm_read_live_record(fd, rec);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1764,6 +1778,21 @@ static mpmc_shm_status mpmc_shm_create_fresh(
     return MPMC_SHM_IO;
   }
 
+  /* Do not overwrite a record for an object that already exists.  Under the
+   * namespace lock an object here means this create lost a race or a stale
+   * generation is present; the normal connect path will classify/reclaim it
+   * without destroying its nonce witness. */
+  {
+    int probe = mpmc_shm_open_existing(names->shm);
+    if (probe >= 0) {
+      close(probe);
+      return MPMC_SHM_NAME_COLLISION;
+    }
+    if (errno != ENOENT) {
+      return mpmc_shm_status_from_errno(errno);
+    }
+  }
+
   /* The .live record is written once under .live EX before shm_open and is
    * never rewritten while this generation is named.  It is a nonce witness,
    * not ownership evidence, and never authorizes an unlink. */
@@ -1783,19 +1812,28 @@ static mpmc_shm_status mpmc_shm_create_fresh(
     return error == EEXIST ? MPMC_SHM_NAME_COLLISION
                            : mpmc_shm_status_from_errno(error);
   }
-  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN);
-
-  uint64_t size = 0;
 #if !defined(__APPLE__)
   if (fchmod(shm_fd, 0600) != 0 && errno != ENOTSUP && errno != EINVAL) {
     status = MPMC_SHM_IO;
     goto rollback;
   }
 #endif
+  /* Bind the object to this .live record before any other creation step.
+   * A crash before this write is intentionally not auto-recoverable: neither
+   * the .live record nor an object witness can authenticate ownership.  The
+   * size is set once: macOS rejects a second resize of a POSIX shm object. */
+  uint64_t size = 0;
   if (ftruncate(shm_fd, (off_t)layout->total_bytes) != 0) {
     status = mpmc_shm_status_from_errno(errno);
     goto rollback;
   }
+  if (!mpmc_shm_write_recovery_witness(shm_fd, live_nonce, anchor_nonce,
+                                       names->public_hash)) {
+    status = MPMC_SHM_IO;
+    goto rollback;
+  }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN);
+
   status = (mpmc_shm_status)mpmc_shm_validate_shm_fd(shm_fd, &size);
   if (status != MPMC_SHM_OK) {
     goto rollback;
@@ -2666,13 +2704,15 @@ done:
 
 
 /*
- * Explicit operator recovery for the pre-prefix creator-death window.
+ * Explicit operator recovery for the post-witness, pre-prefix creator-death
+ * window.
  *
  * The normal connect path deliberately fails closed when an object exists but
  * no ownership prefix authenticates.  This call performs the same checks
  * under the namespace and .live locks and unlinks only a pre-prefix object
- * whose diagnostic .live record names this channel.  A ready/authenticated
- * generation is never removed by this call; use mpmc_shm_remove for it.
+ * whose object-bound witness matches the CREATING .live record (nonce, anchor
+ * nonce, and public-name hash).  A ready/authenticated generation is never
+ * removed by this call; use mpmc_shm_remove for it.
  */
 mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
   mpmc_shm_status status = MPMC_SHM_OK;
@@ -2684,7 +2724,9 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
   int shm_fd = -1;
   void *header_map = MAP_FAILED;
   size_t header_map_bytes = 0;
+  mpmc_shm_live_record record;
 
+  memset(&record, 0, sizeof(record));
   memset(&anchor, 0, sizeof(anchor));
   memset(&names, 0, sizeof(names));
   if (error != NULL) {
@@ -2745,13 +2787,11 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
                              : mpmc_shm_status_from_errno(errno);
     goto done;
   }
-  {
-    mpmc_shm_live_record record;
-    if (!mpmc_shm_read_live_record(live_fd, &record) ||
-        record.name_hash != names.public_hash) {
-      status = MPMC_SHM_MISMATCH;
-      goto done;
-    }
+  if (!mpmc_shm_read_live_record(live_fd, &record) ||
+      record.name_hash != names.public_hash ||
+      record.state != MPMC_SHM_LIVE_CREATING) {
+    status = MPMC_SHM_MISMATCH;
+    goto done;
   }
   {
     struct stat st;
@@ -2775,26 +2815,34 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
       goto done;
     }
     uint64_t size = (uint64_t)st.st_size;
-    /* A zero/short object created by a crash before ftruncate has no prefix
-     * bytes at all.  A prefix, if present, occupies the first 512 bytes. */
-    if (size >= MPMC_SHM_PREFIX_BYTES) {
-      size_t map_bytes = size >= MPMC_SHM_HEADER_BYTES
-                             ? MPMC_SHM_HEADER_BYTES
-                             : MPMC_SHM_PREFIX_BYTES;
-      header_map = mmap(NULL, map_bytes, PROT_READ, MAP_SHARED, shm_fd, 0);
-      if (header_map == MAP_FAILED) {
-        status = MPMC_SHM_IO;
-        goto done;
-      }
-      header_map_bytes = map_bytes;
-      const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
-      /* Any committed prefix magic means this is an authenticated generation;
-       * use remove, not the pre-prefix recovery path. */
-      if (__atomic_load_n((const uint64_t *)&prefix->magic,
-                          __ATOMIC_ACQUIRE) == MPMC_SHM_PREFIX_MAGIC) {
-        status = MPMC_SHM_CORRUPT;
-        goto done;
-      }
+    /* The witness must occupy the first 64 bytes.  A zero/short object has no
+     * object-bound witness and is never auto-recovered. */
+    if (size < sizeof(mpmc_shm_recovery_witness)) {
+      status = MPMC_SHM_MISMATCH;
+      goto done;
+    }
+    header_map = mmap(NULL, sizeof(mpmc_shm_recovery_witness), PROT_READ,
+                      MAP_SHARED, shm_fd, 0);
+    if (header_map == MAP_FAILED) {
+      status = MPMC_SHM_IO;
+      goto done;
+    }
+    header_map_bytes = sizeof(mpmc_shm_recovery_witness);
+    const mpmc_shm_recovery_witness *witness =
+        (const mpmc_shm_recovery_witness *)header_map;
+    /* A committed prefix means this is an authenticated generation; use
+     * remove, not the pre-prefix recovery path. */
+    if (__atomic_load_n((const uint64_t *)&witness->magic,
+                        __ATOMIC_ACQUIRE) == MPMC_SHM_PREFIX_MAGIC) {
+      status = MPMC_SHM_CORRUPT;
+      goto done;
+    }
+    if (!mpmc_shm_recovery_witness_valid(witness) ||
+        memcmp(witness->live_nonce, record.nonce, 16) != 0 ||
+        memcmp(witness->anchor_nonce, anchor.nonce, 16) != 0 ||
+        witness->name_hash != names.public_hash) {
+      status = MPMC_SHM_MISMATCH;
+      goto done;
     }
     if (!mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
       status = MPMC_SHM_MISMATCH;

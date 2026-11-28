@@ -342,10 +342,12 @@ class channel {
   }
 
   /*
-   * Explicitly recover a creator that died before committing the ownership
-   * prefix.  Only a pre-prefix object whose .live record names this channel is
-   * unlinked; an authenticated generation is rejected and must be removed
-   * with remove().  Returns not_found when no object exists.
+   * Explicitly recover a creator that died after publishing the object-bound
+   * witness but before committing the ownership prefix.  Only a pre-prefix
+   * object whose witness and .live record match this channel is unlinked; a
+   * missing/foreign/mismatched witness is rejected, and an authenticated
+   * generation must be removed with remove().  Returns not_found when no
+   * object exists.
    */
   static status recover(std::string_view name) noexcept {
     char c_name[MPMC_SHM_NAME_MAX + 1];

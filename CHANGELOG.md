@@ -19,8 +19,9 @@
   `Channel::remove`, and `Channel::recover`.
 - Add the shared-memory implementation in `src/mpmc_shm.c` and the audited
   inline IPC atomic backend: x86-64 `lock cmpxchg16b`/`lock cmpxchgq`, arm64
-  LSE `caspal`, and baseline arm64 `ldaxp`/`stlxp`. The shared-memory path does
-  not use libatomic; GCC arm64 is rejected.
+  LSE `caspal`/`casal`, and baseline arm64 `ldaxp`/`stlxp` plus an
+  `ldaxr`/`stlxr` hint loop. The shared-memory path does not use libatomic;
+  GCC arm64 is rejected.
 - Add `Mpmc/ShmLayout.lean` (layout constants, offsets, non-overlap,
   alignment, no signed-64-bit overflow, payload/descriptor containment) and
   `Mpmc/Shm.lean` (abstract slot-ownership/FIFO model, F/R/D/M/L partition,
@@ -28,8 +29,9 @@
   `docs/proof.md` section 9 records the exact claims and the remaining gaps.
 - Add the crash-safe lifecycle: persistent per-user anchor, namespace and
   `.live` sidecars, frozen ownership prefix, bounded last-close cleanup,
-  reclaim after an authenticated prefix, explicit pre-prefix recovery, and
-  fail-closed handling of anchor/sidecar replacement.
+  reclaim after an authenticated prefix, explicit post-witness pre-prefix
+  recovery with an object-bound nonce, and fail-closed handling of
+  anchor/sidecar replacement.
 - Add shared-memory tests: C API/lifecycle, C++ wrapper, single-process core,
   two-process fork/attach, geometry/limits, Rust single-process and
   multi-process exactly-once tests, and the IPC atomics audit

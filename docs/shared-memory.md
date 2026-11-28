@@ -273,15 +273,28 @@ exits, the next `connect` reclaims the stale channel when the persistent anchor
 nonce, `.live` nonce, and frozen ownership prefix authenticate.
 
 **Pre-prefix recovery.** A creator that dies after `shm_open` but before
-committing the ownership prefix leaves an unauthenticated object. Automatic
-reclaim deliberately fails closed there: an intent record proves intent, not
-ownership, and two scopes can collide on one shm key. Stop all participants
-and call `mpmc_shm_recover(name)` / `Channel::recover(name)`: under the
-namespace and `.live` locks it unlinks only an object owned by the effective
-user whose `.live` record names this channel and which has no ownership prefix.
-It never touches a ready/authenticated generation (use `remove` for that). A
-replaced anchor or sidecar still requires manual cleanup; do not delete a
-sidecar while a channel using it is live.
+committing the ownership prefix leaves an unauthenticated object. Creation
+writes a 64-byte object-bound witness immediately after the single
+`ftruncate`; it contains the `.live` nonce, anchor nonce, public-name hash, and
+a checksum. Automatic reclaim deliberately fails closed there. Stop all
+participants and call `mpmc_shm_recover(name)` / `Channel::recover(name)`:
+under the namespace and `.live` locks it unlinks only an object owned by the
+effective user whose `.live` record is `CREATING`, whose witness matches that
+nonce, anchor, and name hash, and which has no ownership prefix. A missing,
+foreign, or mismatched witness is never unlinked. It never touches a
+ready/authenticated generation (use `remove` for that). A crash before the
+witness, a replaced anchor or sidecar, or a lost witness still requires
+manual cleanup; do not delete a sidecar while a channel using it is live.
+
+**Thread cancellation.** Do not cancel a thread inside `connect`, `attach`,
+`close`, `remove`, `recover`, or a last-close cleanup.  Those cold paths hold
+namespace/`.live` locks across filesystem I/O; POSIX releases the descriptors
+and `flock`s when a canceled thread exits, but the library's rollback/unlink
+steps do not run.  The result can be an uncommitted object and a diagnostic
+`.live` record, which `mpmc_shm_recover` may recover after the exact object
+witness, or which may require manual cleanup.  The hot path (`send`,
+`try_send`, `try_recv`, `release`, `cancel`) is not a cancellation point and
+must not be canceled mid-operation.
 
 **Fork.** Inherited handles and tokens are not usable in a child. Operations
 return `FORKED`/`status::forked`/`Error::Forked` and leak any inherited

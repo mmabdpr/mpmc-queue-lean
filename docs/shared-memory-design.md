@@ -50,11 +50,16 @@ bounded non-blocking namespace-lock attempt; if cleanup cannot run, the next
 `connect` reclaims it. After a crash, the next `connect` reclaims when the
 coordination anchor and frozen ownership prefix authenticate. A creator that
 dies after `shm_open` but before committing that prefix leaves an
-unauthenticated empty/partial object. That **pre-prefix window is manual
-recovery**: an intent record is not ownership, and two scopes can collide on
-one shm key. Automatic reclaim resumes only once the frozen ownership prefix
-exists. Sidecar replacement also requires manual recovery. Persistence across a no-participant gap is
-not provided by v1.
+unauthenticated empty/partial object. Creation writes a 64-byte
+object-bound recovery witness immediately after the single `ftruncate`; the
+witness carries the `.live` nonce, anchor nonce, public-name hash, and a
+checksum. A crash after that witness and before the prefix is the explicit
+`mpmc_shm_recover` window: recovery requires the exact witness and the
+creating `.live` record, so a colliding scope or a foreign object is never
+unlinked. A crash before the witness (or a lost/rewritten witness) remains a
+manual-recovery event. Automatic reclaim resumes once the frozen ownership
+prefix exists. Sidecar replacement also requires manual recovery. Persistence
+across a no-participant gap is not provided by v1.
 
 ## 2. Goals and non-goals
 
@@ -490,7 +495,9 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
    only an object this call successfully created.
 6. Create: under namespace EX and `.live` EX, write the `.live` diagnostic
    record (`state=creating`, public-name hash, fresh nonce) **once, before**
-   `shm_open(O_CREAT|O_EXCL)`; `ftruncate` once. On Linux, reserve the prefix
+   `shm_open(O_CREAT|O_EXCL)`; `ftruncate(total)` once. Immediately map the
+   first prefix page and publish the 64-byte recovery witness (`.live` nonce,
+   anchor nonce, public-name hash, checksum). On Linux, reserve the prefix
    page **through the fd** with `posix_fallocate(fd, 0, 4096)` before touching
    any mapping, so a full `/dev/shm` returns `NoSpace` instead of SIGBUS; map
    the header, commit the frozen ownership prefix, then reserve the remainder
@@ -500,10 +507,11 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
    free queue with kernel pushes; magic last. On commit, downgrade EX→SH
    without rewriting the record; on rollback or failed create, leave the
    record for the next creator to overwrite. A crash after the prefix is
-   committed but before magic is automatically reclaimable; a crash after
-   `shm_open` but before the prefix is recovered by the explicit
-   `mpmc_shm_recover` call. An intent record never authorizes an automatic
-   unlink.
+   committed but before magic is automatically reclaimable; a crash after the
+   witness but before the prefix is recovered by the explicit
+   `mpmc_shm_recover` call only when the object witness and `.live` nonce
+   match. A crash before the witness is manual. An intent record alone never
+   authorizes an unlink.
 7. Commit: EX→SH under namespace lock; release. Any failure before commit
    rolls back the new shm.
 8. macOS cannot `read`/`pread` a shm fd; map the 4096-byte header after
@@ -759,10 +767,11 @@ Within the contract:
     (load is RMW; mappings writable);
   - arm64 LSE: `caspal` (acquire-release pair CAS) with the required SC
     barrier; `atomic_abi` records the exact sequence;
-  - arm64 baseline: `ldaxp`/`stlxp` loop. A bare `ldaxp` observation is not a
-    validated load; the loop retries reservation loss and validates a mismatch
-    by successfully storing back the observed pair. Strong CAS; compiler
-    operands/barriers audited.
+  - arm64 baseline: `ldaxp`/`stlxp` loop for the 16-byte cell. A bare `ldaxp`
+    observation is not a validated load; the loop retries reservation loss and
+    validates a mismatch by successfully storing back the observed pair.
+    64-bit hints use an `ldaxr`/`stlxr` loop with `clrex` on compare failure.
+    Strong CAS; compiler operands/barriers audited.
 - Audit initialization, 64-bit atomics, final linked C/C++/Rust paths; reject
   unaudited runtime dispatch. GCC aarch64 outlined atomics/runtime LSE dispatch
   rejected for shm (or `-mno-outline-atomics` with hook audit).
@@ -809,7 +818,7 @@ Within the contract:
 1. API/geometry: trust opt-in, invalid names/configs, min/max, zero-length,
    ABI/kernel-abi mismatch, short/truncated object, stale known-magic version,
    foreign magic, nonce mismatch, permissions, umask, versioned C config, all
-   statuses.
+   statuses, and a forged/missing recovery witness.
 2. Single-process: FIFO, wraparound, full/empty, reuse, release, cancel,
    `send_with` panic/HRTB, zero-copy lifetime, threads/Arc, remove drain.
 3. Two mappings, one process: position independence; TSan blind spot.
@@ -821,8 +830,9 @@ Within the contract:
 6. Init/lifecycle: 32 concurrent connects; different `TMPDIR`/`XDG_RUNTIME_DIR`;
    creator killed after the diagnostic `creating` write but before
    `shm_open`, after `shm_open`, after `ftruncate`, after prefix-page
-   fallocate, after prefix commit, and after magic; pre-prefix cases never
-   unlink and require manual recovery; post-prefix cases reclaim; full
+   fallocate, after prefix commit, and after magic; post-witness pre-prefix
+   cases are recovered only with a matching object witness; pre-witness cases
+   require manual recovery; post-prefix cases reclaim; full
    `/dev/shm` returns `NoSpace` with rollback; removed-before-unlink; `.live` held/free;
    anchor/.live replacement with live holders; two anchors/different locks
    computing the same shm key; `O_EXCL` `EEXIST` collision; last close during

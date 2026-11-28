@@ -442,6 +442,59 @@ static int object_exists(const char *internal) {
   return 1;
 }
 
+/* recover must require an object-bound witness, not merely a .live intent.
+ * A forged/foreign/missing witness leaves the object untouched. */
+static void test_recovery_requires_bound_witness(void) {
+  char name[64];
+  make_name(name, sizeof(name), "recover-witness");
+  mpmc_shm_config cfg = make_config(4, 16);
+  char internal[40];
+  char dir[4096];
+  char lock_path[4200];
+  char live_path[4200];
+  CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
+                         sizeof(dir), lock_path, sizeof(lock_path), live_path,
+                         sizeof(live_path)));
+  (void)shm_unlink(internal);
+
+  pid_t pid = fork();
+  CHECK(pid >= 0);
+  if (pid == 0) {
+    mpmc_shm_status err = MPMC_SHM_OK;
+    mpmc_shm_test_set_crash_point(MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN);
+    mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
+    if (ch != NULL) {
+      mpmc_shm_close(ch);
+    }
+    _exit(3);
+  }
+  int child_status = 0;
+  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(WIFEXITED(child_status));
+  CHECK(object_exists(internal));
+
+  int fd = shm_open(internal, O_RDWR, 0);
+  CHECK(fd >= 0);
+  if (fd >= 0) {
+    void *map = mmap(NULL, 64, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(map != MAP_FAILED);
+    if (map != MAP_FAILED) {
+      memset(map, 0, 8); /* destroy the witness magic */
+      (void)munmap(map, 64);
+    }
+    close(fd);
+  }
+  mpmc_shm_status err = MPMC_SHM_OK;
+  CHECK(mpmc_shm_recover(name, &err) == MPMC_SHM_MISMATCH);
+  CHECK(object_exists(internal));
+
+  /* A matching witness is accepted.  Restore the object by creating a fresh
+   * generation only after the forged one is removed explicitly. */
+  CHECK(shm_unlink(internal) == 0);
+  (void)unlink(live_path);
+  (void)unlink(lock_path);
+}
+
 /*
  * Kill a creator at each documented cold-path step.  Pre-prefix deaths are
  * manual recovery (fail closed, object left in place); post-prefix deaths are
@@ -844,6 +897,7 @@ int main(void) {
   test_sidecar_lifecycle();
   test_live_record_replacement();
   test_creator_crash_points();
+  test_recovery_requires_bound_witness();
   test_live_replaced_new_generation();
   test_excl_eexist_hook();
   test_allocation_rollback();

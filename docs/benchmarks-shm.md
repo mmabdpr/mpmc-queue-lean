@@ -58,9 +58,8 @@ The runner was invoked as `tools/bench_shm.sh` with `REPS=7`, `WARMUP=2`,
 ## 3. Results
 
 Descriptive medians of 7 measured runs after 2 warmups (5 warmups for the
-brokers). Brackets are min–max. The labels "win"/"non-inferior" below use the
-protocol's point-estimate order; they are **not** a preregistered statistical
-verdict.
+brokers). Brackets are min–max. The protocol's verdict labels are not used
+for these descriptive rows; only the paired gate can assign them.
 
 ### 3.1 `mpmc_shm` throughput (per-byte verified)
 
@@ -103,23 +102,27 @@ mostly 0 or 1000 ns; only the whole-run aggregate is meaningful.
 
 ### 3.3 iceoryx2 0.10.1 (1P1C only)
 
-| Endpoint | Payload | iceoryx2 | `mpmc_shm` | Ratio (mpmc/iox) | Point estimate |
-|---|---|---|---|---|---|
-| Throughput | 64 B | 6.908 M msg/s (6.488–7.249) | 8.943 M | 1.29× | win |
-| Throughput | 4 KiB | 3.323 M msg/s (3.099–3.534) | 4.429 M | 1.33× | win |
-| Throughput | 1 MiB | 45.1 k msg/s (44.1–45.3) | 45.7 k | 1.01× | non-inferior |
-| Latency | 64 B | 253.4 ns (245.0–262.2) | 240.9 ns | 0.95× | non-inferior |
-| Latency | 4 KiB | 527.1 ns (506.9–547.0) | 475.8 ns | 0.90× | non-inferior |
-| Latency | 1 MiB | 35 229.6 ns (34 680.7–36 286.3) | 35 665.8 ns | 1.01× | non-inferior |
+| Endpoint | Payload | iceoryx2 | `mpmc_shm` | Ratio (mpmc/iox) |
+|---|---|---|---|---|
+| Throughput | 64 B | 6.908 M msg/s (6.488–7.249) | 8.943 M | 1.29× |
+| Throughput | 4 KiB | 3.323 M msg/s (3.099–3.534) | 4.429 M | 1.33× |
+| Throughput | 1 MiB | 45.1 k msg/s (44.1–45.3) | 45.7 k | 1.01× |
+| Latency | 64 B | 253.4 ns (245.0–262.2) | 240.9 ns | 0.95× |
+| Latency | 4 KiB | 527.1 ns (506.9–547.0) | 475.8 ns | 0.90× |
+| Latency | 1 MiB | 35 229.6 ns (34 680.7–36 286.3) | 35 665.8 ns | 1.01× |
 
 iceoryx2 is a loan-based pub/sub fan-out API; at 1P1C it is effectively one
 publisher and one subscriber. It has no competing-consumer 4P4C mode, so no
-4P4C row exists. The 1 MiB throughput and latency differences are inside the
-declared margins; they are **parity/non-inferior**, not wins. The 4 KiB
-latency point estimate is 9.7% faster, just under the 10% win margin; 64 B is
-4.9% faster.
+4P4C row exists. The latency comparison is depth-mismatched: `mpmc_shm` uses
+64 slots and verifies every payload byte on receipt, while the iceoryx2
+comparator uses subscriber buffers of 8 (64 B, 4 KiB) or 4 (1 MiB) and
+verifies in place through the loan. These are descriptive point estimates,
+not the preregistered paired gate; do not read the ratio column as a verdict.
+The 1 MiB throughput difference and the latency differences are within the
+declared margins. The 4 KiB latency point estimate is 9.7% faster, just under
+the 10% win margin; 64 B is 4.9% faster.
 
-### 3.4 Redis and NATS (separate broker family, no win verdict)
+### 3.4 Redis and NATS (separate broker family, no comparative verdict)
 
 | Broker | Topology | 64 B | 4 KiB | 1 MiB |
 |---|---|---|---|---|
@@ -151,23 +154,21 @@ ablation, not a competitor.
 
 ## 4. Descriptive comparison
 
-Using the protocol's mutually exclusive order (win, then non-inferior,
-otherwise neither) on point estimates:
+These are descriptive point estimates from 7 runs; none is a confidence-bounded
+verdict. The protocol's paired, failure-gated, multiplicity-adjusted 30-pair
+gate remains open.
 
-- **1P1C throughput vs iceoryx2 0.10.1**: 1.29× at 64 B and 1.33× at 4 KiB
-  (win point estimates); 1.01× at 1 MiB (non-inferior/parity).
-- **1P1C latency vs iceoryx2 0.10.1**: 4.9% faster at 64 B, 9.7% faster at
-  4 KiB, and ~1% slower at 1 MiB — all non-inferior by the 10% rule in this
-  run. The earlier run's 4 KiB latency was a win; the direction is close to
-  the threshold and host load affects it.
-- **Redis/NATS**: no win/non-inferior verdict. Different semantics; listed
-  separately. `mpmc_shm` throughput at 64 B exceeds NATS 1P1C by ~12× and
-  Redis 1P1C by ~18×; at 4 KiB it exceeds NATS by ~8× and Redis by ~279×.
+- **1P1C throughput vs iceoryx2 0.10.1**: 1.29× at 64 B, 1.33× at 4 KiB, and
+  1.01× at 1 MiB.
+- **1P1C latency vs iceoryx2 0.10.1**: 4.9% lower at 64 B, 9.7% lower at
+  4 KiB, and ~1% higher at 1 MiB. The earlier run's 4 KiB latency direction
+  was not stable; host load affects it.
+- **Redis/NATS**: different semantics and a broker thread; listed separately
+  for context, with no comparative verdict. `mpmc_shm` throughput at 64 B is
+  ~12× NATS 1P1C and ~18× Redis 1P1C; at 4 KiB it is ~8× NATS and ~279×
+  Redis.
 - **4P4C**: no shared-memory competitor. The broker 4P4C rows are separate
-  and are not used to claim an MPMC win.
-
-These are descriptive point estimates from 7 runs, not a confidence-bounded
-preregistered verdict. The final 30-pair gate remains open.
+  and are not used to claim an MPMC result.
 
 ## 5. Caveats and threats to validity
 
