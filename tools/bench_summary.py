@@ -96,6 +96,8 @@ def find_reference(records, record):
 def verdict(reference, record):
     if record["impl"] in ("redis", "nats"):
         return "separate (broker; no verdict)"
+    if record.get("failed", 0) or (reference is not None and reference.get("failed", 0)):
+        return "failed pair (no verdict)"
     if reference is None or reference["metric"] <= 0 or record["metric"] <= 0:
         return "n/a"
     payload = record["payload"]

@@ -38,10 +38,10 @@
  *
  *  - A channel must not be destroyed while a message received from it is
  *    still alive, and no operation may run concurrently with destruction.
- *    A message that outlives its channel is a documented use-after-free.  In
- *    a debug build an outstanding-message counter turns the close-with-live-
- *    message mistake into an immediate abort; release builds keep the same
- *    API and rely on the documented precondition.
+ *    A message that outlives its channel is a documented use-after-free.  An
+ *    outstanding-message counter turns the close-with-live-message mistake
+ *    into an immediate abort in every build; it adds an atomic pair per
+ *    received message and no hot-path allocation.
  *  - Message release is exactly once and is performed by the destructor.
  *  - The same-UID peer contract applies: a malicious or protocol-breaking
  *    same-UID process is outside the safety guarantee.
@@ -144,7 +144,7 @@ inline bool operator!=(const nonce &a, const nonce &b) noexcept {
 struct config {
   std::uint64_t slots;
   std::uint64_t slot_size;
-  peers peers;
+  peers trust;
 };
 
 class channel;
@@ -152,60 +152,38 @@ class channel;
 namespace detail {
 
 /*
- * Debug-only outstanding-token counter.  It is allocated on the cold connect
- * path and shared by a channel and every message received from it.  In a
- * release build (NDEBUG) it is never allocated and the helpers are no-ops.
+ * Outstanding-message counter.  It is allocated on the cold connect path and
+ * shared by a channel and every message received from it.  The policy is
+ * deliberately identical in every translation unit: inline functions whose
+ * bodies depend on NDEBUG would violate the ODR when debug and release objects
+ * are linked together.
  */
 struct live_count {
   std::atomic<std::int64_t> outstanding{0};
 };
 
-inline live_count *live_count_new() {
-#if defined(NDEBUG)
-  return nullptr;
-#else
-  return new live_count();
-#endif
-}
+inline live_count *live_count_new() { return new live_count(); }
 
-inline void live_count_delete(live_count *count) noexcept {
-#if defined(NDEBUG)
-  (void)count;
-#else
-  delete count;
-#endif
-}
+inline void live_count_delete(live_count *count) noexcept { delete count; }
 
 inline void live_count_acquire(live_count *count) noexcept {
-#if !defined(NDEBUG)
   if (count != nullptr) {
     count->outstanding.fetch_add(1, std::memory_order_relaxed);
   }
-#else
-  (void)count;
-#endif
 }
 
 inline void live_count_release(live_count *count) noexcept {
-#if !defined(NDEBUG)
   if (count != nullptr) {
     count->outstanding.fetch_sub(1, std::memory_order_relaxed);
   }
-#else
-  (void)count;
-#endif
 }
 
 inline void live_count_check_closed(const live_count *count) noexcept {
-#if !defined(NDEBUG)
   if (count != nullptr &&
       count->outstanding.load(std::memory_order_relaxed) != 0) {
     std::fputs("mpmc::shm: channel closed with a live message\n", stderr);
     std::abort();
   }
-#else
-  (void)count;
-#endif
 }
 
 /* Copy and NUL-terminate a public name.  Rejects empty, oversized, and
@@ -318,7 +296,7 @@ class channel {
     c.size = static_cast<std::uint32_t>(sizeof(c));
     c.slots = cfg.slots;
     c.slot_size = cfg.slot_size;
-    c.peers = static_cast<std::uint32_t>(cfg.peers);
+    c.peers = static_cast<std::uint32_t>(cfg.trust);
 
     mpmc_shm_status error_status = MPMC_SHM_INVALID;
     mpmc_shm *handle = mpmc_shm_connect(c_name, &c, &error_status);
@@ -363,6 +341,20 @@ class channel {
     return *this;
   }
 
+  /*
+   * Explicitly recover a creator that died before committing the ownership
+   * prefix.  Only a pre-prefix object whose .live record names this channel is
+   * unlinked; an authenticated generation is rejected and must be removed
+   * with remove().  Returns not_found when no object exists.
+   */
+  static status recover(std::string_view name) noexcept {
+    char c_name[MPMC_SHM_NAME_MAX + 1];
+    if (!detail::copy_name(name, c_name, sizeof(c_name))) {
+      return status::invalid_name;
+    }
+    return to_status(mpmc_shm_recover(c_name, nullptr));
+  }
+
   /* Informational getters; zero for a moved-from channel. */
   std::uint64_t capacity() const noexcept {
     return mpmc_shm_capacity(handle_);
@@ -397,7 +389,11 @@ class channel {
    * returned as a status without calling fn.
    */
   template <typename F> status send_with(F &&fn) {
-    if (handle_ == nullptr) {
+    /* Capture the stable C handle.  The callback must not close or destroy the
+     * channel, but it may move the wrapper; publish/cancel still target the
+     * reservation's original handle. */
+    mpmc_shm *handle = handle_;
+    if (handle == nullptr) {
       return status::invalid;
     }
 
@@ -405,7 +401,7 @@ class channel {
     std::uint64_t capacity = 0;
     mpmc_shm_ticket ticket{};
     status reserved =
-        to_status(mpmc_shm_try_reserve(handle_, &buffer, &capacity, &ticket));
+        to_status(mpmc_shm_try_reserve(handle, &buffer, &capacity, &ticket));
     if (reserved != status::ok) {
       return reserved;
     }
@@ -415,21 +411,21 @@ class channel {
       len = static_cast<std::uint64_t>(
           fn(static_cast<std::uint8_t *>(buffer), capacity));
     } catch (...) {
-      (void)mpmc_shm_cancel(handle_, &ticket);
+      (void)mpmc_shm_cancel(handle, &ticket);
       throw;
     }
 
     if (len > capacity) {
-      (void)mpmc_shm_cancel(handle_, &ticket);
+      (void)mpmc_shm_cancel(handle, &ticket);
       throw std::length_error(
           "mpmc::shm::send_with: message exceeds slot capacity");
     }
 
-    mpmc_shm_status published = mpmc_shm_publish(handle_, &ticket, len);
+    mpmc_shm_status published = mpmc_shm_publish(handle, &ticket, len);
     if (published != MPMC_SHM_OK && ticket.owner != nullptr) {
       /* publish consumes the ticket except on an invalid/forked entry; make
        * sure a still-owned reservation is not leaked. */
-      (void)mpmc_shm_cancel(handle_, &ticket);
+      (void)mpmc_shm_cancel(handle, &ticket);
     }
     return to_status(published);
   }

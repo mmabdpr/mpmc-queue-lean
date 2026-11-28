@@ -713,7 +713,14 @@ Proved:
   and `publish_nonok_status` shows a non-enqueuing publish recycles or
   leaks.
 
-**Scope of the shared-memory model.**  It is sequentially consistent and
+**Scope of the shared-memory model.**  The model abstracts the seeded free
+queue as a set/list of free ids.  In particular, the abstract `cancel`/
+`release` prepends a recycled id while the concrete free queue appends it at
+the tail, so `reserve` may choose a different *free id* than the C FIFO; the
+model also starts `freePushed` at zero while the initializer spends `slots`
+kernel pushes.  Those are free-selection/counter refinement gaps, not
+data-FIFO or partition claims; the concrete selection and horizons are not
+proved.  The model is sequentially consistent and
 models one successful abstract transition at a time.  It does not model
 `FULL`/`EMPTY`/`EXHAUSTED` return codes of the kernel itself (those are the
 kernel theorems above), the composition of the two kernel instances into the
@@ -968,15 +975,17 @@ Not proved:
    removal, and last close revalidate the anchor, both sidecars, and the shm
    inode against the identities captured when the generation was opened; a
    replacement fails closed instead of being unlinked.  The anchor filesystem
-   check is `statfs`: macOS requires `MNT_LOCAL`; Linux accepts the known
-   local superblocks, rejects the known network/cluster/FUSE superblocks, and
-   otherwise uses `ST_LOCAL` when the libc exposes it (unknown types are
-   accepted rather than maintaining an exhaustive local whitelist).  The fork
+   check is `statfs`: macOS requires `MNT_LOCAL`; Linux accepts known local
+   superblocks, rejects known network/cluster/FUSE superblocks, and otherwise
+   requires `ST_LOCAL` when the libc exposes it (unknown filesystems fail
+   closed).  This is not a general bind-mount detector.  The fork
    epoch is a plain `volatile` process-global: only the single-threaded
    `pthread_atfork` child handler writes it, and each process reads only its
    own copy, so it introduces no outlined `__atomic_*`/`__aarch64_*` helper.
-   The shared-memory atomic backend and the marker/payload split-read lemma are
-   part of this TCB; no weak-memory refinement is mechanized.
+   The shared-memory atomic backend is part of this TCB; no weak-memory
+   refinement is mechanized.  The generated kernel's cell load is one whole
+   cell observation (a full-width RMW sequence), not a marker/payload split
+   read, so the optional split-read lemma is not used.
 8. **Shared-memory atomic backend** (`include/mpmc/detail/atomics.h`,
    selected only by `src/mpmc_shm.c` with `MPMC_SHM_ATOMICS=1`).  The
    generated kernel is a pure algorithm calling four hooks; the backend is a
@@ -995,10 +1004,11 @@ Not proved:
    LSE (`sysctl`/`getauxval`) before use.  `tools/check_shm_atomics.sh`
    compiles the translation unit and checks the object has the expected
    instruction sequence and no undefined `__atomic_*`/`__sync_*`/libatomic
-   helper.  The header's `kernel_abi` is the top four bits
-   (`MPMC_SHM_KERNEL_ABI_SCHEME`) plus the low 28 bits of a 64-bit FNV-1a
-   hash over the generated kernel digest and the exact queue/descriptor/
-   layout constants; `atomic_abi` is the backend compatibility bitset.  The
+   helper.  The header stores the full 64-bit `kernel_abi64` FNV-1a hash over the
+   generated kernel digest, queue/descriptor/layout constants, prefix version,
+   and header field offsets; the 32-bit `kernel_abi` is a versioned coarse
+   gate.  Attach, reclaim, and remove compare the full value.  `atomic_abi`
+   is the backend compatibility bitset.  The
    canonical inputs and the truncation are documented in `include/mpmc/shm.h`
    and `src/mpmc_shm.c`.  The marker-only pre-check is deliberately **not**
    implemented:

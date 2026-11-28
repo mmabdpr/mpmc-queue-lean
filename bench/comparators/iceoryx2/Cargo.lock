@@ -430,6 +430,7 @@ name = "iox2_bench"
 version = "0.1.0"
 dependencies = [
  "iceoryx2",
+ "libc",
 ]
 
 [[package]]

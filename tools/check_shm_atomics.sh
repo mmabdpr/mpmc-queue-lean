@@ -71,7 +71,7 @@ fi
 
 case "$ARCH" in
   x86_64|amd64)
-    if ! grep -qi 'cmpxchg16b' "$DIS"; then
+    if ! grep -qi 'lock[[:space:]]*cmpxchg16b' "$DIS"; then
       echo "audit: x86-64 cmpxchg16b sequence is missing" >&2
       exit 1
     fi
@@ -89,8 +89,12 @@ case "$ARCH" in
         echo "audit: LSE build is missing the caspal sequence" >&2
         exit 1
       fi
-      echo "audit: found inline caspal"
-      grep 'caspal' "$DIS" | head -3
+      if ! grep -q 'casal' "$DIS"; then
+        echo "audit: LSE build is missing the casal hint sequence" >&2
+        exit 1
+      fi
+      echo "audit: found inline caspal and casal"
+      grep -E 'caspal|casal' "$DIS" | head -4
     else
       if ! grep -q 'ldaxp' "$DIS" || ! grep -q 'stlxp' "$DIS"; then
         echo "audit: baseline arm64 build is missing ldaxp/stlxp" >&2

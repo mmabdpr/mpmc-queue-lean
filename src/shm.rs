@@ -511,6 +511,40 @@ impl Channel {
         }
     }
 
+    /// Explicitly recovers a creator that died after creating the shared
+    /// object but before committing its ownership prefix.
+    ///
+    /// This is the operator escape hatch for the documented pre-prefix
+    /// manual-recovery window.  It succeeds only when the object is owned by
+    /// the effective user, the `.live` record names this channel, and no
+    /// ownership prefix is present; otherwise it fails closed.  A ready or
+    /// authenticated channel is never touched by this call; use
+    /// [`Channel::remove`] for it.  A missing object is treated as success.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoveError`] for an invalid name, a live creator/holder, a
+    /// replaced sidecar, or a corrupt object.
+    pub fn recover(name: &str) -> Result<(), RemoveError> {
+        if !valid_name(name) {
+            return Err(RemoveError::InvalidName);
+        }
+        let c_name = CString::new(name).map_err(|_| RemoveError::InvalidName)?;
+        let mut status: c_int = ffi::status::OK;
+        // SAFETY: `c_name` is a NUL-terminated owned string and `status` is a
+        // valid out-parameter.  The call does not retain either pointer.
+        let returned = unsafe { ffi::mpmc_shm_recover(c_name.as_ptr(), &mut status) };
+        let status = if returned == ffi::status::OK {
+            status
+        } else {
+            returned
+        };
+        match status {
+            ffi::status::OK | ffi::status::NOT_FOUND => Ok(()),
+            other => Err(remove_error(other)),
+        }
+    }
+
     /// Returns the fixed number of slots.
     ///
     /// This is informational; it is fixed at connect time.
@@ -674,7 +708,7 @@ impl Channel {
             owner: ptr::null_mut(),
             slot: 0,
             len: 0,
-            data: ptr::null_mut(),
+            data: ptr::null(),
         };
         // SAFETY: `inner` is live and `raw` is a valid, writable
         // out-parameter.  On success the C function fills `raw` with an
@@ -908,5 +942,21 @@ fn recv_error(status: c_int) -> TryRecvError {
         ffi::status::FORKED => TryRecvError::Forked,
         // `CORRUPT`, `INVALID`, or an unexpected status.
         _ => TryRecvError::Corrupt,
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::mapping_bytes;
+
+    #[test]
+    fn mapping_matches_the_c_and_lean_layout_table() {
+        // Same independently evaluated table as tests/test_shm_core.c.
+        assert_eq!(mapping_bytes(2, 1), Some(71_168));
+        assert_eq!(mapping_bytes(4096, 64), Some(1_643_264));
+        assert_eq!(mapping_bytes(4096, 4096), Some(17_896_192));
+        assert_eq!(mapping_bytes(256, 1_048_576), Some(268_571_392));
+        assert_eq!(mapping_bytes(16_777_216, 1), Some(6_442_521_344));
+        assert_eq!(mapping_bytes(2, 1_073_741_824), Some(2_147_554_560));
     }
 }

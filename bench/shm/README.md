@@ -88,7 +88,7 @@ are loopback-only.
   pub/sub 1P1C only, `RetryUntilDelivered`, safe overflow disabled. It has no
   competing-consumer mode, so there is no 4P4C iceoryx2 row.
 - `bench/comparators/resp_bench.cpp`: hand-written RESP client; Redis
-  `LPUSH`/`BRPOP`, pipelined, bounded in-flight window. 1P1C and 4P4C.
+  `LPUSH`/`RPOP`/`BRPOP`, pipelined, bounded in-flight window. 1P1C and 4P4C.
 - `bench/comparators/nats_bench.cpp`: hand-written NATS text client; core NATS
   queue group, loopback TCP, 1P1C and 4P4C. `max_payload` is raised to 8 MiB
   in the runner's server config. A shared counter bounds in-flight messages.

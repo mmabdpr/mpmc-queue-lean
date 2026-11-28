@@ -11,7 +11,7 @@
  * Redis comparator over a Unix socket, using a small hand-written RESP
  * client (no hiredis, no system install).
  *
- * FIFO semantics: producer LPUSH, consumer BRPOP.  Both sides pipeline
+ * FIFO semantics: producer LPUSH, consumer RPOP/BRPOP.  Both sides pipeline
  * commands; the producer also polls LLEN and stops when the unconsumed list
  * exceeds the declared in-flight window, so Redis memory is bounded even
  * when the producer is faster.
@@ -282,7 +282,7 @@ public:
     return read_reply(&kind, nullptr, value);
   }
 
-  /* LPOP returns a bulk string or nil. */
+  /* RPOP returns a bulk string or nil. */
   bool read_lpop(std::string *value, bool *nil) {
     std::string line;
     if (!read_line(&line) || line.empty() || line[0] != '$') {
@@ -500,7 +500,7 @@ int worker_consumer(const options &opts) {
     std::string request;
     request.reserve(static_cast<std::size_t>(batch) * 32);
     for (u64 i = 0; i < batch; ++i) {
-      append_command(&request, {"LPOP", opts.list});
+      append_command(&request, {"RPOP", opts.list});
     }
     if (!connection.send(request)) {
       ++errors;
@@ -527,7 +527,7 @@ int worker_consumer(const options &opts) {
     }
     if (got < batch) {
       /* Drain anything still queued by the remainder of the batch before
-       * blocking: the LPOP commands already sent may still have returned
+       * blocking: the RPOP commands already sent may still have returned
        * nil because the list was momentarily empty. */
       if (got == 0) {
         std::string brpop;
@@ -1101,7 +1101,7 @@ int run_orchestrator(const options &input) {
                    opts.producers, opts.consumers);
       std::fprintf(file, "  \"payload_bytes\": %llu,\n",
                    static_cast<unsigned long long>(opts.payload));
-      std::fprintf(file, "  \"commands\": \"LPUSH/BRPOP\",\n");
+      std::fprintf(file, "  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
       std::fprintf(file, "  \"window\": %llu,\n",
                    static_cast<unsigned long long>(opts.window));
       std::fprintf(file, "  \"batch\": %llu,\n",

@@ -45,7 +45,7 @@ pub struct mpmc_shm_message {
     pub owner: *mut mpmc_shm,
     pub slot: u64,
     pub len: u64,
-    pub data: *mut u8,
+    pub data: *const u8,
 }
 
 /// 128-bit nonce (`mpmc_shm_nonce`).
@@ -97,6 +97,8 @@ extern "C" {
     pub fn mpmc_shm_close(channel: *mut mpmc_shm);
 
     pub fn mpmc_shm_remove(name: *const c_char, error: *mut c_int) -> c_int;
+
+    pub fn mpmc_shm_recover(name: *const c_char, error: *mut c_int) -> c_int;
 
     pub fn mpmc_shm_send(channel: *mut mpmc_shm, data: *const c_void, len: u64) -> c_int;
 

@@ -211,11 +211,14 @@ site.
 A reservation (`mpmc_shm_ticket`) and a received message (`mpmc_shm_message`)
 are single-use tokens.
 
-- `publish` consumes the ticket on every path, including `TOO_LARGE`,
-  `EXHAUSTED`, and corrupt outcomes.
-- `cancel` consumes the reservation; `release` consumes the message.
-- A wrong-owner or out-of-range token returns `INVALID` without consuming the
-  legitimate token.
+- `publish` consumes a valid current-process ticket on every outcome it
+  accepts, including `TOO_LARGE`, `EXHAUSTED`, and corrupt outcomes.  A
+  wrong-owner, out-of-range, or fork-inherited ticket returns
+  `INVALID`/`FORKED` without consuming the legitimate token.
+- `cancel` and `release` consume a valid current-process token before
+  recycling, even if recycling fails.
+- Received `data` points at immutable published bytes; a C producer must leave
+  every slot byte initialized.
 - A stale in-range token cannot be authenticated; exactly-once disposition is
   a caller precondition.
 - Closing a handle with an outstanding token, or using a handle concurrently
@@ -267,20 +270,23 @@ peer remains live, leaked slots are not reclaimed. After the last participant
 exits, the next `connect` reclaims the stale channel when the persistent anchor
 nonce, `.live` nonce, and frozen ownership prefix authenticate.
 
-**Pre-prefix manual recovery.** A creator that dies after `shm_open` but before
+**Pre-prefix recovery.** A creator that dies after `shm_open` but before
 committing the ownership prefix leaves an unauthenticated object. Automatic
 reclaim deliberately fails closed there: an intent record proves intent, not
-ownership, and two scopes can collide on one shm key. The same applies to a
-replaced anchor or `.live` sidecar. Recovery is manual: stop all participants,
-delete the named shm object and its `.live`/lock sidecars (and reinitialize a
-corrupt anchor), then reconnect. Do not delete a sidecar while a channel using
-it is live.
+ownership, and two scopes can collide on one shm key. Stop all participants
+and call `mpmc_shm_recover(name)` / `Channel::recover(name)`: under the
+namespace and `.live` locks it unlinks only an object owned by the effective
+user whose `.live` record names this channel and which has no ownership prefix.
+It never touches a ready/authenticated generation (use `remove` for that). A
+replaced anchor or sidecar still requires manual cleanup; do not delete a
+sidecar while a channel using it is live.
 
 **Fork.** Inherited handles and tokens are not usable in a child. Operations
 return `FORKED`/`status::forked`/`Error::Forked` and leak any inherited
-reservation. The child must `exec` or `_exit`; it may instead close the
-inherited handle (which only unmaps and closes inherited descriptors) and
-connect again. The child must not pin inherited locks. A stale-epoch close
+reservation. After a multithreaded fork the child must `exec` or `_exit` (only
+async-signal-safe functions are safe there), so it must not connect or close.
+A single-threaded child may instead close the inherited handle (which only
+unmaps and closes inherited descriptors) and connect again. The child must not pin inherited locks. A stale-epoch close
 never releases a slot, performs last-close cleanup, or unlocks `.live`.
 
 ## Performance expectations
@@ -398,7 +404,12 @@ protocol-conforming contract.
   `$HOME/Library/Application Support/mpmc/anchor` on macOS, with the home
   directory resolved from the effective UID. A non-local (network) anchor
   filesystem fails closed.
-- `.live`/lock sidecars live beside the anchor. v1 does not delete sidecars
-  online; sidecar accumulation is bounded by the number of channel names.
-- Cleanup and recovery after an unauthenticated object are manual operator
-  actions. The library never unlinks an object it cannot authenticate.
+- `.live`/lock sidecars live beside the anchor. v1 does not sweep them; the
+  names include the boot identity, so a reboot (or `remove` of an arbitrary
+  name) can leave small sidecar files beside the anchor. They are inert and
+  can be removed manually when no channel uses them.
+- Recovery after a pre-prefix creator death uses the explicit
+  `mpmc_shm_recover`/`Channel::recover` call; it never unlinks an
+  authenticated generation. A replaced anchor or `.live` sidecar still
+  requires manual cleanup. The library never unlinks an object it cannot
+  authenticate.

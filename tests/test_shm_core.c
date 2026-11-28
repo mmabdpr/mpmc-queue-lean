@@ -513,7 +513,17 @@ static void test_creator_crash_points(void) {
       CHECK(ch == NULL);
       CHECK(err == MPMC_SHM_CORRUPT);
       CHECK(object_exists(internal));
-      CHECK(shm_unlink(internal) == 0);
+      mpmc_shm_status recover_status = mpmc_shm_recover(name, &err);
+      CHECK(recover_status == MPMC_SHM_OK);
+      CHECK(err == MPMC_SHM_OK);
+      CHECK(!object_exists(internal));
+      ch = mpmc_shm_connect(name, &cfg, &err);
+      CHECK(ch != NULL);
+      if (ch != NULL) {
+        CHECK(mpmc_shm_send(ch, "recovered", 9) == MPMC_SHM_OK);
+        mpmc_shm_close(ch);
+      }
+      (void)mpmc_shm_remove(name, NULL);
     } else {
       /* Prefix authenticates: reclaim and create a fresh generation. */
       CHECK(exists);
@@ -775,7 +785,56 @@ static void test_abi_gate(void) {
   (void)mpmc_shm_remove(name, NULL);
 }
 
+static void test_layout_golden(void) {
+  struct {
+    uint64_t slots;
+    uint64_t slot_size;
+    uint64_t stride;
+    uint64_t dataq_off;
+    uint64_t freeq_off;
+    uint64_t dataq_bytes;
+    uint64_t freeq_bytes;
+    uint64_t total_bytes;
+  } cases[] = {
+      /* Values independently evaluated from the Lean layout constants:
+       * 4 KiB header, 64 KiB data offset, 2 KiB guards, 384-byte queue
+       * header, 128-byte slot alignment. */
+      {2, 1, 128, 67840, 70528, 640, 640, 71168},
+      {4096, 64, 128, 591872, 1118592, 524672, 524672, 1643264},
+      {4096, 4096, 4096, 16844800, 17371520, 524672, 524672, 17896192},
+      {256, 1048576, 1048576, 268503040, 268538240, 33152, 33152,
+       268571392},
+      {UINT64_C(16777216), 1, 128, UINT64_C(2147551232),
+       UINT64_C(4295037312), UINT64_C(2147484032),
+       UINT64_C(2147484032), UINT64_C(6442521344)},
+      {2, UINT64_C(1073741824), UINT64_C(1073741824),
+       UINT64_C(2147551232), UINT64_C(2147553920), 640, 640,
+       UINT64_C(2147554560)},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    mpmc_shm_test_layout layout;
+    CHECK(mpmc_shm_test_compute_layout(cases[i].slots, cases[i].slot_size,
+                                       &layout) == MPMC_SHM_OK);
+    CHECK(layout.slots == cases[i].slots);
+    CHECK(layout.slot_size == cases[i].slot_size);
+    CHECK(layout.slot_stride == cases[i].stride);
+    CHECK(layout.data_off == UINT64_C(65536));
+    CHECK(layout.dataq_off == cases[i].dataq_off);
+    CHECK(layout.freeq_off == cases[i].freeq_off);
+    CHECK(layout.dataq_bytes == cases[i].dataq_bytes);
+    CHECK(layout.freeq_bytes == cases[i].freeq_bytes);
+    CHECK(layout.total_bytes == cases[i].total_bytes);
+  }
+  mpmc_shm_test_layout ignored;
+  CHECK(mpmc_shm_test_compute_layout(3, 64, &ignored) ==
+        MPMC_SHM_INVALID_CONFIG);
+  CHECK(mpmc_shm_test_compute_layout(2, 0, &ignored) ==
+        MPMC_SHM_INVALID_CONFIG);
+  CHECK(mpmc_shm_test_compute_layout(2, 64, NULL) == MPMC_SHM_INVALID);
+}
+
 int main(void) {
+  test_layout_golden();
   test_two_mappings();
   test_corrupt_descriptor();
   test_manual_recovery_prefix();

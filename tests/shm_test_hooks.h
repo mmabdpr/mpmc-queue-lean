@@ -77,6 +77,23 @@ void mpmc_shm_test_arm_shm_open_eexist(int on);
 /* Force the Linux prefix/remainder posix_fallocate calls to report ENOSPC. */
 void mpmc_shm_test_arm_fallocate_failure(int on);
 
+/* Expose the production layout arithmetic for the golden layout table. */
+typedef struct mpmc_shm_test_layout {
+  uint64_t slots;
+  uint64_t slot_size;
+  uint64_t slot_stride;
+  uint64_t data_off;
+  uint64_t dataq_off;
+  uint64_t freeq_off;
+  uint64_t dataq_bytes;
+  uint64_t freeq_bytes;
+  uint64_t total_bytes;
+} mpmc_shm_test_layout;
+
+mpmc_shm_status mpmc_shm_test_compute_layout(uint64_t slots,
+                                             uint64_t slot_size,
+                                             mpmc_shm_test_layout *out);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

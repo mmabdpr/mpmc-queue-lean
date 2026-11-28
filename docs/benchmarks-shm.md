@@ -49,7 +49,7 @@ The runner was invoked as `tools/bench_shm.sh` with `REPS=5`, `WARMUP=1`,
   affinity on Apple Silicon. Linux would use `sched_setaffinity`. Each JSON
   record carries the participant process count (2 for 1P1C, 8 for 4P4C, plus
   the orchestrator) and the placement string; the worker logs repeat it.
-- Redis uses `LPUSH`/`BRPOP` (with pipelined `LPOP` while data is available)
+- Redis uses `LPUSH`/`BRPOP` (with pipelined `RPOP` while data is available)
   over a Unix socket; persistence is disabled. NATS uses core NATS with a
   queue group over loopback TCP and `max_payload: 8388608`. Both bound
   in-flight messages (Redis `LLEN` window; NATS shared publish/receive
@@ -184,7 +184,7 @@ confidence-bounded and do not satisfy the preregistered gate.
 6. **No CPU accounting.** CPU-seconds per message, broker/driver CPU, and
    full placement distributions were not captured. Only participant count and
    QoS/affinity text are recorded.
-7. **Redis semantics.** Consumers use pipelined `LPOP` while the list has data
+7. **Redis semantics.** Consumers use pipelined `RPOP` while the list has data
    and `BRPOP` when it is empty. This is still FIFO `LPUSH`/`BRPOP`, but it is
    not the same as a single blocking `BRPOP` per message; the pipeline is what
    pushes a single connection above its ~12 k/s unpipelined round-trip rate.

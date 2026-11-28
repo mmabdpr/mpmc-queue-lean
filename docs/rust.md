@@ -227,7 +227,9 @@ message is published. `try_send` always copies once and is non-blocking.
 
 A channel is ephemeral across a gap with no live handles. The last clean
 `Drop` attempts to unlink the object; the next `connect` reclaims a crashed
-object when its ownership prefix authenticates. `Channel::remove(name)` marks
+object when its ownership prefix authenticates. `Channel::recover(name)` is the
+explicit call for a creator that died before that prefix commit; it never
+removes an authenticated generation. `Channel::remove(name)` marks
 retirement; it also unlinks when no live handle remains. A missing name is
 treated as success.
 
@@ -238,10 +240,11 @@ then retirement), not a joint snapshot, and is not terminal. A final drain
 requires producer quiescence.
 
 A handle inherited across `fork` is unusable in the child. Operations return
-`Forked` and leak an inherited reservation. The child must `exec` or `_exit`,
-or close the inherited handle (which only unmaps and closes inherited
-descriptors) and connect again. Inherited descriptors pin the `.live` lock
-until then.
+`Forked` and leak an inherited reservation. After a multithreaded fork the
+child must `exec` or `_exit`: connect and destruction are not
+async-signal-safe there. A single-threaded child may instead close the
+inherited handle (which only unmaps and closes inherited descriptors) and
+connect again. Inherited descriptors pin the `.live` lock until then.
 
 ### Errors
 

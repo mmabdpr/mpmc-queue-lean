@@ -28,6 +28,18 @@ use std::time::Instant;
 const HEADER: usize = 16;
 const TAG: u32 = 0x4d504d43;
 
+/* Match the mpmc harness's best-effort macOS placement so the comparison
+ * does not depend on which side happened to land on a performance core. */
+fn apply_placement() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(
+            libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+            0,
+        );
+    }
+}
+
 struct Options {
     mode: String,
     role: String,
@@ -201,17 +213,25 @@ fn verify_message(
     &payload[HEADER..] == pattern
 }
 
-fn spin_receive(
+fn receive_verified(
     subscriber: &iceoryx2::port::subscriber::Subscriber<iceoryx2::service::ipc::Service, [u8], ()>,
-) -> Result<Vec<u8>, Box<dyn Error>> {
+    expected_producer: u32,
+    expected_sequence: u64,
+    pattern: &[u8],
+) -> Result<(), Box<dyn Error>> {
     loop {
         if let Some(sample) = subscriber.receive()? {
-            return Ok(sample.payload().to_vec());
+            if !verify_message(sample.payload(), expected_producer, expected_sequence, pattern) {
+                return Err(format!("payload mismatch at {expected_sequence}").into());
+            }
+            return Ok(());
         }
+        std::hint::spin_loop();
     }
 }
 
 fn run_throughput_publisher(opts: &Options) -> Result<(), Box<dyn Error>> {
+    apply_placement();
     let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
     let service = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
     let publisher = publisher_for(&service, opts.payload)?;
@@ -230,6 +250,7 @@ fn run_throughput_publisher(opts: &Options) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_throughput_subscriber(opts: &Options) -> Result<(), Box<dyn Error>> {
+    apply_placement();
     let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
     let service = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
     let subscriber = service.subscriber_builder().buffer_size(opts.buffer).create()?;
@@ -240,8 +261,7 @@ fn run_throughput_subscriber(opts: &Options) -> Result<(), Box<dyn Error>> {
     std::io::stdin().read_line(&mut line)?;
     println!("ARMED");
     std::io::stdout().flush()?;
-    let mut first_receive = None;
-    let mut last_receive = Instant::now();
+    let mut start = None;
     let mut count = 0u64;
     while count < opts.count {
         match subscriber.receive()? {
@@ -249,23 +269,22 @@ fn run_throughput_subscriber(opts: &Options) -> Result<(), Box<dyn Error>> {
                 if !verify_message(sample.payload(), 0, count, &pattern) {
                     return Err(format!("payload mismatch at {count}").into());
                 }
-                if first_receive.is_none() {
-                    first_receive = Some(Instant::now());
+                if start.is_none() {
+                    start = Some(Instant::now());
                 }
-                last_receive = Instant::now();
                 count += 1;
             }
             None => std::hint::spin_loop(),
         }
     }
-    let elapsed = last_receive
-        .duration_since(first_receive.unwrap_or(last_receive));
+    let elapsed = start.map(|s| s.elapsed()).unwrap_or_default();
     println!("DONE {} {} {}", now_nanos(), elapsed.as_nanos(), count);
     std::io::stdout().flush()?;
     Ok(())
 }
 
 fn run_latency_pong(opts: &Options) -> Result<(), Box<dyn Error>> {
+    apply_placement();
     let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
     let request = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
     let ack = create_service(&node, &opts.ack_service, opts.payload, opts.buffer)?;
@@ -283,16 +302,14 @@ fn run_latency_pong(opts: &Options) -> Result<(), Box<dyn Error>> {
     std::io::stdout().flush()?;
     let total = (opts.warmup_batches + opts.batches) * opts.batch;
     for expected in 0..total {
-        let payload = spin_receive(&request_subscriber)?;
-        if !verify_message(&payload, 0, expected, &pattern) {
-            return Err(format!("request mismatch at {expected}").into());
-        }
+        receive_verified(&request_subscriber, 0, expected, &pattern)?;
         write_message(&ack_publisher, opts.payload, 1, expected, &pattern)?;
     }
     Ok(())
 }
 
 fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
+    apply_placement();
     let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
     let request = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
     let ack = create_service(&node, &opts.ack_service, opts.payload, opts.buffer)?;
@@ -318,10 +335,7 @@ fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
             sequence += 1;
         }
         for i in 0..opts.batch {
-            let payload = spin_receive(&ack_subscriber)?;
-            if !verify_message(&payload, 1, base + i, &pattern) {
-                return Err(format!("ack mismatch at {}", base + i).into());
-            }
+            receive_verified(&ack_subscriber, 1, base + i, &pattern)?;
         }
     }
     let elapsed = measured_start
@@ -431,7 +445,7 @@ fn run_throughput_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
     // elapsed spans count-1 delivery intervals (first to last sample)
     let rate = (count.saturating_sub(1)) as f64 / seconds;
     println!(
-        "summary iceoryx2 1P/1C payload {} B: {:.2} M msg/s, {:.2} GiB/s, {:.1} ns/msg",
+        "summary iceoryx2 1P/1C payload {} B: {:.6} M msg/s, {:.6} GiB/s, {:.6} ns/msg",
         opts.payload,
         rate / 1e6,
         rate * opts.payload as f64 / 1073741824.0,

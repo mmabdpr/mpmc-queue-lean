@@ -1,6 +1,6 @@
 # Shared-memory multi-process design
 
-Status: revision 9, design for review. Local branch `dev/shm-multiprocess`; nothing pushed.
+Status: revision 9.1, implemented for review. Local branch `dev/shm-multiprocess`; nothing pushed.
 
 **User decision (fixed):** keep the safe Rust `connect` API under an explicit
 same-UID, protocol-conforming-participant contract. Do not require callers to
@@ -308,7 +308,7 @@ without an ABI change.
 
 ```
 +0                         channel header (4096 bytes)
-|  magic, version, abi, kernel_abi, mode_flags, header_bytes, total_bytes,
+|  magic, version, abi, kernel_abi, kernel_abi64, mode_flags, header_bytes, total_bytes,
 |  slots, slot_size, slot_stride, data_off, dataq_off, freeq_off,
 |  generation[2], anchor_nonce[2], live_nonce[2], atomic_abi,
 |  name_len, name[200], creator_epoch, removed
@@ -380,8 +380,11 @@ without an ABI change.
   by the creator under EX before `shm_open`; `state=creating` is diagnostic
   only and **never authorizes an unlink**, because it proves intent, not
   ownership. The name hash identifies the intended public name; the nonce is
-  stored in the header. The creator advances the state on commit/rollback;
-  readers tolerate a short/zero record by retrying under `LOCK_SH`.
+  stored in the header. The record is written once before `shm_open` and is
+  never rewritten while that generation is named, so a crash cannot leave a
+  checksum-invalid authoritative record after the prefix commits. The state
+  remains diagnostic; readers tolerate a short/zero record by retrying under
+  `LOCK_SH`.
 
 ### Persistent coordination anchor
 
@@ -483,7 +486,7 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
    Never initialize a pre-existing object. Track `created_by_us` and roll back
    only an object this call successfully created.
 6. Create: under namespace EX and `.live` EX, write the `.live` diagnostic
-   record (`state=creating`, public-name hash, fresh nonce) **before**
+   record (`state=creating`, public-name hash, fresh nonce) **once, before**
    `shm_open(O_CREAT|O_EXCL)`; `ftruncate` once. On Linux, reserve the prefix
    page **through the fd** with `posix_fallocate(fd, 0, 4096)` before touching
    any mapping, so a full `/dev/shm` returns `NoSpace` instead of SIGBUS; map
@@ -491,11 +494,13 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
    (`posix_fallocate(fd, 4096, total-4096)`); on a failure, unlink/rollback.
    On macOS the mapping is sparse; a prefix-page touch can SIGBUS on a full
    backing store, which is a pre-prefix manual-recovery case. Initialize; seed
-   free queue with kernel pushes; magic last. On any rollback or failed create,
-   advance the diagnostic state; on commit, clear it and downgrade EX→SH. A
-   crash after the prefix is committed but before magic is automatically
-   reclaimable; a crash after `shm_open` but before the prefix is manual
-   recovery. An intent record never authorizes unlinking.
+   free queue with kernel pushes; magic last. On commit, downgrade EX→SH
+   without rewriting the record; on rollback or failed create, leave the
+   record for the next creator to overwrite. A crash after the prefix is
+   committed but before magic is automatically reclaimable; a crash after
+   `shm_open` but before the prefix is recovered by the explicit
+   `mpmc_shm_recover` call. An intent record never authorizes an automatic
+   unlink.
 7. Commit: EX→SH under namespace lock; release. Any failure before commit
    rolls back the new shm.
 8. macOS cannot `read`/`pread` a shm fd; map the 4096-byte header after

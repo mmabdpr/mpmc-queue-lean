@@ -302,27 +302,18 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
 
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
                                     uint64_t desired, int order) {
-  uint32_t status;
-  uint64_t previous;
-  __asm__ __volatile__("1:\n\t"
-                       "ldaxr %[previous], [%[ptr]]\n\t"
-                       "cmp %[previous], %[expected]\n\t"
-                       "b.ne 2f\n\t"
-                       "stlxr %w[status], %[desired], [%[ptr]]\n\t"
-                       "cbnz %w[status], 1b\n\t"
-                       "mov %w[status], #1\n\t"
-                       "b 3f\n\t"
-                       "2:\n\t"
-                       "clrex\n\t"
-                       "mov %w[status], #0\n\t"
-                       "3:\n\t"
-                       "dmb ish\n\t"
-                       : [previous] "=&r"(previous), [status] "=&r"(status)
-                       : [ptr] "r"(p), [expected] "r"(expected),
-                         [desired] "r"(desired)
+  /* LSE has a single-instruction 64-bit compare-and-swap.  Using it instead
+   * of an LDXR/STXR loop keeps the hint CAS out of the exclusive-reservation
+   * granule interference that affects the baseline path. */
+  uint64_t observed = expected;
+  __asm__ __volatile__("casal %[observed], %[desired], [%[ptr]]"
+                       : [observed] "+r"(observed)
+                       : [ptr] "r"(p), [desired] "r"(desired)
                        : "cc", "memory");
-  (void)order;
-  return status;
+  if (order == __ATOMIC_SEQ_CST) {
+    __asm__ __volatile__("dmb ish" ::: "memory");
+  }
+  return observed == expected ? 1 : 0;
 }
 
 #elif defined(MPMC_ATOMIC_BACKEND_ARM64_BASELINE)
@@ -404,27 +395,18 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
 
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
                                     uint64_t desired, int order) {
-  uint32_t status;
-  uint64_t previous;
-  __asm__ __volatile__("1:\n\t"
-                       "ldaxr %[previous], [%[ptr]]\n\t"
-                       "cmp %[previous], %[expected]\n\t"
-                       "b.ne 2f\n\t"
-                       "stlxr %w[status], %[desired], [%[ptr]]\n\t"
-                       "cbnz %w[status], 1b\n\t"
-                       "mov %w[status], #1\n\t"
-                       "b 3f\n\t"
-                       "2:\n\t"
-                       "clrex\n\t"
-                       "mov %w[status], #0\n\t"
-                       "3:\n\t"
-                       "dmb ish\n\t"
-                       : [previous] "=&r"(previous), [status] "=&r"(status)
-                       : [ptr] "r"(p), [expected] "r"(expected),
-                         [desired] "r"(desired)
+  /* LSE has a single-instruction 64-bit compare-and-swap.  Using it instead
+   * of an LDXR/STXR loop keeps the hint CAS out of the exclusive-reservation
+   * granule interference that affects the baseline path. */
+  uint64_t observed = expected;
+  __asm__ __volatile__("casal %[observed], %[desired], [%[ptr]]"
+                       : [observed] "+r"(observed)
+                       : [ptr] "r"(p), [desired] "r"(desired)
                        : "cc", "memory");
-  (void)order;
-  return status;
+  if (order == __ATOMIC_SEQ_CST) {
+    __asm__ __volatile__("dmb ish" ::: "memory");
+  }
+  return observed == expected ? 1 : 0;
 }
 
 #endif /* backend */

@@ -78,9 +78,11 @@
  * may still publish, and a later receive can still observe it.
  *
  * Fork: inherited handles and tokens are not usable in a child.  Their
- * operations return MPMC_SHM_FORKED and leak any inherited reservation; the
- * child should close the inherited handle (which only unmaps and closes
- * inherited descriptors) and connect again, or exec/_exit.
+ * operations return MPMC_SHM_FORKED and leak any inherited reservation.  A
+ * multithreaded parent's child must exec or _exit; only async-signal-safe
+ * functions are safe there, so do not connect or close.  A single-threaded
+ * child may close the inherited handle (which only unmaps and closes inherited
+ * descriptors) and connect again.
  *
  * `mpmc_shm_close` and `mpmc_shm_remove` are safe to call concurrently only
  * when no other call uses the same handle.  Removal with any live holder
@@ -109,14 +111,16 @@ extern "C" {
 /*
  * Channel ABI fingerprint.
  *
- * A channel header carries two compatibility values:
+ * A channel header carries three compatibility values:
  *
  *   kernel_abi (32 bits): a versioned truncation of a 64-bit FNV-1a hash
  *     over the exact generated kernel text digest and the queue/descriptor
  *     layout constants.  The top four bits are MPMC_SHM_KERNEL_ABI_SCHEME;
- *     the low 28 bits are the hash.  The truncation is a version gate, not
- *     the only check: attach also revalidates every layout field and queue
- *     header exactly.
+ *     the low 28 bits are the hash.  This is a coarse version gate.
+ *
+ *   kernel_abi64 (64 bits): the untruncated hash above, stored and compared
+ *     in full by attach, reclaim, and remove.  A collision in the 28-bit
+ *     value cannot admit a different kernel/layout.
  *
  *   atomic_abi (64 bits): a bitset of single-copy-atomic, lock-free 16-byte
  *     backends.  A creator stores its backend bit(s); an attacher requires
@@ -190,12 +194,14 @@ typedef struct mpmc_shm_ticket {
   uint64_t slot;
 } mpmc_shm_ticket;
 
-/* A single-use received message.  data is non-NULL, including len == 0. */
+/* A single-use received message.  data is non-NULL, including len == 0, and
+ * points at immutable published bytes.  The slot remains initialized for the
+ * channel lifetime; a producer must not leave indeterminate bytes in it. */
 typedef struct mpmc_shm_message {
   mpmc_shm *owner;
   uint64_t slot;
   uint64_t len;
-  uint8_t *data;
+  const uint8_t *data;
 } mpmc_shm_message;
 
 /*
@@ -223,6 +229,18 @@ void mpmc_shm_close(mpmc_shm *channel);
  */
 mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
 
+/*
+ * Explicit recovery for a creator that died after creating the shm object but
+ * before committing the ownership prefix.  It succeeds only under the
+ * namespace and .live locks when the object is owned by the effective user,
+ * the .live record names this channel, and no prefix magic is present; it
+ * then unlinks the pre-prefix object.  A ready/authenticated generation is
+ * never touched by this call (use mpmc_shm_remove).  Missing object:
+ * NOT_FOUND.  A live creator or holder: BUSY.  No cross-scope unlink is
+ * authorized by the diagnostic record.
+ */
+mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error);
+
 /* Copy `len` bytes into a reserved slot and publish it.  NULL/0 is valid. */
 mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
                               uint64_t len);
@@ -237,24 +255,29 @@ mpmc_shm_status mpmc_shm_try_reserve(mpmc_shm *channel, void **buffer,
                                      mpmc_shm_ticket *ticket);
 
 /*
- * Publish a reservation.  Consumes the ticket on every path, including
- * TOO_LARGE, EXHAUSTED, FULL and corrupt outcomes.  A too-large length
- * attempts to recycle the slot; if recycling fails the slot leaks.
+ * Publish a reservation.  A valid current-process ticket is consumed on
+ * every outcome this call accepts, including TOO_LARGE, EXHAUSTED, FULL and
+ * corrupt outcomes.  A wrong-owner, out-of-range, or fork-inherited ticket
+ * returns INVALID/FORKED without consuming it.  A too-large length attempts
+ * to recycle the slot; if recycling fails the slot leaks.
  */
 mpmc_shm_status mpmc_shm_publish(mpmc_shm *channel, mpmc_shm_ticket *ticket,
                                  uint64_t len);
 
-/* Return a reservation to the free queue.  Consumes the ticket on success. */
+/* Return a reservation to the free queue.  A valid current-process ticket is
+ * consumed before recycling; if recycling fails the slot leaks and the ticket
+ * is still consumed. */
 mpmc_shm_status mpmc_shm_cancel(mpmc_shm *channel, mpmc_shm_ticket *ticket);
 
 /*
  * Receive the next published message in publication order.  On success writes
- * a non-NULL data pointer; release it exactly once.  On failure the message
- * is not modified.
+ * a non-NULL pointer to immutable bytes; release it exactly once.  On failure
+ * the message is not modified.  Published bytes are read-only until release.
  */
 mpmc_shm_status mpmc_shm_try_recv(mpmc_shm *channel, mpmc_shm_message *message);
 
-/* Return a received message's slot to the free queue.  Consumes the token. */
+/* Return a received message's slot to the free queue.  A valid current-process
+ * token is consumed before recycling; failure may leak the slot. */
 mpmc_shm_status mpmc_shm_release(mpmc_shm *channel, mpmc_shm_message *message);
 
 /* Informational getters.  They return zero for a NULL handle. */

@@ -315,17 +315,26 @@ run_kernel() {
 
 run_iox2_throughput() {
   local payload="$1" count="$2" buffer="$3" reps="$4"
-  local i
-  for i in $(seq 1 "$reps"); do
-    run_cmd "iox2-thr-1p1c-${payload}B-r${i}" "$DEPS/iox2-run" \
+  local i failed=0
+  # One discarded warmup run, matching the mpmc harness's warmup runs.
+  if ! run_cmd "iox2-thr-1p1c-${payload}B-warmup" "$DEPS/iox2-run" \
       "$BUILD/iox2_bench" --mode throughput --payload "$payload" \
       --count "$count" --buffer "$buffer" \
-      --service "ioxb${payload}x${i}x$$" || true
+      --service "ioxb${payload}xwarmx$$"; then
+    failed=$((failed + 1))
+  fi
+  for i in $(seq 1 "$reps"); do
+    if ! run_cmd "iox2-thr-1p1c-${payload}B-r${i}" "$DEPS/iox2-run" \
+        "$BUILD/iox2_bench" --mode throughput --payload "$payload" \
+        --count "$count" --buffer "$buffer" \
+        --service "ioxb${payload}x${i}x$$"; then
+      failed=$((failed + 1))
+    fi
   done
   python3 - "$LOGS" "$OUT/iox2-thr-1p1c-${payload}B.json" \
-    "iceoryx2" "$payload" "$buffer" "$reps" <<'PY' || true
+    "iceoryx2" "$payload" "$buffer" "$reps" "$failed" <<'PY' || return 1
 import glob, json, re, statistics, sys
-logs, out, impl, payload, buffer, reps = sys.argv[1:7]
+logs, out, impl, payload, buffer, reps, failed = sys.argv[1:8]
 pattern = f"{logs}/iox2-thr-1p1c-{payload}B-r*.log"
 values = []
 for path in sorted(glob.glob(pattern)):
@@ -333,7 +342,17 @@ for path in sorted(glob.glob(pattern)):
     m = re.search(r"([0-9.]+) M msg/s, ([0-9.]+) GiB/s, ([0-9.]+) ns/msg", text)
     if m:
         values.append(float(m.group(1)) * 1e6)
+failed = int(failed) + (int(reps) - len(values))
 if not values:
+    json.dump({
+        "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "throughput",
+        "producers": 1, "consumers": 1, "payload_bytes": int(payload),
+        "buffer": int(buffer), "reps": int(reps), "runs": [],
+        "summary": {"msg_per_s_median": 0, "msg_per_s_min": 0,
+                    "msg_per_s_max": 0, "gib_per_s_median": 0,
+                    "ns_per_message_median": 0, "measured_runs": 0,
+                    "failed_runs": int(failed)},
+    }, open(out, "w"))
     sys.exit(1)
 med = statistics.median(values)
 json.dump({
@@ -345,25 +364,26 @@ json.dump({
                 "msg_per_s_min": min(values), "msg_per_s_max": max(values),
                 "gib_per_s_median": med * int(payload) / 1073741824.0,
                 "ns_per_message_median": 1e9 / med if med else 0,
-                "measured_runs": len(values), "failed_runs": 0},
+                "measured_runs": len(values), "failed_runs": int(failed)},
 }, open(out, "w"))
 PY
 }
 
 run_iox2_latency() {
   local payload="$1" batches="$2" buffer="$3" reps="$4"
-  local i
+  local i failed=0
   for i in $(seq 1 "$reps"); do
-    run_cmd "iox2-lat-1p1c-${payload}B-r${i}" "$DEPS/iox2-run" \
-      "$BUILD/iox2_bench" --mode latency --payload "$payload" --batch 1 \
-      --batches "$batches" --warmup-batches 100 --buffer "$buffer" \
-      --service "ioxl${payload}x${i}x$$" --ack-service "ioxa${payload}x${i}x$$" \
-      || true
+    if ! run_cmd "iox2-lat-1p1c-${payload}B-r${i}" "$DEPS/iox2-run" \
+        "$BUILD/iox2_bench" --mode latency --payload "$payload" --batch 1 \
+        --batches "$batches" --warmup-batches 100 --buffer "$buffer" \
+        --service "ioxl${payload}x${i}x$$" --ack-service "ioxa${payload}x${i}x$$"; then
+      failed=$((failed + 1))
+    fi
   done
   python3 - "$LOGS" "$OUT/iox2-lat-1p1c-${payload}B.json" \
-    "iceoryx2" "$payload" "$reps" <<'PY' || true
+    "iceoryx2" "$payload" "$reps" "$failed" <<'PY' || return 1
 import glob, json, re, statistics, sys
-logs, out, impl, payload, reps = sys.argv[1:6]
+logs, out, impl, payload, reps, failed = sys.argv[1:7]
 pattern = f"{logs}/iox2-lat-1p1c-{payload}B-r*.log"
 values = []
 for path in sorted(glob.glob(pattern)):
@@ -371,7 +391,16 @@ for path in sorted(glob.glob(pattern)):
     m = re.search(r"half-RTT ([0-9.]+) ns", text)
     if m:
         values.append(float(m.group(1)))
+failed = int(failed) + (int(reps) - len(values))
 if not values:
+    json.dump({
+        "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "latency",
+        "producers": 1, "consumers": 1, "payload_bytes": int(payload),
+        "batch": 1, "reps": int(reps), "runs": [],
+        "summary": {"half_rtt_ns_median": 0, "half_rtt_ns_min": 0,
+                    "half_rtt_ns_max": 0, "measured_runs": 0,
+                    "failed_runs": int(failed)},
+    }, open(out, "w"))
     sys.exit(1)
 med = statistics.median(values)
 json.dump({
@@ -381,7 +410,7 @@ json.dump({
     "runs": [{"ok": True, "warmup": False, "half_rtt_ns": v} for v in values],
     "summary": {"half_rtt_ns_median": med, "half_rtt_ns_min": min(values),
                 "half_rtt_ns_max": max(values),
-                "measured_runs": len(values), "failed_runs": 0},
+                "measured_runs": len(values), "failed_runs": int(failed)},
 }, open(out, "w"))
 PY
 }
@@ -449,12 +478,12 @@ main() {
   if [[ "$SKIP_IOX2" != 1 && -x "$BUILD/iox2_bench" ]]; then
     mkdir -p "$DEPS/iox2-run"
     # Throttle to a reasonable pilot count; 1 MiB is bandwidth-bound.
-    run_iox2_throughput 64 1000000 4096 "$REPS" || true
-    run_iox2_throughput 4096 500000 4096 "$REPS" || true
-    run_iox2_throughput 1048576 20000 256 "$REPS" || true
-    run_iox2_latency 64 100000 8 "$REPS" || true
-    run_iox2_latency 4096 50000 8 "$REPS" || true
-    run_iox2_latency 1048576 1000 4 "$REPS" || true
+    run_iox2_throughput 64 1000000 4096 "$REPS"
+    run_iox2_throughput 4096 500000 4096 "$REPS"
+    run_iox2_throughput 1048576 20000 256 "$REPS"
+    run_iox2_latency 64 100000 8 "$REPS"
+    run_iox2_latency 4096 50000 8 "$REPS"
+    run_iox2_latency 1048576 1000 4 "$REPS"
   fi
 
   if [[ "$SKIP_REDIS" != 1 && -n "${REDIS_PID:-}" ]]; then

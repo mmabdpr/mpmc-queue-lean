@@ -213,6 +213,7 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
                            mpmc_shm_status *error);
 void      mpmc_shm_close(mpmc_shm *channel);
 mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
+mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error);
 
 mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
                               uint64_t len);
@@ -268,7 +269,7 @@ namespace mpmc::shm {
 enum class status : int;  // mirrors mpmc_shm_status
 enum class peers : std::uint32_t { none, same_uid };
 
-struct config { std::uint64_t slots; std::uint64_t slot_size; peers peers; };
+struct config { std::uint64_t slots; std::uint64_t slot_size; peers trust; };
 struct nonce { std::uint64_t lo; std::uint64_t hi; };
 
 class error : public std::runtime_error { status code() const noexcept; };
@@ -312,14 +313,14 @@ and `try_recv` return `status` and do not throw; `send_with` cancels on an
 exception and throws `std::length_error` if the callback returns more than the
 capacity. A channel must outlive its messages. Calling `try_recv(out)` while
 `out` already owns a message returns `invalid` without modifying `out`. A
-debug build aborts on close with a live message; release builds use the same
+aborts on close with a live message in every build; release builds use the same
 documented precondition.
 
 ### Rust
 
 The safe wrapper is `mpmc_lean::shm`: `Config::new(slots, slot_size)` plus
 `trust_peers(Peers::SameUid)`, `Channel::connect`, `try_send`, `send_with`,
-`try_recv`, and `Channel::remove`. `Message` dereferences to `[u8]` and
+`try_recv`, `Channel::remove`, and `Channel::recover`. `Message` dereferences to `[u8]` and
 releases its slot on `Drop`; `send_with` takes
 `FnOnce(&mut [u8]) -> (usize, T)` and returns `Result<T, TrySendError>`. See
 [`rust.md`](rust.md) for the Rust API and [`shared-memory.md`](shared-memory.md)
@@ -358,8 +359,11 @@ C and C++ use the same numeric statuses (`mpmc_shm_status` /
 ### Token rules
 
 - A `mpmc_shm_ticket` is a single-use writable reservation. `publish` consumes
-  it on every path, including `TOO_LARGE` and `EXHAUSTED`; `cancel` consumes it.
-- A `mpmc_shm_message` is a single-use received message. `release` consumes it
+  a valid current-process ticket on every accepted outcome, including
+  `TOO_LARGE` and `EXHAUSTED`; `INVALID`/`FORKED` preserve it. `cancel`
+  consumes it before recycling.
+- A `mpmc_shm_message` is a single-use received message with immutable data.
+  `release` consumes it
   and nulls `owner`/`data`. `message.data` is non-NULL even when `len == 0`.
 - A wrong-owner or out-of-range token returns `INVALID` and does not consume
   the legitimate token. A stale in-range token cannot be detected; exactly-once
