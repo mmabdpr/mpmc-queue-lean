@@ -1,8 +1,14 @@
 # API
 
-One header: `#include "mpmc.h"`. The implementation is header-only for C and
-C++; the same four symbols are also exported by the static or shared library
-for FFI.
+The in-process queue uses one header: `#include "mpmc.h"`. Its implementation
+is header-only for C and C++; the same four queue symbols are also exported by
+the static or shared library for FFI.
+
+The shared-memory channel is a separate API with two headers:
+`#include "mpmc/shm.h"` for C and `#include "mpmc/shm.hpp"` for C++. Its
+implementation is compiled into `libmpmc`, so link the library even when you
+use the C++ wrapper. See [`shared-memory.md`](shared-memory.md) for the user
+guide, lifecycle, trust contract, and platform rules.
 
 ## C
 
@@ -163,12 +169,219 @@ same C ABI and generated kernel and exposes `mpmc_lean::Queue` with safe,
 non-blocking `push`/`pop` methods. The raw FFI pointer is private. See
 `docs/rust.md` for the API, platform support, and the proof/TCB boundary.
 
+## Shared memory
+
+A named, same-machine, multi-process channel. A channel is a bounded MPMC FIFO
+of fixed-size slots; receive reads in place, and a reservation sends without
+the intermediate copy. There is no broker or daemon. The hot path does not
+allocate, lock, block, or make an explicit syscall. The complete user guide,
+including lifecycle, crash recovery, security, and platform caveats, is
+[`shared-memory.md`](shared-memory.md).
+
+The shared-memory layer is tested and audited, not proved. See
+[`proof.md`](proof.md) section 9. It uses its own inline 16-byte atomic
+backend; the in-process `__atomic` and libatomic notes above do not apply to
+the channel.
+
+### C
+
+```c
+#define MPMC_SHM_NAME_MAX 200u
+
+typedef struct mpmc_shm_config {
+  uint32_t size;      /* versioned: sizeof(mpmc_shm_config) */
+  uint32_t peers;     /* MPMC_SHM_PEERS_SAME_UID */
+  uint64_t slots;     /* power of two, 2 .. 2^24 */
+  uint64_t slot_size; /* 1 .. 1 GiB */
+} mpmc_shm_config;
+
+typedef struct mpmc_shm_ticket {
+  mpmc_shm *owner;
+  uint64_t slot;
+} mpmc_shm_ticket;
+
+typedef struct mpmc_shm_message {
+  mpmc_shm *owner;
+  uint64_t slot;
+  uint64_t len;
+  uint8_t *data;
+} mpmc_shm_message;
+
+typedef struct mpmc_shm_nonce { uint64_t lo, hi; } mpmc_shm_nonce;
+
+mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
+                           mpmc_shm_status *error);
+void      mpmc_shm_close(mpmc_shm *channel);
+mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
+
+mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
+                              uint64_t len);
+mpmc_shm_status mpmc_shm_try_reserve(mpmc_shm *channel, void **buffer,
+                                     uint64_t *capacity,
+                                     mpmc_shm_ticket *ticket);
+mpmc_shm_status mpmc_shm_publish(mpmc_shm *channel, mpmc_shm_ticket *ticket,
+                                 uint64_t len);
+mpmc_shm_status mpmc_shm_cancel(mpmc_shm *channel, mpmc_shm_ticket *ticket);
+mpmc_shm_status mpmc_shm_try_recv(mpmc_shm *channel, mpmc_shm_message *message);
+mpmc_shm_status mpmc_shm_release(mpmc_shm *channel, mpmc_shm_message *message);
+
+uint64_t      mpmc_shm_capacity(const mpmc_shm *channel);
+uint64_t      mpmc_shm_slot_size(const mpmc_shm *channel);
+mpmc_shm_nonce mpmc_shm_generation(const mpmc_shm *channel);
+uint32_t      mpmc_shm_kernel_abi(void);
+uint64_t      mpmc_shm_kernel_abi64(void);
+uint64_t      mpmc_shm_atomic_abi(void);
+const char   *mpmc_shm_strerror(mpmc_shm_status status);
+```
+
+```c
+mpmc_shm_config cfg = {
+  .size = sizeof(cfg), .slots = 4096, .slot_size = 64,
+  .peers = MPMC_SHM_PEERS_SAME_UID
+};
+mpmc_shm_status err;
+mpmc_shm *ch = mpmc_shm_connect("feed", &cfg, &err);
+if (!ch) { fprintf(stderr, "%s\n", mpmc_shm_strerror(err)); return 1; }
+
+if (mpmc_shm_send(ch, "hello", 5) != MPMC_SHM_OK) { /* ... */ }
+
+mpmc_shm_message msg;
+while (mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_OK) {
+  consume(msg.data, msg.len); /* read in place; data is non-NULL */
+  mpmc_shm_release(ch, &msg); /* consumes the token */
+}
+mpmc_shm_close(ch);
+(void)mpmc_shm_remove("feed", NULL);
+```
+
+`MPMC_SHM_PEERS_SAME_UID` is required; `MPMC_SHM_PEERS_NONE` returns
+`TRUST_NOT_DECLARED`. `mpmc_shm_send` with `NULL`/`0` is a valid empty
+message; `NULL` with a nonzero length is `INVALID`. `mpmc_shm_try_recv`
+leaves the message untouched on failure. The C getters and
+`mpmc_shm_kernel_abi()`/`mpmc_shm_atomic_abi()` are informational and
+deterministic for a build.
+
+### C++
+
+```cpp
+namespace mpmc::shm {
+enum class status : int;  // mirrors mpmc_shm_status
+enum class peers : std::uint32_t { none, same_uid };
+
+struct config { std::uint64_t slots; std::uint64_t slot_size; peers peers; };
+struct nonce { std::uint64_t lo; std::uint64_t hi; };
+
+class error : public std::runtime_error { status code() const noexcept; };
+
+class channel {
+ public:
+  static channel connect(std::string_view name, config cfg); // throws error
+  static status remove(std::string_view name) noexcept;
+
+  status try_send(const void *data, std::uint64_t len) noexcept;
+  status try_send(std::string_view data) noexcept;
+  template <typename F> status send_with(F &&fn);
+  status try_recv(message &out) noexcept;
+
+  std::uint64_t capacity() const noexcept;
+  std::uint64_t slot_size() const noexcept;
+  nonce generation() const noexcept;
+};
+
+class message { /* move-only; data(), size(), empty(); releases on Drop */ };
+}
+```
+
+```cpp
+auto ch = mpmc::shm::channel::connect(
+    "feed", {4096, 64, mpmc::shm::peers::same_uid});
+ch.try_send("hello", 5);
+
+for (;;) {
+  mpmc::shm::message msg;
+  mpmc::shm::status st = ch.try_recv(msg);
+  if (st == mpmc::shm::status::empty ||
+      st == mpmc::shm::status::removed) break;
+  if (st != mpmc::shm::status::ok) break;
+  consume(msg.data(), msg.size());
+}
+```
+
+`connect` throws `error` for connection failures. `try_send`, `send_with`,
+and `try_recv` return `status` and do not throw; `send_with` cancels on an
+exception and throws `std::length_error` if the callback returns more than the
+capacity. A channel must outlive its messages. Calling `try_recv(out)` while
+`out` already owns a message returns `invalid` without modifying `out`. A
+debug build aborts on close with a live message; release builds use the same
+documented precondition.
+
+### Rust
+
+The safe wrapper is `mpmc_lean::shm`: `Config::new(slots, slot_size)` plus
+`trust_peers(Peers::SameUid)`, `Channel::connect`, `try_send`, `send_with`,
+`try_recv`, and `Channel::remove`. `Message` dereferences to `[u8]` and
+releases its slot on `Drop`; `send_with` takes
+`FnOnce(&mut [u8]) -> (usize, T)` and returns `Result<T, TrySendError>`. See
+[`rust.md`](rust.md) for the Rust API and [`shared-memory.md`](shared-memory.md)
+for the cross-language rules.
+
+### Status and errors
+
+C and C++ use the same numeric statuses (`mpmc_shm_status` /
+`mpmc::shm::status`). Rust maps them to operation-specific error enums.
+
+| Status | Rust equivalent | Meaning |
+|---|---|---|
+| `OK` | `Ok` | Success. |
+| `EMPTY` | `try_recv` `Ok(None)` | No message is available now; retry. |
+| `NO_BUFFER` | `TrySendError::NoBuffer` | No free slot now; transient, retry. |
+| `TOO_LARGE` | `TrySendError::TooLarge` | Payload exceeds `slot_size`; a reservation is consumed and recycled. |
+| `EXHAUSTED` | `TrySendError`/`TryRecvError::Exhausted` | A queue publication/consumption horizon is reached; unreachable in practice. |
+| `REMOVED` | `TrySendError`/`TryRecvError::Removed` | Retirement observed; sends stop, receives may still drain. |
+| `CORRUPT` | `Corrupt` | Channel state, descriptor, object, or ownership prefix is inconsistent. |
+| `FORKED` | `Forked` | Handle or token was inherited across `fork`; unusable in the child. |
+| `INVALID` | prevented by the safe API | Invalid argument, null handle, wrong-owner token, or token re-entry (C precondition violation). |
+| `INVALID_NAME` | `ConnectError`/`RemoveError::InvalidName` | Name is empty, too long, contains `/`/NUL, or is `.`/`..`. |
+| `INVALID_CONFIG` | `ConnectError::InvalidConfig` | Config layout, geometry, or peers value is invalid. |
+| `TRUST_NOT_DECLARED` | `ConnectError::TrustNotDeclared` | `MPMC_SHM_PEERS_SAME_UID`/`trust_peers` was not declared. |
+| `TIMEOUT` | `Timeout` | Namespace or `.live` lock wait timed out. |
+| `BUSY` | `Busy` | A holder or initializer is busy; retry. |
+| `MISMATCH` | `Mismatch` | Existing channel has a different geometry or identity. |
+| `VERSION_MISMATCH` | `VersionMismatch` | Existing channel uses an incompatible version or ABI. |
+| `PERMISSION` | `Permission` | Object or sidecar has the wrong owner or mode. |
+| `IO` | `Io` | I/O or mapping failure. |
+| `UNSUPPORTED` | `Unsupported` | Required lock-free 16-byte atomics are unavailable. |
+| `NO_SPACE` | `NoSpace` | Backing store is full. |
+| `NOT_FOUND` | `remove` returns `Ok(())` | No object exists for the name; removal is idempotent. |
+| `NAME_COLLISION` | `NameCollision` | The hashed shm name belongs to a different channel scope. |
+
+### Token rules
+
+- A `mpmc_shm_ticket` is a single-use writable reservation. `publish` consumes
+  it on every path, including `TOO_LARGE` and `EXHAUSTED`; `cancel` consumes it.
+- A `mpmc_shm_message` is a single-use received message. `release` consumes it
+  and nulls `owner`/`data`. `message.data` is non-NULL even when `len == 0`.
+- A wrong-owner or out-of-range token returns `INVALID` and does not consume
+  the legitimate token. A stale in-range token cannot be detected; exactly-once
+  disposition is a C/C++ precondition.
+- Do not close a channel while a token or message from it is live, and do not
+  call another operation on the handle concurrently with `close`.
+- `REMOVED` is nonterminal. A reservation admitted before retirement may still
+  publish; a later receive may still deliver it. A final drain requires
+  producer quiescence.
+- A failed recycle (an exhausted free queue or a corrupt descriptor) leaks
+  the slot. `publish` never makes partial data visible.
+
 ## FFI
 
-The library exports the four symbols with C linkage: `libmpmc.a` by default,
-or a shared library with `-DBUILD_SHARED_LIBS=ON`. It is ordinary C with no
-Lean runtime dependency; the only allocation is the queue storage in
-`mpmc_create`.
+The library exports the four queue symbols with C linkage: `libmpmc.a` by
+default, or a shared library with `-DBUILD_SHARED_LIBS=ON`. It is ordinary C
+with no Lean runtime dependency; the only allocation is the queue storage in
+`mpmc_create`. The shared-memory API (`mpmc_shm_*`) is exported by the same
+library and requires `-pthread` on Linux and macOS (the CMake and pkg-config
+packages add it). The installed headers include `mpmc.h`, `mpmc/shm.h`, and
+`mpmc/shm.hpp`; `pkg-config --cflags --libs mpmc` supplies the include and
+link flags for either API.
 
 ```python
 # Build with -DBUILD_SHARED_LIBS=ON; the default is a static archive.
@@ -188,6 +401,10 @@ lib.mpmc_destroy(q)
 
 - Capacity: power of two, 2 … 2²⁴.
 - Payload: one `uint64_t`.
-- No `size`, `peek`, `clear`, `replace`, shared-memory attach, or SPSC mode in
-  the public API. The internal kernel and tests retain an approximate size and
-  a small-horizon constructor for verification.
+- No `size`, `peek`, `clear`, `replace`, or SPSC mode in the in-process public
+  API. The internal kernel and tests retain an approximate size and a
+  small-horizon constructor for verification.
+- The shared-memory channel is a separate API with fixed-size byte slots,
+  `2 … 2²⁴` slots, and payloads up to 1 GiB. It is not a general allocator;
+  use separate channels for different size classes. See
+  [`shared-memory.md`](shared-memory.md).

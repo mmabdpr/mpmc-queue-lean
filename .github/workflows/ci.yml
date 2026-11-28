@@ -207,6 +207,11 @@ jobs:
             cc: clang-18
             cxx: clang++-18
             arch_flags: '-march=armv8.1-a+lse'
+          - name: Linux arm64 Clang 18 baseline
+            os: ubuntu-24.04-arm
+            cc: clang-18
+            cxx: clang++-18
+            arch_flags: '-march=armv8-a'
           - name: macOS 15 Apple Clang
             os: macos-15
             cc: clang

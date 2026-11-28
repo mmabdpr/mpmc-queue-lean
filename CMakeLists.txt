@@ -292,6 +292,41 @@ if(MPMC_TSAN)
 endif()
 add_test(NAME shm_core COMMAND mpmc_test_shm_core)
 
+# Lifecycle soak: compiled with the same MPMC_SHM_TESTING hooks so it can
+# recover the exact sidecar paths for cleanup.  MPMC_SHM_STRESS_ITERS raises
+# the default 8 rounds; ordinary CTest stays fast.
+add_executable(mpmc_test_shm_lifecycle_stress
+  tests/test_shm_lifecycle_stress.c
+  src/mpmc_shm.c)
+target_include_directories(mpmc_test_shm_lifecycle_stress PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(mpmc_test_shm_lifecycle_stress PRIVATE
+  MPMC_SHM_TESTING=1)
+target_compile_features(mpmc_test_shm_lifecycle_stress PRIVATE c_std_11)
+target_compile_options(mpmc_test_shm_lifecycle_stress PRIVATE
+  -Wall -Wextra -Wpedantic)
+target_link_libraries(mpmc_test_shm_lifecycle_stress PRIVATE Threads::Threads)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  target_compile_options(mpmc_test_shm_lifecycle_stress PRIVATE -mcx16)
+endif()
+if(MPMC_LOCKFREE_LIBATOMIC OR MPMC_GCC_X86_ATOMIC)
+  target_link_libraries(mpmc_test_shm_lifecycle_stress PRIVATE atomic)
+endif()
+if(MPMC_SANITIZE)
+  target_compile_options(mpmc_test_shm_lifecycle_stress PRIVATE
+    -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(mpmc_test_shm_lifecycle_stress PRIVATE
+    -fsanitize=address,undefined)
+endif()
+if(MPMC_TSAN)
+  target_compile_options(mpmc_test_shm_lifecycle_stress PRIVATE
+    -fsanitize=thread -fno-omit-frame-pointer)
+  target_link_options(mpmc_test_shm_lifecycle_stress PRIVATE
+    -fsanitize=thread)
+endif()
+add_test(NAME shm_lifecycle_stress COMMAND mpmc_test_shm_lifecycle_stress)
+
 add_executable(mpmc_test_kernel_trace tests/test_kernel_trace.c)
 target_link_libraries(mpmc_test_kernel_trace PRIVATE mpmc)
 add_test(NAME kernel_trace
@@ -311,6 +346,7 @@ set(MPMC_TEST_NAMES
   stress_1p4c stress_ffi mixed_2p2c_cap2 mixed_4p4c_cap8
   exhaustion_concurrent mixed_abi cpp header_only layout ffi
   shm_api shm_cpp shm_process shm_sizes shm_core
+  shm_lifecycle_stress
   kernel_trace kernel_trace_exhaust)
 foreach(fuzz_id RANGE 1 6)
   list(APPEND MPMC_TEST_NAMES kernel_trace_fuzz_${fuzz_id})

@@ -91,6 +91,10 @@
 #include <sys/vfs.h>
 #endif
 
+#ifdef MPMC_SHM_TESTING
+#include "shm_test_hooks.h"
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* Constants and checked layout                                              */
 /* ------------------------------------------------------------------------- */
@@ -146,6 +150,8 @@ static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
 #define MPMC_SHM_REMOVE_LOCK_MS 2000u
 #define MPMC_SHM_CLOSE_LOCK_MS 4u
 #define MPMC_SHM_SIDECAR_RETRIES 4u
+/* Bounded retry for a short/zero .live record observed by a reader. */
+#define MPMC_SHM_LIVE_RECORD_RETRY_MS 50u
 
 #define MPMC_SHM_LIVE_CREATING 1u
 #define MPMC_SHM_LIVE_COMMITTED 2u
@@ -258,6 +264,10 @@ typedef struct mpmc_shm_anchor_info {
   char dir_path[MPMC_SHM_PATH_MAX];
   char anchor_path[MPMC_SHM_PATH_MAX];
   uint8_t nonce[16];
+  dev_t dir_dev;
+  ino_t dir_ino;
+  dev_t anchor_dev;
+  ino_t anchor_ino;
 } mpmc_shm_anchor_info;
 
 struct mpmc_shm {
@@ -282,6 +292,16 @@ struct mpmc_shm {
   uint8_t generation[16];
   uint8_t anchor_nonce[16];
   uint8_t live_nonce[16];
+  /* Identity captured when the handle was created/attached.  Last close and
+   * remove must not act on a different inode now reachable at the same name. */
+  dev_t dir_dev;
+  ino_t dir_ino;
+  dev_t anchor_dev;
+  ino_t anchor_ino;
+  dev_t live_dev;
+  ino_t live_ino;
+  dev_t shm_dev;
+  ino_t shm_ino;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -304,6 +324,28 @@ static void mpmc_shm_sleep_ms(unsigned ms) {
   while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
   }
 }
+
+#ifdef MPMC_SHM_TESTING
+static int mpmc_shm_test_crash_armed = MPMC_SHM_TEST_CRASH_NONE;
+static int mpmc_shm_test_shm_open_eexist = 0;
+static int mpmc_shm_test_fallocate_failure = 0;
+
+/* A hook armed by a test terminates the process immediately.  The kernel
+ * drops every descriptor and flock, which models the abrupt creator death at
+ * exactly this point in the cold path. */
+static void mpmc_shm_test_hook(int point) {
+  if (mpmc_shm_test_crash_armed == point) {
+    _exit(MPMC_SHM_TEST_CRASH_EXIT_BASE + point);
+  }
+}
+
+static int mpmc_shm_test_fallocate_should_fail(void) {
+  return mpmc_shm_test_fallocate_failure != 0;
+}
+#else
+#define mpmc_shm_test_hook(point) ((void)0)
+#define mpmc_shm_test_fallocate_should_fail() (0)
+#endif
 
 static uint64_t mpmc_shm_align_up(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
@@ -692,6 +734,15 @@ static int mpmc_shm_file_is_private(const struct stat *st) {
          (st->st_mode & 0600) == 0600;
 }
 
+/*
+ * Coherent shared mmap plus flock is a local-filesystem property.  Linux has
+ * no portable "local" statfs bit, so the check recognises the network,
+ * cluster, and FUSE superblock classes that cannot provide it, recognises the
+ * common local superblocks explicitly, and otherwise uses ST_LOCAL when the
+ * platform/libc exposes it.  Unknown local filesystems are accepted (not an
+ * exhaustive local whitelist); known remote/fuse filesystems always fail
+ * closed.  macOS uses MNT_LOCAL.
+ */
 static int mpmc_shm_filesystem_is_local(int fd) {
 #if defined(__APPLE__)
   struct statfs s;
@@ -704,22 +755,48 @@ static int mpmc_shm_filesystem_is_local(int fd) {
   if (fstatfs(fd, &s) != 0) {
     return 0;
   }
-#ifdef ST_LOCAL
-  if ((s.f_flags & ST_LOCAL) == 0) {
-    return 0;
-  }
-#endif
   switch ((unsigned long)s.f_type) {
-  case 0x6969:     /* NFS_SUPER_MAGIC */
-  case 0x517b:     /* SMB_SUPER_MAGIC */
+  /* Network, cluster, and FUSE superblocks: no coherent shared mmap/flock. */
+  case 0x00006969: /* NFS_SUPER_MAGIC */
+  case 0x0000517b: /* SMB_SUPER_MAGIC */
   case 0xff534d42: /* CIFS_MAGIC_NUMBER */
-  case 0x01021997: /* V9FS_MAGIC */
+  case 0x01021997: /* V9FS_MAGIC (9p) */
   case 0x5346414f: /* AFS_SUPER_MAGIC */
   case 0x00c36400: /* CEPH_SUPER_MAGIC */
+  case 0x73757245: /* CODA_SUPER_MAGIC */
+  case 0x0000564c: /* NCP_SUPER_MAGIC */
+  case 0x0bd00bd0: /* LUSTRE_SUPER_MAGIC */
+  case 0x47504653: /* GPFS2_SUPER_MAGIC */
+  case 0x7461636f: /* OCFS2_SUPER_MAGIC */
+  case 0x65735546: /* FUSE_SUPER_MAGIC */
+  case 0x65735543: /* FUSE_CTL_SUPER_MAGIC */
     return 0;
-  default:
+  /* Common local superblocks are accepted explicitly. */
+  case 0x0000ef53: /* EXT2/3/4_SUPER_MAGIC */
+  case 0x58465342: /* XFS_SUPER_MAGIC */
+  case 0x9123683e: /* BTRFS_SUPER_MAGIC */
+  case 0x01021994: /* TMPFS_MAGIC */
+  case 0x858458f6: /* RAMFS_MAGIC */
+  case 0xf2f52010: /* F2FS_SUPER_MAGIC */
+  case 0x3153464a: /* JFS_SUPER_MAGIC */
+  case 0x52654973: /* REISERFS_SUPER_MAGIC */
+  case 0x00003434: /* NILFS_SUPER_MAGIC */
+  case 0x794c7630: /* OVERLAYFS_SUPER_MAGIC */
+  case 0x73717368: /* SQUASHFS_MAGIC */
+  case 0x2fc12fc1: /* ZFS_SUPER_MAGIC */
+  case 0x00004244: /* HFS_SUPER_MAGIC */
+  case 0x0000482b: /* HFSPLUS_SUPER_MAGIC */
     return 1;
+  default:
+    break;
   }
+#if defined(ST_LOCAL)
+  return (s.f_flags & ST_LOCAL) != 0;
+#else
+  /* Not a known remote/fuse class: accept rather than enumerate every local
+   * filesystem.  The anchor directory itself is still owner-checked 0700. */
+  return 1;
+#endif
 #endif
 }
 
@@ -921,7 +998,8 @@ static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
       close(fd);
       return -error;
     }
-    if (!mpmc_shm_file_is_private(&st)) {
+    if (!mpmc_shm_file_is_private(&st) ||
+        !mpmc_shm_filesystem_is_local(fd)) {
       close(fd);
       return -EPERM;
     }
@@ -940,6 +1018,68 @@ static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
     close(fd);
   }
   return -EIO;
+}
+
+/* Revalidate an already-open sidecar against the directory entry after its
+ * lock has been acquired (or before an unlink).  A replacement at the same
+ * name is a different generation and must not authorize an operation. */
+static int mpmc_shm_revalidate_sidecar(int fd, int dir_fd, const char *name) {
+  struct stat fdst;
+  struct stat pathst;
+  if (fstat(fd, &fdst) != 0 || !mpmc_shm_file_is_private(&fdst) ||
+      !mpmc_shm_filesystem_is_local(fd)) {
+    return 0;
+  }
+  if (fstatat(dir_fd, name, &pathst, AT_SYMLINK_NOFOLLOW) != 0 ||
+      !mpmc_shm_file_is_private(&pathst)) {
+    return 0;
+  }
+  return fdst.st_dev == pathst.st_dev && fdst.st_ino == pathst.st_ino;
+}
+
+/* Revalidate the whole persistent anchor after the namespace lock is held:
+ * the directory path must still resolve to the opened directory inode, and
+ * the anchor file must still be the same private regular file carrying the
+ * nonce read during resolve. */
+static int mpmc_shm_revalidate_anchor(const mpmc_shm_anchor_info *info,
+                                      int dir_fd) {
+  struct stat dir_fd_stat;
+  if (fstat(dir_fd, &dir_fd_stat) != 0 ||
+      !mpmc_shm_dir_is_private(&dir_fd_stat) ||
+      !mpmc_shm_filesystem_is_local(dir_fd) ||
+      dir_fd_stat.st_dev != info->dir_dev ||
+      dir_fd_stat.st_ino != info->dir_ino) {
+    return 0;
+  }
+  struct stat dir_path_stat;
+  if (stat(info->dir_path, &dir_path_stat) != 0 ||
+      !mpmc_shm_dir_is_private(&dir_path_stat) ||
+      dir_path_stat.st_dev != info->dir_dev ||
+      dir_path_stat.st_ino != info->dir_ino) {
+    return 0;
+  }
+  struct stat anchor_stat;
+  if (fstatat(dir_fd, "anchor", &anchor_stat, AT_SYMLINK_NOFOLLOW) != 0 ||
+      !mpmc_shm_file_is_private(&anchor_stat) ||
+      anchor_stat.st_dev != info->anchor_dev ||
+      anchor_stat.st_ino != info->anchor_ino) {
+    return 0;
+  }
+  int fd = openat(dir_fd, "anchor", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0) {
+    return 0;
+  }
+  struct stat fd_stat;
+  uint8_t nonce[16];
+  int ok = fstat(fd, &fd_stat) == 0 &&
+           mpmc_shm_file_is_private(&fd_stat) &&
+           mpmc_shm_filesystem_is_local(fd) &&
+           fd_stat.st_dev == info->anchor_dev &&
+           fd_stat.st_ino == info->anchor_ino &&
+           mpmc_shm_read_exact_at(fd, nonce, sizeof(nonce), 0) &&
+           memcmp(nonce, info->nonce, sizeof(nonce)) == 0;
+  close(fd);
+  return ok;
 }
 
 static int mpmc_shm_open_anchor_dir(const char *dir_path) {
@@ -994,6 +1134,14 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   if (dir_fd < 0) {
     return mpmc_shm_status_from_errno(-dir_fd);
   }
+  struct stat dir_stat;
+  if (fstat(dir_fd, &dir_stat) != 0) {
+    int error = errno;
+    close(dir_fd);
+    return mpmc_shm_status_from_errno(error);
+  }
+  info->dir_dev = dir_stat.st_dev;
+  info->dir_ino = dir_stat.st_ino;
 
   int fd = openat(dir_fd, "anchor", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW,
                   0600);
@@ -1015,11 +1163,26 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
     close(dir_fd);
     return MPMC_SHM_PERMISSION;
   }
+  info->anchor_dev = st.st_dev;
+  info->anchor_ino = st.st_ino;
   int lock_status = mpmc_shm_lock_blocking(fd, LOCK_EX);
   if (lock_status != 0) {
     close(fd);
     close(dir_fd);
     return mpmc_shm_status_from_errno(-lock_status);
+  }
+
+  /* The anchor file may have been replaced between open and flock.  Only the
+   * inode that was opened and is still reachable at the anchor name may
+   * supply the nonce. */
+  struct stat anchor_again;
+  if (fstatat(dir_fd, "anchor", &anchor_again, AT_SYMLINK_NOFOLLOW) != 0 ||
+      !mpmc_shm_file_is_private(&anchor_again) ||
+      anchor_again.st_dev != st.st_dev || anchor_again.st_ino != st.st_ino) {
+    (void)flock(fd, LOCK_UN);
+    close(fd);
+    close(dir_fd);
+    return MPMC_SHM_MISMATCH;
   }
 
   uint8_t nonce[16];
@@ -1113,6 +1276,72 @@ static int mpmc_shm_write_live_record(int fd, const uint8_t nonce[16],
   return 1;
 }
 
+/*
+ * Read the .live record while the caller holds .live EX.  A short/zero record
+ * is retried under SH (which lets a pending writer make progress) for a
+ * bounded interval, then EX is re-acquired.  The returned record is only a
+ * nonce witness; a diagnostic state never authorizes an unlink.
+ */
+static int mpmc_shm_read_live_record_ex(int fd, mpmc_shm_live_record *rec) {
+  if (mpmc_shm_read_live_record(fd, rec)) {
+    return 1;
+  }
+  uint64_t start = mpmc_shm_now_ms();
+  for (;;) {
+    if (mpmc_shm_now_ms() - start >= MPMC_SHM_LIVE_RECORD_RETRY_MS) {
+      return 0;
+    }
+    if (mpmc_shm_lock_blocking(fd, LOCK_SH) != 0) {
+      return 0;
+    }
+    int have_record = 0;
+    while (mpmc_shm_now_ms() - start < MPMC_SHM_LIVE_RECORD_RETRY_MS) {
+      if (mpmc_shm_read_live_record(fd, rec)) {
+        have_record = 1;
+        break;
+      }
+      mpmc_shm_sleep_ms(1);
+    }
+    if (mpmc_shm_lock_timeout(fd, LOCK_EX,
+                              MPMC_SHM_LIVE_RECORD_RETRY_MS) != 0) {
+      return 0;
+    }
+    if (have_record) {
+      return 1;
+    }
+    if (mpmc_shm_read_live_record(fd, rec)) {
+      return 1;
+    }
+    if (mpmc_shm_now_ms() - start >= MPMC_SHM_LIVE_RECORD_RETRY_MS) {
+      return 0;
+    }
+  }
+}
+
+/*
+ * Read the .live record as a reader.  On a short/zero record, take SH and
+ * retry for a bounded interval.  The SH lock is left held (the design releases
+ * .live only by close); callers that need EX convert the lock themselves.
+ */
+static int mpmc_shm_read_live_record_reader(int fd, mpmc_shm_live_record *rec) {
+  if (mpmc_shm_read_live_record(fd, rec)) {
+    return 1;
+  }
+  if (mpmc_shm_lock_timeout(fd, LOCK_SH, MPMC_SHM_LIVE_RECORD_RETRY_MS) != 0) {
+    return 0;
+  }
+  uint64_t start = mpmc_shm_now_ms();
+  for (;;) {
+    if (mpmc_shm_read_live_record(fd, rec)) {
+      return 1;
+    }
+    if (mpmc_shm_now_ms() - start >= MPMC_SHM_LIVE_RECORD_RETRY_MS) {
+      return 0;
+    }
+    mpmc_shm_sleep_ms(1);
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Shared object validation and mapping                                      */
 /* ------------------------------------------------------------------------- */
@@ -1175,12 +1404,40 @@ static int mpmc_shm_open_existing(const char *name) {
   return fd;
 }
 
+/* True when the opened object is still the one reachable at the shm name.
+ * POSIX shm has no fstatat, so re-open and compare identities.  macOS reports
+ * zero dev/ino for shm descriptors; there this check is a no-op and the
+ * nonce/prefix authority still protects the generation. */
+static int mpmc_shm_shm_fd_still_named(int fd, const char *name) {
+  struct stat opened;
+  if (fstat(fd, &opened) != 0) {
+    return 0;
+  }
+  int again = mpmc_shm_open_existing(name);
+  if (again < 0) {
+    return 0;
+  }
+  struct stat named;
+  int ok = fstat(again, &named) == 0 && opened.st_dev == named.st_dev &&
+           opened.st_ino == named.st_ino;
+  close(again);
+  return ok;
+}
+
 static int mpmc_shm_create_exclusive(const char *name) {
+#ifdef MPMC_SHM_TESTING
+  if (mpmc_shm_test_shm_open_eexist) {
+    errno = EEXIST;
+    return -1;
+  }
+#endif
   int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
   if (fd >= 0 && !mpmc_shm_set_cloexec(fd)) {
     int error = errno;
+    if (mpmc_shm_shm_fd_still_named(fd, name)) {
+      shm_unlink(name);
+    }
     close(fd);
-    shm_unlink(name);
     errno = error;
     return -1;
   }
@@ -1299,13 +1556,17 @@ static void mpmc_shm_write_prefix(mpmc_shm_prefix *prefix, const char *name,
   __atomic_store_n(&prefix->magic, MPMC_SHM_PREFIX_MAGIC, __ATOMIC_RELEASE);
 }
 
-/* Process-global fork epoch.  Only the child handler increments it: the
- * parent must keep using handles it created before fork. */
-static uint64_t mpmc_shm_process_epoch = 1;
+/* Process-global fork epoch.  Only the pthread_atfork child handler writes it,
+ * and it runs after fork when the child has a single thread; the parent never
+ * writes it.  A plain volatile access is therefore race-free and keeps the
+ * shipped object free of outlined __atomic_* helpers (e.g. the non-LSE
+ * __aarch64_ldadd8_relax helper).  The child therefore observes a new epoch
+ * and inherited handles remain stale. */
+static volatile uint64_t mpmc_shm_process_epoch = 1;
 static pthread_once_t mpmc_shm_atfork_once = PTHREAD_ONCE_INIT;
 
 static void mpmc_shm_atfork_child(void) {
-  __atomic_add_fetch(&mpmc_shm_process_epoch, 1, __ATOMIC_RELAXED);
+  mpmc_shm_process_epoch = mpmc_shm_process_epoch + UINT64_C(1);
 }
 
 static void mpmc_shm_register_atfork(void) {
@@ -1314,7 +1575,7 @@ static void mpmc_shm_register_atfork(void) {
 
 static uint64_t mpmc_shm_current_epoch(void) {
   (void)pthread_once(&mpmc_shm_atfork_once, mpmc_shm_register_atfork);
-  return __atomic_load_n(&mpmc_shm_process_epoch, __ATOMIC_RELAXED);
+  return mpmc_shm_process_epoch;
 }
 
 static void mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
@@ -1354,8 +1615,7 @@ static int mpmc_shm_handle_valid(const mpmc_shm *channel) {
 }
 
 static int mpmc_shm_handle_is_current(const mpmc_shm *channel) {
-  return channel->epoch ==
-         __atomic_load_n(&mpmc_shm_process_epoch, __ATOMIC_RELAXED);
+  return channel->epoch == mpmc_shm_process_epoch;
 }
 
 static int mpmc_shm_retired(const mpmc_shm *channel) {
@@ -1365,11 +1625,13 @@ static int mpmc_shm_retired(const mpmc_shm *channel) {
 static void mpmc_shm_handle_fill(mpmc_shm *channel, void *base,
                                  uint64_t map_bytes,
                                  const mpmc_shm_layout *layout, int live_fd,
-                                 const char *dir_path,
+                                 const mpmc_shm_anchor_info *anchor,
                                  const mpmc_shm_names *names,
                                  const uint8_t anchor_nonce[16],
                                  const uint8_t live_nonce[16],
-                                 const uint8_t generation[16]) {
+                                 const uint8_t generation[16],
+                                 const struct stat *live_stat,
+                                 const struct stat *shm_stat) {
   channel->magic = MPMC_SHM_HANDLE_MAGIC;
   channel->base = (uint8_t *)base;
   channel->map_bytes = map_bytes;
@@ -1387,13 +1649,21 @@ static void mpmc_shm_handle_fill(mpmc_shm *channel, void *base,
    * the attach-only path. */
   channel->epoch = mpmc_shm_current_epoch();
   channel->live_fd = live_fd;
-  memcpy(channel->dir_path, dir_path, strlen(dir_path) + 1);
+  memcpy(channel->dir_path, anchor->dir_path, strlen(anchor->dir_path) + 1);
   memcpy(channel->lock_name, names->lock, sizeof(names->lock));
   memcpy(channel->live_name, names->live, sizeof(names->live));
   memcpy(channel->shm_name, names->shm, sizeof(names->shm));
   memcpy(channel->generation, generation, 16);
   memcpy(channel->anchor_nonce, anchor_nonce, 16);
   memcpy(channel->live_nonce, live_nonce, 16);
+  channel->dir_dev = anchor->dir_dev;
+  channel->dir_ino = anchor->dir_ino;
+  channel->anchor_dev = anchor->anchor_dev;
+  channel->anchor_ino = anchor->anchor_ino;
+  channel->live_dev = live_stat->st_dev;
+  channel->live_ino = live_stat->st_ino;
+  channel->shm_dev = shm_stat->st_dev;
+  channel->shm_ino = shm_stat->st_ino;
 }
 
 static void mpmc_shm_handle_release(mpmc_shm *channel) {
@@ -1443,14 +1713,17 @@ static mpmc_shm_status mpmc_shm_initialize_object(
   }
   mpmc_publish_in_place(dataq);
   mpmc_publish_in_place(freeq);
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_FREE_QUEUE_SEED);
   __atomic_store_n(&header->magic, MPMC_SHM_MAGIC, __ATOMIC_RELEASE);
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC);
   return MPMC_SHM_OK;
 }
 
 static mpmc_shm_status mpmc_shm_create_fresh(
-    int live_fd, const mpmc_shm_names *names, const mpmc_shm_layout *layout,
-    const char *name, const uint8_t anchor_nonce[16],
-    const mpmc_shm_anchor_info *anchor, mpmc_shm **out) {
+    int dir_fd, int live_fd, const mpmc_shm_names *names,
+    const mpmc_shm_layout *layout, const char *name,
+    const uint8_t anchor_nonce[16], const mpmc_shm_anchor_info *anchor,
+    mpmc_shm **out) {
   int shm_fd = -1;
   void *header_map = MAP_FAILED;
   void *base = MAP_FAILED;
@@ -1474,6 +1747,10 @@ static mpmc_shm_status mpmc_shm_create_fresh(
                                   names->public_hash)) {
     return MPMC_SHM_IO;
   }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_LIVE_WRITE);
+  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live)) {
+    return MPMC_SHM_MISMATCH;
+  }
 
   shm_fd = mpmc_shm_create_exclusive(names->shm);
   if (shm_fd < 0) {
@@ -1484,6 +1761,7 @@ static mpmc_shm_status mpmc_shm_create_fresh(
     return error == EEXIST ? MPMC_SHM_NAME_COLLISION
                            : mpmc_shm_status_from_errno(error);
   }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN);
 
   uint64_t size = 0;
 #if !defined(__APPLE__)
@@ -1504,16 +1782,25 @@ static mpmc_shm_status mpmc_shm_create_fresh(
     status = MPMC_SHM_CORRUPT;
     goto rollback;
   }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_FTRUNCATE);
 
 #if defined(__linux__)
   {
-    int rc = posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
+    int rc = mpmc_shm_test_fallocate_should_fail()
+                 ? ENOSPC
+                 : posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
     if (rc != 0) {
       status = mpmc_shm_status_from_errno(rc);
       goto rollback;
     }
   }
+#else
+  if (mpmc_shm_test_fallocate_should_fail()) {
+    status = MPMC_SHM_NO_SPACE;
+    goto rollback;
+  }
 #endif
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_PREFIX_FALLOCATE);
 
   header_map = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
                     MAP_SHARED, shm_fd, 0);
@@ -1529,12 +1816,15 @@ static mpmc_shm_status mpmc_shm_create_fresh(
     (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
     header_map = MAP_FAILED;
   }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT);
 
 #if defined(__linux__)
   if (layout->total_bytes > MPMC_SHM_HEADER_BYTES) {
-    int rc = posix_fallocate(shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
-                             (off_t)(layout->total_bytes -
-                                     MPMC_SHM_HEADER_BYTES));
+    int rc = mpmc_shm_test_fallocate_should_fail()
+                 ? ENOSPC
+                 : posix_fallocate(shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
+                                   (off_t)(layout->total_bytes -
+                                           MPMC_SHM_HEADER_BYTES));
     if (rc != 0) {
       status = mpmc_shm_status_from_errno(rc);
       goto rollback;
@@ -1553,6 +1843,9 @@ static mpmc_shm_status mpmc_shm_create_fresh(
   if (status != MPMC_SHM_OK) {
     goto rollback;
   }
+  /* The header magic is visible, but the creator may still die before the
+   * COMMITTED record; that state is intentionally reclaimable (prefix and
+   * header authenticate). */
   if (!mpmc_shm_write_live_record(live_fd, live_nonce,
                                   MPMC_SHM_LIVE_COMMITTED,
                                   names->public_hash)) {
@@ -1570,9 +1863,16 @@ static mpmc_shm_status mpmc_shm_create_fresh(
     free(channel);
     goto rollback;
   }
+  struct stat live_stat;
+  struct stat shm_stat;
+  if (fstat(live_fd, &live_stat) != 0 || fstat(shm_fd, &shm_stat) != 0) {
+    status = MPMC_SHM_IO;
+    free(channel);
+    goto rollback;
+  }
   mpmc_shm_handle_fill(channel, base, layout->total_bytes, layout, live_fd,
-                       anchor->dir_path, names, anchor_nonce, live_nonce,
-                       generation);
+                       anchor, names, anchor_nonce, live_nonce, generation,
+                       &live_stat, &shm_stat);
   *out = channel;
   close(shm_fd);
   return MPMC_SHM_OK;
@@ -1585,7 +1885,9 @@ rollback:
     (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
   }
   if (shm_fd >= 0) {
-    (void)shm_unlink(names->shm);
+    if (mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
+      (void)shm_unlink(names->shm);
+    }
     close(shm_fd);
   }
   (void)mpmc_shm_write_live_record(live_fd, live_nonce,
@@ -1595,7 +1897,7 @@ rollback:
 }
 
 static mpmc_shm_status mpmc_shm_reclaim_existing(
-    int shm_fd, uint64_t size, const mpmc_shm_names *names,
+    int dir_fd, int shm_fd, uint64_t size, const mpmc_shm_names *names,
     const mpmc_shm_layout *layout, const char *name,
     const uint8_t anchor_nonce[16], int live_fd) {
   (void)layout;
@@ -1622,6 +1924,15 @@ static mpmc_shm_status mpmc_shm_reclaim_existing(
     goto done;
   }
   if (!record_valid) {
+    /* The caller holds .live EX.  A short/zero record is retried under SH for
+     * a bounded interval; the record is still only a nonce witness. */
+    record_valid = mpmc_shm_read_live_record_ex(live_fd, &record);
+  }
+  if (!record_valid) {
+    status = MPMC_SHM_MISMATCH;
+    goto done;
+  }
+  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
@@ -1653,6 +1964,11 @@ static mpmc_shm_status mpmc_shm_reclaim_existing(
     goto done;
   }
 
+  /* Never unlink a same-name inode that replaced the one inspected. */
+  if (!mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
+    status = MPMC_SHM_MISMATCH;
+    goto done;
+  }
   if (shm_unlink(names->shm) != 0 && errno != ENOENT) {
     status = mpmc_shm_status_from_errno(errno);
   }
@@ -1663,9 +1979,10 @@ done:
 }
 
 static mpmc_shm_status mpmc_shm_attach_holders(
-    int live_fd, const mpmc_shm_names *names, const mpmc_shm_layout *layout,
-    const char *name, const uint8_t anchor_nonce[16],
-    const mpmc_shm_anchor_info *anchor, mpmc_shm **out) {
+    int dir_fd, int live_fd, const mpmc_shm_names *names,
+    const mpmc_shm_layout *layout, const char *name,
+    const uint8_t anchor_nonce[16], const mpmc_shm_anchor_info *anchor,
+    mpmc_shm **out) {
   int shm_fd = mpmc_shm_open_existing(names->shm);
   if (shm_fd < 0) {
     return errno == ENOENT ? MPMC_SHM_BUSY
@@ -1704,7 +2021,11 @@ static mpmc_shm_status mpmc_shm_attach_holders(
     status = MPMC_SHM_VERSION_MISMATCH;
     goto done;
   }
-  if (!mpmc_shm_read_live_record(live_fd, &record)) {
+  if (!mpmc_shm_read_live_record_reader(live_fd, &record)) {
+    status = MPMC_SHM_MISMATCH;
+    goto done;
+  }
+  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
@@ -1779,6 +2100,14 @@ static mpmc_shm_status mpmc_shm_attach_holders(
     return shared == -EWOULDBLOCK ? MPMC_SHM_BUSY
                                   : mpmc_shm_status_from_errno(-shared);
   }
+  /* The .live path must still be the inode whose SH lock we now hold, and the
+   * shm object must still be the one inspected at this name. */
+  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live) ||
+      !mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
+    (void)munmap(base, (size_t)layout->total_bytes);
+    close(shm_fd);
+    return MPMC_SHM_MISMATCH;
+  }
 
   mpmc_shm *channel = (mpmc_shm *)calloc(1, sizeof(*channel));
   if (channel == NULL) {
@@ -1786,9 +2115,17 @@ static mpmc_shm_status mpmc_shm_attach_holders(
     close(shm_fd);
     return MPMC_SHM_IO;
   }
+  struct stat live_stat;
+  struct stat shm_stat;
+  if (fstat(live_fd, &live_stat) != 0 || fstat(shm_fd, &shm_stat) != 0) {
+    (void)munmap(base, (size_t)layout->total_bytes);
+    free(channel);
+    close(shm_fd);
+    return MPMC_SHM_IO;
+  }
   mpmc_shm_handle_fill(channel, base, layout->total_bytes, layout, live_fd,
-                       anchor->dir_path, names, anchor_nonce, record.nonce,
-                       generation);
+                       anchor, names, anchor_nonce, record.nonce, generation,
+                       &live_stat, &shm_stat);
   close(shm_fd);
   *out = channel;
   return MPMC_SHM_OK;
@@ -1800,9 +2137,10 @@ done:
 }
 
 static mpmc_shm_status mpmc_shm_create_or_reclaim(
-    int live_fd, const mpmc_shm_names *names, const mpmc_shm_layout *layout,
-    const char *name, const uint8_t anchor_nonce[16],
-    const mpmc_shm_anchor_info *anchor, mpmc_shm **out) {
+    int dir_fd, int live_fd, const mpmc_shm_names *names,
+    const mpmc_shm_layout *layout, const char *name,
+    const uint8_t anchor_nonce[16], const mpmc_shm_anchor_info *anchor,
+    mpmc_shm **out) {
   int shm_fd = mpmc_shm_open_existing(names->shm);
   if (shm_fd >= 0) {
     uint64_t size = 0;
@@ -1816,8 +2154,8 @@ static mpmc_shm_status mpmc_shm_create_or_reclaim(
       close(shm_fd);
       return MPMC_SHM_CORRUPT;
     }
-    status = mpmc_shm_reclaim_existing(shm_fd, size, names, layout, name,
-                                       anchor_nonce, live_fd);
+    status = mpmc_shm_reclaim_existing(dir_fd, shm_fd, size, names, layout,
+                                       name, anchor_nonce, live_fd);
     close(shm_fd);
     if (status != MPMC_SHM_OK) {
       return status;
@@ -1825,8 +2163,8 @@ static mpmc_shm_status mpmc_shm_create_or_reclaim(
   } else if (errno != ENOENT) {
     return mpmc_shm_status_from_errno(errno);
   }
-  return mpmc_shm_create_fresh(live_fd, names, layout, name, anchor_nonce,
-                               anchor, out);
+  return mpmc_shm_create_fresh(dir_fd, live_fd, names, layout, name,
+                               anchor_nonce, anchor, out);
 }
 
 mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
@@ -1881,6 +2219,14 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
       goto done;
     }
   }
+  /* The anchor and namespace sidecar must be the same inodes that were opened
+   * and resolved before the lock.  A replacement is a different generation;
+   * fail closed without touching the shm object. */
+  if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
+      !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock)) {
+    status = MPMC_SHM_MISMATCH;
+    goto done;
+  }
   live_fd = mpmc_shm_open_sidecar(dir_fd, names.live);
   if (live_fd < 0) {
     status = mpmc_shm_status_from_errno(-live_fd);
@@ -1892,10 +2238,12 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
     int probe = mpmc_shm_try_lock_exclusive(live_fd);
     if (probe == 0) {
       status = (mpmc_shm_status)mpmc_shm_create_or_reclaim(
-          live_fd, &names, &layout, name, anchor.nonce, &anchor, &channel);
+          dir_fd, live_fd, &names, &layout, name, anchor.nonce, &anchor,
+          &channel);
     } else if (probe == -EWOULDBLOCK) {
       status = (mpmc_shm_status)mpmc_shm_attach_holders(
-          live_fd, &names, &layout, name, anchor.nonce, &anchor, &channel);
+          dir_fd, live_fd, &names, &layout, name, anchor.nonce, &anchor,
+          &channel);
     } else {
       status = mpmc_shm_status_from_errno(-probe);
     }
@@ -1937,18 +2285,6 @@ done:
 /* Close and removal                                                         */
 /* ------------------------------------------------------------------------- */
 
-static int mpmc_shm_read_anchor_nonce_at(int dir_fd, uint8_t nonce[16]) {
-  int fd = openat(dir_fd, "anchor", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0) {
-    return 0;
-  }
-  struct stat st;
-  int ok = fstat(fd, &st) == 0 && mpmc_shm_file_is_private(&st) &&
-           mpmc_shm_read_exact_at(fd, nonce, 16, 0);
-  close(fd);
-  return ok;
-}
-
 /* Bounded last-close cleanup.  A timeout or any validation failure simply
  * skips cleanup; the next connect reclaims an authenticated object. */
 static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
@@ -1957,6 +2293,23 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
   if (dir_fd < 0) {
     return;
   }
+  struct stat dir_stat;
+  if (fstat(dir_fd, &dir_stat) != 0 ||
+      !mpmc_shm_dir_is_private(&dir_stat) ||
+      dir_stat.st_dev != channel->dir_dev ||
+      dir_stat.st_ino != channel->dir_ino) {
+    close(dir_fd);
+    return;
+  }
+  mpmc_shm_anchor_info anchor;
+  memset(&anchor, 0, sizeof(anchor));
+  memcpy(anchor.dir_path, channel->dir_path, strlen(channel->dir_path) + 1);
+  memcpy(anchor.nonce, channel->anchor_nonce, sizeof(anchor.nonce));
+  anchor.dir_dev = channel->dir_dev;
+  anchor.dir_ino = channel->dir_ino;
+  anchor.anchor_dev = channel->anchor_dev;
+  anchor.anchor_ino = channel->anchor_ino;
+
   int lock_fd = mpmc_shm_open_sidecar(dir_fd, channel->lock_name);
   if (lock_fd < 0) {
     close(dir_fd);
@@ -1969,6 +2322,13 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
     close(dir_fd);
     return;
   }
+  if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
+      !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, channel->lock_name)) {
+    (void)flock(lock_fd, LOCK_UN);
+    close(lock_fd);
+    close(dir_fd);
+    return;
+  }
 
   /* Drop this handle's SH lock before probing EX for the last-holder case. */
   if (channel->live_fd >= 0) {
@@ -1977,17 +2337,24 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
   }
   int live_fd = mpmc_shm_open_sidecar(dir_fd, channel->live_name);
   if (live_fd >= 0) {
-    int exclusive = mpmc_shm_try_lock_exclusive(live_fd);
+    struct stat live_stat;
+    /* The reopened .live must be the same inode this handle locked for its
+     * lifetime; a replacement at the path is a different generation and is
+     * never touched, let alone unlinked. */
+    int live_identity_ok =
+        mpmc_shm_revalidate_sidecar(live_fd, dir_fd, channel->live_name) &&
+        fstat(live_fd, &live_stat) == 0 &&
+        live_stat.st_dev == channel->live_dev &&
+        live_stat.st_ino == channel->live_ino;
+    int exclusive = live_identity_ok ? mpmc_shm_try_lock_exclusive(live_fd)
+                                     : -EWOULDBLOCK;
     if (exclusive == 0) {
       const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)channel->base;
       const mpmc_shm_header *header = channel->header;
       char object_name[MPMC_SHM_NAME_MAX + 1];
       size_t object_name_len = 0;
-      uint8_t anchor_now[16];
       mpmc_shm_live_record record;
       int nonces_ok =
-          mpmc_shm_read_anchor_nonce_at(dir_fd, anchor_now) &&
-          memcmp(anchor_now, channel->anchor_nonce, 16) == 0 &&
           mpmc_shm_read_live_record(live_fd, &record) &&
           memcmp(record.nonce, channel->live_nonce, 16) == 0;
       int prefix_ok = mpmc_shm_prefix_valid(prefix, channel->map_bytes);
@@ -2007,7 +2374,46 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
           memcmp(header->generation, channel->generation, 16) == 0 &&
           memcmp(header->anchor_nonce, channel->anchor_nonce, 16) == 0 &&
           memcmp(header->live_nonce, channel->live_nonce, 16) == 0;
+      int object_ok = 0;
       if (nonces_ok && prefix_ok && header_ok) {
+        int shm_fd = mpmc_shm_open_existing(channel->shm_name);
+        if (shm_fd >= 0) {
+          struct stat shm_stat;
+          if (fstat(shm_fd, &shm_stat) == 0 &&
+              shm_stat.st_dev == channel->shm_dev &&
+              shm_stat.st_ino == channel->shm_ino) {
+            void *object_map =
+                mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ, MAP_SHARED,
+                     shm_fd, 0);
+            if (object_map != MAP_FAILED) {
+              const mpmc_shm_prefix *now_prefix =
+                  (const mpmc_shm_prefix *)object_map;
+              const mpmc_shm_header *now_header =
+                  (const mpmc_shm_header *)((const uint8_t *)object_map +
+                                            MPMC_SHM_HEADER_OFFSET);
+              object_ok =
+                  mpmc_shm_prefix_valid(now_prefix,
+                                        (uint64_t)shm_stat.st_size) &&
+                  mpmc_shm_prefix_identity_matches(
+                      now_prefix, object_name, channel->anchor_nonce,
+                      channel->live_nonce) &&
+                  memcmp(now_prefix->generation, channel->generation, 16) ==
+                      0 &&
+                  __atomic_load_n((uint64_t *)&now_header->magic,
+                                  __ATOMIC_ACQUIRE) == MPMC_SHM_MAGIC &&
+                  mpmc_shm_header_prefix_matches(now_header, now_prefix) &&
+                  memcmp(now_header->generation, channel->generation, 16) ==
+                      0 &&
+                  memcmp(now_header->anchor_nonce, channel->anchor_nonce, 16) ==
+                      0 &&
+                  memcmp(now_header->live_nonce, channel->live_nonce, 16) == 0;
+              (void)munmap(object_map, MPMC_SHM_HEADER_BYTES);
+            }
+          }
+          close(shm_fd);
+        }
+      }
+      if (nonces_ok && prefix_ok && header_ok && object_ok) {
         (void)shm_unlink(channel->shm_name);
       }
     }
@@ -2073,6 +2479,11 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
       goto done;
     }
   }
+  if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
+      !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock)) {
+    status = MPMC_SHM_MISMATCH;
+    goto done;
+  }
   live_fd = mpmc_shm_open_sidecar(dir_fd, names.live);
   if (live_fd < 0) {
     status = mpmc_shm_status_from_errno(-live_fd);
@@ -2118,7 +2529,8 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
     status = MPMC_SHM_VERSION_MISMATCH;
     goto done;
   }
-  if (!mpmc_shm_read_live_record(live_fd, &record) ||
+  if (!mpmc_shm_read_live_record_reader(live_fd, &record) ||
+      !mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names.live) ||
       record.name_hash != names.public_hash) {
     status = MPMC_SHM_MISMATCH;
     goto done;
@@ -2155,6 +2567,15 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
   {
     int exclusive = mpmc_shm_try_lock_exclusive(live_fd);
     if (exclusive == 0) {
+      /* Revalidate every authority against the just-locked inodes before any
+       * mark or unlink.  A replacement is a different generation. */
+      if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
+          !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock) ||
+          !mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names.live) ||
+          !mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
+        status = MPMC_SHM_MISMATCH;
+        goto done;
+      }
       if (ready_compatible) {
         __atomic_store_n((uint64_t *)&header->removed, 1, __ATOMIC_RELEASE);
       }
@@ -2162,6 +2583,13 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
         status = mpmc_shm_status_from_errno(errno);
       }
     } else if (exclusive == -EWOULDBLOCK) {
+      if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
+          !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock) ||
+          !mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names.live) ||
+          !mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
+        status = MPMC_SHM_MISMATCH;
+        goto done;
+      }
       if (ready_compatible) {
         __atomic_store_n((uint64_t *)&header->removed, 1, __ATOMIC_RELEASE);
       } else if (version_incompatible) {
@@ -2557,5 +2985,17 @@ mpmc_shm_status mpmc_shm_test_sidecar_paths(const mpmc_shm *channel, char *dir,
   memcpy(lock, channel->lock_name, sizeof(channel->lock_name));
   memcpy(live, channel->live_name, sizeof(channel->live_name));
   return MPMC_SHM_OK;
+}
+
+void mpmc_shm_test_set_crash_point(int point) {
+  mpmc_shm_test_crash_armed = point;
+}
+
+void mpmc_shm_test_arm_shm_open_eexist(int on) {
+  mpmc_shm_test_shm_open_eexist = on != 0;
+}
+
+void mpmc_shm_test_arm_fallocate_failure(int on) {
+  mpmc_shm_test_fallocate_failure = on != 0;
 }
 #endif /* MPMC_SHM_TESTING */

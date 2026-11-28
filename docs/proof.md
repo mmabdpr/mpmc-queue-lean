@@ -964,8 +964,18 @@ Not proved:
    `mmap`/`ftruncate`/`fallocate`, page and `SIGBUS` behavior, the anchor and
    `.live` nonce protocol, namespace/`.live` locks, `flock`/`fstat`
    revalidation, last-close cleanup, reclaim, fork/exec epochs, and the
-   cross-process memory model are trusted or tested, not proved.  The
-   shared-memory atomic backend and the marker/payload split-read lemma are
+   cross-process memory model are trusted or tested, not proved.  Reclaim,
+   removal, and last close revalidate the anchor, both sidecars, and the shm
+   inode against the identities captured when the generation was opened; a
+   replacement fails closed instead of being unlinked.  The anchor filesystem
+   check is `statfs`: macOS requires `MNT_LOCAL`; Linux accepts the known
+   local superblocks, rejects the known network/cluster/FUSE superblocks, and
+   otherwise uses `ST_LOCAL` when the libc exposes it (unknown types are
+   accepted rather than maintaining an exhaustive local whitelist).  The fork
+   epoch is a plain `volatile` process-global: only the single-threaded
+   `pthread_atfork` child handler writes it, and each process reads only its
+   own copy, so it introduces no outlined `__atomic_*`/`__aarch64_*` helper.
+   The shared-memory atomic backend and the marker/payload split-read lemma are
    part of this TCB; no weak-memory refinement is mechanized.
 8. **Shared-memory atomic backend** (`include/mpmc/detail/atomics.h`,
    selected only by `src/mpmc_shm.c` with `MPMC_SHM_ATOMICS=1`).  The
@@ -1008,6 +1018,8 @@ test -z "$(git status --porcelain -- include/mpmc/detail/kernel.inc 'tests/kerne
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
+# Lifecycle soak (default is 8 rounds; 10000 is the long run).
+MPMC_SHM_STRESS_ITERS=10000 ctest --test-dir build -R shm_lifecycle_stress
 tools/check_shm_atomics.sh cc .
 ```
 

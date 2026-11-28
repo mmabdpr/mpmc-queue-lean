@@ -47,6 +47,36 @@ mpmc_shm_status mpmc_shm_test_sidecar_paths(const mpmc_shm *channel, char *dir,
                                              size_t lock_cap, char *live,
                                              size_t live_cap);
 
+/*
+ * Deterministic creator-crash injection.  A process arms a point, then calls
+ * mpmc_shm_connect; when the creator reaches that point it terminates with
+ * _exit(MPMC_SHM_TEST_CRASH_EXIT_BASE + point).  The kernel releases every
+ * descriptor and flock, which is exactly the abrupt-death model.  The default
+ * is MPMC_SHM_TEST_CRASH_NONE, so unarmed test runs are unaffected.
+ */
+typedef enum mpmc_shm_test_crash_point {
+  MPMC_SHM_TEST_CRASH_NONE = 0,
+  MPMC_SHM_TEST_CRASH_AFTER_LIVE_WRITE = 1,
+  MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN = 2,
+  MPMC_SHM_TEST_CRASH_AFTER_FTRUNCATE = 3,
+  /* Linux: after posix_fallocate of the prefix page.  Other platforms: the
+   * equivalent pre-prefix reservation point (there is no fallocate). */
+  MPMC_SHM_TEST_CRASH_AFTER_PREFIX_FALLOCATE = 4,
+  MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT = 5,
+  MPMC_SHM_TEST_CRASH_AFTER_FREE_QUEUE_SEED = 6,
+  MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC = 7
+} mpmc_shm_test_crash_point;
+
+#define MPMC_SHM_TEST_CRASH_EXIT_BASE 100
+
+void mpmc_shm_test_set_crash_point(int point);
+
+/* Force shm_open(O_CREAT|O_EXCL) to report EEXIST without creating an object. */
+void mpmc_shm_test_arm_shm_open_eexist(int on);
+
+/* Force the Linux prefix/remainder posix_fallocate calls to report ENOSPC. */
+void mpmc_shm_test_arm_fallocate_failure(int on);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

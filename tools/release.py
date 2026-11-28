@@ -210,8 +210,10 @@ def release_notes(tag: str) -> str:
         has_cargo = False
     rust_clause = "the safe Rust crate, " if has_cargo else ""
     rust_requirements = (
-        "The Rust crate needs Rust 1.74 or newer and a GCC/Clang C11 toolchain;\n"
-        "on Linux arm64, use Clang 18 (GCC arm64 is rejected).\n"
+        "The Rust crate needs Rust 1.74 or newer, a GCC/Clang C11 toolchain,\n"
+        "and pthreads. On Linux arm64, use Clang 18 (GCC arm64 is rejected).\n"
+        "The shared-memory channel is same-machine and requires an explicit\n"
+        "same-UID, protocol-conforming-peer declaration.\n"
         if has_cargo
         else ""
     )
@@ -240,9 +242,11 @@ def release_notes(tag: str) -> str:
         "cmake --install build --prefix /usr/local\n"
         "```\n\n"
         "The headers archive is self-contained: add its `include/` directory to\n"
-        "the compiler include path. The C++ wrapper needs C++17; the C API\n"
-        "needs C11. On x86-64, pass `-mcx16` and link `-latomic` if the\n"
-        "toolchain requires them.\n\n"
+        "the compiler include path. The C++ wrappers need C++17; the C API\n"
+        "needs C11. Link with pthreads. On x86-64, pass `-mcx16` and link\n"
+        "`-latomic` if the toolchain requires them. The shared-memory channel\n"
+        "supports Linux x86-64/aarch64 and macOS arm64; Linux arm64 requires\n"
+        "Clang, and the baseline non-LSE path is experimental.\n\n"
         f"{rust_test}"
         "## Downloads\n\n"
         f"- `mpmc-lean-{version}.tar.gz`: complete tagged source tree.\n"
@@ -259,10 +263,14 @@ def release_notes(tag: str) -> str:
         "kernel-event core described in `docs/proof.md`. The C printer,\n"
         "compiler and 16-byte atomic lowering, allocation/initialization\n"
         "wrapper, C11/C++ lowering, and kernel-level progress remain trusted or\n"
-        "unmechanized. The C library does not carry an end-to-end proof.\n\n"
+        "unmechanized. The shared-memory layer adds an abstract slot/FIFO model\n"
+        "and layout bounds, but its C lifecycle, POSIX mapping, audited atomic\n"
+        "backend, weak-memory refinement, and progress are tested and trusted,\n"
+        "not proved. The C library does not carry an end-to-end proof.\n\n"
         "Tested in CI on Ubuntu 24.04 (GCC 13 and Clang 18), Ubuntu 24.04 arm64\n"
-        "(Clang 18), and macOS 15 (Apple Clang). Windows and MSVC are not\n"
-        "supported. Licensed under CPAL-1.0; see `LICENSE` and `NOTICE`.\n"
+        "(Clang 18, LSE and baseline), and macOS 15 (Apple Clang). Windows and\n"
+        "MSVC are not supported. Licensed under CPAL-1.0; see `LICENSE` and\n"
+        "`NOTICE`.\n"
     )
 
 
