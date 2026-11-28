@@ -1,0 +1,313 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/*
+ * Bare in-process kernel comparator.
+ *
+ * This is the ablation floor for the shared-memory channel: the same Lean
+ * checked queue kernel in one process with ordinary threads, no shared
+ * memory object, no descriptor copy, no payload.  It answers "how much of
+ * the cross-process result is the kernel versus the channel machinery?".
+ *
+ * Build:
+ *   clang++ -O3 -std=c++17 -I include bench/shm/kernel_bench.cpp \
+ *       build-shm-final2/libmpmc.a -lpthread -o .bench/build/kernel_bench
+ */
+#include "mpmc.h"
+
+#include "bench_common.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using u64 = std::uint64_t;
+
+struct options {
+  std::uint32_t producers = 1;
+  std::uint32_t consumers = 1;
+  u64 messages_per_producer = 2000000;
+  std::uint32_t reps = 5;
+  std::uint32_t warmup = 1;
+  u64 slots = 4096;
+  bool pin = true;
+  std::string json;
+  std::string label = "mpmc-kernel";
+};
+
+struct run_result {
+  bool ok = false;
+  bool warmup = false;
+  double seconds = 0.0;
+  u64 messages = 0;
+  std::string error;
+};
+
+double median(std::vector<double> values) {
+  if (values.empty()) {
+    return 0.0;
+  }
+  std::sort(values.begin(), values.end());
+  const std::size_t middle = values.size() / 2;
+  if (values.size() % 2 == 0) {
+    return 0.5 * (values[middle - 1] + values[middle]);
+  }
+  return values[middle];
+}
+
+run_result run_once(const options &opts, bool warmup) {
+  run_result result;
+  result.warmup = warmup;
+  const u64 total = static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  result.messages = total;
+
+  mpmc::queue queue(opts.slots);
+  std::atomic<bool> start{false};
+  std::atomic<std::uint64_t> ready{0};
+  std::vector<std::thread> threads;
+  threads.reserve(opts.producers + opts.consumers);
+  std::vector<std::uint64_t> sums(opts.consumers, 0);
+  std::vector<std::uint64_t> counts(opts.consumers, 0);
+
+  for (std::uint32_t p = 0; p < opts.producers; ++p) {
+    threads.emplace_back([&, p] {
+      mpmc_bench::apply_placement(opts.pin, static_cast<int>(p));
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+        mpmc_bench::spin_pause();
+      }
+      for (u64 i = 0; i < opts.messages_per_producer; ++i) {
+        const u64 value = static_cast<u64>(p) * opts.messages_per_producer + i;
+        while (!queue.push(value)) {
+          mpmc_bench::spin_pause();
+        }
+      }
+    });
+  }
+  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
+    const u64 quota =
+        total / opts.consumers + (c < total % opts.consumers ? 1 : 0);
+    threads.emplace_back([&, c, quota] {
+      mpmc_bench::apply_placement(
+          opts.pin, static_cast<int>(opts.producers + c));
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+        mpmc_bench::spin_pause();
+      }
+      u64 value = 0;
+      u64 sum = 0;
+      for (u64 i = 0; i < quota; ++i) {
+        while (!queue.pop(value)) {
+          mpmc_bench::spin_pause();
+        }
+        sum += value;
+      }
+      sums[c] = sum;
+      counts[c] = quota;
+    });
+  }
+
+  while (ready.load(std::memory_order_acquire) !=
+         opts.producers + opts.consumers) {
+    mpmc_bench::spin_pause();
+  }
+  const double begin = mpmc_bench::now_seconds();
+  start.store(true, std::memory_order_release);
+  for (std::thread &thread : threads) {
+    thread.join();
+  }
+  result.seconds = mpmc_bench::now_seconds() - begin;
+
+  u64 observed = 0;
+  u64 observed_count = 0;
+  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
+    observed += sums[c];
+    observed_count += counts[c];
+  }
+  const u64 expected =
+      (total % 2 == 0) ? (total / 2) * (total - 1)
+                       : total * ((total - 1) / 2);
+  if (observed != expected || observed_count != total) {
+    result.error = "value check failed";
+  } else {
+    result.ok = true;
+  }
+  return result;
+}
+
+} /* namespace */
+
+int main(int argc, char **argv) {
+  options opts;
+  for (int i = 1; i < argc; ++i) {
+    std::string argument = argv[i];
+    std::string value;
+    const std::size_t equals = argument.find('=');
+    if (equals != std::string::npos) {
+      value = argument.substr(equals + 1);
+      argument = argument.substr(0, equals);
+    } else if (i + 1 < argc) {
+      value = argv[++i];
+    }
+    const auto number = [&]() {
+      char *end = nullptr;
+      const unsigned long long parsed = std::strtoull(value.c_str(), &end, 10);
+      if (end == value.c_str() || *end != '\0') {
+        std::fprintf(stderr, "kernel_bench: bad value for %s\n",
+                     argument.c_str());
+        std::exit(2);
+      }
+      return static_cast<u64>(parsed);
+    };
+    if (argument == "--producers") {
+      opts.producers = static_cast<std::uint32_t>(number());
+    } else if (argument == "--consumers") {
+      opts.consumers = static_cast<std::uint32_t>(number());
+    } else if (argument == "--messages-per-producer" || argument == "--messages") {
+      opts.messages_per_producer = number();
+    } else if (argument == "--reps") {
+      opts.reps = static_cast<std::uint32_t>(number());
+    } else if (argument == "--warmup") {
+      opts.warmup = static_cast<std::uint32_t>(number());
+    } else if (argument == "--slots") {
+      opts.slots = number();
+    } else if (argument == "--pin") {
+      opts.pin = number() != 0;
+    } else if (argument == "--json") {
+      opts.json = value;
+    } else if (argument == "--label") {
+      opts.label = value;
+    } else if (argument == "--help" || argument == "-h") {
+      std::printf("usage: kernel_bench [--producers N --consumers N "
+                  "--messages-per-producer N --slots N --reps N --warmup N "
+                  "--pin 0|1 --json FILE --label NAME]\n");
+      return 0;
+    } else {
+      std::fprintf(stderr, "kernel_bench: unknown argument %s\n",
+                   argument.c_str());
+      return 2;
+    }
+  }
+  if (opts.producers == 0 || opts.consumers == 0) {
+    std::fprintf(stderr, "kernel_bench: need at least one producer and consumer\n");
+    return 2;
+  }
+
+  std::printf("kernel_bench: %uP/%uC slots %llu messages/producer %llu\n",
+              opts.producers, opts.consumers,
+              static_cast<unsigned long long>(opts.slots),
+              static_cast<unsigned long long>(opts.messages_per_producer));
+
+  std::vector<run_result> runs;
+  std::vector<double> rates;
+  std::size_t failures = 0;
+  for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
+    const bool warmup = rep < opts.warmup;
+    run_result result = run_once(opts, warmup);
+    runs.push_back(result);
+    const double rate =
+        result.seconds > 0.0
+            ? static_cast<double>(result.messages) / result.seconds
+            : 0.0;
+    std::printf("run %u%s: %s %.6f s  %.2f M transfer/s  %.1f ns/transfer%s%s\n",
+                rep, warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
+                result.seconds, rate / 1e6, rate > 0.0 ? 1e9 / rate : 0.0,
+                result.error.empty() ? "" : "  ", result.error.c_str());
+    if (!warmup) {
+      if (result.ok) {
+        rates.push_back(rate);
+      } else {
+        ++failures;
+      }
+    }
+  }
+
+  const double med = median(rates);
+  std::printf("summary %uP/%uC: median %.2f M transfer/s (min %.2f, max "
+              "%.2f), %.1f ns, failed %zu/%u\n",
+              opts.producers, opts.consumers, med / 1e6,
+              rates.empty() ? 0.0
+                            : *std::min_element(rates.begin(), rates.end()) /
+                                  1e6,
+              rates.empty() ? 0.0
+                            : *std::max_element(rates.begin(), rates.end()) /
+                                  1e6,
+              med > 0.0 ? 1e9 / med : 0.0, failures, opts.reps);
+
+  if (!opts.json.empty()) {
+    FILE *file = std::fopen(opts.json.c_str(), "wb");
+    if (file != nullptr) {
+      std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+      std::fprintf(file, "  \"implementation\": \"mpmc-kernel-inprocess\",\n");
+      std::fprintf(file, "  \"label\": \"%s\",\n",
+                   mpmc_bench::json_escape(opts.label).c_str());
+      std::fprintf(file, "  \"mode\": \"kernel-throughput\",\n");
+      std::fprintf(file, "  \"producers\": %u, \"consumers\": %u,\n",
+                   opts.producers, opts.consumers);
+      std::fprintf(file, "  \"slots\": %llu,\n",
+                   static_cast<unsigned long long>(opts.slots));
+      std::fprintf(file, "  \"messages\": %llu,\n",
+                   static_cast<unsigned long long>(opts.messages_per_producer *
+                                                   opts.producers));
+      std::fprintf(file, "  \"pinned\": %s,\n", opts.pin ? "true" : "false");
+      std::fprintf(file, "  \"host\": \"%s\",\n",
+                   mpmc_bench::json_escape(mpmc_bench::host_description())
+                       .c_str());
+      std::fprintf(file, "  \"timer_quantum_ns\": %.3f,\n",
+                   mpmc_bench::estimate_timer_quantum_ns());
+      std::fprintf(file, "  \"runs\": [\n");
+      for (std::size_t i = 0; i < runs.size(); ++i) {
+        const run_result &run = runs[i];
+        const double rate =
+            run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
+                              : 0.0;
+        std::fprintf(file,
+                     "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
+                     "\"seconds\": %.9g, \"msg_per_s\": %.9g}%s\n",
+                     i, run.warmup ? "true" : "false",
+                     run.ok ? "true" : "false", run.seconds, rate,
+                     i + 1 == runs.size() ? "" : ",");
+      }
+      std::fprintf(file, "  ],\n");
+      std::fprintf(file,
+                   "  \"summary\": {\"msg_per_s_median\": %.9g, "
+                   "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+                   "\"ns_per_transfer_median\": %.9g, "
+                   "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+                   med,
+                   rates.empty()
+                       ? 0.0
+                       : *std::min_element(rates.begin(), rates.end()),
+                   rates.empty()
+                       ? 0.0
+                       : *std::max_element(rates.begin(), rates.end()),
+                   med > 0.0 ? 1e9 / med : 0.0, rates.size(),
+                   [&runs]() {
+                     std::size_t failed = 0;
+                     for (const run_result &run : runs) {
+                       if (!run.warmup && !run.ok) {
+                         ++failed;
+                       }
+                     }
+                     return failed;
+                   }());
+      std::fprintf(file, "}\n");
+      std::fclose(file);
+    }
+  }
+  return failures == 0 ? 0 : 1;
+}

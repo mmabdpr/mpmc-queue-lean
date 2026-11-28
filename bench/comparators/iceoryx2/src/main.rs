@@ -1,0 +1,498 @@
+// Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+// The contents of this file are subject to the Common Public Attribution
+// License Version 1.0 (the "License"); you may not use this file except in
+// compliance with the License. You may obtain a copy of the License at
+// https://opensource.org/license/cpal-1-0.
+// The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+// Abdollahpour. See LICENSE and NOTICE.
+//
+// iceoryx2 0.10.1 comparator.
+//
+// This deliberately uses only the loan / publish-subscribe API: 1P1C,
+// lossless (BackpressureStrategy::RetryUntilDelivered), one subscriber.
+// iceoryx2 is fan-out/SPSC at 1P1C and has no competing-consumer mode, so
+// there is no 4P4C iceoryx2 row in the results.
+//
+// The orchestrator re-executes this binary for each participant so the
+// publisher and subscriber are separate processes, matching the channel
+// benchmark.  Payloads are written through `payload_mut()` (no extra copy)
+// and every body byte is compared on receive.
+
+use iceoryx2::prelude::*;
+use std::env;
+use std::error::Error;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+const HEADER: usize = 16;
+const TAG: u32 = 0x4d504d43;
+
+struct Options {
+    mode: String,
+    role: String,
+    payload: usize,
+    count: u64,
+    batch: u64,
+    batches: u64,
+    warmup_batches: u64,
+    service: String,
+    ack_service: String,
+    buffer: usize,
+}
+
+fn parse_options() -> Result<Options, Box<dyn Error>> {
+    let mut opts = Options {
+        mode: "throughput".into(),
+        role: String::new(),
+        payload: 64,
+        count: 100_000,
+        batch: 1,
+        batches: 10_000,
+        warmup_batches: 100,
+        service: String::new(),
+        ack_service: String::new(),
+        buffer: 64,
+    };
+    let args: Vec<String> = env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        let mut key = args[i].clone();
+        let mut value = String::new();
+        if let Some(eq) = key.find('=') {
+            value = key[eq + 1..].to_string();
+            key.truncate(eq);
+        } else if i + 1 < args.len() {
+            i += 1;
+            value = args[i].clone();
+        }
+        match key.as_str() {
+            "--mode" => opts.mode = value,
+            "--role" => opts.role = value,
+            "--payload" => opts.payload = value.parse()?,
+            "--count" | "--messages" => opts.count = value.parse()?,
+            "--batch" => opts.batch = value.parse()?,
+            "--batches" => opts.batches = value.parse()?,
+            "--warmup-batches" => opts.warmup_batches = value.parse()?,
+            "--service" => opts.service = value,
+            "--ack-service" => opts.ack_service = value,
+            "--buffer" => opts.buffer = value.parse()?,
+            "--help" | "-h" => {
+                println!(
+                    "usage: iox2_bench [--mode throughput|latency] [--payload N] \
+                     [--count N] [--batch N] [--batches N] [--buffer N]\n\
+                     worker roles are selected by the orchestrator"
+                );
+                std::process::exit(0);
+            }
+            other => {
+                return Err(format!("unknown argument {other}").into());
+            }
+        }
+        i += 1;
+    }
+    Ok(opts)
+}
+
+fn pattern_for(len: usize) -> Vec<u8> {
+    let mut pattern = vec![0u8; len];
+    for (i, byte) in pattern.iter_mut().enumerate() {
+        *byte = ((i.wrapping_mul(31) + (i >> 8).wrapping_mul(7) + 0x5a) & 0xff) as u8;
+    }
+    pattern
+}
+
+fn now_nanos() -> u128 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    // Participant timestamps only need a common source.  SystemTime is not
+    // monotonic, so use Instant deltas for intervals instead; this helper is
+    // used only to print a coarse completion marker.
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+fn create_service(
+    node: &Node<iceoryx2::service::ipc::Service>,
+    name: &str,
+    payload: usize,
+    buffer: usize,
+) -> Result<
+    iceoryx2::service::port_factory::publish_subscribe::PortFactory<iceoryx2::service::ipc::Service, [u8], ()>,
+    Box<dyn Error>,
+> {
+    let service_name = ServiceName::new(name)?;
+    let service = node
+        .service_builder(&service_name)
+        .publish_subscribe::<[u8]>()
+        .max_publishers(1)
+        .max_subscribers(1)
+        .subscriber_max_buffer_size(buffer)
+        .history_size(0)
+        .enable_safe_overflow(false)
+        .open_or_create()?;
+    // Touch the payload size so the type metadata is not the only use.
+    let _ = payload;
+    Ok(service)
+}
+
+fn publisher_for<'a>(
+    service: &'a iceoryx2::service::port_factory::publish_subscribe::PortFactory<iceoryx2::service::ipc::Service, [u8], ()>,
+    payload: usize,
+) -> Result<
+    iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
+    Box<dyn Error>,
+> {
+    let publisher = service
+        .publisher_builder()
+        .initial_max_slice_len(payload)
+        .max_loaned_samples(8)
+        .backpressure_strategy(BackpressureStrategy::RetryUntilDelivered)
+        .create()?;
+    Ok(publisher)
+}
+
+fn write_message(publisher: &iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
+    payload: usize,
+    producer: u32,
+    sequence: u64,
+    pattern: &[u8],
+) -> Result<(), Box<dyn Error>> {
+    let mut sample = loop {
+        match publisher.loan_slice_uninit(payload) {
+            Ok(sample) => break sample,
+            Err(_) => std::hint::spin_loop(),
+        }
+    };
+    let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
+    let mut header = [0u8; HEADER];
+    header[0..8].copy_from_slice(&sequence.to_le_bytes());
+    header[8..12].copy_from_slice(&producer.to_le_bytes());
+    header[12..16].copy_from_slice(&TAG.to_le_bytes());
+    unsafe {
+        std::ptr::copy_nonoverlapping(header.as_ptr(), dst, HEADER);
+        std::ptr::copy_nonoverlapping(
+            pattern.as_ptr(),
+            dst.add(HEADER),
+            payload.saturating_sub(HEADER),
+        );
+    }
+    let sample = unsafe { sample.assume_init() };
+    sample.send()?;
+    Ok(())
+}
+
+fn verify_message(
+    payload: &[u8],
+    expected_producer: u32,
+    expected_sequence: u64,
+    pattern: &[u8],
+) -> bool {
+    if payload.len() < HEADER {
+        return false;
+    }
+    let sequence = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+    let producer = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+    let tag = u32::from_le_bytes(payload[12..16].try_into().unwrap());
+    if sequence != expected_sequence || producer != expected_producer || tag != TAG {
+        return false;
+    }
+    &payload[HEADER..] == pattern
+}
+
+fn spin_receive(
+    subscriber: &iceoryx2::port::subscriber::Subscriber<iceoryx2::service::ipc::Service, [u8], ()>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    loop {
+        if let Some(sample) = subscriber.receive()? {
+            return Ok(sample.payload().to_vec());
+        }
+    }
+}
+
+fn run_throughput_publisher(opts: &Options) -> Result<(), Box<dyn Error>> {
+    let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
+    let service = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
+    let publisher = publisher_for(&service, opts.payload)?;
+    let pattern = pattern_for(opts.payload.saturating_sub(HEADER));
+    println!("READY");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let start = Instant::now();
+    for sequence in 0..opts.count {
+        write_message(&publisher, opts.payload, 0, sequence, &pattern)?;
+    }
+    println!("SENT {} {}", now_nanos(), start.elapsed().as_nanos());
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
+fn run_throughput_subscriber(opts: &Options) -> Result<(), Box<dyn Error>> {
+    let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
+    let service = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
+    let subscriber = service.subscriber_builder().buffer_size(opts.buffer).create()?;
+    let pattern = pattern_for(opts.payload.saturating_sub(HEADER));
+    println!("READY");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    println!("ARMED");
+    std::io::stdout().flush()?;
+    let mut first_receive = None;
+    let mut last_receive = Instant::now();
+    let mut count = 0u64;
+    while count < opts.count {
+        match subscriber.receive()? {
+            Some(sample) => {
+                if !verify_message(sample.payload(), 0, count, &pattern) {
+                    return Err(format!("payload mismatch at {count}").into());
+                }
+                if first_receive.is_none() {
+                    first_receive = Some(Instant::now());
+                }
+                last_receive = Instant::now();
+                count += 1;
+            }
+            None => std::hint::spin_loop(),
+        }
+    }
+    let elapsed = last_receive
+        .duration_since(first_receive.unwrap_or(last_receive));
+    println!("DONE {} {} {}", now_nanos(), elapsed.as_nanos(), count);
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
+fn run_latency_pong(opts: &Options) -> Result<(), Box<dyn Error>> {
+    let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
+    let request = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
+    let ack = create_service(&node, &opts.ack_service, opts.payload, opts.buffer)?;
+    let request_subscriber = request
+        .subscriber_builder()
+        .buffer_size(opts.buffer)
+        .create()?;
+    let ack_publisher = publisher_for(&ack, opts.payload)?;
+    let pattern = pattern_for(opts.payload.saturating_sub(HEADER));
+    println!("READY");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    println!("ARMED");
+    std::io::stdout().flush()?;
+    let total = (opts.warmup_batches + opts.batches) * opts.batch;
+    for expected in 0..total {
+        let payload = spin_receive(&request_subscriber)?;
+        if !verify_message(&payload, 0, expected, &pattern) {
+            return Err(format!("request mismatch at {expected}").into());
+        }
+        write_message(&ack_publisher, opts.payload, 1, expected, &pattern)?;
+    }
+    Ok(())
+}
+
+fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
+    let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
+    let request = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
+    let ack = create_service(&node, &opts.ack_service, opts.payload, opts.buffer)?;
+    let request_publisher = publisher_for(&request, opts.payload)?;
+    let ack_subscriber = ack.subscriber_builder().buffer_size(opts.buffer).create()?;
+    let pattern = pattern_for(opts.payload.saturating_sub(HEADER));
+    println!("READY");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+
+    let total_batches = opts.warmup_batches + opts.batches;
+    let mut sequence = 0u64;
+    let mut measured_start = None;
+    for batch_index in 0..total_batches {
+        let measured = batch_index >= opts.warmup_batches;
+        if measured && measured_start.is_none() {
+            measured_start = Some(Instant::now());
+        }
+        let base = sequence;
+        for _ in 0..opts.batch {
+            write_message(&request_publisher, opts.payload, 0, sequence, &pattern)?;
+            sequence += 1;
+        }
+        for i in 0..opts.batch {
+            let payload = spin_receive(&ack_subscriber)?;
+            if !verify_message(&payload, 1, base + i, &pattern) {
+                return Err(format!("ack mismatch at {}", base + i).into());
+            }
+        }
+    }
+    let elapsed = measured_start
+        .map(|start| start.elapsed())
+        .unwrap_or_default();
+    let half_rtt_ns = elapsed.as_nanos() as f64
+        / (2.0 * (opts.batch * opts.batches) as f64);
+    println!(
+        "RESULT {:.3} {:.9} {} {}",
+        half_rtt_ns,
+        elapsed.as_secs_f64(),
+        opts.batch,
+        opts.batches
+    );
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
+fn spawn_role(
+    role: &str,
+    opts: &Options,
+) -> Result<(std::process::Child, BufReader<std::process::ChildStdout>), Box<dyn Error>> {
+    let exe = env::current_exe()?;
+    let mut command = Command::new(exe);
+    command
+        .arg("--role")
+        .arg(role)
+        .arg("--mode")
+        .arg(&opts.mode)
+        .arg("--payload")
+        .arg(opts.payload.to_string())
+        .arg("--count")
+        .arg(opts.count.to_string())
+        .arg("--batch")
+        .arg(opts.batch.to_string())
+        .arg("--batches")
+        .arg(opts.batches.to_string())
+        .arg("--warmup-batches")
+        .arg(opts.warmup_batches.to_string())
+        .arg("--service")
+        .arg(&opts.service)
+        .arg("--ack-service")
+        .arg(&opts.ack_service)
+        .arg("--buffer")
+        .arg(opts.buffer.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take().ok_or("no child stdout")?;
+    Ok((child, BufReader::new(stdout)))
+}
+
+fn read_ready(reader: &mut BufReader<std::process::ChildStdout>) -> Result<(), Box<dyn Error>> {
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    if !line.starts_with("READY") {
+        return Err(format!("unexpected child output: {line:?}").into());
+    }
+    Ok(())
+}
+
+fn run_throughput_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
+    let (mut subscriber, mut subscriber_out) = spawn_role("sub", opts)?;
+    read_ready(&mut subscriber_out)?;
+    let (mut publisher, mut publisher_out) = spawn_role("pub", opts)?;
+    read_ready(&mut publisher_out)?;
+
+    subscriber
+        .stdin
+        .as_mut()
+        .ok_or("subscriber stdin")?
+        .write_all(b"GO\n")?;
+    let mut armed_line = String::new();
+    subscriber_out.read_line(&mut armed_line)?;
+    if !armed_line.starts_with("ARMED") {
+        return Err(format!("subscriber did not arm: {armed_line:?}").into());
+    }
+    // Allow iceoryx2 discovery to establish the publisher/subscriber
+    // connection before the first message; otherwise early samples are lost
+    // before the port is connected.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    publisher
+        .stdin
+        .as_mut()
+        .ok_or("publisher stdin")?
+        .write_all(b"GO\n")?;
+
+    let mut sent_line = String::new();
+    publisher_out.read_line(&mut sent_line)?;
+    let mut done_line = String::new();
+    subscriber_out.read_line(&mut done_line)?;
+
+    let publisher_status = publisher.wait()?;
+    let subscriber_status = subscriber.wait()?;
+    if !publisher_status.success() || !subscriber_status.success() {
+        return Err("iceoryx2 worker failed".into());
+    }
+    // DONE <wall_nanos> <elapsed_nanos> <count>
+    let fields: Vec<&str> = done_line.split_whitespace().collect();
+    if fields.len() != 4 || fields[0] != "DONE" {
+        return Err(format!("bad subscriber output: {done_line:?}").into());
+    }
+    let elapsed_ns: u128 = fields[2].parse()?;
+    let count: u64 = fields[3].parse()?;
+    let seconds = elapsed_ns as f64 / 1e9;
+    // elapsed spans count-1 delivery intervals (first to last sample)
+    let rate = (count.saturating_sub(1)) as f64 / seconds;
+    println!(
+        "summary iceoryx2 1P/1C payload {} B: {:.2} M msg/s, {:.2} GiB/s, {:.1} ns/msg",
+        opts.payload,
+        rate / 1e6,
+        rate * opts.payload as f64 / 1073741824.0,
+        1e9 / rate
+    );
+    Ok(())
+}
+
+fn run_latency_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
+    let (mut pong, mut pong_out) = spawn_role("pong", opts)?;
+    read_ready(&mut pong_out)?;
+    let (mut ping, mut ping_out) = spawn_role("ping", opts)?;
+    read_ready(&mut ping_out)?;
+    pong.stdin
+        .as_mut()
+        .ok_or("pong stdin")?
+        .write_all(b"GO\n")?;
+    let mut armed_line = String::new();
+    pong_out.read_line(&mut armed_line)?;
+    if !armed_line.starts_with("ARMED") {
+        return Err(format!("pong did not arm: {armed_line:?}").into());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    ping.stdin
+        .as_mut()
+        .ok_or("ping stdin")?
+        .write_all(b"GO\n")?;
+
+    let mut result_line = String::new();
+    ping_out.read_line(&mut result_line)?;
+    let ping_status = ping.wait()?;
+    let pong_status = pong.wait()?;
+    if !ping_status.success() || !pong_status.success() {
+        return Err("iceoryx2 latency worker failed".into());
+    }
+    let fields: Vec<&str> = result_line.split_whitespace().collect();
+    if fields.len() != 5 || fields[0] != "RESULT" {
+        return Err(format!("bad ping output: {result_line:?}").into());
+    }
+    let half_rtt: f64 = fields[1].parse()?;
+    println!(
+        "summary iceoryx2 1P/1C payload {} B: half-RTT {:.1} ns (batch {})",
+        opts.payload, half_rtt, opts.batch
+    );
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let opts = parse_options()?;
+    match opts.role.as_str() {
+        "pub" => run_throughput_publisher(&opts),
+        "sub" => run_throughput_subscriber(&opts),
+        "ping" => run_latency_ping(&opts),
+        "pong" => run_latency_pong(&opts),
+        "" => {
+            if opts.mode == "latency" {
+                run_latency_orchestrator(&opts)
+            } else {
+                run_throughput_orchestrator(&opts)
+            }
+        }
+        other => Err(format!("unknown role {other}").into()),
+    }
+}

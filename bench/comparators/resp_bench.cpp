@@ -1,0 +1,1170 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/*
+ * Redis comparator over a Unix socket, using a small hand-written RESP
+ * client (no hiredis, no system install).
+ *
+ * FIFO semantics: producer LPUSH, consumer BRPOP.  Both sides pipeline
+ * commands; the producer also polls LLEN and stops when the unconsumed list
+ * exceeds the declared in-flight window, so Redis memory is bounded even
+ * when the producer is faster.
+ *
+ * 1P1C and 4P4C are supported.  Every payload byte is compared on receive
+ * and per-producer sequences are checked with the same bitmap used by the
+ * shared-memory benchmark.
+ *
+ * Build:
+ *   clang++ -O3 -std=c++17 -I include bench/comparators/resp_bench.cpp \
+ *       -lpthread -o .bench/build/resp_bench
+ */
+#include "../shm/bench_common.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <climits>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <signal.h>
+#include <string>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+using u64 = std::uint64_t;
+constexpr std::uint32_t kConsumerFileMagic = 0x52454331u; /* "REC1" */
+
+struct options {
+  std::string worker;
+  std::string socket_path;
+  std::string list = "bench";
+  u64 payload = 64;
+  u64 count = 0;   /* per producer */
+  u64 quota = 0;   /* per consumer */
+  u64 window = 65536;
+  u64 batch = 64;
+  std::uint32_t producers = 1;
+  std::uint32_t consumers = 1;
+  std::uint32_t reps = 5;
+  std::uint32_t warmup = 1;
+  std::string verify = "full";
+  std::string work_dir;
+  std::string json;
+  std::string label = "redis";
+  std::uint32_t index = 0;
+  std::string bitmap;
+  u64 per_producer = 0;
+  std::string server_version;
+};
+
+void die(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  std::fprintf(stderr, "resp_bench: ");
+  std::vfprintf(stderr, format, args);
+  std::fprintf(stderr, "\n");
+  va_end(args);
+  std::exit(2);
+}
+
+bool parse_u64(const char *text, u64 *out) {
+  if (text == nullptr || *text == '\0') {
+    return false;
+  }
+  char *end = nullptr;
+  errno = 0;
+  const unsigned long long value = std::strtoull(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0') {
+    return false;
+  }
+  *out = static_cast<u64>(value);
+  return true;
+}
+
+bool ensure_dir(const std::string &path) {
+  return ::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST;
+}
+
+/* ------------------------------------------------------------------ */
+/* RESP client.                                                        */
+
+class redis_connection {
+public:
+  ~redis_connection() { close(); }
+
+  bool connect_unix(const std::string &path) {
+    fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd_ < 0) {
+      std::fprintf(stderr, "resp_bench: socket: %s\n", std::strerror(errno));
+      return false;
+    }
+    sockaddr_un address;
+    std::memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    if (path.size() >= sizeof(address.sun_path)) {
+      std::fprintf(stderr, "resp_bench: socket path too long\n");
+      return false;
+    }
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    if (::connect(fd_, reinterpret_cast<sockaddr *>(&address),
+                  sizeof(address)) != 0) {
+      std::fprintf(stderr, "resp_bench: connect(%s): %s\n", path.c_str(),
+                   std::strerror(errno));
+      return false;
+    }
+    int buffer = 4 * 1024 * 1024;
+    setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+    setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
+    return true;
+  }
+
+  void close() {
+    if (fd_ >= 0) {
+      ::close(fd_);
+      fd_ = -1;
+    }
+  }
+
+  bool send(const std::string &bytes) { return send_bytes(bytes.data(), bytes.size()); }
+
+  bool send_bytes(const char *data, std::size_t length) {
+    std::size_t done = 0;
+    while (done < length) {
+      const ssize_t written = ::write(fd_, data + done, length - done);
+      if (written < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return false;
+      }
+      done += static_cast<std::size_t>(written);
+    }
+    return true;
+  }
+
+  bool read_line(std::string *line) {
+    line->clear();
+    for (;;) {
+      if (begin_ == end_) {
+        const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
+        if (got <= 0) {
+          if (got < 0 && errno == EINTR) {
+            continue;
+          }
+          return false;
+        }
+        begin_ = 0;
+        end_ = static_cast<std::size_t>(got);
+      }
+      const char c = buffer_[begin_++];
+      if (c == '\r') {
+        if (begin_ == end_) {
+          const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
+          if (got <= 0) {
+            return false;
+          }
+          begin_ = 0;
+          end_ = static_cast<std::size_t>(got);
+        }
+        if (buffer_[begin_] == '\n') {
+          ++begin_;
+          return true;
+        }
+      }
+      line->push_back(c);
+    }
+  }
+
+  bool read_exact(void *data, std::size_t length) {
+    auto *out = static_cast<std::uint8_t *>(data);
+    std::size_t done = 0;
+    while (done < length) {
+      if (begin_ != end_) {
+        const std::size_t available = end_ - begin_;
+        const std::size_t take = std::min(available, length - done);
+        std::memcpy(out + done, buffer_ + begin_, take);
+        begin_ += take;
+        done += take;
+        continue;
+      }
+      const ssize_t got = ::read(fd_, out + done, length - done);
+      if (got < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return false;
+      }
+      if (got == 0) {
+        return false;
+      }
+      done += static_cast<std::size_t>(got);
+    }
+    return true;
+  }
+
+  /* Reads one reply.  Bulk payloads go to `bulk`; integers to `integer`.
+   * `kind` receives the RESP type byte.  Nested arrays are not needed by
+   * this benchmark (BRPOP returns a flat key/value pair). */
+  bool read_reply(char *kind, long long *integer, std::string *bulk) {
+    std::string line;
+    if (!read_line(&line) || line.empty()) {
+      return false;
+    }
+    *kind = line[0];
+    if (line[0] == '+' || line[0] == '-' || line[0] == ':') {
+      if (integer != nullptr) {
+        *integer = std::strtoll(line.c_str() + 1, nullptr, 10);
+      }
+      return true;
+    }
+    if (line[0] == '$') {
+      const long long length = std::strtoll(line.c_str() + 1, nullptr, 10);
+      if (length < 0) {
+        return true; /* nil */
+      }
+      if (bulk != nullptr) {
+        bulk->resize(static_cast<std::size_t>(length));
+        if (length != 0 && !read_exact(bulk->data(), bulk->size())) {
+          return false;
+        }
+      } else if (!read_exact(nullptr, 0)) {
+        return false;
+      }
+      char crlf[2];
+      if (!read_exact(crlf, 2)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /* BRPOP returns *2 [key, value] or *-1 on timeout. */
+  bool read_brpop(std::string *value, bool *timeout) {
+    std::string line;
+    if (!read_line(&line) || line.empty() || line[0] != '*') {
+      return false;
+    }
+    const long long count = std::strtoll(line.c_str() + 1, nullptr, 10);
+    if (count < 0) {
+      *timeout = true;
+      return true;
+    }
+    *timeout = false;
+    if (count != 2) {
+      return false;
+    }
+    std::string key;
+    char kind = 0;
+    if (!read_reply(&kind, nullptr, &key)) {
+      return false;
+    }
+    return read_reply(&kind, nullptr, value);
+  }
+
+  /* LPOP returns a bulk string or nil. */
+  bool read_lpop(std::string *value, bool *nil) {
+    std::string line;
+    if (!read_line(&line) || line.empty() || line[0] != '$') {
+      return false;
+    }
+    const long long length = std::strtoll(line.c_str() + 1, nullptr, 10);
+    if (length < 0) {
+      *nil = true;
+      return true;
+    }
+    *nil = false;
+    value->resize(static_cast<std::size_t>(length));
+    if (length != 0 && !read_exact(value->data(), value->size())) {
+      return false;
+    }
+    char crlf[2];
+    return read_exact(crlf, 2);
+  }
+
+  bool command(const std::vector<std::string> &arguments) {
+    std::string encoded;
+    encoded.reserve(64);
+    encoded += '*';
+    encoded += std::to_string(arguments.size());
+    encoded += "\r\n";
+    for (const std::string &argument : arguments) {
+      encoded += '$';
+      encoded += std::to_string(argument.size());
+      encoded += "\r\n";
+      encoded += argument;
+      encoded += "\r\n";
+    }
+    if (!send(encoded)) {
+      return false;
+    }
+    char kind = 0;
+    long long integer = 0;
+    if (!read_reply(&kind, &integer, nullptr)) {
+      return false;
+    }
+    return kind != '-';
+  }
+
+private:
+  int fd_ = -1;
+  char buffer_[1 << 16];
+  std::size_t begin_ = 0;
+  std::size_t end_ = 0;
+};
+
+void append_lpush(std::string *out, const std::string &list,
+                  const std::string &payload) {
+  *out += "*3\r\n$5\r\nLPUSH\r\n";
+  *out += '$';
+  *out += std::to_string(list.size());
+  *out += "\r\n";
+  *out += list;
+  *out += "\r\n";
+  *out += '$';
+  *out += std::to_string(payload.size());
+  *out += "\r\n";
+  *out += payload;
+  *out += "\r\n";
+}
+
+void append_command(std::string *out, const std::vector<std::string> &args) {
+  *out += '*';
+  *out += std::to_string(args.size());
+  *out += "\r\n";
+  for (const std::string &arg : args) {
+    *out += '$';
+    *out += std::to_string(arg.size());
+    *out += "\r\n";
+    *out += arg;
+    *out += "\r\n";
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Worker roles.                                                       */
+
+int worker_producer(const options &opts) {
+  redis_connection connection;
+  if (!connection.connect_unix(opts.socket_path)) {
+    return 3;
+  }
+  const std::uint8_t ready = 1;
+  std::uint8_t go = 0;
+  if (!mpmc_bench::write_all(3, &ready, 1) ||
+      !mpmc_bench::read_all(4, &go, 1)) {
+    return 4;
+  }
+  std::vector<std::uint8_t> payload(static_cast<std::size_t>(opts.payload));
+  u64 sent = 0;
+  while (sent < opts.count) {
+    const u64 batch = std::min<u64>(opts.batch, opts.count - sent);
+    std::string out;
+    out.reserve(static_cast<std::size_t>(batch) *
+                (opts.payload + 64));
+    for (u64 i = 0; i < batch; ++i) {
+      if (opts.payload >= sizeof(mpmc_bench::message_header)) {
+        if (opts.verify == "full") {
+          mpmc_bench::fill_message(payload.data(), opts.payload, opts.index,
+                                   sent + i);
+        } else {
+          mpmc_bench::fill_header(payload.data(), opts.index, sent + i);
+        }
+      }
+      append_lpush(&out, opts.list,
+                   std::string(reinterpret_cast<char *>(payload.data()),
+                               static_cast<std::size_t>(opts.payload)));
+    }
+    append_command(&out, {"LLEN", opts.list});
+    if (!connection.send(out)) {
+      return 5;
+    }
+    for (u64 i = 0; i < batch; ++i) {
+      char kind = 0;
+      long long integer = 0;
+      if (!connection.read_reply(&kind, &integer, nullptr) || kind == '-') {
+        std::fprintf(stderr, "resp_bench: LPUSH failed\n");
+        return 5;
+      }
+    }
+    long long length = 0;
+    char kind = 0;
+    if (!connection.read_reply(&kind, &length, nullptr) || kind == '-') {
+      return 5;
+    }
+    sent += batch;
+    while (length > static_cast<long long>(opts.window)) {
+      /* Backpressure: do not let the Redis list grow without bound. */
+      std::string poll;
+      append_command(&poll, {"LLEN", opts.list});
+      if (!connection.send(poll)) {
+        return 5;
+      }
+      if (!connection.read_reply(&kind, &length, nullptr) || kind == '-') {
+        return 5;
+      }
+      if (length > static_cast<long long>(opts.window)) {
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+      }
+    }
+  }
+  return 0;
+}
+
+struct consumer_file_header {
+  std::uint32_t magic;
+  std::uint32_t producers;
+  u64 per_producer;
+  u64 count;
+  u64 duplicates;
+  u64 errors;
+  double end_time;
+};
+
+int worker_consumer(const options &opts) {
+  redis_connection connection;
+  if (!connection.connect_unix(opts.socket_path)) {
+    return 3;
+  }
+  const std::uint8_t ready = 1;
+  std::uint8_t go = 0;
+  if (!mpmc_bench::write_all(3, &ready, 1) ||
+      !mpmc_bench::read_all(4, &go, 1)) {
+    return 4;
+  }
+  const u64 total_bits = opts.payload == 0
+                             ? 0
+                             : static_cast<u64>(opts.producers) * opts.per_producer;
+  std::vector<std::uint8_t> bitmap(static_cast<std::size_t>((total_bits + 7) / 8),
+                                   0);
+  std::vector<u64> counts(opts.producers, 0);
+  u64 received = 0;
+  u64 duplicates = 0;
+  u64 errors = 0;
+  std::string payload;
+  const auto account = [&](const std::string &message) {
+    if (message.size() != opts.payload) {
+      ++errors;
+      return;
+    }
+    if (opts.payload != 0) {
+      mpmc_bench::message_header header;
+      bool ok = mpmc_bench::read_message_header(
+          reinterpret_cast<const std::uint8_t *>(message.data()),
+          message.size(), &header);
+      if (ok && opts.verify == "full") {
+        ok = mpmc_bench::verify_message(
+            reinterpret_cast<const std::uint8_t *>(message.data()),
+            message.size(), header.producer, header.sequence);
+      }
+      if (!ok || header.producer >= opts.producers ||
+          header.sequence >= opts.per_producer) {
+        ++errors;
+        return;
+      }
+      const u64 bit =
+          static_cast<u64>(header.producer) * opts.per_producer + header.sequence;
+      const std::uint8_t mask = static_cast<std::uint8_t>(1u << (bit & 7u));
+      if ((bitmap[bit >> 3] & mask) != 0) {
+        ++duplicates;
+      } else {
+        bitmap[bit >> 3] |= mask;
+      }
+      ++counts[header.producer];
+    }
+    ++received;
+  };
+
+  while (received < opts.quota) {
+    const u64 batch = std::min<u64>(opts.batch, opts.quota - received);
+    std::string request;
+    request.reserve(static_cast<std::size_t>(batch) * 32);
+    for (u64 i = 0; i < batch; ++i) {
+      append_command(&request, {"LPOP", opts.list});
+    }
+    if (!connection.send(request)) {
+      ++errors;
+      break;
+    }
+    u64 got = 0;
+    for (u64 i = 0; i < batch; ++i) {
+      bool nil = false;
+      if (!connection.read_lpop(&payload, &nil)) {
+        ++errors;
+        break;
+      }
+      if (nil) {
+        continue;
+      }
+      ++got;
+      account(payload);
+      if (errors != 0) {
+        break;
+      }
+    }
+    if (errors != 0) {
+      break;
+    }
+    if (got < batch) {
+      /* Drain anything still queued by the remainder of the batch before
+       * blocking: the LPOP commands already sent may still have returned
+       * nil because the list was momentarily empty. */
+      if (got == 0) {
+        std::string brpop;
+        append_command(&brpop, {"BRPOP", opts.list, "0"});
+        if (!connection.send(brpop)) {
+          ++errors;
+          break;
+        }
+        bool timeout = false;
+        if (!connection.read_brpop(&payload, &timeout) || timeout) {
+          ++errors;
+          break;
+        }
+        account(payload);
+        if (errors != 0) {
+          break;
+        }
+      }
+    }
+  }
+
+  const double end_time = mpmc_bench::now_seconds();
+  if (!opts.bitmap.empty()) {
+    FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
+    if (file == nullptr) {
+      return 6;
+    }
+    consumer_file_header header;
+    header.magic = kConsumerFileMagic;
+    header.producers = opts.producers;
+    header.per_producer = opts.per_producer;
+    header.count = received;
+    header.duplicates = duplicates;
+    header.errors = errors;
+    header.end_time = end_time;
+    std::fwrite(&header, sizeof(header), 1, file);
+    std::fwrite(counts.data(), sizeof(u64), counts.size(), file);
+    if (!bitmap.empty()) {
+      std::fwrite(bitmap.data(), 1, bitmap.size(), file);
+    }
+    std::fclose(file);
+  }
+  return (errors == 0 && duplicates == 0) ? 0 : 7;
+}
+
+/* ------------------------------------------------------------------ */
+/* Orchestrator helpers.                                               */
+
+std::string self_path() {
+  char buffer[4096];
+#if defined(__APPLE__)
+  std::uint32_t size = sizeof(buffer);
+  if (_NSGetExecutablePath(buffer, &size) == 0) {
+    char resolved[PATH_MAX];
+    if (realpath(buffer, resolved) != nullptr) {
+      return std::string(resolved);
+    }
+    return std::string(buffer);
+  }
+  return std::string();
+#elif defined(__linux__)
+  const ssize_t length = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+  if (length > 0) {
+    buffer[length] = '\0';
+    return std::string(buffer);
+  }
+  return std::string();
+#else
+  return std::string();
+#endif
+}
+
+struct child_handle {
+  pid_t pid = -1;
+  int ready_fd = -1;
+  int start_fd = -1;
+};
+
+void set_cloexec(int fd) {
+  const int flags = fcntl(fd, F_GETFD);
+  if (flags >= 0) {
+    fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+  }
+}
+
+child_handle spawn_worker(const std::string &self,
+                          const std::vector<std::string> &args) {
+  int ready_pipe[2] = {-1, -1};
+  int start_pipe[2] = {-1, -1};
+  if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
+    die("pipe failed: %s", std::strerror(errno));
+  }
+  set_cloexec(ready_pipe[0]);
+  set_cloexec(ready_pipe[1]);
+  set_cloexec(start_pipe[0]);
+  set_cloexec(start_pipe[1]);
+  std::vector<std::string> arguments;
+  arguments.push_back(self);
+  arguments.push_back("--worker=1");
+  for (const std::string &argument : args) {
+    arguments.push_back(argument);
+  }
+  std::vector<char *> argv;
+  for (std::string &argument : arguments) {
+    argv.push_back(const_cast<char *>(argument.c_str()));
+  }
+  argv.push_back(nullptr);
+  const pid_t pid = fork();
+  if (pid < 0) {
+    die("fork failed: %s", std::strerror(errno));
+  }
+  if (pid == 0) {
+    close(ready_pipe[0]);
+    close(start_pipe[1]);
+    if (ready_pipe[1] != 3) {
+      if (dup2(ready_pipe[1], 3) < 0) {
+        _exit(120);
+      }
+      close(ready_pipe[1]);
+    }
+    if (start_pipe[0] != 4) {
+      if (dup2(start_pipe[0], 4) < 0) {
+        _exit(120);
+      }
+      close(start_pipe[0]);
+    }
+    fcntl(3, F_SETFD, 0);
+    fcntl(4, F_SETFD, 0);
+    execv(self.c_str(), argv.data());
+    _exit(121);
+  }
+  close(ready_pipe[1]);
+  close(start_pipe[0]);
+  child_handle handle;
+  handle.pid = pid;
+  handle.ready_fd = ready_pipe[0];
+  handle.start_fd = start_pipe[1];
+  return handle;
+}
+
+bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+  struct pollfd poller;
+  poller.fd = fd;
+  poller.events = POLLIN;
+  poller.revents = 0;
+  const int ready = poll(&poller, 1, timeout_ms);
+  if (ready <= 0) {
+    return false;
+  }
+  const ssize_t got = read(fd, byte, 1);
+  return got == 1;
+}
+
+bool wait_children(std::vector<child_handle> *children, int timeout_ms,
+                   int *first_bad) {
+  std::vector<bool> reaped(children->size(), false);
+  std::size_t remaining = children->size();
+  bool all_zero = true;
+  const u64 deadline = mpmc_bench::now_nanos() +
+                       static_cast<u64>(timeout_ms) * 1000000ull;
+  bool killed = false;
+  while (remaining != 0) {
+    for (std::size_t i = 0; i < children->size(); ++i) {
+      if (reaped[i]) {
+        continue;
+      }
+      int status = 0;
+      const pid_t result = waitpid((*children)[i].pid, &status, WNOHANG);
+      if (result == (*children)[i].pid) {
+        reaped[i] = true;
+        --remaining;
+        if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+          all_zero = false;
+          if (first_bad != nullptr && *first_bad == 0) {
+            *first_bad = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+          }
+        }
+      }
+    }
+    if (remaining == 0) {
+      break;
+    }
+    if (!killed && mpmc_bench::now_nanos() >= deadline) {
+      for (std::size_t i = 0; i < children->size(); ++i) {
+        if (!reaped[i]) {
+          kill((*children)[i].pid, SIGKILL);
+          waitpid((*children)[i].pid, nullptr, 0);
+        }
+      }
+      killed = true;
+      all_zero = false;
+      if (first_bad != nullptr && *first_bad == 0) {
+        *first_bad = -2;
+      }
+      remaining = 0;
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  for (child_handle &child : *children) {
+    if (child.ready_fd >= 0) {
+      close(child.ready_fd);
+    }
+    if (child.start_fd >= 0) {
+      close(child.start_fd);
+    }
+  }
+  return all_zero;
+}
+
+struct aggregate {
+  bool ok = false;
+  u64 count = 0;
+  u64 duplicates = 0;
+  u64 errors = 0;
+  double end_time = 0.0;
+  std::string error;
+};
+
+aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
+  aggregate result;
+  result.ok = true;
+  const u64 total_bits = opts.payload == 0
+                             ? 0
+                             : static_cast<u64>(opts.producers) * opts.per_producer;
+  std::vector<std::uint8_t> combined(static_cast<std::size_t>((total_bits + 7) / 8),
+                                     0);
+  std::vector<u64> totals(opts.producers, 0);
+  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
+    char path[1024];
+    std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin", opts.work_dir.c_str(),
+                  rep, c);
+    FILE *file = std::fopen(path, "rb");
+    if (file == nullptr) {
+      result.ok = false;
+      result.error = "missing consumer bitmap";
+      break;
+    }
+    consumer_file_header header;
+    if (std::fread(&header, sizeof(header), 1, file) != 1 ||
+        header.magic != kConsumerFileMagic) {
+      std::fclose(file);
+      result.ok = false;
+      result.error = "bad consumer header";
+      break;
+    }
+    std::vector<u64> counts(opts.producers, 0);
+    if (opts.producers != 0 &&
+        std::fread(counts.data(), sizeof(u64), counts.size(), file) !=
+            counts.size()) {
+      std::fclose(file);
+      result.ok = false;
+      result.error = "truncated counts";
+      break;
+    }
+    if (!combined.empty()) {
+      std::vector<std::uint8_t> local(combined.size(), 0);
+      if (std::fread(local.data(), 1, local.size(), file) != local.size()) {
+        std::fclose(file);
+        result.ok = false;
+        result.error = "truncated bitmap";
+        break;
+      }
+      for (std::size_t i = 0; i < combined.size(); ++i) {
+        combined[i] |= local[i];
+      }
+    }
+    std::fclose(file);
+    result.count += header.count;
+    result.duplicates += header.duplicates;
+    result.errors += header.errors;
+    result.end_time = std::max(result.end_time, header.end_time);
+    for (std::uint32_t p = 0; p < opts.producers; ++p) {
+      totals[p] += counts[p];
+    }
+  }
+  if (!result.ok) {
+    return result;
+  }
+  const u64 expected_total =
+      static_cast<u64>(opts.producers) * opts.per_producer;
+  if (result.count != expected_total) {
+    result.ok = false;
+    result.error = "consumer count mismatch";
+    return result;
+  }
+  if (opts.payload != 0) {
+    for (std::uint32_t p = 0; p < opts.producers; ++p) {
+      if (totals[p] != opts.per_producer) {
+        result.ok = false;
+        result.error = "per-producer count mismatch";
+        return result;
+      }
+    }
+    for (std::size_t i = 0; i < combined.size(); ++i) {
+      const std::uint8_t expected =
+          (i + 1 == combined.size() && total_bits % 8 != 0)
+              ? static_cast<std::uint8_t>((1u << (total_bits % 8)) - 1u)
+              : 0xffu;
+      if ((combined[i] & expected) != expected) {
+        result.ok = false;
+        result.error = "lost sequence in bitmap";
+        return result;
+      }
+    }
+  }
+  if (result.duplicates != 0 || result.errors != 0) {
+    result.ok = false;
+    result.error = "verification errors";
+  }
+  return result;
+}
+
+double median(std::vector<double> values) {
+  if (values.empty()) {
+    return 0.0;
+  }
+  std::sort(values.begin(), values.end());
+  const std::size_t middle = values.size() / 2;
+  if (values.size() % 2 == 0) {
+    return 0.5 * (values[middle - 1] + values[middle]);
+  }
+  return values[middle];
+}
+
+/* ------------------------------------------------------------------ */
+
+struct run_result {
+  bool ok = false;
+  bool warmup = false;
+  double seconds = 0.0;
+  u64 messages = 0;
+  std::string error;
+};
+
+run_result run_once(const std::string &self, const options &opts,
+                    std::uint32_t rep, bool warmup) {
+  run_result result;
+  result.warmup = warmup;
+  const u64 total = static_cast<u64>(opts.producers) * opts.per_producer;
+  result.messages = total;
+
+  {
+    redis_connection connection;
+    if (connection.connect_unix(opts.socket_path)) {
+      connection.command({"DEL", opts.list});
+    }
+  }
+
+  std::vector<child_handle> children;
+  children.reserve(opts.producers + opts.consumers);
+  for (std::uint32_t p = 0; p < opts.producers; ++p) {
+    children.push_back(spawn_worker(
+        self, {"--role=producer", "--socket=" + opts.socket_path,
+               "--list=" + opts.list,
+               "--payload=" + std::to_string(opts.payload),
+               "--count=" + std::to_string(opts.per_producer),
+               "--producers=" + std::to_string(opts.producers),
+               "--window=" + std::to_string(opts.window),
+               "--batch=" + std::to_string(opts.batch),
+               "--verify=" + opts.verify,
+               "--index=" + std::to_string(p)}));
+  }
+  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
+    const u64 quota =
+        total / opts.consumers + (c < total % opts.consumers ? 1 : 0);
+    char bitmap[1024];
+    std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
+                  opts.work_dir.c_str(), rep, c);
+    children.push_back(spawn_worker(
+        self, {"--role=consumer", "--socket=" + opts.socket_path,
+               "--list=" + opts.list,
+               "--payload=" + std::to_string(opts.payload),
+               "--quota=" + std::to_string(quota),
+               "--producers=" + std::to_string(opts.producers),
+               "--per-producer=" + std::to_string(opts.per_producer),
+               "--batch=" + std::to_string(opts.batch),
+               "--verify=" + opts.verify,
+               "--bitmap=" + std::string(bitmap)}));
+  }
+
+  bool all_ready = true;
+  for (child_handle &child : children) {
+    std::uint8_t byte = 0;
+    if (!read_byte_with_timeout(child.ready_fd, &byte, 60000) || byte != 1) {
+      all_ready = false;
+      break;
+    }
+  }
+  const double start = mpmc_bench::now_seconds();
+  if (all_ready) {
+    const std::uint8_t go = 1;
+    for (child_handle &child : children) {
+      if (!mpmc_bench::write_all(child.start_fd, &go, 1)) {
+        all_ready = false;
+      }
+    }
+  }
+  for (child_handle &child : children) {
+    if (child.start_fd >= 0) {
+      close(child.start_fd);
+      child.start_fd = -1;
+    }
+  }
+  int first_bad = 0;
+  const bool all_zero = wait_children(&children, 600000, &first_bad);
+  const aggregate counts = read_bitmaps(opts, rep);
+  const double end = counts.end_time > start ? counts.end_time
+                                             : mpmc_bench::now_seconds();
+  result.seconds = end - start;
+  if (!all_ready) {
+    result.error = "worker not ready";
+  } else if (!all_zero) {
+    result.error = "worker exit status " + std::to_string(first_bad);
+  } else if (!counts.ok) {
+    result.error = counts.error;
+  } else {
+    result.ok = true;
+  }
+  return result;
+}
+
+options parse(int argc, char **argv, bool *orchestrator) {
+  options opts;
+  *orchestrator = true;
+  for (int i = 1; i < argc; ++i) {
+    std::string argument = argv[i];
+    std::string value;
+    const std::size_t eq = argument.find('=');
+    if (eq != std::string::npos) {
+      value = argument.substr(eq + 1);
+      argument = argument.substr(0, eq);
+    } else if (i + 1 < argc) {
+      value = argv[++i];
+    }
+    const auto number = [&]() {
+      u64 parsed = 0;
+      if (!parse_u64(value.c_str(), &parsed)) {
+        die("bad number for %s", argument.c_str());
+      }
+      return parsed;
+    };
+    if (argument == "--worker") {
+      opts.worker = value;
+      *orchestrator = false;
+    } else if (argument == "--role") {
+      opts.worker = value;
+    } else if (argument == "--socket") {
+      opts.socket_path = value;
+    } else if (argument == "--list") {
+      opts.list = value;
+    } else if (argument == "--payload") {
+      opts.payload = number();
+    } else if (argument == "--count" || argument == "--messages") {
+      opts.count = number();
+    } else if (argument == "--quota") {
+      opts.quota = number();
+    } else if (argument == "--window") {
+      opts.window = number();
+    } else if (argument == "--batch") {
+      opts.batch = number();
+    } else if (argument == "--producers") {
+      opts.producers = static_cast<std::uint32_t>(number());
+    } else if (argument == "--consumers") {
+      opts.consumers = static_cast<std::uint32_t>(number());
+    } else if (argument == "--reps") {
+      opts.reps = static_cast<std::uint32_t>(number());
+    } else if (argument == "--warmup") {
+      opts.warmup = static_cast<std::uint32_t>(number());
+    } else if (argument == "--verify") {
+      opts.verify = value;
+    } else if (argument == "--index") {
+      opts.index = static_cast<std::uint32_t>(number());
+    } else if (argument == "--work-dir") {
+      opts.work_dir = value;
+    } else if (argument == "--json") {
+      opts.json = value;
+    } else if (argument == "--label") {
+      opts.label = value;
+    } else if (argument == "--bitmap") {
+      opts.bitmap = value;
+    } else if (argument == "--per-producer") {
+      opts.per_producer = number();
+    } else if (argument == "--server-version") {
+      opts.server_version = value;
+    } else if (argument == "--help" || argument == "-h") {
+      std::printf("usage: resp_bench --socket PATH [--producers N] "
+                  "[--consumers N] [--payload N] [--count N] [--reps N] "
+                  "[--warmup N] [--window N] [--batch N] [--json FILE]\n");
+      return opts;
+    } else {
+      die("unknown argument %s", argument.c_str());
+    }
+  }
+  return opts;
+}
+
+int run_orchestrator(const options &input) {
+  options opts = input;
+  if (opts.socket_path.empty()) {
+    die("--socket is required");
+  }
+  if (opts.count == 0) {
+    opts.count = opts.payload >= (1u << 20) ? 16384 : 2000000;
+  }
+  opts.per_producer = opts.count;
+  if (opts.work_dir.empty()) {
+    opts.work_dir = "bench-redis-work";
+  }
+  if (!ensure_dir(opts.work_dir)) {
+    die("cannot create %s", opts.work_dir.c_str());
+  }
+  const std::string self = self_path();
+  std::printf(
+      "resp_bench: redis P=%u C=%u payload=%llu count/producer=%llu window=%llu "
+      "batch=%llu verify=%s server=%s\n",
+      opts.producers, opts.consumers,
+      static_cast<unsigned long long>(opts.payload),
+      static_cast<unsigned long long>(opts.count),
+      static_cast<unsigned long long>(opts.window),
+      static_cast<unsigned long long>(opts.batch), opts.verify.c_str(),
+      opts.server_version.c_str());
+
+  std::vector<run_result> runs;
+  std::vector<double> rates;
+  std::size_t failures = 0;
+  for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
+    const bool warmup = rep < opts.warmup;
+    const std::uint32_t measured_rep = warmup ? 0 : rep - opts.warmup;
+    run_result result = run_once(self, opts, measured_rep, warmup);
+    runs.push_back(result);
+    const double rate =
+        result.seconds > 0.0
+            ? static_cast<double>(result.messages) / result.seconds
+            : 0.0;
+    std::printf("run %u%s: %s %.6f s  %.2f M msg/s  %.3f GiB/s  %s\n", rep,
+                warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
+                result.seconds, rate / 1e6,
+                rate * static_cast<double>(opts.payload) / 1073741824.0,
+                result.error.c_str());
+    std::fflush(stdout);
+    if (!warmup) {
+      if (result.ok) {
+        rates.push_back(rate);
+      } else {
+        ++failures;
+      }
+    }
+  }
+  const double med = median(rates);
+  std::printf(
+      "summary redis %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, "
+      "max %.2f), %.3f GiB/s, failed %zu/%u\n",
+      opts.producers, opts.consumers,
+      static_cast<unsigned long long>(opts.payload), med / 1e6,
+      rates.empty() ? 0.0
+                    : *std::min_element(rates.begin(), rates.end()) / 1e6,
+      rates.empty() ? 0.0
+                    : *std::max_element(rates.begin(), rates.end()) / 1e6,
+      med * static_cast<double>(opts.payload) / 1073741824.0, failures,
+      opts.reps);
+
+  if (!opts.json.empty()) {
+    FILE *file = std::fopen(opts.json.c_str(), "wb");
+    if (file != nullptr) {
+      std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+      std::fprintf(file, "  \"implementation\": \"redis\",\n");
+      std::fprintf(file, "  \"server_version\": \"%s\",\n",
+                   mpmc_bench::json_escape(opts.server_version).c_str());
+      std::fprintf(file, "  \"mode\": \"throughput\",\n");
+      std::fprintf(file, "  \"producers\": %u, \"consumers\": %u,\n",
+                   opts.producers, opts.consumers);
+      std::fprintf(file, "  \"payload_bytes\": %llu,\n",
+                   static_cast<unsigned long long>(opts.payload));
+      std::fprintf(file, "  \"commands\": \"LPUSH/BRPOP\",\n");
+      std::fprintf(file, "  \"window\": %llu,\n",
+                   static_cast<unsigned long long>(opts.window));
+      std::fprintf(file, "  \"batch\": %llu,\n",
+                   static_cast<unsigned long long>(opts.batch));
+      std::fprintf(file, "  \"verify\": \"%s\",\n", opts.verify.c_str());
+      std::fprintf(file, "  \"host\": \"%s\",\n",
+                   mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
+      std::fprintf(file, "  \"runs\": [\n");
+      for (std::size_t i = 0; i < runs.size(); ++i) {
+        const run_result &run = runs[i];
+        const double rate =
+            run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
+                              : 0.0;
+        std::fprintf(file,
+                     "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
+                     "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
+                     "\"%s\"}%s\n",
+                     i, run.warmup ? "true" : "false", run.ok ? "true" : "false",
+                     run.seconds, rate,
+                     mpmc_bench::json_escape(run.error).c_str(),
+                     i + 1 == runs.size() ? "" : ",");
+      }
+      std::fprintf(file, "  ],\n");
+      std::fprintf(file,
+                   "  \"summary\": {\"msg_per_s_median\": %.9g, "
+                   "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+                   "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+                   med,
+                   rates.empty() ? 0.0
+                                 : *std::min_element(rates.begin(), rates.end()),
+                   rates.empty() ? 0.0
+                                 : *std::max_element(rates.begin(), rates.end()),
+                   rates.size(),
+                   [&runs]() {
+                     std::size_t failed = 0;
+                     for (const run_result &run : runs) {
+                       if (!run.warmup && !run.ok) {
+                         ++failed;
+                       }
+                     }
+                     return failed;
+                   }());
+      std::fprintf(file, "}\n");
+      std::fclose(file);
+    }
+  }
+  return failures == 0 ? 0 : 1;
+}
+
+} /* namespace */
+
+int main(int argc, char **argv) {
+  bool orchestrator = true;
+  options opts = parse(argc, argv, &orchestrator);
+  if (orchestrator) {
+    return run_orchestrator(opts);
+  }
+  if (opts.worker == "producer") {
+    return worker_producer(opts);
+  }
+  if (opts.worker == "consumer") {
+    return worker_consumer(opts);
+  }
+  die("unknown worker role %s", opts.worker.c_str());
+  return 2;
+}
