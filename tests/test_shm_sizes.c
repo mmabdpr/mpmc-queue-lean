@@ -1,0 +1,248 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/*
+ * Cross-process 1P1C correctness at three slot sizes (64 B, 4 KiB, 1 MiB).
+ *
+ * The parent sends complete-slot patterned messages; the child receives in
+ * publication order and verifies every byte before releasing the slot.  This
+ * exercises the real IPC atomic backend and the free/data queue handoffs at
+ * payload sizes that cross cache-line, page, and large-copy boundaries.
+ */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
+
+#include "mpmc/shm.h"
+
+#include <inttypes.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int failures = 0;
+
+#define CHECK(cond)                                                          \
+  do {                                                                       \
+    if (!(cond)) {                                                           \
+      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
+      ++failures;                                                            \
+    }                                                                        \
+  } while (0)
+
+typedef struct size_case {
+  uint64_t slot_size;
+  uint64_t count;
+} size_case;
+
+static uint8_t pattern_byte(uint64_t sequence, uint64_t offset) {
+  return (uint8_t)((sequence * UINT64_C(131)) ^ (offset * UINT64_C(17)) ^
+                   (offset >> 8));
+}
+
+static void fill_payload(uint8_t *bytes, uint64_t len, uint64_t sequence) {
+  for (uint64_t i = 0; i < len; ++i) {
+    bytes[i] = pattern_byte(sequence, i);
+  }
+}
+
+static int check_payload(const uint8_t *bytes, uint64_t len,
+                         uint64_t sequence) {
+  for (uint64_t i = 0; i < len; ++i) {
+    if (bytes[i] != pattern_byte(sequence, i)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static mpmc_shm_config make_config(uint64_t slot_size) {
+  mpmc_shm_config cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.size = (uint32_t)sizeof(cfg);
+  cfg.peers = MPMC_SHM_PEERS_SAME_UID;
+  cfg.slots = 16;
+  cfg.slot_size = slot_size;
+  return cfg;
+}
+
+static int child_consume(mpmc_shm *inherited, const char *name,
+                         const mpmc_shm_config *cfg, uint64_t count,
+                         int ready_fd) {
+  mpmc_shm_close(inherited);
+
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
+  if (ch == NULL) {
+    fprintf(stderr, "child: connect failed: %s\n", mpmc_shm_strerror(err));
+    return 1;
+  }
+  uint8_t ready = 1;
+  if (write(ready_fd, &ready, 1) != 1) {
+    mpmc_shm_close(ch);
+    return 1;
+  }
+  close(ready_fd);
+
+  for (uint64_t i = 0; i < count; ++i) {
+    mpmc_shm_message msg;
+    memset(&msg, 0, sizeof(msg));
+    unsigned long spins = 0;
+    for (;;) {
+      mpmc_shm_status status = mpmc_shm_try_recv(ch, &msg);
+      if (status == MPMC_SHM_OK) {
+        break;
+      }
+      if (status != MPMC_SHM_EMPTY) {
+        fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
+                mpmc_shm_strerror(status));
+        mpmc_shm_close(ch);
+        return 1;
+      }
+      if (++spins > 50000000ul) {
+        fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
+        mpmc_shm_close(ch);
+        return 1;
+      }
+      sched_yield();
+    }
+    if (msg.len != cfg->slot_size ||
+        !check_payload(msg.data, cfg->slot_size, i)) {
+      fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
+      mpmc_shm_close(ch);
+      return 1;
+    }
+    if (mpmc_shm_release(ch, &msg) != MPMC_SHM_OK) {
+      fprintf(stderr, "child: release %" PRIu64 " failed\n", i);
+      mpmc_shm_close(ch);
+      return 1;
+    }
+  }
+
+  {
+    mpmc_shm_message msg;
+    memset(&msg, 0, sizeof(msg));
+    if (mpmc_shm_try_recv(ch, &msg) != MPMC_SHM_EMPTY) {
+      fprintf(stderr, "child: unexpected extra message\n");
+      mpmc_shm_close(ch);
+      return 1;
+    }
+  }
+  mpmc_shm_close(ch);
+  return 0;
+}
+
+static int parent_produce(mpmc_shm *ch, uint8_t *buffer, uint64_t slot_size,
+                          uint64_t count) {
+  for (uint64_t i = 0; i < count; ++i) {
+    fill_payload(buffer, slot_size, i);
+    for (;;) {
+      mpmc_shm_status status = mpmc_shm_send(ch, buffer, slot_size);
+      if (status == MPMC_SHM_OK) {
+        break;
+      }
+      if (status != MPMC_SHM_NO_BUFFER) {
+        fprintf(stderr, "parent: send %" PRIu64 " failed: %s\n", i,
+                mpmc_shm_strerror(status));
+        return 1;
+      }
+      sched_yield();
+    }
+  }
+  return 0;
+}
+
+static void run_case(const size_case *test) {
+  char name[96];
+  (void)snprintf(name, sizeof(name), "shm-sizes-%ld-%" PRIu64, (long)getpid(),
+                 test->slot_size);
+  mpmc_shm_config cfg = make_config(test->slot_size);
+  mpmc_shm_status err = MPMC_SHM_OK;
+
+  mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(parent != NULL);
+  if (parent == NULL) {
+    fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n",
+            test->slot_size, mpmc_shm_strerror(err));
+    return;
+  }
+  uint8_t *buffer = (uint8_t *)malloc((size_t)test->slot_size);
+  CHECK(buffer != NULL);
+  if (buffer == NULL) {
+    mpmc_shm_close(parent);
+    (void)mpmc_shm_remove(name, NULL);
+    return;
+  }
+
+  int ready_pipe[2];
+  CHECK(pipe(ready_pipe) == 0);
+  if (failures != 0) {
+    free(buffer);
+    mpmc_shm_close(parent);
+    (void)mpmc_shm_remove(name, NULL);
+    return;
+  }
+  pid_t pid = fork();
+  CHECK(pid >= 0);
+  if (pid < 0) {
+    close(ready_pipe[0]);
+    close(ready_pipe[1]);
+    free(buffer);
+    mpmc_shm_close(parent);
+    (void)mpmc_shm_remove(name, NULL);
+    return;
+  }
+  if (pid == 0) {
+    close(ready_pipe[0]);
+    int rc = child_consume(parent, name, &cfg, test->count, ready_pipe[1]);
+    _exit(rc);
+  }
+
+  close(ready_pipe[1]);
+  uint8_t ready = 0;
+  ssize_t got = read(ready_pipe[0], &ready, 1);
+  close(ready_pipe[0]);
+  CHECK(got == 1 && ready == 1);
+
+  if (got == 1 && ready == 1) {
+    CHECK(parent_produce(parent, buffer, test->slot_size, test->count) == 0);
+  }
+
+  int child_status = 0;
+  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+
+  free(buffer);
+  mpmc_shm_close(parent);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+int main(void) {
+  static const size_case cases[] = {
+      {64, 5000},
+      {4096, 2000},
+      {UINT64_C(1) << 20, 200},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    run_case(&cases[i]);
+  }
+  if (failures != 0) {
+    fprintf(stderr, "%d shm size failure(s)\n", failures);
+    return 1;
+  }
+  puts("shm_sizes: ok");
+  return 0;
+}

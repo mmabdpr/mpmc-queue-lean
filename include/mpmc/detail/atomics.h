@@ -1,0 +1,432 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+#ifndef MPMC_DETAIL_ATOMICS_H
+#define MPMC_DETAIL_ATOMICS_H
+
+/*
+ * The four hand-written atomic hooks called by the generated kernel:
+ *
+ *   mpmc_load_cell, mpmc_cas_cell, mpmc_load_u64, mpmc_cas_u64
+ *
+ * `kernel.inc` contains only the Lean-checked algorithm; it never defines an
+ * atomics implementation.  Two backends are selected here:
+ *
+ *   - in-process (the public header and `src/mpmc.c`): the existing
+ *     GCC/Clang `__atomic` builtins, including the 16-byte cell operations.
+ *
+ *   - shared memory (`src/mpmc_shm.c` defines `MPMC_SHM_ATOMICS=1` before
+ *     including impl.h): audited inline instruction sequences.  A backend
+ *     that would need an outlined helper or libatomic is a compile error, not
+ *     a runtime fallback.
+ *
+ * The IPC cell load is a 16-byte read-modify-write in both backends.  A bare
+ * 16-byte plain load is not used: on arm64 baseline a bare `ldaxp` is not a
+ * validated observation, and x86-64 has no single 16-byte load that is
+ * atomic with respect to `cmpxchg16b`.
+ *
+ * No marker-only pre-check is provided.  The generated kernel's `loadCell`
+ * is a single whole-cell observation; a marker-first split read would change
+ * that event, and the split-read lemma that would license it is not proved.
+ */
+
+#if defined(MPMC_SHM_ATOMICS)
+#if !defined(__GNUC__) && !defined(__clang__)
+#error "MPMC shared-memory atomics require GCC or Clang inline assembly"
+#endif
+
+#if defined(__x86_64__)
+#define MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B 1
+#define MPMC_ATOMIC_BACKEND_ID 1u
+#define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 1)
+#elif defined(__aarch64__)
+#if defined(__GNUC__) && !defined(__clang__)
+#error "MPMC shared-memory atomics on aarch64 require Clang; GCC's outlined atomics and runtime LSE dispatch are rejected"
+#endif
+#if defined(__ARM_FEATURE_ATOMICS)
+#define MPMC_ATOMIC_BACKEND_ARM64_LSE 1
+#define MPMC_ATOMIC_BACKEND_ID 2u
+#define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 2)
+#else
+#define MPMC_ATOMIC_BACKEND_ARM64_BASELINE 1
+#define MPMC_ATOMIC_BACKEND_ID 3u
+#define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 3)
+#endif
+#else
+#error "MPMC shared-memory atomics are implemented only for x86-64 and arm64"
+#endif
+#else
+#define MPMC_ATOMIC_BACKEND_ID 0u
+#define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 0)
+#endif /* MPMC_SHM_ATOMICS */
+
+#if defined(__x86_64__)
+#include <cpuid.h>
+#ifndef bit_CMPXCHG16B
+#define bit_CMPXCHG16B (1u << 13)
+#endif
+#endif
+
+#if defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#else
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#ifndef HWCAP_ATOMICS
+#define HWCAP_ATOMICS (1UL << 22)
+#endif
+#endif
+#endif
+
+/*
+ * Whether the selected 16-byte backend is usable on this CPU.  For the
+ * shared-memory backend this is a CPU/OS feature gate, never
+ * `__atomic_is_lock_free`: the compiled instruction sequence is fixed.
+ */
+#if defined(MPMC_SHM_ATOMICS)
+static inline int mpmc_cell_lock_free(void) {
+#if defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
+  unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+  return __get_cpuid(1, &eax, &ebx, &ecx, &edx) != 0 &&
+         (ecx & bit_CMPXCHG16B) != 0;
+#elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
+#if defined(__APPLE__)
+  int value = 0;
+  size_t len = sizeof(value);
+  if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) !=
+      0) {
+    return 0;
+  }
+  return value != 0;
+#else
+  return (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0;
+#endif
+#else
+  /* ARMv8.0 guarantees the LDXP/STXP pair instructions. */
+  return 1;
+#endif
+}
+#else
+/* In-process: the existing C11/`__atomic` probe, unchanged. */
+static inline int mpmc_cell_lock_free(void) {
+#if defined(__x86_64__)
+  /* CPUID leaf 1, ECX bit 13 is CX16 (cmpxchg16b).  The compile-time atomic
+   * predicate can fold to true for a target that has the instruction; this
+   * runtime check rejects deployment on a CPU that lacks it. */
+  unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) ||
+      (ecx & bit_CMPXCHG16B) == 0) {
+    return 0;
+  }
+#if defined(__GNUC__) && !defined(__clang__) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
+  /* GCC's libatomic predicate is conservative for 16-byte objects on
+   * x86-64. With -mcx16 and the GNU libatomic used in CI, the 16-byte
+   * operations dispatch to CX16 on a CX16 CPU. The CPUID check above covers
+   * the deployment CPU. */
+  return 1;
+#endif
+#endif
+  mpmc_cell probe = {0, 0};
+  return __atomic_is_lock_free(sizeof(probe), &probe);
+}
+#endif /* MPMC_SHM_ATOMICS */
+
+#if !defined(MPMC_SHM_ATOMICS)
+
+/* ------------------------------------------------------------------------- */
+/* In-process backend: the existing `__atomic` wrappers                      */
+/* ------------------------------------------------------------------------- */
+
+static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+  return __atomic_load_n((uint64_t *)p, order);
+}
+
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+  mpmc_cell value;
+  __atomic_load((mpmc_cell *)p, &value, order);
+  return value;
+}
+
+static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
+                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+  mpmc_cell expected = {em, ep};
+  mpmc_cell desired = {dm, dp};
+  return __atomic_compare_exchange(c, &expected, &desired, 0, ok, fail) ? 1
+                                                                         : 0;
+}
+
+static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+                                    uint64_t desired, int order) {
+  return __atomic_compare_exchange_n(p, &expected, desired, 0, order,
+                                     __ATOMIC_RELAXED)
+             ? 1
+             : 0;
+}
+
+#elif defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
+
+/* ------------------------------------------------------------------------- */
+/* Shared memory: x86-64                                                     */
+/* ------------------------------------------------------------------------- */
+
+static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+  uint64_t value;
+  if (order == __ATOMIC_SEQ_CST) {
+    __asm__ __volatile__("mfence" ::: "memory");
+  }
+  __asm__ __volatile__("movq %1, %0"
+                       : "=r"(value)
+                       : "m"(*(const uint64_t *)p)
+                       : "memory");
+  return value;
+}
+
+/*
+ * A 16-byte atomic load.  `cmpxchg16b` against zero reads the pair and only
+ * writes zero back when the pair was already zero; a non-zero cell is left
+ * untouched.  The write is intentional and the mappings are writable.
+ */
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+  uint64_t lo = 0, hi = 0, desired_lo = 0, desired_hi = 0;
+  mpmc_cell value;
+  __asm__ __volatile__("lock cmpxchg16b %0"
+                       : "+m"(*(volatile mpmc_cell *)p), "+a"(lo), "+d"(hi)
+                       : "b"(desired_lo), "c"(desired_hi)
+                       : "cc", "memory");
+  value.marker = lo;
+  value.payload = hi;
+  (void)order;
+  return value;
+}
+
+static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
+                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+  unsigned char success;
+  uint64_t lo = em, hi = ep, desired_lo = dm, desired_hi = dp;
+  __asm__ __volatile__("lock cmpxchg16b %1\n\t"
+                       "sete %0"
+                       : "=q"(success), "+m"(*(volatile mpmc_cell *)c),
+                         "+a"(lo), "+d"(hi)
+                       : "b"(desired_lo), "c"(desired_hi)
+                       : "cc", "memory");
+  (void)ok;
+  (void)fail;
+  return success ? 1 : 0;
+}
+
+static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+                                    uint64_t desired, int order) {
+  unsigned char success;
+  uint64_t previous = expected;
+  __asm__ __volatile__("lock cmpxchgq %3, %1\n\t"
+                       "sete %0"
+                       : "=q"(success), "+m"(*p), "+a"(previous)
+                       : "r"(desired)
+                       : "cc", "memory");
+  (void)order;
+  return success ? 1 : 0;
+}
+
+#elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
+
+/* ------------------------------------------------------------------------- */
+/* Shared memory: arm64 with LSE (CASPAL, acquire-release + DMB ISH)         */
+/* ------------------------------------------------------------------------- */
+
+static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+  uint64_t value;
+  if (order == __ATOMIC_SEQ_CST) {
+    __asm__ __volatile__("dmb ish" ::: "memory");
+  }
+  __asm__ __volatile__("ldar %0, [%1]"
+                       : "=r"(value)
+                       : "r"(p)
+                       : "memory");
+  return value;
+}
+
+/*
+ * `caspal` is the acquire-release pair CAS.  A seq_cst operation also needs
+ * a full `dmb ish` after the instruction.  The load uses the same RMW with a
+ * zero expected/desired pair: a non-zero cell is never modified.
+ */
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+  mpmc_cell value;
+  uint64_t lo, hi;
+  __asm__ __volatile__("mov x0, xzr\n\t"
+                       "mov x1, xzr\n\t"
+                       "mov x2, xzr\n\t"
+                       "mov x3, xzr\n\t"
+                       "caspal x0, x1, x2, x3, [%[ptr]]\n\t"
+                       "mov %[lo], x0\n\t"
+                       "mov %[hi], x1\n\t"
+                       "dmb ish\n\t"
+                       : [lo] "=&r"(lo), [hi] "=&r"(hi)
+                       : [ptr] "r"(p)
+                       : "x0", "x1", "x2", "x3", "cc", "memory");
+  value.marker = lo;
+  value.payload = hi;
+  (void)order;
+  return value;
+}
+
+static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
+                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+  uint64_t success;
+  __asm__ __volatile__("mov x0, %[em]\n\t"
+                       "mov x1, %[ep]\n\t"
+                       "mov x2, %[dm]\n\t"
+                       "mov x3, %[dp]\n\t"
+                       "caspal x0, x1, x2, x3, [%[ptr]]\n\t"
+                       "cmp x0, %[em]\n\t"
+                       "ccmp x1, %[ep], #0, eq\n\t"
+                       "cset %w[success], eq\n\t"
+                       "dmb ish\n\t"
+                       : [success] "=r"(success)
+                       : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep),
+                         [dm] "r"(dm), [dp] "r"(dp)
+                       : "x0", "x1", "x2", "x3", "cc", "memory");
+  (void)ok;
+  (void)fail;
+  return success;
+}
+
+static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+                                    uint64_t desired, int order) {
+  uint32_t status;
+  uint64_t previous;
+  __asm__ __volatile__("1:\n\t"
+                       "ldaxr %[previous], [%[ptr]]\n\t"
+                       "cmp %[previous], %[expected]\n\t"
+                       "b.ne 2f\n\t"
+                       "stlxr %w[status], %[desired], [%[ptr]]\n\t"
+                       "cbnz %w[status], 1b\n\t"
+                       "mov %w[status], #1\n\t"
+                       "b 3f\n\t"
+                       "2:\n\t"
+                       "clrex\n\t"
+                       "mov %w[status], #0\n\t"
+                       "3:\n\t"
+                       "dmb ish\n\t"
+                       : [previous] "=&r"(previous), [status] "=&r"(status)
+                       : [ptr] "r"(p), [expected] "r"(expected),
+                         [desired] "r"(desired)
+                       : "cc", "memory");
+  (void)order;
+  return status;
+}
+
+#elif defined(MPMC_ATOMIC_BACKEND_ARM64_BASELINE)
+
+/* ------------------------------------------------------------------------- */
+/* Shared memory: baseline arm64 (LDXP/STXP validated load and strong CAS)   */
+/* ------------------------------------------------------------------------- */
+
+static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+  uint64_t value;
+  if (order == __ATOMIC_SEQ_CST) {
+    __asm__ __volatile__("dmb ish" ::: "memory");
+  }
+  __asm__ __volatile__("ldar %0, [%1]"
+                       : "=r"(value)
+                       : "r"(p)
+                       : "memory");
+  return value;
+}
+
+/*
+ * A validated 16-byte load: `stlxp` must succeed for the observed pair to be
+ * accepted.  On reservation loss the loop retries.  The store writes the
+ * observed pair back unchanged, which is also what validates a mismatch in
+ * the CAS below.
+ */
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+  mpmc_cell value;
+  uint64_t lo, hi;
+  __asm__ __volatile__("1:\n\t"
+                       "ldaxp x0, x1, [%[ptr]]\n\t"
+                       "stlxp w2, x0, x1, [%[ptr]]\n\t"
+                       "cbnz w2, 1b\n\t"
+                       "mov %[lo], x0\n\t"
+                       "mov %[hi], x1\n\t"
+                       "dmb ish\n\t"
+                       : [lo] "=&r"(lo), [hi] "=&r"(hi)
+                       : [ptr] "r"(p)
+                       : "x0", "x1", "x2", "cc", "memory");
+  value.marker = lo;
+  value.payload = hi;
+  (void)order;
+  return value;
+}
+
+static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
+                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+  uint32_t success;
+  __asm__ __volatile__("1:\n\t"
+                       "ldaxp x0, x1, [%[ptr]]\n\t"
+                       "cmp x0, %[em]\n\t"
+                       "ccmp x1, %[ep], #0, eq\n\t"
+                       "b.ne 2f\n\t"
+                       "mov x2, %[dm]\n\t"
+                       "mov x3, %[dp]\n\t"
+                       "stlxp w4, x2, x3, [%[ptr]]\n\t"
+                       "cbnz w4, 1b\n\t"
+                       "mov %w[success], #1\n\t"
+                       "b 3f\n\t"
+                       "2:\n\t"
+                       /* Validate the observed mismatch by storing the
+                        * observed pair back; retry if the reservation was
+                        * lost in between. */
+                       "mov x2, x0\n\t"
+                       "mov x3, x1\n\t"
+                       "stlxp w4, x2, x3, [%[ptr]]\n\t"
+                       "cbnz w4, 1b\n\t"
+                       "mov %w[success], #0\n\t"
+                       "3:\n\t"
+                       "dmb ish\n\t"
+                       : [success] "=&r"(success)
+                       : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep),
+                         [dm] "r"(dm), [dp] "r"(dp)
+                       : "x0", "x1", "x2", "x3", "x4", "cc", "memory");
+  (void)ok;
+  (void)fail;
+  return success;
+}
+
+static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+                                    uint64_t desired, int order) {
+  uint32_t status;
+  uint64_t previous;
+  __asm__ __volatile__("1:\n\t"
+                       "ldaxr %[previous], [%[ptr]]\n\t"
+                       "cmp %[previous], %[expected]\n\t"
+                       "b.ne 2f\n\t"
+                       "stlxr %w[status], %[desired], [%[ptr]]\n\t"
+                       "cbnz %w[status], 1b\n\t"
+                       "mov %w[status], #1\n\t"
+                       "b 3f\n\t"
+                       "2:\n\t"
+                       "clrex\n\t"
+                       "mov %w[status], #0\n\t"
+                       "3:\n\t"
+                       "dmb ish\n\t"
+                       : [previous] "=&r"(previous), [status] "=&r"(status)
+                       : [ptr] "r"(p), [expected] "r"(expected),
+                         [desired] "r"(desired)
+                       : "cc", "memory");
+  (void)order;
+  return status;
+}
+
+#endif /* backend */
+
+#endif /* MPMC_DETAIL_ATOMICS_H */

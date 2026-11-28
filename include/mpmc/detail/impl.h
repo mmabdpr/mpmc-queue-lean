@@ -20,7 +20,10 @@
  *
  * Atomics use the GCC/Clang `__atomic` builtins rather than C11 `_Atomic`
  * so the same definitions compile as C11 and C++17.  The builtins lower to
- * the same instructions as std::atomic on the supported compilers.
+ * the same instructions as std::atomic on the supported compilers.  The
+ * shared-memory translation unit selects a separate audited inline backend
+ * by defining `MPMC_SHM_ATOMICS` before including this header; see
+ * `detail/atomics.h`.
  */
 
 #include <assert.h>
@@ -37,13 +40,6 @@
 
 #ifndef __cplusplus
 #include <stdatomic.h> /* __ATOMIC_* constants */
-#endif
-
-#if defined(__x86_64__)
-#include <cpuid.h>
-#ifndef bit_CMPXCHG16B
-#define bit_CMPXCHG16B (1u << 13)
-#endif
 #endif
 
 #define MPMC_MAGIC UINT64_C(0x4d504d434c45414e) /* "MPMCLEAN" */
@@ -107,6 +103,13 @@ static_assert(sizeof(mpmc_slot) == MPMC_SLOT_BYTES, "slot must be 128 bytes");
 static_assert(MPMC_ALIGNOF(mpmc_slot) == MPMC_SLOT_BYTES,
               "slot must be 128-byte aligned");
 
+/*
+ * Hand-written atomic hooks selected by `atomics.h`: the in-process
+ * `__atomic` wrappers, or the audited inline IPC backend.  The generated
+ * kernel calls only these four hooks.
+ */
+#include "atomics.h"
+
 typedef struct mpmc_queue mpmc_queue;
 
 struct mpmc_queue {
@@ -149,42 +152,6 @@ static inline mpmc_slot *mpmc_slots(mpmc_queue *q) {
 
 static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *q) {
   return (const mpmc_slot *)((const uint8_t *)q + MPMC_HEADER_BYTES);
-}
-
-static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
-  return __atomic_load_n((uint64_t *)p, order);
-}
-
-static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
-  mpmc_cell value;
-  __atomic_load((mpmc_cell *)p, &value, order);
-  return value;
-}
-
-/* Whether the 16-byte cell compare-exchange is lock-free on this target.
- * The probe object is 16-byte aligned; a plain integer size is not enough
- * because x86-64 cmpxchg16b and some ARM configurations depend on it. */
-static inline int mpmc_cell_lock_free(void) {
-#if defined(__x86_64__)
-  /* CPUID leaf 1, ECX bit 13 is CX16 (cmpxchg16b).  The compile-time atomic
-   * predicate can fold to true for a target that has the instruction; this
-   * runtime check rejects deployment on a CPU that lacks it. */
-  unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) ||
-      (ecx & bit_CMPXCHG16B) == 0) {
-    return 0;
-  }
-#if defined(__GNUC__) && !defined(__clang__) && \
-    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
-  /* GCC's libatomic predicate is conservative for 16-byte objects on
-   * x86-64. With -mcx16 and the GNU libatomic used in CI, the 16-byte
-   * operations dispatch to CX16 on a CX16 CPU. The CPUID check above covers
-   * the deployment CPU. */
-  return 1;
-#endif
-#endif
-  mpmc_cell probe = {0, 0};
-  return __atomic_is_lock_free(sizeof(probe), &probe);
 }
 
 /* A live queue handle.  The magic check rejects NULL and a handle whose
@@ -259,8 +226,12 @@ static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
   __atomic_store_n(&q->read_index, 0, __ATOMIC_RELAXED);
   mpmc_slot *slots = mpmc_slots(q);
   for (uint64_t j = 0; j < capacity; ++j) {
-    mpmc_cell initial = {j << 1, 0};
-    __atomic_store(&slots[j].value, &initial, __ATOMIC_RELAXED);
+    /* Initialization runs before `magic` is published, so there is no
+     * concurrent observer.  Plain 64-bit stores avoid a 16-byte
+     * `__atomic_store` that could be outlined to libatomic; every runtime
+     * cell operation after publication uses the full-cell hook. */
+    slots[j].value.marker = j << 1;
+    slots[j].value.payload = 0;
   }
   return 1;
 }

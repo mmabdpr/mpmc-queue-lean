@@ -106,6 +106,34 @@ extern "C" {
 #define MPMC_SHM_MAX_BYTES (UINT64_C(64) << 30)
 #endif
 
+/*
+ * Channel ABI fingerprint.
+ *
+ * A channel header carries two compatibility values:
+ *
+ *   kernel_abi (32 bits): a versioned truncation of a 64-bit FNV-1a hash
+ *     over the exact generated kernel text digest and the queue/descriptor
+ *     layout constants.  The top four bits are MPMC_SHM_KERNEL_ABI_SCHEME;
+ *     the low 28 bits are the hash.  The truncation is a version gate, not
+ *     the only check: attach also revalidates every layout field and queue
+ *     header exactly.
+ *
+ *   atomic_abi (64 bits): a bitset of single-copy-atomic, lock-free 16-byte
+ *     backends.  A creator stores its backend bit(s); an attacher requires
+ *     that its own bit is present.  Exactly one bit is set by this build.
+ *
+ * Together the pair is derived from the exact kernel, the queue layout, and
+ * the compiled atomic backend.  The functions below expose the values the
+ * library will write so C, C++, and Rust peers can assert agreement.
+ */
+#define MPMC_SHM_KERNEL_ABI_SCHEME 1u
+
+#define MPMC_SHM_ATOMIC_ABI_NONE UINT64_C(0)
+#define MPMC_SHM_ATOMIC_ABI_INPROCESS (UINT64_C(1) << 0)
+#define MPMC_SHM_ATOMIC_ABI_X86_64_CMPXCHG16B (UINT64_C(1) << 1)
+#define MPMC_SHM_ATOMIC_ABI_ARM64_LSE_CASPAL (UINT64_C(1) << 2)
+#define MPMC_SHM_ATOMIC_ABI_ARM64_BASELINE_LLSC (UINT64_C(1) << 3)
+
 typedef enum mpmc_shm_status {
   MPMC_SHM_OK = 0,
   MPMC_SHM_EMPTY = 1,
@@ -233,6 +261,16 @@ mpmc_shm_status mpmc_shm_release(mpmc_shm *channel, mpmc_shm_message *message);
 uint64_t mpmc_shm_capacity(const mpmc_shm *channel);
 uint64_t mpmc_shm_slot_size(const mpmc_shm *channel);
 mpmc_shm_nonce mpmc_shm_generation(const mpmc_shm *channel);
+
+/*
+ * ABI fingerprint values.  `mpmc_shm_kernel_abi()` is the exact 32-bit value
+ * stored in a channel header's `kernel_abi` field; `mpmc_shm_kernel_abi64()`
+ * is the untruncated hash; `mpmc_shm_atomic_abi()` is this build's backend
+ * bitset.  These are deterministic for a given build and do not fail.
+ */
+uint32_t mpmc_shm_kernel_abi(void);
+uint64_t mpmc_shm_kernel_abi64(void);
+uint64_t mpmc_shm_atomic_abi(void);
 
 /* Static text for every status; never returns NULL. */
 const char *mpmc_shm_strerror(mpmc_shm_status status);

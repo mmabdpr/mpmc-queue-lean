@@ -403,6 +403,40 @@ static void test_live_record_replacement(void) {
   }
 }
 
+static void test_abi_gate(void) {
+  char name[64];
+  make_name(name, sizeof(name), "abi");
+  mpmc_shm_config cfg = make_config(4, 64);
+  mpmc_shm_status err = MPMC_SHM_OK;
+
+  /* The kernel ABI is a versioned 32-bit truncation; the atomic ABI is a
+   * non-zero backend bitset.  A second attach must agree on the header. */
+  CHECK((mpmc_shm_kernel_abi() >> 28) == MPMC_SHM_KERNEL_ABI_SCHEME);
+  CHECK(mpmc_shm_kernel_abi64() != 0);
+  CHECK(mpmc_shm_atomic_abi() != 0);
+
+  mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(ch1 != NULL);
+  if (ch1 == NULL) {
+    return;
+  }
+  const uint32_t expected = mpmc_shm_kernel_abi();
+
+  mpmc_shm_test_set_kernel_abi(ch1, expected ^ UINT32_C(1));
+  mpmc_shm *bad = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(bad == NULL);
+  CHECK(err == MPMC_SHM_VERSION_MISMATCH);
+
+  mpmc_shm_test_set_kernel_abi(ch1, expected);
+  mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(ch2 != NULL);
+  if (ch2 != NULL) {
+    mpmc_shm_close(ch2);
+  }
+  mpmc_shm_close(ch1);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
 int main(void) {
   test_two_mappings();
   test_corrupt_descriptor();
@@ -411,6 +445,7 @@ int main(void) {
   test_crash_reclaim_and_remove();
   test_sidecar_lifecycle();
   test_live_record_replacement();
+  test_abi_gate();
   if (failures != 0) {
     fprintf(stderr, "%d shm core failure(s)\n", failures);
     return 1;

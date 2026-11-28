@@ -35,15 +35,18 @@
  * prefix, nonce authority) follows the design.  The pre-prefix window is
  * manual recovery: no unauthenticated object is ever unlinked.
  *
- * TODO(ipc-atomics): the generated kernel.inc calls the mpmc_load_cell,
- * mpmc_cas_cell, mpmc_load_u64, and mpmc_cas_u64 helpers in impl.h.  This
- * first functional version deliberately reuses those in-process __atomic
- * wrappers.  The audited IPC backend will replace exactly those wrappers
- * (x86-64 cmpxchg16b, arm64 LSE/baseline), update MPMC_SHM_ATOMIC_ABI and
- * the kernel-ABI hash, and add the marker-only pre-check.  No generated
- * kernel text is edited here.
+ * IPC atomics: this translation unit selects the audited inline backend.  At
+ * the top of the implementation include it defines MPMC_SHM_ATOMICS=1, which
+ * selects `detail/atomics.h`: x86-64 `lock cmpxchg16b`
+ * cell load/CAS and `lock cmpxchgq` hints, arm64 LSE `caspal` (+ `dmb ish`)
+ * cell load/CAS, or baseline arm64 `ldaxp`/`stlxp` validated load and strong
+ * CAS.  The generated kernel.inc contains only the Lean-checked algorithm.
+ * No marker-only pre-check is used; see the atomics header.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE 1
 #endif
@@ -56,6 +59,12 @@
 
 #include "mpmc/shm.h"
 
+/*
+ * Select the audited inline shared-memory atomics backend.  This must be
+ * defined before impl.h is included; the public in-process header never
+ * defines it and keeps using the existing `__atomic` wrappers.
+ */
+#define MPMC_SHM_ATOMICS 1
 #include "mpmc/detail/impl.h"
 
 #include <errno.h>
@@ -92,14 +101,34 @@
 
 #define MPMC_SHM_VERSION 1u
 #define MPMC_SHM_ABI 1u
+
 /*
- * TODO(ipc-atomics): replace with the generated kernel/layout ABI hash and
- * the audited IPC atomic-backend bitset.  The in-process backend is the only
- * backend implemented so far.  The header's kernel_abi field is 32 bits; a
- * future 64-bit hash needs a versioned header change.
+ * The channel ABI fingerprint is the pair
+ *
+ *   (mpmc_shm_kernel_abi(), mpmc_shm_atomic_abi())
+ *
+ * defined below: the 32-bit versioned truncation of a 64-bit FNV-1a hash over
+ * the generated kernel digest plus the exact queue/descriptor/layout
+ * constants, and this build's atomic-backend compatibility bitset.  The
+ * canonical hash inputs are listed at `mpmc_shm_kernel_abi64()`.
  */
-#define MPMC_SHM_KERNEL_ABI UINT32_C(1)
-#define MPMC_SHM_ATOMIC_ABI UINT64_C(1)
+#define MPMC_SHM_ATOMIC_ABI MPMC_ATOMIC_BACKEND_BITSET
+
+static_assert(MPMC_SHM_KERNEL_ABI_SCHEME == 1u,
+              "kernel ABI scheme is part of the frozen header format");
+#if defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
+static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
+                  MPMC_SHM_ATOMIC_ABI_X86_64_CMPXCHG16B,
+              "x86-64 backend bit must match the public bitset");
+#elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
+static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
+                  MPMC_SHM_ATOMIC_ABI_ARM64_LSE_CASPAL,
+              "arm64 LSE backend bit must match the public bitset");
+#elif defined(MPMC_ATOMIC_BACKEND_ARM64_BASELINE)
+static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
+                  MPMC_SHM_ATOMIC_ABI_ARM64_BASELINE_LLSC,
+              "arm64 baseline backend bit must match the public bitset");
+#endif
 
 #define MPMC_SHM_PREFIX_BYTES 512u
 #define MPMC_SHM_HEADER_OFFSET MPMC_SHM_PREFIX_BYTES
@@ -355,6 +384,80 @@ static uint64_t mpmc_shm_fnv_u64(uint64_t h, uint64_t value) {
   }
   return mpmc_shm_fnv_bytes(h, bytes, sizeof(bytes));
 }
+
+static uint64_t mpmc_shm_fnv_u32(uint64_t h, uint32_t value) {
+  uint8_t bytes[4];
+  for (unsigned i = 0; i < 4; ++i) {
+    bytes[i] = (uint8_t)(value >> (8u * i));
+  }
+  return mpmc_shm_fnv_bytes(h, bytes, sizeof(bytes));
+}
+
+/*
+ * Canonical kernel/layout ABI inputs.  The sequence is fixed and
+ * little-endian:
+ *
+ *   1. ASCII "mpmc-shm-kernel-abi-v1" (no terminator)
+ *   2. u64 MPMC_GENERATED_KERNEL_DIGEST (from kernel.inc)
+ *   3. u32 MPMC_VERSION, u32 MPMC_ABI_TAG
+ *   4. u64 MPMC_HEADER_BYTES, MPMC_SLOT_BYTES, sizeof(mpmc_cell),
+ *      alignof(mpmc_cell), sizeof(mpmc_slot), alignof(mpmc_slot)
+ *   5. u64 offsetof(mpmc_queue, magic), version, cell_bytes, capacity, mask,
+ *      limit, slot_bytes, header_bytes, abi_tag, write_index, read_index,
+ *      followed by sizeof(mpmc_queue)
+ *   6. u64 descriptor slot bits and slot mask
+ *   7. u64 prefix bytes, header offset, header bytes, data offset, guard
+ *      bytes, slot alignment
+ *
+ * The atomic backend is deliberately not in this hash; it is the separate
+ * `atomic_abi` compatibility bitset.  The 32-bit header field is the top
+ * four bits (MPMC_SHM_KERNEL_ABI_SCHEME) plus the low 28 hash bits.
+ */
+static uint64_t mpmc_shm_kernel_abi_hash(void) {
+  static const char domain[] = "mpmc-shm-kernel-abi-v1";
+  uint64_t h =
+      mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), domain, sizeof(domain) - 1);
+  h = mpmc_shm_fnv_u64(h, MPMC_GENERATED_KERNEL_DIGEST);
+  h = mpmc_shm_fnv_u32(h, MPMC_VERSION);
+  h = mpmc_shm_fnv_u32(h, MPMC_ABI_TAG);
+  h = mpmc_shm_fnv_u64(h, MPMC_HEADER_BYTES);
+  h = mpmc_shm_fnv_u64(h, MPMC_SLOT_BYTES);
+  h = mpmc_shm_fnv_u64(h, (uint64_t)sizeof(mpmc_cell));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)MPMC_ALIGNOF(mpmc_cell));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)sizeof(mpmc_slot));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)MPMC_ALIGNOF(mpmc_slot));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, magic));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, version));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, cell_bytes));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, capacity));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, mask));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, limit));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, slot_bytes));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, header_bytes));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, abi_tag));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, write_index));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, read_index));
+  h = mpmc_shm_fnv_u64(h, (uint64_t)sizeof(struct mpmc_queue));
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_DESCRIPTOR_SLOT_BITS);
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_DESCRIPTOR_SLOT_MASK);
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_PREFIX_BYTES);
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_HEADER_OFFSET);
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_HEADER_BYTES);
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_DATA_OFFSET);
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_GUARD_BYTES);
+  h = mpmc_shm_fnv_u64(h, MPMC_SHM_SLOT_ALIGN);
+  return h;
+}
+
+uint64_t mpmc_shm_kernel_abi64(void) { return mpmc_shm_kernel_abi_hash(); }
+
+uint32_t mpmc_shm_kernel_abi(void) {
+  const uint64_t hash = mpmc_shm_kernel_abi_hash();
+  return ((uint32_t)MPMC_SHM_KERNEL_ABI_SCHEME << 28) |
+         (uint32_t)(hash & UINT64_C(0x0fffffff));
+}
+
+uint64_t mpmc_shm_atomic_abi(void) { return MPMC_SHM_ATOMIC_ABI; }
 
 static uint64_t mpmc_shm_public_name_hash(const char *name) {
   return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
@@ -1223,7 +1326,7 @@ static void mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
   memset(header, 0, sizeof(*header));
   header->version = MPMC_SHM_VERSION;
   header->abi = MPMC_SHM_ABI;
-  header->kernel_abi = (uint32_t)MPMC_SHM_KERNEL_ABI;
+  header->kernel_abi = mpmc_shm_kernel_abi();
   header->mode_flags = 0;
   header->header_bytes = MPMC_SHM_HEADER_BYTES;
   header->name_len = (uint32_t)name_len;
@@ -1240,7 +1343,7 @@ static void mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
   memcpy(header->anchor_nonce, anchor_nonce, 16);
   memcpy(header->live_nonce, live_nonce, 16);
   header->creator_epoch = mpmc_shm_current_epoch();
-  header->atomic_abi = MPMC_SHM_ATOMIC_ABI;
+  header->atomic_abi = mpmc_shm_atomic_abi();
   memcpy(header->name, name, name_len);
   __atomic_store_n(&header->removed, 0, __ATOMIC_RELAXED);
   /* magic is published by the creator after the queues are seeded. */
@@ -1628,9 +1731,9 @@ static mpmc_shm_status mpmc_shm_attach_holders(
     goto done;
   }
   if (header->version != MPMC_SHM_VERSION || header->abi != MPMC_SHM_ABI ||
-      header->kernel_abi != (uint32_t)MPMC_SHM_KERNEL_ABI ||
+      header->kernel_abi != mpmc_shm_kernel_abi() ||
       header->mode_flags != 0 ||
-      (header->atomic_abi & MPMC_SHM_ATOMIC_ABI) == 0) {
+      (header->atomic_abi & mpmc_shm_atomic_abi()) == 0) {
     status = MPMC_SHM_VERSION_MISMATCH;
     goto done;
   }
@@ -2033,9 +2136,9 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
   if (header_magic == MPMC_SHM_MAGIC) {
     if (header->version != MPMC_SHM_VERSION ||
         header->abi != MPMC_SHM_ABI ||
-        header->kernel_abi != (uint32_t)MPMC_SHM_KERNEL_ABI ||
+        header->kernel_abi != mpmc_shm_kernel_abi() ||
         header->mode_flags != 0 ||
-        (header->atomic_abi & MPMC_SHM_ATOMIC_ABI) == 0) {
+        (header->atomic_abi & mpmc_shm_atomic_abi()) == 0) {
       version_incompatible = 1;
     } else {
       if (!mpmc_shm_header_prefix_matches(header, prefix)) {
@@ -2407,6 +2510,12 @@ void mpmc_shm_test_corrupt_prefix(mpmc_shm *channel) {
   if (mpmc_shm_handle_valid(channel)) {
     mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)channel->base;
     __atomic_store_n(&prefix->magic, 0, __ATOMIC_RELEASE);
+  }
+}
+
+void mpmc_shm_test_set_kernel_abi(mpmc_shm *channel, uint32_t value) {
+  if (mpmc_shm_handle_valid(channel)) {
+    __atomic_store_n(&channel->header->kernel_abi, value, __ATOMIC_RELEASE);
   }
 }
 

@@ -31,7 +31,10 @@ fn main() {
 
     for path in [
         "src/mpmc.c",
+        "src/mpmc_shm.c",
         "include/mpmc.h",
+        "include/mpmc/shm.h",
+        "include/mpmc/detail/atomics.h",
         "include/mpmc/detail/impl.h",
         "include/mpmc/detail/kernel.inc",
     ] {
@@ -43,12 +46,14 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .file("src/mpmc.c")
+        .file("src/mpmc_shm.c")
         .include("include")
         .std("c11")
         .warnings(true)
         .extra_warnings(true)
         .pic(true)
-        .flag_if_supported("-Wpedantic");
+        .flag_if_supported("-Wpedantic")
+        .flag_if_supported("-pthread");
 
     let gcc = build.get_compiler().is_like_gnu();
 
@@ -65,6 +70,9 @@ fn main() {
     }
 
     build.compile("mpmc");
+
+    // `src/mpmc_shm.c` uses pthread_atfork for the fork epoch.
+    println!("cargo:rustc-link-lib=pthread");
 
     // GCC's 16-byte helpers can require libatomic on Linux.  Clang's
     // supported inline-atomic paths do not, so linking it unconditionally

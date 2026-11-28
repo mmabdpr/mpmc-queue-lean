@@ -279,10 +279,14 @@ static inline uint64_t mpmc_kernel_pop(struct mpmc_queue *q, uint64_t capacity,
 ```
 
 The generated file is `include/mpmc/detail/kernel.inc`; `lake exe
-mpmc-codegen` regenerates it and CI diffs it. The C uses the wrapper's
-`mpmc_cas_cell` / `mpmc_cas_u64` helpers, which wrap the GCC/Clang
-`__atomic_compare_exchange` builtin on the 16-byte cell and
-`__atomic_compare_exchange_n` on the 64-bit hints. The same generated file is
+mpmc-codegen` regenerates it and CI diffs it.  The generated text is a pure
+algorithm: it calls hand-written hooks `mpmc_load_cell`, `mpmc_cas_cell`,
+`mpmc_load_u64`, and `mpmc_cas_u64` declared in
+`include/mpmc/detail/atomics.h`, and contains no atomics implementation.  The
+in-process C/C++ API keeps the existing GCC/Clang `__atomic` wrappers,
+including the 16-byte cell load/CAS.  `src/mpmc_shm.c` defines
+`MPMC_SHM_ATOMICS=1` before including `impl.h` and gets the audited inline
+shared-memory backend instead (see the TCB below).  The same generated file is
 compiled by the C library and by the header-only C/C++ API.
 
 `KernelTest.lean` generates deterministic traces and checks the interpreter
@@ -903,32 +907,39 @@ Not proved:
   pushes/pops to their successful-CAS effect and does not compose the two
   kernel instances into one channel trace.
 - **Shared-memory weak memory / atomics / OS**: the `Shm` model is
-  sequentially consistent.  Cross-process coherence, the 16-byte atomic
-  lowering, `mmap`/POSIX shm behavior, `SIGBUS`, `flock`/nonce lifecycle,
-  fork/exec, and crash recovery are not mechanized.
+  sequentially consistent.  Cross-process coherence, the IPC atomic
+  instruction sequences (`cmpxchg16b`, `caspal`, `ldaxp`/`stlxp`), their
+  compiler operands and `memory` clobbers, `mmap`/POSIX shm behavior,
+  `SIGBUS`, `flock`/nonce lifecycle, fork/exec, and crash recovery are not
+  mechanized.  The marker-only pre-check/split-read lemma is not implemented
+  or proved, so non-LSE progress remains experimental.
 - **Shared-memory progress**: no lock-freedom, wait-freedom, or liveness
   theorem is claimed for the channel.  Dead peers, leaked capacity, and
   queue exhaustion are modeled as states, not as progress guarantees.
-- **x86-64**: exercised by the Linux CI jobs (GCC and Clang). The code needs a compiler that
-  lowers 16-byte atomics to `cmpxchg16b`. The CMake build probes for `-mcx16`
-  and links `libatomic` if that is the only working lowering.
+- **x86-64**: exercised by the Linux CI jobs (GCC and Clang).  The
+  in-process path needs a compiler that lowers 16-byte atomics to
+  `cmpxchg16b`; the CMake build probes for `-mcx16` and links `libatomic` if
+  that is the only working lowering.  The shared-memory translation unit uses
+  its own inline `lock cmpxchg16b`/`lock cmpxchgq` sequence and does not use
+  libatomic.
 
 ## Trusted computing base
 
 1. **The C printer** (`Mpmc/Codegen.lean`). Not verified. The generated C is
    checked in, reviewed, and regenerated in CI (which rejects any
    generated-file drift with `git status --porcelain`).
-2. **The C compiler and platform atomics.** `mpmc_cell` is 16 bytes and
-   16-byte aligned (static asserts); `mpmc_create` checks CPUID CX16 on
-   x86-64 and refuses to run unless the platform lock-free check passes.
-   GCC x86-64 with `-mcx16` is accepted after CPUID; this relies on GNU
-   libatomic's CX16 runtime dispatch for 16-byte operations. The `__atomic` builtins lower the
-   cell CAS to a single 16-byte `casp` (`caspl`/`caspa`) on arm64 with LSE;
-   baseline arm64 uses an `ldxp`/`stxp` loop or libatomic. The Rust arm64
-   build requires Clang, whose baseline lowering uses LDXP/STXP (inline or
-   outlined); LSE is used only if a user explicitly requests it. On x86-64
-   they need
-   `cmpxchg16b`/`-mcx16`.
+2. **The C compiler and in-process platform atomics.** `mpmc_cell` is 16
+   bytes and 16-byte aligned (static asserts); `mpmc_create` checks CPUID
+   CX16 on x86-64 and refuses to run unless the platform lock-free check
+   passes.  GCC x86-64 with `-mcx16` is accepted after CPUID; this relies on
+   GNU libatomic's CX16 runtime dispatch for 16-byte in-process operations.
+   The in-process `__atomic` builtins lower the cell CAS to a single 16-byte
+   `casp` (`caspl`/`caspa`) on arm64 with LSE; baseline arm64 uses an
+   `ldxp`/`stxp` loop or libatomic.  The Rust arm64 build requires Clang,
+   whose baseline lowering uses LDXP/STXP (inline or outlined); LSE is used
+   only if a user explicitly requests it.  On x86-64 they need
+   `cmpxchg16b`/`-mcx16`.  This in-process lowering is unchanged by the
+   shared-memory backend.
 3. **The C and Rust wrappers** (`src/mpmc.c`, `src/lib.rs`, `build.rs`, and
    `include/mpmc/detail/impl.h`): allocation, header, initialization,
    validation, and the Rust ownership/FFI boundary. Tested by `tests/` and
@@ -954,8 +965,36 @@ Not proved:
    `.live` nonce protocol, namespace/`.live` locks, `flock`/`fstat`
    revalidation, last-close cleanup, reclaim, fork/exec epochs, and the
    cross-process memory model are trusted or tested, not proved.  The
-   16-byte atomic backend and its marker/payload split-read lemma are part of
-   this TCB; no weak-memory refinement is mechanized.
+   shared-memory atomic backend and the marker/payload split-read lemma are
+   part of this TCB; no weak-memory refinement is mechanized.
+8. **Shared-memory atomic backend** (`include/mpmc/detail/atomics.h`,
+   selected only by `src/mpmc_shm.c` with `MPMC_SHM_ATOMICS=1`).  The
+   generated kernel is a pure algorithm calling four hooks; the backend is a
+   fixed instruction sequence, never a runtime libatomic dispatch:
+   - x86-64: `lock cmpxchg16b` for the strong whole-cell CAS and for the
+     16-byte load (a compare-against-zero RMW that leaves a non-zero cell
+     unchanged), and `lock cmpxchgq` for the 64-bit hint CAS;
+   - arm64 LSE (`__ARM_FEATURE_ATOMICS`): `caspal` (acquire-release pair CAS)
+     followed by `dmb ish` for seq_cst, used for both the cell CAS and the
+     RMW cell load; 64-bit hints use `ldaxr`/`stlxr` plus `dmb ish`;
+   - baseline arm64: `ldaxp`/`stlxp` for the cell CAS, and a validated load
+     loop that retries on reservation loss and stores the observed pair back
+     unchanged before accepting it; 64-bit hints use `ldaxr`/`stlxr`.
+   GCC aarch64, unsupported architectures, and any backend that would need
+   outlined helpers are compile errors.  Create/attach gate CX16 (CPUID) or
+   LSE (`sysctl`/`getauxval`) before use.  `tools/check_shm_atomics.sh`
+   compiles the translation unit and checks the object has the expected
+   instruction sequence and no undefined `__atomic_*`/`__sync_*`/libatomic
+   helper.  The header's `kernel_abi` is the top four bits
+   (`MPMC_SHM_KERNEL_ABI_SCHEME`) plus the low 28 bits of a 64-bit FNV-1a
+   hash over the generated kernel digest and the exact queue/descriptor/
+   layout constants; `atomic_abi` is the backend compatibility bitset.  The
+   canonical inputs and the truncation are documented in `include/mpmc/shm.h`
+   and `src/mpmc_shm.c`.  The marker-only pre-check is deliberately **not**
+   implemented:
+   the generated kernel's `loadCell` is one whole-cell observation, and the
+   split-read lemma that would license a marker-first path is not proved, so
+   non-LSE remains experimental and no lock-freedom claim is made.
 
 ## Reproduce
 
@@ -969,6 +1008,7 @@ test -z "$(git status --porcelain -- include/mpmc/detail/kernel.inc 'tests/kerne
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
+tools/check_shm_atomics.sh cc .
 ```
 
 The sanitizer builds are described in the README. The concurrency stress test

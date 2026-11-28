@@ -247,9 +247,22 @@ add_executable(mpmc_test_shm_api tests/test_shm_api.c)
 target_link_libraries(mpmc_test_shm_api PRIVATE mpmc Threads::Threads)
 add_test(NAME shm_api COMMAND mpmc_test_shm_api)
 
+add_executable(mpmc_test_shm_cpp tests/test_shm_cpp.cpp)
+target_link_libraries(mpmc_test_shm_cpp PRIVATE mpmc Threads::Threads)
+target_compile_options(mpmc_test_shm_cpp PRIVATE
+  -Wall
+  -Wextra
+  -Wpedantic
+)
+add_test(NAME shm_cpp COMMAND mpmc_test_shm_cpp)
+
 add_executable(mpmc_test_shm_process tests/test_shm_process.c)
 target_link_libraries(mpmc_test_shm_process PRIVATE mpmc Threads::Threads)
 add_test(NAME shm_process COMMAND mpmc_test_shm_process)
+
+add_executable(mpmc_test_shm_sizes tests/test_shm_sizes.c)
+target_link_libraries(mpmc_test_shm_sizes PRIVATE mpmc Threads::Threads)
+add_test(NAME shm_sizes COMMAND mpmc_test_shm_sizes)
 
 # This test compiles the implementation with test-only hooks.  It does not
 # link mpmc, so the library's production mpmc_shm.o is not pulled in.
@@ -297,12 +310,22 @@ set(MPMC_TEST_NAMES
   basic stress stress_1p1c stress_2cap stress_2cap_4p4c stress_4p1c
   stress_1p4c stress_ffi mixed_2p2c_cap2 mixed_4p4c_cap8
   exhaustion_concurrent mixed_abi cpp header_only layout ffi
-  shm_api shm_process shm_core
+  shm_api shm_cpp shm_process shm_sizes shm_core
   kernel_trace kernel_trace_exhaust)
 foreach(fuzz_id RANGE 1 6)
   list(APPEND MPMC_TEST_NAMES kernel_trace_fuzz_${fuzz_id})
 endforeach()
 set_tests_properties(${MPMC_TEST_NAMES} PROPERTIES TIMEOUT 300)
+
+# Artifact audit for the shipped shared-memory object.  The script compiles
+# src/mpmc_shm.c for the host and checks that the fast path contains the
+# expected inline sequence (cmpxchg16b / caspal / ldaxp+stlxp) and no
+# outlined __atomic_*/__sync_*/libatomic helper.  It returns 77 when no
+# disassembler is available, so CTest reports a skip instead of a failure.
+add_test(NAME shm_atomics_audit
+  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_shm_atomics.sh
+          ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(shm_atomics_audit PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 if(MPMC_BUILD_BENCH)

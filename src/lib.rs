@@ -15,6 +15,9 @@
 use std::fmt;
 use std::ptr::NonNull;
 
+pub mod shm;
+mod shm_ffi;
+
 /// Smallest capacity accepted by [`Queue::new`].
 pub const MIN_CAPACITY: usize = 2;
 

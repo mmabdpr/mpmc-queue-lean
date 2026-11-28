@@ -32,6 +32,10 @@ uint64_t mpmc_shm_test_mapping_bytes(const mpmc_shm *channel);
  * the prefix commit.  The object becomes a manual-recovery case. */
 void mpmc_shm_test_corrupt_prefix(mpmc_shm *channel);
 
+/* Overwrite the versioned header's kernel_abi field, for attach-gate tests.
+ * Call with the value from mpmc_shm_kernel_abi() to restore. */
+void mpmc_shm_test_set_kernel_abi(mpmc_shm *channel, uint32_t value);
+
 /* Compute the internal POSIX shm name used for a public name.  `out` must
  * have room for the 40-byte internal name buffer. */
 mpmc_shm_status mpmc_shm_test_internal_name(const char *name, char *out,
