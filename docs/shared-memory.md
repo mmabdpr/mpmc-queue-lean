@@ -396,6 +396,14 @@ invalidate each other's `stlxp` reservation, and payload stores can share an
 exclusive-reservation granule with queue cells. A passing stress test does not
 rule out the livelock schedule. LSE builds do not have this qualification.
 
+Functional baseline validation was run under QEMU TCG on an emulated
+`cortex-a72` (ARMv8.0, no `atomics`/LSE in `/proc/cpuinfo`), Ubuntu 24.04.5,
+Clang 18.1.3, and glibc 2.39: the 31 CTest cases and the full Rust suite
+(9 in-process + 14 shared-memory tests, one ignored cross-process entry point)
+passed in debug and release. This is functional instruction-path evidence, not
+bare-metal timing or progress evidence; the livelock qualification above
+stands.
+
 **Linux `/dev/shm`.** On Linux the object lives in POSIX shared memory, normally
 `/dev/shm`. Creation uses `posix_fallocate` for the prefix page before mapping,
 so a full tmpfs returns `NO_SPACE`/`NoSpace` with rollback instead of
