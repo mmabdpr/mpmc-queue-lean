@@ -254,7 +254,7 @@ connect again. Inherited descriptors pin the `.live` lock until then.
 | `ConnectError` | `Channel::connect`: name, config, trust, timeout, busy, mismatch, version, permission, I/O, unsupported, no-space, corrupt, collision. |
 | `TrySendError` | `try_send`/`send_with`: `NoBuffer`, `TooLarge`, `Exhausted`, `Removed`, `Corrupt`, `Forked`. |
 | `TryRecvError` | `try_recv`: `Exhausted`, `Removed`, `Corrupt`, `Forked`. |
-| `RemoveError` | `Channel::remove`: name, timeout, busy, mismatch, version, permission, I/O, unsupported, no-space, corrupt, collision. |
+| `RemoveError` | `Channel::remove`/`Channel::recover`: name, timeout, busy, mismatch, version, permission, I/O, unsupported, no-space, corrupt, collision. |
 
 `NoBuffer` is transient and retryable. `Exhausted` is a per-queue horizon that
 is unreachable in practice. There is no blocking API; spin or yield between

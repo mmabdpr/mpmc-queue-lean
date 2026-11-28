@@ -4,9 +4,10 @@
 #
 # Audit the shipped shared-memory translation unit's atomic backend.
 #
-# Usage: check_shm_atomics.sh [CC] [SOURCE_ROOT]
+# Usage: check_shm_atomics.sh [CC] [SOURCE_ROOT] [EXTRA_CFLAGS]
 #
-# The script compiles src/mpmc_shm.c for the host, verifies that no outlined
+# The script compiles src/mpmc_shm.c with the same architecture flags as the
+# build (EXTRA_CFLAGS), verifies that no outlined
 # __atomic_*/__sync_*/libatomic helper is referenced, and checks that the
 # expected inline 16-byte sequence is present:
 #
@@ -21,13 +22,14 @@ set -eu
 
 CC=${1:-cc}
 ROOT=${2:-.}
+EXTRA_CFLAGS=${3:-}
 TMPBASE=${TMPDIR:-/tmp}
 TMP="$TMPBASE/mpmc-shm-atomics-audit-$$"
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP"
 
 ARCH=$(uname -m)
-CFLAGS="-std=c11 -O2 -I$ROOT/include"
+CFLAGS="-std=c11 -O2 -I$ROOT/include $EXTRA_CFLAGS"
 
 case "$ARCH" in
   x86_64|amd64)
@@ -48,7 +50,11 @@ if ! command -v nm >/dev/null 2>&1; then
   exit 77
 fi
 UNDEFINED="$TMP/undefined.txt"
-nm -u "$TMP/mpmc_shm.o" > "$UNDEFINED" 2>/dev/null || true
+if ! nm -u "$TMP/mpmc_shm.o" > "$UNDEFINED" 2>"$TMP/nm.err"; then
+  echo "audit: nm failed to inspect mpmc_shm.o" >&2
+  cat "$TMP/nm.err" >&2
+  exit 1
+fi
 if grep -E '(__atomic|__sync|__libatomic|__aarch64_cas|__aarch64_ld)' \
     "$UNDEFINED" >/dev/null 2>&1; then
   echo "audit: outlined atomic helper referenced:" >&2
@@ -93,7 +99,11 @@ case "$ARCH" in
         echo "audit: LSE build is missing the casal hint sequence" >&2
         exit 1
       fi
-      echo "audit: found inline caspal and casal"
+      if ! grep -q 'dmb[[:space:]]*ish' "$DIS"; then
+        echo "audit: LSE build is missing the seq_cst dmb ish barrier" >&2
+        exit 1
+      fi
+      echo "audit: found inline caspal, casal, and dmb ish"
       grep -E 'caspal|casal' "$DIS" | head -4
     else
       if ! grep -q 'ldaxp' "$DIS" || ! grep -q 'stlxp' "$DIS"; then

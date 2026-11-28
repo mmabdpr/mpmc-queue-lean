@@ -734,8 +734,9 @@ static void test_allocation_rollback(void) {
   CHECK(err == MPMC_SHM_NO_SPACE);
   mpmc_shm_test_arm_fallocate_failure(0);
 
-  /* The object this call created was rolled back, and the .live record was
-   * left in a terminal rolled-back state (still a complete 64-byte record). */
+  /* The object this call created was rolled back, and the .live record is
+   * still the complete record written once before shm_open; it is never
+   * rewritten while the generation is named. */
   CHECK(!object_exists(internal));
   struct stat st;
   CHECK(stat(live_path, &st) == 0);

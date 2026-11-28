@@ -6,17 +6,17 @@
   fixed-size slots shared by ordinary processes, with zero-copy receive,
   optional zero-copy send, and no broker, daemon, or helper thread.
 - Add the C API in `include/mpmc/shm.h`: `mpmc_shm_connect`,
-  `mpmc_shm_close`, `mpmc_shm_remove`, `mpmc_shm_send`,
+  `mpmc_shm_close`, `mpmc_shm_remove`, `mpmc_shm_recover`, `mpmc_shm_send`,
   `mpmc_shm_try_reserve`/`publish`/`cancel`, `mpmc_shm_try_recv`/`release`,
   versioned `mpmc_shm_config`, single-use tickets/messages,
   `mpmc_shm_strerror`, and informational getters and ABI fingerprints.
 - Add the header-only C++17 `mpmc::shm` wrapper in `include/mpmc/shm.hpp`:
   move-only `channel`/`message`, `send_with`, status-returning non-blocking
-  operations, and a debug close-with-live-message check.
+  operations, and an always-on close-with-live-message check.
 - Add the safe `mpmc_lean::shm` Rust module: `Config::new`,
   `trust_peers(Peers::SameUid)`, `Channel::connect`, `try_send`, `send_with`
-  with an HRTB closure, borrowing `Message` with release on `Drop`, and
-  `Channel::remove`.
+  with an HRTB closure, borrowing `Message` with release on `Drop`,
+  `Channel::remove`, and `Channel::recover`.
 - Add the shared-memory implementation in `src/mpmc_shm.c` and the audited
   inline IPC atomic backend: x86-64 `lock cmpxchg16b`/`lock cmpxchgq`, arm64
   LSE `caspal`, and baseline arm64 `ldaxp`/`stlxp`. The shared-memory path does
@@ -28,15 +28,16 @@
   `docs/proof.md` section 9 records the exact claims and the remaining gaps.
 - Add the crash-safe lifecycle: persistent per-user anchor, namespace and
   `.live` sidecars, frozen ownership prefix, bounded last-close cleanup,
-  reclaim after an authenticated prefix, and fail-closed manual recovery
-  before the prefix or after anchor/sidecar replacement.
+  reclaim after an authenticated prefix, explicit pre-prefix recovery, and
+  fail-closed handling of anchor/sidecar replacement.
 - Add shared-memory tests: C API/lifecycle, C++ wrapper, single-process core,
   two-process fork/attach, geometry/limits, Rust single-process and
   multi-process exactly-once tests, and the IPC atomics audit
   (`tools/check_shm_atomics.sh`).
 - Add the multi-process shared-memory benchmark harness
-  (`bench/shm/shm_bench.cpp`). No preregistered competitor result is included
-  in this release; the protocol is in `docs/shared-memory-design.md`.
+  (`bench/shm/shm_bench.cpp`) and a clean-commit descriptive comparison in
+  `docs/benchmarks-shm.md`. It is not a preregistered statistical verdict; the
+  protocol is in `docs/shared-memory-design.md`.
 - Add `docs/shared-memory.md` and a shared-memory section in `docs/api.md`.
 - Baseline (non-LSE) arm64 shared memory is explicitly experimental and makes
   no lock-freedom claim until the marker/split-read lemma and real-hardware

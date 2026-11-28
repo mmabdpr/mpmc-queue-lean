@@ -71,7 +71,7 @@ ablation; `--api send` measures the copying send path instead of
 ## Full runner
 
 ```sh
-tools/bench_shm.sh                 # pilot: 1 warmup, 5 measured (3 brokers)
+tools/bench_shm.sh                 # pilot: 2 warmups, 7 measured (5 brokers)
 REPS=30 WARMUP=7 tools/bench_shm.sh
 SKIP_REDIS=1 SKIP_NATS=1 SKIP_IOX2=1 tools/bench_shm.sh
 ```

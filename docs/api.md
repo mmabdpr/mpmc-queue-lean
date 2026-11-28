@@ -259,7 +259,7 @@ mpmc_shm_close(ch);
 `TRUST_NOT_DECLARED`. `mpmc_shm_send` with `NULL`/`0` is a valid empty
 message; `NULL` with a nonzero length is `INVALID`. `mpmc_shm_try_recv`
 leaves the message untouched on failure. The C getters and
-`mpmc_shm_kernel_abi()`/`mpmc_shm_atomic_abi()` are informational and
+`mpmc_shm_kernel_abi()`/`mpmc_shm_kernel_abi64()`/`mpmc_shm_atomic_abi()` are informational and
 deterministic for a build.
 
 ### C++
@@ -278,6 +278,7 @@ class channel {
  public:
   static channel connect(std::string_view name, config cfg); // throws error
   static status remove(std::string_view name) noexcept;
+  static status recover(std::string_view name) noexcept;
 
   status try_send(const void *data, std::uint64_t len) noexcept;
   status try_send(std::string_view data) noexcept;
@@ -312,9 +313,11 @@ for (;;) {
 and `try_recv` return `status` and do not throw; `send_with` cancels on an
 exception and throws `std::length_error` if the callback returns more than the
 capacity. A channel must outlive its messages. Calling `try_recv(out)` while
-`out` already owns a message returns `invalid` without modifying `out`. A
-aborts on close with a live message in every build; release builds use the same
-documented precondition.
+`out` already owns a message returns `invalid` without modifying `out`. An
+outstanding-message counter aborts on close with a live message in every build;
+the documented precondition still applies. `recover` is the explicit
+pre-prefix creator-death escape hatch and never removes an authenticated
+generation.
 
 ### Rust
 

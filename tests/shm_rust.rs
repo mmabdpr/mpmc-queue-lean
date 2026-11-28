@@ -852,3 +852,12 @@ fn child_consume(channel: &Channel, producers: u64, count: u64, slot_size: u64, 
     let result = env::var(ENV_RESULT).expect("child result path");
     fs::write(result, format!("{seen} {checksum}\n")).expect("write child result");
 }
+
+#[test]
+fn recover_is_idempotent_for_a_missing_name_and_rejects_invalid_names() {
+    let name = unique_name("recover-missing");
+    assert!(Channel::recover(&name).is_ok());
+    assert!(Channel::recover(&name).is_ok());
+    assert_eq!(Channel::recover(""), Err(RemoveError::InvalidName));
+    assert_eq!(Channel::recover("bad/name"), Err(RemoveError::InvalidName));
+}

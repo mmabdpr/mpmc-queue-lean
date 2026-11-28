@@ -169,10 +169,10 @@ runs, caveats, and the layout history.
 
 The shared-memory channel has a separate multi-process harness,
 `bench/shm/shm_bench.cpp`; the in-process numbers above do not include it.
-This README makes no shared-memory performance claim. The preregistered
-comparison protocol and decision rule are in
-`docs/shared-memory-design.md` sections 3 and 12. Do not compare the channel
-with Redis, NATS, or iceoryx2 without citing a tracked, preregistered run.
+`docs/benchmarks-shm.md` reports a clean-commit descriptive run against
+iceoryx2, Redis, and NATS. It is not a preregistered statistical verdict; the
+final 30-pair gate in `docs/shared-memory-design.md` remains open. Do not cite
+the descriptive numbers as a release win.
 
 ## Features
 

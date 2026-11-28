@@ -148,7 +148,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Config::new` validates the geometry. `trust_peers(Peers::SameUid)` is
+`Config::new` validates the geometry. If the process cannot register the
+fork-epoch handler, `connect` fails closed with `UNSUPPORTED` rather than
+handing out a handle that cannot detect fork. `trust_peers(Peers::SameUid)` is
 required; without it `connect` returns `ConnectError::TrustNotDeclared`. A
 `Channel` is `Send + Sync` and not `Clone`; share it with `Arc`. `Message`
 borrows the channel and releases on `Drop`.

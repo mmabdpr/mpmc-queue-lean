@@ -437,8 +437,10 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
     a crash between nonce write and `shm_open`, and a crash between reclaim's
     unlink and create.
   - shm object exists but the frozen ownership prefix is missing, empty,
-    short, or cannot be authenticated: **fail closed and require manual
-    recovery**. Do not unlink or mark. An intent record is not ownership; two
+    short, or cannot be authenticated: **fail closed; use the explicit
+    `mpmc_shm_recover` pre-prefix call, or manual recovery for a replaced
+    sidecar/anchor**. Do not unlink or mark automatically. An intent record
+    is not ownership; two
     scopes can collide on one shm key, so no automatic unlink is authorized
     before an authenticated prefix. Automatic recovery resumes only after the
     prefix exists.
@@ -476,7 +478,8 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
 5. No holders: inspect existing shm. If it has this library's prefix magic and
    the exact frozen prefix matches (name, anchor nonce, live nonce, generation,
    extent), reclaim regardless of version/ABI after EX: unlink and create
-   fresh. If the prefix is missing/empty/short, fail closed and require manual
+   fresh. If the prefix is missing/empty/short, fail closed; the explicit
+   `mpmc_shm_recover` pre-prefix call may remove it
    recovery; do not unlink or map a wedged macOS object. An intent record is
    not ownership. Automatic recovery resumes only after the prefix
    authenticates.
@@ -519,7 +522,8 @@ gap). `Busy` is retryable and distinct from lock timeout.
   prefix-authenticated but unready or incompatible object is unlinked directly
   **without touching the version-specific `removed` field**; `removed` is
   written only for a fully validated, ready, compatible header. If the prefix
-  is missing/empty/short, fail closed and require manual recovery; a diagnostic
+  is missing/empty/short, fail closed; the explicit `mpmc_shm_recover`
+  pre-prefix call may remove it; a diagnostic
   intent record is not ownership. If ready and ours, set `removed`; if `.live`
   EX succeeds, unlink immediately; otherwise leave marked.
 - Sends/reservations return `Removed` at entry; existing reservations may

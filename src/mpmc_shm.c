@@ -2739,6 +2739,12 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
+  shm_fd = mpmc_shm_open_existing(names.shm);
+  if (shm_fd < 0) {
+    status = errno == ENOENT ? MPMC_SHM_NOT_FOUND
+                             : mpmc_shm_status_from_errno(errno);
+    goto done;
+  }
   {
     mpmc_shm_live_record record;
     if (!mpmc_shm_read_live_record(live_fd, &record) ||
@@ -2746,12 +2752,6 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
       status = MPMC_SHM_MISMATCH;
       goto done;
     }
-  }
-  shm_fd = mpmc_shm_open_existing(names.shm);
-  if (shm_fd < 0) {
-    status = errno == ENOENT ? MPMC_SHM_NOT_FOUND
-                             : mpmc_shm_status_from_errno(errno);
-    goto done;
   }
   {
     struct stat st;

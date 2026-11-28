@@ -360,7 +360,8 @@ set_tests_properties(${MPMC_TEST_NAMES} PROPERTIES TIMEOUT 300)
 # disassembler is available, so CTest reports a skip instead of a failure.
 add_test(NAME shm_atomics_audit
   COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_shm_atomics.sh
-          ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR})
+          ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}
+          "${CMAKE_C_FLAGS}")
 set_tests_properties(shm_atomics_audit PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
