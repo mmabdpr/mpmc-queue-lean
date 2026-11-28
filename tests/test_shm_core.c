@@ -476,11 +476,12 @@ static void test_recovery_requires_bound_witness(void) {
   int fd = shm_open(internal, O_RDWR, 0);
   CHECK(fd >= 0);
   if (fd >= 0) {
-    void *map = mmap(NULL, 64, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    void *map = mmap(NULL, 1088, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(map != MAP_FAILED);
     if (map != MAP_FAILED) {
-      memset(map, 0, 8); /* destroy the witness magic */
-      (void)munmap(map, 64);
+      /* Destroy the object-bound witness, not the prefix. */
+      memset((uint8_t *)map + 1024, 0, 8);
+      (void)munmap(map, 1088);
     }
     close(fd);
   }

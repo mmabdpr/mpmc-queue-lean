@@ -347,7 +347,8 @@ without an ABI change.
   contains a **prefix magic** stored last within the prefix with a release
   store, a prefix version, the exact public name bytes, name length, anchor
   nonce, `.live` nonce, generation nonce, and header extent. A torn prefix
-  reads as "no prefix" and is a pre-prefix manual-recovery case. Before
+  reads as "no prefix"; a crash after the object witness is an explicit
+  `mpmc_shm_recover` case, and a crash before it is manual. Before
   reclaiming/unlinking a known-magic object of an unknown version, the library
   authenticates this prefix exactly; otherwise it fails closed. Explicit
   decoders are added only for supported older formats that lack the prefix;
@@ -484,10 +485,10 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
    the exact frozen prefix matches (name, anchor nonce, live nonce, generation,
    extent), reclaim regardless of version/ABI after EX: unlink and create
    fresh. If the prefix is missing/empty/short, fail closed; the explicit
-   `mpmc_shm_recover` pre-prefix call may remove it
-   recovery; do not unlink or map a wedged macOS object. An intent record is
-   not ownership. Automatic recovery resumes only after the prefix
-   authenticates.
+   `mpmc_shm_recover` call may remove it only after the object-bound witness
+   matches the CREATING `.live` nonce; otherwise do not unlink or map a
+   wedged macOS object. An intent record alone is not ownership. Automatic
+   recovery resumes only after the prefix authenticates.
    Creation itself is exclusive: `shm_open(O_CREAT|O_EXCL)`. `EEXIST` means a
    different scope or creator won the name; re-inspect, and fail closed
    (`NameCollision`/`Busy`) if the exact prefix/identity does not authenticate.
@@ -495,15 +496,16 @@ The anchor must not be a swept temp directory. It is a persistent per-user file:
    only an object this call successfully created.
 6. Create: under namespace EX and `.live` EX, write the `.live` diagnostic
    record (`state=creating`, public-name hash, fresh nonce) **once, before**
-   `shm_open(O_CREAT|O_EXCL)`; `ftruncate(total)` once. Immediately map the
-   first prefix page and publish the 64-byte recovery witness (`.live` nonce,
-   anchor nonce, public-name hash, checksum). On Linux, reserve the prefix
-   page **through the fd** with `posix_fallocate(fd, 0, 4096)` before touching
-   any mapping, so a full `/dev/shm` returns `NoSpace` instead of SIGBUS; map
-   the header, commit the frozen ownership prefix, then reserve the remainder
+   `shm_open(O_CREAT|O_EXCL)`; `ftruncate(total)` once. On Linux, reserve the
+   prefix page **through the fd** with `posix_fallocate(fd, 0, 4096)` before
+   touching any mapping, so a full `/dev/shm` returns `NoSpace` instead of
+   SIGBUS. Then map the first prefix page and publish the 64-byte recovery
+   witness (`.live` nonce, anchor nonce, public-name hash, checksum); map the
+   header, commit the frozen ownership prefix, then reserve the remainder
    (`posix_fallocate(fd, 4096, total-4096)`); on a failure, unlink/rollback.
    On macOS the mapping is sparse; a prefix-page touch can SIGBUS on a full
-   backing store, which is a pre-prefix manual-recovery case. Initialize; seed
+   backing store; the witness is already present, so the explicit
+   `mpmc_shm_recover` path applies only if that witness survives. Initialize; seed
    free queue with kernel pushes; magic last. On commit, downgrade EX→SH
    without rewriting the record; on rollback or failed create, leave the
    record for the next creator to overwrite. A crash after the prefix is
@@ -531,8 +533,9 @@ gap). `Busy` is retryable and distinct from lock timeout.
   **without touching the version-specific `removed` field**; `removed` is
   written only for a fully validated, ready, compatible header. If the prefix
   is missing/empty/short, fail closed; the explicit `mpmc_shm_recover`
-  pre-prefix call may remove it; a diagnostic
-  intent record is not ownership. If ready and ours, set `removed`; if `.live`
+  call may remove it only when the object witness matches
+  the CREATING `.live` nonce; a diagnostic intent record alone is not
+  ownership. If ready and ours, set `removed`; if `.live`
   EX succeeds, unlink immediately; otherwise leave marked.
 - Sends/reservations return `Removed` at entry; existing reservations may
   publish. `try_recv` drains; after an empty pop it observes `removed`, then
@@ -932,9 +935,11 @@ RMW polling/progress is qualified until 4P4C hardware evidence.
    unavailable, mark non-LSE experimental.
 10. 4P4C has no shared-memory competing-consumer comparator.
 11. Sidecar accumulation; no online deletion in v1.
-12. Anchor replacement, sidecar/prefix loss, and pre-prefix creator death are
-    manual recovery events; after the prefix, crashes are automatically
-    reclaimable. Intent records are diagnostic only.
+12. Anchor replacement, sidecar/prefix loss, and a creator death before the
+    object witness (or after losing that witness) are manual recovery events.
+    A death after the witness is handled by the explicit `mpmc_shm_recover`
+    path only with a matching witness; after the prefix, crashes are
+    automatically reclaimable. Intent records are diagnostic only.
 13. Non-LSE progress is not claimed until the split-read lemma and real-hardware
     ERG test pass; until then it is experimental.
 

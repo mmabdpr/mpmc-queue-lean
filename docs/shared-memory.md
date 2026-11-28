@@ -423,7 +423,7 @@ protocol-conforming contract.
   names include the boot identity, so a reboot (or `remove` of an arbitrary
   name) can leave small sidecar files beside the anchor. They are inert and
   can be removed manually when no channel uses them.
-- Recovery after a pre-prefix creator death uses the explicit
+- Recovery after a post-witness, pre-prefix creator death uses the explicit
   `mpmc_shm_recover`/`Channel::recover` call; it never unlinks an
   authenticated generation. A replaced anchor or `.live` sidecar still
   requires manual cleanup. The library never unlinks an object it cannot

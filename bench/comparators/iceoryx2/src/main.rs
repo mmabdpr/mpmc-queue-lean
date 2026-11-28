@@ -21,9 +21,9 @@
 use iceoryx2::prelude::*;
 use std::env;
 use std::error::Error;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const HEADER: usize = 16;
@@ -357,7 +357,8 @@ fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
 
 struct Worker {
     child: Child,
-    out: BufReader<std::process::ChildStdout>,
+    out: ChildStdout,
+    pending: Vec<u8>,
 }
 
 impl Worker {
@@ -392,7 +393,8 @@ impl Worker {
         let stdout = child.stdout.take().ok_or("no child stdout")?;
         Ok(Self {
             child,
-            out: BufReader::new(stdout),
+            out: stdout,
+            pending: Vec::new(),
         })
     }
 
@@ -404,34 +406,57 @@ impl Worker {
     }
 
     fn read_line(&mut self, deadline: Duration, what: &str) -> Result<String, Box<dyn Error>> {
-        if self.out.buffer().is_empty() {
-            let fd = self.out.get_ref().as_raw_fd();
-            let timeout_ms = deadline.as_millis().min(i32::MAX as u128) as i32;
+        let start = Instant::now();
+        loop {
+            if let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.pending.drain(..=pos).collect();
+                return Ok(String::from_utf8_lossy(&line).into_owned());
+            }
+            let remaining = deadline.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(format!("{what} timed out after {:?}", deadline).into());
+            }
+            let fd = self.out.as_raw_fd();
+            let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
             let mut pfd = libc::pollfd {
                 fd,
                 events: libc::POLLIN,
                 revents: 0,
             };
-            loop {
-                let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-                if rc > 0 {
-                    break;
-                }
-                if rc == 0 {
-                    return Err(format!("{what} timed out after {:?}", deadline).into());
-                }
+            let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            if rc == 0 {
+                return Err(format!("{what} timed out after {:?}", deadline).into());
+            }
+            if rc < 0 {
                 let err = std::io::Error::last_os_error();
                 if err.kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
                 return Err(format!("{what} poll failed: {err}").into());
             }
+            let mut chunk = [0u8; 4096];
+            let n = unsafe {
+                libc::read(
+                    fd,
+                    chunk.as_mut_ptr() as *mut libc::c_void,
+                    chunk.len(),
+                )
+            };
+            if n > 0 {
+                self.pending.extend_from_slice(&chunk[..n as usize]);
+                continue;
+            }
+            if n == 0 {
+                return Err(format!("{what} closed its stdout").into());
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted
+                || err.kind() == std::io::ErrorKind::WouldBlock
+            {
+                continue;
+            }
+            return Err(format!("{what} read failed: {err}").into());
         }
-        let mut line = String::new();
-        if self.out.read_line(&mut line)? == 0 {
-            return Err(format!("{what} closed its stdout").into());
-        }
-        Ok(line)
     }
 
     fn expect_ready(&mut self, deadline: Duration) -> Result<(), Box<dyn Error>> {
