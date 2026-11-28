@@ -53,7 +53,8 @@ dies after `shm_open` but before committing that prefix leaves an
 unauthenticated empty/partial object. Creation writes a 64-byte
 object-bound recovery witness immediately after the single `ftruncate`; the
 witness carries the `.live` nonce, anchor nonce, public-name hash, and a
-checksum. A crash after that witness and before the prefix is the explicit
+checksum; it sits at offset 1024, after the prefix and header struct, so the
+prefix commit cannot destroy it. A crash after that witness and before the prefix is the explicit
 `mpmc_shm_recover` window: recovery requires the exact witness and the
 creating `.live` record, so a colliding scope or a foreign object is never
 unlinked. A crash before the witness (or a lost/rewritten witness) remains a

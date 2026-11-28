@@ -274,9 +274,11 @@ nonce, `.live` nonce, and frozen ownership prefix authenticate.
 
 **Pre-prefix recovery.** A creator that dies after `shm_open` but before
 committing the ownership prefix leaves an unauthenticated object. Creation
-writes a 64-byte object-bound witness immediately after the single
-`ftruncate`; it contains the `.live` nonce, anchor nonce, public-name hash, and
-a checksum. Automatic reclaim deliberately fails closed there. Stop all
+writes a 64-byte object-bound witness in the reserved first page at offset
+1024 immediately after the single `ftruncate` and the Linux prefix-page
+reservation; it contains the `.live` nonce, anchor nonce, public-name hash, and
+a checksum.  It sits after the prefix and header struct, so committing the
+prefix cannot destroy it. Automatic reclaim deliberately fails closed there. Stop all
 participants and call `mpmc_shm_recover(name)` / `Channel::recover(name)`:
 under the namespace and `.live` locks it unlinks only an object owned by the
 effective user whose `.live` record is `CREATING`, whose witness matches that
