@@ -6,7 +6,7 @@ Holm adjustment) has not been run.
 
 - Protocol of record: `bench/shm/PROTOCOL.md`, SHA-256
   `03adcf459c27af2e39a5a5fd9f623d792758184b4178fa9b1cd3fa4fd5deeab1`.
-- Result directory: `.bench/results/20261128T215821Z/` (untracked), with
+- Result directory: `.bench/results/20261128T223458Z/` (untracked), with
   `manifest.txt`, `commands.txt`, per-run logs, `summary.csv`, and `summary.md`.
 - Harness: `bench/shm/`, `bench/comparators/`, `tools/bench_shm.sh`.
 
@@ -18,7 +18,7 @@ Holm adjustment) has not been run.
 | OS | macOS 27.2.1 (26B131), Darwin 27.2.0 |
 | Compiler | Apple clang 21.0.0 (clang-2100.4.1.1) |
 | Build | CMake 4.5.1, `-O3 -std=c++17`, LTO off |
-| Worktree | `dev/shm-multiprocess`, clean commit `1cc1ee8` (`git_dirty=0`) |
+| Worktree | `dev/shm-multiprocess`, clean commit `aa6496e` (`git_dirty=0`) |
 | Rust | rustc 1.100.0 |
 | iceoryx2 | 0.10.1 (`=0.10.1`, crate SHA-256 `caeb21ff…d60ed9`) |
 | Redis | 7.4.5, build `ab259816`, tarball SHA-256 `00bb2805…65633bb` |
@@ -66,25 +66,25 @@ verdict.
 
 | Topology | Payload | Median | Min–max | GiB/s | ns/msg |
 |---|---|---|---|---|---|
-| 1P1C | 64 B | 8.930 M msg/s | 8.916–9.050 M | 0.53 | 112.0 |
-| 1P1C | 4 KiB | 4.448 M msg/s | 4.223–4.512 M | 16.97 | 224.8 |
-| 1P1C | 1 MiB | 46.1 k msg/s | 45.9–46.4 k | 45.05 | 21 679 |
-| 4P4C | 64 B | 4.280 M msg/s | 4.211–4.364 M | 0.26 | 233.6 |
-| 4P4C | 4 KiB | 4.040 M msg/s | 3.688–4.086 M | 15.41 | 247.5 |
-| 4P4C | 1 MiB | 60.6 k msg/s | 55.5–77.4 k | 59.22 | 16 492 |
-| 1P1C control plane | 0 B | 8.773 M msg/s | 8.673–8.811 M | 0 | 114.0 |
-| 4P4C control plane | 0 B | 4.351 M msg/s | 4.314–4.434 M | 0 | 229.8 |
+| 1P1C | 64 B | 8.943 M msg/s | 8.699–8.986 M | 0.53 | 111.8 |
+| 1P1C | 4 KiB | 4.429 M msg/s | 4.264–4.462 M | 16.90 | 225.8 |
+| 1P1C | 1 MiB | 45.7 k msg/s | 45.0–45.9 k | 44.65 | 21 872 |
+| 4P4C | 64 B | 4.271 M msg/s | 4.243–4.409 M | 0.25 | 234.2 |
+| 4P4C | 4 KiB | 3.951 M msg/s | 3.852–3.993 M | 15.07 | 253.1 |
+| 4P4C | 1 MiB | 68.1 k msg/s | 60.1–77.8 k | 66.46 | 14 694 |
+| 1P1C control plane | 0 B | 8.666 M msg/s | 8.409–8.736 M | 0 | 115.4 |
+| 4P4C control plane | 0 B | 4.379 M msg/s | 4.340–4.465 M | 0 | 228.4 |
 
 Descriptor-only ablation (header written, body not touched; **not** credited
 with delivered bytes):
 
 | Topology | Payload | Median | Min–max |
 |---|---|---|---|
-| 1P1C | 64 B | 8.996 M msg/s | 8.871–9.076 M |
-| 1P1C | 4 KiB | 8.998 M msg/s | 8.968–9.006 M |
-| 1P1C | 1 MiB | 8.605 M msg/s | 8.518–8.676 M |
+| 1P1C | 64 B | 8.831 M msg/s | 8.641–8.956 M |
+| 1P1C | 4 KiB | 8.879 M msg/s | 8.644–9.038 M |
+| 1P1C | 1 MiB | 8.596 M msg/s | 8.544–8.655 M |
 
-The 4 KiB full-versus-descriptor gap (4.45 vs 9.00 M msg/s) is the cost of
+The 4 KiB full-versus-descriptor gap (4.43 vs 8.88 M msg/s) is the cost of
 writing and checking 4 KiB per message, not a queue-path improvement. The
 1 MiB descriptor row is not a throughput claim: no payload bytes moved.
 
@@ -92,9 +92,9 @@ writing and checking 4 KiB per message, not a queue-path improvement. The
 
 | Payload | Serial (batch 1) | Min–max | Batched | Min–max |
 |---|---|---|---|---|
-| 64 B | 226.8 ns half-RTT | 226.2–228.1 | 85.8 ns (batch 32) | 85.6–86.1 |
-| 4 KiB | 462.1 ns | 458.3–501.9 | 183.5 ns (batch 32) | 182.5–185.1 |
-| 1 MiB | 35 069.5 ns | 34 933.8–35 250.2 | 23 181 ns (batch 4) | 23 097–23 746 |
+| 64 B | 240.9 ns half-RTT | 225.8–256.6 | 86.4 ns (batch 32) | 85.6–94.1 |
+| 4 KiB | 475.8 ns | 470.0–501.8 | 185.8 ns (batch 32) | 184.2–186.6 |
+| 1 MiB | 35 665.8 ns | 35 402.5–35 731.5 | 23 266.6 ns (batch 4) | 23 245.1–23 822.9 |
 
 The batched column is pipelined: it amortizes several messages per round trip
 and is expected to be lower. The serial column is the latency endpoint. On
@@ -105,27 +105,28 @@ mostly 0 or 1000 ns; only the whole-run aggregate is meaningful.
 
 | Endpoint | Payload | iceoryx2 | `mpmc_shm` | Ratio (mpmc/iox) | Point estimate |
 |---|---|---|---|---|---|
-| Throughput | 64 B | 7.019 M msg/s (5.711–7.356) | 8.930 M | 1.27× | win |
-| Throughput | 4 KiB | 3.572 M msg/s (3.386–3.675) | 4.448 M | 1.25× | win |
-| Throughput | 1 MiB | 45.2 k msg/s (45.0–45.5) | 46.1 k | 1.02× | non-inferior |
-| Latency | 64 B | 251.3 ns (248.8–261.7) | 226.8 ns | 0.90× | non-inferior |
-| Latency | 4 KiB | 530.5 ns (513.2–545.8) | 462.1 ns | 0.87× | win |
-| Latency | 1 MiB | 34 710.6 ns (34 575.3–35 434.5) | 35 069.5 ns | 1.01× | non-inferior |
+| Throughput | 64 B | 6.908 M msg/s (6.488–7.249) | 8.943 M | 1.29× | win |
+| Throughput | 4 KiB | 3.323 M msg/s (3.099–3.534) | 4.429 M | 1.33× | win |
+| Throughput | 1 MiB | 45.1 k msg/s (44.1–45.3) | 45.7 k | 1.01× | non-inferior |
+| Latency | 64 B | 253.4 ns (245.0–262.2) | 240.9 ns | 0.95× | non-inferior |
+| Latency | 4 KiB | 527.1 ns (506.9–547.0) | 475.8 ns | 0.90× | non-inferior |
+| Latency | 1 MiB | 35 229.6 ns (34 680.7–36 286.3) | 35 665.8 ns | 1.01× | non-inferior |
 
 iceoryx2 is a loan-based pub/sub fan-out API; at 1P1C it is effectively one
 publisher and one subscriber. It has no competing-consumer 4P4C mode, so no
 4P4C row exists. The 1 MiB throughput and latency differences are inside the
-declared margins; they are **parity/non-inferior**, not wins. The 64 B latency
-point estimate is 9.7% faster, just under the 10% win margin.
+declared margins; they are **parity/non-inferior**, not wins. The 4 KiB
+latency point estimate is 9.7% faster, just under the 10% win margin; 64 B is
+4.9% faster.
 
 ### 3.4 Redis and NATS (separate broker family, no win verdict)
 
 | Broker | Topology | 64 B | 4 KiB | 1 MiB |
 |---|---|---|---|---|
-| Redis 7.4.5 | 1P1C | 497.7 k msg/s | 16.6 k msg/s (0.06 GiB/s) | 73 msg/s (0.07 GiB/s) |
-| Redis 7.4.5 | 4P4C | 944.5 k msg/s | 65.1 k msg/s (0.25 GiB/s) | 289 msg/s (0.28 GiB/s) |
-| NATS 2.15.3 | 1P1C | 719.5 k msg/s | 527.3 k msg/s (2.01 GiB/s) | 3.3 k msg/s (3.18 GiB/s) |
-| NATS 2.15.3 | 4P4C | 2.969 M msg/s | 349.5 k msg/s (1.33 GiB/s) | 2.4 k msg/s (2.36 GiB/s) |
+| Redis 7.4.5 | 1P1C | 500.1 k msg/s | 15.9 k msg/s (0.06 GiB/s) | 72 msg/s (0.07 GiB/s) |
+| Redis 7.4.5 | 4P4C | 946.0 k msg/s | 67.4 k msg/s (0.26 GiB/s) | 288 msg/s (0.28 GiB/s) |
+| NATS 2.15.3 | 1P1C | 716.4 k msg/s | 527.6 k msg/s (2.01 GiB/s) | 3.6 k msg/s (3.54 GiB/s) |
+| NATS 2.15.3 | 4P4C | 2.979 M msg/s | 359.1 k msg/s (1.37 GiB/s) | 2.6 k msg/s (2.50 GiB/s) |
 
 These cross a socket and a broker thread and have different delivery
 semantics. They are reported for context only; the summary labels them
@@ -140,12 +141,12 @@ comparator.
 
 | Topology | Median | Min–max |
 |---|---|---|
-| 1P1C | 116.959 M transfer/s | 87.371–117.536 M |
-| 4P4C | 4.876 M transfer/s | 4.767–5.462 M |
+| 1P1C | 113.669 M transfer/s | 87.104–116.509 M |
+| 4P4C | 4.846 M transfer/s | 4.730–5.099 M |
 
 The kernel is the same Lean-checked queue with threads, no shared-memory
-object, no descriptor copy, and no payload. The 1P1C floor is ~8.6 ns per
-transfer; the 4P4C floor is ~205 ns because of CAS contention. This is an
+object, no descriptor copy, and no payload. The 1P1C floor is ~8.8 ns per
+transfer; the 4P4C floor is ~206 ns because of CAS contention. This is an
 ablation, not a competitor.
 
 ## 4. Descriptive comparison
@@ -153,14 +154,15 @@ ablation, not a competitor.
 Using the protocol's mutually exclusive order (win, then non-inferior,
 otherwise neither) on point estimates:
 
-- **1P1C throughput vs iceoryx2 0.10.1**: 1.27× at 64 B and 1.25× at 4 KiB
-  (win point estimates); 1.02× at 1 MiB (non-inferior/parity).
-- **1P1C latency vs iceoryx2 0.10.1**: 12.9% faster at 4 KiB (win); 9.7%
-  faster at 64 B (non-inferior by the 10% rule); ~1% slower at 1 MiB
-  (non-inferior/parity).
+- **1P1C throughput vs iceoryx2 0.10.1**: 1.29× at 64 B and 1.33× at 4 KiB
+  (win point estimates); 1.01× at 1 MiB (non-inferior/parity).
+- **1P1C latency vs iceoryx2 0.10.1**: 4.9% faster at 64 B, 9.7% faster at
+  4 KiB, and ~1% slower at 1 MiB — all non-inferior by the 10% rule in this
+  run. The earlier run's 4 KiB latency was a win; the direction is close to
+  the threshold and host load affects it.
 - **Redis/NATS**: no win/non-inferior verdict. Different semantics; listed
   separately. `mpmc_shm` throughput at 64 B exceeds NATS 1P1C by ~12× and
-  Redis 1P1C by ~18×; at 4 KiB it exceeds NATS by ~8× and Redis by ~268×.
+  Redis 1P1C by ~18×; at 4 KiB it exceeds NATS by ~8× and Redis by ~279×.
 - **4P4C**: no shared-memory competitor. The broker 4P4C rows are separate
   and are not used to claim an MPMC win.
 
@@ -169,9 +171,9 @@ preregistered verdict. The final 30-pair gate remains open.
 
 ## 5. Caveats and threats to validity
 
-1. **Clean source, shared host.** The final run used clean commit `1cc1ee8`
+1. **Clean source, shared host.** The final run used clean commit `aa6496e`
    (`git_dirty=0`). The host was not otherwise idle; the kernel ablation's
-   minimum (87.4 M/s) versus median (117.0 M/s) shows load variation. Each
+   minimum (87.1 M/s) versus median (113.7 M/s) shows load variation. Each
    implementation was run in the same session and the medians are reported
    with min–max.
 2. **Apple timer.** `clock_gettime(CLOCK_MONOTONIC)` reports 1 µs steps on
