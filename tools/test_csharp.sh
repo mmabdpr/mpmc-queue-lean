@@ -86,6 +86,7 @@ fi
 "${DOTNET:-dotnet}" build \
   "$root/bindings/dotnet/Mpmc.Lean.slnx" \
   -c "$configuration" \
+  -p:MpmcCSharpTesting=true \
   -warnaserror
 
 "${DOTNET:-dotnet}" format \
@@ -108,4 +109,5 @@ export MPMC_HARNESS_DLL="$root/bindings/dotnet/Mpmc.Lean.ProcessHarness/bin/$con
 "${DOTNET:-dotnet}" test \
   "$root/bindings/dotnet/Mpmc.Lean.Tests/Mpmc.Lean.Tests.csproj" \
   -c "$configuration" \
+  -p:MpmcCSharpTesting=true \
   --logger "console;verbosity=normal"

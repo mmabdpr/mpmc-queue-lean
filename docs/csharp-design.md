@@ -1,6 +1,18 @@
 # C# bindings design
 
-Status: implemented and reviewed; see `docs/csharp.md` for the user guide. This document defines the .NET 11 / C# 15 binding
+> **Implementation update (2026-11-29):** The shipped implementation removes
+> the striped admission gate and all session finalizers. Each native access
+> now holds a documented `SafeHandle.DangerousAddRef`/`DangerousRelease`
+> lease; sessions have no finalizers and an abandoned token may leak until
+> the channel is removed. Section 3.3 retains the earlier gate design as
+> historical rationale; the remaining gate-specific paragraphs were updated
+> to the shipped behavior.
+> Where this document conflicts with [`csharp.md`](csharp.md) or
+> [`verification.md`](verification.md), the latter two describe the shipped
+> behavior.
+
+Status: implemented and reviewed; see `docs/csharp.md` for the user guide.
+This document defines the .NET 11 / C# 15 binding
 for every public feature of `mpmc-lean`: the in-process bounded MPMC queue and
 the same-machine shared-memory channel.
 
@@ -417,9 +429,10 @@ borrowing plus move-only ownership. C# has neither:
 - A `SafeHandle.DangerousAddRef`/`Release` pair per hot call was measured in a
   preliminary Apple M3 Max design spike at roughly 5-6 ns uncontended, but
   about 286-296 ns per operation per thread with four threads on one handle.
-  The committed `bench/csharp` comparison (medians of three samples) measured
-  1.09x at one thread and 2.05x with four threads; see §6 and
-  `docs/csharp.md`.
+  The shipped implementation now uses that lease on every native access. The
+  earlier striped gate was 1.09x faster at one thread and 2.05x at four
+  threads; it was removed for verifiability, not because the lifetime
+  primitive was unavailable.
 
 Therefore the public fast path does not expose an owning span or a token.
 
@@ -437,7 +450,7 @@ being an ordinary generic (no `allows ref struct`). The binding:
 3. verifies the native output and length;
 4. invokes the callback with the real mapped memory;
 5. publishes/cancels/releases exactly once;
-6. exits the admission gate in `finally`.
+6. releases the `SafeHandle` lease in `finally`.
 
 The callback may copy to managed memory, process in place, or hand the bytes to
 another API that copies synchronously. It cannot safely cross `await`; callers
@@ -449,7 +462,10 @@ is a native fault that .NET cannot catch. The callback API makes this
 unreachable through safe code; the documented copy-out path is the supported
 way to retain data.
 
-### 3.3 Admission gate and concurrent disposal
+### 3.3 Historical: striped admission gate (removed)
+
+The shipped code uses per-operation `SafeHandle` leases instead of this gate.
+This section records the rejected design and its concurrency obligations.
 
 Each `MpmcQueue` and `ShmChannel` owns a private `SafeHandle` subclass and a
 striped admission gate. The handle supplies finalization and native
@@ -499,9 +515,9 @@ plus forced-GC tests while a callback is blocked.
 ### 3.4 What `Dispose` means
 
 - `MpmcQueue.Dispose`: logical close immediately; native `mpmc_destroy` after
-  all admitted calls. Idempotent.
+  all in-flight leases. Idempotent.
 - `ShmChannel.Dispose`: logical close immediately; native `mpmc_shm_close`
-  after all admitted calls and retained leases. Closing releases this holder
+  after all in-flight leases. Closing releases this holder
   and, if it is the last clean holder, performs the normal last-close cleanup.
   It does **not** retire surviving holders: another process can continue to
   send and receive. Explicit retirement is `ShmChannel.Remove`.
@@ -513,7 +529,14 @@ plus forced-GC tests while a callback is blocked.
   holder, normal last-close cleanup may still unlink the object without a
   separate `Remove`.
 
-### 3.5 Retained leases (advanced)
+### 3.5 Retained sessions and SafeHandle leases
+
+`MpmcQueue` and `ShmChannel` also carry a one-way logical-disposed flag. The
+flag is set before the owning `SafeHandle` is disposed, and every native
+operation checks it before and after acquiring the handle lease. A lease keeps
+the mapping alive; it does not by itself admit a new operation after logical
+disposal. Session callback cleanup reuses the lease already held by the
+callback so it can cancel/release without a new admission.
 
 The native API allows a reservation or received message to outlive one method
 call, and the C++/Rust wrappers expose that capability. To cover every public
@@ -565,23 +588,23 @@ public delegate void ShmBufferWriter<TState>(
 
 - Sessions are created by `CreateReservationSession` /
   `CreateReceiveSession`. A channel can have more than one session; each
-  session holds its own token and admission count.
-- A successful `TryReserve`/`TryReceive` holds one admission-gate count until
-  `Publish`/`Cancel`/`Release` or `Dispose`. This keeps the mapping and handle
-  alive across calls, including after the channel's logical disposal.
+  session holds its own token, but no lifetime gate count.
+- Every session native access holds a `SafeHandle.DangerousAddRef` lease for
+  that access. A successful token is held in the session state, but it does
+  not keep the mapping alive between calls. If the channel is disposed while
+  a token is held, the next operation fails with `ObjectDisposedException`
+  before touching native memory; the token may leak.
 - A session has the interlocked states `Idle`, `Reserving`, `Receiving`,
   `Held`, `InCallback`, `Publishing`, `Cancelling`, `Releasing`, `Disposing`,
   and `Disposed`, packed with a `DisposeRequested` bit in one `int`. A token
   is held only in `Held`, `InCallback`, or a disposition-in-progress state.
-  The gate count is acquired on the `Idle -> Reserving/Receiving` transition
-  and released exactly once on the transition to `Idle` or `Disposed`.
-- Every session method ends with `GC.KeepAlive(this)` in a `finally` (in
-  addition to `GC.KeepAlive(handle)`). `GC.SuppressFinalize` is called only on
-  terminal `Dispose`, never on a reusable transition back to `Idle`;
-  otherwise a finalizer could run while a method is between its last `this`
-  use and its state publication. The finalizer ignores the request bit and
-  CASes the `Held`/`Idle` state (with either bit value) to the terminal state
-  before acting, so a late call cannot race it.
+  A `SafeHandle` lease is acquired only for the operation or callback that
+  touches native memory and released exactly once in `finally`; no lease spans
+  the token's Held lifetime.
+- Every session method keeps the session and channel alive through the
+  operation. Sessions have **no finalizer**; `GC.SuppressFinalize` is not used.
+  An abandoned session can leak its token, but it cannot run native cleanup
+  against a mapping that may already be gone.
 - Session state and the dispose request share **one** interlocked `int`:
   `state | DisposeRequestedBit`. Every transition CASes the complete word,
   never separate state and flag variables. A concurrent `Dispose` only sets
@@ -598,15 +621,15 @@ public delegate void ShmBufferWriter<TState>(
   `Dispose`. A call that observes a busy state with the bit set gets
   `InvalidOperationException`; this is the intended precedence because the
   operation that owns the busy state will complete cleanup. `Held` is published only after the token and payload metadata are
-  fully initialized. `Idle` is published only after disposition, gate exit,
+  fully initialized. `Idle` is published only after disposition, lease exit,
   and a final `DisposeRequested` recheck have completed.
 - An acquisition that succeeds while the request bit is set must cancel or
-  release the just-acquired token, exit its gate count, and throw
+  release the just-acquired token, exit its lease, and throw
   `ObjectDisposedException`; it must never return `Ok` to a caller that cannot
-  own the token. The `Idle -> Reserving/Receiving` CAS and gate `Enter` are
-  wrapped so an `Enter` exception (channel already closing) reverts the
-  session word to `Idle`, or to `Disposed` if the request bit is set, before
-  propagating. The session never remains busy after a failed admission.
+  own the token. The `Idle -> Reserving/Receiving` CAS and the lease acquire
+  are wrapped so an `ObjectDisposedException` from the lease takes the
+  session to terminal `Disposed` before propagating. The session never
+  remains busy after a failed admission.
 - `WithBuffer`/`WithPayload` require `Held` and atomically move to
   `InCallback`. While `InCallback`, `TryReserve`/`TryReceive`, `Publish`,
   `Cancel`, and `Release` throw `InvalidOperationException` before any native
@@ -617,26 +640,23 @@ public delegate void ShmBufferWriter<TState>(
   through `Disposing` to `Disposed`. Because state and request are one word,
   a request cannot be lost between the callback's completion check and the
   disposer's observation.
-- The admission-gate count is the session's lifetime mechanism. It is held
-  from a successful `Idle -> Reserving/Receiving` transition until
-  disposition or `Dispose` exits it, so the mapping cannot close while a token
-  is held. The session's normal finalizer runs in the same finalization pass
-  before the channel's critical `SafeHandle` finalizer; it cancels/releases an
-  abandoned token and exits the stored gate cell. It must swallow all
-  exceptions and must only act from `Held`/`Idle`.
+- The `SafeHandle` lease is the session's native-lifetime mechanism. It is
+  held only for one operation or callback, not across the token's lifetime.
+  This removes the finalizer-order dependency: a session can be abandoned
+  without cancelling or releasing against a closed mapping.
 - When a writer/reader callback throws, the session retains exclusive cleanup
   ownership, records the `Disposing` transition, performs cancel/release,
-  exits the gate count, and rethrows the callback exception. If no
+  exits the lease, and rethrows the callback exception. If no
   `DisposeRequested` bit was set it returns to reusable `Idle`; otherwise it
-  publishes `Disposed` and suppresses finalization. A cleanup failure is
-  documented as a slot leak; it must not replace the callback exception.
+  publishes `Disposed`. A cleanup failure is documented as a slot leak; it
+  must not replace the callback exception.
 - `Publish(length)` validates the length **before** the `Held -> Publishing`
   CAS. A negative or too-large length throws `ArgumentOutOfRangeException`
   and leaves the reservation in `Held`; C would consume and recycle it. The
   caller may retry with a valid length or cancel.
 - A native `Invalid` disposition is a wrapper bug: the session throws
   `InvalidOperationException` and remains in the in-progress state long enough
-  to release the gate; if the native call preserved the token, that slot
+  to release the lease; if the native call preserved the token, that slot
   leaks rather than being double-consumed. `Forked` is
   unreachable from managed code and follows the same fail-closed path. Any
   other native disposition (success, `TooLarge`, `Exhausted`, `Corrupt`, ...)
@@ -644,23 +664,23 @@ public delegate void ShmBufferWriter<TState>(
   token. A native publish failure that may have attempted an internal recycle
   reports `Cleanup == Unknown`.
 - `Dispose` always sets the atomic `DisposeRequested` bit first. If the state
-  is `Idle`, it CASes to `Disposing`, suppresses finalization, and terminates.
-  If `Held`, it CASes to `Disposing` and cancels/releases. If busy, including
-  `Disposing` and `InCallback`, it returns after setting the bit; the owner of
-  that state performs cleanup, exits the gate, then atomically chooses
-  `Disposed` when the bit is set or `Idle` after rechecking the bit when it is
-  not. If `Dispose` races a reusable return to `Idle`, it rechecks the state
-  after setting the bit and takes terminal ownership. Only `Disposed` is a
-  no-op for a later `Dispose`. An abandoned session is cleaned by its
-  finalizer, which cancels/releases an outstanding token from `Held`/`Idle`
-  and exits its stored gate cell; it never touches an in-callback state.
+  is `Idle`, it CASes to `Disposed` and terminates. If `Held`, it CASes to
+  `Disposing` and cancels/releases. If busy, including `Disposing` and
+  `InCallback`, it returns after setting the bit; the owner of that state
+  performs cleanup, exits the lease, then atomically chooses `Disposed` when
+  the bit is set or `Idle` after rechecking the bit when it is not. If
+  `Dispose` races a reusable return to `Idle`, it rechecks the state after
+  setting the bit and takes terminal ownership. Only `Disposed` is a no-op for
+  a later `Dispose`. An abandoned session is not cleaned up; its token is
+  permanently leaked until the channel is removed.
 - `ReceiveSession.Release()` returns a `ShmReceiveResult` whose `Status` is
   `Ok` when a valid held message was released; `Cleanup` describes the actual
   recycle call. `PayloadLength` is zero unless `HasMessage` is true;
   `IsReserved` is false unless a reservation is held. Property reads during
   `InCallback` are allowed but return the stable metadata of the held token.
-- Existing tokens remain usable after the parent channel is disposed. New
-  acquisitions throw `ObjectDisposedException`.
+- Existing tokens are not usable after the parent channel is disposed. The
+  next operation throws `ObjectDisposedException`; a reserve/receive operation
+  already admitted finishes under its lease.
 - A retained lease still cannot expose a span outside a callback. This is the
   deliberate C# safety boundary: lease lifetime is retained, payload access is
   scoped.
@@ -669,12 +689,12 @@ The state table is:
 
 | Current | Operation | Next | Native call |
 | --- | --- | --- | --- |
-| Idle | TryReserve/TryReceive starts | Reserving/Receiving | gate Enter |
-| Reserving/Receiving | gate Enter throws | Idle or Disposed | none; `ObjectDisposedException` |
+| Idle | TryReserve/TryReceive starts | Reserving/Receiving | lease acquire |
+| Reserving/Receiving | lease acquire throws | Disposed | none; `ObjectDisposedException` |
 | Reserving/Receiving | succeeds, no request | Held | reserve/receive |
 | Reserving/Receiving | succeeds, request set | Disposing then Disposed | reserve/receive then cancel/release |
-| Reserving/Receiving | fails, no request | Idle | gate released; no token |
-| Reserving/Receiving | fails, request set | Disposed | gate released; no token |
+| Reserving/Receiving | fails, no request | Idle | lease released; no token |
+| Reserving/Receiving | fails, request set | Disposed | lease released; no token |
 | Held | WithBuffer/WithPayload | InCallback | none |
 | InCallback | returns, no request | Held | none |
 | InCallback | returns, request set | Disposing | cancel/release |
@@ -682,14 +702,14 @@ The state table is:
 | InCallback | throws, request set | Disposing then Disposed | cancel/release |
 | InCallback | Dispose | unchanged + request | none; cleanup after callback |
 | Held | Publish/Cancel/Release starts | Publishing/Cancelling/Releasing | none |
-| Held | Publish/Cancel/Release returns Invalid/Forked | Disposing then leak | throw; gate released |
+| Held | Publish/Cancel/Release returns Invalid/Forked | Disposing then leak | throw; lease released |
 | Held | Publish/Cancel/Release consumes token | Idle or Disposing | native call; request rechecked |
 | Held | Dispose | Disposing | cancel/release |
-| Publishing/Cancelling/Releasing | completes, no request | Idle | native call; gate released; recheck |
-| Publishing/Cancelling/Releasing | completes, request set | Disposing then Disposed | native call; gate released |
+| Publishing/Cancelling/Releasing | completes, no request | Idle | native call; lease released; recheck |
+| Publishing/Cancelling/Releasing | completes, request set | Disposing then Disposed | native call; lease released |
 | Disposing | cleanup completes, no request | Idle | cancel/release; recheck |
 | Disposing | cleanup completes, request set | Disposed | cancel/release |
-| Idle | Dispose | Disposed | none; suppress finalizer |
+| Idle | Dispose | Disposed | none; no finalizer |
 | any busy state | Dispose | unchanged + request | none; deferred |
 | any busy state except Dispose | conflicting operation | unchanged | throw before native |
 | Disposed | acquire/operation | unchanged | throw `ObjectDisposedException` |
@@ -755,11 +775,10 @@ public assembly surface is safe.
   - message: 32 bytes (`nint owner`, `ulong slot`, `ulong len`, `nint data`);
   - nonce: 16 bytes (`ulong lo`, `ulong hi`).
 - Copy send pins the span only for the duration of `mpmc_shm_send`.
-- Zero-copy callbacks use the raw handle under the admission gate. Do not pass
-  a `SafeHandle` to a hot P/Invoke; that would reintroduce automatic per-call
-  handle references. The gate is a field of the `SafeHandle` subclass, and
-  each method's `finally` calls `GC.KeepAlive(handle)` so the native pointer
-  cannot outlive its owning handle while a raw `nint` is in flight.
+- Zero-copy callbacks use the raw handle under a `SafeHandle` lease. Do not
+  pass a `SafeHandle` through P/Invoke; take an explicit
+  `DangerousAddRef`/`DangerousRelease` lease and keep the handle alive while a
+  raw `nint` is in flight.
 - `mpmc_create`, `mpmc_push`, `mpmc_pop`, `mpmc_destroy` are the in-process
   ABI. The shm functions are the 17 `mpmc_shm_*` exports used by the C/C++
   wrappers.
@@ -953,14 +972,14 @@ Lifetime tests:
   completes cleanup throw `ObjectDisposedException`, while operations that
   linearize before the request may succeed; the test asserts exactly-once
   acquisition/disposition and no double-consumed slot rather than a blanket
-  “no success after request”; acquisition admission failure while the channel
+  “no success after request”; lease acquisition failure while the channel
   is closing leaves the session `Idle`/`Disposed`, never stuck busy;
-- session disposal with an outstanding token; abandoned-session finalization
-  cancels/releases once and exits its gate cell; forced GC with the parent
-  handle retained and with it collected; forced GC with no external
-  session reference during acquisition, callback, and disposition (the
-  `GC.KeepAlive(this)` guarantee);
-- existing token after parent disposal; new acquisition after disposal;
+- session disposal with an outstanding token; an abandoned session has no
+  finalizer and may leak its token; forced GC with the parent handle retained
+  and with it collected; forced GC with no external session reference during
+  acquisition, callback, and disposition;
+- a held token after parent disposal fails closed; new acquisition after
+  disposal;
 - mid-callback exception releases/cancels and rethrows, preserving the
   callback exception over a cleanup exception;
 - forced GC while a callback is blocked must not finalize the channel handle.
@@ -975,10 +994,11 @@ Zero-copy and allocation tests:
   Release build after at least 30 warm-up iterations per path;
 - tiered PGO/OSR is disabled or the loop reaches steady state, so a zero-byte
   assertion is not flaky;
-- a negative-fixture project built with `dotnet build` proves that
-  returning/capturing the scoped callback span fails with the compiler's
-  escape diagnostic (CS8352/CS8986 as applicable), and an API-surface test
-  proves that no public member uses `unsafe`, a pointer, or `nint`. Do not
+- a negative-fixture project (`Mpmc.Lean.NegativeFixture`, excluded from the
+  solution) built with `dotnet build` proves that returning a `scoped` span
+  parameter fails with CS8352; a reflection test pins the
+  `ScopedRefAttribute` on both callback span parameters; and an API-surface
+  test proves that no public member uses `unsafe`, a pointer, or `nint`. Do not
   depend on a Roslyn/Microsoft.CodeAnalysis package from the offline cache.
 - The managed benchmark uses a plain `Stopwatch` harness with a pinned
   warm-up/iteration protocol; BenchmarkDotNet is not required or cached.
@@ -1045,35 +1065,33 @@ clean NuGet consumer restores the packed package, checks RID asset selection
 and the expected `AtomicAbi` bit for the RID, and runs a send/receive smoke
 test.
 
-No new Lean theorem is claimed for C#. The binding's managed lifetime gate,
-P/Invoke marshalling, resolver, and native loading are tested and audited, not
-proved. [`proof.md`](proof.md) gains a C# binding TCB entry and a note that
-the in-process arm64 LSE runtime gate is exposed to the same fail-closed
-contract.
+No new Lean theorem is claimed for C#. P/Invoke marshalling, the packed
+session state machine, resolver, and native loading are tested and audited,
+not proved. The lifetime boundary uses the CLR's documented `SafeHandle`
+lease contract; sessions have no finalizers. [`proof.md`](proof.md) records
+the C# TCB entry and [`verification.md`](verification.md) records the
+source-level checks.
 
 ## 6. Performance
 
 The managed wrapper must not turn the native hot path into an allocation path.
 
-- `TryPush`/`TryPop`: one gate increment/decrement plus one P/Invoke.
-- `TrySend`: one gate pair, one pin, one native copy.
-- `TrySendWith`/`TryReceive`: one gate pair, one reserve/receive, one callback,
+- `TryPush`/`TryPop`: one `SafeHandle` lease plus one P/Invoke.
+- `TrySend`: one lease, one pin, one native copy.
+- `TrySendWith`/`TryReceive`: one lease, one reserve/receive, one callback,
   one publish/release; no allocation.
-- Sessions: allocated once; per-message operations are gate + native + callback,
-  no allocation.
-- No `SafeHandle.DangerousAddRef` per call; no `SuppressGCTransition` until a
-  measured gate; no `Span`/array allocations in the wrapper.
+- Sessions: allocated once; per-message operations are lease + native +
+  callback, no allocation.
+- One `DangerousAddRef`/`Release` pair per native access; no
+  `SuppressGCTransition`; no `Span`/array allocations in the wrapper.
 
 The C++ benchmark remains the authoritative shared-memory benchmark. The
-tracked managed benchmark (`bench/csharp`) protects every native call
-separately with the admission gate or per-call `DangerousAddRef`, matching the
-public API. On 2026-11-28 (MacBook Pro M3 Max, macOS 27.2.1, Apple Clang
-21.0.0, .NET 11.0.100, Release, three samples) gate versus AddRef measured
-33.40 M versus 30.74 M push/pop pairs per second at one thread (1.09x) and
-6.50 M versus 3.17 M at four threads (2.05x); see `docs/csharp.md` for
-ranges. The gate is retained on that measured margin. The exact command and
-caveats are in `docs/csharp.md`; the benchmark remains tracked so a future
-change can re-open the AddRef alternative.
+earlier striped gate measured 1.09x at one thread and 2.05x at four threads
+faster than per-call `DangerousAddRef`; it was removed because its bespoke
+protocol and finalizer interaction could not be justified under the
+source-verification requirement. Current wrapper throughput should be
+measured with `tools/bench_csharp.sh` when the benchmark project is present;
+the old gate ratio is a design record, not a current claim.
 
 ## 7. Packaging and release
 
@@ -1132,12 +1150,13 @@ disposing owner, so double-release and use-after-release are reachable in safe
 code. A slot-generation table could make double-release harmless, but it
 cannot revoke an escaped span; the callback API is the sound surface.
 
-### Per-call `SafeHandle.DangerousAddRef`
+### Striped admission gate (removed)
 
-Rejected for the hot path based on the committed `bench/csharp` comparison:
-the gate measured 1.09x at one thread and 2.05x at four threads. A
-`SafeHandle` still owns the handle and provides finalization; the striped gate
-provides cheap admission and deferred close.
+The gate was faster in the earlier benchmark (1.09x at one thread, 2.05x at
+four threads), but it was a bespoke concurrency protocol whose finalizer
+interaction created a safety reasoning burden. It was replaced by the CLR's
+documented `SafeHandle.DangerousAddRef`/`DangerousRelease` lease. The current
+trade-off is explicitly performance for a smaller trusted protocol.
 
 ### `Memory<byte>` / `ReadOnlyMemory<byte>` zero-copy messages
 
@@ -1166,13 +1185,12 @@ documented.
 
 ## 9. Fixed implementation details
 
-- Admission gate: `min(64, nextPowerOfTwo(Environment.ProcessorCount))` cells,
-  each padded to 128 bytes; index returned by `Enter`; close transition under
-  the slow-path lock.
-- Sessions use a normal finalizer plus the admission-gate count acquired at
-  token acquisition; the finalizer cancels/releases and exits the stored gate
-  cell only when no callback is active. `Dispose` is still required for
-  deterministic cleanup.
+- Native lifetime uses `SafeHandle.DangerousAddRef`/`DangerousRelease` for
+  every native access. The CLR defers `ReleaseHandle` until the last lease is
+  released.
+- Sessions have no finalizers and no lifetime gate count. `Dispose` is
+  required for deterministic cleanup; an abandoned token leaks until the
+  channel is removed.
 - Zero-copy address test uses `mpmc_shm_test_mapping_base`,
   `mpmc_shm_test_mapping_bytes`, and `mpmc_shm_test_compute_layout`.
 - Test-only native target: `mpmc_testing`; build property for the

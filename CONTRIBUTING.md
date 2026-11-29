@@ -22,6 +22,8 @@ cargo test --release --all-targets --locked
 cargo test --doc --locked
 cargo package --locked
 CC=clang tools/test_csharp.sh
+tools/test_csharp_negative.sh
+tools/verify_cbmc.sh
 ```
 
 The C# check requires .NET SDK 11.0.100, CMake, and Clang. It builds a
@@ -29,6 +31,11 @@ test-only native library, runs the xUnit suite, and keeps test anchors under
 the ignored `.csharp-anchor/` directory. The complete CI matrix also covers
 the production package, the three supported RIDs, and the native LSE
 fail-closed test.
+
+The CBMC checks require CBMC 6.11.0 or newer and consume the production C
+translation units. They are source-level checks; the bounded initializer and
+kernel rows use an SC atomic-hook verification profile. See
+`docs/verification.md` for the exact full-domain and bounded rows.
 
 The Lean sources must contain no `sorry` or `admit`, and no new `axiom`
 declarations. The axiom audit allows only `propext`, `Quot.sound`, and
@@ -48,7 +55,8 @@ CI rejects generated-file drift.
 ## Scope
 
 The machine-checked result is the SC kernel-event core described in
-`docs/proof.md`. The C printer, compiler/atomic lowering, allocator/init
-wrapper, C11/C++ lowering, the Rust ownership/FFI wrapper, and kernel-level
-progress are trusted or unmechanized. Do not describe the C code as verified
-end to end.
+`docs/proof.md`. `docs/verification.md` records the source-level CBMC checks
+and their bounds. The C printer, compiler/atomic lowering, POSIX lifecycle,
+weak-memory refinement, the Rust ownership/FFI wrapper, the C# state machine,
+and kernel-level progress are trusted or unmechanized. Do not describe the C
+code as verified end to end.

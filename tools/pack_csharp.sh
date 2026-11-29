@@ -46,6 +46,7 @@ export DOTNET_NOLOGO=1
 "${DOTNET:-dotnet}" pack \
   "$root/bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj" \
   -c Release \
+  -p:MpmcCSharpTesting=false \
   -p:MpmcNativeRoot="$pack_root" \
   -o "$out_dir"
 

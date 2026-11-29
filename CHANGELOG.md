@@ -4,9 +4,22 @@
 
 - Add the safe C# 15 / .NET 11 `Mpmc.Lean` package for the in-process queue
   and the shared-memory channel. It exposes scoped zero-copy callbacks,
-  copy-out receive, retained reservation/receive sessions, an admission-gated
-  concurrent-dispose lifetime, strict UTF-8 names, and a closed native-asset
-  resolver. The package supports macOS arm64, Linux x64, and Linux arm64.
+  copy-out receive, retained reservation/receive sessions, strict UTF-8
+  names, and a closed native-asset resolver. The package supports macOS arm64,
+  Linux x64, and Linux arm64.
+- Replace the C# striped admission gate and session finalizers with
+  per-operation `SafeHandle.DangerousAddRef`/`DangerousRelease` leases.
+  Sessions have no finalizers; an abandoned session may leak its token, but
+  finalizer ordering can no longer unmap memory still reachable by an
+  operation. The ready-to-use `MpmcQueue`/`ShmChannel` API is unchanged.
+- Add source-level CBMC checks for `mpmc_queue_bytes`, the production
+  shared-memory layout arithmetic over the full 64-bit input domain, the
+  in-place initializer at fixed capacity, and one small printed-kernel FIFO
+  schedule. The bounded harnesses use a verification-only atomic-hook profile;
+  `docs/verification.md` records the exact bounds and the remaining trusted
+  computing base. GenMC 0.20 was evaluated and does not model the
+  16-byte pair CAS faithfully, so no weak-memory verification result is
+  claimed.
 - Add the C# test suite, process harness, production package consumer, and
   CI matrix. Tests cover queue MPMC behavior, shared-memory semantics,
   exactly-once multi-process delivery, callback lifetime, disposal races,

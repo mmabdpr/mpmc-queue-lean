@@ -19,7 +19,8 @@ channel is a bounded MPMC FIFO of fixed-size byte slots shared by ordinary
 processes on one machine: zero-copy receive, optional zero-copy send, no
 broker or daemon. See [`docs/shared-memory.md`](docs/shared-memory.md). It is
 tested and audited, not proved; the proof boundary is in
-[`docs/proof.md`](docs/proof.md) section 9.
+[`docs/proof.md`](docs/proof.md) section 9, and the separate source-level
+checks and their bounds are in [`docs/verification.md`](docs/verification.md).
 
 ```c
 #include "mpmc.h"
@@ -115,13 +116,14 @@ is a separate surface: `mpmc_shm_*` in C, `mpmc::shm::channel` in C++, and
 | Exhaustion observations | Proved: `pushExhausted`/`popExhausted` emitted at the horizon with their guards |
 | Retry-charge counting lemma (failed CASes bounded by others' successes) | Proved in Lean; conditional on a kernel attempt extraction |
 | Progress | `psi` finite event bound and changed-cell event witnesses proved; lock-freedom/fair-scheduler liveness not mechanized |
-| Generated C kernel | Emitted from the Lean IR; checked in; differentially tested |
-| C wrapper, allocation, ABI layout | Hand-written C; tested (ASan/UBSan/TSan) |
+| Generated C kernel | Emitted from the Lean IR; checked in; CBMC checks one small printed-kernel FIFO schedule; printer/compiler remain trusted |
+| C wrapper, allocation, ABI layout | `mpmc_queue_bytes` and the init header are CBMC-checked (full-domain / bounded); the rest is tested (ASan/UBSan/TSan) |
 | Rust safe wrapper | Hand-written safe ownership/FFI layer; tested; not proved |
-| Shared-memory layout arithmetic (`Mpmc/ShmLayout.lean`) | Proved in Lean: alignment, non-overlap, bounds, no signed overflow, payload/descriptor containment |
+| Shared-memory layout arithmetic (`Mpmc/ShmLayout.lean`) | Proved in Lean: alignment, non-overlap, bounds, no signed overflow, payload/descriptor containment; the production C layout function is CBMC-checked over the full 64-bit input domain |
 | Shared-memory slot-ownership/FIFO model (`Mpmc/Shm.lean`) | Proved in Lean under sequential consistency: slot partition, ticket linearity, crash/leak, FIFO order |
 | Shared-memory C core, lifecycle, OS mapping, IPC atomics | Hand-written C; tested and audited; not proved |
 | Shared-memory Rust/FFI wrapper | Hand-written safe ownership/FFI layer; tested; not proved |
+| C# binding lifetime | Sessions have no finalizers; every native access holds a documented `SafeHandle` lease. Safety by construction, not a CLR proof; the state machine remains audited |
 
 Claim:
 
@@ -140,15 +142,20 @@ Claim:
 > cross-process coherence, and channel lock-freedom are tested or audited, not
 > proved.
 >
-> The generated C is a transcription of the kernel. The printer, compiler and
-> atomic lowering, allocator/initialization wrapper, C11/C++ lowering, the
-> Rust ownership/FFI wrapper, and kernel-level progress remain trusted or
-> unmechanized. No machine-checked lock-freedom or liveness theorem is
-> claimed. See `docs/proof.md` for the theorem list, hypotheses, and trusted
+> The generated C is a transcription of the kernel. CBMC checks the
+> production layout/size arithmetic over the full input domain and one small
+> generated-kernel schedule within explicit bounds, but the printer, compiler
+> and atomic lowering, allocator/initialization wrapper, C11/C++ lowering, the
+> Rust ownership/FFI wrapper, the C# state machine, and kernel-level progress
+> remain trusted or unmechanized. GenMC 0.20 does not model the 16-byte cell
+> faithfully, so no weak-memory result is claimed. No machine-checked
+> lock-freedom or liveness theorem is claimed. See `docs/proof.md` and
+> `docs/verification.md` for the theorem list, source checks, and trusted
 > computing base.
 
 `docs/proof.md` lists every theorem, the trusted computing base, and what is
-**not** proved. This is not a claim that the C code is proved, for either the
+**not** proved. `docs/verification.md` separates source-level checks from
+model proofs and platform assumptions. This is not a claim that the C code is proved, for either the
 in-process queue or the shared-memory channel.
 
 ## Performance

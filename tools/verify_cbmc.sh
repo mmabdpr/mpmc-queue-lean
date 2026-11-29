@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Source-level CBMC checks for the shipped C queue and shared-memory layout.
+#
+# These are not unit tests: CBMC consumes the production headers and
+# translation units.  The queue-bytes and shared-memory layout harnesses have
+# no input or loop bound; the name harness is bounded by the 202-byte public
+# domain with unwinding assertions; the initializer/kernel harnesses state
+# their fixed capacity and unwind bound explicitly.
+set -euo pipefail
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+
+cbmc=${CBMC:-cbmc}
+if ! command -v "$cbmc" >/dev/null 2>&1; then
+  echo "verify_cbmc: CBMC not found (set CBMC=/path/to/cbmc)" >&2
+  exit 77
+fi
+"$cbmc" --version
+
+common=(
+  --function main
+  --bounds-check
+  --pointer-check
+  --conversion-check
+  --signed-overflow-check
+  --undefined-shift-check
+)
+
+run() {
+  echo "==> $*"
+  "$@"
+}
+
+run "$cbmc" verification/cbmc/queue_bytes.c \
+  -I include -I src "${common[@]}"
+
+run "$cbmc" verification/cbmc/shm_layout.c src/mpmc_shm.c \
+  -I include -I src -I tests -DMPMC_SHM_TESTING=1 "${common[@]}"
+
+run "$cbmc" verification/cbmc/shm_name.c src/mpmc_shm.c \
+  -I include -I src -I tests -DMPMC_SHM_TESTING=1 "${common[@]}" \
+  --unwind 202 --unwinding-assertions
+
+run "$cbmc" verification/cbmc/queue_init.c \
+  -I include -I src "${common[@]}" -DMPMC_CBMC \
+  --unwind 4 --unwinding-assertions
+
+run "$cbmc" verification/cbmc/kernel_fifo.c \
+  -I include -I src "${common[@]}" -DMPMC_CBMC \
+  --unwind 6 --unwinding-assertions
+
+echo "verify_cbmc: all source-level checks passed"

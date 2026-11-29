@@ -78,6 +78,26 @@ jobs:
           lake exe mpmc-kernel-trace
           test -z "$(git status --porcelain -- include/mpmc/detail/kernel.inc 'tests/kernel_trace*.txt')"
 
+  verify_cbmc:
+    name: Source verification (CBMC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install CBMC 6.11.0
+        run: |
+          curl --fail --location --silent --show-error \
+            https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb \
+            -o "$RUNNER_TEMP/cbmc.deb"
+          echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" \
+            | sha256sum -c -
+          sudo apt-get update
+          sudo apt-get install -y "$RUNNER_TEMP/cbmc.deb"
+
+      - name: Check shipped C against source-level obligations
+        run: tools/verify_cbmc.sh
+
   rust:
     name: Rust ${{ matrix.toolchain }}
     runs-on: ubuntu-24.04
@@ -230,6 +250,9 @@ jobs:
           MPMC_ARCH_FLAGS: ${{ matrix.arch_flags }}
           MPMC_EXPECT_ATOMIC_ABI: ${{ matrix.expect_atomic }}
         run: tools/test_csharp.sh
+
+      - name: Reject scoped-span escape
+        run: tools/test_csharp_negative.sh
 
       - name: Production package smoke
         if: matrix.package

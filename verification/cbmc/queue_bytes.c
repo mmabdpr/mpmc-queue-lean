@@ -1,0 +1,15 @@
+#include "mpmc/detail/impl.h"
+#include <assert.h>
+
+int main(void) {
+  uint64_t cap;
+  size_t bytes = mpmc_queue_bytes(cap);
+  if (cap < 2 || cap > MPMC_MAX_CAPACITY || (cap & (cap - 1)) != 0) {
+    assert(bytes == 0);
+  } else {
+    assert(bytes == (size_t)MPMC_HEADER_BYTES + (size_t)cap * MPMC_SLOT_BYTES);
+    assert(bytes >= (size_t)MPMC_HEADER_BYTES);
+    assert(bytes <= SIZE_MAX);
+  }
+  return 0;
+}

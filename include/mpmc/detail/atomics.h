@@ -126,6 +126,16 @@ static inline int mpmc_arm64_lse_available(void) {
  * shared-memory backend this is a CPU/OS feature gate, never
  * `__atomic_is_lock_free`: the compiled instruction sequence is fixed.
  */
+#if defined(MPMC_CBMC) && !defined(__CPROVER__)
+#error "MPMC_CBMC is a CBMC-only verification profile and must not ship"
+#endif
+
+#if defined(MPMC_CBMC)
+/* Verification profile: the source-level CBMC harnesses model only the
+ * platform capability probe as successful.  The production gate below is
+ * unchanged; this branch is never compiled into a shipped target. */
+static inline int mpmc_cell_lock_free(void) { return 1; }
+#else
 #if defined(MPMC_SHM_ATOMICS)
 static inline int mpmc_cell_lock_free(void) {
 #if defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
@@ -171,8 +181,50 @@ static inline int mpmc_cell_lock_free(void) {
   return __atomic_is_lock_free(sizeof(probe), &probe);
 }
 #endif /* MPMC_SHM_ATOMICS */
+#endif /* MPMC_CBMC */
 
-#if !defined(MPMC_SHM_ATOMICS)
+#if defined(MPMC_CBMC)
+
+/* ------------------------------------------------------------------------- */
+/* Verification profile: sequentially consistent hook contracts              */
+/* ------------------------------------------------------------------------- */
+
+/* The source-level harnesses verify the C initializer/kernel algorithms, not
+ * the platform atomic implementation.  The production hooks below remain the
+ * shipped implementation; this branch is never compiled into a shipped target. */
+static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+  (void)order;
+  return *p;
+}
+
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+  (void)order;
+  return *p;
+}
+
+static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
+                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+  (void)ok;
+  (void)fail;
+  if (c->marker == em && c->payload == ep) {
+    c->marker = dm;
+    c->payload = dp;
+    return 1;
+  }
+  return 0;
+}
+
+static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+                                    uint64_t desired, int order) {
+  (void)order;
+  if (*p == expected) {
+    *p = desired;
+    return 1;
+  }
+  return 0;
+}
+
+#elif !defined(MPMC_SHM_ATOMICS)
 
 /* ------------------------------------------------------------------------- */
 /* In-process backend: the existing `__atomic` wrappers                      */

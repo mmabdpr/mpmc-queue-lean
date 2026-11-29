@@ -34,11 +34,13 @@
  * memory.  It uses the C ABI exclusively and adds no allocation to the hot
  * path.  Connect and remove are cold paths.
  *
- * Lifetime preconditions, inherited from the C API:
+ * Lifetime rules:
  *
- *  - A channel must not be destroyed while a message received from it is
- *    still alive, and no operation may run concurrently with destruction.
- *    A message that outlives its channel is a documented use-after-free.  An
+ *  - The C API permits closing with an outstanding token, abandoning it with
+ *    a slot leak.  This C++ wrapper is stricter: a channel must not be
+ *    destroyed while a message received from it is still alive, and no
+ *    operation may run concurrently with destruction.  A message that
+ *    outlives its channel is a documented use-after-free.  An
  *    outstanding-message counter turns the close-with-live-message mistake
  *    into an immediate abort in every build; it adds an atomic pair per
  *    received message and no hot-path allocation.

@@ -223,8 +223,19 @@ are single-use tokens.
   every slot byte initialized.
 - A stale in-range token cannot be authenticated; exactly-once disposition is
   a caller precondition.
-- Closing a handle with an outstanding token, or using a handle concurrently
-  with `close`, is a precondition violation (in C and C++ a use-after-free).
+- C permits closing a handle with an outstanding token: the token is
+  abandoned, its slot leaks for that generation, and it must never be used
+  again.  Using an abandoned token after `close` is a C use-after-free.
+  Concurrent `close` with another use of the same handle is also a C
+  precondition violation.  The C++ wrapper is stricter: it aborts on close
+  with a live message in every build.
+- In the C# sessions, parent-channel disposal abandons a Held token unless
+  cleanup is explicitly triggered while an operation/callback still holds a
+  lease (a session `Dispose` request, a failed acquisition, or a callback
+  exception).  A lease by itself is not a cleanup guarantee: a callback that
+  returns normally without a session `Dispose` request leaves the token Held,
+  and it leaks when the channel closes.  New operations after logical
+  disposal are rejected.
 - `publish` on `TOO_LARGE` or `EXHAUSTED`, and `cancel`/`release` on an
   exhausted free queue, attempt to recycle the slot. If recycling fails, the
   slot leaks.

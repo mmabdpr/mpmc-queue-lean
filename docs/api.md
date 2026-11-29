@@ -179,9 +179,10 @@ including lifecycle, crash recovery, security, and platform caveats, is
 [`shared-memory.md`](shared-memory.md).
 
 The shared-memory layer is tested and audited, not proved. See
-[`proof.md`](proof.md) section 9. It uses its own inline 16-byte atomic
-backend; the in-process `__atomic` and libatomic notes above do not apply to
-the channel.
+[`proof.md`](proof.md) section 9 and
+[`verification.md`](verification.md) for the source-level layout/name checks
+and their bounds. It uses its own inline 16-byte atomic backend; the
+in-process `__atomic` and libatomic notes above do not apply to the channel.
 
 ### C
 
@@ -316,7 +317,8 @@ capacity. The callback must not close or destroy the channel, but it may move
 the wrapper; the reservation remains bound to its originating handle. A channel must outlive its messages. Calling `try_recv(out)` while
 `out` already owns a message returns `invalid` without modifying `out`. An
 outstanding-message counter aborts on close with a live message in every build;
-the documented precondition still applies. `recover` is the explicit
+the C++ wrapper therefore enforces a stricter contract than the C API, which
+permits abandoning an outstanding token with a slot leak. `recover` is the explicit
 post-witness, pre-prefix creator-death escape hatch: it requires the exact
 object-bound witness and never removes an authenticated generation.
 
@@ -372,7 +374,9 @@ C and C++ use the same numeric statuses (`mpmc_shm_status` /
 - A wrong-owner or out-of-range token returns `INVALID` and does not consume
   the legitimate token. A stale in-range token cannot be detected; exactly-once
   disposition is a C/C++ precondition.
-- Do not close a channel while a token or message from it is live, and do not
+- C permits closing a handle with an outstanding token: the token is
+  abandoned, its slot leaks for that generation, and the token must never be
+  used again. C++ is stricter and aborts on close with a live message. Do not
   call another operation on the handle concurrently with `close`.
 - `REMOVED` is nonterminal. A reservation admitted before retirement may still
   publish; a later receive may still deliver it. A final drain requires
@@ -387,7 +391,11 @@ shared-memory channel as `ShmChannel`. Shared-memory payloads use scoped
 `Span<byte>` callbacks for zero-copy send/receive, with a copy-out receive
 overload for asynchronous consumers. Retained reservation/receive tokens are
 available through reusable session classes; the native ticket/message structs
-are never exposed. See [`csharp.md`](csharp.md).
+are never exposed. Closing a C# channel with a Held session token abandons it
+unless a session `Dispose`, failed acquisition, or callback exception triggers
+cleanup while an operation holds a lease; an in-flight callback that returns
+normally recycles the token only if a session `Dispose` request is pending.
+See [`csharp.md`](csharp.md).
 
 ## FFI
 

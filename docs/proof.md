@@ -954,8 +954,11 @@ Not proved:
    shared-memory backend.
 3. **The C and Rust wrappers** (`src/mpmc.c`, `src/lib.rs`, `build.rs`, and
    `include/mpmc/detail/impl.h`): allocation, header, initialization,
-   validation, and the Rust ownership/FFI boundary. Tested by `tests/` and
-   `tests/rust_api.rs`; the wrapper code is not proved.
+   validation, and the Rust ownership/FFI boundary.  The capacity/byte-count
+   arithmetic is checked by CBMC over the full 64-bit input domain, and the
+   in-place initializer is checked for a fixed small capacity.  The remaining
+   wrapper code is tested by `tests/` and `tests/rust_api.rs`; it is not
+   proved.
 4. **The Lean kernel and standard axioms.** No `sorryAx`. `#print axioms`
    reports `propext`, `Quot.sound`, and `Classical.choice`; these are Lean's
    standard axioms, not extra assumptions about the queue.
@@ -966,12 +969,13 @@ Not proved:
    **weak-memory refinement** and **kernel-level progress instantiation**
    are not mechanized, as described above.
 6. **The shared-memory C core and layout arithmetic** (`src/`, shm
-   headers).  The Lean layout model fixes the constants and bounds, but the
-   C `compute_layout`/`validate_header` and the channel operations are not
-   proved; their agreement with the Lean formulas is a test/CBMC obligation.
-   The in-place kernel instances are generated from the checked kernel, but
-   their seeding, queue headers, and two-instance composition are wrapper
-   code.
+   headers).  The Lean layout model fixes the constants and bounds.  CBMC
+   checks the production `mpmc_shm_compute_layout` over the full 64-bit input
+   domain for the stated alignment, containment, non-overlap, and size
+   obligations (`verification/cbmc/shm_layout.c`).  `validate_header`, the
+   channel operations, seeding, queue headers, and the two-instance
+   composition are not proved.  The in-place kernel instances are generated
+   from the checked kernel.
 7. **Shared-memory OS, lifecycle, and atomics.**  POSIX shm naming,
    `mmap`/`ftruncate`/`fallocate`, page and `SIGBUS` behavior, the anchor and
    `.live` nonce protocol, the object-bound pre-prefix recovery witness,
@@ -1022,15 +1026,39 @@ Not proved:
    split-read lemma that would license a marker-first path is not proved, so
    non-LSE remains experimental and no lock-freedom claim is made.
 9. **The C# binding** (`bindings/dotnet/Mpmc.Lean`).  P/Invoke marshalling,
-   the native-library resolver, the managed striped admission gate, the
-   packed session state machine, `SafeHandle` finalization, and callback
-   exception cleanup are tested and audited, not proved.  The C# public
-   surface never requires `unsafe`, but the binding trusts the CLR's
-   normal-before-critical finalizer ordering, the `scoped`-span compiler
-   guarantee for callers that avoid `unsafe`/`Unsafe`/`MemoryMarshal`, and
-   the same-UID protocol contract.  The LSE package's fail-closed runtime
-   gate is part of the shared native TCB above; the CI seam only tests
-   refusal.
+   the native-library resolver, the packed session state machine, and
+   callback exception cleanup are tested and audited, not proved.  Sessions
+   have no finalizers.  Every native access is covered by the CLR's
+   documented `SafeHandle.DangerousAddRef`/`DangerousRelease` contract, and a
+   session strongly references its channel, so finalizer ordering is not a
+   safety premise.  The C# public surface never requires `unsafe`, but the
+   binding still trusts the CLR implementation of that contract, the
+   `scoped`-span compiler guarantee for callers that avoid
+   `unsafe`/`Unsafe`/`MemoryMarshal`, and the same-UID protocol contract.  A
+   channel disposed while a session holds a token may abandon the token; the
+   next session operation fails with `ObjectDisposedException` before native
+   access.  The LSE package's fail-closed runtime gate is part of the shared
+   native TCB above; the CI seam only tests refusal.
+
+## Source-level checks
+
+The Lean theorems above are about `Mpmc/`'s executable model.  They are not a
+proof of the printed C kernel.  `docs/verification.md` records the separate
+source-level checks:
+
+- CBMC proves `mpmc_queue_bytes` and the production shared-memory layout
+  arithmetic over the full 64-bit input domain;
+- CBMC checks the production public-name validator over the full public-name
+  length domain;
+- CBMC checks the in-place initializer and one small generated-kernel FIFO
+  schedule within explicit capacity/unwind bounds, using a verification-only
+  profile that models the platform capability probe and atomic hooks as their
+  contracts; it does not verify the shipped atomic implementation;
+- the printed kernel's 16-byte cell CAS is not covered by a weak-memory
+  verifier; GenMC 0.20 mis-models the pair operation as mixed-size accesses,
+  so no GenMC result is claimed;
+- POSIX lifecycle, the compiler/assembler, the CPU memory model, and the CLR
+  remain outside the source-level boundary.
 
 ## Reproduce
 
@@ -1047,6 +1075,7 @@ ctest --test-dir build --output-on-failure
 # Lifecycle soak (default is 8 rounds; 10000 is the long run).
 MPMC_SHM_STRESS_ITERS=10000 ctest --test-dir build -R shm_lifecycle_stress
 tools/check_shm_atomics.sh cc .
+tools/verify_cbmc.sh
 ```
 
 The sanitizer builds are described in the README. The concurrency stress test

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
 #
-# Reproducible admission-gate vs per-operation SafeHandle AddRef comparison.
+# Reproducible MpmcQueue benchmark over the per-operation SafeHandle lease.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

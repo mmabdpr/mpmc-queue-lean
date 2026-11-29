@@ -67,8 +67,10 @@
  * it; a wrong-owner or out-of-range token returns MPMC_SHM_INVALID without
  * consuming the legitimate token.  Exactly-once disposition of an in-range
  * token is a C precondition: an already-consumed ticket cannot be
- * authenticated or detected.  Closing a channel with an outstanding token is
- * a C precondition violation.
+ * authenticated or detected.  Closing a channel with an outstanding token
+ * abandons the token: it must never be used again, and its slot is a capacity
+ * leak for that generation.  Using an abandoned token after close is a
+ * use-after-free in C/C++.
  *
  * `send` copies once into shared memory.  A zero-copy send uses
  * try_reserve/publish/cancel and may expose stale but initialized bytes in

@@ -240,22 +240,86 @@ public sealed class ShmTests
     }
 
     [Fact]
-    public void AbandonedReservationFinalizerReturnsItsSlot()
+    public void AbandonedReservationDoesNotPreventChannelDisposalOrReuse()
     {
-        string name = TestEnvironment.NewChannelName();
+        string name = TestEnvironment.NewChannelName("cs-abandoned");
         try
         {
-            using var channel = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
-            WeakReference abandoned = AbandonReservation(channel);
+            using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+            using var session = channel.CreateReservationSession();
+            Assert.Equal(ShmSendStatus.Ok, session.TryReserve());
+            Assert.True(session.IsReserved);
+
+            // A held token leases the handle only for an operation, so the
+            // mapping is allowed to close while the token is still outstanding.
+            channel.Dispose();
+            GC.KeepAlive(session);
+
+            Assert.Throws<ObjectDisposedException>(
+                () => session.WithBuffer(0, static (int _, Span<byte> _) => { }));
+            session.Dispose();
+
+            using (ShmChannel reopened = ShmChannel.Connect(
+                       name,
+                       new ShmOptions(4, 8, ShmPeers.SameUid)))
+            {
+                Assert.True(reopened.TrySend([1]).IsPublished);
+                Assert.Equal(ShmStatus.Ok, ShmChannel.Remove(name));
+            }
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void HeldSessionCannotTouchNativeMemoryAfterChannelDisposal()
+    {
+        string name = TestEnvironment.NewChannelName("cs-held-close");
+        try
+        {
+            var channel = ShmChannel.Connect(name, new ShmOptions(8, 8, ShmPeers.SameUid));
+            using var bufferSession = channel.CreateReservationSession();
+            using var publishSession = channel.CreateReservationSession();
+            using var cancelSession = channel.CreateReservationSession();
+            Assert.Equal(ShmSendStatus.Ok, bufferSession.TryReserve());
+            Assert.Equal(ShmSendStatus.Ok, publishSession.TryReserve());
+            Assert.Equal(ShmSendStatus.Ok, cancelSession.TryReserve());
+
+            Assert.True(channel.TrySend([1, 2]).IsPublished);
+            Assert.True(channel.TrySend([3, 4]).IsPublished);
+            using var payloadReceiver = channel.CreateReceiveSession();
+            using var releaseReceiver = channel.CreateReceiveSession();
+            Assert.Equal(ShmReceiveStatus.Ok, payloadReceiver.TryReceive());
+            Assert.Equal(ShmReceiveStatus.Ok, releaseReceiver.TryReceive());
+            Assert.Equal(2, payloadReceiver.PayloadLength);
+            Assert.Equal(2, releaseReceiver.PayloadLength);
+
+            channel.Dispose();
+
+            // Every operation that would dereference a held slot must fail at
+            // the SafeHandle lease before touching the closed mapping.
+            Assert.Throws<ObjectDisposedException>(
+                () => bufferSession.WithBuffer(0, static (int _, Span<byte> slot) => slot[0] = 1));
+            Assert.Throws<ObjectDisposedException>(() => publishSession.Publish(1));
+            Assert.Throws<ObjectDisposedException>(() => cancelSession.Cancel());
+            Assert.Throws<ObjectDisposedException>(
+                () => payloadReceiver.WithPayload(0, static (int _, ReadOnlySpan<byte> _) => { }));
+            Assert.Throws<ObjectDisposedException>(() => releaseReceiver.Release());
+
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            GC.Collect();
-            Assert.False(abandoned.IsAlive);
-
-            using var first = channel.CreateReservationSession();
-            using var second = channel.CreateReservationSession();
-            Assert.Equal(ShmSendStatus.Ok, first.TryReserve());
-            Assert.Equal(ShmSendStatus.Ok, second.TryReserve());
+            bufferSession.Dispose();
+            publishSession.Dispose();
+            cancelSession.Dispose();
+            payloadReceiver.Dispose();
+            releaseReceiver.Dispose();
+            Assert.False(bufferSession.IsReserved);
+            Assert.False(publishSession.IsReserved);
+            Assert.False(cancelSession.IsReserved);
+            Assert.False(payloadReceiver.HasMessage);
+            Assert.False(releaseReceiver.HasMessage);
         }
         finally
         {
@@ -407,7 +471,6 @@ public sealed class ShmTests
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
             Assert.False(session.IsReserved);
-            Assert.Equal(0, channel.Gate.Inflight);
 
             ReservationSession[] reservations = new ReservationSession[4];
             try
@@ -455,7 +518,6 @@ public sealed class ShmTests
                 () => session.TryReserve(),
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
-            Assert.Equal(0, channel.Gate.Inflight);
 
             ReservationSession[] reservations = new ReservationSession[4];
             try
@@ -503,7 +565,6 @@ public sealed class ShmTests
                 () => session.TryReceive(),
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
-            Assert.Equal(0, channel.Gate.Inflight);
 
             int sent = 0;
             while (channel.TrySend([2]).IsPublished)
@@ -516,6 +577,135 @@ public sealed class ShmTests
             Assert.True(received.IsDelivered);
             Assert.Equal(1, length);
             Assert.Equal(6, destination[0]);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void ChannelDisposeBeforeReservationHeldRecyclesUnderTheAcquisitionLease()
+    {
+        string name = TestEnvironment.NewChannelName("cs-channel-before-held");
+        try
+        {
+            using var owner = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+            using var survivor = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+            using var session = owner.CreateReservationSession();
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            Thread? worker = null;
+            int hookTimedOut = 0;
+            SessionTestHooks.Hit = phase =>
+            {
+                if (phase == "before-reservation-held")
+                {
+                    entered.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(30)))
+                    {
+                        Volatile.Write(ref hookTimedOut, 1);
+                    }
+                }
+            };
+            try
+            {
+                Exception? failure = null;
+                worker = new Thread(() =>
+                {
+                    try
+                    {
+                        _ = session.TryReserve();
+                    }
+                    catch (Exception error)
+                    {
+                        failure = error;
+                    }
+                });
+                worker.Start();
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                session.Dispose();
+                owner.Dispose();
+                release.Set();
+                Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+                Assert.IsType<ObjectDisposedException>(failure);
+                Assert.Equal(0, Volatile.Read(ref hookTimedOut));
+
+                using var first = survivor.CreateReservationSession();
+                using var second = survivor.CreateReservationSession();
+                Assert.Equal(ShmSendStatus.Ok, first.TryReserve());
+                Assert.Equal(ShmSendStatus.Ok, second.TryReserve());
+            }
+            finally
+            {
+                release.Set();
+                SessionTestHooks.Hit = null;
+                _ = worker?.Join(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void ChannelDisposeBeforeReceiveHeldRecyclesUnderTheAcquisitionLease()
+    {
+        string name = TestEnvironment.NewChannelName("cs-channel-before-receive-held");
+        try
+        {
+            using var owner = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+            using var survivor = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+            Assert.True(owner.TrySend([1]).IsPublished);
+            using var session = owner.CreateReceiveSession();
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            Thread? worker = null;
+            int hookTimedOut = 0;
+            SessionTestHooks.Hit = phase =>
+            {
+                if (phase == "before-receive-held")
+                {
+                    entered.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(30)))
+                    {
+                        Volatile.Write(ref hookTimedOut, 1);
+                    }
+                }
+            };
+            try
+            {
+                Exception? failure = null;
+                worker = new Thread(() =>
+                {
+                    try
+                    {
+                        _ = session.TryReceive();
+                    }
+                    catch (Exception error)
+                    {
+                        failure = error;
+                    }
+                });
+                worker.Start();
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                session.Dispose();
+                owner.Dispose();
+                release.Set();
+                Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+                Assert.IsType<ObjectDisposedException>(failure);
+                Assert.Equal(0, Volatile.Read(ref hookTimedOut));
+
+                Assert.True(survivor.TrySend([3]).IsPublished);
+                Assert.True(survivor.TrySend([4]).IsPublished);
+            }
+            finally
+            {
+                release.Set();
+                SessionTestHooks.Hit = null;
+                _ = worker?.Join(TimeSpan.FromSeconds(5));
+            }
         }
         finally
         {
@@ -539,7 +729,6 @@ public sealed class ShmTests
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
             Assert.False(session.HasMessage);
-            Assert.Equal(0, channel.Gate.Inflight);
 
             byte[] destination = new byte[channel.SlotSize];
             int sent = 0;
@@ -694,22 +883,15 @@ public sealed class ShmTests
                 }
                 Assert.False(session.IsAlive);
 
-                ReservationSession[] reservations = new ReservationSession[4];
-                try
-                {
-                    for (int i = 0; i < reservations.Length; i++)
-                    {
-                        reservations[i] = survivor.CreateReservationSession();
-                        Assert.Equal(ShmSendStatus.Ok, reservations[i].TryReserve());
-                    }
-                }
-                finally
-                {
-                    foreach (ReservationSession reservation in reservations)
-                    {
-                        reservation?.Dispose();
-                    }
-                }
+                // The abandoned token may leak its slot, but the surviving
+                // channel must keep working and never resolve stale memory
+                // from the collected channel.
+                Assert.True(survivor.TrySend([42]).IsPublished);
+                byte[] destination = new byte[survivor.SlotSize];
+                var received = survivor.TryReceive(destination, out int length);
+                Assert.True(received.IsDelivered);
+                Assert.Equal(1, length);
+                Assert.Equal(42, destination[0]);
             }
             finally
             {
@@ -753,6 +935,54 @@ public sealed class ShmTests
             Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
         }
         Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
+    }
+
+    [Fact]
+    public void ChannelDisposeRacesEntrantsSafely()
+    {
+        string name = TestEnvironment.NewChannelName("cs-dispose-race");
+        try
+        {
+            var channel = ShmChannel.Connect(name, Options());
+            using var start = new ManualResetEventSlim();
+            byte[] payload = [1];
+            byte[] destination = new byte[channel.SlotSize];
+            Thread[] threads = Enumerable.Range(0, 8).Select(unused => new Thread(() =>
+            {
+                start.Wait();
+                while (true)
+                {
+                    try
+                    {
+                        _ = channel.TrySend(payload);
+                        _ = channel.TryReceive(destination, out _);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return;
+                    }
+                }
+            })).ToArray();
+            foreach (Thread thread in threads)
+            {
+                thread.IsBackground = true;
+                thread.Start();
+            }
+
+            start.Set();
+            Thread.Sleep(20);
+            channel.Dispose();
+            foreach (Thread thread in threads)
+            {
+                Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+            }
+            Assert.Throws<ObjectDisposedException>(() => channel.TrySend(payload));
+            Assert.Throws<ObjectDisposedException>(() => channel.TryReceive(destination, out _));
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
     }
 
     [Fact]
@@ -871,7 +1101,14 @@ public sealed class ShmTests
             Assert.True(channel.TrySend([1]).IsPublished);
             var result = channel.TryReceive(
                 channel,
-                static (ShmChannel c, ReadOnlySpan<byte> _) => c.Dispose());
+                static (ShmChannel c, ReadOnlySpan<byte> _) =>
+                {
+                    c.Dispose();
+                    // The outer receive still holds a lease, so physical
+                    // release is deferred; logical admission must still
+                    // reject this new operation.
+                    Assert.Throws<ObjectDisposedException>(() => c.TrySend([9]));
+                });
             Assert.True(result.IsDelivered);
             Assert.Throws<ObjectDisposedException>(() => channel.TrySend([2]));
             channel.Dispose();
@@ -901,7 +1138,9 @@ public sealed class ShmTests
                     {
                         entered.Set();
                         release.Wait();
-                        observed = bytes.Length;
+                        observed = bytes.Length == 3
+                            ? bytes[0] + bytes[1] + bytes[2]
+                            : -1;
                     });
                 Assert.True(result.IsDelivered);
             });
@@ -910,7 +1149,7 @@ public sealed class ShmTests
             channel.Dispose();
             release.Set();
             await task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(3, observed);
+            Assert.Equal(5 + 6 + 7, observed);
             Assert.Throws<ObjectDisposedException>(() => channel.TrySend([8]));
         }
         finally
@@ -1059,14 +1298,6 @@ public sealed class ShmTests
         {
             SessionTestHooks.Hit = null;
         }
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static WeakReference AbandonReservation(ShmChannel channel)
-    {
-        var session = channel.CreateReservationSession();
-        Assert.Equal(ShmSendStatus.Ok, session.TryReserve());
-        return new WeakReference(session);
     }
 
     private static ShmStatus ConnectStatus(string name, ShmOptions options)

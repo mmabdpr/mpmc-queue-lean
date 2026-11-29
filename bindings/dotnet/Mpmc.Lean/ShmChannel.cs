@@ -23,6 +23,7 @@ public sealed class ShmChannel : IDisposable
     private const int MaxNameBytes = 200;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly ShmHandle _handle;
+    private int _disposed;
 
     private ShmChannel(string name, ShmHandle handle, int capacity, int slotSize, ShmGeneration generation)
     {
@@ -47,9 +48,21 @@ public sealed class ShmChannel : IDisposable
 
     internal nint Raw => _handle.Raw;
 
-    internal nint TestHandle => _handle.Raw;
+    internal void AcquireLease()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(ShmChannel));
+        }
+        _handle.AddRef();
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            _handle.ReleaseRef();
+            throw new ObjectDisposedException(nameof(ShmChannel));
+        }
+    }
 
-    internal AdmissionGate Gate => _handle.Gate;
+    internal void ReleaseRef() => _handle.ReleaseRef();
 
     /// <summary>
     /// Creates or attaches a channel. The same-UID peer contract must be
@@ -149,7 +162,7 @@ public sealed class ShmChannel : IDisposable
     /// <summary>Copies one payload into a free slot. Empty payloads are valid.</summary>
     public ShmSendResult TrySend(ReadOnlySpan<byte> payload)
     {
-        int stripe = _handle.Gate.Enter();
+        AcquireLease();
         try
         {
             int status;
@@ -168,7 +181,7 @@ public sealed class ShmChannel : IDisposable
         }
         finally
         {
-            _handle.Gate.Exit(stripe);
+            _handle.ReleaseRef();
             GC.KeepAlive(_handle);
         }
     }
@@ -180,7 +193,7 @@ public sealed class ShmChannel : IDisposable
     public ShmSendResult TrySendWith<TState>(TState state, ShmSpanWriter<TState> writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        int stripe = _handle.Gate.Enter();
+        AcquireLease();
         try
         {
             int reserveStatus = NativeMethods.ShmTryReserve(
@@ -263,7 +276,7 @@ public sealed class ShmChannel : IDisposable
         }
         finally
         {
-            _handle.Gate.Exit(stripe);
+            _handle.ReleaseRef();
             GC.KeepAlive(_handle);
         }
     }
@@ -275,7 +288,7 @@ public sealed class ShmChannel : IDisposable
     public ShmReceiveResult TryReceive<TState>(TState state, ShmMessageReader<TState> reader)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        int stripe = _handle.Gate.Enter();
+        AcquireLease();
         try
         {
             int receiveStatus = NativeMethods.ShmTryRecv(_handle.Raw, out ShmMessage message);
@@ -314,7 +327,7 @@ public sealed class ShmChannel : IDisposable
         }
         finally
         {
-            _handle.Gate.Exit(stripe);
+            _handle.ReleaseRef();
             GC.KeepAlive(_handle);
         }
     }
@@ -334,7 +347,7 @@ public sealed class ShmChannel : IDisposable
         }
 
         length = 0;
-        int stripe = _handle.Gate.Enter();
+        AcquireLease();
         try
         {
             int receiveStatus = NativeMethods.ShmTryRecv(_handle.Raw, out ShmMessage message);
@@ -365,7 +378,7 @@ public sealed class ShmChannel : IDisposable
         }
         finally
         {
-            _handle.Gate.Exit(stripe);
+            _handle.ReleaseRef();
             GC.KeepAlive(_handle);
         }
     }
@@ -376,10 +389,11 @@ public sealed class ShmChannel : IDisposable
     /// <summary>Creates a reusable explicit receive session.</summary>
     public ReceiveSession CreateReceiveSession() => new(this);
 
-    /// <summary>Logically closes this holder; native close is deferred until admitted calls and leases exit.</summary>
+    /// <summary>Logically closes this holder; native close is deferred until in-flight leases exit.</summary>
     public void Dispose()
     {
-        _handle.Gate.Close();
+        Interlocked.Exchange(ref _disposed, 1);
+        _handle.Dispose();
         GC.KeepAlive(_handle);
     }
 

@@ -20,6 +20,26 @@ public sealed class NativeContractTests
     }
 
     [Fact]
+    public void CallbackSpanParametersAreScoped()
+    {
+        AssertScoped(
+            typeof(ShmSpanWriter<int>).GetMethod("Invoke")!.GetParameters()[1]);
+        AssertScoped(
+            typeof(ShmBufferWriter<int>).GetMethod("Invoke")!.GetParameters()[1]);
+        AssertScoped(
+            typeof(ShmMessageReader<int>).GetMethod("Invoke")!.GetParameters()[1]);
+    }
+
+    private static void AssertScoped(ParameterInfo parameter)
+    {
+        Assert.Contains(
+            parameter.GetCustomAttributesData(),
+            static attribute =>
+                attribute.AttributeType.FullName ==
+                "System.Runtime.CompilerServices.ScopedRefAttribute");
+    }
+
+    [Fact]
     public void AbiFingerprintIsValidAndBackendIsSingleBit()
     {
         uint kernel = ShmNative.KernelAbi;

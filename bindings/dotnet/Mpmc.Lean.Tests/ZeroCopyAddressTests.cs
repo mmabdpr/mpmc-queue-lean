@@ -16,8 +16,8 @@ public sealed class ZeroCopyAddressTests
         try
         {
             using var channel = ShmChannel.Connect(name, new ShmOptions(8, 32, ShmPeers.SameUid));
-            nint mappingBase = (nint)NativeTestHooks.MappingBase(channel.TestHandle);
-            ulong mappingBytes = NativeTestHooks.MappingBytes(channel.TestHandle);
+            nint mappingBase = (nint)NativeTestHooks.MappingBase(channel.Raw);
+            ulong mappingBytes = NativeTestHooks.MappingBytes(channel.Raw);
             Assert.NotEqual(0, mappingBase);
             Assert.True(mappingBytes > 65536);
 

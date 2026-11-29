@@ -3295,6 +3295,10 @@ void mpmc_shm_test_arm_fallocate_failure(int on) {
 #endif /* MPMC_SHM_TESTING */
 
 #if defined(MPMC_SHM_TESTING)
+mpmc_shm_status mpmc_shm_test_validate_name(const char *name) {
+  return mpmc_shm_validate_name(name);
+}
+
 mpmc_shm_status mpmc_shm_test_compute_layout(uint64_t slots,
                                              uint64_t slot_size,
                                              mpmc_shm_test_layout *out) {

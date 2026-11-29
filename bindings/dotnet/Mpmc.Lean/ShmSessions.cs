@@ -26,8 +26,10 @@ internal static class SessionWord
     internal const int Request = 0x100;
     internal const int Mask = 0xFF;
 
-    // Test-only deterministic state seam. Null in production.
+#if MPMC_CSHARP_TESTING
+    // Test-only deterministic state seam. Not compiled into production.
     internal static Action<int>? TestStateChanged;
+#endif
 
     internal static int State(int word) => word & Mask;
 
@@ -45,7 +47,9 @@ internal static class SessionWord
             int desired = next | (current & Request);
             if (Interlocked.CompareExchange(ref word, desired, current) == current)
             {
+#if MPMC_CSHARP_TESTING
                 TestStateChanged?.Invoke(desired);
+#endif
                 return true;
             }
         }
@@ -64,7 +68,9 @@ internal static class SessionWord
             int desired = nextState | (current & Request);
             if (Interlocked.CompareExchange(ref word, desired, current) == current)
             {
+#if MPMC_CSHARP_TESTING
                 TestStateChanged?.Invoke(desired);
+#endif
                 return nextState == Disposed;
             }
         }
@@ -81,7 +87,9 @@ internal static class SessionWord
             }
             if (Interlocked.CompareExchange(ref word, Held, current) == current)
             {
+#if MPMC_CSHARP_TESTING
                 TestStateChanged?.Invoke(Held);
+#endif
                 return true;
             }
         }
@@ -93,17 +101,21 @@ internal static class SessionWord
     }
 }
 
+#if MPMC_CSHARP_TESTING
 internal static class SessionTestHooks
 {
-    // Test-only deterministic phase seam. Null in production.
+    // Test-only deterministic phase seam. Not compiled into production.
     internal static Action<string>? Hit;
 
     internal static void Reached(string phase) => Hit?.Invoke(phase);
 }
+#endif
 
 /// <summary>
 /// A reusable explicit reservation. Payload access is callback-scoped; the
-/// native token is never public.
+/// native token is never public. Sessions intentionally have no finalizer:
+/// abandoning one may leak its token, but it never closes a mapping that an
+/// admitted operation can still reach.
 /// </summary>
 public sealed class ReservationSession : IDisposable
 {
@@ -112,7 +124,6 @@ public sealed class ReservationSession : IDisposable
     private ShmTicket _ticket;
     private nint _buffer;
     private int _capacity;
-    private int _stripe = -1;
     private bool _hasToken;
 
     internal ReservationSession(ShmChannel channel)
@@ -147,46 +158,52 @@ public sealed class ReservationSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReservationSession));
             }
 
+            // Keep the acquisition lease through the Held decision.  If a
+            // concurrent session Dispose (or channel Dispose) wins after the
+            // native reservation, cleanup must use this lease rather than a
+            // new admission that logical disposal may reject.
+            AcquireLease();
             try
             {
-                _stripe = _channel.Gate.Enter();
-            }
-            catch
-            {
-                FinishWithoutToken();
-                throw;
-            }
+                int status = NativeMethods.ShmTryReserve(
+                    _channel.Raw, out _buffer, out ulong capacity, out _ticket);
+                if (status != (int)ShmStatus.Ok)
+                {
+                    FinishWithoutToken();
+                    return MapReserveStatus(status);
+                }
 
-            int status = NativeMethods.ShmTryReserve(
-                _channel.Raw, out _buffer, out ulong capacity, out _ticket);
-            if (status != (int)ShmStatus.Ok)
-            {
-                ExitGate();
-                FinishWithoutToken();
-                return MapReserveStatus(status);
+                _capacity = checked((int)capacity);
+                _hasToken = true;
+#if MPMC_CSHARP_TESTING
+                SessionTestHooks.Reached("reservation-acquired");
+#endif
+                if (SessionWord.Requested(Volatile.Read(ref _word)))
+                {
+                    CancelTokenLeased();
+                    FinishDisposed();
+                    throw new ObjectDisposedException(nameof(ReservationSession));
+                }
+#if MPMC_CSHARP_TESTING
+                SessionTestHooks.Reached("before-reservation-held");
+#endif
+                if (!SessionWord.TryPublishHeld(ref _word, SessionWord.Reserving))
+                {
+                    // A concurrent Dispose won the state transition, or the
+                    // request bit was set before Held was published. From
+                    // this point on, a successful Held publication owns the
+                    // token; this path has not handed it out yet, so recycle
+                    // it under the acquisition lease.
+                    CancelTokenLeased();
+                    FinishOperation(SessionWord.Reserving);
+                    throw new ObjectDisposedException(nameof(ReservationSession));
+                }
+                return ShmSendStatus.Ok;
             }
-
-            _capacity = checked((int)capacity);
-            _hasToken = true;
-            SessionTestHooks.Reached("reservation-acquired");
-            if (SessionWord.Requested(Volatile.Read(ref _word)))
+            finally
             {
-                CancelToken();
-                FinishDisposed();
-                throw new ObjectDisposedException(nameof(ReservationSession));
+                _channel.ReleaseRef();
             }
-
-            SessionTestHooks.Reached("before-reservation-held");
-            if (!SessionWord.TryPublishHeld(ref _word, SessionWord.Reserving))
-            {
-                // A concurrent Dispose won the state transition, or the
-                // request bit was set before Held was published. From this
-                // point on, a successful Held publication owns the token.
-                CancelToken();
-                FinishOperation(SessionWord.Reserving);
-                throw new ObjectDisposedException(nameof(ReservationSession));
-            }
-            return ShmSendStatus.Ok;
         }
         finally
         {
@@ -212,22 +229,32 @@ public sealed class ReservationSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReservationSession));
             }
 
+            AcquireLease();
             try
             {
-                unsafe
+                try
                 {
-                    writer(state, new Span<byte>((void*)_buffer, _capacity));
+                    unsafe
+                    {
+                        writer(state, new Span<byte>((void*)_buffer, _capacity));
+                    }
                 }
-            }
-            catch
-            {
-                CancelToken();
-                SessionTestHooks.Reached("reservation-callback-exception");
-                FinishCallback(exception: true);
-                throw;
-            }
+                catch
+                {
+                    CancelTokenLeased();
+#if MPMC_CSHARP_TESTING
+                    SessionTestHooks.Reached("reservation-callback-exception");
+#endif
+                    FinishCallback(exception: true);
+                    throw;
+                }
 
-            FinishCallback(exception: false);
+                FinishCallback(exception: false);
+            }
+            finally
+            {
+                _channel.ReleaseRef();
+            }
         }
         finally
         {
@@ -258,10 +285,20 @@ public sealed class ReservationSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReservationSession));
             }
 
-            int status = NativeMethods.ShmPublish(_channel.Raw, ref _ticket, (ulong)length);
+            AcquireLease();
+            int status;
+            try
+            {
+                status = NativeMethods.ShmPublish(_channel.Raw, ref _ticket, (ulong)length);
+            }
+            finally
+            {
+                _channel.ReleaseRef();
+            }
             _hasToken = false;
-            ExitGate();
+#if MPMC_CSHARP_TESTING
             SessionTestHooks.Reached("publish-complete");
+#endif
             if (status == (int)ShmStatus.Ok)
             {
                 FinishDisposition(SessionWord.Publishing);
@@ -309,10 +346,20 @@ public sealed class ReservationSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReservationSession));
             }
 
-            int status = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
+            AcquireLease();
+            int status;
+            try
+            {
+                status = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
+            }
+            finally
+            {
+                _channel.ReleaseRef();
+            }
             _hasToken = false;
-            ExitGate();
+#if MPMC_CSHARP_TESTING
             SessionTestHooks.Reached("cancel-complete");
+#endif
             if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
             {
                 FinishDisposed();
@@ -333,27 +380,22 @@ public sealed class ReservationSession : IDisposable
         }
     }
 
-    /// <summary>Cancels any outstanding reservation and permanently disposes this session.</summary>
+    /// <summary>
+    /// Requests cancellation of any outstanding reservation, then permanently
+    /// disposes this session. An operation/callback that observes the request
+    /// while holding a lease performs the cleanup under it. If the session is
+    /// already Held and the parent channel is disposed, Dispose may be unable
+    /// to acquire a lease; the reservation is then abandoned and leaks its
+    /// slot.
+    /// </summary>
     public void Dispose()
     {
         SessionWord.RequestDispose(ref _word);
-        DrainDispose(force: false);
+        DrainDispose();
         GC.KeepAlive(this);
     }
 
-    ~ReservationSession()
-    {
-        try
-        {
-            DrainDispose(force: true);
-        }
-        catch
-        {
-            // A finalizer must never escape.
-        }
-    }
-
-    private void DrainDispose(bool force)
+    private void DrainDispose()
     {
         while (true)
         {
@@ -372,10 +414,6 @@ public sealed class ReservationSession : IDisposable
                 {
                     continue;
                 }
-                if (!force)
-                {
-                    GC.SuppressFinalize(this);
-                }
                 return;
             }
             if (state == SessionWord.Held)
@@ -389,10 +427,6 @@ public sealed class ReservationSession : IDisposable
                 }
                 CancelToken();
                 FinishDisposed();
-                if (!force)
-                {
-                    GC.SuppressFinalize(this);
-                }
                 return;
             }
             // A busy state owns its own cleanup and will observe the request bit.
@@ -416,7 +450,7 @@ public sealed class ReservationSession : IDisposable
                         SessionWord.Disposing | SessionWord.Request,
                         current) == current)
                 {
-                    CancelToken();
+                    CancelTokenLeased();
                     FinishDisposed();
                     return;
                 }
@@ -430,23 +464,69 @@ public sealed class ReservationSession : IDisposable
         }
     }
 
-    private void CancelToken()
+    private void AcquireLease()
     {
-        if (_hasToken)
+        try
         {
-            _hasToken = false;
-            _ = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
-            ExitGate();
+            _channel.AcquireLease();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The channel is logically closed. Drop the token rather than
+            // dereferencing a mapping that may no longer exist.
+            FinishDisposed();
+            throw;
         }
     }
 
-    private void ExitGate()
+    private bool TryAcquireCleanupLease()
     {
-        if (_stripe >= 0)
+        try
         {
-            _channel.Gate.Exit(_stripe);
-            _stripe = -1;
+            _channel.AcquireLease();
+            return true;
         }
+        catch (ObjectDisposedException)
+        {
+            // Cleanup itself may not touch the closed channel; the token and
+            // its slot are abandoned and the session becomes terminal.
+            FinishDisposed();
+            return false;
+        }
+    }
+
+    private void CancelToken()
+    {
+        if (!_hasToken)
+        {
+            return;
+        }
+        _hasToken = false;
+        if (!TryAcquireCleanupLease())
+        {
+            return;
+        }
+        try
+        {
+            _ = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
+        }
+        finally
+        {
+            _channel.ReleaseRef();
+        }
+    }
+
+    /* The callback path already holds the operation lease.  Re-entering
+     * AcquireLease there would fail after a logical channel close even though
+     * the mapping is pinned, so cleanup uses the existing lease. */
+    private void CancelTokenLeased()
+    {
+        if (!_hasToken)
+        {
+            return;
+        }
+        _hasToken = false;
+        _ = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
     }
 
     private void FinishDisposition(int expected)
@@ -472,10 +552,6 @@ public sealed class ReservationSession : IDisposable
             int desired = next | (current & SessionWord.Request);
             if (Interlocked.CompareExchange(ref _word, desired, current) == current)
             {
-                if (next == SessionWord.Disposed)
-                {
-                    GC.SuppressFinalize(this);
-                }
                 return;
             }
         }
@@ -483,9 +559,7 @@ public sealed class ReservationSession : IDisposable
 
     private void FinishDisposed()
     {
-        ExitGate();
         Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
-        GC.SuppressFinalize(this);
     }
 
     private void ThrowForState()
@@ -512,13 +586,17 @@ public sealed class ReservationSession : IDisposable
     }
 }
 
-/// <summary>A reusable explicit received-message session; payload access is callback-scoped.</summary>
+/// <summary>
+/// A reusable explicit received-message session; payload access is
+/// callback-scoped. It has no finalizer for the same reason as
+/// <see cref="ReservationSession"/>: an abandoned message token may leak but
+/// is never released against a mapping that is already gone.
+/// </summary>
 public sealed class ReceiveSession : IDisposable
 {
     private readonly ShmChannel _channel;
     private int _word;
     private ShmMessage _message;
-    private int _stripe = -1;
     private bool _hasToken;
 
     internal ReceiveSession(ShmChannel channel)
@@ -564,43 +642,43 @@ public sealed class ReceiveSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReceiveSession));
             }
 
+            // Keep the acquisition lease through the Held decision; the
+            // same reasoning as ReservationSession.TryReserve applies.
+            AcquireLease();
             try
             {
-                _stripe = _channel.Gate.Enter();
-            }
-            catch
-            {
-                FinishWithoutToken();
-                throw;
-            }
+                int status = NativeMethods.ShmTryRecv(_channel.Raw, out _message);
+                if (status != (int)ShmStatus.Ok)
+                {
+                    FinishWithoutToken();
+                    return MapReceive(status);
+                }
 
-            int status = NativeMethods.ShmTryRecv(_channel.Raw, out _message);
-            if (status != (int)ShmStatus.Ok)
-            {
-                ExitGate();
-                FinishWithoutToken();
-                return MapReceive(status);
-            }
+                if (_message.Data == 0 || _message.Len > (ulong)_channel.SlotSize ||
+                    _message.Len > int.MaxValue)
+                {
+                    _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
+                    FinishWithoutToken();
+                    return ShmReceiveStatus.Corrupt;
+                }
 
-            if (_message.Data == 0 || _message.Len > (ulong)_channel.SlotSize ||
-                _message.Len > int.MaxValue)
-            {
-                _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
-                ExitGate();
-                FinishWithoutToken();
-                return ShmReceiveStatus.Corrupt;
+                _hasToken = true;
+#if MPMC_CSHARP_TESTING
+                SessionTestHooks.Reached("receive-acquired");
+                SessionTestHooks.Reached("before-receive-held");
+#endif
+                if (!SessionWord.TryPublishHeld(ref _word, SessionWord.Receiving))
+                {
+                    ReleaseTokenLeased();
+                    FinishOperation(SessionWord.Receiving);
+                    throw new ObjectDisposedException(nameof(ReceiveSession));
+                }
+                return ShmReceiveStatus.Ok;
             }
-
-            _hasToken = true;
-            SessionTestHooks.Reached("receive-acquired");
-            SessionTestHooks.Reached("before-receive-held");
-            if (!SessionWord.TryPublishHeld(ref _word, SessionWord.Receiving))
+            finally
             {
-                ReleaseToken();
-                FinishOperation(SessionWord.Receiving);
-                throw new ObjectDisposedException(nameof(ReceiveSession));
+                _channel.ReleaseRef();
             }
-            return ShmReceiveStatus.Ok;
         }
         finally
         {
@@ -626,21 +704,31 @@ public sealed class ReceiveSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReceiveSession));
             }
 
+            AcquireLease();
             try
             {
-                unsafe
+                try
                 {
-                    reader(state, new ReadOnlySpan<byte>((void*)_message.Data, (int)_message.Len));
+                    unsafe
+                    {
+                        reader(state, new ReadOnlySpan<byte>((void*)_message.Data, (int)_message.Len));
+                    }
                 }
+                catch
+                {
+                    ReleaseTokenLeased();
+#if MPMC_CSHARP_TESTING
+                    SessionTestHooks.Reached("receive-callback-exception");
+#endif
+                    FinishCallback(exception: true);
+                    throw;
+                }
+                FinishCallback(exception: false);
             }
-            catch
+            finally
             {
-                ReleaseToken();
-                SessionTestHooks.Reached("receive-callback-exception");
-                FinishCallback(exception: true);
-                throw;
+                _channel.ReleaseRef();
             }
-            FinishCallback(exception: false);
         }
         finally
         {
@@ -665,10 +753,20 @@ public sealed class ReceiveSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReceiveSession));
             }
 
-            int status = NativeMethods.ShmRelease(_channel.Raw, ref _message);
+            AcquireLease();
+            int status;
+            try
+            {
+                status = NativeMethods.ShmRelease(_channel.Raw, ref _message);
+            }
+            finally
+            {
+                _channel.ReleaseRef();
+            }
             _hasToken = false;
-            ExitGate();
+#if MPMC_CSHARP_TESTING
             SessionTestHooks.Reached("release-complete");
+#endif
             if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
             {
                 FinishDisposed();
@@ -688,27 +786,21 @@ public sealed class ReceiveSession : IDisposable
         }
     }
 
-    /// <summary>Releases any outstanding message and permanently disposes this session.</summary>
+    /// <summary>
+    /// Requests release of any outstanding message, then permanently disposes
+    /// this session. An operation/callback that observes the request while
+    /// holding a lease performs the cleanup under it. If the session is
+    /// already Held and the parent channel is disposed, Dispose may be unable
+    /// to acquire a lease; the message is then abandoned and its slot leaks.
+    /// </summary>
     public void Dispose()
     {
         SessionWord.RequestDispose(ref _word);
-        DrainDispose(force: false);
+        DrainDispose();
         GC.KeepAlive(this);
     }
 
-    ~ReceiveSession()
-    {
-        try
-        {
-            DrainDispose(force: true);
-        }
-        catch
-        {
-            // A finalizer must never escape.
-        }
-    }
-
-    private void DrainDispose(bool force)
+    private void DrainDispose()
     {
         while (true)
         {
@@ -727,10 +819,6 @@ public sealed class ReceiveSession : IDisposable
                 {
                     continue;
                 }
-                if (!force)
-                {
-                    GC.SuppressFinalize(this);
-                }
                 return;
             }
             if (state == SessionWord.Held)
@@ -744,10 +832,6 @@ public sealed class ReceiveSession : IDisposable
                 }
                 ReleaseToken();
                 FinishDisposed();
-                if (!force)
-                {
-                    GC.SuppressFinalize(this);
-                }
                 return;
             }
             return;
@@ -770,7 +854,7 @@ public sealed class ReceiveSession : IDisposable
                         SessionWord.Disposing | SessionWord.Request,
                         current) == current)
                 {
-                    ReleaseToken();
+                    ReleaseTokenLeased();
                     FinishDisposed();
                     return;
                 }
@@ -784,23 +868,68 @@ public sealed class ReceiveSession : IDisposable
         }
     }
 
-    private void ReleaseToken()
+    private void AcquireLease()
     {
-        if (_hasToken)
+        try
         {
-            _hasToken = false;
-            _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
-            ExitGate();
+            _channel.AcquireLease();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The channel is logically closed. Drop the message rather than
+            // dereferencing a mapping that may no longer exist.
+            FinishDisposed();
+            throw;
         }
     }
 
-    private void ExitGate()
+    private bool TryAcquireCleanupLease()
     {
-        if (_stripe >= 0)
+        try
         {
-            _channel.Gate.Exit(_stripe);
-            _stripe = -1;
+            _channel.AcquireLease();
+            return true;
         }
+        catch (ObjectDisposedException)
+        {
+            // Cleanup itself may not touch the closed channel; the message and
+            // its slot are abandoned and the session becomes terminal.
+            FinishDisposed();
+            return false;
+        }
+    }
+
+    private void ReleaseToken()
+    {
+        if (!_hasToken)
+        {
+            return;
+        }
+        _hasToken = false;
+        if (!TryAcquireCleanupLease())
+        {
+            return;
+        }
+        try
+        {
+            _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
+        }
+        finally
+        {
+            _channel.ReleaseRef();
+        }
+    }
+
+    /* Callback cleanup already holds the operation lease; see
+     * ReservationSession.CancelTokenLeased. */
+    private void ReleaseTokenLeased()
+    {
+        if (!_hasToken)
+        {
+            return;
+        }
+        _hasToken = false;
+        _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
     }
 
     private void FinishDisposition()
@@ -826,10 +955,6 @@ public sealed class ReceiveSession : IDisposable
             int desired = next | (current & SessionWord.Request);
             if (Interlocked.CompareExchange(ref _word, desired, current) == current)
             {
-                if (next == SessionWord.Disposed)
-                {
-                    GC.SuppressFinalize(this);
-                }
                 return;
             }
         }
@@ -837,9 +962,7 @@ public sealed class ReceiveSession : IDisposable
 
     private void FinishDisposed()
     {
-        ExitGate();
         Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
-        GC.SuppressFinalize(this);
     }
 
     private void ThrowForState()

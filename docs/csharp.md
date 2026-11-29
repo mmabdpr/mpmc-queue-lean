@@ -37,7 +37,9 @@ var received = channel.TryReceive(
 ```
 
 The receive callback form is the zero-copy path. The callback parameter is
-`scoped`, so ordinary safe C# cannot return or capture the span. Use the
+`scoped`; the compiler rejects returning it from a scoped context (the
+negative fixture pins CS8352), and ref-struct rules reject capturing it in a
+lambda. Use the
 copy-out overload (`TryReceive(Span<byte>, out int)`) when the data must
 outlive the call or cross an `await`. A `ReadOnlyMemory<byte>` zero-copy
 message is deliberately not offered: a managed owner cannot revoke a span
@@ -79,12 +81,18 @@ failed.
 
 ### Lifetime and disposal
 
-`ShmChannel.Dispose` is logical: it stops new operations, but a blocked
-callback or retained session keeps the mapping alive until it exits. A channel
-can be disposed from inside its own callback. Explicit `ShmChannel.Remove(name)`
-retires the channel for all holders; the last clean close performs normal
-cleanup. A missing object returns `NotFound` rather than being silently
-treated as success.
+`ShmChannel.Dispose` is logical: it stops new operations, but every admitted
+operation or callback holds a `SafeHandle` lease, and the CLR defers native
+release until the last lease exits. A channel can be disposed from inside its
+own callback. A retained session with no operation in flight does **not** keep
+the mapping alive. A token held across channel disposal is abandoned unless
+cleanup is explicitly triggered while an operation/callback still holds a
+lease: a session `Dispose` request, a failed acquisition, or a callback
+exception. A callback that returns normally without a session `Dispose`
+request does not recycle it. The next session operation after logical disposal
+throws `ObjectDisposedException` before touching native memory. Explicit `ShmChannel.Remove(name)` retires the channel for all holders;
+the last clean close performs normal cleanup. A missing object returns
+`NotFound` rather than being silently treated as success.
 
 ### Retained sessions
 
@@ -107,8 +115,13 @@ through scoped callbacks; the native token is private. A session is
 single-threaded at a time. Misuse (a second acquisition, or publish/cancel
 while a callback is active) throws without changing native state.
 `Dispose` during a callback is deferred to the callback thread; `Dispose`
-during other work is also deferred. Sessions require `Dispose` for
-deterministic cleanup; a finalizer is a backstop.
+during other work is also deferred. Sessions have **no finalizer**. They
+require `Dispose` for deterministic cleanup; abandoning one leaks its token
+until the channel is removed or that generation closes, but cannot cause a
+use-after-unmap. If a
+session `Dispose` wins after a native receive has succeeded but before the
+message is published to `Held`, the session releases the message and throws
+`ObjectDisposedException`; that message is not delivered.
 
 ### Trust and failure boundary
 
@@ -174,32 +187,28 @@ release must match the managed package's protocol version.
 The native queue kernel is Lean-checked in its finite sequentially-consistent
 kernel-event scope. The C channel core, OS mapping and lifecycle, compiler
 and 16-byte atomic lowering, weak-memory refinement, cross-process coherence,
-and progress are tested and audited, not proved. The C# admission gate,
-P/Invoke marshalling, `SafeHandle`/finalizer lifetime, session state machine,
-and resolver are likewise tested, not proved. See
-[`proof.md`](proof.md) for the exact TCB.
+and progress are tested and audited, not proved. C# sessions have no
+finalizers; every native access holds a lease under the CLR's documented
+`SafeHandle.DangerousAddRef`/`DangerousRelease` contract, so safety does not
+depend on finalizer ordering. P/Invoke marshalling, the packed session state
+machine, and the resolver remain audited, not proved. See
+[`proof.md`](proof.md) and [`verification.md`](verification.md) for the exact
+TCB and source-level checks.
 
 The baseline non-LSE arm64 backend remains experimental and makes no
 lock-freedom claim; the packaged LSE asset is for LSE-capable CPUs.
 
-### Admission-gate measurement
+### Lifetime primitive measurement
 
-`bench/csharp` compares the striped admission gate with a per-operation
-`SafeHandle.DangerousAddRef` baseline on the same native queue: one push and
-one pop per sample, with the gate/AddRef work as the only difference.
-
-Run on 2026-11-28 on a MacBook Pro M3 Max (macOS 27.2.1), Apple Clang 21.0.0,
-.NET SDK 11.0.100, Release build. A pair is one native push and one native pop;
-each call gets its own gate admission or `DangerousAddRef`/`Release`, matching
-the public API. Values are medians of three samples, with the observed range:
-
-| Threads | Gate pairs/s (range) | AddRef pairs/s (range) | Ratio |
-| ---: | ---: | ---: | ---: |
-| 1 | 33.40 M (33.20–33.48 M) | 30.74 M (30.52–30.84 M) | 1.09x |
-| 4 | 6.50 M (6.38–6.52 M) | 3.17 M (3.03–3.35 M) | 2.05x |
-
-The measured advantage is 1.09x uncontended and 2.05x at four threads; the
-earlier design-spike figure isolated handle-refcount contention and is not
-directly comparable to this end-to-end shared-queue run. These are
-host-specific absolute numbers; the reproducible command is
-`tools/bench_csharp.sh`. The gate retains the deferred-close lifetime design.
+The current implementation uses one `SafeHandle.DangerousAddRef`/`Release`
+pair per native operation. This is the CLR's documented lifetime primitive,
+not a bespoke managed protocol. The earlier striped admission gate was
+measured at 1.09x (one thread) and 2.05x (four threads) faster, but it was
+removed because its correctness would have required a separate proof and its
+finalizer interaction was the source of the original lifetime gap. Those
+numbers are retained only as a performance trade-off record; they are not a
+claim about the current wrapper. A lease-only rerun on 2026-11-29 measured
+about 30.5 million pairs/s at one thread and 4.4 million at four threads on
+the same host, so the safety simplification has a real throughput cost. The
+reproducible command is `tools/bench_csharp.sh` when the benchmark project is
+present.

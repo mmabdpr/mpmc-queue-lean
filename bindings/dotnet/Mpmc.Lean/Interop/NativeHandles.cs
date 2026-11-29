@@ -17,12 +17,23 @@ internal sealed class QueueHandle : SafeHandleZeroOrMinusOneIsInvalid
         : base(ownsHandle: true)
     {
         SetHandle(pointer);
-        Gate = new AdmissionGate(Dispose);
     }
 
-    internal AdmissionGate Gate { get; }
-
     internal nint Raw => handle;
+
+    internal void AddRef()
+    {
+        // Throws ObjectDisposedException once Dispose has started; on success
+        // the CLR defers ReleaseHandle until the matching ReleaseRef.
+        bool success = false;
+        DangerousAddRef(ref success);
+        if (!success)
+        {
+            throw new ObjectDisposedException("mpmc handle");
+        }
+    }
+
+    internal void ReleaseRef() => DangerousRelease();
 
     protected override bool ReleaseHandle()
     {
@@ -37,12 +48,23 @@ internal sealed class ShmHandle : SafeHandleZeroOrMinusOneIsInvalid
         : base(ownsHandle: true)
     {
         SetHandle(pointer);
-        Gate = new AdmissionGate(Dispose);
     }
 
-    internal AdmissionGate Gate { get; }
-
     internal nint Raw => handle;
+
+    internal void AddRef()
+    {
+        // Throws ObjectDisposedException once Dispose has started; on success
+        // the CLR defers ReleaseHandle until the matching ReleaseRef.
+        bool success = false;
+        DangerousAddRef(ref success);
+        if (!success)
+        {
+            throw new ObjectDisposedException("mpmc handle");
+        }
+    }
+
+    internal void ReleaseRef() => DangerousRelease();
 
     protected override bool ReleaseHandle()
     {

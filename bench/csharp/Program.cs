@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: CPAL-1.0
 
 using System.Diagnostics;
-using Mpmc.Lean.Interop;
+using Mpmc.Lean;
 
 const int capacity = 4096;
 const int seconds = 3;
@@ -11,26 +11,10 @@ int[] threadCounts = [1, 4];
 var results = new List<(string Mode, int Threads, double Ops)>();
 foreach (int threads in threadCounts)
 {
+    _ = Measure(threads, warmupSeconds, out _);
     for (int repetition = 0; repetition < 3; repetition++)
     {
-        // Counterbalance mode order across repetitions.
-        bool gateFirst = (repetition & 1) == 0;
-        _ = Measure(gate: true, threads, warmupSeconds, out _);
-        _ = Measure(gate: false, threads, warmupSeconds, out _);
-        double gate;
-        double addref;
-        if (gateFirst)
-        {
-            gate = Measure(gate: true, threads, seconds, out _);
-            addref = Measure(gate: false, threads, seconds, out _);
-        }
-        else
-        {
-            addref = Measure(gate: false, threads, seconds, out _);
-            gate = Measure(gate: true, threads, seconds, out _);
-        }
-        results.Add(("gate", threads, gate));
-        results.Add(("addref", threads, addref));
+        results.Add(("lease", threads, Measure(threads, seconds, out _)));
     }
 }
 
@@ -44,14 +28,9 @@ foreach (IGrouping<(string Mode, int Threads), (string Mode, int Threads, double
         $"{group.Key.Mode},{group.Key.Threads},{median:F0},{values[0]:F0},{values[^1]:F0},{values.Length}");
 }
 
-static double Measure(bool gate, int threads, int seconds, out long failedOperations)
+static double Measure(int threads, int seconds, out long failedOperations)
 {
-    nint pointer = NativeMethods.Create(capacity);
-    if (pointer == 0)
-    {
-        throw new InvalidOperationException("native queue creation failed");
-    }
-    using var handle = new QueueHandle(pointer);
+    using var queue = new MpmcQueue(capacity);
     using var start = new Barrier(threads + 1);
     long operations = 0;
     long failures = 0;
@@ -63,28 +42,17 @@ static double Measure(bool gate, int threads, int seconds, out long failedOperat
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed < TimeSpan.FromSeconds(seconds))
         {
-            // One lifetime reference per native call, matching the public API.
-            if (gate)
+            // One push/pop pair per iteration, each through the public
+            // SafeHandle lease used by the binding.
+            if (!queue.TryPush(1))
             {
-                if (!ProtectedPush(handle))
-                {
-                    localFailures++;
-                }
-                if (!ProtectedPop(handle))
-                {
-                    localFailures++;
-                }
+                localFailures++;
+                Thread.SpinWait(8);
+                continue;
             }
-            else
+            while (!queue.TryPop(out ulong _))
             {
-                if (!AddRefPush(handle))
-                {
-                    localFailures++;
-                }
-                if (!AddRefPop(handle))
-                {
-                    localFailures++;
-                }
+                Thread.SpinWait(8);
             }
             local++;
         }
@@ -99,64 +67,4 @@ static double Measure(bool gate, int threads, int seconds, out long failedOperat
         throw new InvalidOperationException($"benchmark observed {failures} failed native operations");
     }
     return operations / (double)seconds;
-}
-
-static bool ProtectedPush(QueueHandle handle)
-{
-    int stripe = handle.Gate.Enter();
-    try
-    {
-        return NativeMethods.Push(handle.Raw, 1) != 0;
-    }
-    finally
-    {
-        handle.Gate.Exit(stripe);
-    }
-}
-
-static bool ProtectedPop(QueueHandle handle)
-{
-    int stripe = handle.Gate.Enter();
-    try
-    {
-        return NativeMethods.Pop(handle.Raw, out ulong _) != 0;
-    }
-    finally
-    {
-        handle.Gate.Exit(stripe);
-    }
-}
-
-static bool AddRefPush(QueueHandle handle)
-{
-    bool added = false;
-    handle.DangerousAddRef(ref added);
-    try
-    {
-        return NativeMethods.Push(handle.Raw, 1) != 0;
-    }
-    finally
-    {
-        if (added)
-        {
-            handle.DangerousRelease();
-        }
-    }
-}
-
-static bool AddRefPop(QueueHandle handle)
-{
-    bool added = false;
-    handle.DangerousAddRef(ref added);
-    try
-    {
-        return NativeMethods.Pop(handle.Raw, out ulong _) != 0;
-    }
-    finally
-    {
-        if (added)
-        {
-            handle.DangerousRelease();
-        }
-    }
 }

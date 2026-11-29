@@ -67,4 +67,5 @@ For source builds, set `MPMC_LIBRARY_PATH` to the absolute path of a shared
 The native queue kernel is Lean-checked within its finite sequential-consistency
 scope. The C channel core, OS mapping/lifecycle, compiler/16-byte atomic
 lowering, weak-memory refinement, and progress are tested and audited, not
-proved. See the repository `docs/proof.md` and `docs/shared-memory.md`.
+proved. See the repository `docs/proof.md`, `docs/verification.md`, and
+`docs/shared-memory.md`.

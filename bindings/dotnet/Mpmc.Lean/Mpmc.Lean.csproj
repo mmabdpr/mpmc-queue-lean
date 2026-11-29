@@ -1,11 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup Condition="'$(MpmcCSharpTesting)' == 'true'">
+    <DefineConstants>$(DefineConstants);MPMC_CSHARP_TESTING</DefineConstants>
+    <IsPackable>false</IsPackable>
+    <OutputPath>bin/test/$(Configuration)/</OutputPath>
+    <IntermediateOutputPath>obj/test/$(Configuration)/</IntermediateOutputPath>
+  </PropertyGroup>
+
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>Mpmc.Lean</AssemblyName>
     <RootNamespace>Mpmc.Lean</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
-    <IsPackable>true</IsPackable>
+    <IsPackable Condition="'$(MpmcCSharpTesting)' != 'true'">true</IsPackable>
     <PackageId>Mpmc.Lean</PackageId>
     <Version>0.1.1</Version>
     <Authors>Mohammad Mahdi Abdollahpour</Authors>

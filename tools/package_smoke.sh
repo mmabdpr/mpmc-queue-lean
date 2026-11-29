@@ -41,6 +41,20 @@ if grep -q 'MPMC_SHM_TEST_ANCHOR_DIR' <<<"$strings_output"; then
   exit 1
 fi
 
+package_file="$package_dir/Mpmc.Lean.$version.nupkg"
+if [[ ! -f "$package_file" ]]; then
+  echo "packed managed package missing: $package_file" >&2
+  exit 1
+fi
+managed_dll="$(mktemp "${TMPDIR:-/tmp}/mpmc-managed.XXXXXX")"
+trap 'rm -f "$managed_dll"' EXIT
+unzip -p "$package_file" lib/net11.0/Mpmc.Lean.dll > "$managed_dll"
+managed_strings="$(strings "$managed_dll")"
+if grep -Eq 'SessionTestHooks|TestStateChanged|Mpmc\.Lean\.Tests|MPMC_CSHARP_TESTING' <<<"$managed_strings"; then
+  echo "production managed asset contains test-only symbols" >&2
+  exit 1
+fi
+
 if nm -gU "$native" >/dev/null 2>&1; then
   nm_cmd=(nm -gU "$native")
 else

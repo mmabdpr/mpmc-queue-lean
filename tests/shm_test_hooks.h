@@ -94,6 +94,9 @@ mpmc_shm_status mpmc_shm_test_compute_layout(uint64_t slots,
                                              uint64_t slot_size,
                                              mpmc_shm_test_layout *out);
 
+/* Expose the production public-name validator for a source-level harness. */
+mpmc_shm_status mpmc_shm_test_validate_name(const char *name);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

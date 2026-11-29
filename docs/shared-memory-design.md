@@ -268,9 +268,10 @@ mpmc_shm_remove("feed", NULL);
   is a C precondition.
 - `mpmc_shm_message` contains `owner`, `slot`, `len`, and a non-NULL `data`
   even for zero-length messages. `release` nulls `owner`/`data`. Exactly-once.
-- `mpmc_shm_close` requires no outstanding token/concurrent call. C misuse is
-  a precondition violation. `publish` consumes the ticket even on
-  `TOO_LARGE`; recycling is attempted (token table).
+- `mpmc_shm_close` with an outstanding token abandons it (slot leak); the
+  token must not be used afterward. Concurrent close with another use of the
+  same handle is a precondition violation. `publish` consumes the ticket even
+  on `TOO_LARGE`; recycling is attempted (token table).
 - `mpmc_shm_remove` marks retirement; with any live holder (including the
   caller's own) it does not unlink. Final drain needs producer quiescence.
   `try_recv` returns `Removed` after an empty pop followed by observing
@@ -712,9 +713,10 @@ Within the contract:
 - C `NULL/0` maps to an empty message without constructing a slice from null.
 - A truncated/shrunken backing object can SIGBUS; a conforming peer can
   trigger this on macOS via sparse backing exhaustion. Documented failure mode.
-- C/C++ exactly-once token, no-close-with-live-token, and initialized-slot
-  rules are preconditions. Double release can break the partition; a buggy
-  peer outside the contract.
+- C exactly-once token, initialized-slot, and no-concurrent-close rules are
+  preconditions; a close with an outstanding token abandons it with a slot
+  leak. The C++ wrapper is stricter and aborts on close with a live message.
+  Double release can break the partition; a buggy peer outside the contract.
 - Fork: process-global epoch bumped by `pthread_atfork`; handles/tokens record
   it. In a child, inherited operations return `Forked`/leak; they must not use
   inherited views. `Deref` cannot revoke an already-borrowed slice. v1 requires
@@ -722,12 +724,13 @@ Within the contract:
   unmaps/closes inherited fds; it never releases a slot, never does last-close
   cleanup, and never `.live` `LOCK_UN`. Raw `clone`/`syscall(fork)` and
   `dlclose` are unsupported/documented.
-- `close` with live tokens is C/C++ use-after-free; Rust lifetimes prevent it
-  for tokens/views that can still be used. A safe `mem::forget(message)` ends
-  the borrow without releasing the slot; dropping the channel is then legal
-  and the slot is a capacity leak. The close path tolerates abandoned tokens;
-  only tokens/views that remain usable prevent close. Add a regression test.
-  C++ message outliving channel is the same manual contract.
+- Using a token/view after `close` is C/C++ use-after-free; Rust lifetimes
+  prevent it for tokens/views that can still be used. A safe
+  `mem::forget(message)` ends the borrow without releasing the slot; dropping
+  the channel is then legal and the slot is a capacity leak. The close path
+  tolerates abandoned tokens; only tokens/views that remain usable must not be
+  used after close. Add a regression test. C++ message outliving channel is
+  the same manual contract.
 
 ## 10. Verification plan
 

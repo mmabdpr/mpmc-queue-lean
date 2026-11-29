@@ -14,8 +14,8 @@ namespace Mpmc.Lean;
 /// <summary>A safe, bounded multi-producer/multi-consumer queue of <see cref="ulong"/> values.</summary>
 /// <remarks>
 /// The type is thread-safe. <see cref="Dispose"/> is idempotent and may run
-/// concurrently with producers and consumers; native destruction occurs after
-/// the last admitted call exits. Operations after disposal throw
+/// concurrently with producers and consumers; native destruction is deferred
+/// until the last in-flight lease exits. Operations after disposal throw
 /// <see cref="ObjectDisposedException"/>.
 /// </remarks>
 public sealed class MpmcQueue : IDisposable
@@ -27,6 +27,7 @@ public sealed class MpmcQueue : IDisposable
     public const int MaxCapacity = 1 << 24;
 
     private readonly QueueHandle _handle;
+    private int _disposed;
 
     /// <summary>Creates a queue with a power-of-two capacity in [2, 2^24].</summary>
     /// <exception cref="ArgumentOutOfRangeException">The capacity is invalid.</exception>
@@ -69,14 +70,14 @@ public sealed class MpmcQueue : IDisposable
     /// <exception cref="ObjectDisposedException">The queue has been disposed.</exception>
     public bool TryPush(ulong value)
     {
-        int stripe = _handle.Gate.Enter();
+        AcquireLease();
         try
         {
             return NativeMethods.Push(_handle.Raw, value) != 0;
         }
         finally
         {
-            _handle.Gate.Exit(stripe);
+            _handle.ReleaseRef();
             GC.KeepAlive(_handle);
         }
     }
@@ -90,22 +91,37 @@ public sealed class MpmcQueue : IDisposable
     public bool TryPop(out ulong value)
     {
         value = 0;
-        int stripe = _handle.Gate.Enter();
+        AcquireLease();
         try
         {
             return NativeMethods.Pop(_handle.Raw, out value) != 0;
         }
         finally
         {
-            _handle.Gate.Exit(stripe);
+            _handle.ReleaseRef();
             GC.KeepAlive(_handle);
         }
     }
 
-    /// <summary>Logically closes the queue and defers native destruction until calls exit.</summary>
+    /// <summary>Logically closes the queue and defers native destruction until in-flight leases exit.</summary>
     public void Dispose()
     {
-        _handle.Gate.Close();
+        Interlocked.Exchange(ref _disposed, 1);
+        _handle.Dispose();
         GC.KeepAlive(_handle);
+    }
+
+    private void AcquireLease()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(MpmcQueue));
+        }
+        _handle.AddRef();
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            _handle.ReleaseRef();
+            throw new ObjectDisposedException(nameof(MpmcQueue));
+        }
     }
 }
