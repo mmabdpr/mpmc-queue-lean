@@ -140,7 +140,8 @@ The resolver searches, in order:
 1. an absolute `MPMC_LIBRARY_PATH` (development/test override);
 2. `runtimes/<rid>/native/libmpmc.dylib|so` beside the application;
 3. the same file beside the application;
-4. the managed assembly's own directory.
+4. `runtimes/<rid>/native` beside the managed assembly;
+5. the same file beside the managed assembly.
 
 There is no current-directory or platform-default fallback. A missing or
 invalid explicit path is an error. Single-file publish is supported with an
