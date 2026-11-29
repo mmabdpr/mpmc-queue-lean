@@ -30,6 +30,15 @@
     <Error Text="MpmcNativeRoot must point at a directory containing runtimes/&lt;rid&gt;/native before packing; set MpmcAllowManagedOnlyPack=true only for a deliberately managed-only package." />
   </Target>
 
+  <Target Name="EnsureNativeAssetFiles" BeforeTargets="Pack"
+          Condition="'$(MpmcNativeRoot)' != ''">
+    <ItemGroup>
+      <MpmcNativeAsset Include="$(MpmcNativeRoot)/runtimes/*/native/libmpmc.*" />
+    </ItemGroup>
+    <Error Condition="'@(MpmcNativeAsset)' == ''"
+           Text="MpmcNativeRoot contains no runtimes/&lt;rid&gt;/native/libmpmc.* asset." />
+  </Target>
+
   <ItemGroup Condition="'$(MpmcNativeRoot)' != ''">
     <None Include="$(MpmcNativeRoot)/runtimes/**/*"
           Pack="true"
