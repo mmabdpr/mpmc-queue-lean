@@ -1978,9 +1978,9 @@ static mpmc_shm_status mpmc_shm_reclaim_existing(
   int record_valid = mpmc_shm_read_live_record(live_fd, &record);
 
   if (!mpmc_shm_prefix_valid(prefix, size)) {
-    /* No authenticated prefix: fail closed.  An empty/partial object in the
-     * pre-prefix window is a manual-recovery event, not permission to
-     * unlink. */
+    /* No authenticated prefix: fail closed.  A post-witness object may be
+     * recovered explicitly with mpmc_shm_recover; a pre-witness object is a
+     * manual-recovery event.  Automatic reclaim does not unlink either. */
     status = MPMC_SHM_CORRUPT;
     goto done;
   }
