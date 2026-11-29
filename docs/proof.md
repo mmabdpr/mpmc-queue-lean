@@ -945,7 +945,12 @@ Not proved:
    `ldxp`/`stxp` loop or libatomic.  The Rust arm64 build requires Clang,
    whose baseline lowering uses LDXP/STXP (inline or outlined); LSE is used
    only if a user explicitly requests it.  On x86-64 they need
-   `cmpxchg16b`/`-mcx16`.  This in-process lowering is unchanged by the
+   `cmpxchg16b`/`-mcx16`.  An LSE-compiled in-process build now checks
+   `HWCAP_ATOMICS`/the macOS armv8.1-atomics sysctl before `mpmc_create`
+   enters LSE code; `__atomic_is_lock_free` alone can constant-fold to true
+   for the compiled target.  The test-only `MPMC_TEST_LSE_UNAVAILABLE` seam
+   can only force refusal, not acceptance, and is covered by the
+   `lse_gate` CTest.  This in-process lowering is otherwise unchanged by the
    shared-memory backend.
 3. **The C and Rust wrappers** (`src/mpmc.c`, `src/lib.rs`, `build.rs`, and
    `include/mpmc/detail/impl.h`): allocation, header, initialization,
@@ -1016,6 +1021,16 @@ Not proved:
    the generated kernel's `loadCell` is one whole-cell observation, and the
    split-read lemma that would license a marker-first path is not proved, so
    non-LSE remains experimental and no lock-freedom claim is made.
+9. **The C# binding** (`bindings/dotnet/Mpmc.Lean`).  P/Invoke marshalling,
+   the native-library resolver, the managed striped admission gate, the
+   packed session state machine, `SafeHandle` finalization, and callback
+   exception cleanup are tested and audited, not proved.  The C# public
+   surface never requires `unsafe`, but the binding trusts the CLR's
+   normal-before-critical finalizer ordering, the `scoped`-span compiler
+   guarantee for callers that avoid `unsafe`/`Unsafe`/`MemoryMarshal`, and
+   the same-UID protocol contract.  The LSE package's fail-closed runtime
+   gate is part of the shared native TCB above; the CI seam only tests
+   refusal.
 
 ## Reproduce
 

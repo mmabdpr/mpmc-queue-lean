@@ -73,10 +73,19 @@
 #endif
 #endif
 
-#if defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
+#if defined(__aarch64__) && defined(__ARM_FEATURE_ATOMICS)
 #if defined(__APPLE__)
-#include <sys/sysctl.h>
-#include <sys/types.h>
+/* Avoid <sys/sysctl.h> here: in strict C11 public-header consumers it pulls in
+ * <sys/proc.h>, whose BSD aliases (u_int/u_char/...) require _DARWIN_C_SOURCE.
+ * The one function we need has a stable public declaration. */
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+#ifdef __cplusplus
+}
+#endif
 #else
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
@@ -84,6 +93,32 @@
 #define HWCAP_ATOMICS (1UL << 22)
 #endif
 #endif
+
+/*
+ * Real runtime check for the compiled LSE instruction sequence.  This is
+ * deliberately not `__atomic_is_lock_free`: for an LSE target that predicate
+ * can constant-fold to true even on a CPU that would SIGILL on the first
+ * `caspal`/`casal`.
+ *
+ * MPMC_TEST_LSE_UNAVAILABLE is a test-only seam used by a native LSE test to
+ * force the unavailable path on an LSE-capable CI runner.  Production builds
+ * never define it.
+ */
+static inline int mpmc_arm64_lse_available(void) {
+#if defined(MPMC_TEST_LSE_UNAVAILABLE)
+  return 0;
+#elif defined(__APPLE__)
+  int value = 0;
+  size_t len = sizeof(value);
+  if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) !=
+      0) {
+    return 0;
+  }
+  return value != 0;
+#else
+  return (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0;
+#endif
+}
 #endif
 
 /*
@@ -98,17 +133,7 @@ static inline int mpmc_cell_lock_free(void) {
   return __get_cpuid(1, &eax, &ebx, &ecx, &edx) != 0 &&
          (ecx & bit_CMPXCHG16B) != 0;
 #elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
-#if defined(__APPLE__)
-  int value = 0;
-  size_t len = sizeof(value);
-  if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) !=
-      0) {
-    return 0;
-  }
-  return value != 0;
-#else
-  return (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0;
-#endif
+  return mpmc_arm64_lse_available();
 #else
   /* ARMv8.0 guarantees the LDXP/STXP pair instructions. */
   return 1;
@@ -133,7 +158,14 @@ static inline int mpmc_cell_lock_free(void) {
    * operations dispatch to CX16 on a CX16 CPU. The CPUID check above covers
    * the deployment CPU. */
   return 1;
-#endif
+#endif /* GCC and 16-byte builtins */
+#endif /* __x86_64__ */
+#if defined(__aarch64__) && defined(__ARM_FEATURE_ATOMICS)
+  /* An LSE target can fold __atomic_is_lock_free to true.  Reject a CPU
+   * without HWCAP_ATOMICS before the queue's first caspal/casal executes. */
+  if (!mpmc_arm64_lse_available()) {
+    return 0;
+  }
 #endif
   mpmc_cell probe = {0, 0};
   return __atomic_is_lock_free(sizeof(probe), &probe);

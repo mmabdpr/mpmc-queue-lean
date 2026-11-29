@@ -1187,24 +1187,51 @@ static int mpmc_shm_open_anchor_dir(const char *dir_path) {
   return dir_fd;
 }
 
+#ifdef MPMC_SHM_TESTING
+/* Managed tests use a separate native test build and an absolute, private,
+ * local anchor root so their sidecars stay under the repository.  This code
+ * is compiled out of the production object. */
+static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
+  const char *root = getenv("MPMC_SHM_TEST_ANCHOR_DIR");
+  if (root == NULL || root[0] == '\0') {
+    return 0;
+  }
+  if (root[0] != '/' || strlen(root) >= cap) {
+    return -1;
+  }
+  memcpy(out, root, strlen(root) + 1);
+  return 1;
+}
+#endif
+
 static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
                                    int *dir_fd_out) {
   memset(info, 0, sizeof(*info));
-  char home[MPMC_SHM_PATH_MAX];
-  if (!mpmc_shm_home_directory(home, sizeof(home))) {
+  int test_override = 0;
+#ifdef MPMC_SHM_TESTING
+  test_override =
+      mpmc_shm_test_anchor_root(info->dir_path, sizeof(info->dir_path));
+  if (test_override < 0) {
     return MPMC_SHM_IO;
   }
-#if defined(__APPLE__)
-  const char *format = "%s/Library/Application Support/mpmc";
-#else
-  const char *format = "%s/.mpmc";
 #endif
-  int n = snprintf(info->dir_path, sizeof(info->dir_path), format, home);
-  if (n < 0 || (size_t)n >= sizeof(info->dir_path)) {
-    return MPMC_SHM_IO;
+  if (!test_override) {
+    char home[MPMC_SHM_PATH_MAX];
+    if (!mpmc_shm_home_directory(home, sizeof(home))) {
+      return MPMC_SHM_IO;
+    }
+#if defined(__APPLE__)
+    const char *format = "%s/Library/Application Support/mpmc";
+#else
+    const char *format = "%s/.mpmc";
+#endif
+    int n = snprintf(info->dir_path, sizeof(info->dir_path), format, home);
+    if (n < 0 || (size_t)n >= sizeof(info->dir_path)) {
+      return MPMC_SHM_IO;
+    }
   }
-  n = snprintf(info->anchor_path, sizeof(info->anchor_path), "%s/anchor",
-               info->dir_path);
+  int n = snprintf(info->anchor_path, sizeof(info->anchor_path), "%s/anchor",
+                   info->dir_path);
   if (n < 0 || (size_t)n >= sizeof(info->anchor_path)) {
     return MPMC_SHM_IO;
   }

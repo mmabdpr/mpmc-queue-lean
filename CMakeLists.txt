@@ -95,6 +95,42 @@ target_compile_options(mpmc PRIVATE
   -Wpedantic
 )
 
+# Test-only shared library for the .NET tests.  It compiles the real
+# translation units with MPMC_SHM_TESTING, so managed tests can use the
+# anchor override and crash hooks; it is never installed or packaged.
+if(MPMC_BUILD_TESTS)
+  add_library(mpmc_testing SHARED
+    src/mpmc.c
+    src/mpmc_shm.c
+  )
+  set_target_properties(mpmc_testing PROPERTIES
+    OUTPUT_NAME mpmc_testing
+    VERSION ${PROJECT_VERSION}
+    SOVERSION 1
+    INTERPROCEDURAL_OPTIMIZATION FALSE
+  )
+  target_include_directories(mpmc_testing PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests
+  )
+  target_compile_features(mpmc_testing PRIVATE c_std_11)
+  target_link_libraries(mpmc_testing PRIVATE Threads::Threads)
+  target_compile_definitions(mpmc_testing PRIVATE MPMC_SHM_TESTING=1)
+  target_compile_options(mpmc_testing PRIVATE
+    $<$<CONFIG:Release>:-O3>
+    -Wall
+    -Wextra
+    -Wpedantic
+  )
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    target_compile_options(mpmc_testing PRIVATE -mcx16)
+  endif()
+  if(MPMC_LOCKFREE_LIBATOMIC OR MPMC_GCC_X86_ATOMIC)
+    target_link_libraries(mpmc_testing PRIVATE atomic)
+  endif()
+endif()
+
 # 16-byte lock-free compare-exchange on x86-64 needs cmpxchg16b, which some
 # toolchains gate behind -mcx16.  The option is also INTERFACE because the
 # optional inline header compiles the same cell operations in the consumer's
@@ -327,6 +363,40 @@ if(MPMC_TSAN)
 endif()
 add_test(NAME shm_lifecycle_stress COMMAND mpmc_test_shm_lifecycle_stress)
 
+# LSE fail-closed seam: build the real C translation units for arm64 with
+# LSE target flags and force the runtime query to report unavailable.  This
+# runs on ordinary LSE-capable CI runners, not on non-LSE hardware.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  add_executable(mpmc_test_lse_gate
+    tests/test_lse_gate.c
+    src/mpmc.c
+    src/mpmc_shm.c)
+  target_include_directories(mpmc_test_lse_gate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_features(mpmc_test_lse_gate PRIVATE c_std_11)
+  target_compile_definitions(mpmc_test_lse_gate PRIVATE
+    MPMC_TEST_LSE_UNAVAILABLE=1)
+  target_compile_options(mpmc_test_lse_gate PRIVATE
+    -Wall -Wextra -Wpedantic)
+  if(NOT APPLE)
+    target_compile_options(mpmc_test_lse_gate PRIVATE
+      -march=armv8.1-a+lse)
+  endif()
+  target_link_libraries(mpmc_test_lse_gate PRIVATE Threads::Threads)
+  if(MPMC_SANITIZE)
+    target_compile_options(mpmc_test_lse_gate PRIVATE
+      -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(mpmc_test_lse_gate PRIVATE
+      -fsanitize=address,undefined)
+  endif()
+  if(MPMC_TSAN)
+    target_compile_options(mpmc_test_lse_gate PRIVATE
+      -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(mpmc_test_lse_gate PRIVATE -fsanitize=thread)
+  endif()
+  add_test(NAME lse_gate COMMAND mpmc_test_lse_gate)
+endif()
+
 add_executable(mpmc_test_kernel_trace tests/test_kernel_trace.c)
 target_link_libraries(mpmc_test_kernel_trace PRIVATE mpmc)
 add_test(NAME kernel_trace
@@ -351,6 +421,9 @@ set(MPMC_TEST_NAMES
 foreach(fuzz_id RANGE 1 6)
   list(APPEND MPMC_TEST_NAMES kernel_trace_fuzz_${fuzz_id})
 endforeach()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  list(APPEND MPMC_TEST_NAMES lse_gate)
+endif()
 set_tests_properties(${MPMC_TEST_NAMES} PROPERTIES TIMEOUT 300)
 
 # Artifact audit for the shipped shared-memory object.  The script compiles
