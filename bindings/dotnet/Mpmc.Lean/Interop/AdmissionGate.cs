@@ -62,6 +62,19 @@ internal sealed class AdmissionGate
         }
     }
 
+    internal long Inflight
+    {
+        get
+        {
+            long total = 0;
+            for (int i = 0; i < _inflight.Length; i += Stride)
+            {
+                total += Interlocked.Read(ref _inflight[i]);
+            }
+            return total;
+        }
+    }
+
     internal void Close()
     {
         Interlocked.Exchange(ref _closing, 1);

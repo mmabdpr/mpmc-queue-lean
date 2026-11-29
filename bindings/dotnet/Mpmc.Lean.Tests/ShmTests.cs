@@ -398,6 +398,8 @@ public sealed class ShmTests
         try
         {
             using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+            Assert.True(channel.TrySend([10]).IsPublished);
+            Assert.True(channel.TrySend([11]).IsPublished);
             using var session = channel.CreateReservationSession();
             Exception? failure = RunWithDisposeHook(
                 "reservation-acquired",
@@ -405,15 +407,21 @@ public sealed class ShmTests
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
             Assert.False(session.IsReserved);
+            Assert.Equal(0, channel.Gate.Inflight);
 
             ReservationSession[] reservations = new ReservationSession[4];
             try
             {
+                int available = 0;
                 for (int i = 0; i < reservations.Length; i++)
                 {
                     reservations[i] = channel.CreateReservationSession();
-                    Assert.Equal(ShmSendStatus.Ok, reservations[i].TryReserve());
+                    if (reservations[i].TryReserve() == ShmSendStatus.Ok)
+                    {
+                        available++;
+                    }
                 }
+                Assert.Equal(2, available);
             }
             finally
             {
@@ -422,6 +430,9 @@ public sealed class ShmTests
                     reservation?.Dispose();
                 }
             }
+            byte[] destination = new byte[channel.SlotSize];
+            Assert.True(channel.TryReceive(destination, out _).IsDelivered);
+            Assert.True(channel.TryReceive(destination, out _).IsDelivered);
         }
         finally
         {
@@ -436,23 +447,29 @@ public sealed class ShmTests
         try
         {
             using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+            Assert.True(channel.TrySend([10]).IsPublished);
+            Assert.True(channel.TrySend([11]).IsPublished);
             using var session = channel.CreateReservationSession();
             Exception? failure = RunWithDisposeHook(
                 "before-reservation-held",
                 () => session.TryReserve(),
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
+            Assert.Equal(0, channel.Gate.Inflight);
 
             ReservationSession[] reservations = new ReservationSession[4];
             try
             {
+                int available = 0;
                 for (int i = 0; i < reservations.Length; i++)
                 {
                     reservations[i] = channel.CreateReservationSession();
-                    Assert.Equal(ShmSendStatus.Ok, reservations[i].TryReserve());
+                    if (reservations[i].TryReserve() == ShmSendStatus.Ok)
+                    {
+                        available++;
+                    }
                 }
-                using var overflow = channel.CreateReservationSession();
-                Assert.Equal(ShmSendStatus.NoBuffer, overflow.TryReserve());
+                Assert.Equal(2, available);
             }
             finally
             {
@@ -461,6 +478,9 @@ public sealed class ShmTests
                     reservation?.Dispose();
                 }
             }
+            byte[] destination = new byte[channel.SlotSize];
+            Assert.True(channel.TryReceive(destination, out _).IsDelivered);
+            Assert.True(channel.TryReceive(destination, out _).IsDelivered);
         }
         finally
         {
@@ -476,19 +496,26 @@ public sealed class ShmTests
         {
             using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
             Assert.True(channel.TrySend([1]).IsPublished);
+            Assert.True(channel.TrySend([6]).IsPublished);
             using var session = channel.CreateReceiveSession();
             Exception? failure = RunWithDisposeHook(
                 "before-receive-held",
                 () => session.TryReceive(),
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
+            Assert.Equal(0, channel.Gate.Inflight);
 
-            Assert.True(channel.TrySend([2]).IsPublished);
+            int sent = 0;
+            while (channel.TrySend([2]).IsPublished)
+            {
+                sent++;
+            }
+            Assert.Equal(3, sent);
             byte[] destination = new byte[channel.SlotSize];
             var received = channel.TryReceive(destination, out int length);
             Assert.True(received.IsDelivered);
             Assert.Equal(1, length);
-            Assert.Equal(2, destination[0]);
+            Assert.Equal(6, destination[0]);
         }
         finally
         {
@@ -504,6 +531,7 @@ public sealed class ShmTests
         {
             using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
             Assert.True(channel.TrySend([7]).IsPublished);
+            Assert.True(channel.TrySend([6]).IsPublished);
             using var session = channel.CreateReceiveSession();
             Exception? failure = RunWithDisposeHook(
                 "receive-acquired",
@@ -511,14 +539,18 @@ public sealed class ShmTests
                 session.Dispose);
             Assert.IsType<ObjectDisposedException>(failure);
             Assert.False(session.HasMessage);
+            Assert.Equal(0, channel.Gate.Inflight);
 
             byte[] destination = new byte[channel.SlotSize];
-            Assert.False(channel.TryReceive(destination, out _).IsDelivered);
-            Assert.True(channel.TrySend([8]).IsPublished);
-            var received = channel.TryReceive(destination, out int length);
-            Assert.True(received.IsDelivered);
+            int sent = 0;
+            while (channel.TrySend([8]).IsPublished)
+            {
+                sent++;
+            }
+            Assert.Equal(3, sent);
+            Assert.True(channel.TryReceive(destination, out int length).IsDelivered);
             Assert.Equal(1, length);
-            Assert.Equal(8, destination[0]);
+            Assert.Equal(6, destination[0]);
         }
         finally
         {

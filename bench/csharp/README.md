@@ -17,5 +17,5 @@ host, compiler, and date with any quoted number.
 
 A "pair" is one push and one pop, and each call receives its own gate
 admission or AddRef/Release pair, matching the public API.  The gate is
-retained on the recorded 1.09x/1.99x margin; a ratio near 1 would favor the
+retained on the recorded 1.09x/2.05x margin; a ratio near 1 would favor the
 simpler baseline.
