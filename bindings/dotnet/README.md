@@ -46,8 +46,8 @@ managed project. The release workflow does not yet automate that aggregation.
 The packaged Linux arm64 asset is the LSE build; a baseline source build is not
 packaged.
 
-The production package smoke test must run in its own process because the
-resolver never unloads a library:
+A source-tree native smoke can run in its own process because the resolver
+never unloads a library:
 
 ```sh
 MPMC_LIBRARY_PATH=/abs/path/to/production/libmpmc.dylib \
@@ -55,13 +55,17 @@ MPMC_LIBRARY_PATH=/abs/path/to/production/libmpmc.dylib \
   -c Release
 ```
 
+The packed-package smoke is `tools/package_smoke.sh`; it packs the host RID,
+restores the `.nupkg` into a clean consumer with an isolated NuGet cache, and
+runs without `MPMC_LIBRARY_PATH`.
+
 ## Layout
 
 ```text
 Mpmc.Lean/                  public safe API and interop
 Mpmc.Lean.Tests/            xUnit tests and process harness driver
 Mpmc.Lean.ProcessHarness/   child-process producer/consumer
-Mpmc.Lean.PackageConsumer/  production native-asset smoke test
+Mpmc.Lean.PackageConsumer/  source-tree native-asset smoke
 ```
 
 No source file copies the C kernel; CMake remains the native build.
