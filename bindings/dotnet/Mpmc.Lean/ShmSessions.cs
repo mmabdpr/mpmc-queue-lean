@@ -114,7 +114,7 @@ public sealed class ReservationSession : IDisposable
             int state = SessionWord.State(Volatile.Read(ref _word));
             return state is SessionWord.Held or SessionWord.InCallback
                 or SessionWord.Publishing or SessionWord.Cancelling
-                or SessionWord.Releasing or SessionWord.Disposing;
+                or SessionWord.Disposing;
         }
     }
 

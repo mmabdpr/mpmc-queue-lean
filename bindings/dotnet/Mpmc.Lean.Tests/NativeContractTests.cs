@@ -28,11 +28,36 @@ public sealed class NativeContractTests
         ulong atomic = ShmNative.AtomicAbi;
         Assert.NotEqual(0UL, atomic);
         Assert.Equal(0UL, atomic & (atomic - 1));
-        if (OperatingSystem.IsMacOS() || (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64))
+        ulong? expected = ExpectedAtomicAbi();
+        if (expected is not null)
         {
-            // The test native build uses the shipped LSE arm64 backend.
-            Assert.Equal(1UL << 2, atomic);
+            Assert.Equal(expected.Value, atomic);
         }
+    }
+
+    private static ulong? ExpectedAtomicAbi()
+    {
+        string? configured = Environment.GetEnvironmentVariable("MPMC_EXPECT_ATOMIC_ABI");
+        if (!string.IsNullOrEmpty(configured))
+        {
+            Assert.True(ulong.TryParse(configured, out ulong explicitValue),
+                "MPMC_EXPECT_ATOMIC_ABI must be a decimal integer");
+            return explicitValue;
+        }
+
+        if (OperatingSystem.IsLinux() &&
+            RuntimeInformation.ProcessArchitecture == Architecture.X64)
+        {
+            return 1UL << 1;
+        }
+        if (OperatingSystem.IsMacOS() ||
+            (OperatingSystem.IsLinux() &&
+             RuntimeInformation.ProcessArchitecture == Architecture.Arm64))
+        {
+            // The default source build uses the shipped LSE arm64 backend.
+            return 1UL << 2;
+        }
+        return null;
     }
 
     [Fact]

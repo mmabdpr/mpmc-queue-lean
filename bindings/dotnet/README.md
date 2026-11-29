@@ -39,9 +39,12 @@ dotnet pack bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj -c Release \
   -o .bench/csharp-pack/out
 ```
 
-Release packaging builds the three supported RIDs on their own OS/architectures
-and aggregates the `runtimes/<rid>/native` assets. The packaged Linux arm64
-asset is the LSE build; a baseline source build is not packaged.
+Release aggregation of the three supported RID assets is manual today: build
+`tools/pack_csharp.sh` on each target host, merge the
+`runtimes/<rid>/native` directories under one `MpmcNativeRoot`, then pack the
+managed project. The release workflow does not yet automate that aggregation.
+The packaged Linux arm64 asset is the LSE build; a baseline source build is not
+packaged.
 
 The production package smoke test must run in its own process because the
 resolver never unloads a library:

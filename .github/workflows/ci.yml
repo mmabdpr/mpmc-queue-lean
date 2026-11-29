@@ -194,10 +194,24 @@ jobs:
         include:
           - name: Linux x64
             os: ubuntu-24.04
+            arch_flags: ''
+            expect_atomic: '2'
+            package: true
           - name: Linux arm64 LSE
             os: ubuntu-24.04-arm
+            arch_flags: ''
+            expect_atomic: '4'
+            package: true
+          - name: Linux arm64 baseline
+            os: ubuntu-24.04-arm
+            arch_flags: '-march=armv8-a'
+            expect_atomic: '8'
+            package: false
           - name: macOS arm64
             os: macos-15
+            arch_flags: ''
+            expect_atomic: '4'
+            package: true
     env:
       CC: clang
       MPMC_JOBS: 4
@@ -212,9 +226,13 @@ jobs:
           dotnet-version: '11.0.x'
 
       - name: Build and test
+        env:
+          MPMC_ARCH_FLAGS: ${{ matrix.arch_flags }}
+          MPMC_EXPECT_ATOMIC_ABI: ${{ matrix.expect_atomic }}
         run: tools/test_csharp.sh
 
       - name: Production package smoke
+        if: matrix.package
         run: tools/package_smoke.sh
 
   c:

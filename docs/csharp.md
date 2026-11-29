@@ -181,3 +181,22 @@ and resolver are likewise tested, not proved. See
 
 The baseline non-LSE arm64 backend remains experimental and makes no
 lock-freedom claim; the packaged LSE asset is for LSE-capable CPUs.
+
+### Admission-gate measurement
+
+`bench/csharp` compares the striped admission gate with a per-operation
+`SafeHandle.DangerousAddRef` baseline on the same native queue: one push and
+one pop per sample, with the gate/AddRef work as the only difference.
+
+Run on 2026-11-28 on a MacBook Pro M3 Max (macOS 27.2.1), Apple Clang 21.0.0,
+.NET SDK 11.0.100, Release build. Medians of three samples per mode:
+
+| Threads | Gate ops/s | AddRef ops/s | Ratio |
+| ---: | ---: | ---: | ---: |
+| 1 | 32.86 M | 32.64 M | 1.01x |
+| 4 | 6.27 M | 4.84 M | 1.30x |
+
+The gate is effectively neutral uncontended and materially faster under the
+four-thread contention that motivated it. These are host-specific absolute
+numbers; the reproducible command is `tools/bench_csharp.sh`. The gate retains
+the deferred-close lifetime design.

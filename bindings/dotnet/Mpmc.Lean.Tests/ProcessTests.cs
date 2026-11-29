@@ -204,6 +204,7 @@ public sealed class ProcessTests
         string name = TestEnvironment.NewChannelName("cs-recover");
         try
         {
+            // 2 = MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN; 100 is the harness base.
             using Process child = StartHarness("crash-create", name, "2");
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
             Assert.Equal(102, child.ExitCode);
@@ -223,6 +224,7 @@ public sealed class ProcessTests
         string name = TestEnvironment.NewChannelName("cs-corrupt");
         try
         {
+            // 5 = MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT.
             using Process child = StartHarness("crash-create", name, "5");
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
             Assert.Equal(105, child.ExitCode);

@@ -1,6 +1,6 @@
 # C# bindings design
 
-Status: design for review. This document defines the .NET 11 / C# 15 binding
+Status: implemented and reviewed; see `docs/csharp.md` for the user guide. This document defines the .NET 11 / C# 15 binding
 for every public feature of `mpmc-lean`: the in-process bounded MPMC queue and
 the same-machine shared-memory channel.
 
@@ -1064,15 +1064,16 @@ The managed wrapper must not turn the native hot path into an allocation path.
 - No `SafeHandle.DangerousAddRef` per call; no `SuppressGCTransition` until a
   measured gate; no `Span`/array allocations in the wrapper.
 
-The C++ benchmark remains the authoritative shared-memory benchmark. A tracked
-managed benchmark (`bench/csharp`) measures the admission gate against
-per-call `DangerousAddRef`, P/Invoke overhead, and zero-copy callbacks under
-1/4-thread producer/consumer contention. The design-spike numbers are not an
-acceptance criterion; the benchmark result and the exact SDK/runtime/host are
-recorded in `docs/csharp.md`. If the custom gate does not measure a material
-advantage, the simpler per-call AddRef baseline wins; the session finalizer
-argument must then be restated around that lifetime mechanism because the
-gate-count lifetime assumption no longer applies.
+The C++ benchmark remains the authoritative shared-memory benchmark. The
+tracked managed benchmark (`bench/csharp`) measures the admission gate against
+per-call `DangerousAddRef` on the same native queue under 1/4-thread
+contention. On 2026-11-28 (MacBook Pro M3 Max, macOS 27.2.1, Apple Clang
+21.0.0, .NET 11.0.100, Release, three samples) the gate measured 32.86 M
+ops/s versus 32.64 M at one thread (1.01x) and 6.27 M versus 4.84 M at four
+threads (1.30x). The gate is retained: it is neutral uncontended and
+materially faster under the contention it exists for. The exact command and
+caveats are in `docs/csharp.md`; the benchmark remains tracked so a future
+change can re-open the AddRef alternative.
 
 ## 7. Packaging and release
 

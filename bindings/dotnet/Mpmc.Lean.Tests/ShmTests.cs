@@ -264,16 +264,82 @@ public sealed class ShmTests
     }
 
     [Fact]
+    public void HeldSessionSurvivesForcedGc()
+    {
+        string name = TestEnvironment.NewChannelName("cs-gc");
+        try
+        {
+            using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+            using var session = channel.CreateReservationSession();
+            Assert.Equal(ShmSendStatus.Ok, session.TryReserve());
+            for (int i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            Assert.True(session.IsReserved);
+            Assert.True(session.Cancel().IsCanceled);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void AbandonedSessionAndChannelFinalizeWithoutUseAfterFree()
+    {
+        for (int round = 0; round < 3; round++)
+        {
+            string name = TestEnvironment.NewChannelName("cs-finalize");
+            try
+            {
+                using var survivor = ShmChannel.Connect(
+                    name,
+                    new ShmOptions(4, 8, ShmPeers.SameUid));
+                WeakReference session = AbandonSessionAndChannel(name);
+                for (int i = 0; i < 3; i++)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                }
+                Assert.False(session.IsAlive);
+
+                ReservationSession[] reservations = new ReservationSession[4];
+                try
+                {
+                    for (int i = 0; i < reservations.Length; i++)
+                    {
+                        reservations[i] = survivor.CreateReservationSession();
+                        Assert.Equal(ShmSendStatus.Ok, reservations[i].TryReserve());
+                    }
+                }
+                finally
+                {
+                    foreach (ReservationSession reservation in reservations)
+                    {
+                        reservation?.Dispose();
+                    }
+                }
+            }
+            finally
+            {
+                _ = ShmChannel.Remove(name);
+            }
+        }
+    }
+
+    [Fact]
     public async Task QueueDisposeRacesEntrantsSafely()
     {
         using var queue = new MpmcQueue(64);
         Task[] tasks = Enumerable.Range(0, 16).Select(unused => Task.Run(() =>
         {
-            for (int i = 0; i < 10_000; i++)
+            while (true)
             {
                 try
                 {
-                    _ = queue.TryPush((ulong)i);
+                    _ = queue.TryPush(1);
                     _ = queue.TryPop(out _);
                 }
                 catch (ObjectDisposedException)
@@ -282,7 +348,7 @@ public sealed class ShmTests
                 }
             }
         })).ToArray();
-        await Task.Delay(1);
+        await Task.Delay(10);
         queue.Dispose();
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
@@ -540,6 +606,15 @@ public sealed class ShmTests
         {
             _ = ShmChannel.Remove(name);
         }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference AbandonSessionAndChannel(string name)
+    {
+        var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        var session = channel.CreateReservationSession();
+        Assert.Equal(ShmSendStatus.Ok, session.TryReserve());
+        return new WeakReference(session);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

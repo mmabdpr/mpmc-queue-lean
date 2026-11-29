@@ -31,11 +31,12 @@ if [[ ! -f "$native" ]]; then
   exit 1
 fi
 
-if strings "$native" | grep -q 'MPMC_SHM_TEST'; then
+strings_output="$(strings "$native")"
+if grep -q 'MPMC_SHM_TEST' <<<"$strings_output"; then
   echo "production native asset contains test-hook strings" >&2
   exit 1
 fi
-if strings "$native" | grep -q 'MPMC_SHM_TEST_ANCHOR_DIR'; then
+if grep -q 'MPMC_SHM_TEST_ANCHOR_DIR' <<<"$strings_output"; then
   echo "production native asset contains the anchor override" >&2
   exit 1
 fi
@@ -58,37 +59,51 @@ if [[ "$(wc -l <<<"$exports" | tr -d ' ')" != "21" ]]; then
   echo "$exports" >&2
   exit 1
 fi
-if "${nm_cmd[@]}" | grep -q 'mpmc_shm_test_'; then
+if grep -q '^mpmc_shm_test_' <<<"$exports"; then
   echo "production native asset exports test hooks" >&2
   exit 1
 fi
 
 abi_probe="$package_root/abi-probe"
 cat > "$abi_probe.c" <<'EOF'
+#include <dlfcn.h>
 #include <stdio.h>
-#include "mpmc/shm.h"
-int main(void) {
-  printf("%u %llu\n", (unsigned)mpmc_shm_kernel_abi(),
-         (unsigned long long)mpmc_shm_atomic_abi());
-  return (mpmc_shm_kernel_abi() >> 28) == 1 ? 0 : 1;
+
+typedef unsigned int (*abi32_fn)(void);
+typedef unsigned long long (*abi64_fn)(void);
+
+int main(int argc, char **argv) {
+  if (argc != 2) {
+    fprintf(stderr, "usage: abi-probe <libmpmc>\n");
+    return 2;
+  }
+  void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+  if (library == NULL) {
+    fprintf(stderr, "dlopen failed: %s\n", dlerror());
+    return 2;
+  }
+  abi32_fn kernel = (abi32_fn)dlsym(library, "mpmc_shm_kernel_abi");
+  abi64_fn atomic = (abi64_fn)dlsym(library, "mpmc_shm_atomic_abi");
+  if (kernel == NULL || atomic == NULL) {
+    fprintf(stderr, "required ABI symbols are missing\n");
+    return 2;
+  }
+  unsigned int k = kernel();
+  printf("%u %llu\n", k, atomic());
+  return (k >> 28) == 1 ? 0 : 1;
 }
 EOF
 probe_bin="$package_root/abi-probe.bin"
 link_flags=()
-if [[ "$(uname -s)" == "Darwin" ]]; then
-  link_flags+=("-Wl,-rpath,$package_root/runtimes/$rid/native")
+if [[ "$(uname -s)" == "Linux" ]]; then
+  link_flags+=("-ldl")
 fi
-"${CC:-cc}" -std=c11 -I"$root/include" "$abi_probe.c" \
-  -L"$package_root/runtimes/$rid/native" "${link_flags[@]}" -lmpmc -o "$probe_bin"
-if [[ "$(uname -s)" == "Darwin" ]]; then
-  install_name_tool -change @rpath/libmpmc.1.dylib @rpath/libmpmc.dylib "$probe_bin"
-fi
+"${CC:-cc}" -std=c11 "$abi_probe.c" "${link_flags[@]}" -o "$probe_bin"
 case "$rid" in
   linux-x64) expected_atomic=2 ;;
   *) expected_atomic=4 ;;
 esac
-abi_output="$(LD_LIBRARY_PATH="$package_root/runtimes/$rid/native" \
-  DYLD_LIBRARY_PATH="$package_root/runtimes/$rid/native" "$probe_bin")"
+abi_output="$("$probe_bin" "$native")"
 if [[ "$abi_output" != *" $expected_atomic" ]]; then
   echo "unexpected native ABI probe output: $abi_output (expected atomic $expected_atomic)" >&2
   exit 1
@@ -104,8 +119,10 @@ if [[ "$(uname -s)" == "Linux" ]]; then
 fi
 
 consumer="$root/build-csharp/package-consumer"
-rm -rf "$consumer"
-mkdir -p "$consumer"
+nuget_cache="$root/build-csharp/nuget-packages/package-smoke"
+rm -rf "$consumer" "$nuget_cache"
+mkdir -p "$consumer" "$nuget_cache"
+export NUGET_PACKAGES="$nuget_cache"
 cat > "$consumer/NuGet.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>

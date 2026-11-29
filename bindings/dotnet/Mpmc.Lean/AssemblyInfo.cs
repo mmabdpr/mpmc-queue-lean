@@ -4,3 +4,4 @@
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("Mpmc.Lean.Tests")]
+[assembly: InternalsVisibleTo("Mpmc.Lean.Benchmarks")]

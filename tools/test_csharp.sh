@@ -36,9 +36,7 @@ fi
 if [[ -n "${CXX:-}" ]]; then
   cmake_args+=("-DCMAKE_CXX_COMPILER=$CXX")
 fi
-if [[ -n "$arch_flags" ]]; then
-  cmake_args+=("-DCMAKE_C_FLAGS=$arch_flags")
-fi
+cmake_args+=("-DCMAKE_C_FLAGS=${arch_flags:-}")
 
 cmake "${cmake_args[@]}"
 cmake --build "$build_dir" --target mpmc_testing -j "${MPMC_JOBS:-4}"
@@ -61,6 +59,23 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 export MPMC_LIBRARY_PATH="$native_lib"
 export MPMC_SHM_TEST_ANCHOR_DIR="$anchor_dir"
+
+if [[ -z "${MPMC_EXPECT_ATOMIC_ABI:-}" ]]; then
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) MPMC_EXPECT_ATOMIC_ABI=4 ;;
+    Linux:x86_64|Linux:amd64) MPMC_EXPECT_ATOMIC_ABI=2 ;;
+    Linux:aarch64|Linux:arm64)
+      if [[ "$arch_flags" == *"armv8-a"* && "$arch_flags" != *"armv8.1"* ]]; then
+        MPMC_EXPECT_ATOMIC_ABI=8
+      else
+        MPMC_EXPECT_ATOMIC_ABI=4
+      fi
+      ;;
+  esac
+fi
+if [[ -n "${MPMC_EXPECT_ATOMIC_ABI:-}" ]]; then
+  export MPMC_EXPECT_ATOMIC_ABI
+fi
 
 "${DOTNET:-dotnet}" build \
   "$root/bindings/dotnet/Mpmc.Lean.slnx" \

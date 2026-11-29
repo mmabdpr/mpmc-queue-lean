@@ -25,6 +25,8 @@ target/
 bindings/dotnet/**/bin/
 bindings/dotnet/**/obj/
 bindings/dotnet/**/TestResults/
+bench/csharp/bin/
+bench/csharp/obj/
 build-csharp/
 build-dotnet/
 .csharp-anchor/
