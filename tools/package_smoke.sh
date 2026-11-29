@@ -98,7 +98,7 @@ link_flags=()
 if [[ "$(uname -s)" == "Linux" ]]; then
   link_flags+=("-ldl")
 fi
-"${CC:-cc}" -std=c11 "$abi_probe.c" "${link_flags[@]}" -o "$probe_bin"
+"${CC:-cc}" -std=c11 "$abi_probe.c" ${link_flags[@]+"${link_flags[@]}"} -o "$probe_bin"
 case "$rid" in
   linux-x64) expected_atomic=2 ;;
   *) expected_atomic=4 ;;

@@ -417,9 +417,9 @@ borrowing plus move-only ownership. C# has neither:
 - A `SafeHandle.DangerousAddRef`/`Release` pair per hot call was measured in a
   preliminary Apple M3 Max design spike at roughly 5-6 ns uncontended, but
   about 286-296 ns per operation per thread with four threads on one handle.
-  This is design-spike evidence, not a committed benchmark; the implementation
-  must reproduce it with a tracked managed benchmark before the admission gate
-  is accepted over per-call AddRef.
+  The committed `bench/csharp` comparison (medians of three samples) measured
+  1.09x at one thread and 1.99x with four threads; see §6 and
+  `docs/csharp.md`.
 
 Therefore the public fast path does not expose an owning span or a token.
 
@@ -1065,13 +1065,13 @@ The managed wrapper must not turn the native hot path into an allocation path.
   measured gate; no `Span`/array allocations in the wrapper.
 
 The C++ benchmark remains the authoritative shared-memory benchmark. The
-tracked managed benchmark (`bench/csharp`) measures the admission gate against
-per-call `DangerousAddRef` on the same native queue under 1/4-thread
-contention. On 2026-11-28 (MacBook Pro M3 Max, macOS 27.2.1, Apple Clang
-21.0.0, .NET 11.0.100, Release, three samples) the gate measured 32.86 M
-ops/s versus 32.64 M at one thread (1.01x) and 6.27 M versus 4.84 M at four
-threads (1.30x). The gate is retained: it is neutral uncontended and
-materially faster under the contention it exists for. The exact command and
+tracked managed benchmark (`bench/csharp`) protects every native call
+separately with the admission gate or per-call `DangerousAddRef`, matching the
+public API. On 2026-11-28 (MacBook Pro M3 Max, macOS 27.2.1, Apple Clang
+21.0.0, .NET 11.0.100, Release, three samples) gate versus AddRef measured
+65.88 M versus 60.56 M push/pop pairs per second at one thread (1.09x) and
+12.36 M versus 6.22 M at four threads (1.99x); see `docs/csharp.md` for
+ranges. The gate is retained on that measured margin. The exact command and
 caveats are in `docs/csharp.md`; the benchmark remains tracked so a future
 change can re-open the AddRef alternative.
 
@@ -1134,11 +1134,10 @@ cannot revoke an escaped span; the callback API is the sound surface.
 
 ### Per-call `SafeHandle.DangerousAddRef`
 
-Rejected for the hot path based on a preliminary design-spike measurement of
-multi-thread contention. A tracked managed benchmark must confirm the result
-before the custom gate is accepted; otherwise this simpler baseline is used.
-A `SafeHandle` still owns the handle and provides finalization; the striped
-gate provides cheap admission and deferred close.
+Rejected for the hot path based on the committed `bench/csharp` comparison:
+the gate measured 1.09x at one thread and 1.99x at four threads. A
+`SafeHandle` still owns the handle and provides finalization; the striped gate
+provides cheap admission and deferred close.
 
 ### `Memory<byte>` / `ReadOnlyMemory<byte>` zero-copy messages
 

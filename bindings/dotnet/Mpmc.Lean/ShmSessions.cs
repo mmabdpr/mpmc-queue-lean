@@ -26,6 +26,9 @@ internal static class SessionWord
     internal const int Request = 0x100;
     internal const int Mask = 0xFF;
 
+    // Test-only deterministic state seam. Null in production.
+    internal static Action<int>? TestStateChanged;
+
     internal static int State(int word) => word & Mask;
 
     internal static bool Requested(int word) => (word & Request) != 0;
@@ -42,6 +45,7 @@ internal static class SessionWord
             int desired = next | (current & Request);
             if (Interlocked.CompareExchange(ref word, desired, current) == current)
             {
+                TestStateChanged?.Invoke(desired);
                 return true;
             }
         }
@@ -60,6 +64,7 @@ internal static class SessionWord
             int desired = nextState | (current & Request);
             if (Interlocked.CompareExchange(ref word, desired, current) == current)
             {
+                TestStateChanged?.Invoke(desired);
                 return nextState == Disposed;
             }
         }
@@ -76,6 +81,7 @@ internal static class SessionWord
             }
             if (Interlocked.CompareExchange(ref word, Held, current) == current)
             {
+                TestStateChanged?.Invoke(Held);
                 return true;
             }
         }

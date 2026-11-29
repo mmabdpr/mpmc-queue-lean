@@ -15,5 +15,7 @@ samples per mode after a one-second warmup.  It prints CSV with the median,
 minimum, maximum, and sample count.  Results are host-specific; record the
 host, compiler, and date with any quoted number.
 
-The gate is retained only if it is materially faster under contention.  A
-ratio near 1 means the simpler AddRef baseline should replace it.
+A "pair" is one push and one pop, and each call receives its own gate
+admission or AddRef/Release pair, matching the public API.  The gate is
+retained on the recorded 1.09x/1.99x margin; a ratio near 1 would favor the
+simpler baseline.

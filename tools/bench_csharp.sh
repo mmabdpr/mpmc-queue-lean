@@ -35,4 +35,5 @@ fi
 export MPMC_LIBRARY_PATH="$native"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
-"${DOTNET:-dotnet}" run --project "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" -c Release
+"${DOTNET:-dotnet}" build "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" -c Release -warnaserror
+"${DOTNET:-dotnet}" run --project "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" -c Release --no-build

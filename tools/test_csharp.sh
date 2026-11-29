@@ -62,7 +62,13 @@ export MPMC_SHM_TEST_ANCHOR_DIR="$anchor_dir"
 
 if [[ -z "${MPMC_EXPECT_ATOMIC_ABI:-}" ]]; then
   case "$(uname -s):$(uname -m)" in
-    Darwin:arm64) MPMC_EXPECT_ATOMIC_ABI=4 ;;
+    Darwin:arm64)
+      if [[ "$arch_flags" == *"armv8-a"* && "$arch_flags" != *"armv8.1"* ]]; then
+        MPMC_EXPECT_ATOMIC_ABI=8
+      else
+        MPMC_EXPECT_ATOMIC_ABI=4
+      fi
+      ;;
     Linux:x86_64|Linux:amd64) MPMC_EXPECT_ATOMIC_ABI=2 ;;
     Linux:aarch64|Linux:arm64)
       if [[ "$arch_flags" == *"armv8-a"* && "$arch_flags" != *"armv8.1"* ]]; then
@@ -86,6 +92,16 @@ fi
   "$root/bindings/dotnet/Mpmc.Lean.slnx" \
   --verify-no-changes \
   --no-restore
+
+"${DOTNET:-dotnet}" format \
+  "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" \
+  --verify-no-changes \
+  --no-restore
+
+"${DOTNET:-dotnet}" build \
+  "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" \
+  -c "$configuration" \
+  -warnaserror
 
 export MPMC_HARNESS_DLL="$root/bindings/dotnet/Mpmc.Lean.ProcessHarness/bin/$configuration/net11.0/Mpmc.Lean.ProcessHarness.dll"
 

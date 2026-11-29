@@ -189,14 +189,17 @@ lock-freedom claim; the packaged LSE asset is for LSE-capable CPUs.
 one pop per sample, with the gate/AddRef work as the only difference.
 
 Run on 2026-11-28 on a MacBook Pro M3 Max (macOS 27.2.1), Apple Clang 21.0.0,
-.NET SDK 11.0.100, Release build. Medians of three samples per mode:
+.NET SDK 11.0.100, Release build. A pair is one native push and one native pop;
+each call gets its own gate admission or `DangerousAddRef`/`Release`, matching
+the public API. Values are medians of three samples, with the observed range:
 
-| Threads | Gate ops/s | AddRef ops/s | Ratio |
+| Threads | Gate pairs/s (range) | AddRef pairs/s (range) | Ratio |
 | ---: | ---: | ---: | ---: |
-| 1 | 32.86 M | 32.64 M | 1.01x |
-| 4 | 6.27 M | 4.84 M | 1.30x |
+| 1 | 65.88 M (65.73–66.12 M) | 60.56 M (60.34–60.57 M) | 1.09x |
+| 4 | 12.36 M (12.31–12.53 M) | 6.22 M (5.89–6.54 M) | 1.99x |
 
-The gate is effectively neutral uncontended and materially faster under the
-four-thread contention that motivated it. These are host-specific absolute
-numbers; the reproducible command is `tools/bench_csharp.sh`. The gate retains
-the deferred-close lifetime design.
+The measured advantage is 1.09x uncontended and 1.99x at four threads; the
+earlier design-spike figure isolated handle-refcount contention and is not
+directly comparable to this end-to-end shared-queue run. These are
+host-specific absolute numbers; the reproducible command is
+`tools/bench_csharp.sh`. The gate retains the deferred-close lifetime design.

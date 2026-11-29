@@ -287,6 +287,111 @@ public sealed class ShmTests
     }
 
     [Fact]
+    public void DisposeWhileReservationIsAcquiringEndsDisposed()
+    {
+        string name = TestEnvironment.NewChannelName("cs-reserving");
+        try
+        {
+            using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+            using var session = channel.CreateReservationSession();
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            SessionWord.TestStateChanged = word =>
+            {
+                if (SessionWord.State(word) == SessionWord.Reserving)
+                {
+                    entered.Set();
+                    release.Wait();
+                }
+            };
+            try
+            {
+                Exception? failure = null;
+                Thread thread = new(() =>
+                {
+                    try
+                    {
+                        _ = session.TryReserve();
+                    }
+                    catch (Exception error)
+                    {
+                        failure = error;
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Start();
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(20)));
+                session.Dispose();
+                release.Set();
+                Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+                Assert.IsType<ObjectDisposedException>(failure);
+                Assert.False(session.IsReserved);
+            }
+            finally
+            {
+                SessionWord.TestStateChanged = null;
+            }
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void DisposeWhileReceiveIsAcquiringEndsDisposed()
+    {
+        string name = TestEnvironment.NewChannelName("cs-receiving");
+        try
+        {
+            using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+            Assert.True(channel.TrySend([1]).IsPublished);
+            using var session = channel.CreateReceiveSession();
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            SessionWord.TestStateChanged = word =>
+            {
+                if (SessionWord.State(word) == SessionWord.Receiving)
+                {
+                    entered.Set();
+                    release.Wait();
+                }
+            };
+            try
+            {
+                Exception? failure = null;
+                Thread thread = new(() =>
+                {
+                    try
+                    {
+                        _ = session.TryReceive();
+                    }
+                    catch (Exception error)
+                    {
+                        failure = error;
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Start();
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(20)));
+                session.Dispose();
+                release.Set();
+                Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+                Assert.IsType<ObjectDisposedException>(failure);
+                Assert.False(session.HasMessage);
+            }
+            finally
+            {
+                SessionWord.TestStateChanged = null;
+            }
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
     public void AbandonedSessionAndChannelFinalizeWithoutUseAfterFree()
     {
         for (int round = 0; round < 3; round++)
@@ -330,17 +435,19 @@ public sealed class ShmTests
     }
 
     [Fact]
-    public async Task QueueDisposeRacesEntrantsSafely()
+    public void QueueDisposeRacesEntrantsSafely()
     {
         using var queue = new MpmcQueue(64);
-        Task[] tasks = Enumerable.Range(0, 16).Select(unused => Task.Run(() =>
+        using var start = new ManualResetEventSlim();
+        Thread[] threads = Enumerable.Range(0, 16).Select(unused => new Thread(() =>
         {
+            start.Wait();
             while (true)
             {
                 try
                 {
                     _ = queue.TryPush(1);
-                    _ = queue.TryPop(out _);
+                    _ = queue.TryPop(out ulong _);
                 }
                 catch (ObjectDisposedException)
                 {
@@ -348,9 +455,19 @@ public sealed class ShmTests
                 }
             }
         })).ToArray();
-        await Task.Delay(10);
+        foreach (Thread thread in threads)
+        {
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        start.Set();
+        Thread.Sleep(20);
         queue.Dispose();
-        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20));
+        foreach (Thread thread in threads)
+        {
+            Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+        }
         Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
     }
 

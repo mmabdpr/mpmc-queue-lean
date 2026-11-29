@@ -24,6 +24,9 @@ internal sealed class AdmissionGate
     private int _closing;
     private int _closed;
 
+    // Test-only deterministic interleaving seam. Null in production.
+    internal static Action? TestAfterIncrement;
+
     internal AdmissionGate(Action close)
     {
         _close = close;
@@ -41,6 +44,7 @@ internal sealed class AdmissionGate
     {
         int stripe = Stripe() & _mask;
         Interlocked.Increment(ref _inflight[stripe * Stride]);
+        TestAfterIncrement?.Invoke();
         if (Volatile.Read(ref _closing) != 0)
         {
             Exit(stripe);
