@@ -228,8 +228,10 @@ message is published. `try_send` always copies once and is non-blocking.
 A channel is ephemeral across a gap with no live handles. The last clean
 `Drop` attempts to unlink the object; the next `connect` reclaims a crashed
 object when its ownership prefix authenticates. `Channel::recover(name)` is the
-explicit call for a creator that died before that prefix commit; it never
-removes an authenticated generation. `Channel::remove(name)` marks
+explicit call for a creator that died after publishing the object-bound
+witness but before the prefix commit; it requires the matching `.live`/anchor
+nonces and name hash and never removes an authenticated generation. A death
+before that witness requires manual cleanup. `Channel::remove(name)` marks
 retirement; it also unlinks when no live handle remains. A missing name is
 treated as success.
 
