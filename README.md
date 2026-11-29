@@ -57,6 +57,20 @@ q.push(42).expect("space");
 assert_eq!(q.pop(), Some(42));
 ```
 
+C# 15 / .NET 11 uses the safe `Mpmc.Lean` package:
+
+```csharp
+using Mpmc.Lean;
+
+using var q = new MpmcQueue(4096);
+if (q.TryPush(42) && q.TryPop(out ulong value)) {
+  // value == 42
+}
+```
+
+The C# package also wraps the shared-memory channel with zero-copy
+`TrySendWith`/`TryReceive` callbacks. See [`docs/csharp.md`](docs/csharp.md).
+
 A named shared-memory channel uses the separate C header and the compiled
 library:
 
@@ -204,6 +218,9 @@ the descriptive numbers as a release win.
 - Safe Rust crate at the repository root: `Queue` owns the C handle, implements
   `Send + Sync`, and exposes non-blocking `push`/`pop` without requiring
   `unsafe` from callers.
+- Safe C# 15 / .NET 11 package `Mpmc.Lean`: `MpmcQueue` and `ShmChannel`,
+  scoped zero-copy callbacks, copy-out receive, retained reservation/receive
+  sessions, concurrent-dispose lifetime handling, and a native resolver.
 - Named same-machine shared-memory channel: bounded MPMC FIFO of fixed-size
   slots, 2 … 2²⁴ slots, payloads up to 1 GiB, no broker or daemon.
 - Zero-copy receive and optional zero-copy send (`try_reserve`/`publish` in
@@ -229,6 +246,9 @@ the descriptive numbers as a release win.
 | Shared memory, Linux arm64 (Clang) | supported; LSE `caspal`, baseline `ldaxp`/`stlxp` |
 | Shared memory, Linux arm64 (GCC) | rejected at compile time; use `CC=clang` |
 | Shared memory, macOS arm64 | supported |
+| C# package, macOS arm64 | CI matrix |
+| C# package, Linux x86-64 | CI matrix |
+| C# package, Linux arm64 LSE | CI matrix; baseline arm64 source build is experimental |
 
 The C++ wrapper uses exceptions (`std::invalid_argument`, `std::runtime_error`);
 compile C++ with exceptions enabled. The C API does not use exceptions. The

@@ -380,6 +380,15 @@ C and C++ use the same numeric statuses (`mpmc_shm_status` /
 - A failed recycle (an exhausted free queue or a corrupt descriptor) leaks
   the slot. `publish` never makes partial data visible.
 
+## C# binding
+
+The safe `Mpmc.Lean` package wraps the in-process queue as `MpmcQueue` and the
+shared-memory channel as `ShmChannel`. Shared-memory payloads use scoped
+`Span<byte>` callbacks for zero-copy send/receive, with a copy-out receive
+overload for asynchronous consumers. Retained reservation/receive tokens are
+available through reusable session classes; the native ticket/message structs
+are never exposed. See [`csharp.md`](csharp.md).
+
 ## FFI
 
 The library exports the four queue symbols with C linkage: `libmpmc.a` by

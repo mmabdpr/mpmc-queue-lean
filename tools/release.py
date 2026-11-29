@@ -168,6 +168,19 @@ def _changelog_section(changelog: str, version: str) -> str:
     return body
 
 
+def _csharp_version(project: str) -> str:
+    matches = re.findall(
+        r"<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>",
+        project,
+    )
+    if len(matches) != 1:
+        raise ReleaseError(
+            "bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj must contain "
+            "exactly one <Version>X.Y.Z</Version>"
+        )
+    return matches[0]
+
+
 def validate_tag(tag: str) -> tuple[str, str]:
     version = _tag_version(tag)
     commit = _tag_commit(tag)
@@ -193,6 +206,18 @@ def validate_tag(tag: str) -> tuple[str, str]:
         if cargo_version != version:
             raise ReleaseError(
                 f"Cargo.toml version is {cargo_version}, expected {version}"
+            )
+    try:
+        csharp_project = _commit_file(
+            commit, "bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj"
+        )
+    except ReleaseError:
+        csharp_project = None
+    if csharp_project is not None:
+        csharp_version = _csharp_version(csharp_project)
+        if csharp_version != version:
+            raise ReleaseError(
+                f"C# package version is {csharp_version}, expected {version}"
             )
     _changelog_section(_commit_file(commit, "CHANGELOG.md"), version)
     return version, commit

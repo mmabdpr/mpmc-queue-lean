@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+// SPDX-License-Identifier: CPAL-1.0
+
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Mpmc.Lean.Interop;
+using Xunit;
+
+namespace Mpmc.Lean.Tests;
+
+public sealed class NativeContractTests
+{
+    [Fact]
+    public void InteropLayoutsMatchTheNativeAbi()
+    {
+        Assert.Equal(24, Marshal.SizeOf<ShmConfig>());
+        Assert.Equal(16, Marshal.SizeOf<ShmTicket>());
+        Assert.Equal(32, Marshal.SizeOf<ShmMessage>());
+        Assert.Equal(16, Marshal.SizeOf<ShmNonce>());
+    }
+
+    [Fact]
+    public void AbiFingerprintIsValidAndBackendIsSingleBit()
+    {
+        uint kernel = ShmNative.KernelAbi;
+        Assert.Equal(1u, kernel >> 28);
+        Assert.True(ShmNative.KernelAbi64 != 0);
+        ulong atomic = ShmNative.AtomicAbi;
+        Assert.NotEqual(0UL, atomic);
+        Assert.Equal(0UL, atomic & (atomic - 1));
+        if (OperatingSystem.IsMacOS() || (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64))
+        {
+            // The test native build uses the shipped LSE arm64 backend.
+            Assert.Equal(1UL << 2, atomic);
+        }
+    }
+
+    [Fact]
+    public void PublicApiHasNoUnsafePointerOrNintSurface()
+    {
+        Assembly assembly = typeof(MpmcQueue).Assembly;
+        foreach (Type type in assembly.GetExportedTypes())
+        {
+            AssertSafeSurface(type);
+            foreach (MemberInfo member in type.GetMembers(
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static |
+                BindingFlags.DeclaredOnly))
+            {
+                Assert.False(member.Name.Contains("Unsafe", StringComparison.Ordinal));
+                if (typeof(Delegate).IsAssignableFrom(type) && member is ConstructorInfo)
+                {
+                    continue;
+                }
+                try
+                {
+                    switch (member)
+                    {
+                        case MethodInfo method:
+                            AssertSafeSurface(method.ReturnType);
+                            AssertSafeParameters(method.GetParameters());
+                            if (method.IsGenericMethodDefinition)
+                            {
+                                foreach (Type argument in method.GetGenericArguments())
+                                {
+                                    AssertSafeSurface(argument);
+                                }
+                            }
+                            break;
+                        case ConstructorInfo constructor:
+                            AssertSafeParameters(constructor.GetParameters());
+                            break;
+                        case PropertyInfo property:
+                            AssertSafeSurface(property.PropertyType);
+                            AssertSafeParameters(property.GetIndexParameters());
+                            break;
+                        case FieldInfo field:
+                            AssertSafeSurface(field.FieldType);
+                            break;
+                        case EventInfo @event:
+                            AssertSafeSurface(@event.EventHandlerType!);
+                            break;
+                    }
+                }
+                catch (Xunit.Sdk.XunitException error)
+                {
+                    throw new Xunit.Sdk.XunitException($"{type.FullName}.{member.Name}: {error.Message}");
+                }
+            }
+        }
+    }
+
+    private static void AssertSafeParameters(ParameterInfo[] parameters)
+    {
+        foreach (ParameterInfo parameter in parameters)
+        {
+            AssertSafeSurface(parameter.ParameterType);
+        }
+    }
+
+    private static void AssertSafeSurface(Type type)
+    {
+        if (type.IsByRef || type.IsArray)
+        {
+            AssertSafeSurface(type.GetElementType()!);
+            return;
+        }
+        if (type.IsGenericParameter)
+        {
+            foreach (Type constraint in type.GetGenericParameterConstraints())
+            {
+                AssertSafeSurface(constraint);
+            }
+            return;
+        }
+        if (type.IsGenericType)
+        {
+            foreach (Type argument in type.GetGenericArguments())
+            {
+                AssertSafeSurface(argument);
+            }
+        }
+
+        Assert.False(type.IsPointer, $"pointer type leaked: {type}");
+        Assert.False(type.IsFunctionPointer, $"function pointer leaked: {type}");
+        Assert.NotEqual(typeof(IntPtr), type);
+        Assert.NotEqual(typeof(UIntPtr), type);
+    }
+
+}

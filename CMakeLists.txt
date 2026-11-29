@@ -126,9 +126,6 @@ if(MPMC_BUILD_TESTS)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_compile_options(mpmc_testing PRIVATE -mcx16)
   endif()
-  if(MPMC_LOCKFREE_LIBATOMIC OR MPMC_GCC_X86_ATOMIC)
-    target_link_libraries(mpmc_testing PRIVATE atomic)
-  endif()
 endif()
 
 # 16-byte lock-free compare-exchange on x86-64 needs cmpxchg16b, which some
@@ -188,6 +185,10 @@ endif()
 if(MPMC_LOCKFREE_LIBATOMIC OR MPMC_GCC_X86_ATOMIC)
   target_link_libraries(mpmc PUBLIC atomic)
   set(MPMC_PC_LIBS "-latomic")
+endif()
+
+if(MPMC_BUILD_TESTS AND (MPMC_LOCKFREE_LIBATOMIC OR MPMC_GCC_X86_ATOMIC))
+  target_link_libraries(mpmc_testing PRIVATE atomic)
 endif()
 
 if(MPMC_BUILD_BENCH AND MPMC_ENABLE_LTO AND NOT MPMC_SANITIZE AND NOT MPMC_TSAN)

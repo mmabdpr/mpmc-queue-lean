@@ -18,7 +18,8 @@ The release workflow cannot enable this setting.
 ## Prepare
 
 1. On a `dev/<topic>` branch, update the version in `CMakeLists.txt`,
-   `lakefile.toml`, `Cargo.toml`, and `CHANGELOG.md`.
+   `lakefile.toml`, `Cargo.toml`, `bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj`,
+   and `CHANGELOG.md`.
 2. Run `cargo check --all-targets` to refresh the root `Cargo.lock`, then
    commit the manifest and lockfile together on the development branch.
 3. Push the development branch, address review findings, and wait for the
@@ -44,7 +45,7 @@ The tag starts the release workflow. It checks that:
 
 - the tag is annotated;
 - its commit is reachable from `origin/main`;
-- the CMake, Lake, crate, and changelog versions agree;
+- the CMake, Lake, crate, C# package, and changelog versions agree;
 - `CI` passed for the tagged commit.
 
 It then builds source and headers archives, checks their contents, builds and

@@ -1,0 +1,568 @@
+// Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+// SPDX-License-Identifier: CPAL-1.0
+
+using Xunit;
+
+namespace Mpmc.Lean.Tests;
+
+public sealed class ShmTests
+{
+    private static ShmOptions Options(int slots = 16, int slotSize = 64) =>
+        new(slots, slotSize, ShmPeers.SameUid);
+
+    [Fact]
+    public void CopySendAndZeroCopyReceive()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            Assert.Equal(16, channel.Capacity);
+            Assert.Equal(64, channel.SlotSize);
+            Assert.True(channel.Generation.Value != 0);
+
+            var sent = channel.TrySend([1, 2, 3, 4]);
+            Assert.True(sent.IsPublished);
+
+            var capture = new Capture();
+            var received = channel.TryReceive(
+                capture,
+                static (Capture c, ReadOnlySpan<byte> bytes) => c.Bytes = bytes.ToArray());
+            Assert.Equal(ShmReceiveStatus.Ok, received.Status);
+            Assert.True(received.IsDelivered);
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, capture.Bytes);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void ZeroCopySendEmptyMessageAndTooLarge()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options(slotSize: 8));
+            var sent = channel.TrySendWith(
+                0,
+                static (int _, Span<byte> slot) =>
+                {
+                    slot[0] = 0xAB;
+                    slot[1] = 0xCD;
+                    return ShmWriteDecision.Publish(2);
+                });
+            Assert.True(sent.IsPublished);
+
+            var capture = new Capture();
+            var received = channel.TryReceive(
+                capture,
+                static (Capture c, ReadOnlySpan<byte> bytes) => c.Bytes = bytes.ToArray());
+            Assert.Equal(ShmReceiveStatus.Ok, received.Status);
+            Assert.Equal(new byte[] { 0xAB, 0xCD }, capture.Bytes);
+
+            var empty = channel.TrySend(ReadOnlySpan<byte>.Empty);
+            Assert.True(empty.IsPublished);
+            var emptyCapture = new Capture();
+            Assert.Equal(
+                ShmReceiveStatus.Ok,
+                channel.TryReceive(emptyCapture,
+                    static (Capture c, ReadOnlySpan<byte> bytes) => c.Bytes = bytes.ToArray()).Status);
+            Assert.Empty(emptyCapture.Bytes!);
+
+            var tooLarge = channel.TrySend(new byte[9]);
+            Assert.Equal(ShmSendDisposition.Failed, tooLarge.Disposition);
+            Assert.Equal(ShmSendStatus.TooLarge, tooLarge.Status);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void TrustMustBeDeclaredAndNamesAreStrict()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            var status = ConnectStatus(name, new ShmOptions(4, 8));
+            Assert.Equal(ShmStatus.TrustNotDeclared, status);
+
+            Assert.Equal(ShmStatus.InvalidName, ConnectStatus("", Options()));
+            Assert.Equal(ShmStatus.InvalidName, ConnectStatus("a/b", Options()));
+            Assert.Equal(ShmStatus.InvalidName, ConnectStatus("..", Options()));
+            string maximal = new string('m', 200);
+            Assert.Equal(ShmStatus.Ok, ConnectStatus(maximal, Options()));
+            Assert.Equal(ShmStatus.InvalidName, ConnectStatus(new string('x', 201), Options()));
+            Assert.Equal(ShmStatus.InvalidName, ConnectStatus("\uD800", Options()));
+            Assert.Equal(ShmStatus.InvalidConfig, ConnectStatus(name, new ShmOptions(3, 8, ShmPeers.SameUid)));
+            Assert.Equal(ShmStatus.InvalidConfig, ConnectStatus(name, new ShmOptions(4, 0, ShmPeers.SameUid)));
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void RemoveRetiresLiveHolderAndGenerationChanges()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            var generation = channel.Generation;
+            Assert.Equal(ShmStatus.Ok, ShmChannel.Remove(name));
+            var removed = channel.TrySend([1]);
+            Assert.Equal(ShmSendDisposition.Failed, removed.Disposition);
+            Assert.Equal(ShmSendStatus.Removed, removed.Status);
+
+            channel.Dispose();
+            using var recreated = ShmChannel.Connect(name, Options());
+            Assert.NotEqual(generation, recreated.Generation);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void CopyOutReceiveAndSessions()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            Assert.True(channel.TrySend([10, 20, 30]).IsPublished);
+            byte[] destination = new byte[channel.SlotSize];
+            var received = channel.TryReceive(destination, out int length);
+            Assert.Equal(ShmReceiveStatus.Ok, received.Status);
+            Assert.Equal(3, length);
+            Assert.Equal(new byte[] { 10, 20, 30 }, destination[..length]);
+
+            using var reservation = channel.CreateReservationSession();
+            Assert.Equal(ShmSendStatus.Ok, reservation.TryReserve());
+            Assert.True(reservation.IsReserved);
+            reservation.WithBuffer(
+                7,
+                static (int value, Span<byte> slot) =>
+                {
+                    slot[0] = (byte)value;
+                    slot[1] = 9;
+                });
+            var published = reservation.Publish(2);
+            Assert.True(published.IsPublished);
+
+            using var receiver = channel.CreateReceiveSession();
+            Assert.Equal(ShmReceiveStatus.Ok, receiver.TryReceive());
+            Assert.True(receiver.HasMessage);
+            Assert.Equal(2, receiver.PayloadLength);
+            receiver.WithPayload(
+                0,
+                static (int _, ReadOnlySpan<byte> bytes) => Assert.Equal(2, bytes.Length));
+            var released = receiver.Release();
+            Assert.True(released.IsDelivered);
+            Assert.Equal(ShmCleanupOutcome.Succeeded, released.Cleanup);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void SessionCallbackExceptionCleansAndLeavesSessionReusable()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            using var reservation = channel.CreateReservationSession();
+            Assert.Equal(ShmSendStatus.Ok, reservation.TryReserve());
+            Assert.Throws<InvalidOperationException>(
+                () => reservation.WithBuffer(0, static (int _, Span<byte> _) =>
+                    throw new InvalidOperationException("writer failed")));
+            Assert.False(reservation.IsReserved);
+            Assert.Equal(ShmSendStatus.Ok, reservation.TryReserve());
+            Assert.True(reservation.Cancel().IsCanceled);
+
+            Assert.True(channel.TrySend([1, 2]).IsPublished);
+            using var receiver = channel.CreateReceiveSession();
+            Assert.Equal(ShmReceiveStatus.Ok, receiver.TryReceive());
+            Assert.Throws<InvalidOperationException>(
+                () => receiver.WithPayload(0, static (int _, ReadOnlySpan<byte> _) =>
+                    throw new InvalidOperationException("reader failed")));
+            Assert.False(receiver.HasMessage);
+            Assert.Equal(ShmReceiveStatus.Empty, receiver.TryReceive());
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public async Task SessionDisposeDuringBlockedCallbackIsDeferred()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            Assert.True(channel.TrySend([1]).IsPublished);
+            using var receiver = channel.CreateReceiveSession();
+            Assert.Equal(ShmReceiveStatus.Ok, receiver.TryReceive());
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var task = Task.Run(() =>
+            {
+                receiver.WithPayload(
+                    0,
+                    (int _, ReadOnlySpan<byte> _) =>
+                    {
+                        entered.Set();
+                        release.Wait();
+                    });
+            });
+            await Task.Run(() => Assert.True(entered.Wait(TimeSpan.FromSeconds(5))));
+            receiver.Dispose();
+            release.Set();
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(receiver.HasMessage);
+            Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void AbandonedReservationFinalizerReturnsItsSlot()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+            WeakReference abandoned = AbandonReservation(channel);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.False(abandoned.IsAlive);
+
+            using var first = channel.CreateReservationSession();
+            using var second = channel.CreateReservationSession();
+            Assert.Equal(ShmSendStatus.Ok, first.TryReserve());
+            Assert.Equal(ShmSendStatus.Ok, second.TryReserve());
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public async Task QueueDisposeRacesEntrantsSafely()
+    {
+        using var queue = new MpmcQueue(64);
+        Task[] tasks = Enumerable.Range(0, 16).Select(unused => Task.Run(() =>
+        {
+            for (int i = 0; i < 10_000; i++)
+            {
+                try
+                {
+                    _ = queue.TryPush((ulong)i);
+                    _ = queue.TryPop(out _);
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+            }
+        })).ToArray();
+        await Task.Delay(1);
+        queue.Dispose();
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
+    }
+
+    [Fact]
+    public void SessionRejectsUseAfterChannelDisposal()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            var channel = ShmChannel.Connect(name, Options());
+            using var reservation = channel.CreateReservationSession();
+            channel.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => reservation.TryReserve());
+            using var receiver = channel.CreateReceiveSession();
+            Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void ZeroCopyWriterCanCancelOrRejectLength()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options(slotSize: 8));
+            var canceled = channel.TrySendWith(
+                0,
+                static (int _, Span<byte> _) => ShmWriteDecision.Cancel);
+            Assert.Equal(ShmSendDisposition.Canceled, canceled.Disposition);
+            Assert.False(channel.TryReceive(new byte[8], out _).IsDelivered);
+
+            var tooLarge = channel.TrySendWith(
+                0,
+                static (int _, Span<byte> _) => ShmWriteDecision.Publish(9));
+            Assert.Equal(ShmSendDisposition.Failed, tooLarge.Disposition);
+            Assert.Equal(ShmSendStatus.TooLarge, tooLarge.Status);
+            Assert.False(channel.TryReceive(new byte[8], out _).IsDelivered);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void CopyPathsAlsoAvoidAllocations()
+    {
+#if DEBUG
+        // Allocation assertions are meaningful only for optimized builds.
+        return;
+#endif
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options(slotSize: 32));
+            byte[] destination = new byte[channel.SlotSize];
+            byte[] one = [1];
+            for (int i = 0; i < 50; i++)
+            {
+                _ = channel.TrySend(one);
+                _ = channel.TryReceive(destination, out _);
+            }
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++)
+            {
+                Assert.True(channel.TrySend(one).IsPublished);
+                Assert.True(channel.TryReceive(destination, out _).IsDelivered);
+            }
+            long after = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Equal(0, after - before);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void StatusTextCoversEveryNativeStatus()
+    {
+        foreach (ShmStatus status in Enum.GetValues<ShmStatus>())
+        {
+            string text = ShmNative.StatusText(status);
+            Assert.False(string.IsNullOrWhiteSpace(text));
+        }
+    }
+
+    [Fact]
+    public void CopyOutRequiresSlotSizedDestination()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            Assert.Throws<ArgumentException>(() => channel.TryReceive(new byte[1], out _));
+            Assert.Equal(ShmStatus.NotFound, ShmChannel.Remove(TestEnvironment.NewChannelName()));
+            Assert.Equal(ShmStatus.NotFound, ShmChannel.Recover(TestEnvironment.NewChannelName()));
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void CallbackCanDisposeChannel()
+    {
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            var channel = ShmChannel.Connect(name, Options());
+            Assert.True(channel.TrySend([1]).IsPublished);
+            var result = channel.TryReceive(
+                channel,
+                static (ShmChannel c, ReadOnlySpan<byte> _) => c.Dispose());
+            Assert.True(result.IsDelivered);
+            Assert.Throws<ObjectDisposedException>(() => channel.TrySend([2]));
+            channel.Dispose();
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public async Task DisposalWhileCallbackBlockedKeepsPayloadMapped()
+    {
+        string name = TestEnvironment.NewChannelName();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            Assert.True(channel.TrySend([5, 6, 7]).IsPublished);
+            using var entered = new ManualResetEventSlim();
+            int observed = 0;
+            var task = Task.Run(() =>
+            {
+                var result = channel.TryReceive(
+                    0,
+                    (int _, ReadOnlySpan<byte> bytes) =>
+                    {
+                        entered.Set();
+                        release.Wait();
+                        observed = bytes.Length;
+                    });
+                Assert.True(result.IsDelivered);
+            });
+
+            await Task.Run(() => Assert.True(entered.Wait(TimeSpan.FromSeconds(5))));
+            channel.Dispose();
+            release.Set();
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(3, observed);
+            Assert.Throws<ObjectDisposedException>(() => channel.TrySend([8]));
+        }
+        finally
+        {
+            release.Set();
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void SessionPathsAlsoAvoidAllocations()
+    {
+#if DEBUG
+        return;
+#endif
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options(slotSize: 32));
+            using var reservation = channel.CreateReservationSession();
+            using var receiver = channel.CreateReceiveSession();
+            ShmBufferWriter<int> writer = static (_, slot) => slot[0] = 1;
+            ShmMessageReader<int> reader = static (_, _) => { };
+            for (int i = 0; i < 200; i++)
+            {
+                _ = reservation.TryReserve();
+                reservation.WithBuffer(0, writer);
+                _ = reservation.Publish(1);
+                _ = receiver.TryReceive();
+                receiver.WithPayload(0, reader);
+                _ = receiver.Release();
+            }
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            bool ok = true;
+            for (int i = 0; i < 1000; i++)
+            {
+                ok &= reservation.TryReserve() == ShmSendStatus.Ok;
+                reservation.WithBuffer(0, writer);
+                ok &= reservation.Publish(1).IsPublished;
+                ok &= receiver.TryReceive() == ShmReceiveStatus.Ok;
+                receiver.WithPayload(0, reader);
+                ok &= receiver.Release().IsDelivered;
+            }
+            long after = GC.GetAllocatedBytesForCurrentThread();
+            Assert.True(ok);
+            Assert.Equal(0, after - before);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [Fact]
+    public void HotPathsDoNotAllocate()
+    {
+#if DEBUG
+        return;
+#endif
+        string name = TestEnvironment.NewChannelName();
+        try
+        {
+            using var channel = ShmChannel.Connect(name, Options());
+            static ShmReceiveResult Receive(ShmChannel ch) =>
+                ch.TryReceive(
+                    0,
+                    static (int _, ReadOnlySpan<byte> _) => { });
+            static ShmSendResult SendWith(ShmChannel ch) =>
+                ch.TrySendWith(
+                    0,
+                    static (int _, Span<byte> slot) =>
+                    {
+                        slot[0] = 1;
+                        return ShmWriteDecision.Publish(1);
+                    });
+
+            for (int i = 0; i < 50; i++)
+            {
+                _ = SendWith(channel);
+                _ = Receive(channel);
+            }
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++)
+            {
+                _ = SendWith(channel);
+                _ = Receive(channel);
+            }
+            long after = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Equal(0, after - before);
+        }
+        finally
+        {
+            _ = ShmChannel.Remove(name);
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference AbandonReservation(ShmChannel channel)
+    {
+        var session = channel.CreateReservationSession();
+        Assert.Equal(ShmSendStatus.Ok, session.TryReserve());
+        return new WeakReference(session);
+    }
+
+    private static ShmStatus ConnectStatus(string name, ShmOptions options)
+    {
+        if (ShmChannel.TryConnect(name, options, out ShmChannel? channel, out ShmStatus status))
+        {
+            channel.Dispose();
+            _ = ShmChannel.Remove(name);
+            return ShmStatus.Ok;
+        }
+        return status;
+    }
+
+    private sealed class Capture
+    {
+        public byte[]? Bytes { get; set; }
+    }
+}

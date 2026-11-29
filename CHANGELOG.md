@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Add the safe C# 15 / .NET 11 `Mpmc.Lean` package for the in-process queue
+  and the shared-memory channel. It exposes scoped zero-copy callbacks,
+  copy-out receive, retained reservation/receive sessions, an admission-gated
+  concurrent-dispose lifetime, strict UTF-8 names, and a closed native-asset
+  resolver. The package supports macOS arm64, Linux x64, and Linux arm64.
+- Add the C# test suite, process harness, production package consumer, and
+  CI matrix. Tests cover queue MPMC behavior, shared-memory semantics,
+  exactly-once multi-process delivery, callback lifetime, disposal races,
+  status mapping, and zero-allocation hot paths.
+- Add a real runtime LSE check to the in-process arm64 queue path. An
+  LSE-compiled build now refuses a CPU without `HWCAP_ATOMICS` before
+  executing `caspal`/`casal`, and a test-only seam (`MPMC_TEST_LSE_UNAVAILABLE`)
+  exercises both in-process and shared-memory refusal paths on ordinary arm64
+  CI runners.
 - Add named same-machine shared-memory channels: a bounded MPMC FIFO of
   fixed-size slots shared by ordinary processes, with zero-copy receive,
   optional zero-copy send, and no broker, daemon, or helper thread.

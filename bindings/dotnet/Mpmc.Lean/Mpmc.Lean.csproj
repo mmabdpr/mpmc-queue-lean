@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>Mpmc.Lean</AssemblyName>
+    <RootNamespace>Mpmc.Lean</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsPackable>true</IsPackable>
+    <PackageId>Mpmc.Lean</PackageId>
+    <Version>0.1.1</Version>
+    <Authors>Mohammad Mahdi Abdollahpour</Authors>
+    <Description>Safe C# 15 / .NET 11 binding for the mpmc-lean bounded MPMC queue and named shared-memory channel.</Description>
+    <PackageLicenseExpression>CPAL-1.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/mmabdpr/mpmc-queue-lean</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>mpmc;queue;lockfree;shared-memory;ipc</PackageTags>
+    <PackageReleaseNotes>Initial C# binding for the mpmc-lean queue and shared-memory channel.</PackageReleaseNotes>
+    <NoWarn>$(NoWarn);CS1591;CA2255;IL3000</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="../../../LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />
+    <None Include="../../../NOTICE" Pack="true" PackagePath="\" Link="NOTICE" />
+  </ItemGroup>
+
+  <Target Name="EnsureNativeAssets" BeforeTargets="Pack"
+          Condition="'$(MpmcNativeRoot)' == '' and '$(MpmcAllowManagedOnlyPack)' != 'true'">
+    <Error Text="MpmcNativeRoot must point at a directory containing runtimes/&lt;rid&gt;/native before packing; set MpmcAllowManagedOnlyPack=true only for a deliberately managed-only package." />
+  </Target>
+
+  <ItemGroup Condition="'$(MpmcNativeRoot)' != ''">
+    <None Include="$(MpmcNativeRoot)/runtimes/**/*"
+          Pack="true"
+          PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

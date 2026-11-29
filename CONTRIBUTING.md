@@ -21,7 +21,14 @@ cargo test --all-targets --locked
 cargo test --release --all-targets --locked
 cargo test --doc --locked
 cargo package --locked
+CC=clang tools/test_csharp.sh
 ```
+
+The C# check requires .NET SDK 11.0.100, CMake, and Clang. It builds a
+test-only native library, runs the xUnit suite, and keeps test anchors under
+the ignored `.csharp-anchor/` directory. The complete CI matrix also covers
+the production package, the three supported RIDs, and the native LSE
+fail-closed test.
 
 The Lean sources must contain no `sorry` or `admit`, and no new `axiom`
 declarations. The axiom audit allows only `propext`, `Quot.sound`, and
