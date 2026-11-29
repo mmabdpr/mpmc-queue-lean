@@ -969,9 +969,10 @@ Not proved:
    code.
 7. **Shared-memory OS, lifecycle, and atomics.**  POSIX shm naming,
    `mmap`/`ftruncate`/`fallocate`, page and `SIGBUS` behavior, the anchor and
-   `.live` nonce protocol, namespace/`.live` locks, `flock`/`fstat`
-   revalidation, last-close cleanup, reclaim, fork/exec epochs, and the
-   cross-process memory model are trusted or tested, not proved.  Reclaim,
+   `.live` nonce protocol, the object-bound pre-prefix recovery witness,
+   namespace/`.live` locks, `flock`/`fstat` revalidation, last-close cleanup,
+   reclaim, fork/exec epochs, and the cross-process memory model are trusted
+   or tested, not proved.  Reclaim,
    removal, and last close revalidate the anchor, both sidecars, and the shm
    inode against the identities captured when the generation was opened; a
    replacement fails closed instead of being unlinked.  The anchor filesystem
