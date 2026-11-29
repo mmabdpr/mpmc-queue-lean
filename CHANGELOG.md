@@ -43,7 +43,9 @@
 - Add `docs/shared-memory.md` and a shared-memory section in `docs/api.md`.
 - Baseline (non-LSE) arm64 shared memory is explicitly experimental and makes
   no lock-freedom claim until the marker/split-read lemma and real-hardware
-  evidence are in place.
+  evidence are in place. Functional QEMU Cortex-A72 (ARMv8.0, no LSE) runs
+  cover the CTest suite and Rust tests; they are not bare-metal or progress
+  evidence.
 
 ## 0.1.1
 
