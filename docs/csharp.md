@@ -195,10 +195,10 @@ the public API. Values are medians of three samples, with the observed range:
 
 | Threads | Gate pairs/s (range) | AddRef pairs/s (range) | Ratio |
 | ---: | ---: | ---: | ---: |
-| 1 | 65.88 M (65.73–66.12 M) | 60.56 M (60.34–60.57 M) | 1.09x |
-| 4 | 12.36 M (12.31–12.53 M) | 6.22 M (5.89–6.54 M) | 1.99x |
+| 1 | 33.40 M (33.20–33.48 M) | 30.74 M (30.52–30.84 M) | 1.09x |
+| 4 | 6.50 M (6.38–6.52 M) | 3.17 M (3.03–3.35 M) | 2.05x |
 
-The measured advantage is 1.09x uncontended and 1.99x at four threads; the
+The measured advantage is 1.09x uncontended and 2.05x at four threads; the
 earlier design-spike figure isolated handle-refcount contention and is not
 directly comparable to this end-to-end shared-queue run. These are
 host-specific absolute numbers; the reproducible command is

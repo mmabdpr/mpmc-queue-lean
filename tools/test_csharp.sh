@@ -93,15 +93,15 @@ fi
   --verify-no-changes \
   --no-restore
 
-"${DOTNET:-dotnet}" format \
-  "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" \
-  --verify-no-changes \
-  --no-restore
-
 "${DOTNET:-dotnet}" build \
   "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" \
   -c "$configuration" \
   -warnaserror
+
+"${DOTNET:-dotnet}" format \
+  "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" \
+  --verify-no-changes \
+  --no-restore
 
 export MPMC_HARNESS_DLL="$root/bindings/dotnet/Mpmc.Lean.ProcessHarness/bin/$configuration/net11.0/Mpmc.Lean.ProcessHarness.dll"
 

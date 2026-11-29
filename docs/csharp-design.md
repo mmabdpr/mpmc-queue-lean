@@ -418,7 +418,7 @@ borrowing plus move-only ownership. C# has neither:
   preliminary Apple M3 Max design spike at roughly 5-6 ns uncontended, but
   about 286-296 ns per operation per thread with four threads on one handle.
   The committed `bench/csharp` comparison (medians of three samples) measured
-  1.09x at one thread and 1.99x with four threads; see §6 and
+  1.09x at one thread and 2.05x with four threads; see §6 and
   `docs/csharp.md`.
 
 Therefore the public fast path does not expose an owning span or a token.
@@ -1069,8 +1069,8 @@ tracked managed benchmark (`bench/csharp`) protects every native call
 separately with the admission gate or per-call `DangerousAddRef`, matching the
 public API. On 2026-11-28 (MacBook Pro M3 Max, macOS 27.2.1, Apple Clang
 21.0.0, .NET 11.0.100, Release, three samples) gate versus AddRef measured
-65.88 M versus 60.56 M push/pop pairs per second at one thread (1.09x) and
-12.36 M versus 6.22 M at four threads (1.99x); see `docs/csharp.md` for
+33.40 M versus 30.74 M push/pop pairs per second at one thread (1.09x) and
+6.50 M versus 3.17 M at four threads (2.05x); see `docs/csharp.md` for
 ranges. The gate is retained on that measured margin. The exact command and
 caveats are in `docs/csharp.md`; the benchmark remains tracked so a future
 change can re-open the AddRef alternative.
@@ -1135,7 +1135,7 @@ cannot revoke an escaped span; the callback API is the sound surface.
 ### Per-call `SafeHandle.DangerousAddRef`
 
 Rejected for the hot path based on the committed `bench/csharp` comparison:
-the gate measured 1.09x at one thread and 1.99x at four threads. A
+the gate measured 1.09x at one thread and 2.05x at four threads. A
 `SafeHandle` still owns the handle and provides finalization; the striped gate
 provides cheap admission and deferred close.
 

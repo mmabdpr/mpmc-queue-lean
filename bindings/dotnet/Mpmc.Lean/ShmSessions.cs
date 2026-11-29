@@ -93,6 +93,14 @@ internal static class SessionWord
     }
 }
 
+internal static class SessionTestHooks
+{
+    // Test-only deterministic phase seam. Null in production.
+    internal static Action<string>? Hit;
+
+    internal static void Reached(string phase) => Hit?.Invoke(phase);
+}
+
 /// <summary>
 /// A reusable explicit reservation. Payload access is callback-scoped; the
 /// native token is never public.
@@ -160,6 +168,7 @@ public sealed class ReservationSession : IDisposable
 
             _capacity = checked((int)capacity);
             _hasToken = true;
+            SessionTestHooks.Reached("reservation-acquired");
             if (SessionWord.Requested(Volatile.Read(ref _word)))
             {
                 CancelToken();
@@ -167,6 +176,7 @@ public sealed class ReservationSession : IDisposable
                 throw new ObjectDisposedException(nameof(ReservationSession));
             }
 
+            SessionTestHooks.Reached("before-reservation-held");
             if (!SessionWord.TryPublishHeld(ref _word, SessionWord.Reserving))
             {
                 // A concurrent Dispose won the state transition, or the
@@ -212,6 +222,7 @@ public sealed class ReservationSession : IDisposable
             catch
             {
                 CancelToken();
+                SessionTestHooks.Reached("reservation-callback-exception");
                 FinishCallback(exception: true);
                 throw;
             }
@@ -250,6 +261,7 @@ public sealed class ReservationSession : IDisposable
             int status = NativeMethods.ShmPublish(_channel.Raw, ref _ticket, (ulong)length);
             _hasToken = false;
             ExitGate();
+            SessionTestHooks.Reached("publish-complete");
             if (status == (int)ShmStatus.Ok)
             {
                 FinishDisposition(SessionWord.Publishing);
@@ -300,6 +312,7 @@ public sealed class ReservationSession : IDisposable
             int status = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
             _hasToken = false;
             ExitGate();
+            SessionTestHooks.Reached("cancel-complete");
             if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
             {
                 FinishDisposed();
@@ -579,6 +592,8 @@ public sealed class ReceiveSession : IDisposable
             }
 
             _hasToken = true;
+            SessionTestHooks.Reached("receive-acquired");
+            SessionTestHooks.Reached("before-receive-held");
             if (!SessionWord.TryPublishHeld(ref _word, SessionWord.Receiving))
             {
                 ReleaseToken();
@@ -621,6 +636,7 @@ public sealed class ReceiveSession : IDisposable
             catch
             {
                 ReleaseToken();
+                SessionTestHooks.Reached("receive-callback-exception");
                 FinishCallback(exception: true);
                 throw;
             }
@@ -652,6 +668,7 @@ public sealed class ReceiveSession : IDisposable
             int status = NativeMethods.ShmRelease(_channel.Raw, ref _message);
             _hasToken = false;
             ExitGate();
+            SessionTestHooks.Reached("release-complete");
             if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
             {
                 FinishDisposed();

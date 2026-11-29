@@ -86,7 +86,7 @@ static double Measure(bool gate, int threads, int seconds, out long failedOperat
                     localFailures++;
                 }
             }
-            local += 2;
+            local++;
         }
         Interlocked.Add(ref operations, local);
         Interlocked.Add(ref failures, localFailures);
