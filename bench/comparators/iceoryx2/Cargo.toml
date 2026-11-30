@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-# Pinned comparator version from docs/shared-memory-design.md section 3.
+# Pinned comparator version from docs/design/shared-memory-design.md section 3.
 iceoryx2 = "=0.10.1"
 libc = "0.2"
 

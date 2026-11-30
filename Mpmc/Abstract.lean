@@ -23,7 +23,7 @@
   successful cell CAS performs exactly one transition below.  `Mpmc.Kernel`
   is the executable kernel; its generated C is differentially tested
   against the Lean interpreter, with the printer and C compiler as trusted
-  components (see `docs/proof.md`).
+  components (see `docs/design/proof.md`).
 -/
 
 namespace Mpmc

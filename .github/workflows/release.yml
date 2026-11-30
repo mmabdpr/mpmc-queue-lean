@@ -56,6 +56,11 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Install Bazelisk
+        run: |
+          go install github.com/bazelbuild/bazelisk@v1.31.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
       - name: Validate tag and versions
         id: metadata
         shell: bash
@@ -153,16 +158,14 @@ jobs:
           mkdir -p "$root"
           tar -xzf "release-bundle/assets/mpmc-lean-$VERSION.tar.gz" -C "$root"
           source_tree="$root/mpmc-lean-$VERSION"
-          test -f "$source_tree/CMakeLists.txt"
-          test -f "$source_tree/include/mpmc/detail/kernel.inc"
+          test -f "$source_tree/MODULE.bazel"
+          test -f "$source_tree/bindings/c/include/mpmc/detail/kernel.inc"
           test -f "$source_tree/lakefile.toml"
-          cmake -S "$source_tree" -B "$root/build" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DMPMC_BUILD_TESTS=ON \
-            -DMPMC_BUILD_BENCH=ON
-          cmake --build "$root/build" -j 4
-          ctest --test-dir "$root/build" --output-on-failure
-          cmake --install "$root/build" --prefix "$root/install"
+          (
+            cd "$source_tree"
+            bazel test -c opt //... --test_output=errors
+          )
+          MPMC_BAZEL_ARGS='-c opt' "$source_tree/tools/install.sh" "$root/install"
           test -f "$root/install/share/doc/mpmc/LICENSE"
           test -f "$root/install/share/doc/mpmc/NOTICE"
           test -f "$root/install/share/doc/mpmc/CHANGELOG.md"
@@ -173,12 +176,10 @@ jobs:
           "$root/consumer/mpmc_consumer"
           "$root/consumer/mpmc_consumer_ffi"
           "$root/consumer/mpmc_consumer_cpp"
-          if [[ -f "$source_tree/Cargo.toml" ]]; then
-            cargo test --manifest-path "$source_tree/Cargo.toml" --all-targets --locked
-            cargo test --manifest-path "$source_tree/Cargo.toml" --release --all-targets --locked
-            cargo test --manifest-path "$source_tree/Cargo.toml" --doc --locked
-            (cd "$source_tree" && cargo package --locked)
-          fi
+          cargo test --manifest-path "$source_tree/bindings/rust/Cargo.toml" --all-targets --locked
+          cargo test --manifest-path "$source_tree/bindings/rust/Cargo.toml" --release --all-targets --locked
+          cargo test --manifest-path "$source_tree/bindings/rust/Cargo.toml" --doc --locked
+          (cd "$source_tree" && tools/package_rust.sh)
           export PKG_CONFIG_PATH="$root/install/lib/pkgconfig"
           test "$(pkg-config --modversion mpmc)" = "$VERSION"
           read -r -a cflags <<<"$(pkg-config --cflags mpmc)"
@@ -206,7 +207,7 @@ jobs:
           test -f "$headers/LICENSE"
           test -f "$headers/NOTICE"
           test -f "$headers/CHANGELOG.md"
-          test -f "$headers/docs/proof.md"
+          test -f "$headers/docs/design/proof.md"
           extra=''
           atomic=''
           case "$(uname -m)" in

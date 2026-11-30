@@ -13,9 +13,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +27,6 @@ STABLE_TAG = re.compile(
     r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
 )
 HEADER_PATHS = (
-    "include",
     "LICENSE",
     "NOTICE",
     "README.md",
@@ -110,15 +113,18 @@ def _commit_file(commit: str, path: str) -> str:
     return _git("show", f"{commit}:{path}")
 
 
-def _project_version(cmake: str) -> str:
+def _module_version(module: str) -> str:
+    block = re.search(r"module\s*\((.*?)\n\)", module, re.DOTALL)
+    if block is None:
+        raise ReleaseError("MODULE.bazel must contain one module() block")
     matches = re.findall(
-        r"^project\(mpmc_lean\s+VERSION\s+(\d+\.\d+\.\d+)\b",
-        cmake,
+        r'^[ \t]*version[ \t]*=[ \t]*"(\d+\.\d+\.\d+)"[ \t]*,?[ \t]*$',
+        block.group(1),
         re.MULTILINE,
     )
     if len(matches) != 1:
         raise ReleaseError(
-            "CMakeLists.txt must contain exactly one project VERSION"
+            "MODULE.bazel module() must contain exactly one version"
         )
     return matches[0]
 
@@ -175,7 +181,7 @@ def _csharp_version(project: str) -> str:
     )
     if len(matches) != 1:
         raise ReleaseError(
-            "bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj must contain "
+            "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj must contain "
             "exactly one <Version>X.Y.Z</Version>"
         )
     return matches[0]
@@ -186,39 +192,30 @@ def validate_tag(tag: str) -> tuple[str, str]:
     commit = _tag_commit(tag)
     _require_on_main(commit)
 
-    cmake_version = _project_version(_commit_file(commit, "CMakeLists.txt"))
+    module_version = _module_version(_commit_file(commit, "MODULE.bazel"))
     lake_version = _lake_version(_commit_file(commit, "lakefile.toml"))
-    if cmake_version != version:
+    if module_version != version:
         raise ReleaseError(
-            f"CMake project version is {cmake_version}, expected {version}"
+            f"MODULE.bazel version is {module_version}, expected {version}"
         )
     if lake_version != version:
         raise ReleaseError(
             f"lakefile.toml version is {lake_version}, expected {version}"
         )
-    try:
-        cargo_manifest = _commit_file(commit, "Cargo.toml")
-    except ReleaseError:
-        # Tags before the Rust crate was added did not have this file.
-        cargo_manifest = None
-    if cargo_manifest is not None:
-        cargo_version = _cargo_version(cargo_manifest)
-        if cargo_version != version:
-            raise ReleaseError(
-                f"Cargo.toml version is {cargo_version}, expected {version}"
-            )
-    try:
-        csharp_project = _commit_file(
-            commit, "bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj"
+    cargo_manifest = _commit_file(commit, "bindings/rust/Cargo.toml")
+    cargo_version = _cargo_version(cargo_manifest)
+    if cargo_version != version:
+        raise ReleaseError(
+            f"bindings/rust/Cargo.toml version is {cargo_version}, expected {version}"
         )
-    except ReleaseError:
-        csharp_project = None
-    if csharp_project is not None:
-        csharp_version = _csharp_version(csharp_project)
-        if csharp_version != version:
-            raise ReleaseError(
-                f"C# package version is {csharp_version}, expected {version}"
-            )
+    csharp_project = _commit_file(
+        commit, "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj"
+    )
+    csharp_version = _csharp_version(csharp_project)
+    if csharp_version != version:
+        raise ReleaseError(
+            f"C# package version is {csharp_version}, expected {version}"
+        )
     _changelog_section(_commit_file(commit, "CHANGELOG.md"), version)
     return version, commit
 
@@ -229,10 +226,6 @@ def release_notes(tag: str) -> str:
         _commit_file(commit, "CHANGELOG.md"), version
     )
     has_cargo = True
-    try:
-        _commit_file(commit, "Cargo.toml")
-    except ReleaseError:
-        has_cargo = False
     rust_clause = "the safe Rust crate, " if has_cargo else ""
     rust_requirements = (
         "The Rust crate needs Rust 1.74 or newer, a GCC/Clang C11 toolchain,\n"
@@ -243,8 +236,9 @@ def release_notes(tag: str) -> str:
         else ""
     )
     rust_test = (
-        "The source archive's Rust crate can be tested from its extracted root:\n\n"
+        "The Rust crate can be tested with Cargo from its directory:\n\n"
         "```sh\n"
+        "cd bindings/rust\n"
         "cargo test --all-targets\n"
         "```\n\n"
         if has_cargo
@@ -254,17 +248,16 @@ def release_notes(tag: str) -> str:
         f"{body}\n\n"
         "## Install\n\n"
         "The source archive contains the Lean proofs, the generated C kernel,\n"
-        f"the C and C++ headers, {rust_clause}tests, benchmarks, and\n"
-        "CMake/pkg-config packaging. A C11 compiler and CMake 3.20 or newer are\n"
-        "required for the library; the test suite also needs a C++17 compiler.\n"
+        f"the C and C++ headers, {rust_clause}tests, benchmarks, Bazel BUILD\n"
+        "files, and install helpers. Bazel 9.3 and a C11/C++17 compiler are\n"
+        "required for the repository build; .NET 11 is required for C#.\n"
         f"{rust_requirements}"
         "Lean 4.36 and elan are required only to rebuild the proofs.\n\n"
         "```sh\n"
         f"tar -xzf mpmc-lean-{version}.tar.gz\n"
-        f"cmake -S mpmc-lean-{version} -B build -DCMAKE_BUILD_TYPE=Release\n"
-        "cmake --build build -j\n"
-        "ctest --test-dir build --output-on-failure\n"
-        "cmake --install build --prefix /usr/local\n"
+        f"cd mpmc-lean-{version}\n"
+        "bazel test //...\n"
+        "tools/install.sh /usr/local\n"
         "```\n\n"
         "The headers archive is self-contained: add its `include/` directory to\n"
         "the compiler include path. The C++ wrappers need C++17; the C API\n"
@@ -285,7 +278,7 @@ def release_notes(tag: str) -> str:
         "shasum -a 256 -c SHA256SUMS\n"
         "```\n\n"
         "The machine-checked result covers the sequentially consistent\n"
-        "kernel-event core described in `docs/proof.md`. The C printer,\n"
+        "kernel-event core described in `docs/design/proof.md`. The C printer,\n"
         "compiler and 16-byte atomic lowering, allocation/initialization\n"
         "wrapper, C11/C++ lowering, and kernel-level progress remain trusted or\n"
         "unmechanized. The shared-memory layer adds an abstract slot/FIFO model\n"
@@ -326,6 +319,52 @@ def _archive(
     _run(command)
 
 
+def _extract_git(commit: str, path: str, destination: Path) -> None:
+    data = _run_bytes(["git", "archive", "--format=tar", commit, path])
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        try:
+            archive.extractall(destination, filter="data")
+        except TypeError:
+            archive.extractall(destination)
+
+
+def _headers_archive(commit: str, output: Path, prefix: str) -> None:
+    if output.exists():
+        output.unlink()
+    with tempfile.TemporaryDirectory() as temporary:
+        staging = Path(temporary) / prefix
+        staging.mkdir(parents=True)
+        include = staging / "include"
+        include.mkdir()
+        for source in ("bindings/c/include", "bindings/cpp/include"):
+            _extract_git(commit, source, staging)
+            source_root = staging / source
+            for path in source_root.rglob("*"):
+                if path.is_file():
+                    target = include / path.relative_to(source_root)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, target)
+            shutil.rmtree(staging / "bindings")
+        for path in HEADER_PATHS:
+            _extract_git(commit, path, staging)
+        with tarfile.open(output, "w:gz") as archive:
+            archive.add(staging, arcname=prefix)
+
+
+def _run_bytes(command: list[str]) -> bytes:
+    completed = subprocess.run(
+        command,
+        cwd=ROOT,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if completed.returncode != 0:
+        message = (completed.stderr or b"").decode("utf-8", "replace").strip()
+        raise ReleaseError(message or "command failed")
+    return completed.stdout
+
+
 def package_release(tag: str, destination: str) -> None:
     version, commit = validate_tag(tag)
     dist = Path(destination).resolve()
@@ -335,7 +374,7 @@ def package_release(tag: str, destination: str) -> None:
     source = dist / f"{prefix}.tar.gz"
     headers = dist / f"{prefix}-headers.tar.gz"
     _archive(commit, source, prefix, ())
-    _archive(commit, headers, prefix, HEADER_PATHS)
+    _headers_archive(commit, headers, prefix)
 
     checksum_path = dist / "SHA256SUMS"
     lines = []
@@ -351,10 +390,10 @@ def package_release(tag: str, destination: str) -> None:
 def check_publication_checkout(tag: str) -> None:
     version, commit = validate_tag(tag)
     try:
-        _commit_file(commit, "Cargo.toml")
+        _commit_file(commit, "bindings/rust/Cargo.toml")
     except ReleaseError as error:
         raise ReleaseError(
-            f"tag {tag} has no Cargo.toml; it predates the Rust crate"
+            f"tag {tag} has no bindings/rust/Cargo.toml"
         ) from error
     head = _git("rev-parse", "HEAD")
     if head != commit:

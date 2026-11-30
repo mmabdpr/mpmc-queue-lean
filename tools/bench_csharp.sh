@@ -6,33 +6,36 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-build="${MPMC_CSHARP_BENCH_BUILD:-$root/build-csharp/bench-native}"
 arch_flags="${MPMC_ARCH_FLAGS:-}"
-case "$(uname -s):$(uname -m)" in
-  Linux:aarch64|Linux:arm64) arch_flags="${arch_flags:--march=armv8.1-a+lse}" ;;
-esac
 
-cmake -S "$root" -B "$build" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_SHARED_LIBS=ON \
-  -DMPMC_BUILD_TESTS=OFF \
-  -DMPMC_BUILD_BENCH=OFF \
-  -DMPMC_INSTALL=OFF \
-  ${CC:+-DCMAKE_C_COMPILER="$CC"} \
-  ${arch_flags:+-DCMAKE_C_FLAGS="$arch_flags"}
-cmake --build "$build" --target mpmc -j "${MPMC_JOBS:-4}"
+bazel_args=()
+if [[ -n "${MPMC_BAZEL_ARGS:-}" ]]; then
+  read -r -a bazel_args <<<"$MPMC_BAZEL_ARGS"
+fi
+if [[ "$(uname -s):$(uname -m)" == "Linux:aarch64" || "$(uname -s):$(uname -m)" == "Linux:arm64" ]]; then
+  if [[ -z "$arch_flags" && ${#bazel_args[@]} -eq 0 ]]; then
+    arch_flags='-march=armv8.1-a+lse'
+  fi
+fi
+if [[ -n "$arch_flags" ]]; then
+  for flag in $arch_flags; do
+    bazel_args+=("--copt=$flag")
+  done
+fi
 
-case "$(uname -s)" in
-  Darwin) native="$build/libmpmc.dylib" ;;
-  Linux) native="$build/libmpmc.so" ;;
-  *) echo "unsupported host: $(uname -s)" >&2; exit 2 ;;
-esac
-if [[ ! -f "$native" ]]; then
-  echo "benchmark native library missing: $native" >&2
+cd "$root"
+bazel build "${bazel_args[@]}" //bindings/c:mpmc_shared
+native=""
+while IFS= read -r file; do
+  case "$file" in
+    */libmpmc_shared.so|*/libmpmc_shared.dylib) native="$root/$file" ;;
+  esac
+done < <(bazel cquery "${bazel_args[@]}" --output=files //bindings/c:mpmc_shared)
+if [[ -z "$native" || ! -f "$native" ]]; then
+  echo "benchmark native library missing" >&2
   exit 1
 fi
 
-export MPMC_LIBRARY_PATH="$native"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 "${DOTNET:-dotnet}" build "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" -c Release -warnaserror

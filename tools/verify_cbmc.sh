@@ -36,10 +36,10 @@ run "$cbmc" verification/cbmc/queue_bytes.c \
   -I bindings/c/include -I bindings/c/src "${common[@]}"
 
 run "$cbmc" verification/cbmc/shm_layout.c bindings/c/src/mpmc_shm.c \
-  -I bindings/c/include -I bindings/c/src -I bindings/c/tests -DMPMC_SHM_TESTING=1 "${common[@]}"
+  -I bindings/c/include -I bindings/c/src -I bindings/c/test_support -DMPMC_SHM_TESTING=1 "${common[@]}"
 
 run "$cbmc" verification/cbmc/shm_name.c bindings/c/src/mpmc_shm.c \
-  -I bindings/c/include -I bindings/c/src -I bindings/c/tests -DMPMC_SHM_TESTING=1 "${common[@]}" \
+  -I bindings/c/include -I bindings/c/src -I bindings/c/test_support -DMPMC_SHM_TESTING=1 "${common[@]}" \
   --unwind 202 --unwinding-assertions
 
 run "$cbmc" verification/cbmc/queue_init.c \

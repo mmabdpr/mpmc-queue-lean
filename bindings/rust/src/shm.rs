@@ -84,7 +84,7 @@ const MAX_MAPPING_BYTES: u64 = 64 << 30;
 /// Largest public channel name in bytes.
 const MAX_NAME_BYTES: usize = 200;
 
-// Layout constants mirrored from `src/mpmc_shm.c`.  The C layer revalidates
+// Layout constants mirrored from `bindings/c/src/mpmc_shm.c`.  The C layer revalidates
 // the complete geometry; these values only let `Config::new` reject obvious
 // errors before touching the filesystem.
 const DATA_OFFSET: u64 = 64 * 1024;
@@ -953,7 +953,7 @@ mod layout_tests {
 
     #[test]
     fn mapping_matches_the_c_and_lean_layout_table() {
-        // Same independently evaluated table as tests/test_shm_core.c.
+        // Same independently evaluated table as bindings/c/tests/test_shm_core.c.
         assert_eq!(mapping_bytes(2, 1), Some(71_168));
         assert_eq!(mapping_bytes(4096, 64), Some(1_643_264));
         assert_eq!(mapping_bytes(4096, 4096), Some(17_896_192));

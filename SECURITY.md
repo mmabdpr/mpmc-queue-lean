@@ -2,7 +2,7 @@
 
 `mpmc-lean` is a bounded MPMC queue for critical software. The C/C++ library is
 small and allocation-free on the hot path, but it is not formally verified end
-to end; see the "Trusted computing base" section of `docs/proof.md`.
+to end; see the "Trusted computing base" section of `docs/design/proof.md`.
 
 ## Reporting a vulnerability
 
@@ -24,11 +24,11 @@ seven days.
 
 In scope:
 
-- the public C API in `include/mpmc.h` and the C++ wrapper;
-- the hand-written allocation/initialization wrapper in `src/mpmc.c` and
-  `include/mpmc/detail/impl.h`;
-- the safe Rust wrapper in `src/lib.rs` and its build script;
-- the generated kernel in `include/mpmc/detail/kernel.inc`;
+- the public C API in `bindings/c/include/mpmc.h`, `bindings/c/include/mpmc/shm.h`, and the C++ wrapper in `bindings/cpp/include/mpmc/shm.hpp`;
+- the hand-written allocation/initialization wrapper in `bindings/c/src/mpmc.c` and
+  `bindings/c/include/mpmc/detail/impl.h`;
+- the safe Rust wrapper in `bindings/rust/src/lib.rs` and its build script;
+- the generated kernel in `bindings/c/include/mpmc/detail/kernel.inc`;
 - the build, install, and packaging files.
 
 Out of scope for this repository:

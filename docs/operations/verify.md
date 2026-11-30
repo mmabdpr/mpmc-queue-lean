@@ -28,17 +28,23 @@ No row may be summarized as "the implementation is verified."
 
 ## Current source-level obligations
 
-Run `tools/verify_cbmc.sh` with CBMC 6.11.0 or newer. The script uses
+Run `tools/verify_cbmc.sh` with CBMC 6.11.0 or newer. The repository also runs
+the production test suites through Bazel:
+
+```sh
+bazel test -c opt //bindings/c/... //bindings/cpp/... //bindings/rust/... //bindings/csharp/...
+```
+ The script uses
 `--bounds-check --pointer-check --conversion-check --signed-overflow-check
 --undefined-shift-check`.
 
 | Artifact | Property | Method | Input/execution scope |
 |---|---|---|---|
-| `include/mpmc/detail/impl.h` `mpmc_queue_bytes` | Accepts exactly the power-of-two capacity range; accepted byte count is `384 + 128*capacity` and fits `size_t` | CBMC `verification/cbmc/queue_bytes.c` | Full 64-bit capacity input; no loop |
-| `src/mpmc_shm.c` `mpmc_shm_compute_layout` | Accepted geometry is power-of-two `[2,2^24]` with slot size `[1,2^30]`; offsets, guards, queue extents, alignment, non-overlap, total-size bound, and `INT64_MAX`/`SIZE_MAX` containment | CBMC `verification/cbmc/shm_layout.c` against the production translation unit via the test-only layout hook | Full 64-bit `slots`/`slot_size` input; no loop |
-| `src/mpmc_shm.c` `mpmc_shm_validate_name` | Accepted names are 1..200 bytes, contain no `/`, and are not `.` or `..`; rejected names return `INVALID_NAME` | CBMC `verification/cbmc/shm_name.c` against the production translation unit via the test-only name hook | Full public-name length domain (202-byte buffer, unwind 202) |
-| `include/mpmc/detail/impl.h` `mpmc_init_in_place` | Header fields and every cell marker/payload are initialized as specified | CBMC `verification/cbmc/queue_init.c` | One concrete capacity-2 initializer execution, unwind 4; `MPMC_CBMC` SC hook profile |
-| `include/mpmc/detail/kernel.inc` push/pop | Two pushes, full rejection, two FIFO pops, empty rejection; concrete payload values; no pointer/overflow error | CBMC `verification/cbmc/kernel_fifo.c` | One concrete capacity-2 FIFO schedule, unwind 6; `MPMC_CBMC` SC hook profile |
+| `bindings/c/include/mpmc/detail/impl.h` `mpmc_queue_bytes` | Accepts exactly the power-of-two capacity range; accepted byte count is `384 + 128*capacity` and fits `size_t` | CBMC `verification/cbmc/queue_bytes.c` | Full 64-bit capacity input; no loop |
+| `bindings/c/src/mpmc_shm.c` `mpmc_shm_compute_layout` | Accepted geometry is power-of-two `[2,2^24]` with slot size `[1,2^30]`; offsets, guards, queue extents, alignment, non-overlap, total-size bound, and `INT64_MAX`/`SIZE_MAX` containment | CBMC `verification/cbmc/shm_layout.c` against the production translation unit via the test-only layout hook | Full 64-bit `slots`/`slot_size` input; no loop |
+| `bindings/c/src/mpmc_shm.c` `mpmc_shm_validate_name` | Accepted names are 1..200 bytes, contain no `/`, and are not `.` or `..`; rejected names return `INVALID_NAME` | CBMC `verification/cbmc/shm_name.c` against the production translation unit via the test-only name hook | Full public-name length domain (202-byte buffer, unwind 202) |
+| `bindings/c/include/mpmc/detail/impl.h` `mpmc_init_in_place` | Header fields and every cell marker/payload are initialized as specified | CBMC `verification/cbmc/queue_init.c` | One concrete capacity-2 initializer execution, unwind 4; `MPMC_CBMC` SC hook profile |
+| `bindings/c/include/mpmc/detail/kernel.inc` push/pop | Two pushes, full rejection, two FIFO pops, empty rejection; concrete payload values; no pointer/overflow error | CBMC `verification/cbmc/kernel_fifo.c` | One concrete capacity-2 FIFO schedule, unwind 6; `MPMC_CBMC` SC hook profile |
 | C# `MpmcQueue`/`ShmChannel` native access | After construction, no native pointer is dereferenced unless a `SafeHandle` lease is held; no session finalizer exists. Constructor probes use exclusive ownership before publication. | Construction argument over the source, with the documented `SafeHandle.DangerousAddRef`/`DangerousRelease` contract | All admitted operations and callbacks |
 
 The managed test seams (`SessionWord.TestStateChanged`,
@@ -76,7 +82,7 @@ atomic hooks or their memory ordering.
   callback-scoped spans, and P/Invoke marshalling are tested, not proved.
   The lifetime argument above removes the finalizer-ordering dependency; it
   does not prove the CLR, JIT, GC, or every state transition.
-- **Rust wrapper.** `src/lib.rs` and `src/shm.rs` are a hand-written safe FFI
+- **Rust wrapper.** `bindings/rust/src/lib.rs` and `bindings/rust/src/shm.rs` are a hand-written safe FFI
   layer. They are not part of a machine-checked proof.
 - **Compiler and hardware.** The C/C++ compiler, assembler, linker, CPU
   implementation, cache coherence, and page-fault behavior are trusted.
@@ -117,7 +123,8 @@ tools/verify_cbmc.sh
 CBMC=/path/to/cbmc tools/verify_cbmc.sh
 ```
 
-The repository CI runs the same script on Ubuntu 24.04 with CBMC 6.11.0.
+The repository CI runs the same script on Ubuntu 24.04 with CBMC 6.11.0, and
+the Bazel matrix runs the C, C++, Rust, and NUnit C# suites.
 
 ## Negative result: GenMC and the 16-byte cell
 

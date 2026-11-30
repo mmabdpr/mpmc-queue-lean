@@ -278,26 +278,26 @@ static inline uint64_t mpmc_kernel_pop(struct mpmc_queue *q, uint64_t capacity,
                                        uint64_t *out0, uint64_t *out1);
 ```
 
-The generated file is `include/mpmc/detail/kernel.inc`; `lake exe
+The generated file is `bindings/c/include/mpmc/detail/kernel.inc`; `lake exe
 mpmc-codegen` regenerates it and CI diffs it.  The generated text is a pure
 algorithm: it calls hand-written hooks `mpmc_load_cell`, `mpmc_cas_cell`,
 `mpmc_load_u64`, and `mpmc_cas_u64` declared in
-`include/mpmc/detail/atomics.h`, and contains no atomics implementation.  The
+`bindings/c/include/mpmc/detail/atomics.h`, and contains no atomics implementation.  The
 in-process C/C++ API keeps the existing GCC/Clang `__atomic` wrappers,
-including the 16-byte cell load/CAS.  `src/mpmc_shm.c` defines
+including the 16-byte cell load/CAS.  `bindings/c/src/mpmc_shm.c` defines
 `MPMC_SHM_ATOMICS=1` before including `impl.h` and gets the audited inline
 shared-memory backend instead (see the TCB below).  The same generated file is
 compiled by the C library and by the header-only C/C++ API.
 
 `KernelTest.lean` generates deterministic traces and checks the interpreter
-against a simple FIFO model; `tests/test_kernel_trace.c` replays the same
+against a simple FIFO model; `bindings/c/tests/test_kernel_trace.c` replays the same
 traces through the generated C. There are eight checked-in traces:
 
-- `tests/kernel_trace.txt`: capacity 4, limit 100000, 5000 operations
+- `bindings/c/tests/kernel_trace.txt`: capacity 4, limit 100000, 5000 operations
   (heavy wraparound, full/empty);
-- `tests/kernel_trace_exhaust.txt`: capacity 8, limit 12, 400 operations
+- `bindings/c/tests/kernel_trace_exhaust.txt`: capacity 8, limit 12, 400 operations
   (hits `EXHAUSTED`);
-- `tests/kernel_trace_fuzz_1..6.txt`: six deterministic mixed traces with
+- `bindings/c/tests/kernel_trace_fuzz_1..6.txt`: six deterministic mixed traces with
   capacities 2, 4, 16, 64, 256, 1024 and 300–3000 operations.
 
 ## 6. Concurrent event composition (`Mpmc/Concurrent.lean`)
@@ -892,11 +892,11 @@ Not proved:
   that is never scheduled is not guaranteed to complete.
 - **Weak-memory refinement**: the proof is sequentially consistent. The
   implementation uses seq_cst cell atomics and acquire/release hints, documented in
-  `docs/algorithm.md`; the lowering from the C11/C++ operations to the
+  `docs/design/algorithm.md`; the lowering from the C11/C++ operations to the
   machine is not mechanized.
 - **Wrappers/layout/allocation**: the magic check, `aligned_alloc`, header
   offsets, slot stride, and initialization are tested, not proved. The
-  `static_assert`s pin the offsets, and `tests/test_layout.c` checks the
+  `static_assert`s pin the offsets, and `bindings/c/tests/test_layout.c` checks the
   128-byte slot stride at runtime. The Rust crate's ownership, lifetime, and
   `Send`/`Sync` reasoning is a hand-written FFI layer tested by
   `tests/rust_api.rs`; it is not part of the Lean proof.
@@ -925,7 +925,7 @@ Not proved:
   queue exhaustion are modeled as states, not as progress guarantees.
 - **x86-64**: exercised by the Linux CI jobs (GCC and Clang).  The
   in-process path needs a compiler that lowers 16-byte atomics to
-  `cmpxchg16b`; the CMake build probes for `-mcx16` and links `libatomic` if
+  `cmpxchg16b`; the Bazel build selects `-mcx16` and links `libatomic` if
   that is the only working lowering.  The shared-memory translation unit uses
   its own inline `lock cmpxchg16b`/`lock cmpxchgq` sequence and does not use
   libatomic.
@@ -950,10 +950,10 @@ Not proved:
    enters LSE code; `__atomic_is_lock_free` alone can constant-fold to true
    for the compiled target.  The test-only `MPMC_TEST_LSE_UNAVAILABLE` seam
    can only force refusal, not acceptance, and is covered by the
-   `lse_gate` CTest.  This in-process lowering is otherwise unchanged by the
+   `lse_gate` Bazel test.  This in-process lowering is otherwise unchanged by the
    shared-memory backend.
-3. **The C and Rust wrappers** (`src/mpmc.c`, `src/lib.rs`, `build.rs`, and
-   `include/mpmc/detail/impl.h`): allocation, header, initialization,
+3. **The C and Rust wrappers** (`bindings/c/src/mpmc.c`, `bindings/rust/src/lib.rs`, `build.rs`, and
+   `bindings/c/include/mpmc/detail/impl.h`): allocation, header, initialization,
    validation, and the Rust ownership/FFI boundary.  The capacity/byte-count
    arithmetic is checked by CBMC over the full 64-bit input domain, and the
    in-place initializer is checked for a fixed small capacity.  The remaining
@@ -996,8 +996,8 @@ Not proved:
    refinement is mechanized.  The generated kernel's cell load is one whole
    cell observation (a full-width RMW sequence), not a marker/payload split
    read, so the optional split-read lemma is not used.
-8. **Shared-memory atomic backend** (`include/mpmc/detail/atomics.h`,
-   selected only by `src/mpmc_shm.c` with `MPMC_SHM_ATOMICS=1`).  The
+8. **Shared-memory atomic backend** (`bindings/c/include/mpmc/detail/atomics.h`,
+   selected only by `bindings/c/src/mpmc_shm.c` with `MPMC_SHM_ATOMICS=1`).  The
    generated kernel is a pure algorithm calling four hooks; the backend is a
    fixed instruction sequence, never a runtime libatomic dispatch:
    - x86-64: `lock cmpxchg16b` for the strong whole-cell CAS and for the
@@ -1019,13 +1019,13 @@ Not proved:
    and header field offsets; the 32-bit `kernel_abi` is a versioned coarse
    gate.  Attach, reclaim, and remove compare the full value.  `atomic_abi`
    is the backend compatibility bitset.  The
-   canonical inputs and the truncation are documented in `include/mpmc/shm.h`
-   and `src/mpmc_shm.c`.  The marker-only pre-check is deliberately **not**
+   canonical inputs and the truncation are documented in `bindings/c/include/mpmc/shm.h`
+   and `bindings/c/src/mpmc_shm.c`.  The marker-only pre-check is deliberately **not**
    implemented:
    the generated kernel's `loadCell` is one whole-cell observation, and the
    split-read lemma that would license a marker-first path is not proved, so
    non-LSE remains experimental and no lock-freedom claim is made.
-9. **The C# binding** (`bindings/dotnet/Mpmc.Lean`).  P/Invoke marshalling,
+9. **The C# binding** (`bindings/csharp/Mpmc.Lean`).  P/Invoke marshalling,
    the native-library resolver, the packed session state machine, and
    callback exception cleanup are tested and audited, not proved.  Sessions
    have no finalizers.  Every native access is covered by the CLR's
@@ -1043,7 +1043,7 @@ Not proved:
 ## Source-level checks
 
 The Lean theorems above are about `Mpmc/`'s executable model.  They are not a
-proof of the printed C kernel.  `docs/verification.md` records the separate
+proof of the printed C kernel.  `docs/operations/verify.md` records the separate
 source-level checks:
 
 - CBMC proves `mpmc_queue_bytes` and the production shared-memory layout
@@ -1068,16 +1068,14 @@ if grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean; then exit 1; fi
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
-test -z "$(git status --porcelain -- include/mpmc/detail/kernel.inc 'tests/kernel_trace*.txt')"
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
+test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+bazel test -c opt //bindings/c/... //bindings/cpp/... //bindings/rust/...
 # Lifecycle soak (default is 8 rounds; 10000 is the long run).
-MPMC_SHM_STRESS_ITERS=10000 ctest --test-dir build -R shm_lifecycle_stress
+bazel test -c opt --test_env=MPMC_SHM_STRESS_ITERS=10000 //bindings/c/tests:shm_lifecycle_stress
 tools/check_shm_atomics.sh cc .
 tools/verify_cbmc.sh
 ```
 
 The sanitizer builds are described in the README. The concurrency stress test
-(`tests/test_stress.c`) detects missing and duplicate values; TSan reports no
+(`bindings/c/tests/test_stress.c`) detects missing and duplicate values; TSan reports no
 data races on the tested topologies.

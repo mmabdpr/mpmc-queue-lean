@@ -11,7 +11,7 @@
   Layout arithmetic for the shared-memory channel.
 
   This module mirrors the constants and the offset formulas in
-  `docs/shared-memory-design.md` section 5.  The C core computes the same
+  `docs/design/shared-memory-design.md` section 5.  The C core computes the same
   quantities; the theorems below are the abstract arithmetic contract that
   the C implementation must satisfy (the C arithmetic itself is checked by
   tests and, when available, CBMC, not by this file).

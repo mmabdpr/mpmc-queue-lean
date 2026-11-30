@@ -10,7 +10,7 @@
 /*
  * Named shared-memory channels for the C API.
  *
- * Layout (see docs/shared-memory-design.md):
+ * Layout (see docs/design/shared-memory-design.md):
  *
  *   +0          frozen, version-independent ownership prefix (512 bytes)
  *   +512        versioned channel header; the rest of the first 4 KiB is

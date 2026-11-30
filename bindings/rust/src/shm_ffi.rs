@@ -14,7 +14,7 @@
 
 use std::os::raw::{c_char, c_int, c_void};
 
-/// Opaque C channel handle.  Its layout belongs to `src/mpmc_shm.c`.
+/// Opaque C channel handle.  Its layout belongs to `bindings/c/src/mpmc_shm.c`.
 #[repr(C)]
 pub struct mpmc_shm {
     _private: [u8; 0],

@@ -11,7 +11,7 @@ log=$(mktemp "${TMPDIR:-/tmp}/mpmc-csharp-negative.XXXXXX")
 trap 'rm -f "$log"' EXIT
 
 if "${DOTNET:-dotnet}" build \
-    bindings/dotnet/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj \
+    bindings/csharp/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj \
     -c Debug \
     -p:MpmcCSharpTesting=true \
     -warnaserror >"$log" 2>&1; then

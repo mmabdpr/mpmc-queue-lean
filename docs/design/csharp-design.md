@@ -7,11 +7,11 @@
 > the channel is removed. Section 3.3 retains the earlier gate design as
 > historical rationale; the remaining gate-specific paragraphs were updated
 > to the shipped behavior.
-> Where this document conflicts with [`csharp.md`](csharp.md) or
-> [`verification.md`](verification.md), the latter two describe the shipped
+> Where this document conflicts with [`csharp.md`](../bindings/csharp.md) or
+> [`verification.md`](../operations/verify.md), the latter two describe the shipped
 > behavior.
 
-Status: implemented and reviewed; see `docs/csharp.md` for the user guide.
+Status: implemented and reviewed; see `docs/bindings/csharp.md` for the user guide.
 This document defines the .NET 11 / C# 15 binding
 for every public feature of `mpmc-lean`: the in-process bounded MPMC queue and
 the same-machine shared-memory channel.
@@ -38,7 +38,7 @@ remain the ones described in [`proof.md`](proof.md) and
 - macOS arm64, Linux x86-64, and Linux arm64 packages. Windows and other RIDs
   fail at first native use with a clear diagnostic; the managed assembly can
   still be loaded.
-- Native assets built from the repository's own CMake target; no copied kernel
+- Native assets built from the repository's own Bazel target; no copied kernel
   sources.
 
 ### 1.2 Non-goals
@@ -839,25 +839,19 @@ protocol version.
 
 ### 4.4 Native build and package
 
-The C# project never compiles or copies `src/mpmc.c` or `src/mpmc_shm.c`.
-A script builds the existing CMake shared target:
+The C# project never compiles or copies `bindings/c/src/mpmc.c` or `bindings/c/src/mpmc_shm.c`.
+A script builds the existing Bazel shared target:
 
 ```sh
-cmake -S . -B build-csharp/native \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_SHARED_LIBS=ON \
-  -DMPMC_BUILD_TESTS=OFF \
-  -DMPMC_BUILD_BENCH=OFF \
-  -DMPMC_INSTALL=OFF \
-  -DCMAKE_C_COMPILER=clang \
-  -DCMAKE_C_FLAGS="${MPMC_ARCH_FLAGS:-}"
-cmake --build build-csharp/native --target mpmc
+bazel build -c opt //bindings/c:mpmc_shared
+# The managed test target uses the test-only shared library:
+bazel build -c opt //bindings/c:mpmc_testing
 ```
 
 `MPMC_ARCH_FLAGS` is exactly `-march=armv8.1-a+lse` for the Linux arm64
 release RID and empty for x86-64/macOS. A source-built baseline arm64 flavor
 uses `-march=armv8-a` and is selected explicitly by the caller, not silently
-by the package. On macOS, set `CMAKE_OSX_DEPLOYMENT_TARGET` to the documented
+by the package. The caller selects the LSE or baseline Bazel configuration
 minimum; `cp -L` copies the resolved file to the plain asset name while
 retaining its `@rpath` install name, which is harmless for load-by-path.
 
@@ -893,7 +887,7 @@ path already has the same gate and returns `Unsupported`.
 For CI coverage, the atomics header accepts a test-only compile-time
 `MPMC_TEST_LSE_UNAVAILABLE` seam that makes the runtime query return false for
 **both** `mpmc_cell_lock_free` implementations (in-process and shared-memory).
-A dedicated native test target compiles `src/mpmc.c` and `src/mpmc_shm.c` with
+A dedicated native test target compiles `bindings/c/src/mpmc.c` and `bindings/c/src/mpmc_shm.c` with
 the LSE target flags and this seam, then asserts `mpmc_create(...) == NULL`
 and `mpmc_shm_connect(...)` returns `Unsupported` without executing an LSE
 instruction. `mpmc_shm_connect` checks the gate before touching the
@@ -1018,8 +1012,8 @@ Process tests:
 
 Test-only native build:
 
-- A separate, non-installed CMake target `mpmc_testing` compiles
-  `src/mpmc.c` and `src/mpmc_shm.c` with `MPMC_SHM_TESTING`. It is never
+- A separate, non-installed Bazel target `mpmc_testing` compiles
+  `bindings/c/src/mpmc.c` and `bindings/c/src/mpmc_shm.c` with `MPMC_SHM_TESTING`. It is never
   packaged.
 - Under `MPMC_SHM_TESTING` only, add an absolute anchor-directory override
   environment variable (`MPMC_SHM_TEST_ANCHOR_DIR`). The production object
@@ -1045,7 +1039,7 @@ Test-only native build:
 ### 5.2 Native and proof checks
 
 The C# work does not weaken the existing C/C++/Rust suite. The full CI matrix
-still runs Lean proofs, CTest, sanitizers, Rust, and the atomic audits. The C#
+still runs Lean proofs, Bazel tests, sanitizers, Rust, and the atomic audits. The C#
 job builds the same native sources and runs the managed suite on macOS arm64,
 Linux x64, and Linux arm64 (LSE for the package asset; a separate baseline CI
 build verifies the documented source flavor). The release check runs the
@@ -1069,7 +1063,7 @@ No new Lean theorem is claimed for C#. P/Invoke marshalling, the packed
 session state machine, resolver, and native loading are tested and audited,
 not proved. The lifetime boundary uses the CLR's documented `SafeHandle`
 lease contract; sessions have no finalizers. [`proof.md`](proof.md) records
-the C# TCB entry and [`verification.md`](verification.md) records the
+the C# TCB entry and [`verification.md`](../operations/verify.md) records the
 source-level checks.
 
 ## 6. Performance
@@ -1098,7 +1092,7 @@ the old gate ratio is a design record, not a current claim.
 - Project layout:
 
 ```text
-bindings/dotnet/
+bindings/csharp/
   global.json
   Mpmc.Lean.sln
   Mpmc.Lean/
@@ -1117,7 +1111,7 @@ bindings/dotnet/
   README.md
 tools/test_csharp.sh        (native + managed test driver)
 tools/pack_csharp.sh        (RID asset assembly)
-docs/csharp.md              (user guide, benchmark record)
+docs/bindings/csharp.md              (user guide, benchmark record)
 bench/csharp/               (tracked managed microbenchmark)
 ```
 
@@ -1135,10 +1129,10 @@ bench/csharp/               (tracked managed microbenchmark)
   self-extracting native payloads are not supported. Release packaging
   aggregates the three artifacts.
 - `CONTRIBUTING.md` gains the canonical C# commands.
-- `RELEASING.md`, `CHANGELOG.md`, `README.md`, and `docs/api.md` gain the
+- `RELEASING.md`, `CHANGELOG.md`, `README.md`, and `docs/bindings/index.md` gain the
   managed package and its version/backend caveats.
-- `.gitignore` covers `bindings/dotnet/**/bin/`, `bindings/dotnet/**/obj/`,
-  `bindings/dotnet/**/TestResults/`, and the test anchor directory.
+- `.gitignore` covers `bindings/csharp/**/bin/`, `bindings/csharp/**/obj/`,
+  `bindings/csharp/**/TestResults/`, and the test anchor directory.
 - Windows, musl, macOS x64, and other RIDs are explicitly unsupported.
 
 ## 8. Rejected alternatives
@@ -1224,6 +1218,6 @@ This branch is stacked on unmerged `dev/shm-multiprocess`. Per `AGENTS.md`,
 the shared-memory branch must be integrated first; the C# branch is then
 rebased/squashed as its own single change on top of `main`. The `atomics.h`
 runtime LSE gate is a native safety fix required by the LSE package; include
-it in the C# change with its own CTest coverage, `proof.md` TCB note, and
+it in the C# change with its own Bazel coverage, `proof.md` TCB note, and
 CHANGELOG entry, and verify the public-header `-Werror` builds still pass. Do
 not push or integrate either branch before the owner's approval.

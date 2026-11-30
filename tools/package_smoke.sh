@@ -8,7 +8,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' \
-  "$root/bindings/dotnet/Mpmc.Lean/Mpmc.Lean.csproj" | head -1)"
+  "$root/bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj" | head -1)"
 if [[ -z "$version" ]]; then
   echo "could not read the Mpmc.Lean package version" >&2
   exit 1

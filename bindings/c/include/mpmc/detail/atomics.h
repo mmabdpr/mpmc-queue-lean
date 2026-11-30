@@ -18,10 +18,10 @@
  * `kernel.inc` contains only the Lean-checked algorithm; it never defines an
  * atomics implementation.  Two backends are selected here:
  *
- *   - in-process (the public header and `src/mpmc.c`): the existing
+ *   - in-process (the public header and `bindings/c/src/mpmc.c`): the existing
  *     GCC/Clang `__atomic` builtins, including the 16-byte cell operations.
  *
- *   - shared memory (`src/mpmc_shm.c` defines `MPMC_SHM_ATOMICS=1` before
+ *   - shared memory (`bindings/c/src/mpmc_shm.c` defines `MPMC_SHM_ATOMICS=1` before
  *     including impl.h): audited inline instruction sequences.  A backend
  *     that would need an outlined helper or libatomic is a compile error, not
  *     a runtime fallback.

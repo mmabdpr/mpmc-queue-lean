@@ -24,9 +24,7 @@ fn native_root() -> PathBuf {
     if checkout.join("src/mpmc.c").is_file() {
         return checkout;
     }
-    panic!(
-        "mpmc-lean native sources are missing: expected native/src/mpmc.c or ../c/src/mpmc.c"
-    );
+    panic!("mpmc-lean native sources are missing: expected native/src/mpmc.c or ../c/src/mpmc.c");
 }
 
 fn main() {

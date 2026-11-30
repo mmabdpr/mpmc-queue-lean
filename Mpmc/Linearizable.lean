@@ -21,7 +21,7 @@
   order is a legal sequential FIFO history, and each operation's response is
   the one that history assigns to it.  Real-time order is a property of the
   concrete execution (every operation's cell CAS happens between its call and
-  its return); see `docs/proof.md`.
+  its return); see `docs/design/proof.md`.
 -/
 
 import Mpmc.Abstract

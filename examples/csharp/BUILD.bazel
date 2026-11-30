@@ -1,0 +1,85 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+load("@rules_dotnet//dotnet:defs.bzl", "csharp_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Each example is a standalone console program. `csharp_test` builds it and
+# runs its exit code, so no test framework is involved.
+csharp_test(
+    name = "01_job_queue",
+    srcs = ["01_job_queue.cs"],
+    data = ["//bindings/c:mpmc_shared"],
+    envs = {
+        "MPMC_LIBRARY_PATH": "$(rootpath //bindings/c:mpmc_shared)",
+    },
+    langversion = "15.0",
+    nullable = "enable",
+    size = "small",
+    target_frameworks = ["net11.0"],
+    deps = ["//bindings/csharp:Mpmc.Lean"],
+)
+
+csharp_test(
+    name = "02_worker_pool",
+    srcs = ["02_worker_pool.cs"],
+    data = ["//bindings/c:mpmc_shared"],
+    envs = {
+        "MPMC_LIBRARY_PATH": "$(rootpath //bindings/c:mpmc_shared)",
+    },
+    langversion = "15.0",
+    nullable = "enable",
+    size = "small",
+    target_frameworks = ["net11.0"],
+    deps = ["//bindings/csharp:Mpmc.Lean"],
+)
+
+csharp_test(
+    name = "03_ping_pong",
+    srcs = ["03_ping_pong.cs"],
+    data = ["//bindings/c:mpmc_shared"],
+    envs = {
+        "MPMC_LIBRARY_PATH": "$(rootpath //bindings/c:mpmc_shared)",
+    },
+    langversion = "15.0",
+    nullable = "enable",
+    size = "small",
+    # The POSIX shared-memory anchor lives outside the test sandbox, and the
+    # Darwin sandbox denies it. The C# NUnit suite uses the same tag.
+    tags = ["no-sandbox"],
+    target_frameworks = ["net11.0"],
+    deps = ["//bindings/csharp:Mpmc.Lean"],
+)
+
+csharp_test(
+    name = "04_zero_copy",
+    srcs = ["04_zero_copy.cs"],
+    data = ["//bindings/c:mpmc_shared"],
+    envs = {
+        "MPMC_LIBRARY_PATH": "$(rootpath //bindings/c:mpmc_shared)",
+    },
+    langversion = "15.0",
+    nullable = "enable",
+    size = "small",
+    # Shared-memory anchors are outside the Darwin test sandbox.
+    tags = ["no-sandbox"],
+    target_frameworks = ["net11.0"],
+    deps = ["//bindings/csharp:Mpmc.Lean"],
+)
+
+csharp_test(
+    name = "05_backpressure",
+    srcs = ["05_backpressure.cs"],
+    data = ["//bindings/c:mpmc_shared"],
+    envs = {
+        "MPMC_LIBRARY_PATH": "$(rootpath //bindings/c:mpmc_shared)",
+    },
+    langversion = "15.0",
+    nullable = "enable",
+    size = "small",
+    # Shared-memory anchors are outside the Darwin test sandbox.
+    tags = ["no-sandbox"],
+    target_frameworks = ["net11.0"],
+    deps = ["//bindings/csharp:Mpmc.Lean"],
+)

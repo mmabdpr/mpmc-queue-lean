@@ -26,7 +26,7 @@ pub const MIN_CAPACITY: usize = 2;
 /// At this capacity the C implementation allocates about 2 GiB.
 pub const MAX_CAPACITY: usize = 1 << 24;
 
-/// Opaque C queue handle.  Its layout belongs to `src/mpmc.c`.
+/// Opaque C queue handle.  Its layout belongs to `bindings/c/src/mpmc.c`.
 #[repr(C)]
 struct mpmc_queue {
     _private: [u8; 0],

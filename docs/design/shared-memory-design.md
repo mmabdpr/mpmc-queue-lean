@@ -959,7 +959,7 @@ RMW polling/progress is qualified until 4P4C hardware evidence.
 3. C++ RAII wrapper/status/zero-copy send; tests.
 4. Rust FFI/safe API with trust opt-in, fork epoch, HRTB, lifetimes; tests.
 5. Lean printer change; layout/ownership/composition, CBMC C arithmetic, trace
-   replay; docs/proof.md exact claims/TCB.
+   replay; docs/design/proof.md exact claims/TCB.
 6. Multi-process/chaos/init/lifecycle/bounded exploration/fuzz; QEMU non-LSE;
    CI.
 7. Benchmark harness, pinned competitors, preregistered runs/results;

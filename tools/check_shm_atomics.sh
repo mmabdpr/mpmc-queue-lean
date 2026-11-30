@@ -6,7 +6,7 @@
 #
 # Usage: check_shm_atomics.sh [CC] [SOURCE_ROOT] [EXTRA_CFLAGS]
 #
-# The script compiles src/mpmc_shm.c with the same architecture flags as the
+# The script compiles bindings/c/src/mpmc_shm.c with the same architecture flags as the
 # build (EXTRA_CFLAGS), verifies that no outlined
 # __atomic_*/__sync_*/libatomic helper is referenced, and checks that the
 # expected inline 16-byte sequence is present:
@@ -16,7 +16,7 @@
 #   arm64 no-LSE:  ldaxp + stlxp
 #
 # Exit 0 on success, 1 on an audit failure, 77 when no disassembler or
-# architecture support is available (CTest reports a skip).
+# architecture support is available (the CI caller treats 77 as a skip).
 
 set -eu
 
@@ -29,7 +29,7 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP"
 
 ARCH=$(uname -m)
-CFLAGS="-std=c11 -O2 -I$ROOT/include $EXTRA_CFLAGS"
+CFLAGS="-std=c11 -O2 -I$ROOT/bindings/c/include $EXTRA_CFLAGS"
 
 case "$ARCH" in
   x86_64|amd64)
@@ -43,7 +43,7 @@ case "$ARCH" in
     ;;
 esac
 
-"$CC" $CFLAGS -c "$ROOT/src/mpmc_shm.c" -o "$TMP/mpmc_shm.o"
+"$CC" $CFLAGS -c "$ROOT/bindings/c/src/mpmc_shm.c" -o "$TMP/mpmc_shm.o"
 
 if ! command -v nm >/dev/null 2>&1; then
   echo "skip: nm is unavailable" >&2

@@ -1,0 +1,56 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Runnable C++17 examples, also executed as tests.
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//bindings/c:copts.bzl", "COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_test(
+    name = "01_job_queue",
+    srcs = ["01_job_queue.cpp"],
+    copts = COPTS,
+    size = "small",
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_test(
+    name = "02_worker_pool",
+    srcs = ["02_worker_pool.cpp"],
+    copts = COPTS,
+    size = "small",
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+# The shared-memory anchor lives below the real home directory (resolved with
+# getpwuid, not HOME) and the channel object lives in the system shm mount;
+# both are outside Bazel's sandbox.  //bindings/cpp/tests:shm_cpp and the
+# //bindings/c/tests shm targets carry the same tag for this reason.
+cc_test(
+    name = "03_ping_pong",
+    srcs = ["03_ping_pong.cpp"],
+    copts = COPTS,
+    size = "small",
+    tags = ["no-sandbox"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_test(
+    name = "04_zero_copy",
+    srcs = ["04_zero_copy.cpp"],
+    copts = COPTS,
+    size = "small",
+    tags = ["no-sandbox"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_test(
+    name = "05_backpressure",
+    srcs = ["05_backpressure.cpp"],
+    copts = COPTS,
+    size = "small",
+    tags = ["no-sandbox"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)

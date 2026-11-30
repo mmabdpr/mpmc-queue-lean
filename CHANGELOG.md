@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Restructure the repository around `bindings/{c,cpp,rust,csharp}`, replace
+  the CMake build with Bazel, add five runnable examples per language, and
+  rewrite the usage/API documentation as a structured set of concepts,
+  bindings, operations, and design pages. Cargo and `dotnet pack` remain the
+  crates.io/NuGet packaging paths; Lake remains the proof build. The C# test
+  suite now runs through Bazel with NUnitLite.
 - Add the safe C# 15 / .NET 11 `Mpmc.Lean` package for the in-process queue
   and the shared-memory channel. It exposes scoped zero-copy callbacks,
   copy-out receive, retained reservation/receive sessions, strict UTF-8
@@ -16,7 +22,7 @@
   shared-memory layout arithmetic over the full 64-bit input domain, the
   in-place initializer at fixed capacity, and one small printed-kernel FIFO
   schedule. The bounded harnesses use a verification-only atomic-hook profile;
-  `docs/verification.md` records the exact bounds and the remaining trusted
+  `docs/operations/verify.md` records the exact bounds and the remaining trusted
   computing base. GenMC 0.20 was evaluated and does not model the
   16-byte pair CAS faithfully, so no weak-memory verification result is
   claimed.
@@ -44,7 +50,7 @@
   `trust_peers(Peers::SameUid)`, `Channel::connect`, `try_send`, `send_with`
   with an HRTB closure, borrowing `Message` with release on `Drop`,
   `Channel::remove`, and `Channel::recover`.
-- Add the shared-memory implementation in `src/mpmc_shm.c` and the audited
+- Add the shared-memory implementation in `bindings/c/src/mpmc_shm.c` and the audited
   inline IPC atomic backend: x86-64 `lock cmpxchg16b`/`lock cmpxchgq`, arm64
   LSE `caspal`/`casal`, and baseline arm64 `ldaxp`/`stlxp` plus an
   `ldaxr`/`stlxr` hint loop. The shared-memory path does not use libatomic;
@@ -53,7 +59,7 @@
   alignment, no signed-64-bit overflow, payload/descriptor containment) and
   `Mpmc/Shm.lean` (abstract slot-ownership/FIFO model, F/R/D/M/L partition,
   ticket linearity, crash/leak semantics) under sequential consistency.
-  `docs/proof.md` section 9 records the exact claims and the remaining gaps.
+  `docs/design/proof.md` section 9 records the exact claims and the remaining gaps.
 - Add the crash-safe lifecycle: persistent per-user anchor, namespace and
   `.live` sidecars, frozen ownership prefix, bounded last-close cleanup,
   reclaim after an authenticated prefix, explicit post-witness pre-prefix
@@ -65,9 +71,9 @@
   (`tools/check_shm_atomics.sh`).
 - Add the multi-process shared-memory benchmark harness
   (`bench/shm/shm_bench.cpp`) and a clean-commit descriptive comparison in
-  `docs/benchmarks-shm.md`. It is not a preregistered statistical verdict; the
-  protocol is in `docs/shared-memory-design.md`.
-- Add `docs/shared-memory.md` and a shared-memory section in `docs/api.md`.
+  `docs/operations/benchmark.md`. It is not a preregistered statistical verdict; the
+  protocol is in `docs/design/shared-memory-design.md`.
+- Add `docs/concepts/shared-memory.md` and a shared-memory section in `docs/bindings/index.md`.
 - Baseline (non-LSE) arm64 shared memory is explicitly experimental and makes
   no lock-freedom claim until the marker/split-read lemma and real-hardware
   evidence are in place. Functional QEMU Cortex-A72 (ARMv8.0, no LSE) runs

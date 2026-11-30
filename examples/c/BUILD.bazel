@@ -1,0 +1,64 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Runnable examples for the C API.  Each one is also a cc_test so CI keeps
+# the snippets building and honest.  To see the output:
+#
+#   bazel test //examples/c:01_job_queue --test_output=all
+#   bazel run  //examples/c:01_job_queue
+#
+# 01 and 02 use only the in-process queue and stay inside the sandbox.
+# 03--05 use the named shared-memory channel, whose per-user anchor lives in
+# the real home directory ($HOME/.mpmc on Linux, ~/Library/Application
+# Support/mpmc on macOS) and whose objects live in /dev/shm on Linux.  The
+# production API deliberately has no sandbox-relative anchor override, so
+# these run unsandboxed, exactly as the repository's shared-memory tests do.
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//bindings/c:copts.bzl", "COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_test(
+    name = "01_job_queue",
+    srcs = ["01_job_queue.c"],
+    copts = COPTS,
+    size = "small",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "02_worker_pool",
+    srcs = ["02_worker_pool.c"],
+    copts = COPTS,
+    size = "small",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "03_ping_pong",
+    srcs = ["03_ping_pong.c"],
+    copts = COPTS,
+    size = "medium",
+    # Two processes share a named channel; see the package comment above.
+    tags = ["no-sandbox"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "04_zero_copy",
+    srcs = ["04_zero_copy.c"],
+    copts = COPTS,
+    size = "small",
+    tags = ["no-sandbox"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "05_backpressure",
+    srcs = ["05_backpressure.c"],
+    copts = COPTS,
+    size = "small",
+    tags = ["no-sandbox"],
+    deps = ["//bindings/c:mpmc"],
+)

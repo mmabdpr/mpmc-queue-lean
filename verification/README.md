@@ -1,7 +1,7 @@
 # Source-level verification harnesses
 
 These harnesses are consumed by `tools/verify_cbmc.sh` and described in
-[`docs/verification.md`](../docs/verification.md).
+[`docs/operations/verify.md`](../docs/operations/verify.md).
 
 - `cbmc/queue_bytes.c`: full 64-bit input proof of `mpmc_queue_bytes`.
 - `cbmc/shm_layout.c`: full 64-bit input proof of the production shared-memory

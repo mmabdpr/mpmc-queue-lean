@@ -115,14 +115,14 @@ capture_manifest() {
     echo "cargo=$(cargo --version 2>/dev/null || echo unavailable)"
     echo "rustc=$(rustc --version 2>/dev/null || echo unavailable)"
     echo "go=$(go version 2>/dev/null || echo unavailable)"
-    echo "cmake=$(cmake --version 2>/dev/null | head -1)"
+    echo "bazel=$(bazel --version 2>/dev/null | head -1)"
     echo "redis=$REDIS_VERSION"
     echo "nats=$NATS_VERSION"
     echo "iceoryx2=0.10.1"
     if [[ -f "$ROOT/bench/shm/PROTOCOL.md" ]]; then
       echo "protocol_sha256=$(_sha256 "$ROOT/bench/shm/PROTOCOL.md")"
     fi
-    for source_file in src/mpmc_shm.c include/mpmc/shm.h include/mpmc/shm.hpp; do
+    for source_file in bindings/c/src/mpmc_shm.c bindings/c/include/mpmc/shm.h bindings/cpp/include/mpmc/shm.hpp; do
       [[ -f "$ROOT/$source_file" ]] || continue
       echo "source_sha256[$source_file]=$(_sha256 "$ROOT/$source_file")"
     done
@@ -156,13 +156,16 @@ run_cmd() {
 
 build_all() {
   log "building mpmc and benchmarks under .bench/build"
-  run_cmd build-cmake "$ROOT" \
-    cmake -S "$ROOT" -B "$BUILD/cmake" \
-      -DMPMC_BUILD_TESTS=OFF -DMPMC_BUILD_BENCH=OFF \
-      -DMPMC_ENABLE_LTO=OFF -DCMAKE_BUILD_TYPE=Release
-  run_cmd build-mpmc "$ROOT" cmake --build "$BUILD/cmake" --target mpmc -j 8
-
-  local lib="$BUILD/cmake/libmpmc.a"
+  mkdir -p "$BUILD/bazel"
+  run_cmd build-mpmc "$ROOT" bazel build -c opt //bindings/c:mpmc
+  local bazel_lib
+  bazel_lib=$(cd "$ROOT" && bazel cquery -c opt --output=files //bindings/c:mpmc | grep -E '/libmpmc\.a$' | head -1)
+  if [[ -z "$bazel_lib" ]]; then
+    log "missing Bazel static archive"
+    return 1
+  fi
+  local lib="$BUILD/bazel/libmpmc.a"
+  cp "$ROOT/$bazel_lib" "$lib"
   if [[ ! -f "$lib" ]]; then
     log "missing $lib"
     return 1

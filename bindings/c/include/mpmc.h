@@ -34,7 +34,7 @@
  * in [2, 2^24].  push/pop never block, never allocate, and never take a
  * lock.  They are not wait-free: an individual call may retry after losing
  * a race.  The design is lock-free, but no machine-checked liveness theorem
- * is claimed; see docs/proof.md.
+ * is claimed; see docs/design/proof.md.
  *
  * The implementation (layout, generated kernel, atomics) is included below
  * and is private.  Do not depend on the layout or on any symbol that is not

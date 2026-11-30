@@ -4,7 +4,7 @@ The pseudocode, invariants, and correctness arguments in this document are
 stated for the **sequentially consistent** model. The C implementation uses
 sequentially consistent cell atomics and acquire/release hints; the lowering from
 C11/C++ to the machine is a documented TCB obligation, not a machine-checked
-theorem (see `docs/proof.md`).
+theorem (see `docs/design/proof.md`).
 
 This is a bounded MPMC queue in the cell/marker family. The implementation is
 a ring of `C` slots (`C` a power of two); each slot holds one 16-byte cell.
@@ -57,7 +57,7 @@ marker = 2 * position + ready        ready in {0, 1}
 Slots are reused every `C` positions: position `p` lives in slot `p & (C-1)`.
 Each slot occupies a full 128-byte stride (`mpmc_slot`), so adjacent slots
 never share a cache line; the slot array begins at header offset 384 and is
-reached through `mpmc_slots(q)`. `tests/test_layout.c` checks the stride and
+reached through `mpmc_slots(q)`. `bindings/c/tests/test_layout.c` checks the stride and
 alignment.
 
 ## The slot view
@@ -190,7 +190,7 @@ Another participant then sees the cell in its new state and helps. This is why
 the queue is non-blocking: no thread ever waits for a *particular* thread to
 make progress. It is not a wait-free claim: a thread can lose races
 indefinitely, and a finite retry bound is not mechanized (see
-`docs/proof.md`).
+`docs/design/proof.md`).
 
 There is at most one pending advance **per cursor**: `W - w <= 1` and
 `R - r <= 1`. A cell CAS publishes at most one position, and the hint advances

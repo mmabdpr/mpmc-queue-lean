@@ -1,0 +1,120 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Runnable Rust examples.  They are Bazel-only (there are no Cargo
+# `[[example]]` entries), so `cargo package` for the crate is unaffected.
+#
+# Examples 03-05 attach to the system shared-memory namespace, so their tests
+# are tagged `no-sandbox`: the test sandbox denies `shm_open` on macOS.
+
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# ---------------------------------------------------------------------------
+# 01 - Job queue.
+# ---------------------------------------------------------------------------
+
+rust_binary(
+    name = "01_job_queue",
+    srcs = ["01_job_queue.rs"],
+    edition = "2021",
+    deps = ["//bindings/rust:mpmc_lean"],
+    link_deps = ["//bindings/c:mpmc"],
+)
+
+sh_test(
+    name = "01_job_queue_test",
+    srcs = ["run.sh"],
+    data = [":01_job_queue"],
+    args = ["$(rootpath :01_job_queue)"],
+    size = "small",
+)
+
+# ---------------------------------------------------------------------------
+# 02 - Worker pool.
+# ---------------------------------------------------------------------------
+
+rust_binary(
+    name = "02_worker_pool",
+    srcs = ["02_worker_pool.rs"],
+    edition = "2021",
+    deps = ["//bindings/rust:mpmc_lean"],
+    link_deps = ["//bindings/c:mpmc"],
+)
+
+sh_test(
+    name = "02_worker_pool_test",
+    srcs = ["run.sh"],
+    data = [":02_worker_pool"],
+    args = ["$(rootpath :02_worker_pool)"],
+    size = "small",
+)
+
+# ---------------------------------------------------------------------------
+# 03 - Cross-process ping-pong.
+#
+# The child re-executes the test binary and attaches to the same named
+# shared-memory channel; the Bazel sandbox would hide the shared-memory
+# namespace, so this test runs unsandboxed.
+# ---------------------------------------------------------------------------
+
+rust_binary(
+    name = "03_ping_pong",
+    srcs = ["03_ping_pong.rs"],
+    edition = "2021",
+    deps = ["//bindings/rust:mpmc_lean"],
+    link_deps = ["//bindings/c:mpmc"],
+)
+
+sh_test(
+    name = "03_ping_pong_test",
+    srcs = ["run.sh"],
+    data = [":03_ping_pong"],
+    args = ["$(rootpath :03_ping_pong)"],
+    size = "small",
+    tags = ["no-sandbox"],
+)
+
+# ---------------------------------------------------------------------------
+# 04 - Zero-copy frames.
+# ---------------------------------------------------------------------------
+
+rust_binary(
+    name = "04_zero_copy",
+    srcs = ["04_zero_copy.rs"],
+    edition = "2021",
+    deps = ["//bindings/rust:mpmc_lean"],
+    link_deps = ["//bindings/c:mpmc"],
+)
+
+sh_test(
+    name = "04_zero_copy_test",
+    srcs = ["run.sh"],
+    data = [":04_zero_copy"],
+    args = ["$(rootpath :04_zero_copy)"],
+    size = "small",
+    tags = ["no-sandbox"],
+)
+
+# ---------------------------------------------------------------------------
+# 05 - Backpressure.
+# ---------------------------------------------------------------------------
+
+rust_binary(
+    name = "05_backpressure",
+    srcs = ["05_backpressure.rs"],
+    edition = "2021",
+    deps = ["//bindings/rust:mpmc_lean"],
+    link_deps = ["//bindings/c:mpmc"],
+)
+
+sh_test(
+    name = "05_backpressure_test",
+    srcs = ["run.sh"],
+    data = [":05_backpressure"],
+    args = ["$(rootpath :05_backpressure)"],
+    size = "small",
+    tags = ["no-sandbox"],
+)

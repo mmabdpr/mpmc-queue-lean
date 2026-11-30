@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+"""Check the binding docs for the shared heading contract and local links."""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BINDINGS = ("c", "cpp", "rust", "csharp")
+HEADINGS = (
+    "Overview",
+    "Requirements and installation",
+    "Quick start",
+    "Queue API",
+    "Shared-memory API",
+    "Lifetime and concurrency",
+    "Errors and limits",
+    "Examples",
+    "Verification boundary",
+)
+LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+SKIP_PREFIXES = ("http://", "https://", "mailto:", "#")
+
+
+def headings(path: Path) -> list[str]:
+    return [
+        line[3:].strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("## ")
+    ]
+
+
+def local_links(path: Path) -> list[tuple[str, Path]]:
+    links = []
+    text = path.read_text(encoding="utf-8")
+    # Fenced code samples can contain C++ lambdas such as `[&](...)`.
+    text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    for target in LINK.findall(text):
+        target = target.split("#", 1)[0]
+        if not target or target.startswith(SKIP_PREFIXES):
+            continue
+        links.append((target, (path.parent / target).resolve()))
+    return links
+
+
+def main() -> int:
+    failed = False
+    for name in BINDINGS:
+        path = ROOT / "docs" / "bindings" / f"{name}.md"
+        if not path.is_file():
+            print(f"docs: missing {path.relative_to(ROOT)}", file=sys.stderr)
+            failed = True
+            continue
+        actual = headings(path)
+        if tuple(actual) != HEADINGS:
+            print(
+                f"docs: {path.relative_to(ROOT)} headings differ from the contract",
+                file=sys.stderr,
+            )
+            print(f"  expected: {list(HEADINGS)}", file=sys.stderr)
+            print(f"  actual:   {actual}", file=sys.stderr)
+            failed = True
+
+    for path in (ROOT / "docs").rglob("*.md"):
+        for target, resolved in local_links(path):
+            if not resolved.exists():
+                print(
+                    f"docs: {path.relative_to(ROOT)} links to missing {target}",
+                    file=sys.stderr,
+                )
+                failed = True
+    if failed:
+        return 1
+    print("docs: binding headings and local links are consistent")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

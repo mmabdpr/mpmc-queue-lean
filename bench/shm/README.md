@@ -44,16 +44,14 @@ participant index. Process count is reported in the JSON.
 
 ## Build
 
-Standalone, without CMake integration:
+Build the canonical library with Bazel and compile the harnesses:
 
 ```sh
-cmake -S . -B .bench/build/cmake -DMPMC_BUILD_TESTS=OFF \
-  -DMPMC_BUILD_BENCH=OFF -DMPMC_ENABLE_LTO=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build .bench/build/cmake --target mpmc -j 8
-clang++ -O3 -std=c++17 -I include bench/shm/shm_bench.cpp \
-  .bench/build/cmake/libmpmc.a -lpthread -o .bench/build/shm_bench
-clang++ -O3 -std=c++17 -I include bench/shm/kernel_bench.cpp \
-  .bench/build/cmake/libmpmc.a -lpthread -o .bench/build/kernel_bench
+bazel build -c opt //bindings/c:mpmc
+clang++ -O3 -std=c++17 -I bindings/c/include bench/shm/shm_bench.cpp \
+  bazel-bin/bindings/c/libmpmc.a -lpthread -o .bench/build/shm_bench
+clang++ -O3 -std=c++17 -I bindings/c/include bench/shm/kernel_bench.cpp \
+  bazel-bin/bindings/c/libmpmc.a -lpthread -o .bench/build/kernel_bench
 ```
 
 Run one endpoint:

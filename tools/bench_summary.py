@@ -4,7 +4,7 @@
 """Aggregate benchmark JSON files into a human table and a CSV.
 
 This is a *pilot* aggregator.  It reports medians/min/max and a descriptive
-verdict using the decision order from docs/shared-memory-design.md section 3.
+verdict using the decision order from docs/design/shared-memory-design.md section 3.
 The final gate still requires the preregistered 30-pair bootstrap/Holm
 analysis; a point-estimate verdict here is clearly labelled provisional.
 """
