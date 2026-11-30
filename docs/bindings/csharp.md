@@ -29,16 +29,17 @@ memory, and progress are tested and audited, not proved. See the
 - NuGet package id `Mpmc.Lean`: `dotnet add package Mpmc.Lean`.
 - Tests: `bazel test -c opt //bindings/csharp:Mpmc.Lean.Tests`. The target
   builds `//bindings/c:mpmc_testing` and supplies it via `MPMC_LIBRARY_PATH`.
-- Package (packaging only; no CMake path):
+- Package (packaging only):
 
   ```sh
-  dotnet pack bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj -c Release \
-    -p:MpmcNativeRoot=<pack-root>
+  tools/pack_csharp.sh
   ```
 
-  `MpmcNativeRoot` needs `runtimes/<rid>/native/libmpmc.dylib|so`.
-  `tools/pack_csharp.sh` builds `//bindings/c:mpmc_shared` with Bazel first;
-  `MpmcAllowManagedOnlyPack=true` is not a release artifact.
+  The script builds the managed assembly and production shared library with
+  Bazel, then invokes the packaging-only
+  `bindings/csharp/Mpmc.Lean.Package` project. `MpmcNativeRoot` must contain
+  `runtimes/<rid>/native/libmpmc.dylib|so`; the script supplies it. Do not use
+  a managed-only package as a release artifact.
 
 The package ships `lib/net11.0/Mpmc.Lean.dll` and `runtimes/<rid>/native`
 assets for `linux-x64`, `linux-arm64`, and `osx-arm64`. The Linux arm64 asset

@@ -26,8 +26,15 @@ if [[ "$rid" == "linux-arm64" && ${#bazel_args[@]} -eq 0 ]]; then
   bazel_args+=(--config=arm64-lse)
 fi
 
+version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' \
+  "$root/bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj" | head -1)"
+if [[ -z "$version" ]]; then
+  echo "pack: could not read the Mpmc.Lean package version" >&2
+  exit 1
+fi
+
 cd "$root"
-bazel build "${bazel_args[@]}" //bindings/c:mpmc_shared
+bazel build "${bazel_args[@]}" //bindings/c:mpmc_shared //bindings/csharp:Mpmc.Lean
 native=""
 while IFS= read -r file; do
   case "$file" in
@@ -40,15 +47,32 @@ if [[ -z "$native" || ! -f "$native" ]]; then
   exit 1
 fi
 
+managed=""
+managed_xml=""
+while IFS= read -r file; do
+  case "$file" in
+    */Mpmc.Lean.dll) managed="$root/$file" ;;
+    */Mpmc.Lean.xml) managed_xml="$root/$file" ;;
+  esac
+done < <(bazel cquery "${bazel_args[@]}" --output=files //bindings/csharp:Mpmc.Lean)
+
+if [[ -z "$managed" || ! -f "$managed" ]]; then
+  echo "pack: could not find the Bazel-built Mpmc.Lean.dll" >&2
+  exit 1
+fi
+
 mkdir -p "$pack_root/runtimes/$rid/native" "$out_dir"
+rm -f "$pack_root/runtimes/$rid/native/$lib"
 cp -L "$native" "$pack_root/runtimes/$rid/native/$lib"
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 "${DOTNET:-dotnet}" pack \
-  "$root/bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj" \
+  "$root/bindings/csharp/Mpmc.Lean.Package/Mpmc.Lean.Package.csproj" \
   -c Release \
-  -p:MpmcCSharpTesting=false \
+  -p:MpmcManagedDll="$managed" \
+  -p:MpmcManagedXml="$managed_xml" \
+  -p:MpmcPackageVersion="$version" \
   -p:MpmcNativeRoot="$pack_root" \
   -o "$out_dir"
 

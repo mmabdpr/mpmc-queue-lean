@@ -415,5 +415,6 @@ jobs:
         run: |
           sudo sysctl -w vm.mmap_rnd_bits=28 || true
           bazel test -c dbg --config=${{ matrix.config }} \
+            --test_env=ASAN_OPTIONS --test_env=UBSAN_OPTIONS --test_env=TSAN_OPTIONS \
             //bindings/c/... //bindings/cpp/... \
             --test_output=errors

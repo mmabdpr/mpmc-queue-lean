@@ -64,7 +64,13 @@ jobs:
           CC: clang-18
           CXX: clang++-18
         run: |
-          bazel build -c dbg //bindings/c/... //bindings/cpp/...
+          bazel shutdown
+          bazel build -c dbg \
+            --spawn_strategy=local \
+            --nouse_action_cache \
+            --noremote_accept_cached \
+            --noremote_upload_local_results \
+            //bindings/c/... //bindings/cpp/...
 
       - name: Analyze
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3

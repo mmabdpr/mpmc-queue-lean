@@ -25,8 +25,8 @@ classes fail closed.
 
 ## Names and geometry
 
-- Public names are 1 to `MPMC_SHM_NAME_MAX` (200) bytes, without `/`, NUL,
-  `.` or `..`.
+- Public names are 1 to `MPMC_SHM_NAME_MAX` (200) bytes, without `/` or NUL,
+  and are not the special names `.` or `..`.
 - `slots` is in `[2, 2^24]`; `slot_size` is in `[1, 2^30]`; the total mapping
   is bounded by `MPMC_SHM_MAX_BYTES` (64 GiB by default).
 - Every peer must use the same geometry, kernel ABI, and atomic backend. A

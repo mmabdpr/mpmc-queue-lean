@@ -88,5 +88,6 @@ cc_library(
     defines = ["MPMC_TEST_LSE_UNAVAILABLE=1"],
     includes = ["include"],
     linkopts = LINKOPTS,
+    target_compatible_with = ["@platforms//cpu:arm64"],
     testonly = True,
 )

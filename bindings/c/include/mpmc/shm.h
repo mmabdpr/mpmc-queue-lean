@@ -102,7 +102,8 @@
 extern "C" {
 #endif
 
-/* Public names are 1..MPMC_SHM_NAME_MAX bytes, without '/', NUL, '.' or '..'. */
+/* Public names are 1..MPMC_SHM_NAME_MAX bytes, without '/' or NUL, and are
+ * not exactly '.' or '..'. */
 #define MPMC_SHM_NAME_MAX 200u
 
 /* Capacity is a power of two in [2, 2^24].  Slot size is in [1, 1 GiB]. */

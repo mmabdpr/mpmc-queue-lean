@@ -16,10 +16,6 @@ internal static class TestEnvironment
     internal static void Initialize()
     {
         RepositoryRoot = FindRepositoryRoot();
-        Console.Error.WriteLine(
-            $"parent anchor={Environment.GetEnvironmentVariable("MPMC_SHM_TEST_ANCHOR_DIR")} " +
-            $"lib={Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH")} " +
-            $"tmp={Environment.GetEnvironmentVariable("TEST_TMPDIR")}");
         string? configuredLibrary = Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH");
         if (!string.IsNullOrEmpty(configuredLibrary))
         {

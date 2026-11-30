@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Packaging-only project.  Bazel builds Mpmc.Lean.dll; this project never
+       compiles the library and only lays out the NuGet package. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>true</IsPackable>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <PackageId>Mpmc.Lean</PackageId>
+    <Version Condition="'$(MpmcPackageVersion)' != ''">$(MpmcPackageVersion)</Version>
+    <Authors>Mohammad Mahdi Abdollahpour</Authors>
+    <Description>Safe C# 15 / .NET 11 binding for the mpmc-lean bounded MPMC queue and named shared-memory channel.</Description>
+    <PackageLicenseExpression>CPAL-1.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/mmabdpr/mpmc-queue-lean</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>mpmc;queue;lockfree;shared-memory;ipc</PackageTags>
+    <PackageReleaseNotes>Initial C# binding for the mpmc-lean queue and shared-memory channel.</PackageReleaseNotes>
+    <NoWarn>$(NoWarn);CS1591;CA2255;IL3000</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Placeholder.cs" />
+  </ItemGroup>
+
+  <Target Name="EnsureManagedAsset" BeforeTargets="Pack"
+          Condition="'$(MpmcManagedDll)' == '' or !Exists('$(MpmcManagedDll)')">
+    <Error Text="MpmcManagedDll must point at the Bazel-built Mpmc.Lean.dll before packing." />
+  </Target>
+
+  <Target Name="EnsureNativeAssetFiles" BeforeTargets="Pack"
+          Condition="'$(MpmcNativeRoot)' != ''">
+    <ItemGroup>
+      <MpmcNativeAsset Include="$(MpmcNativeRoot)/runtimes/*/native/libmpmc.*" />
+    </ItemGroup>
+    <Error Condition="'@(MpmcNativeAsset)' == ''"
+           Text="MpmcNativeRoot contains no runtimes/&lt;rid&gt;/native/libmpmc.* asset." />
+  </Target>
+
+  <ItemGroup>
+    <None Include="$(MpmcManagedDll)" Pack="true" PackagePath="lib/net11.0/Mpmc.Lean.dll" />
+    <None Include="$(MpmcManagedXml)" Pack="true" PackagePath="lib/net11.0/Mpmc.Lean.xml"
+          Condition="'$(MpmcManagedXml)' != '' and Exists('$(MpmcManagedXml)')" />
+    <None Include="../Mpmc.Lean/README.md" Pack="true" PackagePath="README.md" Link="README.md" />
+    <None Include="../../../LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />
+    <None Include="../../../NOTICE" Pack="true" PackagePath="\" Link="NOTICE" />
+    <None Include="$(MpmcNativeRoot)/runtimes/**/*" Pack="true"
+          PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)"
+          Condition="'$(MpmcNativeRoot)' != ''" />
+  </ItemGroup>
+</Project>
