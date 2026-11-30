@@ -49,8 +49,9 @@ bazel test ${bazel_args[@]+"${bazel_args[@]}"} \
   --test_env=MPMC_EXPECT_ATOMIC_ABI="${MPMC_EXPECT_ATOMIC_ABI:-}" \
   //bindings/csharp:Mpmc.Lean.Tests
 
-"${DOTNET:-dotnet}" restore bindings/csharp/Mpmc.Lean.slnx >/dev/null
-"${DOTNET:-dotnet}" format bindings/csharp/Mpmc.Lean.slnx \
-  --verify-no-changes --no-restore
-
-"$root/tools/test_csharp_negative.sh"
+if [[ "${MPMC_CSHARP_STATIC_CHECKS:-1}" == 1 ]]; then
+  "${DOTNET:-dotnet}" restore bindings/csharp/Mpmc.Lean.slnx >/dev/null
+  "${DOTNET:-dotnet}" format bindings/csharp/Mpmc.Lean.slnx \
+    --verify-no-changes --no-restore
+  "$root/tools/test_csharp_negative.sh"
+fi

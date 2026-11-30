@@ -36,7 +36,12 @@ tools/package_smoke.sh
 ```
 
 The C# negative fixture must fail to compile with `CS8352`; a clean build fails
-the check.
+the check. CI runs formatting and the negative fixture once on Linux x64; the
+other C# lanes set `MPMC_CSHARP_STATIC_CHECKS=0` and run the suite only.
+
+Development pushes run the Linux `CI` workflow. Pull requests to `main` and
+`main` pushes also run `.github/workflows/macos.yml`; that macOS result is a
+merge gate, not a per-push job.
 
 ## Sanitizers
 

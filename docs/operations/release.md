@@ -23,10 +23,10 @@ The release workflow cannot enable this setting.
    `CHANGELOG.md`.
 2. Run `cargo check --manifest-path bindings/rust/Cargo.toml --all-targets` to
    refresh `Cargo.lock`, then commit manifests and lockfile together.
-3. Push the branch, address review findings, and wait for the complete `CI`
-   matrix on its head.
+3. Push the branch, address review findings, and wait for both the Linux `CI`
+   matrix and the `macOS CI` gate on its head.
 4. Squash-merge into `main` as one commit.
-5. Wait for `CI` on that exact `main` commit.
+5. Wait for both workflows on that exact `main` commit.
 6. Confirm the tree is clean and `main` matches `origin/main`.
 
 ## Tag and publish
@@ -42,8 +42,8 @@ git push origin "v$version"
 ```
 
 The tag starts the release workflow. It checks the tag is annotated and
-reachable from `origin/main`, that all version sources agree, and that `CI`
-passed for the tagged commit. It then builds and verifies the archives, runs
+reachable from `origin/main`, that all version sources agree, and that both
+`CI` and `macOS CI` passed for the tagged commit. It then builds and verifies the archives, runs
 the source archive's Bazel suite and install/consumer checks, stages and tests
 the Rust crate, creates a draft, verifies the draft bytes, and publishes.
 
@@ -74,8 +74,8 @@ Do not publish a crate version that differs from the tagged C/Lean version.
 
 If verification fails before publication, check for a draft or published
 release. A draft may be replaced by re-running the workflow with the same tag.
-If the source needs a change, update `main`, wait for CI, then delete and
-recreate the unpublished tag.
+If the source needs a change, update `main`, wait for both CI workflows, then
+delete and recreate the unpublished tag.
 
 A failed `publish` job does not prove the release is unpublished; check
 `gh release view` first. Once published, do not move or reuse the tag; publish a

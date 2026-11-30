@@ -87,49 +87,51 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "Release $TAG: version $version at $commit"
 
-      - name: Require green CI for the tagged commit
+      - name: Require green push CI for the tagged commit
         shell: bash
         env:
           COMMIT: ${{ steps.metadata.outputs.commit }}
         run: |
           set -euo pipefail
           deadline=$((SECONDS + 2700))
-          while true; do
-            runs="$(gh run list \
-              --workflow=ci.yml \
-              --event=push \
-              --branch=main \
-              --commit="$COMMIT" \
-              --limit=1 \
-              --json status,conclusion,headSha,url)"
-            if [[ "$runs" == "[]" ]]; then
+          for workflow in ci.yml macos.yml; do
+            while true; do
+              runs="$(gh run list \
+                --workflow="$workflow" \
+                --event=push \
+                --branch=main \
+                --commit="$COMMIT" \
+                --limit=1 \
+                --json status,conclusion,headSha,url)"
+              if [[ "$runs" == "[]" ]]; then
+                if (( SECONDS >= deadline )); then
+                  echo "::error::No main-branch $workflow run appeared for $COMMIT." >&2
+                  exit 1
+                fi
+                sleep 15
+                continue
+              fi
+              head_sha="$(jq -r '.[0].headSha // ""' <<<"$runs")"
+              if [[ "$head_sha" != "$COMMIT" ]]; then
+                echo "::error::$workflow query returned $head_sha, expected $COMMIT." >&2
+                exit 1
+              fi
+              status="$(jq -r '.[0].status' <<<"$runs")"
+              conclusion="$(jq -r '.[0].conclusion // ""' <<<"$runs")"
+              if [[ "$status" == completed ]]; then
+                if [[ "$conclusion" == success ]]; then
+                  echo "$workflow succeeded for $COMMIT."
+                  break
+                fi
+                echo "::error::$workflow concluded $conclusion for $COMMIT." >&2
+                exit 1
+              fi
               if (( SECONDS >= deadline )); then
-                echo "::error::No main-branch CI run appeared for $COMMIT." >&2
+                echo "::error::$workflow did not complete within 45 minutes." >&2
                 exit 1
               fi
               sleep 15
-              continue
-            fi
-            head_sha="$(jq -r '.[0].headSha // ""' <<<"$runs")"
-            if [[ "$head_sha" != "$COMMIT" ]]; then
-              echo "::error::CI query returned $head_sha, expected $COMMIT." >&2
-              exit 1
-            fi
-            status="$(jq -r '.[0].status' <<<"$runs")"
-            conclusion="$(jq -r '.[0].conclusion // ""' <<<"$runs")"
-            if [[ "$status" == completed ]]; then
-              if [[ "$conclusion" == success ]]; then
-                echo "CI succeeded for $COMMIT."
-                exit 0
-              fi
-              echo "::error::CI concluded $conclusion for $COMMIT." >&2
-              exit 1
-            fi
-            if (( SECONDS >= deadline )); then
-              echo "::error::CI did not complete within 45 minutes." >&2
-              exit 1
-            fi
-            sleep 15
+            done
           done
 
       - name: Build release notes and archives

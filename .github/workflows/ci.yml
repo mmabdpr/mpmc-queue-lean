@@ -140,12 +140,6 @@ jobs:
             cxx: clang++-18
             config: '--config=arm64-baseline'
             arch_flags: '-march=armv8-a'
-          - name: macOS 15 Apple Clang
-            os: macos-15
-            cc: clang
-            cxx: clang++
-            config: ''
-            arch_flags: ''
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
@@ -276,11 +270,6 @@ jobs:
             cc: clang-18
             toolchain: stable
             bazel: true
-          - name: macOS arm64 stable
-            os: macos-15
-            cc: clang
-            toolchain: stable
-            bazel: true
     env:
       CC: ${{ matrix.cc }}
     steps:
@@ -345,15 +334,11 @@ jobs:
             arch_flags: '-march=armv8-a'
             expect_atomic: '8'
             package: false
-          - name: macOS arm64
-            os: macos-15
-            arch_flags: ''
-            expect_atomic: '4'
-            package: true
     env:
       CC: clang
       MPMC_ARCH_FLAGS: ${{ matrix.arch_flags }}
       MPMC_EXPECT_ATOMIC_ABI: ${{ matrix.expect_atomic }}
+      MPMC_CSHARP_STATIC_CHECKS: ${{ matrix.name == 'Linux x64' && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
