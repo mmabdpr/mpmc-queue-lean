@@ -47,8 +47,8 @@ bazel test -c dbg --config=tsan //bindings/c/... //bindings/cpp/...
 
 The jobs set the same runtime options as CI. Clang sanitizers may need a
 reduced `vm.mmap_rnd_bits` on Linux runners; CI applies the sysctl workaround.
-The C++ `vptr` UBSan check is disabled because Bazel's C++ link step uses the C
-compiler driver; ASan and the other UBSan checks remain enabled.
+Bazel's C++ link step uses the C compiler driver, so the sanitizer configs pass
+`-fsanitize-link-c++-runtime`; C++ UBSan checks, including `vptr`, stay enabled.
 
 ## Non-LSE arm64
 

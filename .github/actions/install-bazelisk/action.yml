@@ -14,5 +14,8 @@ runs:
     - name: Install Bazelisk
       shell: bash
       run: |
-        go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"
-        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+        gobin="${RUNNER_TEMP}/bazelisk-bin"
+        mkdir -p "$gobin"
+        GOBIN="$gobin" go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"
+        ln -sf "$gobin/bazelisk" "$gobin/bazel"
+        echo "$gobin" >> "$GITHUB_PATH"
