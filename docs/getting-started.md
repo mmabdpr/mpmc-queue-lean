@@ -48,15 +48,25 @@ int main(void) {
 }
 ```
 
-Build it with:
+Build it in one of two modes:
 
 ```sh
+# Bazel compiled mode (recommended; no -mcx16 needed):
+#   deps = ["//bindings/c:mpmc"]
+
+# Direct header-only mode on x86-64:
+cc -std=c11 -mcx16 -I bindings/c/include first_queue.c -o first_queue
+
+# Direct header-only mode on arm64 (omit -mcx16):
 cc -std=c11 -I bindings/c/include first_queue.c -o first_queue
-# Linux x86-64 header-only builds also need -mcx16, and GCC may need -latomic.
 ```
 
-The queue is header-only for C; the same symbols are also exported by
-`libmpmc.a` for FFI.
+On Linux GCC, add `-latomic` if the linker asks for it. The direct command
+compiles the queue into your translation unit. Bazel's `//bindings/c:mpmc`
+target instead defines `MPMC_LINKED`, declares the four functions externally,
+and links the compiled library; `//bindings/c:mpmc_header_only` is the explicit
+header-only Bazel target. See the [C binding](bindings/c.md#two-bazel-consumption-modes)
+for the full table.
 
 ### Rust
 

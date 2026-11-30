@@ -27,11 +27,49 @@ bazel build -c opt //bindings/c:mpmc_shared   # shared library
 bazel build -c opt //bindings/c:mpmc_header_only  # explicit header-only tree (needs -mcx16 on x86-64)
 ```
 
-`mpmc`/`mpmc_shared` compile both translation units. Bazel consumers of `mpmc` or `mpmc_cpp` use the compiled library through the transitive `MPMC_LINKED` define, so they do not need `-mcx16`. `mpmc_header_only` is the explicit header-only target and still needs the x86-64 atomic flag.
+`mpmc`/`mpmc_shared` compile both translation units.
+
+### Two Bazel consumption modes
+
+Bazel cannot propagate a library's `copts` to its dependents, so the queue makes the choice explicit:
+
+| Mode | Bazel target | Transitive define | x86-64 compile flag | Implementation |
+|---|---|---|---|---|
+| Compiled (recommended) | `//bindings/c:mpmc` | `MPMC_LINKED` | none | `libmpmc` |
+| Header-only | `//bindings/c:mpmc_header_only` | none | `-mcx16` | your translation unit |
+| Direct include | `#include "mpmc.h"` | none | `-mcx16` | your translation unit |
+
+Compiled mode:
+
+```python
+cc_binary(
+    name = "app",
+    srcs = ["app.c"],
+    deps = ["//bindings/c:mpmc"],
+)
+```
+
+`MPMC_LINKED` makes `mpmc.h` declare the four functions as external symbols. Your target links `libmpmc`, which Bazel compiled with the required x86-64 atomic flags. Do not add `-mcx16` here; it is neither needed nor inherited.
+
+Header-only mode:
+
+```python
+cc_binary(
+    name = "app",
+    srcs = ["app.c"],
+    copts = ["-mcx16"],  # x86-64 only; omit on arm64
+    deps = ["//bindings/c:mpmc_header_only"],
+)
+```
+
+Here `MPMC_LINKED` is absent and the whole implementation is compiled into `app.c`; every translation unit that includes `mpmc.h` needs the x86-64 flag. The target's `linkopts` still propagate `-latomic` on Linux. A direct `cc -I ...` build is the same header-only mode: add `-mcx16` on x86-64 and `-latomic` on Linux GCC if the linker asks.
+
+`//bindings/c:mpmc_header` is now a compiled alias for `mpmc`. If an existing Bazel target relied on it being header-only, switch that target to `//bindings/c:mpmc_header_only` and add the x86-64 flag.
 
 `tools/install.sh [prefix]` (default `stage`) installs headers under `prefix/include` (`mpmc.h`, `mpmc/shm.h`, `mpmc/shm.hpp`, `mpmc/detail/`), libraries under `prefix/lib`, and pkg-config/CMake metadata under `prefix/lib/pkgconfig` and `prefix/lib/cmake/mpmc`.
 Bazel is the repository build system; the metadata is only for consumers.
 With `PKG_CONFIG_PATH=prefix/lib/pkgconfig`, use `cc -std=c11 -O2 quick.c $(pkg-config --cflags --libs mpmc) -o quick`.
+The pkg-config and CMake packages describe the header-only mode and carry `-mcx16` on x86-64. To use the compiled C ABI from CMake instead, define `MPMC_LINKED` on the consumer target and link `mpmc::mpmc`; the installed library is already built with the required atomic flags.
 
 Include `mpmc.h` for the queue and `mpmc/shm.h` for the channel with `prefix/include` on the path. The queue needs no library; the channel, C++ wrapper, and FFI callers link `-lmpmc`.
 

@@ -34,7 +34,8 @@ Those targets transitively define `MPMC_LINKED`, so the public header declares
 the four queue functions and the consumer links the compiled library; no
 consumer-side `-mcx16` is needed. The explicit `//bindings/c:mpmc_header_only`
 target is for header-only use and still needs `-mcx16` on x86-64 (the in-tree
-targets get it from `bindings/c/copts.bzl`).
+targets get it from `bindings/c/copts.bzl`). `//bindings/c:mpmc_header` is now
+a compiled alias; use `mpmc_header_only` if you need the old header-only target.
 
 Build configurations in `.bazelrc`:
 

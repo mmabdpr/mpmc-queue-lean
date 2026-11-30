@@ -22,12 +22,34 @@ tools/install.sh "$PWD/stage"
 ```
 
 `//bindings/cpp:mpmc_cpp` publishes `mpmc/shm.hpp` and depends on
-`//bindings/c:mpmc`. Queue-only code can use `//bindings/c:mpmc_header`, a compiled alias; use
-`//bindings/c:mpmc_header_only` only when the consumer deliberately wants the
-header-only implementation (and supplies `-mcx16` on x86-64). `tools/install.sh` builds with Bazel and installs the headers,
+`//bindings/c:mpmc`. Queue-only code can use `//bindings/c:mpmc_header`, a compiled alias.
+
+### Bazel consumption modes
+
+- **Compiled (recommended):** depend on `//bindings/cpp:mpmc_cpp` for the
+  shared-memory wrapper, or `//bindings/c:mpmc` for the queue. `MPMC_LINKED`
+  is transitive, `mpmc::queue` calls the out-of-line C functions, and no
+  consumer-side `-mcx16` is needed.
+
+```python
+cc_binary(
+    name = "app",
+    srcs = ["app.cpp"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+```
+
+- **Header-only C++ queue:** depend on `//bindings/c:mpmc_header_only` and add
+  `copts = ["-mcx16"]` on x86-64. The implementation, including the 16-byte
+  cell, is then compiled into the consumer translation unit. This is the old
+  `mpmc_header` behavior; `mpmc_header` itself is now the compiled alias.
+
+`tools/install.sh` builds with Bazel and installs the headers,
 `libmpmc.a`, the versioned shared library, `pkg-config` metadata, and a CMake
 package that only describes the installed artifact; CMake is not the repository
-build system.
+build system. The pkg-config and CMake packages use the header-only queue path
+and carry `-mcx16` on x86-64; define `MPMC_LINKED` and link the installed
+library if you want the compiled C ABI instead.
 
 - **Includes:** `-Ibindings/c/include -Ibindings/cpp/include`, or installed
   `-I<prefix>/include` / `pkg-config --cflags mpmc`.
