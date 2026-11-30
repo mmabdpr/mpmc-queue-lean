@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   BAZELISK_VERSION: '1.31.0'
@@ -84,21 +84,15 @@ jobs:
           lake exe mpmc-kernel-trace
           test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
 
-  docs:
-    name: Documentation contract
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check binding headings and local links
+      - name: Documentation contract
         run: python3 tools/check_docs.py
 
   verify_cbmc:
     name: Source verification (CBMC)
     runs-on: ubuntu-24.04
-    # The full-domain layout/name harnesses are CPU-heavy; leave headroom for
-    # shared runners.
-    timeout-minutes: 45
+    # The bounded kernel harness completes at unwind 3.  Keep a hard fence:
+    # a timeout or missing harness result is a failure, never a pass.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -109,7 +103,6 @@ jobs:
             -o "$RUNNER_TEMP/cbmc.deb"
           echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" \
             | sha256sum -c -
-          sudo apt-get update
           sudo apt-get install -y "$RUNNER_TEMP/cbmc.deb"
 
       - name: Check shipped C against source-level obligations
@@ -171,6 +164,7 @@ jobs:
         run: |
           bazel test -c opt ${{ matrix.config }} \
             //bindings/c/... //bindings/cpp/... \
+            //examples/c/... //examples/cpp/... \
             --test_output=errors
 
       - name: Public header warnings
@@ -304,7 +298,8 @@ jobs:
 
       - name: Bazel tests
         run: |
-          bazel test -c opt //bindings/rust/... --test_output=errors
+          bazel test -c opt //bindings/rust/... //examples/rust/... \
+            --test_output=errors
 
       - name: Cargo tests
         run: |
@@ -368,35 +363,15 @@ jobs:
       - name: Build and test
         run: tools/test_csharp.sh
 
+      - name: Run C# examples
+        if: matrix.package
+        run: bazel test -c opt //examples/csharp/... --test_output=errors
+
       - name: Production package smoke
         if: matrix.package
         env:
           MPMC_BAZEL_ARGS: ${{ matrix.arch_flags != '' && format('--copt={0}', matrix.arch_flags) || '' }}
         run: tools/package_smoke.sh
-
-  examples:
-    name: Examples ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux
-            os: ubuntu-24.04
-            cc: clang-18
-          - name: macOS
-            os: macos-15
-            cc: clang
-    env:
-      CC: ${{ matrix.cc }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: ./.github/actions/install-bazelisk
-
-      - name: Run all examples
-        run: bazel test -c opt //examples/... --test_output=errors
 
   sanitizers:
     name: ${{ matrix.name }}
