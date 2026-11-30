@@ -22,8 +22,18 @@ bazel_args=()
 if [[ -n "${MPMC_BAZEL_ARGS:-}" ]]; then
   read -r -a bazel_args <<<"$MPMC_BAZEL_ARGS"
 fi
-if [[ "$rid" == "linux-arm64" && ${#bazel_args[@]} -eq 0 ]]; then
-  bazel_args+=(--config=arm64-lse)
+if [[ "$rid" == "linux-arm64" ]]; then
+  arm64_backend_selected=0
+  for arg in ${bazel_args[@]+"${bazel_args[@]}"}; do
+    case "$arg" in
+      --config=arm64-lse|--config=arm64-baseline|--copt=-march=armv8*)
+        arm64_backend_selected=1
+        ;;
+    esac
+  done
+  if [[ "$arm64_backend_selected" == "0" ]]; then
+    bazel_args+=(--config=arm64-lse)
+  fi
 fi
 
 version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' \

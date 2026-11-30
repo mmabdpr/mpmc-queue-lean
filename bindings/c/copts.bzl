@@ -17,7 +17,12 @@ COPTS = ["-Wall", "-Wextra", "-Wpedantic"] + select({
 })
 
 LINKOPTS = select({
-    "@platforms//os:linux": ["-pthread", "-latomic"],
+    "@platforms//os:linux": [
+        "-pthread",
+        "-Wl,--as-needed",
+        "-latomic",
+        "-Wl,--no-as-needed",
+    ],
     "//conditions:default": [],
 })
 
