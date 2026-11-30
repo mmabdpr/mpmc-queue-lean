@@ -7,41 +7,26 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
-//! Named, same-machine, multi-process channels.
+//! Named, same-machine channels of fixed-size slots.
 //!
-//! A channel is a bounded MPMC FIFO of fixed-size message slots shared by
-//! ordinary processes.  There is no broker, daemon, socket, or helper thread.
-//! The hot path ([`Channel::try_send`], [`Channel::send_with`],
-//! [`Channel::try_recv`]) does not allocate or take a lock.
+//! A channel is a bounded MPMC FIFO shared by ordinary processes. There is no
+//! broker, daemon, socket, or helper thread. The hot path does not allocate or
+//! take a lock.
 //!
-//! # Trust contract
+//! # Safety contract
 //!
-//! [`Channel::connect`] is safe Rust, but only under a contract that the
-//! caller must state at the call site with [`Config::trust_peers`]:
+//! [`Channel::connect`] is safe only when every process that can attach is
+//! protocol-conforming: it uses this API, never writes a published payload or
+//! a live reservation, never forges a token, never mutates channel metadata,
+//! and keeps every slot byte initialized. A C or C++ peer must not copy
+//! indeterminate bytes or leave an uninitialized tail; [`Channel::send_with`]
+//! exposes the whole slot as `&mut [u8]`. Mode `0600` and the ownership check
+//! keep other users out, but a malicious same-UID peer is outside the
+//! guarantee. State the contract with [`Config::trust_peers`].
 //!
-//! > Every process that can attach to the channel is protocol-conforming.
-//! > It uses this library's API, never writes a published payload or a live
-//! > reservation, never forges a token, and never mutates channel metadata.
-//! > In practice this means peers running as the same user.
-//! >
-//! > All slot bytes stay initialized for the channel's lifetime.  A C or C++
-//! > peer must not copy indeterminate bytes into a slot or leave an
-//! > uninitialized tail after reserve/cancel; Rust [`Channel::send_with`]
-//! > relies on this when it exposes a slot as `&mut [u8]`.
-//!
-//! The shared object is created mode `0600`, and attach verifies ownership,
-//! so other users cannot join.  The same-user boundary is not a sandbox: a
-//! malicious or buggy same-UID process is **outside** the safety guarantee.
-//! If one exists, the channel may return wrong data, corrupt the queue, or
-//! fault (`SIGBUS`).  Safe Rust cannot detect that case.
-//!
-//! # Lifetime
-//!
-//! A channel is ephemeral across a gap with no live handles.  While at least
-//! one handle is open, queued messages survive.  The last clean close tries
-//! to unlink the object, and the next [`Channel::connect`] reclaims a crashed
-//! object when its ownership prefix authenticates.  See the shared-memory
-//! design document for the fail-closed recovery rules.
+//! A channel is ephemeral across a gap with no live handles. The last clean
+//! close tries to unlink; the next connect reclaims a crashed object only when
+//! its ownership prefix authenticates.
 //!
 //! # Example
 //!
@@ -97,11 +82,8 @@ const QUEUE_SLOT_BYTES: u64 = 128;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Peers {
-    /// Attach only peers running as the same user and promised to be
-    /// protocol-conforming.
-    ///
-    /// This is the only mode in v1.  See the [module documentation](self)
-    /// for the exact contract and its limits.
+    /// The only v1 mode: same-user, protocol-conforming peers. See the module
+    /// documentation for the exact contract and its limits.
     SameUid,
 }
 
@@ -152,18 +134,10 @@ impl Config {
 
     /// Declares the trust contract required by [`Channel::connect`].
     ///
-    /// [`Peers::SameUid`] is a promise that every process that can attach to
-    /// the channel is protocol-conforming: it uses this library's API, never
-    /// writes a published payload or a live reservation, never forges a
-    /// token, and never mutates channel metadata.  Mode `0600` plus the
-    /// attach ownership check keep other users out, but a malicious or
-    /// protocol-breaking process running as the same user is outside the
-    /// safety guarantee; it can make the channel return wrong bytes, corrupt
-    /// the queue, or cause `SIGBUS`.
-    ///
-    /// Without this declaration, [`Channel::connect`] returns
-    /// [`ConnectError::TrustNotDeclared`].  The declaration is intentionally
-    /// visible at the call site.
+    /// Every process that can attach must be protocol-conforming. Mode `0600`
+    /// and the ownership check keep other users out, but a malicious same-UID
+    /// peer is outside the safety guarantee. Without this call, `connect`
+    /// returns [`ConnectError::TrustNotDeclared`].
     #[must_use]
     pub fn trust_peers(mut self, peers: Peers) -> Self {
         match peers {
@@ -236,7 +210,7 @@ pub enum ConnectError {
     /// The object, ownership prefix, or header is corrupt or unauthenticated;
     /// this may require manual recovery.
     Corrupt,
-    /// The hashed shm name is held by a different channel scope.
+    /// A name collision during creation; not proof of a different scope.
     NameCollision,
 }
 
@@ -259,7 +233,7 @@ impl fmt::Display for ConnectError {
             }
             Self::NoSpace => "shared-memory backing store is full",
             Self::Corrupt => "channel object is corrupt or failed ownership authentication",
-            Self::NameCollision => "hashed shared-memory name belongs to a different channel scope",
+            Self::NameCollision => "name collision during creation",
         };
         f.write_str(text)
     }
@@ -360,7 +334,7 @@ pub enum RemoveError {
     /// The object, ownership prefix, or header is corrupt or unauthenticated;
     /// this may require manual recovery.
     Corrupt,
-    /// The hashed shm name is held by a different channel scope.
+    /// A name collision during creation; not proof of a different scope.
     NameCollision,
 }
 
@@ -379,7 +353,7 @@ impl fmt::Display for RemoveError {
             }
             Self::NoSpace => "shared-memory backing store is full",
             Self::Corrupt => "channel object is corrupt or failed ownership authentication",
-            Self::NameCollision => "hashed shared-memory name belongs to a different channel scope",
+            Self::NameCollision => "name collision during creation",
         };
         f.write_str(text)
     }
@@ -423,18 +397,12 @@ fn connect_impl(name: &str, config: Config) -> Result<Channel, ConnectError> {
 
 /// A handle to a named shared-memory channel.
 ///
-/// `Channel` is `Send + Sync`; all operations take `&self`, and the C layer
-/// is thread-safe under the protocol-conforming-peers contract.  It is not
-/// `Clone`: create another handle with [`Channel::connect`] when a separate
-/// lifetime is needed.  Dropping the handle closes it; messages borrow the
-/// channel, so the mapping cannot be released while a [`Message`] is alive.
-///
-/// The handle records no thread affinity.  After a `fork`, inherited handles
-/// are unusable in the child (operations report [`TrySendError::Forked`] or
-/// [`TryRecvError::Forked`]); the child should `exec`/`_exit` or connect
-/// again.  Forking a multithreaded process duplicates the internal
-/// descriptors into the child until it execs, so the v1 contract requires the
-/// child to `exec` or `_exit` promptly instead of pinning a `.live` lock.
+/// `Channel` is `Send + Sync`; all operations take `&self`. It is not `Clone`:
+/// connect again for an independent lifetime, or share it with `Arc`. A
+/// [`Message`] borrows the channel, so the mapping cannot be released while the
+/// message is alive. After `fork`, inherited handles are unusable. A
+/// multithreaded child must `exec` or `_exit`; a single-threaded child may close
+/// and reconnect.
 pub struct Channel {
     inner: NonNull<ffi::mpmc_shm>,
     capacity: u64,
@@ -453,44 +421,31 @@ impl Channel {
     /// Connects to or creates the channel `name`.
     ///
     /// The name is 1..200 bytes, contains no `/` or NUL, and is neither `.`
-    /// nor `..`.  Connect creates a new channel when none exists and attaches
-    /// to a compatible live channel otherwise.  A stale crashed channel is
-    /// reclaimed only when its ownership prefix authenticates; otherwise this
-    /// fails closed with [`ConnectError::Corrupt`] and may require manual
-    /// recovery.
-    ///
-    /// A handle supports both directions: it can send and receive.  It is
-    /// `Send + Sync`, not `Clone`; share it with [`std::sync::Arc`].  Dropping
-    /// the handle closes it.  The last clean close attempts to unlink the
-    /// object.
+    /// nor `..`. A stale crashed channel is reclaimed only when its ownership
+    /// prefix authenticates; otherwise this fails closed with
+    /// [`ConnectError::Corrupt`], [`ConnectError::Mismatch`], or
+    /// [`ConnectError::VersionMismatch`]. The handle supports both directions
+    /// and is `Send + Sync`, not `Clone`.
     ///
     /// # Errors
     ///
-    /// Returns [`ConnectError::InvalidName`] for a malformed name,
-    /// [`ConnectError::TrustNotDeclared`] if the configuration was not marked
-    /// with [`Config::trust_peers`], and maps the remaining C failures to the
-    /// variants of [`ConnectError`].
+    /// [`ConnectError::InvalidName`], [`ConnectError::TrustNotDeclared`], and
+    /// the other variants of [`ConnectError`].
     pub fn connect(name: &str, config: Config) -> Result<Self, ConnectError> {
         connect_impl(name, config)
     }
 
     /// Marks a channel for retirement.
     ///
-    /// If no process holds a live handle, this also unlinks the object.
-    /// Otherwise it only sets the retirement flag: sends and reservations
-    /// return [`TrySendError::Removed`] at entry, existing reservations may
-    /// still publish, and [`Channel::try_recv`] drains queued messages before
-    /// reporting [`TryRecvError::Removed`].  A final drain requires producer
-    /// quiescence.
-    ///
-    /// This is a safe function with shared-namespace side effects.  Removing
-    /// a name with no object is treated as success (idempotent).
+    /// With no live handle, this also unlinks the object. Otherwise sends and
+    /// reservations return [`TrySendError::Removed`]; existing reservations
+    /// may still publish, and receives drain queued messages first. Removing
+    /// a missing name is success. A final drain needs producer quiescence.
     ///
     /// # Errors
     ///
-    /// Returns [`RemoveError::InvalidName`] for a malformed name and maps
-    /// other C failures, such as an unauthenticated object or a lock
-    /// timeout, to [`RemoveError`].  A missing object is not an error.
+    /// [`RemoveError::InvalidName`] and mapped C failures such as an
+    /// unauthenticated object or lock timeout.
     pub fn remove(name: &str) -> Result<(), RemoveError> {
         if !valid_name(name) {
             return Err(RemoveError::InvalidName);
@@ -511,22 +466,16 @@ impl Channel {
         }
     }
 
-    /// Explicitly recovers a creator that died after creating the shared
-    /// object but before committing its ownership prefix.
+    /// Recovers a creator that died after writing the recovery witness but
+    /// before committing the ownership prefix.
     ///
-    /// This is the operator escape hatch for the documented post-witness,
-    /// pre-prefix window.  It succeeds only when the object is owned by the
-    /// effective user, the `.live` record is `CREATING` and names this
-    /// channel, the object carries the matching live/anchor nonces and public
-    /// name hash, and no ownership prefix is present; a missing, foreign, or
-    /// mismatched witness fails closed.  A ready or authenticated channel is
-    /// never touched by this call; use [`Channel::remove`] for it.  A missing
-    /// object is treated as success.
+    /// A ready or authenticated channel is never touched; use
+    /// [`Channel::remove`]. A missing object is success.
     ///
     /// # Errors
     ///
-    /// Returns [`RemoveError`] for an invalid name, a live creator/holder, a
-    /// replaced sidecar, or a corrupt object.
+    /// [`RemoveError`] for an invalid name, a live creator/holder, a replaced
+    /// sidecar, or a corrupt object.
     pub fn recover(name: &str) -> Result<(), RemoveError> {
         if !valid_name(name) {
             return Err(RemoveError::InvalidName);
@@ -610,30 +559,18 @@ impl Channel {
     /// Reserves a slot, exposes it as a writable slice, and publishes the
     /// first `(len, value)` bytes the closure returns.
     ///
-    /// The closure receives the whole slot as `&mut [u8]` with length
-    /// [`Channel::slot_size`].  It may read stale but **initialized** bytes:
-    /// all slot bytes are initialized for the channel lifetime by the
-    /// `send_with`/reserve contract.  The returned length must be at most
-    /// `slot_size`; a larger value returns [`TrySendError::TooLarge`] and
-    /// recycles the slot (if recycling fails, the slot leaks).  A length of
-    /// zero publishes a valid empty message.
+    /// The closure gets the whole slot and may read stale but initialized
+    /// bytes. A returned length above `slot_size` returns
+    /// [`TrySendError::TooLarge`] and recycles or leaks the slot; zero
+    /// publishes an empty message. `T` cannot borrow from the buffer, so no
+    /// borrow escapes into the published message.
     ///
-    /// `T` cannot borrow from the buffer (the closure is higher-ranked over
-    /// the slice lifetime), so no borrow can escape into the published
-    /// message.
-    ///
-    /// # Panics and unwinding
-    ///
-    /// If the closure panics, the reservation is cancelled during unwinding
-    /// (or leaked if recycling fails).  No partial message is published and
-    /// the channel remains usable.  No `catch_unwind` is used inside the
-    /// library; the cleanup is a drop guard.
+    /// If the closure panics, the reservation is cancelled during unwinding,
+    /// or leaked if recycling fails. No partial message is published.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`Channel::try_send`], including
-    /// [`TrySendError::TooLarge`] for a returned length greater than
-    /// `slot_size`.
+    /// Same as [`Channel::try_send`], including [`TrySendError::TooLarge`].
     pub fn send_with<T, F>(&self, f: F) -> Result<T, TrySendError>
     where
         F: for<'a> FnOnce(&'a mut [u8]) -> (usize, T),
@@ -689,18 +626,10 @@ impl Channel {
 
     /// Attempts to receive the next message in publication order.
     ///
-    /// Returns `Ok(None)` when no message is available,
-    /// `Ok(Some(Message))` when one was delivered, and an error for a
-    /// removed, corrupt, exhausted, or forked channel.  The returned message
+    /// Returns `Ok(None)` when empty, or `Ok(Some(Message))`; the message
     /// borrows this channel and releases its slot on drop.
-    ///
-    /// [`TryRecvError::Removed`] means two observations: a pop returned
-    /// empty, and then the retirement flag was observed.  It is neither a
-    /// joint snapshot nor terminal; a reservation admitted before retirement
-    /// may still publish, and a later receive may observe it.  After seeing
-    /// retirement the C layer makes one more pop attempt; that message, if
-    /// any, is returned instead of the error.  A final drain requires
-    /// producer quiescence.
+    /// [`TryRecvError::Removed`] is not terminal: a reservation admitted before
+    /// retirement may still publish, and a later receive may observe it.
     ///
     /// # Errors
     ///
@@ -755,8 +684,8 @@ impl Drop for Channel {
 ///
 /// `Message` is move-only and borrows its [`Channel`] through a shared
 /// reference, so the channel cannot be closed while the message is usable.
-/// It dereferences to the delivered bytes; the slice is read in place and
-/// must not be written.
+/// An inherited view is not usable after `fork`. It dereferences to the
+/// delivered bytes; the slice is read in place and must not be written.
 ///
 /// Dropping the message releases the slot.  Calling [`std::mem::forget`] on
 /// a message ends that borrow without releasing the slot: this is safe but

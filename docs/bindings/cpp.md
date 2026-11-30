@@ -1,35 +1,44 @@
-# C++ bindings
+# C++ binding
+
+Two APIs: `mpmc::queue` in `mpmc.h` for the in-process queue, and
+`mpmc::shm::channel` in `mpmc/shm.hpp` for named shared-memory channels. Both
+are thin RAII wrappers over the C implementation.
+
+| | |
+|---|---|
+| Queue | `mpmc::queue`, a bounded MPMC FIFO of `std::uint64_t`. |
+| Channel | `mpmc::shm::channel` with `message` and `send_with` for zero-copy I/O. |
+| Install | `//bindings/cpp:mpmc_cpp`, or `tools/install.sh` for the installed SDK. |
+| Proof | Lean checks the SC kernel core; CBMC checks selected C. The C++ wrapper is audited, not proved. |
 
 ## Overview
 
-`mpmc-lean` has two C++ APIs: `mpmc::queue` in `mpmc.h` (header-only for direct
-inclusion; Bazel consumers link the compiled library through `MPMC_LINKED`) for an
-in-process bounded MPMC queue of `std::uint64_t`, and `mpmc::shm::channel` in
-`mpmc/shm.hpp` (link `libmpmc`) for named multi-process channels of fixed-size
-byte slots. Both are thin RAII layers over the C implementation and add no new kernel or
-protocol. The queue wrapper lives in `mpmc.h`, not a separate C++ header, for
-compatibility with code that already includes the C header; the C declarations
-remain available. The binding targets C++17 and uses exceptions. See
-[`c.md`](c.md), [`../concepts/queue.md`](../concepts/queue.md), and [`../concepts/shared-memory.md`](../concepts/shared-memory.md).
+`mpmc::queue` owns one C queue handle. It is movable, non-copyable, and throws
+only for bad construction. `push`/`pop` are `noexcept` and non-blocking.
+
+`mpmc::shm::channel` owns one C channel handle. `message` owns one received
+token and releases it on destruction. `send_with` owns the
+reserve/publish/cancel sequence, so the C ticket type is not exposed.
+
+The queue wrapper stays in `mpmc.h` for source compatibility with code that
+already includes the C header.
 
 ## Requirements and installation
 
-Bazel builds the repository; C++17 with exceptions is required.
+Bazel builds the repository. For an installed SDK:
 
 ```sh
-bazel build -c opt //bindings/cpp:mpmc_cpp
 tools/install.sh "$PWD/stage"
 ```
 
-`//bindings/cpp:mpmc_cpp` publishes `mpmc/shm.hpp` and depends on
-`//bindings/c:mpmc`. Queue-only code can use `//bindings/c:mpmc_header`, a compiled alias.
+`//bindings/cpp:mpmc_cpp` publishes `mpmc/shm.hpp` and depends on the compiled
+C queue. Queue-only code can depend on `//bindings/c:mpmc`.
 
 ### Bazel consumption modes
 
-- **Compiled (recommended):** depend on `//bindings/cpp:mpmc_cpp` for the
-  shared-memory wrapper, or `//bindings/c:mpmc` for the queue. `MPMC_LINKED`
-  is transitive, `mpmc::queue` calls the out-of-line C functions, and no
-  consumer-side `-mcx16` is needed.
+**Compiled (recommended).** Depend on `//bindings/cpp:mpmc_cpp`, or on
+`//bindings/c:mpmc` for the queue. `MPMC_LINKED` is transitive, and no
+consumer-side `-mcx16` is needed.
 
 ```python
 cc_binary(
@@ -39,33 +48,29 @@ cc_binary(
 )
 ```
 
-- **Header-only C++ queue:** depend on `//bindings/c:mpmc_header_only` and add
-  `copts = ["-mcx16"]` on x86-64. The implementation, including the 16-byte
-  cell, is then compiled into the consumer translation unit. This is the old
-  `mpmc_header` behavior; `mpmc_header` itself is now the compiled alias.
+**Header-only queue.** Depend on `//bindings/c:mpmc_header_only` and add
+`copts = ["-mcx16"]` on x86-64. The implementation is compiled into your
+translation unit. `//bindings/c:mpmc_header` is the compiled alias.
 
-`tools/install.sh` builds with Bazel and installs the headers,
-`libmpmc.a`, the versioned shared library, `pkg-config` metadata, and a CMake
-package that only describes the installed artifact; CMake is not the repository
-build system. The pkg-config and CMake packages use the header-only queue path
-and carry `-mcx16` on x86-64; define `MPMC_LINKED` and link the installed
-library if you want the compiled C ABI instead.
+The installed pkg-config and CMake packages use header-only mode and carry
+`-mcx16` on x86-64. Define `MPMC_LINKED` and link the installed library to use
+the compiled C ABI.
+
+### Toolchain and flags
 
 - **Includes:** `-Ibindings/c/include -Ibindings/cpp/include`, or installed
   `-I<prefix>/include` / `pkg-config --cflags mpmc`.
-- **Link:** `-lmpmc` plus `-pthread` on POSIX; the shared-memory code uses `pthread_atfork`.
-- **x86-64:** direct header-only builds need `-mcx16`; Bazel consumers of
-  `//bindings/cpp:mpmc_cpp` link the compiled library and do not. Linux links
-  `-latomic`; a CX16-capable CPU is required.
-- **Linux arm64:** Clang only for shared memory. LSE (`-march=armv8.1-a+lse`)
-  uses `caspal`; baseline (non-LSE, `-march=armv8-a`) uses `ldaxp`/`stlxp` and is
-  experimental with no lock-freedom claim. GCC arm64 is rejected for the channel.
-- **macOS arm64:** supported with Apple Clang; macOS x86-64 is syntax-checked,
-  not CI. Windows, 32-bit, and big-endian are unsupported.
+- **Link:** `-lmpmc` and `-pthread` on POSIX.
+- **x86-64:** a CX16-capable CPU; direct header-only builds need `-mcx16`.
+  Linux may need `-latomic`.
+- **Linux arm64:** Clang only for shared memory. LSE and baseline builds are
+  supported; GCC arm64 is not.
+- **macOS:** arm64 with Apple Clang. Windows, 32-bit, and big-endian are
+  unsupported.
 
 ## Quick start
 
-In-process queue:
+Queue:
 
 ```cpp
 #include "mpmc.h"
@@ -80,7 +85,7 @@ int main() {
 }
 ```
 
-Shared-memory channel:
+Channel:
 
 ```cpp
 #include "mpmc/shm.hpp"
@@ -89,13 +94,15 @@ int main() {
   auto ch = mpmc::shm::channel::connect(
       "demo", {64, 256, mpmc::shm::peers::same_uid});
   ch.try_send("hello", 5);
+
   mpmc::shm::message msg;
   if (ch.try_recv(msg) != mpmc::shm::status::ok) return 1;
   // msg.data() has msg.size() bytes, valid until msg is destroyed.
 }
 ```
 
-`msg` is declared after `ch`, so it is destroyed first and returns its slot before the channel closes; the last clean close attempts to unlink.
+`msg` is destroyed before `ch`, so it returns its slot before the channel
+closes.
 
 ## Queue API
 
@@ -103,183 +110,128 @@ int main() {
 |---|---|
 | constructor/destructor | `explicit queue(std::uint64_t capacity)`; `~queue()` |
 | move | `queue(queue&&) noexcept`; `queue& operator=(queue&&) noexcept` |
-| copy | `queue(const queue&) = delete`; `queue& operator=(const queue&) = delete` |
+| copy | deleted |
 | push | `bool push(std::uint64_t value) noexcept` |
 | pop | `bool pop(std::uint64_t& value) noexcept` |
 
-Capacity must be a power of two in `[2, 2^24]`. The constructor allocates
-`384 + 128*capacity` bytes, touches every slot, and throws `std::invalid_argument`
-for a bad capacity or `std::runtime_error` when allocation fails or the target
-lacks a lock-free 16-byte compare-exchange; those are the only wrapper exceptions.
+Capacity must be a power of two in `[2, 2^24]`. Construction allocates
+`384 + 128 * capacity` bytes and touches every slot. It throws
+`std::invalid_argument` for a bad capacity and `std::runtime_error` when
+allocation fails or the target lacks lock-free 16-byte atomics.
 
-`push` returns `false` when full or at the publication horizon; `pop` returns `false`
-when empty and leaves `value` untouched. Both are non-blocking, `noexcept`, and
-never allocate, lock, or make a syscall; they are not wait-free. Successful pushes
-are totally ordered and pops consume that order.
+`push` returns `false` when full or at the publication horizon. `pop` returns
+`false` when empty and leaves `value` untouched. Both are non-blocking,
+`noexcept`, and never allocate or lock; they are not wait-free. Successful
+pushes are totally ordered.
 
-`~queue` frees the storage; no thread may be inside `push`/`pop` and the handle must not
-be reused. Moving is `noexcept`, leaves the source empty, and move assignment destroys the
-target's queue; self-move assignment leaves the object usable. Copying is deleted; a
-moved-from queue returns `false` from `push` and `pop`.
+Destruction requires quiescence. Moving is `noexcept` and leaves the source
+empty; a moved-from queue returns `false` from `push` and `pop`. Self-move
+assignment leaves the object usable.
 
 ## Shared-memory API
 
-`mpmc/shm.hpp` calls the compiled C implementation; it adds no C++ object to shared
-memory and no hot-path allocation. `connect`, `remove`, and `recover` are cold paths.
+`mpmc/shm.hpp` calls the compiled C implementation. It adds no C++ object to
+shared memory and no hot-path allocation.
 
-```cpp
-enum class status : int;  // mirrors mpmc_shm_status
-enum class peers : std::uint32_t { none, same_uid };
-struct config { std::uint64_t slots; std::uint64_t slot_size; peers trust; };
-struct nonce { std::uint64_t lo = 0; std::uint64_t hi = 0; };
-class error : public std::runtime_error {
- public:
-  explicit error(status code);
-  status code() const noexcept;
-};
-```
-
-| Channel member | Signature and behavior |
+| Member | Behavior |
 |---|---|
-| `connect` | `static channel connect(std::string_view, config)`; creates or attaches; throws `error`. |
-| `remove` | `static status remove(std::string_view) noexcept`; marks retirement without a handle. |
-| `recover` | `static status recover(std::string_view) noexcept`; recovers a pre-prefix creator death. |
-| destructor/move | `~channel()`; `channel(channel&&) noexcept`; `channel& operator=(channel&&) noexcept` closes the target first. Copy deleted. |
-| geometry | `std::uint64_t capacity() const noexcept`; `std::uint64_t slot_size() const noexcept`. |
-| generation | `nonce generation() const noexcept`; 128-bit nonce, `{0,0}` when moved from. |
-| copy send | `status try_send(const void*, std::uint64_t) noexcept`; `status try_send(std::string_view) noexcept`. |
-| zero-copy send | `template <typename F> status send_with(F&&)`; reserves, calls `fn(buffer, capacity)`, publishes the length. |
-| receive | `status try_recv(message&) noexcept`; returns `invalid` if `out` already owns a message. |
+| `channel::connect(name, config)` | Create or attach; throws `mpmc::shm::error`. |
+| `channel::remove(name)` | Retire the name; returns a status. |
+| `channel::recover(name)` | Recover a pre-prefix creator death. |
+| `capacity()`, `slot_size()`, `generation()` | Geometry and 128-bit nonce. |
+| `try_send(data, len)` / `try_send(string_view)` | Copy once; returns a status. |
+| `send_with(fn)` | Reserve, call `fn(buffer, capacity)`, publish the returned length. |
+| `try_recv(message&)` | Receive in publication order; `invalid` if `out` already owns a message. |
 
-| Message member | Signature and behavior |
-|---|---|
-| construct/destroy | `message() noexcept`; `~message()` releases the slot exactly once; a failed recycle leaks it. |
-| move | `message(message&&) noexcept`; `message& operator=(message&&) noexcept` releases the target's message, then takes the source. Copy deleted. |
-| state | `bool valid() const noexcept`; `std::uint64_t size() const noexcept`; `bool empty() const noexcept`. |
-| data | `const std::uint8_t *data() const noexcept`; non-NULL for a valid message, including zero length. |
-| element/range | `const std::uint8_t &operator[](std::uint64_t) const noexcept`; `const std::uint8_t *begin() const noexcept`; `end()`; `operator[]` is unchecked. |
+`config` is aggregate-initialized as `{slots, slot_size, peers}`. Slots are a
+power of two in `[2, 2^24]`, slot size is `[1, 1 GiB]`, and the mapping is at
+most 64 GiB by default. `peers::same_uid` is required; `peers::none` returns
+`trust_not_declared`.
 
-`config` is aggregate-initialized in that order, e.g. `{4096, 64, mpmc::shm::peers::same_uid}`.
-Slots are a power of two in `[2, 2^24]`, slot size `[1, 1 GiB]`, the mapping at most
-64 GiB by default; `peers::same_uid` is required (`peers::none` gives `trust_not_declared`).
+`connect` validates the name before C. A name that is empty, over 200 bytes, or
+contains NUL throws `invalid_name`; C also rejects `/` and the exact names `.`
+and `..`. `error::code()` returns the status and `error::what()` returns
+`strerror(code)`.
 
-`connect` validates the name before C: empty, over 200 bytes, or embedded NUL throws
-`invalid_name`; C also rejects `/` and the exact names `.` and `..`. `error::what()` is
-`strerror(code)` and `code()` returns the status; `to_status` and `to_c_status` convert
-between the C and C++ enums. `remove` returns `not_found` when no object exists; `recover`
-handles only a pre-prefix creator death and never removes an authenticated generation.
+`message` is movable and non-copyable. `valid()` reports whether it owns a
+token; `size()` and `data()` describe the payload. `data()` is non-NULL for a
+valid message, including zero length. Destruction releases the slot exactly
+once; a failed recycle leaks it. A failed `try_recv` leaves `out` untouched.
 
-`try_send` copies once; `(NULL, 0)` is valid empty and `NULL` with nonzero length is
-`invalid`. `try_recv` returns `empty` and leaves `out` untouched when nothing is
-available; on success `out` adopts a single-use token and its destructor releases the
-slot. Bytes read in place; `memcpy` to keep them. The C++ wrapper adds no ticket type and
-no public reserve/publish/cancel methods: `send_with` owns that sequence. The callback
-writes only up to `capacity`, may see stale initialized bytes, and returns the length
-(zero is valid). A thrown callback exception cancels and rethrows; a length above
-`capacity` cancels and throws `std::length_error`; reserve failure returns a status
-without invoking the callback. The callback must not close or destroy the channel, but
-may move the wrapper; the reservation stays bound to the original handle.
+`send_with` writes only up to the provided capacity, may see stale initialized
+bytes, and publishes the returned length.
+
+- Zero is a valid length.
+- A callback exception cancels and rethrows.
+- A length above capacity cancels and throws `std::length_error`.
+- A reserve failure returns a status without invoking the callback.
+
+The callback must not close, move, move-assign, or destroy the channel. The
+reservation stays bound to the original handle. The buffer is valid only during
+the callback; do not retain it.
 
 ## Lifetime and concurrency
 
-`mpmc::queue` may be shared by any number of threads for `push`/`pop`; the handle must
-outlive operations and destruction requires quiescence. Moving or destroying the wrapper
-must not race with another thread.
-
-`mpmc::shm` adds no lock and no thread-safety beyond the C handle. Each `message` is
-single-threaded. A message holds the stable C handle, so moving the wrapper is fine but
-destroying it is not; no operation may run concurrently with move or destruction.
-
-Close-while-held: an atomic live-message counter, allocated on connect and shared by
-received messages, aborts with a diagnostic if the channel is destroyed with a live
-message, in every build. It adds two atomics per received message and no hot-path
-allocation; C instead allows abandoning a token and leaks the slot.
-
-Moved-from: channel operations return `invalid`, getters return zero, `generation` is `{0,0}`, and destruction is safe.
-A moved-from message is invalid, releases nothing, and has size zero with NULL `data()`.
-
-**Lifecycle.** `connect` creates when absent and attaches when compatible. The last
-clean close attempts an unlink; otherwise the next connect reclaims an authenticated
-crashed object. `remove(name)` flags retirement; if no live handle remains it also
-unlinks, otherwise the last close or later connect finishes cleanup. Sends then return
-`removed` at entry, but a reservation admitted earlier may publish. Receives drain
-queued messages, then return `removed` after two observations; that is not a snapshot,
-not terminal, and a final drain needs producer quiescence.
-
-**Fork.** An inherited handle is unusable in the child. Operations return `forked` and an
-inherited reservation leaks. After a multithreaded fork the child must `exec` or `_exit`; a
-single-threaded child may close the inherited handle (unmapping and closing inherited
-descriptors) and connect again.
-
-**Same-UID trust.** The object is mode `0600`; attach checks the effective-UID owner and
-rejects group/other permission bits, so other users cannot join. The API assumes a
-protocol-conforming same-UID peer: every process that can attach uses this library,
-never writes a published payload or live reservation, never forges a token, never
-mutates channel metadata, and keeps every slot byte initialized. A malicious or
-protocol-breaking same-UID process is outside the safety guarantee; it can return wrong
-bytes, corrupt a queue, or trigger `SIGBUS`. Exactly-once token use is a C++ precondition, not runtime-checked.
+- `mpmc::queue` may be shared by any number of threads for `push`/`pop`;
+  destruction requires quiescence. Moving or destroying the wrapper must not
+  race another thread.
+- `mpmc::shm` adds no thread-safety beyond the C handle. Each `message` is
+  single-threaded.
+- A message borrows its channel; the channel must outlive every message.
+  Move construction keeps that handle, but no operation may race a move.
+  A `send_with` callback must not move the wrapper. Move assignment into or
+  destruction of the channel before the message is released is not allowed.
+  No operation may race destruction even when no message is outstanding.
+- A `send_with` buffer is valid only during the callback; do not retain it.
+- Close-with-live-message aborts in every build. An atomic counter detects it;
+  it does not make concurrent destruction safe. C instead allows abandoning the
+  token and leaking the slot.
+- A moved-from channel returns `invalid` from operations; getters return zero,
+  and `generation()` is `{0,0}`. A moved-from message is invalid and releases
+  nothing.
+- After a multithreaded `fork`, the child must `exec` or `_exit`. A
+  single-threaded child may close the inherited handle and connect again.
 
 ## Errors and limits
 
-The queue constructor throws `std::invalid_argument` or `std::runtime_error`; `push` and `pop`
-never throw. Shared-memory operations return `status`, except `connect` (throws
-`mpmc::shm::error`), `send_with` (throws `std::length_error` for an oversized result and
-propagates callback exceptions), and the `noexcept` accessors, `remove`, and `recover`; `strerror` returns static text for every value and never NULL.
+The queue constructor throws `std::invalid_argument` or `std::runtime_error`;
+`push` and `pop` never throw. Shared-memory calls return `status`, except
+`connect`, which throws `mpmc::shm::error`, and `send_with`, which throws
+`std::length_error` for an oversized result and propagates callback exceptions.
 
 | Status | Meaning |
 |---|---|
 | `ok`, `empty`, `no_buffer` | Success; no message now; no free slot now (retryable). |
-| `too_large`, `exhausted` | Payload exceeds `slot_size`; per-queue horizon reached (unreachable in practice). |
-| `removed`, `not_found` | Retirement observed; no object exists for the name. |
-| `corrupt`, `mismatch`, `version_mismatch` | Inconsistent state; different geometry/identity; incompatible version or ABI. |
-| `forked`, `unsupported` | Handle/token inherited across `fork`; atomic backend or platform feature unavailable. |
+| `too_large`, `exhausted` | Payload too large; horizon reached (unreachable in practice). |
+| `removed`, `not_found` | Retirement observed; no object for the name. |
+| `corrupt`, `mismatch`, `version_mismatch` | Inconsistent state; different identity; incompatible ABI. |
+| `forked`, `unsupported` | Inherited across `fork`; atomic backend unavailable. |
 | `invalid`, `invalid_name`, `invalid_config`, `trust_not_declared` | Bad argument, name, geometry, or undeclared trust. |
-| `permission`, `name_collision` | Wrong owner or mode; hashed name belongs to another scope. |
-| `timeout`, `busy`, `io`, `no_space` | Lock wait timed out; holder busy; I/O or mapping failure; backing store full. |
+| `permission`, `name_collision` | Wrong owner or mode; name collision during creation (not proof of another scope). |
+| `timeout`, `busy`, `io`, `no_space` | Lock timeout; holder busy; I/O failure; store full. |
 
-Limits: queue capacity is a power of two in `[2, 2^24]` with one `uint64_t` payload;
-channel slots are a power of two in `[2, 2^24]`, slot size is `[1, 1 GiB]`, payload
-length is `0..slot_size`, public names are 1..200 bytes with no `/` or NUL and are not
-exactly `.` or `..`, the mapping is at most 64 GiB by default, and at most `slots` messages
-may be in flight. There is no blocking send/receive and no `size`, `peek`, `clear`, or
-`replace`. A dead consumer leaks its received slot; a killed process can leak capacity and
-lose an in-flight message but cannot corrupt a cell or wedge the queue kernel.
+Limits match the C API: queue capacity `[2, 2^24]`; channel slots
+`[2, 2^24]`; slot size `[1, 1 GiB]`; names 1..200 bytes. There is no blocking
+send or receive and no `size`, `peek`, `clear`, or `replace`. A dead consumer
+leaks its received slot; a killed process can leak capacity or lose an
+in-flight message. Under the peer contract it must not corrupt a cell or leave
+the queue unusable; that behavior is tested, not proved.
 
 ## Examples
 
-The examples are Bazel `cc_test` targets:
+Five C++ examples are Bazel `cc_test` targets:
 
 ```sh
 bazel test -c opt //examples/cpp/... --test_output=errors
 ```
 
-- [`01_job_queue`](../../examples/cpp/01_job_queue.cpp): bounded FIFO, full and empty rejection.
-- [`02_worker_pool`](../../examples/cpp/02_worker_pool.cpp): producers and consumers sharing one queue.
-- [`03_ping_pong`](../../examples/cpp/03_ping_pong.cpp): parent and child over two unidirectional channels.
-- [`04_zero_copy`](../../examples/cpp/04_zero_copy.cpp): `send_with`, in-place and copy receive, copy send.
-- [`05_backpressure`](../../examples/cpp/05_backpressure.cpp): full-channel `no_buffer` rejection, ordered drain, retirement.
-
-The shared-memory examples are tagged `no-sandbox`: the anchor and shm object live
-outside Bazel's sandbox.
+See `01_job_queue` for the queue, `03_ping_pong` for two-process channels, and
+`04_zero_copy` for `send_with`. Shared-memory examples are tagged `no-sandbox`.
 
 ## Verification boundary
 
-The in-process queue is **tested and modeled, not proved end to end**. The Lean
-development proves FIFO and the cell/kernel protocol for finite, sequentially-consistent
-kernel-event traces. The C printer and compiler, the 16-byte atomic lowering and
-weak-memory refinement, allocation, initialization, layout, and kernel-level
-lock-freedom or liveness are outside that proof. `mpmc::queue` is a thin inline wrapper
-and is not separately proved.
-
-The shared-memory channel is **tested and audited, not proved**.
-`Mpmc/ShmLayout.lean` checks the layout arithmetic and `Mpmc/Shm.lean` checks an abstract
-slot-ownership and FIFO protocol under sequential consistency. The C channel core, OS
-mapping, cold-path lifecycle, init races, weak-memory refinement, 16-byte atomic
-lowering, cross-process coherence, fork/exec, and reclaim are not proved. The C++
-lifetime counter catches close-with-live-message in tests but is not a machine-checked
-proof of every misuse.
-
-Do not describe either API as verified. The exact statements and trusted computing base
-are in [`../design/proof.md`](../design/proof.md); source-level checks are in
-[`../operations/verify.md`](../operations/verify.md); the cross-language boundary is
-[`../concepts/verification-boundary.md`](../concepts/verification-boundary.md).
+Lean checks an SC model of the queue kernel and a shared-memory
+layout/ownership model. It does not prove the C or C++ source, the C printer,
+atomic lowering, weak memory, POSIX lifecycle, or progress. The live-message
+counter catches one misuse in tests but is not a proof. Do not describe either
+API as verified. See [the verification boundary](../concepts/verification-boundary.md).

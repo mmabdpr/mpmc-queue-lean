@@ -11,46 +11,31 @@
 #define MPMC_SHM_HPP
 
 /*
- * Header-only C++17 RAII wrapper over the C shared-memory channel API.
+ * C++17 RAII wrapper over the C shared-memory channel.
  *
- *   mpmc::shm::channel ch = mpmc::shm::channel::connect(
+ *   auto ch = mpmc::shm::channel::connect(
  *       "feed", {4096, 64, mpmc::shm::peers::same_uid});
  *   ch.try_send(src, len);
  *
- *   ch.send_with([&](std::uint8_t *buf, std::uint64_t cap) -> std::uint64_t {
- *     if (len > cap) throw std::length_error("too large");
- *     std::memcpy(buf, src, len);
- *     return len;
- *   });
- *
  *   mpmc::shm::message msg;
- *   switch (ch.try_recv(msg)) {
- *     case mpmc::shm::status::ok: consume(msg.data(), msg.size()); break;
- *     case mpmc::shm::status::empty: break;
- *     default: handle_error();
+ *   if (ch.try_recv(msg) == mpmc::shm::status::ok) {
+ *     consume(msg.data(), msg.size());
  *   }
  *
- * The wrapper owns only the C handle; no C++ object is placed in shared
- * memory.  It uses the C ABI exclusively and adds no allocation to the hot
- * path.  Connect and remove are cold paths.
+ * The wrapper owns only the C handle. It uses the C ABI and adds no hot-path
+ * allocation; connect and remove are cold paths.
  *
- * Lifetime rules:
+ * A channel must not be destroyed while a message received from it is alive,
+ * and no operation may run concurrently with destruction. Move construction is
+ * fine, but move assignment closes the destination's old handle; no other
+ * operation or message may race a move or destruction. A send_with callback
+ * must not move, move-assign, or destroy the channel that started it. A
+ * send_with buffer is valid only during the callback; do not retain it. An
+ * atomic live-message counter aborts on close with a live message in every
+ * build; it does not make concurrent destruction safe.
  *
- *  - The C API permits closing with an outstanding token, abandoning it with
- *    a slot leak.  This C++ wrapper is stricter: a channel must not be
- *    destroyed while a message received from it is still alive, and no
- *    operation may run concurrently with destruction.  A message that
- *    outlives its channel is a documented use-after-free.  An
- *    outstanding-message counter turns the close-with-live-message mistake
- *    into an immediate abort in every build; it adds an atomic pair per
- *    received message and no hot-path allocation.
- *  - Message release is exactly once and is performed by the destructor.
- *  - The same-UID peer contract applies: a malicious or protocol-breaking
- *    same-UID process is outside the safety guarantee.
- *
- * Fork: an inherited handle is not usable in a child; operations return
- * status::forked and the child should close the inherited handle and connect
- * again, or exec/_exit.  The wrapper does not change that contract.
+ * Fork: inherited handles are unusable; operations return status::forked.
+ * See docs/concepts/shared-memory.md.
  */
 
 #include "mpmc/shm.h"
@@ -210,8 +195,9 @@ inline bool copy_name(std::string_view name, char *out,
 /*
  * A received message.  Move-only; the destructor releases the slot exactly
  * once.  The message holds the stable C handle, not the movable channel
- * object, so it may still be used after the channel object is moved (but not
- * after it is destroyed).
+ * object, so it may still be used after the channel object is move-constructed
+ * (but not after move assignment into it or destruction).  An inherited view
+ * is not usable after fork.
  */
 class message {
  public:
@@ -281,8 +267,9 @@ class message {
 };
 
 /*
- * A move-only channel handle.  connect throws error on failure; the
- * non-blocking operations return status and do not throw.
+ * A move-only channel handle.  connect throws error on failure; callers must
+ * pass config{..., trust = peers::same_uid}.  Non-blocking operations return
+ * status and do not throw.  See the lifetime rules above.
  */
 class channel {
  public:
@@ -385,7 +372,8 @@ class channel {
   /*
    * Zero-copy send.  Reserves a slot, calls fn(buffer, capacity), and
    * publishes the returned length.  The callback may see stale but
-   * initialized bytes and must write only up to `capacity`.
+   * initialized bytes, must write only up to `capacity`, and must not retain
+   * the buffer after return.
    *
    * If fn throws, the reservation is cancelled and the exception is
    * rethrown.  If the returned length exceeds the capacity, the reservation
@@ -393,8 +381,8 @@ class channel {
    * returned as a status without calling fn.
    */
   template <typename F> status send_with(F &&fn) {
-    /* Capture the stable C handle.  The callback must not close or destroy the
-     * channel, but it may move the wrapper; publish/cancel still target the
+    /* Capture the stable C handle.  The callback must not close, move,
+     * move-assign, or destroy the channel.  publish/cancel still target the
      * reservation's original handle. */
     mpmc_shm *handle = handle_;
     if (handle == nullptr) {

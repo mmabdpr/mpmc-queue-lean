@@ -14,7 +14,7 @@ CC=clang tools/test_csharp.sh
 
 The script runs the NUnit suite through Bazel with the test-only native
 library, checks formatting, and rejects the scoped-span negative fixture.
-Shared-memory anchors use the test's `TEST_TMPDIR`, not a repository directory.
+Shared-memory anchors use the test's `TEST_TMPDIR`.
 
 Direct Bazel command:
 
@@ -32,6 +32,6 @@ This builds the production shared library with Bazel, places it under
 `runtimes/<rid>/native`, and runs `dotnet pack`. `tools/package_smoke.sh`
 restores the package in a clean consumer without a native path override.
 
-The package is `Mpmc.Lean` 0.1.1 for `net11.0`. It ships `linux-x64`,
-`linux-arm64`, and `osx-arm64` native assets. Test-only managed and native
-seams are excluded from production packages.
+The package is `Mpmc.Lean` for `net11.0`. Supported RIDs are `linux-x64`,
+`linux-arm64`, and `osx-arm64`; a local pack contains the host RID, and CI
+builds each on its own runner. Test-only seams are excluded.

@@ -1,57 +1,41 @@
-# mpmc-lean
+# Documentation
 
-`mpmc-lean` is a bounded multi-producer/multi-consumer queue and a named
-shared-memory channel for C11, C++17, Rust, and C# 15/.NET 11. The queue core
-is a 16-byte atomic cell with a Lean-checked sequentially-consistent
-kernel-event model; the shared-memory channel adds fixed slots, zero-copy
-receive, and a crash-aware lifecycle.
+New here? Read [Getting started](getting-started.md). It builds the repository
+and runs a first queue and channel.
 
-The repository is built with **Bazel**. Cargo and the .NET SDK are used only
-to package the published crates and NuGet assets; the Lean proofs are built
-with Lake.
+## Choose a path
 
-## Start here
+| I want to... | Read |
+|---|---|
+| Use the queue or channel from C | [C binding](bindings/c.md) |
+| Use C++ | [C++ binding](bindings/cpp.md) |
+| Use Rust | [Rust binding](bindings/rust.md) |
+| Use C# / .NET | [C# binding](bindings/csharp.md) |
+| Understand the semantics | [Queue](concepts/queue.md) and [shared memory](concepts/shared-memory.md) |
+| Check platform support | [Portability](concepts/portability.md) |
+| Know what is proved | [Verification boundary](concepts/verification-boundary.md) |
+| Run the examples | [Examples](https://github.com/mmabdpr/mpmc-queue-lean/tree/main/examples) |
+| Build, test, benchmark, or release | [Operations](operations/build.md) |
+| See why it works | [Design](design/proof.md) |
 
-- [Getting started](getting-started.md) — build the repository and run a first
-  queue and channel.
-- [Concepts](concepts/queue.md) — semantics shared by all four bindings.
-- [Bindings](bindings/index.md) — one page per language, in the same order.
-- [Examples](../examples/) — five runnable scenarios per language.
-- [Operations](operations/build.md) — build, test, benchmark, verify, release.
-- [Design](design/proof.md) — algorithm, proof, and the trusted boundary.
+## Reference
+
+- [Bindings overview](bindings/index.md): operation matrix and language pages.
+- [Build](operations/build.md), [test](operations/test.md),
+  [benchmark](operations/benchmark.md), [verify](operations/verify.md),
+  [release](operations/release.md).
+- [Algorithm](design/algorithm.md), [proof](design/proof.md),
+  [shared-memory design](design/shared-memory-design.md),
+  [C# design](design/csharp-design.md).
 
 ## Status
 
-The machine-checked result covers the sequentially-consistent kernel-event
-core. Source-level CBMC checks cover selected production C functions. The C
-printer, compiler and 16-byte atomic lowering, POSIX lifecycle, weak-memory
-refinement, the Rust FFI wrapper, the C# state machine, and kernel-level
-progress remain trusted or tested. See
-[the verification boundary](concepts/verification-boundary.md).
-
-## Platforms
-
-| Platform | Queue | Shared memory | Notes |
-|---|---|---|---|
-| Linux x86-64, GCC or Clang | yes | yes | `-mcx16`; GCC may need `-latomic` |
-| Linux arm64, Clang | yes | yes | LSE and baseline non-LSE builds |
-| macOS arm64, Apple Clang | yes | yes | |
-| Windows / MSVC | no | no | not supported |
-
-## Repository layout
-
-```
-bindings/c/        canonical C API, implementation, generated kernel, tests
-bindings/cpp/      C++17 shared-memory wrapper and tests
-bindings/rust/     safe Rust crate and tests
-bindings/csharp/   safe C#/.NET package and tests
-examples/          five scenarios per language
-docs/              this documentation set
-Mpmc/              Lean proof and code generator
-verification/cbmc/ CBMC harnesses over the production C
-tools/             install, package, benchmark, and verification scripts
-MODULE.bazel       Bazel module and pinned dependencies
-```
+The queue is checked in Lean for the sequentially-consistent kernel-event core.
+Selected C functions are checked by CBMC. The compiler, 16-byte atomic
+lowering, POSIX lifecycle, weak memory, the Rust FFI layer, the C# state
+machine, and progress are trusted or tested. Read the
+[verification boundary](concepts/verification-boundary.md) before relying on a
+proof claim.
 
 ## License
 

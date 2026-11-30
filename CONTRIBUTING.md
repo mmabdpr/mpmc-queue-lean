@@ -1,10 +1,9 @@
 # Contributing
 
-Contributions are accepted under the Common Public Attribution License 1.0
-(CPAL-1.0). By submitting a change you agree that it may be distributed under
-those terms. See `LICENSE` and `NOTICE`.
+Contributions are accepted under CPAL-1.0. By submitting a change you agree it
+may be distributed under those terms. See `LICENSE` and `NOTICE`.
 
-## Before sending a change
+## Checks
 
 ```sh
 bazel test -c opt //...
@@ -21,22 +20,16 @@ tools/test_csharp.sh
 tools/verify_cbmc.sh
 ```
 
-The C# check uses the .NET 11 SDK and Bazel. It runs the NUnit suite, formatting
-check, and the scoped-span negative fixture. The production package is checked
-separately by `tools/package_smoke.sh`.
-
-The CBMC checks require CBMC 6.11.0 or newer and consume the production C
-translation units. They are source-level checks; the bounded initializer and
-kernel rows use an SC atomic-hook verification profile. See
-[`docs/operations/verify.md`](docs/operations/verify.md) for the exact rows.
-
-The Lean sources must contain no `sorry` or `admit`, and no new `axiom`
-declarations. The axiom audit allows only `propext`, `Quot.sound`, and
-`Classical.choice`.
-
-The Rust crate supports Rust 1.74 and newer on Linux x86-64 with GCC or Clang,
-Linux arm64 with Clang 18, and macOS with Apple Clang. Bazel itself builds the
-Rust targets with 1.74; Cargo tests cover the crate's MSRV and packaging.
+- The C# check runs the NUnit suite, formatting, and the scoped-span negative
+  fixture. `tools/package_smoke.sh` checks the production package separately.
+- CBMC 6.11.0 or newer is required. The checks consume the production C
+  translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
+- Lean sources must contain no `sorry` or `admit`, and no new `axiom`
+  declarations. The audit allows only `propext`, `Quot.sound`, and
+  `Classical.choice`.
+- The Rust crate supports 1.74+ on Linux x86-64 (GCC or Clang), Linux arm64
+  (Clang 18), and macOS (Apple Clang). Bazel builds Rust with 1.74; Cargo
+  covers the crate's MSRV and packaging.
 
 ## Branches and reviews
 
@@ -45,19 +38,27 @@ the branch green, squash-integrate one reviewed commit, and do not rewrite
 published tags. For consequential changes, use independent read-only review and
 address every material finding before integration.
 
+## Docs style
+
+- Lead with the answer or the command. One idea per paragraph, at most three
+  sentences.
+- Use tables for rules, limits, and status mappings; bullets for independent
+  facts; code blocks for anything runnable.
+- Keep one authoritative page per fact and link to it instead of repeating it.
+- Use “queue” for the in-process FIFO and “channel” for shared memory. Do not
+  use “verified” without a qualifier.
+
 ## Generated files
 
 `bindings/c/include/mpmc/detail/kernel.inc` and
 `bindings/c/tests/kernel_trace*.txt` are generated. Change the Lean IR or trace
-generator, then regenerate and commit the result. CI rejects generated-file
-drift.
+generator, regenerate, and commit the result. CI rejects drift.
 
 ## Scope
 
-The machine-checked result is the SC kernel-event core described in
-[`docs/design/proof.md`](docs/design/proof.md). The source-level CBMC checks
-and their bounds are recorded in
-[`docs/operations/verify.md`](docs/operations/verify.md). The C printer,
-compiler/atomic lowering, POSIX lifecycle, weak-memory refinement, the Rust
-ownership/FFI wrapper, the C# state machine, and kernel-level progress are
-trusted or unmechanized. Do not describe the C code as verified end to end.
+The machine-checked result is the SC kernel-event core in
+[`docs/design/proof.md`](docs/design/proof.md). CBMC checks and their bounds are
+in [`docs/operations/verify.md`](docs/operations/verify.md). The C printer,
+compiler/atomic lowering, POSIX lifecycle, weak-memory refinement, the Rust FFI
+layer, the C# state machine, and progress are trusted or unmechanized. Do not
+describe the C code as verified end to end.

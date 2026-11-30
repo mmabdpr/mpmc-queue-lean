@@ -159,7 +159,12 @@ public sealed class ShmChannel : IDisposable
         return RemoveOrRecover(name, recover: true);
     }
 
-    /// <summary>Copies one payload into a free slot. Empty payloads are valid.</summary>
+    /// <summary>
+    /// Copies one payload into a free slot. Empty is valid. Returns
+    /// <see cref="ShmSendStatus.NoBuffer"/> when full,
+    /// <see cref="ShmSendStatus.TooLarge"/> when oversized, or
+    /// <see cref="ShmSendStatus.Removed"/> after retirement.
+    /// </summary>
     public ShmSendResult TrySend(ReadOnlySpan<byte> payload)
     {
         AcquireLease();
@@ -190,6 +195,14 @@ public sealed class ShmChannel : IDisposable
     /// Reserves a slot, invokes <paramref name="writer"/> on the actual slot
     /// memory, then publishes or cancels according to the returned decision.
     /// </summary>
+    /// <remarks>
+    /// The span is valid only during the callback; do not retain it.
+    /// <see cref="ShmWriteDecision.Cancel"/> is the default. A null writer
+    /// throws <see cref="ArgumentNullException"/> before native access; a
+    /// negative length throws <see cref="ArgumentOutOfRangeException"/> and
+    /// cleanup cancels; an oversized length cancels and returns
+    /// <c>Failed</c>/<c>TooLarge</c>.
+    /// </remarks>
     public ShmSendResult TrySendWith<TState>(TState state, ShmSpanWriter<TState> writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
@@ -285,6 +298,13 @@ public sealed class ShmChannel : IDisposable
     /// Invokes <paramref name="reader"/> on the published bytes in place and
     /// releases the slot after the callback returns or throws.
     /// </summary>
+    /// <remarks>
+    /// The span is valid only during the callback; do not retain it. A null
+    /// reader throws <see cref="ArgumentNullException"/> before native access.
+    /// A reader exception releases the slot and rethrows. Check
+    /// <see cref="ShmReceiveResult.Cleanup"/> for a release failure; delivery
+    /// status is still <c>Ok</c>, so never process the message twice.
+    /// </remarks>
     public ShmReceiveResult TryReceive<TState>(TState state, ShmMessageReader<TState> reader)
     {
         ArgumentNullException.ThrowIfNull(reader);

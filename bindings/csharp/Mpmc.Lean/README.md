@@ -1,11 +1,9 @@
 # Mpmc.Lean
 
-Safe C# 15 / .NET 11 bindings for the `mpmc-lean` bounded MPMC queue and its
-named same-machine shared-memory channel.
-
-The package is a thin managed layer over the native `libmpmc` C ABI. It does
-not reimplement the queue or the shared-memory protocol. The public API is
-safe: callers do not use pointers, `unsafe`, or native tokens.
+Safe C# 15 / .NET 11 bindings for the `mpmc-lean` queue and shared-memory
+channel. The package is a thin managed layer over the native `libmpmc` ABI; it
+does not reimplement the protocol. The public API uses no pointers, `unsafe`,
+or native tokens.
 
 ```csharp
 using Mpmc.Lean;
@@ -17,17 +15,17 @@ if (queue.TryPush(42) && queue.TryPop(out ulong value))
 }
 ```
 
-Shared-memory payloads use scoped `Span<byte>` callbacks for zero-copy
-send/receive, with a copy-out receive overload for asynchronous consumers.
-Retained reservation/receive tokens are available through reusable session
-classes.
+Zero-copy send and receive use `scoped` `Span<byte>` callbacks. A copy-out
+receive overload retains data for asynchronous consumers. Reusable sessions
+hold a reservation or received message across calls.
 
-Requirements: .NET 11 and a supported RID (`linux-x64`, `linux-arm64`, or
-`osx-arm64`). Native assets are loaded from `runtimes/<rid>/native`;
-`MPMC_LIBRARY_PATH` overrides the search for local development.
+Requirements: .NET 11 and `linux-x64`, `linux-arm64`, or `osx-arm64`. Native
+assets load from `runtimes/<rid>/native`; `MPMC_LIBRARY_PATH` overrides the
+search for local development and must be absolute.
 
 Full documentation: <https://github.com/mmabdpr/mpmc-queue-lean/blob/main/docs/bindings/csharp.md>
 
-The C# state machine, P/Invoke marshalling, and the CLR `SafeHandle`
-implementation are safety-by-construction and tested, not formally verified.
+The state machine, P/Invoke marshalling, and CLR `SafeHandle` use are
+safety-by-construction and tested, not formally verified.
+
 License: CPAL-1.0.

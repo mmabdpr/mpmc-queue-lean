@@ -1,7 +1,7 @@
 # mpmc-lean
 
-Safe Rust wrapper for the `mpmc-lean` bounded MPMC queue and named
-shared-memory channel.
+Safe Rust wrapper for the bounded MPMC queue and the named shared-memory
+channel.
 
 ```rust
 use mpmc_lean::Queue;
@@ -12,21 +12,17 @@ assert_eq!(queue.pop(), Some(42));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- Non-blocking, bounded MPMC queue of `u64` values.
+- Bounded, non-blocking MPMC queue of `u64` values.
 - Named same-machine shared-memory channel with fixed slots and zero-copy
-  receive.
+  receive. The channel requires protocol-conforming same-UID peers.
 - MSRV 1.74; Linux x86-64 (GCC or Clang), Linux arm64 (Clang), macOS arm64.
-- Linux arm64 baseline (non-LSE) is supported.
-
-The crate compiles the same production C sources as the C library. The
-repository keeps those sources in `bindings/c/`; the published crate stages
-them under `native/`.
+- The crate compiles the production C sources; no separate native build.
 
 Documentation: <https://github.com/mmabdpr/mpmc-queue-lean/blob/main/docs/bindings/rust.md>
 
 The Lean proof covers the sequentially-consistent kernel-event core. The
-printer, compiler/atomic lowering, POSIX lifecycle, weak-memory refinement, and
-this FFI wrapper are tested and audited, not proved. See the verification
-boundary in the repository docs.
+printer, compiler/atomic lowering, POSIX lifecycle, weak memory, and this FFI
+wrapper are tested and audited, not proved. See the
+[verification boundary](https://github.com/mmabdpr/mpmc-queue-lean/blob/main/docs/concepts/verification-boundary.md).
 
 License: CPAL-1.0.

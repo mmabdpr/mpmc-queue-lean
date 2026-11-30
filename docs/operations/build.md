@@ -1,43 +1,40 @@
 # Build
 
+Build and test the repository, install the C/C++ SDK, and stage the language
+packages.
+
 ## Toolchain
 
 Bazel 9.3.3 is pinned in `.bazelversion`. The module pins `rules_cc`,
-`rules_rust`, and `rules_dotnet`; Bazelisk downloads the matching Bazel release
-and `rules_dotnet` downloads its .NET SDK. A C11/C++17 compiler and pthreads
-are required. Lean uses Lake separately.
+`rules_rust`, and `rules_dotnet`; Bazelisk and `rules_dotnet` download the
+matching tools. You need a C11/C++17 compiler and pthreads. Lean uses Lake.
 
 ## Common commands
 
 ```sh
-# Everything
-bazel test -c opt //...
+bazel test -c opt //...                    # everything
 
-# One binding
-bazel test -c opt //bindings/c/...
+bazel test -c opt //bindings/c/...         # one binding
 bazel test -c opt //bindings/cpp/...
 bazel test -c opt //bindings/rust/...
 bazel test -c opt //bindings/csharp/...
 
-# Examples
-bazel test -c opt //examples/...
+bazel test -c opt //examples/...           # examples
 
-# One library
-bazel build -c opt //bindings/c:mpmc
+bazel build -c opt //bindings/c:mpmc       # static archive and headers
 bazel build -c opt //bindings/c:mpmc_shared
 bazel build -c opt //bindings/rust:mpmc_lean
 bazel build -c opt //bindings/csharp:Mpmc.Lean
 ```
 
 Bazel consumers normally use `//bindings/c:mpmc` or `//bindings/cpp:mpmc_cpp`.
-Those targets transitively define `MPMC_LINKED`, so the public header declares
-the four queue functions and the consumer links the compiled library; no
-consumer-side `-mcx16` is needed. The explicit `//bindings/c:mpmc_header_only`
-target is for header-only use and still needs `-mcx16` on x86-64 (the in-tree
-targets get it from `bindings/c/copts.bzl`). `//bindings/c:mpmc_header` is now
-a compiled alias; use `mpmc_header_only` if you need the old header-only target.
+Those targets define `MPMC_LINKED`, so the header declares the four queue
+functions and the consumer links the compiled library. No consumer-side
+`-mcx16` is needed. `//bindings/c:mpmc_header_only` is the explicit header-only
+target and needs `-mcx16` on x86-64. `//bindings/c:mpmc_header` is a compiled
+alias; use `mpmc_header_only` for the old behavior.
 
-Build configurations in `.bazelrc`:
+## Build configurations
 
 | Config | Meaning |
 |---|---|
@@ -46,19 +43,23 @@ Build configurations in `.bazelrc`:
 | `--config=asan` | AddressSanitizer + UBSan |
 | `--config=ubsan` | UBSan |
 | `--config=tsan` | ThreadSanitizer |
-| `--config=ci` | optimized build with invariant globalization |
+| `--config=ci` | Optimized build with invariant globalization |
 
 ## Layout
 
-- `bindings/c/` owns the canonical C API, implementation, generated kernel, and
-  C tests.
-- `bindings/cpp/` owns the C++ shared-memory wrapper and C++ tests. The
-  `mpmc::queue` RAII wrapper remains in `bindings/c/include/mpmc.h` for
-  source compatibility.
-- `bindings/rust/` owns the Cargo crate and Rust tests.
-- `bindings/csharp/` owns the .NET package, tests, and package fixtures.
-- `verification/cbmc/` owns the CBMC harnesses.
-- `Mpmc/` owns the Lean proof and code generator.
+| Path | Owns |
+|---|---|
+| `bindings/c/` | Canonical C API, implementation, generated kernel, C tests |
+| `bindings/cpp/` | C++ shared-memory wrapper and tests |
+| `bindings/rust/` | Cargo crate and Rust tests |
+| `bindings/csharp/` | .NET package, tests, and package fixtures |
+| `examples/` | Five scenarios per language |
+| `docs/` | Concepts, binding reference, operations, design |
+| `Mpmc/` | Lean proof and code generator |
+| `verification/cbmc/` | CBMC harnesses |
+| `tools/` | Install, package, benchmark, and verification scripts |
+
+`mpmc::queue` remains in `bindings/c/include/mpmc.h` for source compatibility.
 
 ## Generated files
 
@@ -82,22 +83,21 @@ tools/install.sh /usr/local
 The script builds with Bazel and installs headers, `libmpmc.a`, the shared
 library, `mpmc.pc`, and a consumer-side `mpmc::mpmc` CMake package. CMake is not
 used to build the repository; the generated config only describes the installed
-artifact. The installed tree is exercised by `tests/consumer`.
+artifact. `tests/consumer` exercises the installed tree.
 
-## Rust packaging
+## Rust package
 
-The repository checkout is not a self-contained Cargo package because the C
-sources are shared by all bindings. The crates.io tree is staged:
+The checkout is not a self-contained Cargo package because the C sources are
+shared. Stage the crates.io tree:
 
 ```sh
 tools/package_rust.sh
 ```
 
-The script copies the crate and the exact production C inputs into a temporary
-root, runs debug/release Cargo tests, and verifies `cargo package`. The
-unpacked `.crate` is the publication artifact.
+The script copies the crate and exact production C inputs into a temporary
+root, runs debug/release Cargo tests, and verifies `cargo package`.
 
-## C# packaging
+## C# package
 
 `dotnet pack` is packaging-only:
 
@@ -106,12 +106,12 @@ tools/pack_csharp.sh
 tools/package_smoke.sh
 ```
 
-`pack_csharp.sh` builds the managed assembly and production shared library
-with Bazel, places the native library under `runtimes/<rid>/native`, and packs
-`Mpmc.Lean` through a packaging-only project. `package_smoke.sh`
-restores the package in a clean consumer and runs it without a path override.
+`pack_csharp.sh` builds the managed assembly and production shared library with
+Bazel, places the native library under `runtimes/<rid>/native`, and packs
+`Mpmc.Lean` through a packaging-only project. `package_smoke.sh` restores the
+package in a clean consumer and runs it without a path override.
 
-## Related
+## See also
 
 - [Tests](test.md)
 - [Verification](verify.md)

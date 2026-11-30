@@ -1,973 +1,515 @@
 # Shared-memory multi-process design
 
-Status: revision 9.1, implemented for review. Local branch `dev/shm-multiprocess`; nothing pushed.
+- A channel is a named, same-machine, bounded MPMC FIFO of fixed-size byte slots.
+- Two instances of the Lean-checked queue kernel (finite SC kernel-event scope) carry free slot IDs and published descriptors.
+- Receivers read in place; producers can write in place through a reservation or send with one copy.
+- Safe Rust `connect` requires explicit trust in protocol-conforming same-UID peers; this is not a sandbox.
+- No broker, network transport, blocking API, durability, acknowledgements, exactly-once delivery, or persistence across a gap with no live participants.
 
-**User decision (fixed):** keep the safe Rust `connect` API under an explicit
-same-UID, protocol-conforming-participant contract. Do not require callers to
-write `unsafe`. A malicious or protocol-breaking same-UID peer is outside the
-Rust safety guarantee; this is documented and visible at the call site. The
-strictly-sound alternative is `unsafe fn connect`, which the user declined.
+## Goals and non-goals
 
-Revision 9 closes the final review round: a persistent coordination anchor and
-version-independent ownership prefix prevent a replaced sidecar from
-authorizing unlink; `Removed` is two observations, not a joint snapshot;
-last-close cleanup is bounded and never hangs; known-magic stale versions are
-reclaimed only after exact ownership authentication; marker/payload split-read
-and non-LSE progress are proof-gated; and the benchmark decision rule handles
-failed trials.
+- One named namespace per scope on Linux x86-64/aarch64 and macOS arm64;
+  C11, C++17, and safe Rust APIs with the same channel semantics.
+- Ordinary processes communicate without a daemon, socket, or helper thread.
+- Bounded MPMC with FIFO by publication order. A paused or dead producer
+  holding a reservation cannot block the FIFO head; consumers may release
+  out of order.
+- `try_send`, `try_reserve`, `publish`, `cancel`, `try_recv`, and `release`
+  take no locks, allocate nothing, make no explicit syscalls, and do not block
+  on another process. Page faults and user callbacks are outside this claim.
+- A crash can leak capacity or lose an in-flight message. Under the peer
+  contract it should not corrupt queue cells or leave the queue unusable; that
+  behavior is tested and audited, not proved. There is no online reclamation of
+  leaked slots while a peer is live; reclaim is at generation granularity.
+- Fixed-size slots are not a variable-size allocator. Use separate channels
+  for different size classes; this API does not replace `mpmc_create` / `Queue`.
+- Windows, 32-bit, big-endian, and targets without an audited lock-free
+  16-byte atomic backend are out of scope. See [non-LSE progress](#non-lse-progress).
+- A replaced anchor or sidecar does not authorize automatic recovery.
 
-## 1. Summary
+## Public API
 
-Add a named, same-machine, multi-process channel to `mpmc-lean`. A channel is a
-bounded MPMC FIFO of fixed-size message slots. Producers and consumers are
-ordinary processes; no broker, daemon, socket, or helper thread is required.
-The hot path (`try_send`, `try_reserve`, `publish`, `cancel`, `try_recv`,
-`release`) is non-blocking, allocation-free, and makes no explicit syscalls. It
-is designed lock-free in the same sense as the existing kernel; no
-machine-checked progress theorem is claimed. Large messages are written
-directly into shared memory and read in place.
+See the [Rust](../bindings/rust.md#shared-memory-api),
+[C](../bindings/c.md#shared-memory-api), and
+[C++](../bindings/cpp.md#shared-memory-api) binding pages for signatures,
+examples, and error mappings. The [C# binding](../bindings/csharp.md#shared-memory-api)
+wraps the same C channel.
 
-The design reuses the existing Lean-checked queue kernel twice per channel:
+| Surface | Shape |
+|---|---|
+| Configuration | Power-of-two `slots` in `[2, 2^24]`, `slot_size` in `[1, 1 GiB]`, and a 64 GiB default mapping cap (compile-time override). Payload length is `0..=slot_size`. |
+| Lifecycle | `connect` creates or attaches one bidirectional handle; `remove` retires the name; `recover` handles the explicit pre-prefix recovery window. `remove` is safe in Rust and has shared-namespace side effects. |
+| Rust | `Config::new(...).trust_peers(Peers::SameUid)` makes trust visible at the call site; without opt-in `connect` returns `TrustNotDeclared`. `Channel` is `Send + Sync` and can be shared with `Arc`. |
+| Rust I/O | `try_send` copies once; `send_with` reserves, calls the writer, and publishes or cancels. `try_recv` maps `EMPTY` to `Ok(None)`, delivery to `Ok(Some(Message))`, and `Exhausted`, `Removed`, `Corrupt`, and `Forked` to errors. A move-only `Message` reads in place and releases on `Drop`. |
+| C | Config is versioned by `size`, with `MPMC_SHM_PEERS_SAME_UID` required. Copy `send`, or use `try_reserve` → `publish`/`cancel`; use `try_recv` → `release` for in-place receive. All statuses have `strerror` text. |
+| C++ | Move-only channel and message wrappers use the C ABI. `connect` throws; non-blocking calls return statuses, with `send_with` also able to throw. `try_recv(out)` returns `INVALID` without changing an already-owning `out`. |
+| Getters | `capacity()`, `slot_size()`, and `generation()` are informational; generation is a 128-bit nonce. No `free_slots_approx` or built-in `is_current`; an app-level `is_current` is a snapshot. |
 
-- a **free queue** of slot ids, and
-- a **data queue** of packed `(slot_id, length)` descriptors.
+Callers spin or yield; a park helper can be added without an ABI change.
 
-A producer takes a slot from the free queue, writes the payload, and publishes
-the descriptor. A consumer takes a descriptor, reads the payload in place, and
-returns the slot to the free queue when the message is released. Reservation is
-separate from FIFO publication, so a paused or dead producer cannot hold the
-head of the data FIFO, and consumers may release out of order.
+## Memory layout and ABI
 
-This is deliberately **not** a variable-size message allocator. A channel is
-configured for a maximum message size; users create separate channels for
-different size classes. A `mode`/`flags` field leaves room for an SPSC or
-sharded fast path without an ABI break.
+| Offset from mapping base | Contents |
+|---|---|
+| `0` | 512-byte frozen ownership prefix. |
+| `512` | Versioned channel header; `removed` is at `512 + 384 = 896`, on its own cache line. |
+| `1024` | 64-byte object-bound recovery witness, after the prefix and header struct. |
+| `0..4096` (end exclusive) | Reserved first page, including prefix, header, and witness. |
+| `65536` (`64 KiB`) | Payload slots, page-aligned on 4/16/64 KiB systems. |
+| `dataq_off` | Data queue: 384-byte kernel header + `128 * slots` bytes. |
+| `freeq_off` | Free queue: 384-byte kernel header + `128 * slots` bytes. |
 
-**Lifecycle semantics:** a channel is ephemeral across a gap with no live
-participants. While at least one handle is open, ready objects and queued
-messages survive. The last clean close attempts to unlink the object, with a
-bounded non-blocking namespace-lock attempt; if cleanup cannot run, the next
-`connect` reclaims it. After a crash, the next `connect` reclaims when the
-coordination anchor and frozen ownership prefix authenticate. A creator that
-dies after `shm_open` but before committing that prefix leaves an
-unauthenticated empty/partial object. Creation writes a 64-byte
-object-bound recovery witness immediately after the single `ftruncate`; the
-witness carries the `.live` nonce, anchor nonce, public-name hash, and a
-checksum; it sits at offset 1024, after the prefix and header struct, so the
-prefix commit cannot destroy it. A crash after that witness and before the prefix is the explicit
-`mpmc_shm_recover` window: recovery requires the exact witness and the
-creating `.live` record, so a colliding scope or a foreign object is never
-unlinked. A crash before the witness (or a lost/rewritten witness) remains a
-manual-recovery event. Automatic reclaim resumes once the frozen ownership
-prefix exists. Sidecar replacement also requires manual recovery. Persistence
-across a no-participant gap is not provided by v1.
-
-## 2. Goals and non-goals
-
-### Goals
-
-- Safe Rust API for protocol-conforming same-UID peers; no `unsafe` in the
-  send/receive path.
-- C11 and C++17 APIs with the same semantics.
-- One named channel namespace on Linux x86-64/aarch64 and macOS arm64.
-- MPMC, bounded, FIFO by publication order.
-- Zero-copy receive; optional zero-copy send via a writable reservation.
-- Fixed-size slots; payload up to `slot_size`; zero-length messages allowed.
-- Hot path: no locks, malloc, explicit syscalls, or blocking on another
-  process. Page faults and user callbacks are outside that statement.
-- A crash cannot corrupt cells or wedge the kernel. It can leak capacity and
-  lose an in-flight message. Clean last close or the next `connect` recovers.
-- Mechanically checked kernel plus an abstract slot-ownership/FIFO model;
-  layout arithmetic checked in Lean or CBMC; tests, fuzzing, bounded
-  exploration, and multi-process stress.
-- Benchmarks against Redis, NATS, and iceoryx2, with optional Aeron IPC, under
-  a preregistered win/non-inferiority protocol and raw data.
-
-### Non-goals
-
-- Cross-machine/network transport.
-- Variable-size messages or a general shared allocator.
-- Persistence across a no-participant gap.
-- Online reclamation while a live peer still holds slots.
-- Exactly-once delivery, durability, or acknowledgements.
-- Windows, 32-bit, big-endian, or targets without an audited lock-free 16-byte
-  atomic backend.
-- Replacing `mpmc_create` / `Queue`.
-- Defending against malicious or protocol-breaking same-UID processes
-  (section 9).
-- Automatic recovery across coordination-anchor replacement; that is a manual
-  recovery event.
-
-## 3. Competitive context and performance gate
-
-| System | Mechanism | Semantics | Fair comparison |
-|---|---|---|---|
-| iceoryx2 0.10.1 | shared memory, loans | pub/sub fan-out | 1P1C loan-to-loan, one subscriber |
-| Redis | Unix socket | broker FIFO | LPUSH/BRPOP |
-| NATS | loopback TCP | broker pub/sub | core NATS, queue group |
-| Aeron IPC (optional) | shared-memory log + driver | reliable stream | 1P1C, fragmentation included |
-
-iceoryx2's published 0.1 us small-payload figure is on different hardware and
-is pub/sub. At 1P1C it is effectively an SPSC connection plus a sample pool,
-intrinsically cheaper than four MPMC CAS operations. The 64 B 1P1C comparison
-is a hypothesis at risk. iceoryx2 has no competing-consumer 4P4C comparator;
-broker 4P4C is separate.
-
-Aeron is optional, not part of the fixed primary gate. If included, it enters
-the Holm family and the protocol must be updated before the pilot; it is not a
-free extra comparison.
-
-Local control-plane probes (macOS 27.2.1, M3 Max, Clang, 1P1C, 10^6 iterations,
-median of seven): bare kernel **64.6 ns half-RTT** and **122.7 M msg/s**
-(separate runs); free+data queue control plane **115.5 ns half-RTT** and
-**105.6 M msg/s** (no payload). Latency and throughput are different
-experiments. The control plane was likely cache-resident; a 4096-slot 4 KiB
-pool is 16 MiB. A real cross-process prototype with fixed pool sizes and
-matched working sets is the first implementation step.
-
-### Preregistered protocol
-
-Commit the protocol file by hash/tag before the pilot. Define:
-
-- **Primary endpoints**: 1P1C 64 B/4 KiB half-RTT and throughput; 1P1C 1 MiB
-  delivered GiB/s and half-RTT; 4P4C broker throughput separate. Aeron optional.
-- **Samples**: pilot-sized N, at least 30 paired alternating runs per endpoint.
-  Paired/block bootstrap; Holm-adjusted confidence levels across the declared
-  family.
-- **Win**: one-sided 95% lower bound on throughput ratio > `1 + delta`, or
-  upper bound on latency ratio < `1 - delta`; `delta` is preregistered per
-  endpoint and must exceed the non-inferiority margin. **Verdicts are mutually
-  exclusive by order**: report **win** first; report **non-inferior only** if
-  win fails; otherwise **neither**. Non-inferiority thresholds: lower bound >=
-  0.97/0.98/0.97 for 64 B/4 KiB/1 MiB and latency upper bound <= 1.03. This
-  ordering, not arithmetic disjointness, prevents overlap.
-- **Failed trials**: lossy/timed-out/overloaded runs are failures at that
-  offered load. A declared failure-rate gate disqualifies a win/non-inferiority
-  claim; report frequency. With N=30, a 0.1% pair gate means any single failed
-  pair disqualifies; state that explicitly or use a per-message/offered-window
-  rate. Success-only ratios are labelled conditional. No silent replacement.
-- **Latency**: closed-loop half-RTT (batched ping-pong) and open-loop latency
-  are separate endpoints. Apple Silicon's ~24 MHz counter (41.7 ns) quantizes
-  per-operation timestamps; report batched central values and tail quantization.
-- **Aggregation**: fixed hierarchy/weights declared before running; report
-  every size/contender even if an aggregate headline exists.
-- **Scope**: headline on native macOS arm64 with all contenders; iceoryx2 Rust
-  primary (C++ FFI separate); macOS is secondary for iceoryx2; no Linux x86-64
-  performance claim without native hardware.
-- If a fair comparison is impossible, report "not directly comparable", not a
-  win.
-
-Redis/NATS are expected to lose because they cross sockets and broker threads;
-that is not the headline. A fair miss triggers optimization or explicit
-sign-off.
-
-## 4. Public API
-
-### Rust
-
-```rust
-use mpmc_lean::shm::{Channel, Config, Peers};
-
-let config = Config::new(4096, 64)?
-    .trust_peers(Peers::SameUid);            // required, visible contract
-let channel = Channel::connect("feed", config)?;
-
-channel.try_send(b"hello")?;                  // one copy
-
-channel.send_with(|buf| {                     // zero-copy send
-    let n = fill(buf);                        // 0..=slot_size
-    (n, ())
-})?;
-
-if let Some(message) = channel.try_recv()? {  // zero-copy receive
-    consume(&message);                        // Deref<Target = [u8]>
-}                                             // Drop returns the slot
-
-Channel::remove("feed")?;                     // retirement; may not be final
+```text
+slot_stride = align_up(slot_size, 128)
+data_off    = align_up(4096, 64 KiB)
+queue_bytes = 384 + 128 * slots
+dataq_off   = data_off + slots * slot_stride + 2048
+freeq_off   = dataq_off + queue_bytes + 2048
+total_bytes = freeq_off + queue_bytes
 ```
 
-- `Config::new(slots, slot_size)`: power-of-two slots in `[2, 2^24]`,
-  `slot_size` in `[1, 1 GiB]`, total mapping at most the configured cap
-  (default 64 GiB, compile-time override). `trust_peers(Peers::SameUid)` is
-  required; without it `connect` returns `TrustNotDeclared`.
-- `Channel::connect` creates or attaches under the namespace lock, persistent
-  anchor, and `.live` protocol (section 6); validates geometry/ABI; reclaims a
-  stale channel only when ownership authenticates and no live holder exists.
-- `Channel` is `Send + Sync`; share with `Arc`. One handle supports both
-  directions.
-- `try_send` copies once. `send_with` has the signature
-  `FnOnce(&mut [u8]) -> (usize, T)` with `T` independent of the buffer borrow
-  (HRTB), so a borrow cannot escape. The closure may see stale **initialized**
-  bytes; `n > slot_size` attempts recycle and returns `TooLarge`; if recycling
-  fails, the slot leaks. `n == 0` publishes a valid empty message. Panic runs
-  the same cancel path (recycle if possible, otherwise leak).
-- `try_recv` returns `Ok(None)` when empty, `Ok(Some(Message))` when delivered,
-  and `Err` for corrupt descriptor, terminal exhaustion, removed channel, or
-  fork mismatch. `Removed` means **two observations**: a pop returned empty,
-  then the retirement flag was observed. It is not a joint snapshot and not
-  final: a reservation admitted before retirement may still publish. After
-  observing retirement, `try_recv` makes one more pop attempt; if that yields a
-  message, it returns the message. A final drain requires producer quiescence.
-- `Message` is `Deref<Target = [u8]>`, move-only, and releases on `Drop`. The
-  `Deref` implementation ties the slice to `&Message`; it borrows the channel,
-  so the mapping cannot be unmapped while a message is alive in safe Rust.
-  A future owned `Arc<Channel>` variant can remove the borrow; v1 keeps it.
-- `Channel::remove` marks retirement. Sends/reservations return `Removed` at
-  entry; existing reservations may publish. If the calling process also holds a
-  handle, its own `.live` SH lock makes EX fail, so `remove` only marks; the
-  handle's last close may finish cleanup. `remove` is a safe function with
-  shared-namespace side effects.
-- `Channel::capacity()`, `slot_size()`, and `generation()` are informational.
-  `generation()` is a 128-bit nonce; app-level `is_current` is a snapshot.
-  `free_slots_approx` and a built-in `is_current` are omitted from v1.
-- Errors: `ConnectError` (invalid name/config, trust, timeout, busy, mismatch,
-  version-mismatch, permission, I/O, unsupported, no space, corrupt),
-  `TrySendError` (`NoBuffer`, `TooLarge`, `Exhausted`, `Removed`, `Corrupt`,
-  `Forked`), `TryRecvError` (`Exhausted`, `Removed`, `Corrupt`, `Forked`).
-  `NoBuffer` may be transient.
-
-### C
-
-```c
-mpmc_shm_config cfg = {
-  .size = sizeof(cfg), .slots = 4096, .slot_size = 64,
-  .peers = MPMC_SHM_PEERS_SAME_UID
-};
-mpmc_shm_status err;
-mpmc_shm *ch = mpmc_shm_connect("feed", &cfg, &err);
-if (!ch) { fprintf(stderr, "%s\n", mpmc_shm_strerror(err)); return 1; }
-
-mpmc_shm_send(ch, "hello", 5);                 /* NULL/0 is a valid empty message */
-
-void *buf; uint64_t cap;
-mpmc_shm_ticket ticket;
-int st = mpmc_shm_try_reserve(ch, &buf, &cap, &ticket);
-if (st == MPMC_SHM_OK) {
-  if (len <= cap) {
-    memcpy(buf, src, len);                     /* skip if len == 0 */
-    mpmc_shm_publish(ch, &ticket, len);        /* consumes ticket on every path */
-  } else {
-    mpmc_shm_cancel(ch, &ticket);
-  }
-}
-
-mpmc_shm_message msg;
-while (mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_OK) {
-  use(msg.data, msg.len);                      /* read in place; data non-NULL */
-  mpmc_shm_release(ch, &msg);                  /* consumes; nulls owner/data */
-}
-mpmc_shm_close(ch);
-mpmc_shm_remove("feed", NULL);
-```
-
-- C config is versioned by `size`; all statuses have `strerror` text. C getters
-  expose capacity, slot size, and generation.
-- `mpmc_shm_ticket` contains the originating handle and slot id; wrong-owner or
-  out-of-range tickets are `INVALID` and do not consume the legitimate
-  reservation. A stale in-range ticket cannot be authenticated; exactly-once
-  is a C precondition.
-- `mpmc_shm_message` contains `owner`, `slot`, `len`, and a non-NULL `data`
-  even for zero-length messages. `release` nulls `owner`/`data`. Exactly-once.
-- `mpmc_shm_close` with an outstanding token abandons it (slot leak); the
-  token must not be used afterward. Concurrent close with another use of the
-  same handle is a precondition violation. `publish` consumes the ticket even
-  on `TOO_LARGE`; recycling is attempted (token table).
-- `mpmc_shm_remove` marks retirement; with any live holder (including the
-  caller's own) it does not unlink. Final drain needs producer quiescence.
-  `try_recv` returns `Removed` after an empty pop followed by observing
-  retirement; it is nonterminal.
-
-### C++
-
-```cpp
-mpmc::shm::channel ch = mpmc::shm::channel::connect(
-    "feed", {4096, 64, mpmc::shm::peers::same_uid});
-ch.try_send(src, len);
-
-// Zero-copy send over the C reserve/publish/cancel path.
-ch.send_with([&](std::uint8_t *buf, std::uint64_t cap) -> std::uint64_t {
-  if (len > cap) throw std::length_error("too large");
-  std::memcpy(buf, src, len);
-  return len;
-});
-
-mpmc::shm::message msg;
-switch (ch.try_recv(msg)) {
-  case mpmc::shm::status::ok: consume(msg.data(), msg.size()); break;
-  case mpmc::shm::status::empty: break;
-  default: handle_error();
-}
-```
-
-The C++ wrapper is move-only for channels/messages, throws on connection
-errors, and returns explicit statuses for the non-blocking path. A message
-holds the stable `mpmc_shm*` handle, not the movable wrapper. If `try_recv(out)`
-is called while `out` already owns a message, it returns `INVALID` without
-modifying `out`. A message outliving its channel is a documented use-after-free.
-`send_with` uses RAII cleanup on exceptions; a recycle failure leaks rather than
-publishes partial data. The C++ layer uses the C ABI; no C++ object lives in
-shared memory. A debug-only outstanding count catches close-with-live-message.
-
-Waiting is out of scope for v1; callers spin/yield. A park helper can be added
-without an ABI change.
-
-## 5. Memory layout and ABI
-
-```
-+0                         channel header (4096 bytes)
-|  magic, version, abi, kernel_abi, kernel_abi64, mode_flags, header_bytes, total_bytes,
-|  slots, slot_size, slot_stride, data_off, dataq_off, freeq_off,
-|  generation[2], anchor_nonce[2], live_nonce[2], atomic_abi,
-|  name_len, name[200], creator_epoch, removed
-|  ownership_prefix (fixed, version-independent)
-+64 KiB                    page-aligned slot 0 payload | slot 1 | ...
-+dataq_off                 mpmc_queue header + 128 * slots
-+freeq_off                 mpmc_queue header + 128 * slots
-```
-
-- Data starts at 64 KiB, aligned on 4/16/64 KiB page systems. Padding is in the
-  checked extent and Lean/CBMC bounds. A 2 KiB granule guard separates the data
-  region from the data queue and the data queue from the free queue, so a
-  conforming `send_with` payload write cannot share an exclusive-reservation
-  granule with queue metadata on architectures whose ERG is up to 2 KiB.
-- `slot_stride = align_up(slot_size, 128)`; slots 128-byte aligned.
-- Slots are raw payload; length in the descriptor. 64 B receive touches one
-  cache line. Zero-length messages use the same descriptor.
-- Two in-place kernel instances; capacity `slots`; free queue seeded with real
-  kernel pushes; data queue empty. Direct seeding would invalidate the
-  initial-state theorems.
-- Descriptor = `(length << 24) | slot_id`; slot_id 24 bits, length 40 bits,
-  `slot_size <= 1 GiB`; spare bits zero. **Slot extraction uses the 24-bit
+- Slots and queue offsets are 128-byte aligned. The extent includes padding
+  and both 2 KiB guards; the arithmetic is checked for overflow, `off_t`,
+  `size_t`, and the configured cap. At max slot count the queues alone occupy
+  4 GiB plus their headers.
+- The guards separate payload from data queue and data queue from free queue.
+  On architectures with exclusive-reservation granules (ERGs) up to 2 KiB,
+  a conforming `send_with` payload write cannot share a granule with queue
+  metadata.
+- Slots contain raw payload, not lengths. A descriptor is
+  `(length << 24) | slot_id`: 40 length bits, 24 slot bits, spare bits zero.
+  Zero-length messages use the same format; decode the slot with the **24-bit
   descriptor mask**, never the capacity mask.
-- Total size = `align_up(header, 64 KiB) + slots*stride + guard +
-  queue_header + 128*slots + guard + queue_header + 128*slots`, checked for
-  overflow/`off_t`/`size_t` and capped at 64 GiB default. At max geometry the
-  queues alone are 4 GiB.
-- `magic` published last with a release store after all fields and queues.
-  Attach paths hold the namespace lock; magic is crash detection.
-- **Ownership prefix**: a fixed, bounded prefix at a version-independent offset
-  contains a **prefix magic** stored last within the prefix with a release
-  store, a prefix version, the exact public name bytes, name length, anchor
-  nonce, `.live` nonce, generation nonce, and header extent. A torn prefix
-  reads as "no prefix"; a crash after the object witness is an explicit
-  `mpmc_shm_recover` case, and a crash before it is manual. Before
-  reclaiming/unlinking a known-magic object of an unknown version, the library
-  authenticates this prefix exactly; otherwise it fails closed. Explicit
-  decoders are added only for supported older formats that lack the prefix;
-  unsupported formats are not guessed. The header's separate `magic` is the
-  ready-publication word.
-- `removed` is atomic in its own cache line. `try_send`/`try_reserve` check it
-  at entry; `try_recv` checks it only after an empty pop, then makes one more
-  pop. This is a read-mostly shared read, not a geometry read.
-- `abi` hashes `kernel.inc` plus explicit layout constants, not all of
-  `impl.h`. Attach validates queue headers' `capacity`,
-  `limit = 2^63 - capacity`, `header_bytes`, and cell size against handle-local
-  values.
-- Attach recomputes every offset/stride from `(slots, slot_size)` and requires
-  exact equality; queue offsets 128-byte aligned. Header fields are untrusted.
-- Names hash to a short POSIX shm name; full name/anchor nonce in header;
-  collisions resolve via the exact ownership prefix, never by splitting locks.
-- Kernel uses handle-local geometry; no shared geometry reads on the hot path.
-  Free ids/descriptors are bounds-checked before pointer arithmetic.
+- Both kernel instances have capacity `slots`. Initialize dataq empty and
+  seed freeq using real kernel pushes; direct seeding would invalidate the
+  initial-state theorems.
 
-## 6. Lifecycle, naming, and cleanup
+### Identity and ready publication
 
-### Names and identity
+The frozen prefix stores prefix magic and version, the exact public name
+bytes and length, anchor nonce, `.live` nonce, generation nonce, and extents.
+Its magic is stored last within the prefix with release ordering; a torn,
+uncommitted prefix reads as no prefix.
 
-- Public name: 1..200 bytes, no `/`, no NUL, not `.`/`..`.
-- FNV-1a 64 over name bytes + uid + persistent-anchor path string + namespace
-  discriminator (Linux boot id + `/dev/shm` mount identity; macOS boot UUID);
-  lowercase 16-hex; golden vectors shared by C/C++/Rust.
-- Internal shm name `/m<uid-hex><hash-hex>` (<= 26 bytes, macOS limit 31).
-- Mode `0600`; Linux `fchmod`, macOS owner-bit check. Attach requires
-  `st_uid == geteuid()` and no group/other bits. Other-user pre-creation =>
-  `Permission`/`NameCollision`.
-- Generation: 128-bit random nonce.
-- Anchor nonce: 128-bit random value stored in the persistent anchor file and
-  every header. `.live` record: `{nonce, state, name_hash, checksum}`, written
-  by the creator under EX before `shm_open`; `state=creating` is diagnostic
-  only and **never authorizes an unlink**, because it proves intent, not
-  ownership. The name hash identifies the intended public name; the nonce is
-  stored in the header. The record is written once before `shm_open` and is
-  never rewritten while that generation is named, so a crash cannot leave a
-  checksum-invalid authoritative record after the prefix commits. The state
-  remains diagnostic; readers tolerate a short/zero record by retrying under
-  `LOCK_SH`.
+| Record | Fields and offsets (relative to record start) |
+|---|---|
+| Ownership prefix | `+0` magic, `+8` version, `+12` prefix size, `+16` name length, `+20` flags, `+24` name (200 bytes), `+224` anchor nonce, `+240` `.live` nonce, `+256` generation, `+272` total extent, `+280` header extent, `+288` reserved tail. |
+| Recovery witness | `+0` magic, `+8` version, `+12` reserved, `+16` `.live` nonce, `+32` anchor nonce, `+48` public-name hash, `+56` checksum. Its location keeps prefix commit from destroying it. |
 
-### Persistent coordination anchor
+The versioned header carries the name, nonces, geometry and extents, version,
+`abi`, `kernel_abi`, `kernel_abi64`, `mode_flags`, `atomic_abi`, `creator_epoch`,
+and `removed`. Its separate `magic` is the ready word: the creator writes
+it with a release store **after** all fields and queues are initialized.
+Attachers hold the namespace lock and load magic with acquire ordering; magic
+detects a crash during initialization.
 
-The anchor must not be a swept temp directory. It is a persistent per-user file:
+### Compatibility and validation
 
-- Linux: `$HOME/.mpmc/anchor` (home resolved with `getpwuid_r(geteuid())` into caller-owned storage, not `$HOME`; retry on `ERANGE`);
-- macOS: `$HOME/Library/Application Support/mpmc/anchor` (same `getpwuid_r` rule);
-- directory `0700`, file `0600`, regular, owner `euid`, `nlink == 1`;
-  `O_CLOEXEC|O_NOFOLLOW`; fail closed if unavailable. Reject a non-local
-  anchor filesystem (Linux `statfs`; macOS `MNT_LOCAL`); NFS/bind-mounted homes
-  fail closed, and `flock` is not trusted on network filesystems.
-- The anchor file contains a 128-bit nonce. Initialization is a cold path
-  serialized by `flock`; readers take at least `LOCK_SH` or retry on a short/
-  zero file. A creator writes the nonce before any channel creation. All
-  sidecars live beside it.
-- Include a namespace discriminator in the shm-name hash and sidecar key:
-  Linux boot id plus the `/dev/shm` mount identity (`st_dev` + directory
-  inode), macOS boot UUID. **Channel scope is the pair (anchor, shm mount).**
-  Sharing a channel requires **identical hashed anchor-path bytes**, the same
-  anchor nonce, and the same shm mount. Two peers that reach the same anchor
-  through different path strings can compute different keys and are separate
-  scopes; they may create same-public-name channels independently. Distinct
-  anchors that nevertheless produce the same shm key are detected by the
-  exact prefix and fail closed. Deployments that require one global name must
-  provide a common anchor path bytes, anchor, and shm mount. This is documented
-  as a scope limitation, not silent splitting.
-- The anchor path string is hashed into the shm name. The anchor nonce is
-  stored in the header/ownership prefix. It is **not** part of the shm-name
-  hash, so a replaced anchor is detectable at the same name and fails closed
-  instead of creating a parallel generation.
-- Sidecar names use the exact internal shm name key. A public-name hash
-  collision shares locks and is resolved by the exact ownership prefix.
-- Environment variables (`TMPDIR`, `XDG_RUNTIME_DIR`, `HOME`) are not used for
-  the anchor; `getpwuid` provides the canonical home. A sandbox/daemon with a
-  different or inaccessible home fails closed.
+- The kernel/layout fingerprint hashes the generated `kernel.inc` digest and
+  explicit layout constants, not all of `impl.h`; `atomic_abi` is a separate
+  compatibility bitset. `mode_flags` leaves room for an explicit SPSC or sharded
+  fast path without an ABI break.
+- Header fields are untrusted. Attach recomputes offsets and stride from
+  `(slots, slot_size)` and requires exact equality, then checks each queue's
+  `capacity`, `limit = 2^63 - capacity`, `header_bytes`, and cell size against
+  handle-local values.
+- The kernel uses handle-local geometry; no hot-path shared geometry reads.
+  Free IDs and descriptors are bounds-checked before pointer arithmetic.
+- A known-magic object of an unknown header version may be reclaimed only
+  after exact frozen-prefix authentication. Older formats without the prefix
+  would require explicit supported decoders; unsupported formats are not guessed.
 
-### `.live`, namespace lock, and nonce authority
+## Names, identity, and coordination
 
-- Namespace `LOCK_EX` serializes create/attach/remove/reclaim; `.live` `LOCK_SH`
-  is held for each handle lifetime; EX probes liveness. `.live` is released
-  only by `close()`, never `LOCK_UN`. Every internal open (anchor, namespace,
-  `.live`, last-close reopen) uses `O_CLOEXEC|O_NOFOLLOW`; an allowed `exec`
-  must not carry a lock into an unrelated program.
-- **Nonce authority table** applies identically to `connect`, `remove`, and
-  last close; a check precedes any mark/reclaim/unlink:
-  - `.live` nonce == header `.live` nonce and anchor nonce == header anchor
-    nonce: proceed normally.
-  - **no shm object exists, regardless of `.live` content**: under EX,
-    overwrite the `.live` nonce and create fresh. This covers clean last-close,
-    a crash between nonce write and `shm_open`, and a crash between reclaim's
-    unlink and create.
-  - shm object exists but the frozen ownership prefix is missing, empty,
-    short, or cannot be authenticated: **fail closed; use the explicit
-    `mpmc_shm_recover` pre-prefix call, or manual recovery for a replaced
-    sidecar/anchor**. Do not unlink or mark automatically. An intent record
-    is not ownership; two
-    scopes can collide on one shm key, so no automatic unlink is authorized
-    before an authenticated prefix. Automatic recovery resumes only after the
-    prefix exists.
-  - shm object exists and is ours with an authenticated prefix, but `.live`/
-    anchor nonce differs: fail closed (`Mismatch`/`VersionMismatch`); do not
-    mark, reclaim, or unlink. No automatic recovery across anchor replacement.
-  - foreign magic: fail closed.
-- Manual recovery for a fail-closed nonce mismatch: stop all participants and
-  delete the named shm object plus its `.live`/lock sidecars (and, if the
-  anchor itself is corrupt, reinitialize it). This is an operator action, not
-  library automation.
-- Last close verifies the header generation/anchor/.live nonces against its
-  own handle before unlinking; it never unlinks a generation it does not own.
-- After `flock`, compare `fstat(fd)` with `fstatat(dirfd, name)`; retry on
-  mismatch. A post-check replacement by a same-UID peer is outside the
-  protocol-conforming contract. `flock` uses `LOCK_NB` + backoff, handles
-  `EINTR`; namespace `LOCK_UN` is explicit.
-- Sidecars persist; v1 does not delete them online.
+### Namespace and anchor
 
-### Connect / reclaim / stale versions
+| Item | Rule |
+|---|---|
+| Public name | 1..200 bytes; no `/` or NUL; not `.` or `..`. |
+| Name hash | FNV-1a 64 over public name bytes, UID (8 bytes little-endian), exact anchor-path bytes, and the namespace discriminator. Linux uses boot ID + `/dev/shm` mount identity (`st_dev` and directory inode); macOS uses boot UUID. |
+| POSIX shm name | `/m<uid-hex><hash-hex>`: 8 lowercase UID hex digits and 16 lowercase hash hex digits, 26 bytes total (macOS limit 31). |
+| Sidecars | `<key>.lock` and `<key>.live` beside the anchor use the same internal name key (without `/`). A public-name hash collision shares locks and is resolved by the exact ownership prefix, never by splitting locks. |
+| Shm access | Mode `0600`; Linux uses `fchmod`, macOS checks owner bits. Attach requires `st_uid == geteuid()` and no group/other bits; other-user pre-creation yields `Permission`/`NameCollision`. |
+| Anchor path | `<home>/.mpmc/anchor` on Linux; `<home>/Library/Application Support/mpmc/anchor` on macOS. Use `getpwuid_r(geteuid())` with caller-owned storage, retrying `ERANGE`; ignore `TMPDIR`, `XDG_RUNTIME_DIR`, and `HOME`. |
+| Anchor access | Persistent per-user regular file, not in a swept temp directory. Directory `0700`, file `0600`, owner `euid`, `nlink == 1`, `O_CLOEXEC\|O_NOFOLLOW`; fail closed if unavailable. |
+| Local filesystem | Require local backing (Linux `statfs`, macOS `MNT_LOCAL`); do not trust `flock` on network filesystems. NFS and non-local backing reached through bind mounts fail closed. This is a filesystem check, not a general bind-mount detector. |
+| Nonces | 128-bit random generation and anchor nonces. Initialize the persistent anchor under `flock` before any channel creation; readers take at least `LOCK_SH` or retry on a short/zero file. Store the anchor nonce in every prefix and header. |
 
-1. Validate name/config/trust before any object.
-2. Acquire namespace lock (deadline). After acquisition there is no live
-   initializer to wait for.
-3. Open/create `.live`; validate; try EX.
-4. Holders (`EWOULDBLOCK`): open shm; validate extent and readable header. If
-   ready, compatible, non-removed: verify nonces/ownership, attach, take SH,
-   release lock. If ours-magic but version/ABI incompatible: `VersionMismatch`
-   (not retryable `Busy`). If removed/missing/stale: `Busy`.
-   A failed EX probe reserves the attach path. A last holder can close by
-   crash or by a clean close that skipped cleanup because it timed out on the
-   namespace lock. Either way, a successful attach preserves continuity from
-   the failed EX probe and does not create a new generation. If the close
-   skipped cleanup, the connector continues with leaked capacity.
-5. No holders: inspect existing shm. If it has this library's prefix magic and
-   the exact frozen prefix matches (name, anchor nonce, live nonce, generation,
-   extent), reclaim regardless of version/ABI after EX: unlink and create
-   fresh. If the prefix is missing/empty/short, fail closed; the explicit
-   `mpmc_shm_recover` call may remove it only after the object-bound witness
-   matches the CREATING `.live` nonce; otherwise do not unlink or map a
-   wedged macOS object. An intent record alone is not ownership. Automatic
-   recovery resumes only after the prefix authenticates.
-   Creation itself is exclusive: `shm_open(O_CREAT|O_EXCL)`. `EEXIST` means a
-   different scope or creator won the name; re-inspect, and fail closed
-   (`NameCollision`/`Busy`) if the exact prefix/identity does not authenticate.
-   Never initialize a pre-existing object. Track `created_by_us` and roll back
-   only an object this call successfully created.
-6. Create: under namespace EX and `.live` EX, write the `.live` diagnostic
-   record (`state=creating`, public-name hash, fresh nonce) **once, before**
-   `shm_open(O_CREAT|O_EXCL)`; `ftruncate(total)` once. On Linux, reserve the
-   prefix page **through the fd** with `posix_fallocate(fd, 0, 4096)` before
-   touching any mapping, so a full `/dev/shm` returns `NoSpace` instead of
-   SIGBUS. Then map the first prefix page and publish the 64-byte recovery
-   witness (`.live` nonce, anchor nonce, public-name hash, checksum); map the
-   header, commit the frozen ownership prefix, then reserve the remainder
-   (`posix_fallocate(fd, 4096, total-4096)`); on a failure, unlink/rollback.
-   On macOS the mapping is sparse; a prefix-page touch can SIGBUS on a full
-   backing store; the witness is already present, so the explicit
-   `mpmc_shm_recover` path applies only if that witness survives. Initialize; seed
-   free queue with kernel pushes; magic last. On commit, downgrade EX→SH
-   without rewriting the record; on rollback or failed create, leave the
-   record for the next creator to overwrite. A crash after the prefix is
-   committed but before magic is automatically reclaimable; a crash after the
-   witness but before the prefix is recovered by the explicit
-   `mpmc_shm_recover` call only when the object witness and `.live` nonce
-   match. A crash before the witness is manual. An intent record alone never
-   authorizes an unlink.
-7. Commit: EX→SH under namespace lock; release. Any failure before commit
-   rolls back the new shm.
-8. macOS cannot `read`/`pread` a shm fd; map the 4096-byte header after
-   `st_size >= 4096`, validate, then remap full.
+**Scope is the pair (anchor, shm mount).** Sharing requires identical hashed
+anchor-path bytes, the same anchor nonce, and the same shm mount. Different
+path strings to one anchor can create separate scopes and independent channels
+with the same public name; a deployment requiring one global name must share
+all three inputs.
 
-A ready object with no holders is reclaimed (ephemeral across a no-participant
-gap). `Busy` is retryable and distinct from lock timeout.
+The anchor **path**, not its nonce, enters the shm-name hash, so replacement
+at the same path fails closed at the same name rather than creating a parallel
+generation. Distinct anchors with the same shm key also fail closed on exact
+prefix authentication. A sandbox or daemon whose home resolves differently
+cannot join the scope; an inaccessible home fails closed.
 
-### Removal and last close
+### Locks and `.live` authority
 
-- `remove` under namespace lock validates owner/mode, readable extent, nonces,
-  and (when available) the exact ownership prefix. It never marks/unlinks a
-  wrong-name, foreign-magic, or nonce-mismatched object. If ours but
-  version/ABI incompatible and holders exist, return `VersionMismatch` without
-  writing. If `.live` EX succeeds and the prefix authenticates, a
-  prefix-authenticated but unready or incompatible object is unlinked directly
-  **without touching the version-specific `removed` field**; `removed` is
-  written only for a fully validated, ready, compatible header. If the prefix
-  is missing/empty/short, fail closed; the explicit `mpmc_shm_recover`
-  call may remove it only when the object witness matches
-  the CREATING `.live` nonce; a diagnostic intent record alone is not
-  ownership. If ready and ours, set `removed`; if `.live`
-  EX succeeds, unlink immediately; otherwise leave marked.
-- Sends/reservations return `Removed` at entry; existing reservations may
-  publish. `try_recv` drains; after an empty pop it observes `removed`, then
-  makes one more pop. If that pop is a message, it returns the message; if
-  empty, it returns nonterminal `Removed`. A final drain requires producer
-  quiescence. `release` recycles.
-- Last close:
-  1. try namespace `LOCK_EX` with `LOCK_NB` and a short bounded retry; on
-     timeout skip cleanup (not an error), close `.live`, unmap, and return;
-  2. on success, close the handle's `.live` SH fd; reopen `.live` with
-     `O_CLOEXEC|O_NOFOLLOW`; try `LOCK_EX|LOCK_NB` on the new fd;
-  3. verify header generation/anchor/.live nonces match this handle;
-  4. if EX and nonce match, unlink; otherwise leave;
-  5. release namespace lock.
-  `Drop`/`close` never hangs or panics; skipped cleanup is left to the next
-  `connect`. A timed-out cleanup leaves a holder-free object until the next
-  `connect` or `remove` of that name; `remove` of a holder-free object unlinks
-  it, and residency is bounded by the number of names. All internal fds,
-  including namespace/`.live` opens and last-close reopens, use `O_CLOEXEC`;
-  an allowed `exec` cannot carry a lock into an unrelated program. Test that
-  exec releases inherited locks.
-- A forked child's stale-epoch `Drop` only unmaps/closes inherited fds; no
-  cleanup, no `.live` `LOCK_UN`.
-- `remove` is idempotent on `NotFound`. Sidecars are never unlinked online.
+| Lock or check | Role |
+|---|---|
+| Namespace `LOCK_EX` | Serializes create, attach, remove, reclaim, and recover. `flock` uses `LOCK_NB` with bounded backoff and handles `EINTR`; namespace release uses explicit `LOCK_UN`. |
+| `.live` `LOCK_SH` | Held for each handle lifetime. Release the handle's lock only by `close()`, never by `LOCK_UN` on its fd. |
+| `.live` `LOCK_EX` | Liveness probe: `EWOULDBLOCK` means holders exist. Exclusive ownership is required for creation, reclaim, or unlink. |
+| File identity | Compare `fstat(fd)` and `fstatat(dirfd, name)` around `flock`; retry on mismatch when opening and fail closed if a locked authority has changed. Same-UID replacement after the final check is outside the peer contract. |
+| Internal fds | Anchor, namespace, `.live`, and last-close reopens use `O_CLOEXEC\|O_NOFOLLOW`; an allowed `exec` cannot carry a lock into an unrelated program. Sidecars persist and are not removed online. |
 
-### macOS verified behavior
+`.live` holds `{nonce, state, name_hash, checksum}`. Under EX the creator
+writes it once, before `shm_open`, with a fresh nonce, the intended public-name
+hash, and `state=creating` (`CREATING`). The state is diagnostic and never
+authorizes an unlink on its own: intent is not object ownership.
 
-- Names <= 31 bytes; longer `ENAMETOOLONG`.
-- `ftruncate` once; second `EINVAL`.
-- `st_size` rounds to 16 KiB; check `st_size >= total_bytes`.
-- `flock`/`fcntl` on shm fd unsupported; regular sidecars used (test anchor).
-- `fchmod` on shm fd unsupported; owner-bit check.
-- 16-byte cross-process atomics and distinct mappings verified locally.
-- POSIX shm is not Linux `/dev/shm`; backing-store exhaustion can SIGBUS.
-- Anchor persistence in the user's Application Support path must be tested;
-  a swept/replaced anchor fails closed via nonce mismatch.
+The record is not rewritten while the generation is named, so a crash cannot
+tear a record rewrite after the prefix commits. A reader retries a short/zero
+record under `LOCK_SH`; an unauthenticated record still fails closed.
 
-## 7. Algorithms, invariants, and ordering
+| Object state | Authority for `connect`, `remove`, and last close |
+|---|---|
+| No object, any `.live` content | Under EX, `connect` may overwrite the `.live` nonce and create. A crash before `shm_open` or between reclaim unlink and create cannot block creation. |
+| Exact prefix plus matching anchor and `.live` nonces | Proceed with the requested operation's liveness, identity, and readiness checks. When using the ready header, require it to agree with the prefix. |
+| Prefix missing, empty, short, or unauthenticated | No automatic mark or unlink. Use explicit `mpmc_shm_recover` only in its witness window; otherwise manual recovery. An intent record alone cannot distinguish colliding scopes. |
+| Anchor/`.live` mismatch or wrong name | Fail closed; no mark, reclaim, or unlink. Nonce/format failures report `Mismatch`/`VersionMismatch` as applicable; replacement requires manual recovery. |
+| Foreign magic | Fail closed; no mark, reclaim, or unlink. |
 
-### Send
+## Connect, reclaim, remove, and recover
 
-```
-try_send(data, len):
-  if len > slot_size: TOO_LARGE (before reserve/copy)
-  if len == 0: no memcpy
-  reserve; copy at most cap; publish
+Ready objects and queued messages survive while a handle remains open, subject
+to normal consumption. With no live holders, `connect` reclaims a ready object
+whose ownership authenticates instead of reopening its messages.
 
-try_reserve():
-  slot = freeq.pop()                  # EMPTY->NO_BUFFER; EXHAUSTED->EXHAUSTED
-  if slot >= slots: CORRUPT
-  return (slot, &slots[slot], slot_size)
+### Connect and create
 
-publish(ticket, len):
-  if ticket.owner != channel or ticket.slot >= slots: INVALID (do not consume)
-  if len > slot_size: recycle; return TOO_LARGE
-  desc = (len << 24) | slot
-  status = dataq.push(desc)
-  if status == FULL: leak; return CORRUPT
-  if status == EXHAUSTED: recycle; return EXHAUSTED
-  return OK
-```
+| State or event | Result |
+|---|---|
+| Entry | Validate name/config/trust before opening objects. Acquire namespace `LOCK_EX` with a deadline; no conforming live initializer remains to wait for after acquisition. Open and validate `.live`, then probe EX. |
+| `.live` EX fails (`EWOULDBLOCK`); ready, compatible, not removed | Validate owner, extent, readable header, nonces, exact identity, and geometry/ABI; attach, take `.live` SH, then release namespace EX. |
+| EX fails; ours-magic, version/ABI incompatible | `VersionMismatch`, not retryable `Busy`. |
+| EX fails; missing, retired, or stale (unready) | `Busy` is retryable and distinct from lock timeout; malformed metadata fails validation. |
+| Last holder closes or crashes after EX fails | The failed EX probe reserves the attach path. A successful attach preserves that generation and may continue with leaked capacity, including when the closer skipped cleanup after timing out on the namespace lock. |
+| `.live` EX succeeds; existing object with authenticated frozen prefix | Reclaim even if unready or known-magic with incompatible header version/ABI. Require exact name, anchor nonce, `.live` nonce, generation, and extent as applicable; unlink and create fresh. |
+| `.live` EX succeeds; prefix missing/empty/short or identity fails | Fail closed; do not unlink or map a short, wedged macOS object. Explicit recovery requires a matching object-bound witness. |
+| No object under EX (or reclaim completed) | Create exclusively. Never initialize an existing object. |
+| `shm_open(O_CREAT\|O_EXCL)` hits `EEXIST` | Another creator won the name. Return `NameCollision`; do not treat it as proof of a different scope. Require validation before any subsequent attach. |
 
-### Receive and release
+Creation ordering, with namespace EX and `.live` EX held:
 
-```
-try_recv():
-  desc = dataq.pop()                  # EMPTY / EXHAUSTED
-  if EMPTY and removed:
-      desc = dataq.pop()              # second observation; may be a message
-      if EMPTY: return REMOVED
-  slot = desc & SLOT_MASK             # 24-bit mask, never capacity mask
-  len = desc >> 24
-  require slot < slots and len <= slot_size
-  return token
+| Step | Action |
+|---|---|
+| 1. Record and size | Write the diagnostic `.live` record **once**, then `shm_open(O_CREAT\|O_EXCL)` and a single `ftruncate(total)`. |
+| 2. Reserve first page on Linux | `posix_fallocate(fd, 0, 4096)` through the fd **before touching any mapping**; a full `/dev/shm` returns `NoSpace` rather than SIGBUS when writing the witness. |
+| 3. Witness | Map the first-page region and write the 64-byte witness at offset `1024` before committing the prefix. |
+| 4. Prefix and extent | Map the header; commit the frozen prefix; on Linux reserve the remainder with `posix_fallocate(fd, 4096, total-4096)`. Roll back on allocation failure. |
+| 5. Ready | Initialize the header and queues; seed freeq with kernel pushes; publish header `magic` last. |
+| 6. Commit | Downgrade EX→SH while holding namespace EX, without rewriting `.live`; release the namespace lock. |
+| Failure before commit | Roll back only the object this call successfully created (`created_by_us`), not a pre-existing object; leave the `.live` record for the next creator to overwrite. |
 
-release(token):
-  status = freeq.push(token.slot)
-  if status != OK: leak; return status   # FULL here is CORRUPT
-```
+### Retirement and last close
 
-`Removed` is two observations (empty, then retirement), not a joint snapshot.
-A pre-retirement reservation may publish after it; it is nonterminal until
+`remove` validates owner/mode, readable extent, nonces, and the exact prefix
+under namespace EX. It never marks or unlinks a wrong-name, foreign-magic,
+or nonce-mismatched object.
+
+| State or event | Result |
+|---|---|
+| No object | `NotFound`; removal is idempotent. |
+| Ready, compatible, authenticated; `.live` EX fails | Set `removed` with a release store; leave the name linked. Even the caller's own handle holds SH and blocks EX. |
+| Ready, compatible, authenticated; `.live` EX succeeds | Set `removed`, then unlink immediately. |
+| Authenticated but unready or incompatible; `.live` EX succeeds | Unlink directly without writing the version-specific `removed` field. |
+| Incompatible with holders; unready with holders | `VersionMismatch` for version/ABI incompatibility, `Busy` if unready; no mark. |
+| Missing or unauthenticated prefix | Fail closed. Only explicit recovery with an exact witness can unlink a pre-prefix object through the library. |
+
+| Close event | Result |
+|---|---|
+| Try namespace `LOCK_EX` with `LOCK_NB` and a 4 ms retry budget | On timeout, skip cleanup (not an error), close `.live`, unmap, and return. `close`/`Drop` never hangs or panics. |
+| Namespace EX acquired | Close the handle's `.live` SH fd; reopen `.live` with `O_CLOEXEC\|O_NOFOLLOW` and try `LOCK_EX\|LOCK_NB` on the reopened fd. |
+| `.live` EX acquired | Check the reopened `.live` inode and the named shm inode against the handle. Validate prefix and header, including generation/anchor/`.live` nonces; unlink only the handle's own generation. |
+| EX fails or identity differs | Leave the object in place. Release namespace EX on exit. |
+| Cleanup skipped | A holder-free object can remain until `connect` or `remove` of the same name; residency is bounded by the number of names. |
+| Child closes a stale-epoch handle | Only unmap and close inherited fds; no slot release, last-close cleanup, or `.live` `LOCK_UN`. |
+
+### Explicit and manual recovery
+
+`mpmc_shm_recover` takes namespace EX and requires `.live` EX. It checks
+owner/mode/extent, a valid `CREATING` record for the intended name, no committed
+prefix magic, and the exact object-bound witness: checksum and format valid,
+`.live` nonce, anchor nonce, and public-name hash all match.
+
+| Recovery state | Result |
+|---|---|
+| Exact witness, no committed prefix, no holders | Revalidate the named object, then unlink it. This is not an automatic retry of `connect`. |
+| Name absent or `.live` held | `NOT_FOUND` or `BUSY`, respectively. |
+| Witness absent, foreign, or mismatched | `MISMATCH`; leave object in place. No intent-only unlink. |
+| Committed prefix magic | `CORRUPT` from the pre-prefix call; use `remove` for an authenticated generation. |
+| Pre-witness object, lost/rewritten witness before prefix, or replaced sidecar/anchor | Manual recovery. Stop participants and delete the shm object plus its `.live`/lock sidecars; reinitialize the anchor if corrupt. |
+
+### macOS constraints
+
+- POSIX shm names over 31 bytes fail with `ENAMETOOLONG`. A second
+  `ftruncate` fails with `EINVAL`; `st_size` rounds to 16 KiB, so require
+  `st_size >= total_bytes`, not equality.
+- Shm fd `read`/`pread` are unavailable: check `st_size >= 4096`, map the
+  4096-byte header for validation, then remap the full extent for attach.
+  `flock`/`fcntl` on shm fds are unsupported; use regular sidecars.
+- `fchmod` is unsupported on shm fds; check owner bits. Sparse backing can
+  raise SIGBUS on a prefix-page touch or other mapping access when full.
+  Explicit pre-prefix recovery applies only if the witness survives.
+- Local testing exercised 16-byte cross-process atomics and distinct mappings.
+  Anchor persistence in Application Support needs platform testing; a
+  swept/replaced anchor fails closed on nonce mismatch.
+
+## Send, receive, and handoff
+
+| Operation | Kernel effect and status |
+|---|---|
+| Copy send | Reject `len > slot_size` (`TOO_LARGE`) before reserve/copy. Otherwise reserve, copy at most capacity, and publish; skip `memcpy` for zero length (`NULL/0` is valid in C). |
+| Reserve | Pop freeq: `EMPTY` → `NO_BUFFER`; `EXHAUSTED` propagates. Out-of-range slot → `CORRUPT`; otherwise return ticket, writable slot pointer, and `slot_size`. |
+| Publish | Wrong owner or out-of-range slot → `INVALID`, without consuming the legitimate ticket. An oversized length consumes the ticket, attempts recycle, and returns `TOO_LARGE`. Otherwise push the packed descriptor to dataq; see token disposition for failures. |
+| Receive | Pop dataq and propagate `EXHAUSTED`. For a descriptor, require `slot < slots` and `len <= slot_size` before returning an in-place token; a bad descriptor is consumed and returns `CORRUPT`. |
+| Release | Recycle by pushing the slot to freeq. Failure leaks the slot; `FULL` is `CORRUPT`. |
+
+Sends and reservations check the atomic, read-mostly `removed` flag with
+acquire ordering at entry and return `Removed` if it is set. A reservation
+admitted before retirement may still publish; `release` still recycles.
+
+On receive, `Removed` means **two observations**: a pop returned empty, then
+retirement was observed. The receiver makes one more pop: deliver if it
+succeeds, return `Removed` if it is empty, otherwise propagate the error.
+This is not a joint snapshot or a terminal result; final drain requires
 producer quiescence.
 
-### Handoffs
-
-1. **Data**: producer payload writes -> dataq push (release/seq_cst cell CAS)
-   -> dataq pop (acquire/seq_cst) -> consumer payload reads.
-2. **Reuse**: consumer last payload read -> freeq push (release) -> freeq pop
-   (acquire) -> next producer payload writes.
-
-Both are program order plus kernel atomics; machine refinement and
-cross-process coherence are TCB.
-
-### Capacity and token disposition
-
-`F + R + D + M + L = slots`; transitions at the successful cell CAS.
-
-| Event | Transition |
+| Handoff | Ordering |
 |---|---|
-| reserve OK | F -> R |
-| publish OK | R -> D |
-| publish TOO_LARGE | attempt R -> F; else R -> L; consumed |
-| publish EXHAUSTED | attempt R -> F; else R -> L; consumed |
-| publish FULL / corrupt descriptor | R -> L; CORRUPT |
-| cancel | attempt R -> F; else R -> L; consumed |
-| receive OK | D -> M |
-| receive corrupt descriptor | D -> L; CORRUPT |
-| release OK | M -> F |
-| release FULL/corrupt | M -> L; CORRUPT |
-| invalid/wrong-owner ticket | no transition; ticket remains with caller |
-| Removed/Forked at entry | no transition; caller owns/leaks |
-| Drop failure | leak silently; never panic |
+| Data | Producer payload writes → dataq push (release/seq_cst cell CAS) → dataq pop (acquire/seq_cst) → consumer reads. |
+| Reuse | Consumer's last read → freeq push (release) → freeq pop (acquire) → next producer writes. |
 
-`EXHAUSTED` is per queue and terminal for that queue's future **pushes**; pops
-may still drain, and a pop returns `EXHAUSTED` at its own read horizon, not
+The handoffs rely on program order and kernel atomics; machine refinement and
+cross-process coherence are in the trusted computing base (TCB). Cell CAS is
+seq_cst; hints use acquire/release and stale hints are helped.
+
+## Capacity and token disposition
+
+`F + R + D + M + L = slots`: free, reserved, queued, received, and leaked.
+A successful cell CAS transfers ownership even if the process dies before
+observing the result; the free queue's order does not affect the data FIFO.
+
+| Event | Disposition |
+|---|---|
+| Reserve `OK` | `F → R`. |
+| Publish `OK` | `R → D`; consumes the ticket. |
+| Publish `TOO_LARGE` or `EXHAUSTED` | Attempt `R → F`; else `R → L`; consumes the ticket and returns the original status. |
+| Publish `FULL` / corrupt | `R → L`; consumes the ticket and returns `CORRUPT`. |
+| Cancel | Attempt `R → F`; else `R → L`; consumes the ticket. |
+| Receive `OK` | `D → M`. |
+| Receive corrupt descriptor | `D → L`; `CORRUPT`, no guessed recycle. |
+| Release `OK` | `M → F`; consumes the message. |
+| Release `FULL`/corrupt or `EXHAUSTED` | `M → L`; consumes the message and returns `CORRUPT` or `EXHAUSTED`. |
+| Invalid/wrong-owner token | `INVALID`; no transition; legitimate token remains with caller. |
+| `Removed`/`Forked` at entry | No transition; caller owns/leaks any token. |
+| Drop fails to recycle | Leak silently; never panic. |
+
+`EXHAUSTED` is per queue and terminal for future **pushes** to that queue.
+Pops can still drain and return `EXHAUSTED` at their own read horizon, not
 merely because pushes exhausted. `FULL` for a valid token is corruption.
-`F = 0` may be transient; permanent only if all slots leak or a queue exhausts.
-Production horizons are `2^63 - capacity`; a test-only horizon parameter
-exercises tiny independent horizons, and seed tests require
-`free_limit >= slots`.
 
-Ordering: data FIFO is publication order; free order irrelevant; seq_cst cell
-CAS + acquire/release hints; stale hints helped. Designed lock-free; not
-machine-proved. On non-LSE arm64, the 16-byte atomic load is an LL/SC
-writeback. Two producers targeting the same cell can invalidate each other's
-pending `stlxp`, and the marker-only pre-check does not avoid the full load on
-the CAS-needed path. A marker/payload split read (64-bit marker acquire, then
-64-bit payload only when the marker requires a CAS; the 16-byte CAS revalidates)
-is required before claiming non-LSE progress; until that lemma is proved and
-4P4C hardware evidence passes, non-LSE is explicitly **experimental and not
-claimed lock-free**. A passing stress test does not rule out the livelock
-schedule.
+`F = 0` can be transient (`NoBuffer`), becoming permanent only if all slots
+leak or a queue exhausts. Production horizons are `2^63 - capacity`;
+test-only parameters exercise tiny independent horizons, with
+`free_limit >= slots` required for seeding.
 
-## 8. Crash and delivery semantics
+## Crash and delivery semantics
 
-- Killed before publish: reservations leak; no descriptor visible.
-- Killed after the publish CAS: message may be delivered even if the sender did
-  not observe success.
-- Killed after receive before release: message lost, slot leaked.
-- One kill can leak multiple slots (multiple outstanding tokens).
-- While a peer remains live, leaked capacity is not reclaimed. Last clean
-  close attempts unlink; after a crash, the next `connect` reclaims the whole
-  stale channel when the anchor/nonce/ownership prefix authenticate.
-- If a holder crashes during an attach that saw EX fail, the connector may
-  continue a generation with leaked capacity; it does not create a parallel
-  generation.
-- No publication hole; stale hints helped.
-- At-most-once per published descriptor; no retry deduplication; sender may not
-  observe delivery.
+| Crash point or event | Result |
+|---|---|
+| After `.live` write, before successful `shm_open` | No new object; next creator can overwrite the record under EX. |
+| After `shm_open`, before a complete witness | Unauthenticated empty/partial object; manual recovery (including death after `ftruncate` or Linux prefix-page reservation if the witness is not yet present). |
+| After the witness, before prefix commit | Explicit recovery only, with the matching witness and creating `.live` record. A lost/rewritten witness requires manual recovery. |
+| After prefix commit, before ready magic | Next holder-free `connect` automatically reclaims if anchor, nonce, and frozen prefix authenticate. |
+| After ready magic or after retirement, before unlink | Ready/retired generation remains named. It can be reclaimed with authenticated ownership once there are no holders. |
+| After reclaim unlink, before create | No object; next holder-free creator can create anew. |
+| Producer killed before publish CAS | Reservation leaks; no descriptor or publication hole. |
+| Producer killed after publish CAS | The message may be delivered even if the sender did not observe success. |
+| Consumer killed after receive CAS, before release CAS | In-flight message is lost; the slot leaks. |
+| One process dies holding several tokens | It can leak multiple slots, bounded by outstanding tokens. |
+| Holder dies during attach after EX failed | An attaching peer can preserve the generation with leaked capacity; it does not create a parallel generation. |
+| Peer remains live / last holder exits | No live-peer leak reclamation. Last clean close attempts bounded unlink; after a crash the next holder-free `connect` can reclaim the whole authenticated stale generation. |
 
-## 9. Trust, safety, and Rust soundness
+Delivery is **at most once per published descriptor**, with no retry
+deduplication. A sender may not observe delivery; queue effect and caller
+observation are distinct.
 
-User-approved contract: safe `connect` under **protocol-conforming same-UID
-peers**. Mode/owner checks prevent other users, not a same-UID debugger or a
-buggy C peer. The docs say "sound under the protocol-conforming-peers
-contract", not absolute soundness. A malicious/protocol-breaking peer is
-outside the guarantee.
+## Trust, safety, and Rust soundness
 
-Within the contract:
+Safe Rust `connect` is sound **under the protocol-conforming same-UID peers
+contract**. Owner/mode checks keep out other users, not a same-UID debugger
+or a buggy C peer. A malicious or protocol-breaking same-UID process is
+outside the safety guarantee.
 
-- `Deref<[u8]>` over published, immutable-first storage is the exact boundary.
-  Peers must never write a published payload or a live reservation.
-- **All slot bytes must remain initialized for the channel lifetime.** New shm
-  is zero. C/C++ peers must not copy indeterminate storage/padding into a slot
-  or leave an uninitialized tail after reserve/cancel. Rust `send_with` exposes
-  the entire slot as `&mut [u8]`; it may read stale but initialized bytes.
-- Rust guards leak on panic/early return rather than publish partial data or
-  double-release.
-- `send_with` uses `FnOnce(&mut [u8]) -> (usize, T)` with `T` independent of the
-  buffer borrow; a borrow cannot escape. `n > slot_size` cancels/recycles;
-  `n == 0` valid. `Deref` tied to `&Message`.
-- C `NULL/0` maps to an empty message without constructing a slice from null.
-- A truncated/shrunken backing object can SIGBUS; a conforming peer can
-  trigger this on macOS via sparse backing exhaustion. Documented failure mode.
-- C exactly-once token, initialized-slot, and no-concurrent-close rules are
-  preconditions; a close with an outstanding token abandons it with a slot
-  leak. The C++ wrapper is stricter and aborts on close with a live message.
-  Double release can break the partition; a buggy peer outside the contract.
-- Fork: process-global epoch bumped by `pthread_atfork`; handles/tokens record
-  it. In a child, inherited operations return `Forked`/leak; they must not use
-  inherited views. `Deref` cannot revoke an already-borrowed slice. v1 requires
-  `exec`/`_exit`; inherited fds pin locks until then. A stale-epoch `Drop` only
-  unmaps/closes inherited fds; it never releases a slot, never does last-close
-  cleanup, and never `.live` `LOCK_UN`. Raw `clone`/`syscall(fork)` and
-  `dlclose` are unsupported/documented.
-- Using a token/view after `close` is C/C++ use-after-free; Rust lifetimes
-  prevent it for tokens/views that can still be used. A safe
-  `mem::forget(message)` ends the borrow without releasing the slot; dropping
-  the channel is then legal and the slot is a capacity leak. The close path
-  tolerates abandoned tokens; only tokens/views that remain usable must not be
-  used after close. Add a regression test. C++ message outliving channel is
-  the same manual contract.
+- Peers use the API and never forge tokens, mutate shared metadata, or write
+  a published payload or another token's live reservation. Rust exposes a
+  published immutable byte slice, with `Deref` tying it to `&Message`; the
+  message borrows its channel, preventing unmap while the view is usable.
+- **All slot bytes remain initialized for the channel lifetime.** New shm is
+  zeroed; C/C++ peers must not copy indeterminate storage/padding or leave an
+  uninitialized tail after reserve/cancel. Rust `send_with` exposes the whole
+  slot as `&mut [u8]`, which may contain stale initialized bytes.
+- Rust `send_with` takes `FnOnce(&mut [u8]) -> (usize, T)` with `T` independent
+  of the buffer borrow (HRTB), so that borrow cannot escape. Zero publishes
+  an empty message; an oversized length or panic attempts recycle, otherwise
+  leaks rather than publishing partial data or releasing twice.
+- C tickets carry handle and slot; messages carry `owner`, `slot`, `len`,
+  and non-NULL `data` even for empty messages. `release` clears `owner`/`data`.
+  `NULL/0` send does not construct a slice from null.
+- Exactly-once token disposition, initialized slots, and no concurrent close
+  with use of the same handle are C preconditions. A stale in-range token
+  cannot be authenticated, and double release can break the partition. Closing
+  with an outstanding C token abandons it and leaks its slot; never use it again.
+- A C++ message references the stable `mpmc_shm*`, not the movable wrapper;
+  no C++ object lives in shared memory. RAII cancels when `send_with` throws;
+  recycle failure leaks. The wrapper's outstanding-message count aborts on
+  close with a live message; using a view after close is a lifetime violation.
+- Rust `mem::forget(message)` can end the borrow without releasing the slot;
+  closing the channel is then legal and leaks the slot for that generation.
+  The close path tolerates abandoned tokens.
+- A truncated or shrunken object can SIGBUS. A conforming peer can also
+  encounter SIGBUS on macOS through sparse backing-store exhaustion.
 
-## 10. Verification plan
+### Fork and exec
 
-### Models and proofs
+`pthread_atfork` bumps a process-global epoch; handles and their tokens are
+bound to it. Child operations on inherited handles/tokens return `Forked` or
+leak; inherited views must not be used, and `Deref` cannot revoke a slice
+already borrowed.
 
-- Reuse the kernel theorems; cite finite-path results (`initial_fifo`,
-  `initial_linearizable`, open operations at schedule end) for crash at any
-  kernel event.
-- `Mpmc/ShmLayout.lean` **and/or CBMC on actual C** `compute_layout`/
-  `validate_header`: non-overlap, alignment, bounds, no overflow, validated
-  header + slot_id < slots => payload inside mapping. C and model arithmetic
-  must match; CBMC bounds disclosed.
-- `Mpmc/Shm.lean`: two kernel instances in one interleaving; clients as state
-  machines; `Claimed-unobserved` tokens; payload heap exclusive ownership;
-  crash at kernel-event granularity; seed prefixes; exhaustion; independent
-  horizons.
-- Invariants: partition F/R/D/M/L; duplicate-free ids across freeq/dataq/tokens;
-  descriptor validity; ticket linearity; payload immutability; FULL impossible
-  for a valid token before horizon; cancel/release R/M->F or L once.
-- Effects, not returns: successful pop/push transfer at the CAS even if the
-  process dies before return. Compose events with client/payload transitions.
-- Product-schedule lemma: project a two-queue interleaving onto two `GPath`s;
-  state composition (Herlihy-Wing locality or event reuse).
-- Namespace/anchor/.live protocol: model-check or randomized kill-schedule
-  test; validated, not proved. Include in TCB.
-- Replay scheduled concurrent Lean histories through C/Rust; bounded
-  exhaustive wrapper exploration (2 slots, 2-3 threads, crashes on both sides)
-  is corroboration, not proof.
+After multithreaded `fork`, the child must `exec`/`_exit`; inherited fds pin
+locks until then. A single-threaded child can close the inherited handle and
+connect again; stale-epoch close performs only fd close/unmap. Raw
+`clone`/`syscall(fork)` and `dlclose` are unsupported.
 
-### Atomics and kernel binding
+## Verification plan and boundary
 
-- The Lean printer is changed so `kernel.inc` is a pure algorithm calling
-  hand-written wrappers in `impl.h` for 16-byte cell load/CAS and 64-bit hint
-  load/CAS. In-process selects the existing `__atomic` wrappers; IPC selects
-  audited inline wrappers compiled with a `memory` clobber. `kernel.inc`, the CI
-  drift check, the kernel-ABI hash, and `proof.md` TCB are updated together.
-  A link/objdump check proves the IPC object cannot fall through to the
-  in-process helpers or libatomic.
-- IPC primitives:
-  - x86-64: inline `lock cmpxchg16b` for strong whole-pair CAS and 16-byte load
-    (load is RMW; mappings writable);
-  - arm64 LSE: `caspal` (acquire-release pair CAS) with the required SC
-    barrier; `atomic_abi` records the exact sequence;
-  - arm64 baseline: `ldaxp`/`stlxp` loop for the 16-byte cell. A bare `ldaxp`
-    observation is not a validated load; the loop retries reservation loss and
-    validates a mismatch by successfully storing back the observed pair.
-    64-bit hints use an `ldaxr`/`stlxr` loop with `clrex` on compare failure.
-    Strong CAS; compiler operands/barriers audited.
-- Audit initialization, 64-bit atomics, final linked C/C++/Rust paths; reject
-  unaudited runtime dispatch. GCC aarch64 outlined atomics/runtime LSE dispatch
-  rejected for shm (or `-mno-outline-atomics` with hook audit).
-- `atomic_abi` is a compatibility bitset of single-copy-atomic, lock-free
-  backends. Lock-based libatomic rejected. Mixed backends allowed only within
-  tested classes; v1 tests shipped mixes.
-- Gate CX16/LSE before create/attach; writable mappings.
-- **Marker-only pre-check / split-read lemma** (before kernel-ABI freeze): the
-  marker must lie entirely within one aligned 64-bit half of the 16-byte cell;
-  a plain 64-bit acquire load observes either the old or new marker, never a
-  torn value, against `cmpxchg16b`, `casp`, and `ldaxp`/`stlxp`; EMPTY/FULL/
-  help decisions from a stale marker must be linearizable at some point inside
-  the call. On CAS-needed paths, a 64-bit payload read after the marker is
-  sound only if the 16-byte CAS revalidates it and published payloads are
-  immutable; prove this split-read lemma before claiming progress. If it
-  cannot be proved, fall back to the full 16-byte load and keep non-LSE
-  experimental.
-- Non-LSE reservation granule (ERG) can be as large as 2 KiB architecturally;
-  hints, adjacent cells, and plain stores in the same granule can spuriously
-  fail `stlxp`. The 4P4C non-LSE test must cover the real hardware's ERG, not
-  only contention. Non-LSE lock-freedom is qualified until then.
-- Real non-LSE cross-process atomicity/progress is a shipping gate. QEMU TCG
-  is functional only; real ARMv8.0 hardware (Cortex-A72/Pi 4) required. Split
-  reads remove polling writebacks, but ordinary payload stores can still share
-  an exclusive-reservation granule with queue cells unless the 2 KiB guard is
-  present; require both the split-read lemma and a progress argument covering
-  this interference, not just a passing 4P4C test, before lifting the
-  experimental qualification. If hardware is unavailable, report the gap and
-  keep non-LSE experimental. A creator death before the ownership-prefix commit
-  is a manual-recovery window; after the prefix it is automatically
-  reclaimable. A diagnostic intent record never authorizes an unlink.
+See [the proof scope and TCB](proof.md) and
+[source-level checks and bounds](../operations/verify.md).
 
-### Weak memory
+Lean checks the kernel and abstract channel protocol under sequential
+consistency (SC); CBMC checks selected C code under its stated bounds and
+assumptions. Neither proves the end-to-end IPC layer.
 
-- Both handoffs. GenMC with a reduced packed 64-bit cell abstraction, preserving
-  non-wrapping markers, CAS/RMW, both handoffs, cancel-to-reuse, and
-  stale-hint failure observations; state the abstraction. Add herd AArch64
-  litmus tests if supported; otherwise use a 128-bit single-event abstraction.
-  Payload litmus alone does not establish wrapper status semantics.
-- C/compiler lowering remains TCB.
+### Lean and CBMC
 
-### Tests
+- Reuse the finite SC kernel-event theorems (`initial_fifo`,
+  `initial_linearizable`) with open operations at schedule end when reasoning
+  about a crash at any kernel event. These theorems do not prove the printer,
+  generated C, or progress.
+- `Mpmc/ShmLayout.lean` checks alignment, non-overlap, bounds, arithmetic, and
+  that a valid descriptor in validated geometry places the payload within the
+  extent. CBMC checks production C layout arithmetic over the full 64-bit
+  geometry input domain; equality of the model and C arithmetic and the
+  connection to actual header validation are separate obligations.
+- `Mpmc/Shm.lean` checks the abstract SC slot partition, duplicate-free IDs,
+  descriptor validity, ticket linearity, immutable published payload, data
+  FIFO, impossibility of `FULL` for a valid token before the horizon, and
+  each cancel/release disposition (recycle or leak once).
+- The slot model assumes push/pop effects and per-queue horizons; it does not
+  prove that the generated C kernel implements them. It models successful
+  abstract effects, not kernel failure return codes or whole operations with
+  crashes between kernel events.
+- The abstract free queue prepends recycled IDs and starts its push count at
+  zero; C appends recycled IDs and spends `slots` pushes seeding. Free-slot
+  selection, seed prefixes, and concrete horizon refinement are not proved.
+- A two-queue composition proof would project a product interleaving onto two
+  `GPath`s and compose the kernel effects with client/payload state machines,
+  including claimed-but-unobserved tokens, crashes at kernel-event granularity,
+  exhaustion, and independent horizons. The abstract model is not that proof.
+- CBMC checks the public-name validator over its length domain and the
+  in-place initializer and one FIFO schedule at capacity 2 (unwind 4 and 6,
+  respectively). The bounded checks assume SC atomic-hook contracts and a
+  successful platform capability probe; they do not check the shipped atomics.
 
-1. API/geometry: trust opt-in, invalid names/configs, min/max, zero-length,
-   ABI/kernel-abi mismatch, short/truncated object, stale known-magic version,
-   foreign magic, nonce mismatch, permissions, umask, versioned C config, all
-   statuses, and a forged/missing recovery witness.
-2. Single-process: FIFO, wraparound, full/empty, reuse, release, cancel,
-   `send_with` panic/HRTB, zero-copy lifetime, threads/Arc, remove drain.
-3. Two mappings, one process: position independence; TSan blind spot.
-4. Multi-process: N producers/M consumers, sequence + pattern/checksum over
-   every byte, exactly-once, per-producer order, 64 B/4 KiB/1 MiB.
-5. Chaos/faults: SIGKILL/SIGSTOP at reserve, CAS, hints, receive, release;
-   2-slot exhaustion; leak bound by outstanding tokens; last-close unlink;
-   reclaim after crash; hooks compiled out of shipped/benchmark builds.
-6. Init/lifecycle: 32 concurrent connects; different `TMPDIR`/`XDG_RUNTIME_DIR`;
-   creator killed after the diagnostic `creating` write but before
-   `shm_open`, after `shm_open`, after `ftruncate`, after prefix-page
-   fallocate, after prefix commit, and after magic; post-witness pre-prefix
-   cases are recovered only with a matching object witness; pre-witness cases
-   require manual recovery; post-prefix cases reclaim; full
-   `/dev/shm` returns `NoSpace` with rollback; removed-before-unlink; `.live` held/free;
-   anchor/.live replacement with live holders; two anchors/different locks
-   computing the same shm key; `O_EXCL` `EEXIST` collision; last close during
-   attach; fork/kill during EX→SH conversion; 10k iterations.
-7. Bounded wrapper exploration: 2 slots, 2-3 threads, kernel events, crashes on
-   both sides; checked against Lean invariants.
-8. Cross-language: C/C++/Rust combos, golden layout/hash/ABI vectors, fork
-   epoch, inherited token rejection, initialized-slot rules, C++ send_with
-   exception cleanup.
-9. Fuzzing: static malformed header/descriptor; attach/remove must error, not
-   crash/OOB. Live trusted-peer mutation out of contract.
-10. Sanitizers: ASan/UBSan; TSan in-process; Rust debug/release.
-11. Platforms: Linux x86-64 GCC/Clang, Linux arm64 Clang, macOS arm64, QEMU
-    Cortex-A72 non-LSE; real ARMv8.0 gap stated.
-12. Trace replay and artifact atomic audit, including marker-only pre-check.
+### Atomics and weak memory
 
-### Claim
+Generated `kernel.inc` calls hand-written 16-byte cell load/CAS and 64-bit hint
+load/CAS hooks. The in-process selection uses `__atomic` wrappers where
+applicable; IPC uses audited inline hooks with a compiler `memory` clobber.
+Keep the generated kernel, CI drift check, kernel-ABI fingerprint, and proof
+TCB aligned. Link/disassembly checks rule out fallback to in-process helpers
+or libatomic; they do not establish memory-model correctness.
 
-> The queue kernel is Lean-checked within its existing finite SC kernel-event
-> scope. An abstract slot-ownership/FIFO protocol and layout bounds are
-> machine-checked under sequential consistency or bounded C verification. The
-> C channel layer, OS mapping, cold-path lifecycle, init race, weak-memory
-> refinement, 16-byte atomic lowering, cross-process coherence, and
-> lock-freedom are validated by audits, tests, and fuzzing but are not proved.
+| Backend | IPC primitives |
+|---|---|
+| x86-64 | `lock cmpxchg16b` for strong whole-pair CAS and 16-byte load; the load is an RMW and requires a writable mapping. |
+| arm64 LSE | `caspal` provides acquire-release pair CAS, with the required SC `dmb ish` barrier; `atomic_abi` identifies the backend sequence. |
+| arm64 baseline | `ldaxp`/`stlxp` retry loop for 16-byte loads and strong CAS. A bare `ldaxp` is not a validated load; accept it (or a CAS mismatch) only after successfully writing back the observed pair. 64-bit hints use `ldaxr`/`stlxr`, with `clrex` on comparison failure. |
 
-Do not call the IPC layer "verified" without that qualification.
+- Gate CX16/LSE before create/attach as applicable and keep mappings writable.
+  Audit initialization, 64-bit atomics, compiler operands/barriers, and final
+  linked C/C++/Rust paths. Reject lock-based libatomic and unaudited runtime
+  dispatch, including GCC aarch64 outlined atomics unless disabled and audited.
+- `atomic_abi` admits compatible single-copy-atomic backends; allow mixed
+  backends only within tested classes and test shipped mixes. Atomic-backend
+  compatibility does not establish progress.
+- Lean assumes SC. GenMC 0.20 mis-models pair CAS as mixed-size accesses, so no
+  result is claimed for the shipped 16-byte operation. A reduced packed 64-bit
+  GenMC model or AArch64 herd litmus (or a 128-bit single-event abstraction)
+  must disclose what it models: non-wrapping markers, CAS/RMW, both handoffs,
+  cancel-to-reuse, and stale-hint failure observations. Payload litmus alone
+  does not establish wrapper statuses.
+- C/compiler lowering, weak-memory refinement, 16-byte atomicity, and
+  cross-process coherence remain TCB, as do POSIX mappings, `flock`, init
+  races, fork/exec, `SIGBUS`, and name/recovery behavior. The C channel and OS
+  lifecycle are audited and tested, not proved.
 
-## 11. Performance design and optimization ladder
+### Non-LSE progress
 
-Baseline: packed descriptor; 128-byte stride; 64 KiB data alignment; two proven
-queues; handle-local geometry; a read-mostly `removed` flag; caller-side
-spin/yield; metadata prefault; payload faults on first use; Linux
-`MADV_HUGEPAGE`; `mode_flags` for future SPSC/sharded.
+The hot path is designed to be lock-free in the sense of the queue kernel;
+there is no machine-checked lock-freedom, wait-freedom, or liveness theorem.
+**Non-LSE is experimental and not claimed lock-free:** its 16-byte LL/SC load
+writes back, so two producers on one cell can invalidate each other's pending
+`stlxp`.
 
-First step: cross-process 4-operation prototype with real payloads, fixed pool
-sizes, and matched working sets, before ABI/Lean freeze. Include a marker-only
-64-bit acquire pre-check for EMPTY/FULL/help paths and measure it. If 64 B
-misses:
+- A marker-only pre-check by itself would not eliminate the full load on
+  CAS-needed paths. A proof must show the marker fits in one aligned 64-bit
+  half, its 64-bit acquire load sees an untorn old or new marker against
+  each pair primitive (`cmpxchg16b`, `casp`, `ldaxp`/`stlxp`), and stale-marker
+  EMPTY/FULL/help decisions are linearizable inside the call.
+- On a CAS-needed path the split read loads the 64-bit payload after the
+  marker; it relies on the 16-byte CAS revalidating the pair and published
+  payload immutability. Without the lemma, use the full 16-byte load and keep
+  the experimental qualification.
+- An ERG can be as large as 2 KiB. Hints, adjacent cells, and plain stores in
+  it can make `stlxp` fail; split reads remove polling writebacks, and the page
+  layout's 2 KiB guards isolate payload writes from queue metadata.
+- Lifting the qualification requires the unproved split-read lemma, a progress
+  argument covering ERG interference, and passing cross-process 4P4C tests
+  on real ARMv8.0 hardware (e.g. Cortex-A72/Pi 4), including its ERG behavior.
+  QEMU TCG is functional only; a passing stress test does not rule out the
+  livelock schedule. If hardware is unavailable, report the gap.
 
-1. tune descriptor/validation/field layout;
-2. marker pre-check (if not already) and sharded free allocator with specified
-   spurious `NoBuffer` and proof; a naive single-word bitmap lost in a probe;
-3. per-sender pools (strands capacity, harder crash semantics);
-4. LIFO/sharded free list (FIFO free queue cycles the whole pool and makes
-   payload lines cold; LIFO changes reuse distance);
-5. explicit SPSC mode (separate API, not silent MPMC weakening).
+### Corroboration and regression tests
 
-No optimization without correctness and the preregistered gate. On non-LSE,
-RMW polling/progress is qualified until 4P4C hardware evidence.
+| Area | Status |
+|---|---|
+| API and geometry | Implemented: trust opt-in, invalid names/configs, min/max geometry, empty/oversized payloads, permission/umask, versioned config, status mapping, ABI mismatch, truncated headers, malformed descriptors. |
+| Single process | Implemented: FIFO, wraparound, full/empty, recycle, cancel, remove/drain, threads/`Arc`, panic/HRTB and zero-copy lifetimes, including forgotten messages. |
+| Cross-process and cross-language | Implemented: separate C, C++, and Rust API tests; N producers/M consumers; per-producer order; exactly-once observation in no-loss tests; body checks over 64 B/4 KiB/1 MiB; layout golden, ABI gate, C++ exception cleanup. Proposed: mixed C/C++/Rust process matrix and shared hash/ABI golden vectors. |
+| Kill/stop and exhaustion | Implemented: targeted lifecycle and held-token fault tests, 2-slot exhaustion, leak bounds, last-close unlink, crash reclaim. Proposed: SIGKILL/SIGSTOP at every hot-path CAS and hint site. |
+| Creation and recovery | Implemented: test-hook crash points before/after the witness and prefix, exact-match recovery, forged/missing witness, ENOSPC injection; this is not a full `/dev/shm` fill. |
+| Namespace and retirement | Implemented: concurrent connects, stress iterations, retirement before unlink, held/free `.live`, sidecar/anchor replacement with live holders, foreign magic, collisions, `O_EXCL`/`EEXIST`, last close during attach. |
+| Fork and exec | Implemented: epoch and inherited-token rejection, stale close, exec releasing inherited locks. |
+| Replay and exploration | Implemented: C kernel-trace replay. Proposed: Rust replay of Lean histories and bounded wrapper exploration. Namespace/anchor/`.live` kill schedules remain TCB. |
+| Fuzzing and tooling | Implemented: malformed header/descriptor tests, ASan/UBSan, in-process TSan, Rust debug/release, linked atomic artifact audits. Proposed: continuous fuzzing. |
+| Platforms | Implemented locally/CI where available: Linux x86-64 GCC/Clang, Linux arm64 Clang, macOS arm64; QEMU Cortex-A72 functional non-LSE checks. Real non-LSE hardware remains a gap. |
 
-## 12. Benchmark plan
+## Performance design
 
-- Payloads 64 B/4 KiB/1 MiB; 1P1C; broker 4P4C separate; iceoryx2 1P1C only.
-  Aeron optional; if included it joins the Holm family.
-- `send` vs `send_with`; descriptor-only vs checksum-every-byte; never credit
-  descriptor-only as delivered bytes.
-- Fixed pool sizes per payload, swept at fixed in-flight depth; report resident
-  bytes/cache residency; 1 MiB pools small (4096 x 1 MiB = 4 GiB).
-- Match outstanding loans, in-flight bytes, queue depth, backpressure, payload
-  touches, memory footprint, CPU budget.
-- Open-loop intended send times; common absolute offered rates plus saturation;
-  total CPU-seconds per message and broker/driver CPU.
-- Native macOS all contenders; fixed QoS class; record placement/full
-  distributions; no affinity claim. Linux HVF secondary, not bare metal.
-- iceoryx2 0.10.1: Rust primary (C++ FFI separate), lossless blocking delivery,
-  overwrite disabled, matched subscriber buffer/discovery overhead; macOS
-  secondary platform noted.
-- Redis 7.0.15 / NATS 2.15.3 pinned (or record exact); Unix socket/loopback;
-  NATS `max_payload` > 1 MiB; slow-consumer loss is a failed trial.
-- 30+ paired runs or pilot-sized; paired/block bootstrap; Holm-adjusted
-  confidence levels; primary endpoints and mutually exclusive verdict order
-  (win first, non-inferior only if win fails, otherwise neither) preregistered
-  and committed by hash/tag; `delta` > non-inferiority margin.
-- Failed-trial rate gate and failure-inclusive reporting; with N=30 a 0.1%
-  pair gate means any single failure disqualifies; success-only ratios are
-  labelled conditional. Non-inferiority is not a win. No best-of.
-- Misleading-win checks: descriptor-only vs checksum, drop vs block, mismatched
-  depth/pool, best-of, ignored CPU, fan-out vs competing consumers, one-way
-  without common clock, macOS-only result presented as Linux.
-
-## 13. Risks and open questions
-
-1. iceoryx2 1P1C is SPSC-like and near the control-plane floor; 64 B win at
-   risk.
-2. Live-peer capacity leaks cannot be reclaimed exactly; whole-channel reclaim
-   after all peers exit, or clean last close.
-3. Safe Rust rests on the user-approved protocol-conforming same-UID contract.
-4. x86-64 16-byte loads are RMW; performance unmeasured.
-5. macOS shm quirks: 31-byte names, one ftruncate, page-rounded size, no fd
-   locks, sparse backing/SIGBUS; anchor persistence must be tested.
-6. ABI permanence; kernel ABI hash and golden tests; kernel printer change for
-   atomic hooks.
-7. Virtualized benchmarks are not bare metal; x86 performance unclaimed.
-8. Fork: inherited views/tokens/locks unusable; child must exec/_exit; stale
-   Drop only unmaps/closes.
-9. Real ARMv8.0 non-LSE hardware unavailable locally; QEMU functional only; if
-   unavailable, mark non-LSE experimental.
-10. 4P4C has no shared-memory competing-consumer comparator.
-11. Sidecar accumulation; no online deletion in v1.
-12. Anchor replacement, sidecar/prefix loss, and a creator death before the
-    object witness (or after losing that witness) are manual recovery events.
-    A death after the witness is handled by the explicit `mpmc_shm_recover`
-    path only with a matching witness; after the prefix, crashes are
-    automatically reclaimable. Intent records are diagnostic only.
-13. Non-LSE progress is not claimed until the split-read lemma and real-hardware
-    ERG test pass; until then it is experimental.
-
-## 14. Implementation plan
-
-1. Prototype first: cross-process 4-operation channel, real payloads, fixed
-   pool sizes, marker-only pre-check, `mode_flags`; measure before ABI/Lean
-   freeze.
-2. C core: in-place initializer, persistent anchor/.live, bounded last-close
-   cleanup, layout/ownership prefix, connect/reclaim/remove, trust opt-in,
-   operations, generator-level atomic hooks with inline audited backend; C
-   tests.
-3. C++ RAII wrapper/status/zero-copy send; tests.
-4. Rust FFI/safe API with trust opt-in, fork epoch, HRTB, lifetimes; tests.
-5. Lean printer change; layout/ownership/composition, CBMC C arithmetic, trace
-   replay; docs/design/proof.md exact claims/TCB.
-6. Multi-process/chaos/init/lifecycle/bounded exploration/fuzz; QEMU non-LSE;
-   CI.
-7. Benchmark harness, pinned competitors, preregistered runs/results;
-   optimization gate.
-8. Docs: user guide, API, crash/trust/lifecycle, benchmarks, CHANGELOG/version.
-9. Independent reviews; address material findings; repeat until no substantial
-   feedback or only the user-approved trust contract remains. Squash into
-   `main` only after approval.
-
-All work stays on `dev/shm-multiprocess` until the user approves; nothing is
-pushed or tagged before that.
+- A complete message cycle uses two queues and four ownership transfers at
+  successful cell CAS operations. Packed descriptors, handle-local geometry,
+  and a read-mostly `removed` flag keep metadata access small.
+- 128-byte slot stride and 64 KiB data alignment keep a 64 B receive payload
+  within one cache line. FIFO reuse cycles the whole pool, which can make
+  payload cache lines cold; working-set size matters even at low in-flight depth.
+- Compare copy send with reservation send at matched pool sizes, in-flight
+  depth, and payload touches. Descriptor-only rate is not delivered byte
+  throughput. See the [benchmark protocol](../../bench/shm/PROTOCOL.md).

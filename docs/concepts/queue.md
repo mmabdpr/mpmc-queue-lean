@@ -1,56 +1,51 @@
-# Queue concepts
+# Queue
 
-## What it is
+A bounded multi-producer/multi-consumer FIFO of 64-bit values. Any number of
+threads may push and pop concurrently.
 
-A fixed-capacity, bounded MPMC queue of 64-bit words. Any number of threads may
-push and pop concurrently. The queue never blocks, allocates on the fast path,
-or dereferences the payload. It is not wait-free: a thread may retry while
-another thread is descheduled.
+## Guarantees
 
-The capacity is a power of two in `[2, 2^24]`. A queue of capacity `C` stores
-`128 * C` bytes of slots plus metadata. The publication horizon is
-`2^63 - C`, so exhaustion is unreachable in a practical program; the internal
-constructor used by the kernel-trace tests can create a smaller horizon.
+- Successful pushes are totally ordered, and pops observe that order.
+- `push` and `pop` never block, allocate, or take a lock.
+- The queue stores one `uint64_t` per slot and never dereferences it.
+- A publication is one 16-byte atomic cell: readiness and payload change
+  together, so a consumer cannot see half a publication.
+- The design is lock-free, but a single call is not wait-free, and no
+  machine-checked liveness theorem is claimed.
 
-## Ordering
+## Limits
 
-Successful pushes are totally ordered, and pops observe that order. The
-publication unit is a 16-byte cell: a readiness marker and the 64-bit payload
-travel in the same atomic compare-exchange. A consumer cannot observe a
-published value without its marker. Index hints are separate 64-bit
-acquire/release atomics; they may lag the authoritative cell state, and helping
-closes the gap.
+| Item | Value |
+|---|---|
+| Capacity | Power of two in `[2, 2^24]` |
+| Payload | One 64-bit word |
+| Memory | `384 + 128 * capacity` bytes; about 2 GiB at maximum |
+| Publication horizon | `2^63 - capacity`; unreachable in practice |
 
-The cell loads and successful cell compare-exchanges are sequentially
-consistent. The Lean model proves FIFO and linearizability over the
-sequentially-consistent kernel-event core. It does not prove the compiler's
-lowering of those operations, the allocator, POSIX lifecycle, or progress.
+## Rules
 
-## Lifetime and concurrency
+- A handle must outlive every operation on it.
+- `destroy` requires quiescence: no thread may still be inside `push` or `pop`.
+- Publish a new handle to other threads with a happens-before edge.
+- Moving a C++ queue must not race with another thread using either object.
+- A successful pop transfers the value to the caller.
 
-- A handle must outlive every operation on it. Destroy requires quiescence:
-  no other thread may be inside push/pop, and no later operation may use the
-  handle.
-- Publish a newly created handle to other threads with a happens-before edge,
-  for example by creating the threads after construction returns.
-- Moving a C++ queue is not thread-safe and must not race with another thread
-  using either object.
-- The payload is an opaque 64-bit word; ownership transfers to the caller on a
-  successful pop.
+## Not provided
 
-## Limits and non-goals
+No `size`, `peek`, `clear`, `replace`, dynamic growth, blocking backpressure,
+per-thread fairness, or SPSC mode. Values larger than 64 bits need a handle or
+an index.
 
-- Payload: one `uint64_t`.
-- Capacity: `2 .. 2^24`, power of two.
-- No `size`, `peek`, `clear`, `replace`, dynamic growth, blocking backpressure,
-  per-thread fairness, or SPSC mode in the public API.
-- Values larger than 64 bits or non-trivially-copyable payloads are out of
-  scope; use a handle or an index.
+## Verification
 
-## Where to go next
+Lean proves FIFO and linearizability for the sequentially-consistent
+kernel-event core. The compiler, 16-byte atomic lowering, allocation, weak
+memory, and progress are outside that proof. See the
+[verification boundary](verification-boundary.md).
+
+## See also
 
 - [Shared-memory channel](shared-memory.md)
 - [Portability](portability.md)
-- [Verification boundary](verification-boundary.md)
-- Binding pages: [C](../bindings/c.md), [C++](../bindings/cpp.md),
+- [C](../bindings/c.md), [C++](../bindings/cpp.md),
   [Rust](../bindings/rust.md), [C#](../bindings/csharp.md)

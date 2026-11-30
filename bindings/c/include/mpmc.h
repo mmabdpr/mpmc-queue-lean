@@ -11,11 +11,7 @@
 #define MPMC_H
 
 /*
- * mpmc: a bounded MPMC queue designed to be lock-free.
- *
- * This is the only header you need:
- *
- *   #include "mpmc.h"
+ * Bounded MPMC queue of 64-bit words.
  *
  *   mpmc_queue *q = mpmc_create(4096);
  *   mpmc_push(q, 42);
@@ -23,26 +19,25 @@
  *   if (mpmc_pop(q, &value)) { ... }
  *   mpmc_destroy(q);
  *
- * C++ users get the same header plus a small RAII wrapper:
+ * Capacity is a power of two in [2, 2^24]. push/pop never block, allocate, or
+ * take a lock. They are not wait-free; the design is lock-free and no liveness
+ * theorem is claimed. See docs/design/proof.md.
  *
- *   mpmc::queue q(4096);
- *   q.push(42);
- *   uint64_t value;
- *   if (q.pop(value)) { ... }
+ * Preconditions:
+ *  - mpmc_create returns NULL for an invalid capacity, allocation failure, or
+ *    missing lock-free 16-byte atomics.
+ *  - A handle must outlive every operation.
+ *  - mpmc_destroy requires quiescence: no thread may be inside push/pop, and
+ *    no later operation may use the handle. C++ move assignment has the same
+ *    quiescence requirement and destroys the destination's old queue.
+ *  - Publish a newly created handle to other threads with a happens-before
+ *    edge; do not share a partially initialized one.
  *
- * The queue stores one 64-bit word per entry.  Capacity is a power of two
- * in [2, 2^24].  push/pop never block, never allocate, and never take a
- * lock.  They are not wait-free: an individual call may retry after losing
- * a race.  The design is lock-free, but no machine-checked liveness theorem
- * is claimed; see docs/design/proof.md.
+ * Bazel consumers link the compiled library and receive MPMC_LINKED. Direct
+ * header-only x86-64 users need the CX16 target flag (-mcx16). The
+ * implementation below is private: do not depend on its layout or symbols.
  *
- * The implementation (layout, generated kernel, atomics) is included below
- * and is private.  Do not depend on the layout or on any symbol that is not
- * one of the four functions above or the C++ class.
- *
- * Bazel consumers link the compiled library and receive `MPMC_LINKED`; direct
- * header-only users keep the inline implementation below.  Header-only x86-64
- * builds need the CX16 target flag (`-mcx16`).
+ * C++ users get mpmc::queue from this header.
  */
 
 #include <stdbool.h>
@@ -73,9 +68,13 @@ typedef struct mpmc_queue mpmc_queue;
 extern "C" {
 #endif
 
+/* Creates a queue, or returns NULL on invalid capacity/allocation/atomics. */
 mpmc_queue *mpmc_create(uint64_t capacity);
+/* Frees a queue. Requires quiescence; NULL is a no-op. */
 void mpmc_destroy(mpmc_queue *q);
+/* Publishes one value; false when full or unusable. */
 bool mpmc_push(mpmc_queue *q, uint64_t value);
+/* Pops the oldest value; false when empty or value is NULL. */
 bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 
 #ifdef __cplusplus
@@ -84,6 +83,7 @@ bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 
 #else
 
+/* Creates a queue, or returns NULL on invalid capacity/allocation/atomics. */
 static inline mpmc_queue *mpmc_create(uint64_t capacity) {
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY ||
       (capacity & (capacity - 1)) != 0) {
@@ -92,8 +92,10 @@ static inline mpmc_queue *mpmc_create(uint64_t capacity) {
   return mpmc_new(capacity, (UINT64_C(1) << 63) - capacity);
 }
 
+/* Frees a queue. Requires quiescence; NULL is a no-op. */
 static inline void mpmc_destroy(mpmc_queue *q) { mpmc_free(q); }
 
+/* Publishes one value; false when full or unusable. */
 static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
   if (!mpmc_valid(q)) {
     return false;
@@ -103,6 +105,7 @@ static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
                           &sequence) == 0;
 }
 
+/* Pops the oldest value; false when empty or value is NULL. */
 static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
   if (!mpmc_valid(q) || value == NULL) {
     return false;
