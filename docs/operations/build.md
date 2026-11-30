@@ -29,13 +29,12 @@ bazel build -c opt //bindings/rust:mpmc_lean
 bazel build -c opt //bindings/csharp:Mpmc.Lean
 ```
 
-Bazel cannot propagate `-mcx16` from a `cc_library` to a downstream target's
-compile flags. On x86-64, header-only Bazel consumers must select the repository
-config (or pass `--copt=-mcx16` and, for GCC, `--linkopt=-latomic`):
-
-```sh
-bazel test --config=x86_64 //...
-```
+Bazel consumers normally use `//bindings/c:mpmc` or `//bindings/cpp:mpmc_cpp`.
+Those targets transitively define `MPMC_LINKED`, so the public header declares
+the four queue functions and the consumer links the compiled library; no
+consumer-side `-mcx16` is needed. The explicit `//bindings/c:mpmc_header_only`
+target is for header-only use and still needs `-mcx16` on x86-64 (the in-tree
+targets get it from `bindings/c/copts.bzl`).
 
 Build configurations in `.bazelrc`:
 

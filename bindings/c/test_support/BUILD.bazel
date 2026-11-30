@@ -10,5 +10,5 @@ cc_library(
     hdrs = ["shm_test_hooks.h"],
     includes = ["."],
     testonly = True,
-    deps = ["//bindings/c:mpmc_header"],
+    deps = ["//bindings/c:mpmc_header_only"],
 )

@@ -4,7 +4,10 @@ The C binding has an in-process queue in `mpmc.h` and a named same-machine share
 
 ## Overview
 
-`mpmc.h` is a bounded MPMC FIFO of 64-bit words. It is header-only: the four functions are `static inline`, and the same symbols are exported by `libmpmc` for FFI.
+`mpmc.h` is a bounded MPMC FIFO of 64-bit words. It is header-only for direct
+inclusion: the four functions are `static inline`. The same symbols are exported
+by `libmpmc`; Bazel consumers use that compiled mode through the transitive
+`MPMC_LINKED` define and link the library.
 Push and pop never block, allocate, or lock. The design is lock-free; a single call is not wait-free and no liveness theorem is machine-checked.
 
 `mpmc/shm.h` is a named, same-machine, multi-process channel: a bounded MPMC FIFO of fixed-size byte slots with no broker, daemon, or helper thread. A handle can send and receive.
@@ -21,10 +24,10 @@ The repository builds with Bazel:
 ```sh
 bazel build -c opt //bindings/c:mpmc          # static archive and headers
 bazel build -c opt //bindings/c:mpmc_shared   # shared library
-bazel build -c opt //bindings/c:mpmc_header   # header-only include tree
+bazel build -c opt //bindings/c:mpmc_header_only  # explicit header-only tree (needs -mcx16 on x86-64)
 ```
 
-`mpmc`/`mpmc_shared` compile both translation units. `mpmc_header` publishes the includes and consumer flags without the FFI objects for header-only Bazel users.
+`mpmc`/`mpmc_shared` compile both translation units. Bazel consumers of `mpmc` or `mpmc_cpp` use the compiled library through the transitive `MPMC_LINKED` define, so they do not need `-mcx16`. `mpmc_header_only` is the explicit header-only target and still needs the x86-64 atomic flag.
 
 `tools/install.sh [prefix]` (default `stage`) installs headers under `prefix/include` (`mpmc.h`, `mpmc/shm.h`, `mpmc/shm.hpp`, `mpmc/detail/`), libraries under `prefix/lib`, and pkg-config/CMake metadata under `prefix/lib/pkgconfig` and `prefix/lib/cmake/mpmc`.
 Bazel is the repository build system; the metadata is only for consumers.
@@ -34,7 +37,7 @@ Include `mpmc.h` for the queue and `mpmc/shm.h` for the channel with `prefix/inc
 
 | Target | Status | Notes |
 |---|---|---|
-| Linux x86-64, GCC or Clang | Supported and tested | CPU needs CX16. Compile `-mcx16`; Linux links `-latomic`. |
+| Linux x86-64, GCC or Clang | Supported and tested | CPU needs CX16. Direct header-only builds pass `-mcx16`; Bazel consumers link the compiled target and do not need it. Linux links `-latomic`. |
 | Linux arm64, Clang | Supported | Channel: LSE uses `caspal`; baseline uses `ldaxp`/`stlxp` (no lock-freedom claim). |
 | Linux arm64, GCC | Rejected for the channel | Outlined atomics and runtime dispatch are not accepted; use Clang. |
 | macOS arm64, Apple Clang | Supported and tested | No libatomic. |
@@ -90,7 +93,10 @@ It allocates `384 + 128 * capacity` bytes and touches every slot during initiali
 `mpmc_push` and `mpmc_pop` are non-blocking. `push` fails when the queue is full or its publication horizon (`2^63 - capacity`, not configurable and unreachable in practice) is reached.
 `pop` leaves `*value` untouched when it returns `false`. Successful pushes are totally ordered, and values are popped in that order. The queue stores and returns one 64-bit word; it never dereferences the value.
 
-For header-only use, include `mpmc.h` and compile normally; no `-lmpmc` is needed. The installed include tree must contain `mpmc/detail/` because the public header includes it.
+For direct header-only use, include `mpmc.h` and compile normally; no `-lmpmc`
+is needed. On x86-64 pass `-mcx16` (and `-latomic` on Linux if needed). Bazel
+consumers use `//bindings/c:mpmc` and do not need that flag. The installed
+include tree must contain `mpmc/detail/` because the header includes it.
 Linking `libmpmc` is only needed for the exported C ABI (FFI, dynamic loading, or a deliberate out-of-line call).
 The C++ `mpmc::queue` wrapper is declared in the same header and throws `std::invalid_argument` for a bad capacity and `std::runtime_error` for allocation or atomic-support failure.
 

@@ -2,7 +2,8 @@
 
 ## Overview
 
-`mpmc-lean` has two C++ APIs: `mpmc::queue` in `mpmc.h` (header-only) for an
+`mpmc-lean` has two C++ APIs: `mpmc::queue` in `mpmc.h` (header-only for direct
+inclusion; Bazel consumers link the compiled library through `MPMC_LINKED`) for an
 in-process bounded MPMC queue of `std::uint64_t`, and `mpmc::shm::channel` in
 `mpmc/shm.hpp` (link `libmpmc`) for named multi-process channels of fixed-size
 byte slots. Both are thin RAII layers over the C implementation and add no new kernel or
@@ -21,8 +22,9 @@ tools/install.sh "$PWD/stage"
 ```
 
 `//bindings/cpp:mpmc_cpp` publishes `mpmc/shm.hpp` and depends on
-`//bindings/c:mpmc`. Queue-only code can use `//bindings/c:mpmc_header` (no FFI
-objects). `tools/install.sh` builds with Bazel and installs the headers,
+`//bindings/c:mpmc`. Queue-only code can use `//bindings/c:mpmc_header`, a compiled alias; use
+`//bindings/c:mpmc_header_only` only when the consumer deliberately wants the
+header-only implementation (and supplies `-mcx16` on x86-64). `tools/install.sh` builds with Bazel and installs the headers,
 `libmpmc.a`, the versioned shared library, `pkg-config` metadata, and a CMake
 package that only describes the installed artifact; CMake is not the repository
 build system.
@@ -30,7 +32,9 @@ build system.
 - **Includes:** `-Ibindings/c/include -Ibindings/cpp/include`, or installed
   `-I<prefix>/include` / `pkg-config --cflags mpmc`.
 - **Link:** `-lmpmc` plus `-pthread` on POSIX; the shared-memory code uses `pthread_atfork`.
-- **x86-64:** `-mcx16`, and on Linux `-latomic`; a CX16-capable CPU is required.
+- **x86-64:** direct header-only builds need `-mcx16`; Bazel consumers of
+  `//bindings/cpp:mpmc_cpp` link the compiled library and do not. Linux links
+  `-latomic`; a CX16-capable CPU is required.
 - **Linux arm64:** Clang only for shared memory. LSE (`-march=armv8.1-a+lse`)
   uses `caspal`; baseline (non-LSE, `-march=armv8-a`) uses `ldaxp`/`stlxp` and is
   experimental with no lock-freedom claim. GCC arm64 is rejected for the channel.

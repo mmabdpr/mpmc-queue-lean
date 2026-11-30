@@ -39,6 +39,10 @@
  * The implementation (layout, generated kernel, atomics) is included below
  * and is private.  Do not depend on the layout or on any symbol that is not
  * one of the four functions above or the C++ class.
+ *
+ * Bazel consumers link the compiled library and receive `MPMC_LINKED`; direct
+ * header-only users keep the inline implementation below.  Header-only x86-64
+ * builds need the CX16 target flag (`-mcx16`).
  */
 
 #include <stdbool.h>
@@ -57,6 +61,28 @@ typedef struct mpmc_queue mpmc_queue;
  * ---------------------------------------------------------------------- */
 
 #include "mpmc/detail/impl.h"
+
+#if defined(MPMC_LINKED)
+
+/*
+ * Linked mode: Bazel consumers use the compiled library, which is built with
+ * the required 16-byte atomic target flags.  The declarations still carry C
+ * linkage so the same header works from C and C++.
+ */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+mpmc_queue *mpmc_create(uint64_t capacity);
+void mpmc_destroy(mpmc_queue *q);
+bool mpmc_push(mpmc_queue *q, uint64_t value);
+bool mpmc_pop(mpmc_queue *q, uint64_t *value);
+
+#ifdef __cplusplus
+}
+#endif
+
+#else
 
 static inline mpmc_queue *mpmc_create(uint64_t capacity) {
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY ||
@@ -90,6 +116,8 @@ static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
   *value = out;
   return true;
 }
+
+#endif /* MPMC_LINKED */
 
 /* -------------------------------------------------------------------------
  * C++ RAII wrapper
@@ -150,15 +178,22 @@ class queue {
     if (q_ == nullptr) {
       return false;
     }
+#if defined(MPMC_LINKED)
+    return mpmc_push(q_, value);
+#else
     std::uint64_t sequence = 0;
     return mpmc_kernel_push(q_, capacity_, mask_, limit_, value, &sequence) ==
            0;
+#endif
   }
 
   bool pop(std::uint64_t &value) noexcept {
     if (q_ == nullptr) {
       return false;
     }
+#if defined(MPMC_LINKED)
+    return mpmc_pop(q_, &value);
+#else
     std::uint64_t out = 0;
     std::uint64_t sequence = 0;
     if (mpmc_kernel_pop(q_, capacity_, mask_, limit_, &out, &sequence) != 0) {
@@ -166,6 +201,7 @@ class queue {
     }
     value = out;
     return true;
+#endif
   }
 
  private:

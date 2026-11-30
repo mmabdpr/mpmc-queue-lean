@@ -12,6 +12,9 @@
  * operate on it through the other.  The header-only and out-of-line paths
  * must agree on the opaque layout and on the four exported symbols.
  */
+#ifdef MPMC_LINKED
+#undef MPMC_LINKED
+#endif
 #include "mpmc.h"
 
 #include <stdint.h>

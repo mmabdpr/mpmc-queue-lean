@@ -11,6 +11,9 @@
  * Header-only half of the mixed ABI test.  It operates on a handle created by
  * the out-of-line library translation unit.
  */
+#ifdef MPMC_LINKED
+#undef MPMC_LINKED
+#endif
 #include "mpmc.h"
 
 #include <stdint.h>

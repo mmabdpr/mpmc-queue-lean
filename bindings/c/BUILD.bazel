@@ -33,14 +33,22 @@ cc_library(
     srcs = _SRCS,
     hdrs = _HDRS,
     copts = COPTS,
+    defines = ["MPMC_LINKED"],
     includes = ["include"],
     linkopts = LINKOPTS,
 )
 
-# Header-only users do not link the archive; this target publishes the
-# include tree and the consumer-side flags without the FFI objects.
-cc_library(
+# Bazel consumers use the compiled library; `MPMC_LINKED` is transitive, so
+# they do not need to add -mcx16 themselves.
+alias(
     name = "mpmc_header",
+    actual = ":mpmc",
+)
+
+# Explicit header-only target.  A downstream target still needs -mcx16 on
+# x86-64; in-tree tests add it through copts.
+cc_library(
+    name = "mpmc_header_only",
     hdrs = _HDRS,
     copts = COPTS,
     includes = ["include"],

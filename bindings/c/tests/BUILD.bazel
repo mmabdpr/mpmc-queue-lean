@@ -120,7 +120,7 @@ cc_test(
     name = "header_only",
     srcs = ["test_header_only.c"],
     copts = COPTS,
-    deps = ["//bindings/c:mpmc_header"],
+    deps = ["//bindings/c:mpmc_header_only"],
 )
 
 cc_test(
@@ -219,3 +219,9 @@ cc_test(
     )
     for fuzz_id in range(1, 7)
 ]
+
+cc_test(
+    name = "linked_c_no_mcx16",
+    srcs = ["linked_smoke.c"],
+    deps = ["//bindings/c:mpmc"],
+)

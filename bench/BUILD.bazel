@@ -17,7 +17,7 @@ cc_binary(
     name = "mpmc_bench_header",
     srcs = ["bench_header.c"],
     copts = COPTS + ["-O3"],
-    deps = ["//bindings/c:mpmc_header"],
+    deps = ["//bindings/c:mpmc_header_only"],
 )
 
 cc_binary(
@@ -55,5 +55,5 @@ cc_test(
     args = ["1", "1", "1000", "4"],
     copts = COPTS + ["-O3"],
     size = "small",
-    deps = ["//bindings/c:mpmc_header"],
+    deps = ["//bindings/c:mpmc_header_only"],
 )

@@ -20,3 +20,9 @@ cc_test(
     tags = ["no-sandbox"],
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
+
+cc_test(
+    name = "linked_cpp_no_mcx16",
+    srcs = ["test_cpp.cpp"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
