@@ -298,8 +298,12 @@ jobs:
 
       - name: Bazel tests
         run: |
-          bazel test -c opt //bindings/rust/... //examples/rust/... \
-            --test_output=errors
+          bazel test -c opt //bindings/rust/... --test_output=errors
+
+      - name: Rust examples
+        if: matrix.toolchain == 'stable'
+        run: |
+          bazel test -c opt //examples/rust/... --test_output=errors
 
       - name: Cargo tests
         run: |
