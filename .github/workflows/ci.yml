@@ -32,7 +32,7 @@ jobs:
   lean:
     name: Lean proofs and generated files
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The bounded kernel harness completes at unwind 3.  Keep a hard fence:
     # a timeout or missing harness result is a failure, never a pass.
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -111,7 +111,7 @@ jobs:
   bazel_c:
     name: C/C++ ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -256,7 +256,7 @@ jobs:
   rust:
     name: Rust ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -325,7 +325,7 @@ jobs:
   csharp:
     name: C# ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -380,7 +380,7 @@ jobs:
   sanitizers:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
