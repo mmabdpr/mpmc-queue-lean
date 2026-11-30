@@ -24,6 +24,11 @@
     <Compile Include="Placeholder.cs" />
   </ItemGroup>
 
+  <Target Name="EnsureNativeAssets" BeforeTargets="Pack"
+          Condition="'$(MpmcNativeRoot)' == '' and '$(MpmcAllowManagedOnlyPack)' != 'true'">
+    <Error Text="MpmcNativeRoot must point at a directory containing runtimes/&lt;rid&gt;/native before packing; set MpmcAllowManagedOnlyPack=true only for a deliberately managed-only package." />
+  </Target>
+
   <Target Name="EnsureManagedAsset" BeforeTargets="Pack"
           Condition="'$(MpmcManagedDll)' == '' or !Exists('$(MpmcManagedDll)')">
     <Error Text="MpmcManagedDll must point at the Bazel-built Mpmc.Lean.dll before packing." />

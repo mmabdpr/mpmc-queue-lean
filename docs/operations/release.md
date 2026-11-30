@@ -3,11 +3,24 @@
 Releases are built and published by `.github/workflows/release.yml` from
 annotated tags on `main`. Do not create a GitHub release by hand.
 
+## Repository settings
+
+Enable immutable releases before the first release. This is a one-time
+repository setting:
+
+```sh
+gh api --method PUT repos/mmabdpr/mpmc-queue-lean/immutable-releases
+gh api repos/mmabdpr/mpmc-queue-lean/immutable-releases --jq .enabled
+```
+
+The release workflow cannot enable this setting.
+
 ## Prepare
 
 1. On a `dev/<topic>` branch, update the version in `MODULE.bazel`,
    `lakefile.toml`, `bindings/rust/Cargo.toml`,
-   `bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj`, and `CHANGELOG.md`.
+   `bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj`,
+   `bindings/csharp/BUILD.bazel`, and `CHANGELOG.md`.
 2. Run `cargo check --manifest-path bindings/rust/Cargo.toml --all-targets` to
    refresh `bindings/rust/Cargo.lock`, then commit the manifests and lockfile
    together.
@@ -49,6 +62,10 @@ assets to verify their bytes, and publishes the release.
 - `SHA256SUMS`: checksums for both archives.
 
 ## Rust crate
+
+Publish the crate only after the GitHub release for the same tagged commit is
+green. Do not publish to crates.io from a development branch or before the
+release workflow has verified the tag.
 
 The source archive contains the crate under `bindings/rust/`, plus the shared C
 sources under `bindings/c/`. Use the staging script; plain `cargo package` in

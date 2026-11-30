@@ -98,8 +98,9 @@ tools/pack_csharp.sh
 tools/package_smoke.sh
 ```
 
-`pack_csharp.sh` builds the production shared library with Bazel, places it
-under `runtimes/<rid>/native`, and packs `Mpmc.Lean`. `package_smoke.sh`
+`pack_csharp.sh` builds the managed assembly and production shared library
+with Bazel, places the native library under `runtimes/<rid>/native`, and packs
+`Mpmc.Lean` through a packaging-only project. `package_smoke.sh`
 restores the package in a clean consumer and runs it without a path override.
 
 ## Related

@@ -177,23 +177,34 @@ jobs:
       - name: Public header warnings
         run: |
           extra='${{ matrix.arch_flags }}'
+          case "$(uname -m)" in
+            x86_64|amd64) extra="$extra -mcx16" ;;
+          esac
+          # shellcheck disable=SC2086
           "$CC" -std=c11 $extra -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -c tests/consumer/main.c -o /dev/null
+          # shellcheck disable=SC2086
           "$CXX" -std=c++17 $extra -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -c tests/consumer/main.cpp -o /dev/null
 
       - name: Atomic backend audit
         run: |
-          if ! tools/check_shm_atomics.sh "$CC" "$PWD" "${{ matrix.arch_flags }}"; then
-            status=$?
-            if [ "$status" -ne 77 ]; then exit "$status"; fi
+          set +e
+          tools/check_shm_atomics.sh "$CC" "$PWD" "${{ matrix.arch_flags }}"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ] && [ "$status" -ne 77 ]; then
+            exit "$status"
           fi
 
       - name: Install and consumers
         run: |
+          if ! command -v pkg-config >/dev/null; then
+            if [ "$RUNNER_OS" = 'macOS' ]; then brew install pkgconf; fi
+          fi
           rm -rf stage
-          tools/install.sh "$PWD/stage"
+          MPMC_BAZEL_ARGS="-c opt ${{ matrix.config }}" tools/install.sh "$PWD/stage"
           cmake -S tests/consumer -B build-consumer \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$CC" \

@@ -48,9 +48,9 @@ the same sysctl workaround as the previous build.
 
 ## Non-LSE arm64
 
-The baseline configuration runs the functional shared-memory tests under QEMU
-Cortex-A72 in the release evidence workflow. That evidence is functional only:
-it does not prove lock-freedom or real-hardware progress. The LSE fail-closed
+Local baseline validation has used QEMU Cortex-A72. That evidence is
+functional only and is not part of the CI matrix; it does not prove
+lock-freedom or real-hardware progress. The LSE fail-closed
 test builds the real translation units with an LSE target and forces the
 runtime capability query false, so it runs on ordinary LSE-capable CI hosts.
 

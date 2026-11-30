@@ -45,8 +45,9 @@ A send is either a copy (`send`) or a reservation:
 
 A receive returns a message token. The consumer may read it in place and must
 release it exactly once; a copy-out receive copies the bytes and releases the
-slot. Tokens are linear: using a stale, wrong-owner, or out-of-range token is
-rejected with `INVALID` rather than corrupting the queue.
+slot. A wrong-owner or out-of-range token is rejected with `INVALID`. A stale
+in-range token cannot be authenticated, so exactly-once disposition is a
+caller precondition.
 
 Closing a handle with an outstanding token abandons the token: it must never
 be used again and its slot leaks for that generation. C++ and C# add stricter
@@ -61,8 +62,8 @@ serializes create/remove/recover; the live record names the mapping and its
 creator.
 
 - `remove` retires the name. A live holder keeps its mapping until it closes;
-  new connects fail with `REMOVED`. The last close or a later connect finishes
-  the cleanup.
+  new connects fail with `BUSY` while a retired holder remains. The last close
+  or a later connect finishes the cleanup.
 - `recover` is for a crashed creator. It completes or rolls back a partial
   prefix according to the witness and the live record. It is not a retry loop
   and is not safe to use while a conforming peer is still live.

@@ -9,8 +9,16 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-work="${MPMC_RUST_STAGE:-$(mktemp -d "${TMPDIR:-/tmp}/mpmc-rust.XXXXXX")}"
 keep="${MPMC_RUST_KEEP_STAGE:-0}"
+if [[ -n "${MPMC_RUST_STAGE:-}" ]]; then
+  work="$MPMC_RUST_STAGE"
+  if [[ -e "$work" ]]; then
+    echo "package_rust: refusing to remove existing MPMC_RUST_STAGE: $work" >&2
+    exit 2
+  fi
+else
+  work="$(mktemp -d "${TMPDIR:-/tmp}/mpmc-rust.XXXXXX")"
+fi
 
 cleanup() {
   if [[ "$keep" != "1" ]]; then
@@ -19,7 +27,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-rm -rf "$work"
 mkdir -p "$work/crate/native" "$work/crate/src" "$work/crate/tests"
 cp "$root/bindings/rust/Cargo.toml" "$root/bindings/rust/Cargo.lock" \
   "$root/bindings/rust/build.rs" "$work/crate/"

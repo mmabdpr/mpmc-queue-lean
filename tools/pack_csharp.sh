@@ -34,13 +34,13 @@ if [[ -z "$version" ]]; then
 fi
 
 cd "$root"
-bazel build "${bazel_args[@]}" //bindings/c:mpmc_shared //bindings/csharp:Mpmc.Lean
+bazel build ${bazel_args[@]+"${bazel_args[@]}"} //bindings/c:mpmc_shared //bindings/csharp:Mpmc.Lean
 native=""
 while IFS= read -r file; do
   case "$file" in
     */libmpmc_shared.so|*/libmpmc_shared.dylib) native="$root/$file" ;;
   esac
-done < <(bazel cquery "${bazel_args[@]}" --output=files //bindings/c:mpmc_shared)
+done < <(bazel cquery ${bazel_args[@]+"${bazel_args[@]}"} --output=files //bindings/c:mpmc_shared)
 
 if [[ -z "$native" || ! -f "$native" ]]; then
   echo "pack: could not find the Bazel shared library" >&2
@@ -54,7 +54,7 @@ while IFS= read -r file; do
     */Mpmc.Lean.dll) managed="$root/$file" ;;
     */Mpmc.Lean.xml) managed_xml="$root/$file" ;;
   esac
-done < <(bazel cquery "${bazel_args[@]}" --output=files //bindings/csharp:Mpmc.Lean)
+done < <(bazel cquery ${bazel_args[@]+"${bazel_args[@]}"} --output=files //bindings/csharp:Mpmc.Lean)
 
 if [[ -z "$managed" || ! -f "$managed" ]]; then
   echo "pack: could not find the Bazel-built Mpmc.Lean.dll" >&2

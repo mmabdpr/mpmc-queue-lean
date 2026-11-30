@@ -18,7 +18,11 @@ _HDRS = glob([
 
 _SONAME_LINKOPTS = select({
     "@platforms//os:linux": ["-Wl,-soname,libmpmc.so.1"],
-    "@platforms//os:macos": ["-Wl,-install_name,@rpath/libmpmc.1.dylib"],
+    "@platforms//os:macos": [
+        "-Wl,-install_name,@rpath/libmpmc.1.dylib",
+        "-Wl,-compatibility_version,1.0.0",
+        "-Wl,-current_version,0.1.1",
+    ],
     "//conditions:default": [],
 })
 

@@ -139,9 +139,9 @@ Slots are a power of two in `[2, 2^24]`, slot size `[1, 1 GiB]`, the mapping at 
 
 `connect` validates the name before C: empty, over 200 bytes, or embedded NUL throws
 `invalid_name`; C also rejects `/` and the exact names `.` and `..`. `error::what()` is
-`strerror(code)` and `code()` returns the status. `remove` returns `not_found` when no
-object exists; `recover` handles only a pre-prefix creator death and never removes an
-authenticated generation.
+`strerror(code)` and `code()` returns the status; `to_status` and `to_c_status` convert
+between the C and C++ enums. `remove` returns `not_found` when no object exists; `recover`
+handles only a pre-prefix creator death and never removes an authenticated generation.
 
 `try_send` copies once; `(NULL, 0)` is valid empty and `NULL` with nonzero length is
 `invalid`. `try_recv` returns `empty` and leaves `out` untouched when nothing is
@@ -160,10 +160,9 @@ may move the wrapper; the reservation stays bound to the original handle.
 outlive operations and destruction requires quiescence. Moving or destroying the wrapper
 must not race with another thread.
 
-`mpmc::shm` adds no lock. Concurrent hot-path calls on a stable channel follow the C
-contract; each `message` is single-threaded. A message holds the stable C handle, so moving
-the wrapper is fine but destroying it is not; no operation may run concurrently with move
-or destruction.
+`mpmc::shm` adds no lock and no thread-safety beyond the C handle. Each `message` is
+single-threaded. A message holds the stable C handle, so moving the wrapper is fine but
+destroying it is not; no operation may run concurrently with move or destruction.
 
 Close-while-held: an atomic live-message counter, allocated on connect and shared by
 received messages, aborts with a diagnostic if the channel is destroyed with a live
@@ -207,7 +206,7 @@ propagates callback exceptions), and the `noexcept` accessors, `remove`, and `re
 | `too_large`, `exhausted` | Payload exceeds `slot_size`; per-queue horizon reached (unreachable in practice). |
 | `removed`, `not_found` | Retirement observed; no object exists for the name. |
 | `corrupt`, `mismatch`, `version_mismatch` | Inconsistent state; different geometry/identity; incompatible version or ABI. |
-| `forked`, `unsupported` | Handle/token inherited across `fork`; lock-free 16-byte atomics unavailable. |
+| `forked`, `unsupported` | Handle/token inherited across `fork`; atomic backend or platform feature unavailable. |
 | `invalid`, `invalid_name`, `invalid_config`, `trust_not_declared` | Bad argument, name, geometry, or undeclared trust. |
 | `permission`, `name_collision` | Wrong owner or mode; hashed name belongs to another scope. |
 | `timeout`, `busy`, `io`, `no_space` | Lock wait timed out; holder busy; I/O or mapping failure; backing store full. |

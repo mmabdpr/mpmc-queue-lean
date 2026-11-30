@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import io
 import re
@@ -174,6 +175,20 @@ def _changelog_section(changelog: str, version: str) -> str:
     return body
 
 
+def _bazel_csharp_versions(build: str) -> list[str]:
+    matches = re.findall(
+        r'^[ \t]*version[ \t]*=[ \t]*"(\d+\.\d+\.[0-9]+)"',
+        build,
+        re.MULTILINE,
+    )
+    if len(matches) != 2:
+        raise ReleaseError(
+            "bindings/csharp/BUILD.bazel must contain the version for both "
+            "Mpmc.Lean library targets"
+        )
+    return matches
+
+
 def _csharp_version(project: str) -> str:
     matches = re.findall(
         r"<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>",
@@ -216,6 +231,15 @@ def validate_tag(tag: str) -> tuple[str, str]:
         raise ReleaseError(
             f"C# package version is {csharp_version}, expected {version}"
         )
+    build_versions = _bazel_csharp_versions(
+        _commit_file(commit, "bindings/csharp/BUILD.bazel")
+    )
+    for build_version in build_versions:
+        if build_version != version:
+            raise ReleaseError(
+                "bindings/csharp/BUILD.bazel version is "
+                f"{build_version}, expected {version}"
+            )
     _changelog_section(_commit_file(commit, "CHANGELOG.md"), version)
     return version, commit
 
@@ -347,8 +371,29 @@ def _headers_archive(commit: str, output: Path, prefix: str) -> None:
             shutil.rmtree(staging / "bindings")
         for path in HEADER_PATHS:
             _extract_git(commit, path, staging)
-        with tarfile.open(output, "w:gz") as archive:
-            archive.add(staging, arcname=prefix)
+        def normalize(info: tarfile.TarInfo) -> tarfile.TarInfo:
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            info.mtime = 0
+            info.mode = 0o755 if info.isdir() else 0o644
+            return info
+
+        with output.open("wb") as raw:
+            with gzip.GzipFile(
+                filename="", mode="wb", fileobj=raw, mtime=0
+            ) as compressed:
+                with tarfile.open(
+                    fileobj=compressed,
+                    mode="w",
+                    format=tarfile.USTAR_FORMAT,
+                ) as archive:
+                    archive.add(
+                        staging,
+                        arcname=prefix,
+                        filter=normalize,
+                    )
 
 
 def _run_bytes(command: list[str]) -> bytes:

@@ -38,8 +38,8 @@ not lock-free.
 - Supported package RIDs: `linux-x64`, `linux-arm64`, `osx-arm64`.
 - Native assets live under `runtimes/<rid>/native/libmpmc.{so,dylib}` and are
   resolved by the package loader. `MPMC_LIBRARY_PATH` overrides the search for
-  local development; a relative value is resolved against the working
-  directory.
+  local development and must be absolute; the Bazel examples resolve their
+  runfile path before first use.
 - The library is marked AOT-compatible; the state machine and P/Invoke
   marshalling remain audited rather than proved.
 - Test-only native hooks and managed seams are compiled only for the test

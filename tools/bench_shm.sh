@@ -54,7 +54,7 @@ if [[ -n "$NATS_ARCH" ]]; then
 fi
 
 CLANGXX="${CLANGXX:-clang++}"
-CXXFLAGS_COMMON=(-O3 -std=c++17 -Wall -Wextra -I "$ROOT/include")
+CXXFLAGS_COMMON=(-O3 -std=c++17 -Wall -Wextra -I "$ROOT/bindings/c/include")
 
 log() { printf '%s\n' "$*" | tee -a "$OUT/run.log" >&2; }
 

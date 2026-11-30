@@ -918,8 +918,9 @@ by status-mapping tests only.
 
 ### 5.1 Managed tests
 
-Use xUnit 2.9.3 / Microsoft.NET.Test.Sdk 17.14.1 (available in the local cache)
-with `TreatWarningsAsErrors` and CS8509 as an error.
+Use the Bazel `csharp_nunit_test` target (NUnitLite) with
+`TreatWarningsAsErrors` and CS8509 as an error. The MSBuild project keeps
+NUnit/`Microsoft.NET.Test.Sdk` references only for IDE use.
 
 Queue tests:
 

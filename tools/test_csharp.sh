@@ -31,10 +31,10 @@ if [[ -z "${MPMC_EXPECT_ATOMIC_ABI:-}" ]]; then
     Darwin:arm64) MPMC_EXPECT_ATOMIC_ABI=4 ;;
     Linux:x86_64|Linux:amd64) MPMC_EXPECT_ATOMIC_ABI=2 ;;
     Linux:aarch64|Linux:arm64)
-      if [[ "$arch_flags" == *"armv8-a"* && "$arch_flags" != *"armv8.1"* ]]; then
-        MPMC_EXPECT_ATOMIC_ABI=8
-      else
+      if [[ "$arch_flags" == *"armv8.1"* ]]; then
         MPMC_EXPECT_ATOMIC_ABI=4
+      else
+        MPMC_EXPECT_ATOMIC_ABI=8
       fi
       ;;
   esac
@@ -44,7 +44,7 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 
 cd "$root"
-bazel test "${bazel_args[@]}" \
+bazel test ${bazel_args[@]+"${bazel_args[@]}"} \
   --test_output=errors \
   --test_env=MPMC_EXPECT_ATOMIC_ABI="${MPMC_EXPECT_ATOMIC_ABI:-}" \
   //bindings/csharp:Mpmc.Lean.Tests

@@ -24,18 +24,19 @@ if [[ -n "$arch_flags" ]]; then
 fi
 
 cd "$root"
-bazel build "${bazel_args[@]}" //bindings/c:mpmc_shared
+bazel build -c opt ${bazel_args[@]+"${bazel_args[@]}"} //bindings/c:mpmc_shared
 native=""
 while IFS= read -r file; do
   case "$file" in
     */libmpmc_shared.so|*/libmpmc_shared.dylib) native="$root/$file" ;;
   esac
-done < <(bazel cquery "${bazel_args[@]}" --output=files //bindings/c:mpmc_shared)
+done < <(bazel cquery -c opt ${bazel_args[@]+"${bazel_args[@]}"} --output=files //bindings/c:mpmc_shared)
 if [[ -z "$native" || ! -f "$native" ]]; then
   echo "benchmark native library missing" >&2
   exit 1
 fi
 
+export MPMC_LIBRARY_PATH="$native"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 "${DOTNET:-dotnet}" build "$root/bench/csharp/Mpmc.Lean.Benchmarks.csproj" -c Release -warnaserror

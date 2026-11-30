@@ -17,7 +17,7 @@ if [[ -n "${MPMC_BAZEL_ARGS:-}" ]]; then
 fi
 
 cd "$root"
-bazel build "${bazel_args[@]}" //bindings/c:mpmc //bindings/c:mpmc_shared
+bazel build ${bazel_args[@]+"${bazel_args[@]}"} //bindings/c:mpmc //bindings/c:mpmc_shared
 
 static=""
 shared=""
@@ -27,8 +27,8 @@ while IFS= read -r file; do
     */libmpmc_shared.so|*/libmpmc_shared.dylib) shared="$root/$file" ;;
   esac
 done < <(
-  bazel cquery "${bazel_args[@]}" --output=files //bindings/c:mpmc
-  bazel cquery "${bazel_args[@]}" --output=files //bindings/c:mpmc_shared
+  bazel cquery ${bazel_args[@]+"${bazel_args[@]}"} --output=files //bindings/c:mpmc
+  bazel cquery ${bazel_args[@]+"${bazel_args[@]}"} --output=files //bindings/c:mpmc_shared
 )
 
 if [[ -z "$static" || ! -f "$static" ]]; then
@@ -85,8 +85,10 @@ case "$machine" in
     cmake_compile=""
     ;;
 esac
+cmake_link="Threads::Threads"
 if [[ "$(uname -s)" == "Linux" && "$machine" == "x86_64" ]]; then
   pc_libs="$pc_libs -latomic"
+  cmake_link="Threads::Threads;atomic"
 fi
 
 cat > "$prefix/lib/pkgconfig/mpmc.pc" <<EOF
@@ -113,7 +115,7 @@ if(NOT TARGET mpmc::mpmc)
   set_target_properties(mpmc::mpmc PROPERTIES
     IMPORTED_LOCATION "\${CMAKE_CURRENT_LIST_DIR}/../../../lib/libmpmc.a"
     INTERFACE_INCLUDE_DIRECTORIES "\${CMAKE_CURRENT_LIST_DIR}/../../../include"
-    INTERFACE_LINK_LIBRARIES "Threads::Threads"
+    INTERFACE_LINK_LIBRARIES "$cmake_link"
     INTERFACE_COMPILE_FEATURES "cxx_std_17"
     INTERFACE_COMPILE_OPTIONS "$cmake_compile")
 endif()

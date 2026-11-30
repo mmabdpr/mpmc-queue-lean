@@ -50,8 +50,9 @@ library beside the application, then the same two beside the managed assembly.
 There is no platform-default or working-directory fallback. A missing asset
 throws `DllNotFoundException` naming the RID and searched paths.
 
-The project is `IsAotCompatible` and source-generated `LibraryImport` avoids
-reflection marshalling; AOT and single-file publish still need the native sidecar.
+The binding uses source-generated `LibraryImport` and no reflection marshalling.
+AOT and single-file publish still need the native sidecar and are not covered by
+a publish test.
 Test-only seams exist only in `:Mpmc.Lean.Testing`, never in production packages.
 
 ## Quick start
@@ -107,7 +108,7 @@ UTF-16 is rejected, so aliases cannot form. Peers must use the same name and
 geometry; mapping-size/platform checks surface as `Mismatch` or `NoSpace`.
 
 `Remove(name)` retires the name: holders keep their mappings until close, while
-new connects fail with `Removed`. `Recover` recovers a pre-prefix creator death;
+new connects fail with `Busy` while a retired holder remains. `Recover` recovers a pre-prefix creator death;
 it is not a retry loop and is not safe while a conforming peer is live. Both
 return `ShmStatus` and preserve `NotFound`; bad names return `InvalidName`.
 
@@ -182,7 +183,8 @@ acquiring a lease. Each admitted operation or callback takes one
 `DangerousAddRef`/`DangerousRelease` pair, released in `finally`, with
 `GC.KeepAlive` keeping the handle reachable while a raw pointer is in flight. A
 lease keeps the allocation or mapping alive but does not admit new operations;
-the CLR defers `ReleaseHandle` until the last lease exits, so `Dispose` never waits.
+the CLR defers `ReleaseHandle` until the last lease exits. `Dispose` does not
+wait for active leases; with no lease it may run native cleanup synchronously.
 
 A retained session with no operation in flight does not keep the mapping alive.
 A token held across channel disposal is abandoned unless cleanup is triggered

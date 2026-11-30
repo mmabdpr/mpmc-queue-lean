@@ -71,12 +71,16 @@ public sealed class NativeContractTests
         {
             return 1UL << 1;
         }
-        if (OperatingSystem.IsMacOS() ||
-            (OperatingSystem.IsLinux() &&
-             RuntimeInformation.ProcessArchitecture == Architecture.Arm64))
+        if (OperatingSystem.IsMacOS())
         {
-            // The default source build uses the shipped LSE arm64 backend.
             return 1UL << 2;
+        }
+        if (OperatingSystem.IsLinux() &&
+            RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+        {
+            // Bazel's default Linux arm64 target is baseline; the LSE CI row
+            // sets MPMC_EXPECT_ATOMIC_ABI explicitly.
+            return 1UL << 3;
         }
         return null;
     }

@@ -77,11 +77,8 @@ internal static class NativeLibraryLoader
         {
             if (!Path.IsPathFullyQualified(explicitPath))
             {
-                // Bazel runfiles and other launchers commonly provide a path
-                // relative to the working directory.  Resolve it once so the
-                // native loader and child processes see the same absolute
-                // path; a missing file is still reported below.
-                explicitPath = Path.GetFullPath(explicitPath);
+                throw new DllNotFoundException(
+                    "MPMC_LIBRARY_PATH must be an absolute path");
             }
             if (!File.Exists(explicitPath))
             {
