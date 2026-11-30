@@ -12,3 +12,21 @@ cc_library(
     testonly = True,
     deps = ["//bindings/c:mpmc_header_only"],
 )
+
+cc_library(
+    name = "util",
+    hdrs = ["test_util.h"],
+    includes = ["."],
+    testonly = True,
+)
+
+cc_library(
+    name = "shm_util",
+    hdrs = ["test_shm_util.h"],
+    includes = ["."],
+    testonly = True,
+    deps = [
+        ":util",
+        "//bindings/c:mpmc_header_only",
+    ],
+)

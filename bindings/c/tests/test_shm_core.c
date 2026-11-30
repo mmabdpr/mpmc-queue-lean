@@ -22,6 +22,7 @@
 #include "mpmc/shm.h"
 
 #include "shm_test_hooks.h"
+#include "test_shm_util.h"
 
 #include <fcntl.h>
 #include <errno.h>
@@ -34,34 +35,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static int failures = 0;
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
-
-static void make_name(char *out, size_t cap, const char *suffix) {
-  (void)snprintf(out, cap, "shm-core-%ld-%s", (long)getpid(), suffix);
-}
-
-static mpmc_shm_config make_config(uint64_t slots, uint64_t slot_size) {
-  mpmc_shm_config cfg;
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.size = (uint32_t)sizeof(cfg);
-  cfg.peers = MPMC_SHM_PEERS_SAME_UID;
-  cfg.slots = slots;
-  cfg.slot_size = slot_size;
-  return cfg;
-}
-
 static void test_two_mappings(void) {
   char name[64];
-  make_name(name, sizeof(name), "mappings");
-  mpmc_shm_config cfg = make_config(8, 64);
+  mpmc_test_name(name, sizeof(name), "shm-core", "mappings");
+  mpmc_shm_config cfg = mpmc_test_config(8, 64);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
@@ -112,8 +89,8 @@ static void test_two_mappings(void) {
 
 static void test_corrupt_descriptor(void) {
   char name[64];
-  make_name(name, sizeof(name), "descriptor");
-  mpmc_shm_config cfg = make_config(8, 32);
+  mpmc_test_name(name, sizeof(name), "shm-core", "descriptor");
+  mpmc_shm_config cfg = mpmc_test_config(8, 32);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);
@@ -159,8 +136,8 @@ static void test_corrupt_descriptor(void) {
 
 static void test_manual_recovery_prefix(void) {
   char name[64];
-  make_name(name, sizeof(name), "prefix");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "prefix");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
@@ -211,8 +188,8 @@ static void test_manual_recovery_prefix(void) {
 
 static void test_excl_collision(void) {
   char name[64];
-  make_name(name, sizeof(name), "collision");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "collision");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   char internal[40];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
@@ -251,8 +228,8 @@ static void test_excl_collision(void) {
 
 static void test_sidecar_lifecycle(void) {
   char name[64];
-  make_name(name, sizeof(name), "sidecar");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "sidecar");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);
@@ -296,9 +273,11 @@ static void test_sidecar_lifecycle(void) {
 static void test_crash_reclaim_and_remove(void) {
   char reclaim_name[64];
   char remove_name[64];
-  make_name(reclaim_name, sizeof(reclaim_name), "crash-reclaim");
-  make_name(remove_name, sizeof(remove_name), "crash-remove");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(reclaim_name, sizeof(reclaim_name), "shm-core",
+                 "crash-reclaim");
+  mpmc_test_name(remove_name, sizeof(remove_name), "shm-core",
+                 "crash-remove");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
 
   for (unsigned phase = 0; phase < 2; ++phase) {
     const char *name = phase == 0 ? reclaim_name : remove_name;
@@ -360,8 +339,8 @@ static void test_crash_reclaim_and_remove(void) {
 
 static void test_live_record_replacement(void) {
   char name[64];
-  make_name(name, sizeof(name), "live-replaced");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "live-replaced");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);
@@ -446,8 +425,8 @@ static int object_exists(const char *internal) {
  * A forged/foreign/missing witness leaves the object untouched. */
 static void test_recovery_requires_bound_witness(void) {
   char name[64];
-  make_name(name, sizeof(name), "recover-witness");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "recover-witness");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   char internal[40];
   char dir[4096];
   char lock_path[4200];
@@ -514,7 +493,7 @@ static void test_creator_crash_points(void) {
       {MPMC_SHM_TEST_CRASH_AFTER_FREE_QUEUE_SEED, 0},
       {MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC, 0},
   };
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
 
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     char name[96];
@@ -607,8 +586,8 @@ static void test_creator_crash_points(void) {
  */
 static void test_live_replaced_new_generation(void) {
   char name[64];
-  make_name(name, sizeof(name), "live-newgen");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "live-newgen");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch1 != NULL);
@@ -703,8 +682,8 @@ static void test_live_replaced_new_generation(void) {
 
 static void test_excl_eexist_hook(void) {
   char name[64];
-  make_name(name, sizeof(name), "eexist-hook");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "eexist-hook");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   mpmc_shm_status err = MPMC_SHM_OK;
   char internal[40];
   char dir[4096];
@@ -768,8 +747,8 @@ static void test_excl_eexist_hook(void) {
 
 static void test_allocation_rollback(void) {
   char name[64];
-  make_name(name, sizeof(name), "alloc-rollback");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-core", "alloc-rollback");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   mpmc_shm_status err = MPMC_SHM_OK;
   char internal[40];
   char dir[4096];
@@ -808,8 +787,8 @@ static void test_allocation_rollback(void) {
 
 static void test_abi_gate(void) {
   char name[64];
-  make_name(name, sizeof(name), "abi");
-  mpmc_shm_config cfg = make_config(4, 64);
+  mpmc_test_name(name, sizeof(name), "shm-core", "abi");
+  mpmc_shm_config cfg = mpmc_test_config(4, 64);
   mpmc_shm_status err = MPMC_SHM_OK;
 
   /* The kernel ABI is a versioned 32-bit truncation; the atomic ABI is a

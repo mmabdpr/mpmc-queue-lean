@@ -48,7 +48,7 @@
 
 use std::ffi::CString;
 use std::fmt;
-use std::os::raw::{c_int, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -447,23 +447,7 @@ impl Channel {
     /// [`RemoveError::InvalidName`] and mapped C failures such as an
     /// unauthenticated object or lock timeout.
     pub fn remove(name: &str) -> Result<(), RemoveError> {
-        if !valid_name(name) {
-            return Err(RemoveError::InvalidName);
-        }
-        let c_name = CString::new(name).map_err(|_| RemoveError::InvalidName)?;
-        let mut status: c_int = ffi::status::OK;
-        // SAFETY: `c_name` is a NUL-terminated owned string and `status` is a
-        // valid out-parameter.  The call does not retain either pointer.
-        let returned = unsafe { ffi::mpmc_shm_remove(c_name.as_ptr(), &mut status) };
-        let status = if returned == ffi::status::OK {
-            status
-        } else {
-            returned
-        };
-        match status {
-            ffi::status::OK | ffi::status::NOT_FOUND => Ok(()),
-            other => Err(remove_error(other)),
-        }
+        name_op(name, ffi::mpmc_shm_remove)
     }
 
     /// Recovers a creator that died after writing the recovery witness but
@@ -477,23 +461,7 @@ impl Channel {
     /// [`RemoveError`] for an invalid name, a live creator/holder, a replaced
     /// sidecar, or a corrupt object.
     pub fn recover(name: &str) -> Result<(), RemoveError> {
-        if !valid_name(name) {
-            return Err(RemoveError::InvalidName);
-        }
-        let c_name = CString::new(name).map_err(|_| RemoveError::InvalidName)?;
-        let mut status: c_int = ffi::status::OK;
-        // SAFETY: `c_name` is a NUL-terminated owned string and `status` is a
-        // valid out-parameter.  The call does not retain either pointer.
-        let returned = unsafe { ffi::mpmc_shm_recover(c_name.as_ptr(), &mut status) };
-        let status = if returned == ffi::status::OK {
-            status
-        } else {
-            returned
-        };
-        match status {
-            ffi::status::OK | ffi::status::NOT_FOUND => Ok(()),
-            other => Err(remove_error(other)),
-        }
+        name_op(name, ffi::mpmc_shm_recover)
     }
 
     /// Returns the fixed number of slots.
@@ -808,6 +776,29 @@ fn align_up(value: u64, align: u64) -> Option<u64> {
         Some(value)
     } else {
         value.checked_add(align - remainder)
+    }
+}
+
+fn name_op(
+    name: &str,
+    op: unsafe extern "C" fn(*const c_char, *mut c_int) -> c_int,
+) -> Result<(), RemoveError> {
+    if !valid_name(name) {
+        return Err(RemoveError::InvalidName);
+    }
+    let c_name = CString::new(name).map_err(|_| RemoveError::InvalidName)?;
+    let mut status: c_int = ffi::status::OK;
+    // SAFETY: `c_name` is a NUL-terminated owned string and `status` is a
+    // valid out-parameter. The call does not retain either pointer.
+    let returned = unsafe { op(c_name.as_ptr(), &mut status) };
+    let status = if returned == ffi::status::OK {
+        status
+    } else {
+        returned
+    };
+    match status {
+        ffi::status::OK | ffi::status::NOT_FOUND => Ok(()),
+        other => Err(remove_error(other)),
     }
 }
 

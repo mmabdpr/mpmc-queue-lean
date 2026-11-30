@@ -2226,81 +2226,59 @@ theorem initial_inv' {slotSize dataLimit freeLimit : Nat} :
 
 /-! ## Ticket linearity -/
 
+/-- Removing one key from a duplicate-free projected list removes exactly
+one element. -/
+private theorem filter_length_of_nodup_map {α β : Type} [DecidableEq β]
+    (l : List α) (f : α → β) (a : α)
+    (h : (l.map f).Nodup) (ha : a ∈ l) :
+    (l.filter (fun x => f x ≠ f a)).length + 1 = l.length := by
+  induction l with
+  | nil => cases ha
+  | cons x xs ih =>
+      rw [List.map_cons, List.nodup_cons] at h
+      by_cases hsame : f x = f a
+      · have hnot : f a ∉ List.map f xs := by
+          simpa [hsame] using h.1
+        have hfilter : (xs.filter (fun y => f y ≠ f a)) = xs := by
+          rw [List.filter_eq_self]
+          intro y hy
+          by_cases hyr : f y = f a
+          · exact absurd (by rw [List.mem_map]; exact ⟨y, hy, hyr⟩) hnot
+          · simp [hyr]
+        have hdrop : ((x :: xs).filter (fun y => f y ≠ f a)) =
+            xs.filter (fun y => f y ≠ f a) := by
+          rw [List.filter_cons_of_neg]
+          simp [hsame]
+        rw [hdrop, hfilter]
+        simp
+      · have ha_xs : a ∈ xs := by
+          rcases List.mem_cons.mp ha with rfl | hmem
+          · exact absurd rfl hsame
+          · exact hmem
+        have hkeep : ((x :: xs).filter (fun y => f y ≠ f a)) =
+            x :: xs.filter (fun y => f y ≠ f a) := by
+          rw [List.filter_cons_of_pos]
+          simp [hsame]
+        rw [hkeep]
+        simp only [List.length_cons]
+        have := ih h.2 ha_xs
+        omega
+
 /-- Removing one reservation id from a duplicate-free reservation list
 removes exactly one element. -/
 theorem reservation_filter_length {l : List (Reservation Owner slots)}
     {r : Reservation Owner slots}
     (h : (l.map Reservation.slot).Nodup) (hr : r ∈ l) :
-    (l.filter (fun r' => r'.slot ≠ r.slot)).length + 1 = l.length := by
-  induction l with
-  | nil => cases hr
-  | cons a as ih =>
-      rw [List.map_cons, List.nodup_cons] at h
-      by_cases hsame : a.slot = r.slot
-      · have hnot : r.slot ∉ List.map Reservation.slot as := by
-          simpa [hsame] using h.1
-        have hfilter : (as.filter (fun r' => r'.slot ≠ r.slot)) = as := by
-          rw [List.filter_eq_self]
-          intro x hx
-          by_cases hxr : x.slot = r.slot
-          · exact absurd (by rw [List.mem_map]; exact ⟨x, hx, hxr⟩) hnot
-          · simp [hxr]
-        have hdrop : ((a :: as).filter (fun r' => r'.slot ≠ r.slot)) =
-            as.filter (fun r' => r'.slot ≠ r.slot) := by
-          rw [List.filter_cons_of_neg]
-          simp [hsame]
-        rw [hdrop, hfilter]
-        simp
-      · have hr_as : r ∈ as := by
-          rcases List.mem_cons.mp hr with rfl | hmem
-          · exact absurd rfl hsame
-          · exact hmem
-        have hkeep : ((a :: as).filter (fun r' => r'.slot ≠ r.slot)) =
-            a :: as.filter (fun r' => r'.slot ≠ r.slot) := by
-          rw [List.filter_cons_of_pos]
-          simp [hsame]
-        rw [hkeep]
-        simp only [List.length_cons]
-        have := ih h.2 hr_as
-        omega
+    (l.filter (fun r' => r'.slot ≠ r.slot)).length + 1 = l.length :=
+  filter_length_of_nodup_map l Reservation.slot r h hr
 
 /-- Removing one message id from a duplicate-free message list removes
 exactly one element. -/
 theorem message_filter_length {l : List (Message Owner slots)}
     {m : Message Owner slots}
     (h : (l.map Message.slot).Nodup) (hm : m ∈ l) :
-    (l.filter (fun m' => m'.slot ≠ m.slot)).length + 1 = l.length := by
-  induction l with
-  | nil => cases hm
-  | cons a as ih =>
-      rw [List.map_cons, List.nodup_cons] at h
-      by_cases hsame : a.slot = m.slot
-      · have hnot : m.slot ∉ List.map Message.slot as := by
-          simpa [hsame] using h.1
-        have hfilter : (as.filter (fun m' => m'.slot ≠ m.slot)) = as := by
-          rw [List.filter_eq_self]
-          intro x hx
-          by_cases hxm : x.slot = m.slot
-          · exact absurd (by rw [List.mem_map]; exact ⟨x, hx, hxm⟩) hnot
-          · simp [hxm]
-        have hdrop : ((a :: as).filter (fun m' => m'.slot ≠ m.slot)) =
-            as.filter (fun m' => m'.slot ≠ m.slot) := by
-          rw [List.filter_cons_of_neg]
-          simp [hsame]
-        rw [hdrop, hfilter]
-        simp
-      · have hm_as : m ∈ as := by
-          rcases List.mem_cons.mp hm with rfl | hmem
-          · exact absurd rfl hsame
-          · exact hmem
-        have hkeep : ((a :: as).filter (fun m' => m'.slot ≠ m.slot)) =
-            a :: as.filter (fun m' => m'.slot ≠ m.slot) := by
-          rw [List.filter_cons_of_pos]
-          simp [hsame]
-        rw [hkeep]
-        simp only [List.length_cons]
-        have := ih h.2 hm_as
-        omega
+    (l.filter (fun m' => m'.slot ≠ m.slot)).length + 1 = l.length :=
+  filter_length_of_nodup_map l Message.slot m h hm
 
 /-- `reserve` creates exactly one live ticket. -/
 theorem reserve_ticket_created {slotSize dataLimit freeLimit : Nat}

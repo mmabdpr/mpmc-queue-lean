@@ -31,6 +31,7 @@
 #include "mpmc/shm.h"
 
 #include "shm_test_hooks.h"
+#include "test_shm_util.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -49,16 +50,6 @@
 
 #define STRESS_CHILDREN 32
 #define STRESS_DEFAULT_ITERS 8
-
-static int failures = 0;
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
 
 static int stress_iterations(void) {
   const char *value = getenv("MPMC_SHM_STRESS_ITERS");
@@ -96,16 +87,6 @@ static int count_open_fds(void) {
   }
   closedir(dir);
   return count;
-}
-
-static mpmc_shm_config make_config(void) {
-  mpmc_shm_config cfg;
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.size = (uint32_t)sizeof(cfg);
-  cfg.peers = MPMC_SHM_PEERS_SAME_UID;
-  cfg.slots = 8;
-  cfg.slot_size = 64;
-  return cfg;
 }
 
 static mpmc_shm *connect_retry(const char *name, const mpmc_shm_config *cfg,
@@ -273,7 +254,7 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
 
 int main(void) {
   (void)signal(SIGPIPE, SIG_IGN);
-  mpmc_shm_config cfg = make_config();
+  mpmc_shm_config cfg = mpmc_test_config(8, 64);
   int iterations = stress_iterations();
   int before = count_open_fds();
   CHECK(before >= 0);

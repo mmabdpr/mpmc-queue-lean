@@ -10,22 +10,14 @@
 /*
  * Header-only regression test.
  *
- * This test includes only the public header and never links the static
+ * This test includes only public C headers and never links the static
  * library; it proves that the four public functions are self-contained.
  */
 #include "mpmc.h"
 
+#include "test_util.h"
+
 #include <stdio.h>
-
-static int failures = 0;
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
 
 int main(void) {
   mpmc_queue *q = mpmc_create(4);

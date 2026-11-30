@@ -5,13 +5,18 @@ common --enable_platform_specific_config
 common --incompatible_strict_action_env
 
 # Sanitizer configurations.  They are additive to the default compiler flags.
+# Bazel's C++ link action invokes the C compiler driver, so the C++ vptr UBSan
+# runtime is unavailable. Disable only that check; ASan and the other UBSan
+# checks remain enabled.
 build:asan --copt=-fsanitize=address,undefined
 build:asan --copt=-fno-omit-frame-pointer
 build:asan --copt=-fno-sanitize-recover=undefined
+build:asan --copt=-fno-sanitize=vptr
 build:asan --linkopt=-fsanitize=address,undefined
 build:ubsan --copt=-fsanitize=undefined
 build:ubsan --copt=-fno-omit-frame-pointer
 build:ubsan --copt=-fno-sanitize-recover=undefined
+build:ubsan --copt=-fno-sanitize=vptr
 build:ubsan --linkopt=-fsanitize=undefined
 build:tsan --copt=-fsanitize=thread
 build:tsan --copt=-fno-omit-frame-pointer

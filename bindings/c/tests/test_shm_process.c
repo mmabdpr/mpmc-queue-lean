@@ -24,6 +24,8 @@
 
 #include "mpmc/shm.h"
 
+#include "test_shm_util.h"
+
 #include <errno.h>
 #include <inttypes.h>
 #include <sched.h>
@@ -33,16 +35,6 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-static int failures = 0;
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
 
 #define MESSAGE_COUNT 5000u
 #define PATTERN_BYTES 64u
@@ -63,16 +55,6 @@ static int check_message(const test_message *message, uint64_t sequence) {
   test_message expected;
   fill_message(&expected, sequence);
   return memcmp(message, &expected, sizeof(expected)) == 0;
-}
-
-static mpmc_shm_config make_config(void) {
-  mpmc_shm_config cfg;
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.size = (uint32_t)sizeof(cfg);
-  cfg.peers = MPMC_SHM_PEERS_SAME_UID;
-  cfg.slots = 8;
-  cfg.slot_size = 128;
-  return cfg;
 }
 
 static int child_consume(mpmc_shm *inherited, const char *name,
@@ -187,7 +169,7 @@ static int parent_produce(mpmc_shm *ch) {
 int main(void) {
   char name[64];
   (void)snprintf(name, sizeof(name), "shm-proc-%ld", (long)getpid());
-  mpmc_shm_config cfg = make_config();
+  mpmc_shm_config cfg = mpmc_test_config(8, 128);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   if (parent == NULL) {

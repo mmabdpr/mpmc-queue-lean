@@ -55,23 +55,20 @@ internal static class SessionWord
         }
     }
 
-    internal static bool TryFinish(ref int word, int expected, int idleOrDisposed)
+    internal static void Finish(ref int word, int expected)
     {
         while (true)
         {
             int current = Volatile.Read(ref word);
             if (State(current) != expected)
             {
-                return false;
+                return;
             }
-            int nextState = Requested(current) ? Disposed : idleOrDisposed;
-            int desired = nextState | (current & Request);
+            int next = Requested(current) ? Disposed : Idle;
+            int desired = next | (current & Request);
             if (Interlocked.CompareExchange(ref word, desired, current) == current)
             {
-#if MPMC_CSHARP_TESTING
-                TestStateChanged?.Invoke(desired);
-#endif
-                return nextState == Disposed;
+                return;
             }
         }
     }
@@ -195,7 +192,7 @@ public sealed class ReservationSession : IDisposable
                     // token; this path has not handed it out yet, so recycle
                     // it under the acquisition lease.
                     CancelTokenLeased();
-                    FinishOperation(SessionWord.Reserving);
+                    SessionWord.Finish(ref _word, SessionWord.Reserving);
                     throw new ObjectDisposedException(nameof(ReservationSession));
                 }
                 return ShmSendStatus.Ok;
@@ -531,30 +528,12 @@ public sealed class ReservationSession : IDisposable
 
     private void FinishDisposition(int expected)
     {
-        FinishOperation(expected);
+        SessionWord.Finish(ref _word, expected);
     }
 
     private void FinishWithoutToken()
     {
-        FinishOperation(SessionWord.Reserving);
-    }
-
-    private void FinishOperation(int expected)
-    {
-        while (true)
-        {
-            int current = Volatile.Read(ref _word);
-            if (SessionWord.State(current) != expected)
-            {
-                return;
-            }
-            int next = SessionWord.Requested(current) ? SessionWord.Disposed : SessionWord.Idle;
-            int desired = next | (current & SessionWord.Request);
-            if (Interlocked.CompareExchange(ref _word, desired, current) == current)
-            {
-                return;
-            }
-        }
+        SessionWord.Finish(ref _word, SessionWord.Reserving);
     }
 
     private void FinishDisposed()
@@ -670,7 +649,7 @@ public sealed class ReceiveSession : IDisposable
                 if (!SessionWord.TryPublishHeld(ref _word, SessionWord.Receiving))
                 {
                     ReleaseTokenLeased();
-                    FinishOperation(SessionWord.Receiving);
+                    SessionWord.Finish(ref _word, SessionWord.Receiving);
                     throw new ObjectDisposedException(nameof(ReceiveSession));
                 }
                 return ShmReceiveStatus.Ok;
@@ -934,30 +913,12 @@ public sealed class ReceiveSession : IDisposable
 
     private void FinishDisposition()
     {
-        FinishOperation(SessionWord.Releasing);
+        SessionWord.Finish(ref _word, SessionWord.Releasing);
     }
 
     private void FinishWithoutToken()
     {
-        FinishOperation(SessionWord.Receiving);
-    }
-
-    private void FinishOperation(int expected)
-    {
-        while (true)
-        {
-            int current = Volatile.Read(ref _word);
-            if (SessionWord.State(current) != expected)
-            {
-                return;
-            }
-            int next = SessionWord.Requested(current) ? SessionWord.Disposed : SessionWord.Idle;
-            int desired = next | (current & SessionWord.Request);
-            if (Interlocked.CompareExchange(ref _word, desired, current) == current)
-            {
-                return;
-            }
-        }
+        SessionWord.Finish(ref _word, SessionWord.Receiving);
     }
 
     private void FinishDisposed()

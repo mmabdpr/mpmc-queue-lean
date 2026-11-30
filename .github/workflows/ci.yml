@@ -96,7 +96,9 @@ jobs:
   verify_cbmc:
     name: Source verification (CBMC)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The full-domain layout/name harnesses are CPU-heavy; leave headroom for
+    # shared runners.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -157,10 +159,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Bazelisk
-        run: |
-          go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/install-bazelisk
 
       - name: Toolchain
         run: |
@@ -301,10 +300,7 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Install Bazelisk
-        run: |
-          go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/install-bazelisk
 
       - name: Bazel tests
         run: |
@@ -367,10 +363,7 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
-      - name: Install Bazelisk
-        run: |
-          go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/install-bazelisk
 
       - name: Build and test
         run: tools/test_csharp.sh
@@ -400,10 +393,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Bazelisk
-        run: |
-          go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/install-bazelisk
 
       - name: Run all examples
         run: bazel test -c opt //examples/... --test_output=errors
@@ -429,10 +419,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Bazelisk
-        run: |
-          go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/install-bazelisk
 
       - name: Sanitizer tests
         run: |

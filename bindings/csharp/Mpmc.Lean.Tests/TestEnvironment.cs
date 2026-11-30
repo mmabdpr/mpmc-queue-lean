@@ -84,6 +84,12 @@ internal static class TestEnvironment
     internal static string NewChannelName(string prefix = "cs") =>
         $"{prefix}-{Environment.ProcessId}-{Guid.NewGuid():N}";
 
+    internal static ChannelScope NewChannelScope(out string name, string prefix = "cs")
+    {
+        name = NewChannelName(prefix);
+        return new ChannelScope(name);
+    }
+
     internal static string FindRepositoryRoot()
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
@@ -96,5 +102,10 @@ internal static class TestEnvironment
             directory = directory.Parent;
         }
         return string.Empty;
+    }
+
+    internal sealed class ChannelScope(string name) : IDisposable
+    {
+        public void Dispose() => _ = ShmChannel.Remove(name);
     }
 }

@@ -21,46 +21,13 @@
 
 #include "mpmc/shm.h"
 
+#include "test_shm_util.h"
+
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-static int failures = 0;
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
-
-#define CHECK_STATUS(expr, expected)                                         \
-  do {                                                                       \
-    mpmc_shm_status status_ = (expr);                                        \
-    if (status_ != (expected)) {                                             \
-      fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d\n", __FILE__,  \
-              __LINE__, #expr, (int)status_, mpmc_shm_strerror(status_),     \
-              (int)(expected));                                              \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
-
-static void make_name(char *out, size_t cap, const char *suffix) {
-  (void)snprintf(out, cap, "shm-api-%ld-%s", (long)getpid(), suffix);
-}
-
-static mpmc_shm_config make_config(uint64_t slots, uint64_t slot_size) {
-  mpmc_shm_config cfg;
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.size = (uint32_t)sizeof(cfg);
-  cfg.slots = slots;
-  cfg.slot_size = slot_size;
-  cfg.peers = MPMC_SHM_PEERS_SAME_UID;
-  return cfg;
-}
 
 static void cleanup_name(const char *name) {
   (void)mpmc_shm_remove(name, NULL);
@@ -68,9 +35,9 @@ static void cleanup_name(const char *name) {
 
 static void test_validation(void) {
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm_config cfg = make_config(4, 64);
+  mpmc_shm_config cfg = mpmc_test_config(4, 64);
   char name[64];
-  make_name(name, sizeof(name), "validation");
+  mpmc_test_name(name, sizeof(name), "shm-api", "validation");
 
   CHECK(mpmc_shm_connect(NULL, &cfg, &err) == NULL);
   CHECK(err == MPMC_SHM_INVALID_NAME);
@@ -170,7 +137,7 @@ static void test_validation(void) {
   CHECK(err == MPMC_SHM_INVALID_NAME);
   {
     char missing[64];
-    make_name(missing, sizeof(missing), "missing");
+    mpmc_test_name(missing, sizeof(missing), "shm-api", "missing");
     CHECK(mpmc_shm_remove(missing, &err) == MPMC_SHM_NOT_FOUND);
     CHECK(err == MPMC_SHM_NOT_FOUND);
   }
@@ -186,8 +153,8 @@ static void test_validation(void) {
 
 static void test_basic_and_lifecycle(void) {
   char name[64];
-  make_name(name, sizeof(name), "basic");
-  mpmc_shm_config cfg = make_config(8, 64);
+  mpmc_test_name(name, sizeof(name), "shm-api", "basic");
+  mpmc_shm_config cfg = mpmc_test_config(8, 64);
   mpmc_shm_status err = MPMC_SHM_OK;
 
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
@@ -247,8 +214,8 @@ static void test_basic_and_lifecycle(void) {
 
 static void test_full_empty_zero_and_tokens(void) {
   char name[64];
-  make_name(name, sizeof(name), "full");
-  mpmc_shm_config cfg = make_config(4, 32);
+  mpmc_test_name(name, sizeof(name), "shm-api", "full");
+  mpmc_shm_config cfg = mpmc_test_config(4, 32);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);
@@ -363,8 +330,8 @@ static void test_full_empty_zero_and_tokens(void) {
 
 static void test_invalid_tokens(void) {
   char name[64];
-  make_name(name, sizeof(name), "tokens");
-  mpmc_shm_config cfg = make_config(4, 16);
+  mpmc_test_name(name, sizeof(name), "shm-api", "tokens");
+  mpmc_shm_config cfg = mpmc_test_config(4, 16);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
@@ -425,8 +392,8 @@ static void test_invalid_tokens(void) {
 
 static void test_wraparound(void) {
   char name[64];
-  make_name(name, sizeof(name), "wrap");
-  mpmc_shm_config cfg = make_config(8, 16);
+  mpmc_test_name(name, sizeof(name), "shm-api", "wrap");
+  mpmc_shm_config cfg = mpmc_test_config(8, 16);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);
@@ -457,11 +424,11 @@ static void test_wraparound(void) {
 
 static void test_config_mismatch(void) {
   char name[64];
-  make_name(name, sizeof(name), "mismatch");
+  mpmc_test_name(name, sizeof(name), "shm-api", "mismatch");
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm_config cfg4 = make_config(4, 64);
-  mpmc_shm_config cfg8 = make_config(8, 64);
-  mpmc_shm_config cfg128 = make_config(4, 128);
+  mpmc_shm_config cfg4 = mpmc_test_config(4, 64);
+  mpmc_shm_config cfg8 = mpmc_test_config(8, 64);
+  mpmc_shm_config cfg128 = mpmc_test_config(4, 128);
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg4, &err);
   CHECK(ch1 != NULL);
   if (ch1 == NULL) {
@@ -499,8 +466,8 @@ static void test_config_mismatch(void) {
 
 static void test_two_handles_and_remove_drain(void) {
   char name[64];
-  make_name(name, sizeof(name), "drain");
-  mpmc_shm_config cfg = make_config(8, 64);
+  mpmc_test_name(name, sizeof(name), "shm-api", "drain");
+  mpmc_shm_config cfg = mpmc_test_config(8, 64);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
@@ -578,8 +545,8 @@ static void test_two_handles_and_remove_drain(void) {
 
 static void test_min_geometry(void) {
   char name[64];
-  make_name(name, sizeof(name), "min");
-  mpmc_shm_config cfg = make_config(2, 1);
+  mpmc_test_name(name, sizeof(name), "shm-api", "min");
+  mpmc_shm_config cfg = mpmc_test_config(2, 1);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);

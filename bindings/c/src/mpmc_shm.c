@@ -1029,9 +1029,9 @@ static int mpmc_shm_lock_timeout(int fd, int operation, uint64_t timeout_ms) {
   }
 }
 
-static int mpmc_shm_try_lock_exclusive(int fd) {
+static int mpmc_shm_try_lock(int fd, int operation) {
   for (;;) {
-    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+    if (flock(fd, operation | LOCK_NB) == 0) {
       return 0;
     }
     if (errno == EINTR) {
@@ -1048,23 +1048,12 @@ static int mpmc_shm_try_lock_exclusive(int fd) {
   }
 }
 
+static int mpmc_shm_try_lock_exclusive(int fd) {
+  return mpmc_shm_try_lock(fd, LOCK_EX);
+}
+
 static int mpmc_shm_try_lock_shared(int fd) {
-  for (;;) {
-    if (flock(fd, LOCK_SH | LOCK_NB) == 0) {
-      return 0;
-    }
-    if (errno == EINTR) {
-      continue;
-    }
-    if (errno == EWOULDBLOCK
-#if EAGAIN != EWOULDBLOCK
-        || errno == EAGAIN
-#endif
-    ) {
-      return -EWOULDBLOCK;
-    }
-    return -errno;
-  }
+  return mpmc_shm_try_lock(fd, LOCK_SH);
 }
 
 static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {

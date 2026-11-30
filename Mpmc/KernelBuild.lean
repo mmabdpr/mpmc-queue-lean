@@ -338,6 +338,57 @@ theorem EventStep.mem_ne {V : Type} {z : V} {C limit : Nat} {hC : 0 < C}
       simp at hr'
       omega
 
+/-- A local step with no event leaves both the abstract and shared state
+unchanged. -/
+private theorem stutter_eq_of_no_event
+    {C limit : Nat} {hC : 0 < C} {s : AbsState UInt64} {sh : Shared}
+    {s' : AbsState UInt64} {sh' : Shared}
+    (hd : (∃ a res, EventStep 0 C limit hC s (Shared.toMem sh) (some a) (some res) s' (Shared.toMem sh')) ∨ (s' = s ∧ sh' = sh))
+    (hmem : Shared.toMem sh = Shared.toMem sh') :
+    s' = s ∧ sh' = sh := by
+  rcases hd with ⟨a, res, hev⟩ | hh
+  · exact absurd hmem (EventStep.mem_ne hev)
+  · exact hh
+
+/-- A stuttering local push step closes a `PushCert`: an event would change
+the memory, so `hmem` rules out the event case and both the abstract and the
+shared state stay put. -/
+private theorem PushCert.of_stutter
+    {C limit : Nat} {hC : 0 < C} {s : AbsState UInt64} {sh : Shared} {loc : Local}
+    {r : OpResult} {s' : AbsState UInt64} {sh' : Shared} {loc' : Local}
+    (hafter : After sh loc r sh' loc')
+    (hd : (∃ a res, EventStep 0 C limit hC s (Shared.toMem sh) (some a) (some res) s' (Shared.toMem sh')) ∨ (s' = s ∧ sh' = sh))
+    (hinv' : PushInv C limit s' sh' loc' loc'.phase)
+    (hsh' : SharedRef C limit s' sh')
+    (hi : Inv C limit s)
+    (hmem : Shared.toMem sh = Shared.toMem sh')
+    (hclass : StepClass .push C loc loc' .stutter) :
+    PushCert C limit hC s sh loc r := by
+  obtain ⟨hsEq, hshEq'⟩ := stutter_eq_of_no_event hd hmem
+  subst s'
+  subst sh'
+  exact ⟨s, sh, loc', .stutter, hafter, hinv', hsh', hi,
+    Effect.stutter (SharedRef.ref hsh') rfl rfl, hclass⟩
+
+/-- A stuttering local pop step closes a `PopCert`; this is the `PopCert`
+twin of `PushCert.of_stutter`. -/
+private theorem PopCert.of_stutter
+    {C limit : Nat} {hC : 0 < C} {s : AbsState UInt64} {sh : Shared} {loc : Local}
+    {r : OpResult} {s' : AbsState UInt64} {sh' : Shared} {loc' : Local}
+    (hafter : After sh loc r sh' loc')
+    (hd : (∃ a res, EventStep 0 C limit hC s (Shared.toMem sh) (some a) (some res) s' (Shared.toMem sh')) ∨ (s' = s ∧ sh' = sh))
+    (hinv' : PopInv C limit s' sh' loc' loc'.phase)
+    (hsh' : SharedRef C limit s' sh')
+    (hi : Inv C limit s)
+    (hmem : Shared.toMem sh = Shared.toMem sh')
+    (hclass : StepClass .pop C loc loc' .stutter) :
+    PopCert C limit hC s sh loc r := by
+  obtain ⟨hsEq, hshEq'⟩ := stutter_eq_of_no_event hd hmem
+  subst s'
+  subst sh'
+  exact ⟨s, sh, loc', .stutter, hafter, hinv', hsh', hi,
+    Effect.stutter (SharedRef.ref hsh') rfl rfl, hclass⟩
+
 /-! ## From a scan history to a linearizable history -/
 
 /-- A history whose client events replay from `s0` to `s'` linearizes. -/
@@ -1381,16 +1432,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.entry hpc) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | hint h hpc hintEq hintLe => exact absurd (by simp [PushSelected, hpc]) hnot
   | check h hpc hintEq hintLe hlim =>
@@ -1399,16 +1442,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.check h hpc hintEq hintLe hlim) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | slot h hpc hintEq hintLe hlim slotEq => exact absurd (by simp [PushSelected, hpc]) hnot
   | load h m q hpc hintEq hintLe hlim slotEq markerEq hm64 markerMono hq hq63 hfull =>
@@ -1417,16 +1452,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.load h m q hpc hintEq hintLe hlim slotEq markerEq hm64 markerMono hq hq63 hfull) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -1452,16 +1479,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         push_local_step hi hs hC hpow hbound hlimitC hpc
           (PushInv.pos h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · rw [StepClass]
         refine Or.inl ⟨rfl, ?_⟩
         rw [threadStage, threadStage]
@@ -1485,16 +1504,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         push_local_step hi hs hC hpow hbound hlimitC hpc
           (PushInv.pos h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · rw [StepClass]
         refine Or.inl ⟨rfl, ?_⟩
         rw [threadStage, threadStage]
@@ -1506,16 +1517,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.readyTest h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull qeq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | evenTest h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull qeq tmp0Eq =>
     have hm2 : m % 2 < 2 ^ 64 := by omega
@@ -1536,16 +1539,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         push_local_step hi hs hC hpow hbound hlimitC hpc
           (PushInv.evenTest h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull qeq tmp0Eq) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · simp [StepClass, threadStage, pushStage, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
     · have hcond : ¬ ((toMState sh loc).regs rTmp0 = 0) := by
         show ¬ (loc.regs rTmp0 = 0)
@@ -1560,16 +1555,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         push_local_step hi hs hC hpow hbound hlimitC hpc
           (PushInv.evenTest h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull qeq tmp0Eq) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · simp [StepClass, threadStage, pushStage, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | cas0 h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull qeq heven =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -1577,16 +1564,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.cas0 h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hfull qeq heven) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | cas1 h hpc hintEq hintLe hlim slotEq markerEq desMarker =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -1594,16 +1573,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.cas1 h hpc hintEq hintLe hlim slotEq markerEq desMarker) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | cas h hp => exact absurd (by simp [PushSelected, hp.hpc]) hnot
   | casFail hpc hok =>
@@ -1615,16 +1586,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
       push_local_step hi hs hC hpow hbound hlimitC hpc (PushInv.casFail hpc hok) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -1638,16 +1601,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
       push_local_step hi hs hC hpow hbound hlimitC hpc (PushInv.casOk h hpc hok hintEq hintLe hmark) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -1658,16 +1613,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.hintPath0 h hpc hintEq hintLe hmark) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | hintPath1 h hpc hintEq hintLe hmark outEq =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -1675,16 +1622,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.hintPath1 h hpc hintEq hintLe hmark outEq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | hintPath2 h hpc hp outEq =>
     have h63 : h < 2 ^ 63 := by
@@ -1750,12 +1689,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
       push_local_step hi hs hC hpow hbound hlimitC hpc
         (PushInv.hintPath3 h hpc hintEq outEq) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
+    obtain ⟨hsEq, hshEq'⟩ :=
+      stutter_eq_of_no_event hd (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
     subst s'
     subst sh'
     refine ⟨s, sh, loc', .ret 0, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
@@ -1767,16 +1702,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.fullAhead h m q hpc hintEq hintLe hlim slotEq markerEq hq hfull hqC posEq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -1794,16 +1721,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
       push_local_step hi hs hC hpow hbound hlimitC hpc
         (PushInv.fullAhead1 h m q hpc hintEq hintLe hlim slotEq markerEq hq hfull hqC posEq) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · have hcond' : (loc.regs rMarker).toNat / 2 + C = (loc.regs rHint).toNat := by
         rw [markerEq, hintEq]
         simp [uint64_toNat_ofNat_of_lt (by omega : m < 2 ^ 64)]
@@ -1815,16 +1734,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.ahead h m q hpc hintEq hintLe hlim slotEq markerEq markerMono hq hq63 hfull hltq posEq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -1847,16 +1758,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
       push_local_step hi hs hC hpow hbound hlimitC hpc
         (PushInv.ahead1 h m q hpc hintEq hintLe hlim slotEq markerEq markerMono hq hq63 hltq posEq) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -1881,12 +1784,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
       push_local_step hi hs hC hpow hbound hlimitC hpc
         (PushInv.full hpc) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
+    obtain ⟨hsEq, hshEq'⟩ :=
+      stutter_eq_of_no_event hd (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
     subst s'
     subst sh'
     refine ⟨s, sh, loc', .ret 1, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
@@ -1913,16 +1812,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
       push_local_step hi hs hC hpow hbound hlimitC hpc
         (PushInv.help0 h m q hpc hintEq hintLe markerEq markerMono hq hq63 hltq posEq) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | help1 h hpc hintEq hintLe hmark =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -1930,16 +1821,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.help1 h hpc hintEq hintLe hmark) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | help2 h hpc hp =>
     have h63 : h < 2 ^ 63 := by
@@ -1992,16 +1875,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
         (PushInv.help3 hpc) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PushCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, pushStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | exhausted hpc =>
     have hst : opStep pushProgram 9 0 (toMState sh loc) = .returned 3 (toMState sh loc) := by
@@ -2012,12 +1887,8 @@ theorem push_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : L
       push_local_step hi hs hC hpow hbound hlimitC hpc
         (PushInv.exhausted hpc) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
+    obtain ⟨hsEq, hshEq'⟩ :=
+      stutter_eq_of_no_event hd (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
     subst s'
     subst sh'
     refine ⟨s, sh, loc', .ret 3, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
@@ -2042,16 +1913,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.entry hpc) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | hint h hpc hintEq hintLe => exact absurd (by simp [PopSelected, hpc]) hnot
   | check h hpc hintEq hintLe hlim =>
@@ -2060,16 +1923,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.check h hpc hintEq hintLe hlim) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | slot h hpc hintEq hintLe hlim slotEq => exact absurd (by simp [PopSelected, hpc]) hnot
   | load h m q hpc hintEq hintLe hlim slotEq markerEq hm64 markerMono hq hq63 hle_q =>
@@ -2078,16 +1933,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.load h m q hpc hintEq hintLe hlim slotEq markerEq hm64 markerMono hq hq63 hle_q) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -2113,16 +1960,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
           (PopInv.pos h m q hpc hintEq hintLe hlim slotEq markerEq hm64 markerMono posEq hq hq63 hle_q) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · rw [StepClass]
         refine Or.inl ⟨rfl, ?_⟩
         rw [threadStage, threadStage]
@@ -2140,16 +1979,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
           (PopInv.pos h m q hpc hintEq hintLe hlim slotEq markerEq hm64 markerMono posEq hq hq63 hle_q) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · rw [StepClass]
         refine Or.inl ⟨rfl, ?_⟩
         rw [threadStage, threadStage]
@@ -2162,16 +1993,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.readyTest h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hle_q qeq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -2203,16 +2026,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
           (PopInv.evenTest h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hle_q qeq tmp0Eq) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · rw [StepClass]
         refine Or.inl ⟨rfl, ?_⟩
         rw [threadStage, threadStage]
@@ -2234,16 +2049,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
           (PopInv.evenTest h m q hpc hintEq hintLe hlim slotEq markerEq markerMono posEq hq hq63 hle_q qeq tmp0Eq) hst
       obtain ⟨hshEq, hlocEq⟩ := hafter
-      have hstut : s' = s ∧ sh' = sh := by
-        rcases hd with ⟨a, res, hev⟩ | hh
-        · exfalso
-          exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-        · exact hh
-      obtain ⟨hsEq, hshEq'⟩ := hstut
-      subst s'
-      subst sh'
-      refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-      · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+      refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+      · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
       · rw [StepClass]
         refine Or.inl ⟨rfl, ?_⟩
         rw [threadStage, threadStage]
@@ -2257,12 +2064,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
       pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
         (PopInv.empty hpc) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
+    obtain ⟨hsEq, hshEq'⟩ :=
+      stutter_eq_of_no_event hd (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
     subst s'
     subst sh'
     refine ⟨s, sh, loc', .ret 2, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
@@ -2274,16 +2077,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.cas0 h hpc hintEq hintLe hlim slotEq markerEq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | cas1 h hpc hintEq hintLe hlim slotEq markerEq desMarker =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -2291,16 +2086,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.cas1 h hpc hintEq hintLe hlim slotEq markerEq desMarker) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | cas h hp => exact absurd (by simp [PopSelected, hp.hpc]) hnot
   | casFail hpc hok =>
@@ -2312,16 +2099,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
       pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc (PopInv.casFail hpc hok) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -2335,16 +2114,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
       pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc (PopInv.casOk h hpc hok hintEq hintLe hmark) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · rw [StepClass]
       refine Or.inl ⟨rfl, ?_⟩
       rw [threadStage, threadStage]
@@ -2355,16 +2126,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.out0 h hpc hintEq hintLe hmark) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | out1 h hpc hintEq hintLe hmark out0Eq =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -2372,16 +2135,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.out1 h hpc hintEq hintLe hmark out0Eq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | out2 h hpc hintEq hintLe hmark out0Eq out1Eq =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -2389,16 +2144,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.out2 h hpc hintEq hintLe hmark out0Eq out1Eq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | out3 h hpc hp out0Eq out1Eq =>
     have h63 : h < 2 ^ 63 := by
@@ -2469,12 +2216,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
       pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
         (PopInv.out4 h hpc hintEq out0Eq out1Eq) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
+    obtain ⟨hsEq, hshEq'⟩ :=
+      stutter_eq_of_no_event hd (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
     subst s'
     subst sh'
     refine ⟨s, sh, loc', .ret 0, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
@@ -2486,16 +2229,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.ahead h m q hpc hintEq hintLe hlim slotEq markerEq markerMono hq hq63 hle_q qne posEq) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | ahead1 h m q hpc hintEq hintLe hlim slotEq markerEq markerMono hq hq63 hle_q qne posEq =>
     have hq64 : q < 2 ^ 64 := by omega
@@ -2511,16 +2246,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
       pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
         (PopInv.ahead1 h m q hpc hintEq hintLe hlim slotEq markerEq markerMono hq hq63 hle_q qne posEq) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | help0 h hpc hintEq hintLe hmark =>
     obtain ⟨s', sh', loc', hafter, hinv', hsh', hd⟩ :=
@@ -2528,16 +2255,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.help0 h hpc hintEq hintLe hmark) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | help1 h hpc hp =>
     have h63 : h < 2 ^ 63 := by
@@ -2591,16 +2310,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
         (PopInv.help2 hpc) hstep
     cases hstep
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
-    subst s'
-    subst sh'
-    refine ⟨s, sh, loc', .stutter, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
-    · exact Effect.stutter (SharedRef.ref hs) rfl rfl
+    refine PopCert.of_stutter ⟨hshEq, hlocEq⟩ hd hinv' hsh' hi ?_ ?_
+    · rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp]
     · simp [StepClass, threadStage, popStage, Stage.status, hpc, hlocEq, Local.after, toMState, execOp, upd, rMarker, rHint, rPos, rOk]
   | exhausted hpc =>
     have hst : opStep popProgram 8 0 (toMState sh loc) = .returned 3 (toMState sh loc) := by
@@ -2611,12 +2322,8 @@ theorem pop_cert {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {loc : Lo
       pop_local_step hi hs hC hpow hCmax hbound hlimitC hpc
         (PopInv.exhausted hpc) hst
     obtain ⟨hshEq, hlocEq⟩ := hafter
-    have hstut : s' = s ∧ sh' = sh := by
-      rcases hd with ⟨a, res, hev⟩ | hh
-      · exfalso
-        exact (EventStep.mem_ne hev) (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
-      · exact hh
-    obtain ⟨hsEq, hshEq'⟩ := hstut
+    obtain ⟨hsEq, hshEq'⟩ :=
+      stutter_eq_of_no_event hd (by rw [hshEq]; simp [Shared.after, Shared.toMem, toMState, execOp])
     subst s'
     subst sh'
     refine ⟨s, sh, loc', .ret 3, ⟨rfl, hlocEq⟩, hinv', hsh', hi, ?_, ?_⟩
@@ -4103,114 +3810,6 @@ theorem buildScan_invoke {n C limit : Nat} {kind : Fin n → Kind}
         simp [gx, updLocal, invokeLocal, freshLocal, threadStage, pushStage, popStage]
   · simp [BuildState.openInvoke_linOps]
 
-theorem GPath.buildScanExec {n C limit k : Nat} {kind : Fin n → Kind} {g g' : GState n}
-    (hp : GPath kind g g')
-    (s : AbsState UInt64) (hi : Inv C limit s) (hg : GRef C limit kind s g)
-    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
-    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
-    {st : BuildState n} (hm : st.LinMem) (ht : st.ThreadOK)
-    (halign : Align C limit kind g st) :
-    ∃ s' ms tags st' rets,
-      Exec kind C limit hC s g ms s' g' tags ∧
-      BuildScan kind st (ms.zip tags) st' ∧
-      Align C limit kind g' st' ∧
-      st'.linOps.map (fun o => o.outcome.clientEvent) =
-        st.linOps.map (fun o => o.outcome.clientEvent) ++
-          tags.flatMap (fun p => p.2.clientEvents) ∧
-      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) → RetObs.OK r st.pos ms.length tags) ∧
-      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
-        ∃ x' ∈ st'.linOps, x'.lin = r.lin ∧ x'.outcome = r.outcome ∧
-          x'.id.thread = r.thread ∧ x'.ret = some r.pos) ∧
-      (∀ (k : Nat) (j : Fin n) (status : UInt64), k < ms.length →
-        tags[k]? = some (j, .ret status) → ∃ r ∈ rets, r.pos = st.pos + k ∧ r.status = status) := by
-  induction hp generalizing s st with
-  | refl g =>
-      exact ⟨s, [], [], st, [], Exec.nil, BuildScan.nil st, halign, by simp,
-        by intro r hr; simp at hr, by intro r hr; simp at hr,
-        by intro k j status hk; simp at hk⟩
-  | step i hstep hs ih =>
-      obtain ⟨s1, tag, hg1, hi1, heff, hclass⟩ :=
-        gstep_tag hi hg hC hpow hCmax hbound hlimitC hstep
-      obtain ⟨st1, hscan1, halign1, hevents1, obs, hobs, hprov1, hcover1, hloc1⟩ :=
-        buildScan_step s hi hg hm ht halign hstep hclass
-      obtain ⟨hm1, ht1⟩ := BuildScan.inv hscan1 hm ht
-      obtain ⟨s2, ms, tags, st2, rets, hexec, hscan2, halign2, hevents2, hrets, hprov2, hcover2⟩ :=
-        ih s1 hi1 hg1 hm1 ht1 halign1
-      have hpos1 : st1.pos = st.pos + 1 := by
-        have hp1 := BuildScan.pos_eq hscan1
-        simpa using hp1
-      refine ⟨s2, Move.step i :: ms, (i, tag) :: tags, st2, obs.toList ++ rets,
-        Exec.step hstep heff hexec, ?_, halign2, ?_, ?_, ?_, ?_⟩
-      · simpa [List.zip_cons_cons] using BuildScan.append hscan1 hscan2
-      · calc st2.linOps.map (fun o => o.outcome.clientEvent)
-            = st1.linOps.map (fun o => o.outcome.clientEvent) ++ tags.flatMap (fun p => p.2.clientEvents) := hevents2
-          _ = (st.linOps.map (fun o => o.outcome.clientEvent) ++ tag.clientEvents) ++
-                tags.flatMap (fun p => p.2.clientEvents) := by rw [hevents1]
-          _ = st.linOps.map (fun o => o.outcome.clientEvent) ++
-                ((i, tag) :: tags).flatMap (fun p => p.2.clientEvents) := by
-                simp [List.flatMap_cons, List.append_assoc]
-      · intro r hr
-        rcases List.mem_append.mp hr with h | h
-        · exact RetObs.fits_ok (hobs r h)
-        · have hk := hrets r h
-          rw [hpos1] at hk
-          exact RetObs.ok_shift hk
-      · intro r hr
-        rcases List.mem_append.mp hr with h | h
-        · obtain ⟨x', hx', hlin, hout, hth, hret⟩ := hprov1 r h
-          obtain ⟨x'', hx'', hlin2, hout2, hid2, hret2⟩ :=
-            BuildScan.lin_exists_ret hscan2 hx' (by rw [hret]; simp)
-          exact ⟨x'', hx'', hlin2.trans hlin, hout2.trans hout,
-            by rw [hid2]; exact hth, hret2.trans hret⟩
-        · exact hprov2 r h
-      · intro k j status hk hget
-        cases k with
-        | zero =>
-            simp only [List.getElem?_cons_zero, Option.some.injEq, Prod.mk.injEq] at hget
-            obtain ⟨rfl, rfl⟩ := hget
-            obtain ⟨r, hr, hpos, hstat⟩ := hcover1 status rfl
-            exact ⟨r, List.mem_append_left _ hr, by simpa using hpos, hstat⟩
-        | succ k =>
-            simp only [List.getElem?_cons_succ] at hget
-            have hk' : k < ms.length := by simpa using hk
-            obtain ⟨r, hr, hpos, hstat⟩ := hcover2 k j status hk' hget
-            exact ⟨r, List.mem_append_right _ hr, by rw [hpos]; omega, hstat⟩
-  | invoke i v hinv hs ih =>
-      obtain ⟨st1, hscan1, halign1, hlin1⟩ := buildScan_invoke halign hinv
-      obtain ⟨hm1, ht1⟩ := BuildScan.inv hscan1 hm ht
-      obtain ⟨s2, ms, tags, st2, rets, hexec, hscan2, halign2, hevents2, hrets, hprov2, hcover2⟩ :=
-        ih s hi (GInvoke.gref hg hinv) hm1 ht1 halign1
-      have hpos1 : st1.pos = st.pos + 1 := by
-        have hp1 := BuildScan.pos_eq hscan1
-        simpa using hp1
-      have hevents1 : st1.linOps.map (fun o => o.outcome.clientEvent) =
-          st.linOps.map (fun o => o.outcome.clientEvent) := by
-        rw [hlin1]
-      refine ⟨s2, Move.invoke i v :: ms, (i, .stutter) :: tags, st2, rets,
-        Exec.invoke hinv (GInvoke.gref hg hinv) (GInvoke.shared_eq hinv)
-          (SharedRef.ref hg.hshared) hexec, ?_, halign2, ?_, ?_, ?_, ?_⟩
-      · simpa [List.zip_cons_cons] using BuildScan.append hscan1 hscan2
-      · calc st2.linOps.map (fun o => o.outcome.clientEvent)
-            = st1.linOps.map (fun o => o.outcome.clientEvent) ++ tags.flatMap (fun p => p.2.clientEvents) := hevents2
-          _ = st.linOps.map (fun o => o.outcome.clientEvent) ++
-                tags.flatMap (fun p => p.2.clientEvents) := by rw [hevents1]
-          _ = st.linOps.map (fun o => o.outcome.clientEvent) ++
-                ((i, StepTag.stutter) :: tags).flatMap (fun p => p.2.clientEvents) := by
-                simp [StepTag.clientEvents, List.append_assoc]
-      · intro r hr
-        have hk := hrets r hr
-        rw [hpos1] at hk
-        exact RetObs.ok_shift hk
-      · exact hprov2
-      · intro k j status hk hget
-        cases k with
-        | zero => simp at hget
-        | succ k =>
-            simp only [List.getElem?_cons_succ] at hget
-            have hk' : k < ms.length := by simpa using hk
-            obtain ⟨r, hr, hpos, hstat⟩ := hcover2 k j status hk' hget
-            exact ⟨r, hr, by rw [hpos]; omega, hstat⟩
-
 /-- A record left in `linOps` survives finalization with the same
 linearization point and outcome. -/
 theorem exists_finalize_of_mem {n : Nat} {endPos : Nat} {l : List (LinOp n)}
@@ -4222,91 +3821,6 @@ theorem exists_finalize_of_mem {n : Nat} {endPos : Nat} {l : List (LinOp n)}
   exact List.mem_map_of_mem
     (f := fun y : {o // o ∈ l} => y.1.toTimed endPos (h y.1 y.2))
     (List.mem_attach l ⟨x, hx⟩)
-
-theorem GPath.buildHistory {n C limit k : Nat} {kind : Fin n → Kind} {g g' : GState n}
-    (hp : GPath kind g g')
-    (s : AbsState UInt64) (hi : Inv C limit s) (hg : GRef C limit kind s g)
-    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
-    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
-    (hinit : ∀ i, ∃ v, (g.locals i).phase = Phase.returned v) :
-    ∃ s' ms tags hist rets,
-      Exec kind C limit hC s g ms s' g' tags ∧
-      BuildHistory kind ms tags hist ∧
-      hist.clientEvents = tags.flatMap (fun p => p.2.clientEvents) ∧
-      hist.Linearizes C limit (sync s) (sync s') ∧
-      RespectsRealTime hist ∧
-      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
-        r.pos < ms.length ∧ tags[r.pos]? = some (r.thread, .ret r.status) ∧
-        (∀ v h, r.outcome = .success (.push v) (.pushed h) → r.loc.out0 = UInt64.ofNat h) ∧
-        (∀ h p, r.outcome = .success .pop (.popped h p) → r.loc.out0 = p ∧ r.loc.out1 = UInt64.ofNat h) ∧
-        r.status = (stageOfOutcome r.outcome).status) ∧
-      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
-        ∃ op ∈ hist.ops, op.id.thread = r.thread ∧ op.lin = r.lin ∧
-          op.outcome = r.outcome ∧ op.ret = r.pos) ∧
-      (∀ (k : Nat) (j : Fin n) (status : UInt64), k < ms.length →
-        tags[k]? = some (j, .ret status) → ∃ r ∈ rets, r.pos = k ∧ r.status = status) := by
-  have hinitAlign : Align C limit kind g (BuildState.init n) := by
-    refine ⟨BuildState.init_wf n, ?_⟩
-    intro i
-    simp only [AlignThread, BuildState.init]
-    exact Or.inl (hinit i)
-  obtain ⟨s', ms, tags, st', rets, hexec, hscan, halign', hevents, hrets, hprov, hcover⟩ :=
-    hp.buildScanExec s hi hg hC hpow hCmax hbound hlimitC
-      (BuildState.linMem_init (n := n)) (BuildState.threadOK_init (n := n)) hinitAlign
-  let hist : ObsHistory n := mkHistory st' halign'.wf
-  have hbuild : BuildHistory kind ms tags hist := ⟨st', hscan, halign'.wf, rfl⟩
-  have hclient : hist.clientEvents = tags.flatMap (fun p => p.2.clientEvents) := by
-    simp only [hist, mkHistory, ObsHistory.clientEvents]
-    rw [finalize_clientEvents]
-    simpa [BuildState.init] using hevents
-  have htrace : ClientTrace C limit (sync s) (tags.flatMap (fun p => p.2.clientEvents)) (sync s') :=
-    Exec.clientEvents_trace hexec
-  refine ⟨s', ms, tags, hist, rets, hexec, hbuild, hclient, ?_, ObsHistory.real_time hist, ?_, ?_, ?_⟩
-  · rw [ObsHistory.Linearizes]
-    exact BuildHistory.linearizes_of_clientEvents hbuild ⟨rfl, rfl⟩ htrace hclient
-  · intro r hr
-    have hk := hrets r hr
-    simp only [RetObs.OK, BuildState.init] at hk
-    obtain ⟨-, hlt, hget, hs1, hs2, hstat⟩ := hk
-    exact ⟨by simpa using hlt, by simpa using hget, hs1, hs2, hstat⟩
-  · intro r hr
-    obtain ⟨x', hx', hlin, hout, hth, hret⟩ := hprov r hr
-    obtain ⟨op, hop, hlin2, hout2, hid2, hret2⟩ :=
-      exists_finalize_of_mem (h := halign'.wf.linSound) hx'
-    refine ⟨op, hop, by rw [hid2]; exact hth, hlin2.trans hlin, hout2.trans hout, ?_⟩
-    rw [hret2, hret]
-    rfl
-  · intro k j status hk hget
-    obtain ⟨r, hr, hpos, hstat⟩ := hcover k j status hk hget
-    exact ⟨r, hr, by simpa [BuildState.init] using hpos, hstat⟩
-
-theorem initial_linearizable {n C limit k : Nat} {kind : Fin n → Kind}
-    {vals : Fin n → UInt64} {g' : GState n}
-    (hp : GPath kind (initialGState C limit vals) g')
-    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
-    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63) :
-    ∃ s' ms tags hist rets,
-      Exec kind C limit hC (initial UInt64) (initialGState C limit vals) ms s' g' tags ∧
-      BuildHistory kind ms tags hist ∧
-      hist.clientEvents = tags.flatMap (fun p => p.2.clientEvents) ∧
-      hist.Linearizes C limit (sync (initial UInt64)) (sync s') ∧
-      RespectsRealTime hist ∧
-      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
-        r.pos < ms.length ∧ tags[r.pos]? = some (r.thread, .ret r.status) ∧
-        (∀ v h, r.outcome = .success (.push v) (.pushed h) → r.loc.out0 = UInt64.ofNat h) ∧
-        (∀ h p, r.outcome = .success .pop (.popped h p) → r.loc.out0 = p ∧ r.loc.out1 = UInt64.ofNat h) ∧
-        r.status = (stageOfOutcome r.outcome).status) ∧
-      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
-        ∃ op ∈ hist.ops, op.id.thread = r.thread ∧ op.lin = r.lin ∧
-          op.outcome = r.outcome ∧ op.ret = r.pos) ∧
-      (∀ (k : Nat) (j : Fin n) (status : UInt64), k < ms.length →
-        tags[k]? = some (j, .ret status) → ∃ r ∈ rets, r.pos = k ∧ r.status = status) := by
-  apply GPath.buildHistory hp (initial UInt64) (initial_inv C limit)
-    (initialGRef kind vals hC hCmax hbound) hC hpow hCmax hbound hlimitC
-  intro i
-  simp [initialGState, startLocal]
-
-
 
 /-- The exact return code of a linearized operation: a `.ret status` step of
 a thread whose stage is the outcome's stage returns exactly the canonical
@@ -4438,7 +3952,17 @@ theorem toGPath {kind : Fin n → Kind} {g g' : GState n} {ms : List (Move n)}
 
 end GPathTrace
 
-
+/-- Every finite global path has an explicit move-indexed trace. -/
+private theorem GPath.toTrace {n : Nat} {kind : Fin n → Kind} {g g' : GState n}
+    (hp : GPath kind g g') : ∃ ms, GPathTrace kind g ms g' := by
+  induction hp with
+  | refl g => exact ⟨[], GPathTrace.refl g⟩
+  | step i h hs ih =>
+      obtain ⟨ms, ht⟩ := ih
+      exact ⟨Move.step i :: ms, GPathTrace.step h ht⟩
+  | invoke i v h hs ih =>
+      obtain ⟨ms, ht⟩ := ih
+      exact ⟨Move.invoke i v :: ms, GPathTrace.invoke h ht⟩
 
 theorem GPathTrace.buildScanExec {n C limit k : Nat} {kind : Fin n → Kind} {g g' : GState n}
     {ms : List (Move n)}
@@ -4582,6 +4106,34 @@ theorem GPathTrace.buildScanExec {n C limit k : Nat} {kind : Fin n → Kind} {g 
         exact GPathTrace.StateAt.invoke (h := hinv) hk
       · exact GPathTrace.TagsFor.invoke (h := hinv) (hs := hs) htags
 
+/-- Build the scan, aligned state, and return observations of a finite
+global path.  This is the move-forgetting projection of
+`GPathTrace.buildScanExec`. -/
+theorem GPath.buildScanExec {n C limit k : Nat} {kind : Fin n → Kind} {g g' : GState n}
+    (hp : GPath kind g g')
+    (s : AbsState UInt64) (hi : Inv C limit s) (hg : GRef C limit kind s g)
+    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
+    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
+    {st : BuildState n} (hm : st.LinMem) (ht : st.ThreadOK)
+    (halign : Align C limit kind g st) :
+    ∃ s' ms tags st' rets,
+      Exec kind C limit hC s g ms s' g' tags ∧
+      BuildScan kind st (ms.zip tags) st' ∧
+      Align C limit kind g' st' ∧
+      st'.linOps.map (fun o => o.outcome.clientEvent) =
+        st.linOps.map (fun o => o.outcome.clientEvent) ++
+          tags.flatMap (fun p => p.2.clientEvents) ∧
+      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) → RetObs.OK r st.pos ms.length tags) ∧
+      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
+        ∃ x' ∈ st'.linOps, x'.lin = r.lin ∧ x'.outcome = r.outcome ∧
+          x'.id.thread = r.thread ∧ x'.ret = some r.pos) ∧
+      (∀ (k : Nat) (j : Fin n) (status : UInt64), k < ms.length →
+        tags[k]? = some (j, .ret status) → ∃ r ∈ rets, r.pos = st.pos + k ∧ r.status = status) := by
+  obtain ⟨ms, hpTrace⟩ := hp.toTrace
+  obtain ⟨s', tags, st', rets, hexec, hscan, halign', hevents, hrets, hprov, hcover, _, _⟩ :=
+    hpTrace.buildScanExec s hi hg hC hpow hCmax hbound hlimitC hm ht halign
+  exact ⟨s', ms, tags, st', rets, hexec, hscan, halign', hevents, hrets, hprov, hcover⟩
+
 theorem GPathTrace.buildHistory {n C limit k : Nat} {kind : Fin n → Kind} {g g' : GState n}
     {ms : List (Move n)}
     (hp : GPathTrace kind g ms g')
@@ -4645,6 +4197,61 @@ theorem GPathTrace.buildHistory {n C limit k : Nat} {kind : Fin n → Kind} {g g
   · intro r hr
     obtain ⟨gk, hk, hloc⟩ := hloc r hr
     exact ⟨gk, by simpa [BuildState.init] using hk, hloc⟩
+
+/-- Build the observed history of a finite global path.  This is the
+move-forgetting projection of `GPathTrace.buildHistory`. -/
+theorem GPath.buildHistory {n C limit k : Nat} {kind : Fin n → Kind} {g g' : GState n}
+    (hp : GPath kind g g')
+    (s : AbsState UInt64) (hi : Inv C limit s) (hg : GRef C limit kind s g)
+    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
+    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
+    (hinit : ∀ i, ∃ v, (g.locals i).phase = Phase.returned v) :
+    ∃ s' ms tags hist rets,
+      Exec kind C limit hC s g ms s' g' tags ∧
+      BuildHistory kind ms tags hist ∧
+      hist.clientEvents = tags.flatMap (fun p => p.2.clientEvents) ∧
+      hist.Linearizes C limit (sync s) (sync s') ∧
+      RespectsRealTime hist ∧
+      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
+        r.pos < ms.length ∧ tags[r.pos]? = some (r.thread, .ret r.status) ∧
+        (∀ v h, r.outcome = .success (.push v) (.pushed h) → r.loc.out0 = UInt64.ofNat h) ∧
+        (∀ h p, r.outcome = .success .pop (.popped h p) → r.loc.out0 = p ∧ r.loc.out1 = UInt64.ofNat h) ∧
+        r.status = (stageOfOutcome r.outcome).status) ∧
+      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
+        ∃ op ∈ hist.ops, op.id.thread = r.thread ∧ op.lin = r.lin ∧
+          op.outcome = r.outcome ∧ op.ret = r.pos) ∧
+      (∀ (k : Nat) (j : Fin n) (status : UInt64), k < ms.length →
+        tags[k]? = some (j, .ret status) → ∃ r ∈ rets, r.pos = k ∧ r.status = status) := by
+  obtain ⟨ms, hpTrace⟩ := hp.toTrace
+  obtain ⟨s', tags, hist, rets, hexec, hbuild, hclient, hlin, hrt, hrets, hprov, hcover, _, _⟩ :=
+    hpTrace.buildHistory s hi hg hC hpow hCmax hbound hlimitC hinit
+  exact ⟨s', ms, tags, hist, rets, hexec, hbuild, hclient, hlin, hrt, hrets, hprov, hcover⟩
+
+theorem initial_linearizable {n C limit k : Nat} {kind : Fin n → Kind}
+    {vals : Fin n → UInt64} {g' : GState n}
+    (hp : GPath kind (initialGState C limit vals) g')
+    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
+    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63) :
+    ∃ s' ms tags hist rets,
+      Exec kind C limit hC (initial UInt64) (initialGState C limit vals) ms s' g' tags ∧
+      BuildHistory kind ms tags hist ∧
+      hist.clientEvents = tags.flatMap (fun p => p.2.clientEvents) ∧
+      hist.Linearizes C limit (sync (initial UInt64)) (sync s') ∧
+      RespectsRealTime hist ∧
+      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
+        r.pos < ms.length ∧ tags[r.pos]? = some (r.thread, .ret r.status) ∧
+        (∀ v h, r.outcome = .success (.push v) (.pushed h) → r.loc.out0 = UInt64.ofNat h) ∧
+        (∀ h p, r.outcome = .success .pop (.popped h p) → r.loc.out0 = p ∧ r.loc.out1 = UInt64.ofNat h) ∧
+        r.status = (stageOfOutcome r.outcome).status) ∧
+      (∀ r : RetObs n, r ∈ (rets : List (RetObs n)) →
+        ∃ op ∈ hist.ops, op.id.thread = r.thread ∧ op.lin = r.lin ∧
+          op.outcome = r.outcome ∧ op.ret = r.pos) ∧
+      (∀ (k : Nat) (j : Fin n) (status : UInt64), k < ms.length →
+        tags[k]? = some (j, .ret status) → ∃ r ∈ rets, r.pos = k ∧ r.status = status) := by
+  apply GPath.buildHistory hp (initial UInt64) (initial_inv C limit)
+    (initialGRef kind vals hC hCmax hbound) hC hpow hCmax hbound hlimitC
+  intro i
+  simp [initialGState, startLocal]
 
 theorem trace_linearizable {n C limit k : Nat} {kind : Fin n → Kind}
     {vals : Fin n → UInt64} {g' : GState n} {ms : List (Move n)}

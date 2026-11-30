@@ -9,17 +9,9 @@
  */
 #include "mpmc.h"
 
+#include "test_util.h"
+
 #include <stdio.h>
-
-static int failures = 0;
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
 
 static void test_basic_fifo(void) {
   mpmc_queue *q = mpmc_create(4);

@@ -24,6 +24,8 @@
 
 #include "mpmc/shm.h"
 
+#include "test_shm_util.h"
+
 #include <inttypes.h>
 #include <sched.h>
 #include <stdint.h>
@@ -32,16 +34,6 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-static int failures = 0;
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-      ++failures;                                                            \
-    }                                                                        \
-  } while (0)
 
 typedef struct size_case {
   uint64_t slot_size;
@@ -67,16 +59,6 @@ static int check_payload(const uint8_t *bytes, uint64_t len,
     }
   }
   return 1;
-}
-
-static mpmc_shm_config make_config(uint64_t slot_size) {
-  mpmc_shm_config cfg;
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.size = (uint32_t)sizeof(cfg);
-  cfg.peers = MPMC_SHM_PEERS_SAME_UID;
-  cfg.slots = 16;
-  cfg.slot_size = slot_size;
-  return cfg;
 }
 
 static int child_consume(mpmc_shm *inherited, const char *name,
@@ -169,7 +151,7 @@ static void run_case(const size_case *test) {
   char name[96];
   (void)snprintf(name, sizeof(name), "shm-sizes-%ld-%" PRIu64, (long)getpid(),
                  test->slot_size);
-  mpmc_shm_config cfg = make_config(test->slot_size);
+  mpmc_shm_config cfg = mpmc_test_config(16, test->slot_size);
   mpmc_shm_status err = MPMC_SHM_OK;
 
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
