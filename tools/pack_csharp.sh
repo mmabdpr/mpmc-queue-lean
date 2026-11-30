@@ -24,10 +24,20 @@ if [[ -n "${MPMC_BAZEL_ARGS:-}" ]]; then
 fi
 if [[ "$rid" == "linux-arm64" ]]; then
   arm64_backend_selected=0
-  for arg in ${bazel_args[@]+"${bazel_args[@]}"}; do
+  scan_args=(${bazel_args[@]+"${bazel_args[@]}"})
+  for ((i = 0; i < ${#scan_args[@]}; ++i)); do
+    arg="${scan_args[$i]}"
     case "$arg" in
       --config=arm64-lse|--config=arm64-baseline|--copt=-march=armv8*)
         arm64_backend_selected=1
+        ;;
+      --config|--copt)
+        next="${scan_args[$((i + 1))]:-}"
+        case "$arg:$next" in
+          --config:arm64-lse|--config:arm64-baseline|--copt:-march=armv8*)
+            arm64_backend_selected=1
+            ;;
+        esac
         ;;
     esac
   done
