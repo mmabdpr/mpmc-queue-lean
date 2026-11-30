@@ -10,8 +10,8 @@
 /-
   Print the verified kernel programs as C.
 
-  The output is checked in as `include/mpmc/detail/kernel.inc` and included by
-  `src/mpmc.c` after the internal layout definitions.  CI regenerates it and
+  The output is checked in as `bindings/c/include/mpmc/detail/kernel.inc` and included by
+  `bindings/c/src/mpmc.c` after the internal layout definitions.  CI regenerates it and
   fails on a diff, so the shipped C always corresponds to the programs whose
   semantics `Mpmc.Kernel.run` interprets.
 -/
@@ -149,6 +149,6 @@ def render : String :=
 end Mpmc.Codegen
 
 def main : IO Unit := do
-  IO.FS.createDirAll "include"
-  IO.FS.writeFile "include/mpmc/detail/kernel.inc" Mpmc.Codegen.render
-  IO.println "wrote include/mpmc/detail/kernel.inc"
+  IO.FS.createDirAll "bindings/c/include"
+  IO.FS.writeFile "bindings/c/include/mpmc/detail/kernel.inc" Mpmc.Codegen.render
+  IO.println "wrote bindings/c/include/mpmc/detail/kernel.inc"

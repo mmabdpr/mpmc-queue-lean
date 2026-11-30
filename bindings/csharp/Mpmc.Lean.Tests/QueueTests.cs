@@ -1,23 +1,22 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
-using Xunit;
+using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 public sealed class QueueTests
 {
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(3)]
-    [InlineData((1 << 24) + 1)]
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(3)]
+    [TestCase(16777217)]
     public void InvalidCapacityRejected(int capacity)
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new MpmcQueue(capacity));
     }
 
-    [Fact]
+    [Test]
     public void FifoAndEdgeValues()
     {
         using var queue = new MpmcQueue(8);
@@ -25,30 +24,30 @@ public sealed class QueueTests
         Assert.True(queue.TryPush(ulong.MaxValue));
         Assert.True(queue.TryPush(42));
         Assert.True(queue.TryPop(out ulong first));
-        Assert.Equal(0UL, first);
+        Assert.AreEqual(0UL, first);
         Assert.True(queue.TryPop(out ulong second));
-        Assert.Equal(ulong.MaxValue, second);
+        Assert.AreEqual(ulong.MaxValue, second);
         Assert.True(queue.TryPop(out ulong third));
-        Assert.Equal(42UL, third);
+        Assert.AreEqual(42UL, third);
         Assert.False(queue.TryPop(out ulong empty));
-        Assert.Equal(0UL, empty);
+        Assert.AreEqual(0UL, empty);
     }
 
-    [Fact]
+    [Test]
     public void FullQueueRejectsAndCapacityIsFixed()
     {
         using var queue = new MpmcQueue(2);
-        Assert.Equal(2, queue.Capacity);
+        Assert.AreEqual(2, queue.Capacity);
         Assert.True(queue.TryPush(1));
         Assert.True(queue.TryPush(2));
         Assert.False(queue.TryPush(3));
         Assert.True(queue.TryPop(out _));
         Assert.True(queue.TryPush(3));
         Assert.True(queue.TryPop(out ulong value));
-        Assert.Equal(2UL, value);
+        Assert.AreEqual(2UL, value);
     }
 
-    [Fact]
+    [Test]
     public async Task ConcurrentExactlyOnce()
     {
         const int producers = 4;
@@ -104,11 +103,11 @@ public sealed class QueueTests
         }
 
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.All(seen, count => Assert.Equal(1, count));
+        foreach (int count in seen) { Assert.That(count, Is.EqualTo(1)); }
         Assert.False(queue.TryPop(out _));
     }
 
-    [Fact]
+    [Test]
     public void DisposeIsIdempotentAndRejectsOperations()
     {
         var queue = new MpmcQueue(2);

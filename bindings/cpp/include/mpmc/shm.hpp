@@ -53,7 +53,7 @@
  * again, or exec/_exit.  The wrapper does not change that contract.
  */
 
-#include "shm.h"
+#include "mpmc/shm.h"
 
 #include <atomic>
 #include <cstddef>

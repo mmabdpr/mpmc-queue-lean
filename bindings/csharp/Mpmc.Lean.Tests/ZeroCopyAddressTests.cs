@@ -3,13 +3,13 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Xunit;
+using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 public sealed class ZeroCopyAddressTests
 {
-    [Fact]
+    [Test]
     public void CallbackSpansPointIntoTheNativeMapping()
     {
         string name = TestEnvironment.NewChannelName();
@@ -18,7 +18,7 @@ public sealed class ZeroCopyAddressTests
             using var channel = ShmChannel.Connect(name, new ShmOptions(8, 32, ShmPeers.SameUid));
             nint mappingBase = (nint)NativeTestHooks.MappingBase(channel.Raw);
             ulong mappingBytes = NativeTestHooks.MappingBytes(channel.Raw);
-            Assert.NotEqual(0, mappingBase);
+            Assert.AreNotEqual(0, mappingBase);
             Assert.True(mappingBytes > 65536);
 
             nint writerAddress = 0;
@@ -39,7 +39,7 @@ public sealed class ZeroCopyAddressTests
                 (int _, ReadOnlySpan<byte> payload) =>
                 {
                     readerAddress = AddressOf(payload);
-                    Assert.Equal(1, payload[0]);
+                    Assert.AreEqual(1, payload[0]);
                 });
             Assert.True(received.IsDelivered);
             AssertInDataRegion(readerAddress, mappingBase, mappingBytes);

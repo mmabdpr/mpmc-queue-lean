@@ -4,22 +4,22 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Mpmc.Lean.Interop;
-using Xunit;
+using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 public sealed class NativeContractTests
 {
-    [Fact]
+    [Test]
     public void InteropLayoutsMatchTheNativeAbi()
     {
-        Assert.Equal(24, Marshal.SizeOf<ShmConfig>());
-        Assert.Equal(16, Marshal.SizeOf<ShmTicket>());
-        Assert.Equal(32, Marshal.SizeOf<ShmMessage>());
-        Assert.Equal(16, Marshal.SizeOf<ShmNonce>());
+        Assert.AreEqual(24, Marshal.SizeOf<ShmConfig>());
+        Assert.AreEqual(16, Marshal.SizeOf<ShmTicket>());
+        Assert.AreEqual(32, Marshal.SizeOf<ShmMessage>());
+        Assert.AreEqual(16, Marshal.SizeOf<ShmNonce>());
     }
 
-    [Fact]
+    [Test]
     public void CallbackSpanParametersAreScoped()
     {
         AssertScoped(
@@ -32,26 +32,27 @@ public sealed class NativeContractTests
 
     private static void AssertScoped(ParameterInfo parameter)
     {
-        Assert.Contains(
-            parameter.GetCustomAttributesData(),
-            static attribute =>
-                attribute.AttributeType.FullName ==
-                "System.Runtime.CompilerServices.ScopedRefAttribute");
+        Assert.That(
+            parameter.GetCustomAttributesData().Any(
+                static attribute =>
+                    attribute.AttributeType.FullName ==
+                    "System.Runtime.CompilerServices.ScopedRefAttribute"),
+            Is.True);
     }
 
-    [Fact]
+    [Test]
     public void AbiFingerprintIsValidAndBackendIsSingleBit()
     {
         uint kernel = ShmNative.KernelAbi;
-        Assert.Equal(1u, kernel >> 28);
+        Assert.AreEqual(1u, kernel >> 28);
         Assert.True(ShmNative.KernelAbi64 != 0);
         ulong atomic = ShmNative.AtomicAbi;
-        Assert.NotEqual(0UL, atomic);
-        Assert.Equal(0UL, atomic & (atomic - 1));
+        Assert.AreNotEqual(0UL, atomic);
+        Assert.AreEqual(0UL, atomic & (atomic - 1));
         ulong? expected = ExpectedAtomicAbi();
         if (expected is not null)
         {
-            Assert.Equal(expected.Value, atomic);
+            Assert.AreEqual(expected.Value, atomic);
         }
     }
 
@@ -80,7 +81,7 @@ public sealed class NativeContractTests
         return null;
     }
 
-    [Fact]
+    [Test]
     public void PublicApiHasNoUnsafePointerOrNintSurface()
     {
         Assembly assembly = typeof(MpmcQueue).Assembly;
@@ -126,9 +127,9 @@ public sealed class NativeContractTests
                             break;
                     }
                 }
-                catch (Xunit.Sdk.XunitException error)
+                catch (AssertionException error)
                 {
-                    throw new Xunit.Sdk.XunitException($"{type.FullName}.{member.Name}: {error.Message}");
+                    throw new AssertionException($"{type.FullName}.{member.Name}: {error.Message}");
                 }
             }
         }
@@ -167,8 +168,8 @@ public sealed class NativeContractTests
 
         Assert.False(type.IsPointer, $"pointer type leaked: {type}");
         Assert.False(type.IsFunctionPointer, $"function pointer leaked: {type}");
-        Assert.NotEqual(typeof(IntPtr), type);
-        Assert.NotEqual(typeof(UIntPtr), type);
+        Assert.AreNotEqual(typeof(IntPtr), type);
+        Assert.AreNotEqual(typeof(UIntPtr), type);
     }
 
 }

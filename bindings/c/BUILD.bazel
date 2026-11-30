@@ -1,0 +1,92 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(":copts.bzl", "COPTS", "LINKOPTS", "LSE_COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+_SRCS = [
+    "src/mpmc.c",
+    "src/mpmc_shm.c",
+]
+
+_HDRS = glob([
+    "include/**/*.h",
+    "include/**/*.inc",
+])
+
+_SONAME_LINKOPTS = select({
+    "@platforms//os:linux": ["-Wl,-soname,libmpmc.so.1"],
+    "@platforms//os:macos": ["-Wl,-install_name,@rpath/libmpmc.1.dylib"],
+    "//conditions:default": [],
+})
+
+cc_library(
+    name = "mpmc",
+    srcs = _SRCS,
+    hdrs = _HDRS,
+    copts = COPTS,
+    includes = ["include"],
+    linkopts = LINKOPTS,
+)
+
+# Header-only users do not link the archive; this target publishes the
+# include tree and the consumer-side flags without the FFI objects.
+cc_library(
+    name = "mpmc_header",
+    hdrs = _HDRS,
+    copts = COPTS,
+    includes = ["include"],
+    linkopts = LINKOPTS,
+)
+
+cc_binary(
+    name = "mpmc_shared",
+    srcs = _SRCS + _HDRS,
+    copts = COPTS,
+    defines = ["MPMC_BUILD_SHARED=1"],
+    includes = ["include"],
+    linkopts = LINKOPTS + _SONAME_LINKOPTS,
+    linkshared = True,
+)
+
+# The .NET tests need a shared object built from the real translation units
+# with the test hooks compiled in.  It is never installed or packaged.
+cc_binary(
+    name = "mpmc_testing",
+    srcs = _SRCS + _HDRS,
+    copts = COPTS,
+    defines = ["MPMC_SHM_TESTING=1"],
+    includes = ["include"],
+    linkopts = LINKOPTS,
+    linkshared = True,
+    testonly = True,
+    deps = ["//bindings/c/test_support:hooks"],
+)
+
+# Single-process tests that need the test hooks without pulling in the
+# production mpmc_shm.o.
+cc_library(
+    name = "shm_testing_core",
+    srcs = ["src/mpmc_shm.c"],
+    hdrs = _HDRS,
+    copts = COPTS,
+    defines = ["MPMC_SHM_TESTING=1"],
+    includes = ["include"],
+    linkopts = LINKOPTS,
+    testonly = True,
+    deps = ["//bindings/c/test_support:hooks"],
+)
+
+# Real translation units with the LSE target and the fail-closed seam.
+cc_library(
+    name = "mpmc_lse_gate",
+    srcs = _SRCS,
+    hdrs = _HDRS,
+    copts = COPTS + LSE_COPTS,
+    defines = ["MPMC_TEST_LSE_UNAVAILABLE=1"],
+    includes = ["include"],
+    linkopts = LINKOPTS,
+    testonly = True,
+)

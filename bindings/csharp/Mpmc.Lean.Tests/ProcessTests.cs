@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: CPAL-1.0
 
 using System.Diagnostics;
-using Xunit;
+using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 public sealed class ProcessTests
 {
-    [Fact]
+    [Test]
     public async Task ManagedConsumerReceivesFromParentExactlyOnce()
     {
         string name = TestEnvironment.NewChannelName("cs-parent");
@@ -26,10 +26,20 @@ public sealed class ProcessTests
                     byte[] payload = new byte[8];
                     BitConverter.TryWriteBytes(payload, 0);
                     BitConverter.TryWriteBytes(payload.AsSpan(4), i);
-                    Assert.True(channel.TrySend(payload).IsPublished);
+                    var sent = channel.TrySend(payload);
+                    Assert.That(sent.IsPublished, Is.True, sent.ToString());
                 }
 
-                await consumer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+                try
+                {
+                    await consumer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+                }
+                catch
+                {
+                    KillIfRunning(consumer);
+                    Console.Error.WriteLine("child stderr: " + await stderr);
+                    throw;
+                }
             }
             finally
             {
@@ -37,21 +47,21 @@ public sealed class ProcessTests
             }
             string output = await stdout;
             string errors = await stderr;
-            Assert.Equal(0, consumer.ExitCode);
+            Assert.That(consumer.ExitCode, Is.EqualTo(0), errors);
             Assert.True(string.IsNullOrWhiteSpace(errors), errors);
 
             int[] seen = new int[count];
             foreach (string line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 string[] parts = line.Split(',');
-                Assert.Equal(2, parts.Length);
+                Assert.AreEqual(2, parts.Length);
                 int id = int.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture);
                 int sequence = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
-                Assert.Equal(0, id);
-                Assert.InRange(sequence, 0, count - 1);
+                Assert.AreEqual(0, id);
+                Assert.That(sequence, Is.InRange(0, count - 1));
                 seen[sequence]++;
             }
-            Assert.All(seen, n => Assert.Equal(1, n));
+            foreach (int n in seen) { Assert.That(n, Is.EqualTo(1)); }
         }
         finally
         {
@@ -59,7 +69,7 @@ public sealed class ProcessTests
         }
     }
 
-    [Fact]
+    [Test]
     public async Task MultipleManagedProducersAreExactlyOnce()
     {
         string name = TestEnvironment.NewChannelName("cs-multi");
@@ -102,14 +112,14 @@ public sealed class ProcessTests
                         Thread.SpinWait(8);
                         continue;
                     }
-                    Assert.Equal(ShmReceiveStatus.Ok, result.Status);
+                    Assert.AreEqual(ShmReceiveStatus.Ok, result.Status);
                 }
 
                 await first.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
                 await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-                Assert.Equal(0, first.ExitCode);
-                Assert.Equal(0, second.ExitCode);
-                Assert.All(seen, n => Assert.Equal(1, n));
+                Assert.AreEqual(0, first.ExitCode);
+                Assert.AreEqual(0, second.ExitCode);
+                foreach (int n in seen) { Assert.That(n, Is.EqualTo(1)); }
             }
             finally
             {
@@ -140,7 +150,7 @@ public sealed class ProcessTests
     }
 
 
-    [Fact]
+    [Test]
     public async Task MultipleConsumersReceiveEachMessageExactlyOnce()
     {
         string name = TestEnvironment.NewChannelName("cs-consumers");
@@ -183,14 +193,14 @@ public sealed class ProcessTests
                 foreach (string line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                 {
                     string[] parts = line.Split(',');
-                    Assert.Equal(2, parts.Length);
-                    Assert.Equal(0, int.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture));
+                    Assert.AreEqual(2, parts.Length);
+                    Assert.AreEqual(0, int.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture));
                     int sequence = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
-                    Assert.InRange(sequence, 0, total - 1);
+                    Assert.That(sequence, Is.InRange(0, total - 1));
                     seen[sequence]++;
                 }
             }
-            Assert.All(seen, count => Assert.Equal(1, count));
+            foreach (int count in seen) { Assert.That(count, Is.EqualTo(1)); }
         }
         finally
         {
@@ -198,7 +208,7 @@ public sealed class ProcessTests
         }
     }
 
-    [Fact]
+    [Test]
     public async Task CrashBeforePrefixIsRecoverable()
     {
         string name = TestEnvironment.NewChannelName("cs-recover");
@@ -207,8 +217,8 @@ public sealed class ProcessTests
             // 2 = MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN; 100 is the harness base.
             using Process child = StartHarness("crash-create", name, "2");
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-            Assert.Equal(102, child.ExitCode);
-            Assert.Equal(ShmStatus.Ok, ShmChannel.Recover(name));
+            Assert.AreEqual(102, child.ExitCode);
+            Assert.AreEqual(ShmStatus.Ok, ShmChannel.Recover(name));
             using var channel = ShmChannel.Connect(name, Options());
             Assert.True(channel.TrySend([1]).IsPublished);
         }
@@ -218,7 +228,7 @@ public sealed class ProcessTests
         }
     }
 
-    [Fact]
+    [Test]
     public async Task CrashAfterPrefixIsNotAutomaticallyRecovered()
     {
         string name = TestEnvironment.NewChannelName("cs-corrupt");
@@ -227,9 +237,9 @@ public sealed class ProcessTests
             // 5 = MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT.
             using Process child = StartHarness("crash-create", name, "5");
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-            Assert.Equal(105, child.ExitCode);
-            Assert.Equal(ShmStatus.Corrupt, ShmChannel.Recover(name));
-            Assert.Equal(ShmStatus.Ok, ShmChannel.Remove(name));
+            Assert.AreEqual(105, child.ExitCode);
+            Assert.AreEqual(ShmStatus.Corrupt, ShmChannel.Recover(name));
+            Assert.AreEqual(ShmStatus.Ok, ShmChannel.Remove(name));
         }
         finally
         {
@@ -237,7 +247,7 @@ public sealed class ProcessTests
         }
     }
 
-    [Fact]
+    [Test]
     public async Task ReservationDiesWithItsProcessAndIsNotReused()
     {
         string name = TestEnvironment.NewChannelName("cs-death");
@@ -247,15 +257,15 @@ public sealed class ProcessTests
             using Process child = StartHarness("reserve-hold", name, "30000");
             Task<string> line = child.StandardOutput.ReadLineAsync()!;
             string? ready = await line.WaitAsync(TimeSpan.FromSeconds(20));
-            Assert.Equal("RESERVED", ready);
+            Assert.AreEqual("RESERVED", ready);
 
             int sent = 0;
             while (channel.TrySend([1]).IsPublished)
             {
                 sent++;
-                Assert.InRange(sent, 0, channel.Capacity);
+                Assert.That(sent, Is.InRange(0, channel.Capacity));
             }
-            Assert.Equal(channel.Capacity - 1, sent);
+            Assert.AreEqual(channel.Capacity - 1, sent);
 
             KillIfRunning(child);
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
@@ -271,15 +281,67 @@ public sealed class ProcessTests
 
     private static Process StartHarness(params string[] arguments)
     {
-        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
-        var start = new ProcessStartInfo(dotnet)
+        string? launcher = Environment.GetEnvironmentVariable("MPMC_HARNESS_EXE");
+        if (!string.IsNullOrEmpty(launcher) &&
+            !launcher.EndsWith(".sh", StringComparison.Ordinal) &&
+            File.Exists(launcher + ".sh"))
         {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        start.ArgumentList.Add(TestEnvironment.HarnessDll());
+            launcher += ".sh";
+        }
+        ProcessStartInfo start;
+        if (!string.IsNullOrEmpty(launcher))
+        {
+            start = new ProcessStartInfo(launcher)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            string? runfiles = Environment.GetEnvironmentVariable("RUNFILES_DIR");
+            if (string.IsNullOrEmpty(runfiles) &&
+                Path.GetFileName(Environment.CurrentDirectory) == "_main")
+            {
+                runfiles = Directory.GetParent(Environment.CurrentDirectory)?.FullName;
+            }
+            if (!string.IsNullOrEmpty(runfiles))
+            {
+                start.Environment["RUNFILES_DIR"] = runfiles;
+            }
+            string? manifest = Environment.GetEnvironmentVariable("RUNFILES_MANIFEST_FILE");
+            if (!string.IsNullOrEmpty(manifest))
+            {
+                start.Environment["RUNFILES_MANIFEST_FILE"] = manifest;
+            }
+        }
+        else
+        {
+            string? harnessDll = Environment.GetEnvironmentVariable("MPMC_HARNESS_DLL");
+            string host = Environment.ProcessPath ??
+                Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
+                "dotnet";
+            start = new ProcessStartInfo(host)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            start.ArgumentList.Add("exec");
+            start.ArgumentList.Add(
+                string.IsNullOrEmpty(harnessDll) ? TestEnvironment.HarnessDll() : harnessDll);
+        }
+        string childRoot = Path.Combine(
+            Environment.GetEnvironmentVariable("TEST_TMPDIR") ?? Path.GetTempPath(),
+            "child");
+        string childHome = Path.Combine(childRoot, "home");
+        string childTmp = Path.Combine(childRoot, "tmp");
+        Directory.CreateDirectory(childHome);
+        Directory.CreateDirectory(childTmp);
+        start.Environment["HOME"] = childHome;
+        start.Environment["DOTNET_CLI_HOME"] = childHome;
+        start.Environment["TMPDIR"] = childTmp;
+        start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(childRoot, "bundle");
         foreach (string argument in arguments)
         {
             start.ArgumentList.Add(argument);

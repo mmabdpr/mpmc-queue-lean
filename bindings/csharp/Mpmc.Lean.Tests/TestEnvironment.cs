@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: CPAL-1.0
 
 using System.Runtime.CompilerServices;
-using Xunit;
+using NUnit.Framework;
 
-[assembly: CollectionBehavior(DisableTestParallelization = true)]
+[assembly: NonParallelizable]
 
 namespace Mpmc.Lean.Tests;
 
@@ -16,17 +16,31 @@ internal static class TestEnvironment
     internal static void Initialize()
     {
         RepositoryRoot = FindRepositoryRoot();
-
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH")))
+        Console.Error.WriteLine(
+            $"parent anchor={Environment.GetEnvironmentVariable("MPMC_SHM_TEST_ANCHOR_DIR")} " +
+            $"lib={Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH")} " +
+            $"tmp={Environment.GetEnvironmentVariable("TEST_TMPDIR")}");
+        string? configuredLibrary = Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH");
+        if (!string.IsNullOrEmpty(configuredLibrary))
+        {
+            if (!Path.IsPathFullyQualified(configuredLibrary))
+            {
+                configuredLibrary = Path.GetFullPath(configuredLibrary);
+                Environment.SetEnvironmentVariable("MPMC_LIBRARY_PATH", configuredLibrary);
+            }
+        }
+        else
         {
             string libraryName = OperatingSystem.IsMacOS()
                 ? "libmpmc_testing.dylib"
                 : "libmpmc_testing.so";
-            string[] candidates =
-            [
-                Path.Combine(RepositoryRoot, "build-csharp", "native", libraryName),
-                Path.Combine(RepositoryRoot, ".bench", "csharp-test-native", libraryName),
-            ];
+            string[] candidates = RepositoryRoot.Length == 0
+                ? []
+                :
+                [
+                    Path.Combine(RepositoryRoot, "build-csharp", "native", libraryName),
+                    Path.Combine(RepositoryRoot, ".bench", "csharp-test-native", libraryName),
+                ];
             string? library = candidates.FirstOrDefault(File.Exists);
             if (library is not null)
             {
@@ -34,27 +48,7 @@ internal static class TestEnvironment
             }
         }
 
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MPMC_SHM_TEST_ANCHOR_DIR")))
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                throw new PlatformNotSupportedException("Mpmc.Lean tests require macOS or Linux");
-            }
-            string anchor = Path.Combine(RepositoryRoot, ".csharp-anchor");
-            if (!Directory.Exists(anchor))
-            {
-                Directory.CreateDirectory(
-                    anchor,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
-            else
-            {
-                File.SetUnixFileMode(
-                    anchor,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
-            Environment.SetEnvironmentVariable("MPMC_SHM_TEST_ANCHOR_DIR", anchor);
-        }
+
     }
 
     internal static string HarnessDll()
@@ -76,7 +70,7 @@ internal static class TestEnvironment
             string path = Path.Combine(
                 RepositoryRoot,
                 "bindings",
-                "dotnet",
+                "csharp",
                 "Mpmc.Lean.ProcessHarness",
                 "bin",
                 configuration,
@@ -99,12 +93,12 @@ internal static class TestEnvironment
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
         while (directory is not null)
         {
-            if (File.Exists(Path.Combine(directory.FullName, "docs", "csharp-design.md")))
+            if (File.Exists(Path.Combine(directory.FullName, "docs", "design", "csharp-design.md")))
             {
                 return directory.FullName;
             }
             directory = directory.Parent;
         }
-        throw new InvalidOperationException("could not locate the mpmc-lean repository root");
+        return string.Empty;
     }
 }

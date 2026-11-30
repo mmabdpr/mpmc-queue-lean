@@ -1,0 +1,221 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//bindings/c:copts.bzl", "COPTS", "LINKOPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(glob(["kernel_trace*.txt"]))
+
+cc_test(
+    name = "basic",
+    srcs = ["test_basic.c"],
+    copts = COPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "stress",
+    srcs = ["test_stress.c"],
+    args = ["2", "2", "200000", "1024"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "stress_1p1c",
+    srcs = ["test_stress.c"],
+    args = ["1", "1", "200000", "8"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "stress_2cap",
+    srcs = ["test_stress.c"],
+    args = ["1", "1", "20000", "2"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "stress_2cap_4p4c",
+    srcs = ["test_stress.c"],
+    args = ["4", "4", "20000", "2"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "stress_4p1c",
+    srcs = ["test_stress.c"],
+    args = ["4", "1", "100000", "16"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "stress_1p4c",
+    srcs = ["test_stress.c"],
+    args = ["1", "4", "100000", "16"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "stress_ffi",
+    srcs = ["test_stress.c"],
+    args = ["2", "2", "100000", "16"],
+    copts = COPTS,
+    defines = ["MPMC_TEST_USE_LIBRARY=1"],
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "mixed_2p2c_cap2",
+    srcs = ["test_mixed.c"],
+    args = ["2", "50000", "2"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "mixed_4p4c_cap8",
+    srcs = ["test_mixed.c"],
+    args = ["4", "50000", "8"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "exhaustion_concurrent",
+    srcs = ["test_exhaustion_concurrent.c"],
+    copts = COPTS,
+    size = "medium",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "mixed_abi",
+    srcs = [
+        "mixed_abi_inline.c",
+        "mixed_abi_lib.c",
+        "test_mixed_abi.c",
+    ],
+    copts = COPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "header_only",
+    srcs = ["test_header_only.c"],
+    copts = COPTS,
+    deps = ["//bindings/c:mpmc_header"],
+)
+
+cc_test(
+    name = "layout",
+    srcs = ["test_layout.c"],
+    copts = COPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "ffi",
+    srcs = ["test_ffi.c"],
+    copts = COPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "shm_api",
+    srcs = ["test_shm_api.c"],
+    copts = COPTS,
+    tags = ["no-sandbox"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "shm_process",
+    srcs = ["test_shm_process.c"],
+    copts = COPTS,
+    tags = ["no-sandbox"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "shm_sizes",
+    srcs = ["test_shm_sizes.c"],
+    copts = COPTS,
+    tags = ["no-sandbox"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "shm_core",
+    srcs = ["test_shm_core.c"],
+    copts = COPTS,
+    deps = [
+        "//bindings/c:shm_testing_core",
+        "//bindings/c/test_support:hooks",
+    ],
+)
+
+cc_test(
+    name = "shm_lifecycle_stress",
+    srcs = ["test_shm_lifecycle_stress.c"],
+    copts = COPTS,
+    size = "medium",
+    deps = [
+        "//bindings/c:shm_testing_core",
+        "//bindings/c/test_support:hooks",
+    ],
+)
+
+cc_test(
+    name = "lse_gate",
+    srcs = ["test_lse_gate.c"],
+    copts = COPTS,
+    target_compatible_with = ["@platforms//cpu:arm64"],
+    deps = ["//bindings/c:mpmc_lse_gate"],
+)
+
+cc_test(
+    name = "kernel_trace",
+    srcs = ["test_kernel_trace.c"],
+    args = ["$(rootpath :kernel_trace.txt)"],
+    copts = COPTS,
+    data = ["kernel_trace.txt"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "kernel_trace_exhaust",
+    srcs = ["test_kernel_trace.c"],
+    args = ["$(rootpath :kernel_trace_exhaust.txt)"],
+    copts = COPTS,
+    data = ["kernel_trace_exhaust.txt"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+[
+    cc_test(
+        name = "kernel_trace_fuzz_%d" % fuzz_id,
+        srcs = ["test_kernel_trace.c"],
+        args = ["$(rootpath :kernel_trace_fuzz_%d.txt)" % fuzz_id],
+        copts = COPTS,
+        data = ["kernel_trace_fuzz_%d.txt" % fuzz_id],
+        deps = ["//bindings/c:mpmc"],
+    )
+    for fuzz_id in range(1, 7)
+]

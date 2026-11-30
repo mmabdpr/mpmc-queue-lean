@@ -1194,7 +1194,15 @@ static int mpmc_shm_open_anchor_dir(const char *dir_path) {
 static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
   const char *root = getenv("MPMC_SHM_TEST_ANCHOR_DIR");
   if (root == NULL || root[0] == '\0') {
-    return 0;
+    const char *tmp = getenv("TEST_TMPDIR");
+    if (tmp == NULL || tmp[0] == '\0') {
+      return 0;
+    }
+    int n = snprintf(out, cap, "%s/mpmc-anchor", tmp);
+    if (n < 0 || (size_t)n >= cap) {
+      return -1;
+    }
+    return 1;
   }
   if (root[0] != '/' || strlen(root) >= cap) {
     return -1;

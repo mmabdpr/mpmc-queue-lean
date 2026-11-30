@@ -15,7 +15,7 @@ rust-version = "1.74"
 authors = ["Mohammad Mahdi Abdollahpour <git@mohammadmahdi.com>"]
 description = "Safe Rust wrapper for mpmc-lean, a bounded MPMC queue with a Lean-checked SC kernel-event core."
 documentation = "https://docs.rs/mpmc-lean"
-readme = "docs/rust.md"
+readme = "README.md"
 homepage = "https://github.com/mmabdpr/mpmc-queue-lean"
 repository = "https://github.com/mmabdpr/mpmc-queue-lean"
 license = "CPAL-1.0"
@@ -26,25 +26,19 @@ build = "build.rs"
 
 # Keep the published crate focused on the Rust wrapper and the exact C
 # implementation it compiles.  The repository's full sources stay on GitHub.
+# The repository checkout keeps the production C sources in ../c. Release
+# staging copies them to native/ and rewrites this list before `cargo package`.
 include = [
     "Cargo.toml",
     "build.rs",
     "src/lib.rs",
     "src/shm.rs",
     "src/shm_ffi.rs",
-    "src/mpmc.c",
-    "src/mpmc_shm.c",
-    "include/mpmc.h",
-    "include/mpmc/shm.h",
-    "include/mpmc/detail/atomics.h",
-    "include/mpmc/detail/impl.h",
-    "include/mpmc/detail/kernel.inc",
     "tests/rust_api.rs",
     "tests/shm_rust.rs",
-    "docs/rust.md",
+    "README.md",
     "LICENSE",
     "NOTICE",
-    "README.md",
     "CHANGELOG.md",
 ]
 

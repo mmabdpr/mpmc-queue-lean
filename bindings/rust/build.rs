@@ -8,8 +8,26 @@
 // Abdollahpour. See LICENSE and NOTICE.
 
 //! Build script: compile the generated C kernel and link its platform atomics.
+//!
+//! The repository keeps the C sources in `../c`; `tools/package_rust.sh`
+//! stages them under `native/` for a `cargo package` tree.
 
 use std::env;
+use std::path::{Path, PathBuf};
+
+fn native_root() -> PathBuf {
+    let staged = PathBuf::from("native");
+    if staged.join("src/mpmc.c").is_file() {
+        return staged;
+    }
+    let checkout = Path::new("..").join("c");
+    if checkout.join("src/mpmc.c").is_file() {
+        return checkout;
+    }
+    panic!(
+        "mpmc-lean native sources are missing: expected native/src/mpmc.c or ../c/src/mpmc.c"
+    );
+}
 
 fn main() {
     let target = env::var("TARGET").expect("Cargo sets TARGET");
@@ -29,25 +47,28 @@ fn main() {
         );
     }
 
+    let native = native_root();
+    let c_source = native.join("src");
+    let c_include = native.join("include");
     for path in [
-        "src/mpmc.c",
-        "src/mpmc_shm.c",
-        "include/mpmc.h",
-        "include/mpmc/shm.h",
-        "include/mpmc/detail/atomics.h",
-        "include/mpmc/detail/impl.h",
-        "include/mpmc/detail/kernel.inc",
+        c_source.join("mpmc.c"),
+        c_source.join("mpmc_shm.c"),
+        c_include.join("mpmc.h"),
+        c_include.join("mpmc/shm.h"),
+        c_include.join("mpmc/detail/atomics.h"),
+        c_include.join("mpmc/detail/impl.h"),
+        c_include.join("mpmc/detail/kernel.inc"),
     ] {
-        println!("cargo:rerun-if-changed={path}");
+        println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=CFLAGS");
 
     let mut build = cc::Build::new();
     build
-        .file("src/mpmc.c")
-        .file("src/mpmc_shm.c")
-        .include("include")
+        .file(c_source.join("mpmc.c"))
+        .file(c_source.join("mpmc_shm.c"))
+        .include(&c_include)
         .std("c11")
         .warnings(true)
         .extra_warnings(true)

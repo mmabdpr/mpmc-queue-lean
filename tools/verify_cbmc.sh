@@ -33,21 +33,21 @@ run() {
 }
 
 run "$cbmc" verification/cbmc/queue_bytes.c \
-  -I include -I src "${common[@]}"
+  -I bindings/c/include -I bindings/c/src "${common[@]}"
 
-run "$cbmc" verification/cbmc/shm_layout.c src/mpmc_shm.c \
-  -I include -I src -I tests -DMPMC_SHM_TESTING=1 "${common[@]}"
+run "$cbmc" verification/cbmc/shm_layout.c bindings/c/src/mpmc_shm.c \
+  -I bindings/c/include -I bindings/c/src -I bindings/c/tests -DMPMC_SHM_TESTING=1 "${common[@]}"
 
-run "$cbmc" verification/cbmc/shm_name.c src/mpmc_shm.c \
-  -I include -I src -I tests -DMPMC_SHM_TESTING=1 "${common[@]}" \
+run "$cbmc" verification/cbmc/shm_name.c bindings/c/src/mpmc_shm.c \
+  -I bindings/c/include -I bindings/c/src -I bindings/c/tests -DMPMC_SHM_TESTING=1 "${common[@]}" \
   --unwind 202 --unwinding-assertions
 
 run "$cbmc" verification/cbmc/queue_init.c \
-  -I include -I src "${common[@]}" -DMPMC_CBMC \
+  -I bindings/c/include -I bindings/c/src "${common[@]}" -DMPMC_CBMC \
   --unwind 4 --unwinding-assertions
 
 run "$cbmc" verification/cbmc/kernel_fifo.c \
-  -I include -I src "${common[@]}" -DMPMC_CBMC \
+  -I bindings/c/include -I bindings/c/src "${common[@]}" -DMPMC_CBMC \
   --unwind 6 --unwinding-assertions
 
 echo "verify_cbmc: all source-level checks passed"

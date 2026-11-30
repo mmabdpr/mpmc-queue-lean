@@ -22,9 +22,9 @@ compile_commands.json
 .cache/
 target/
 
-bindings/dotnet/**/bin/
-bindings/dotnet/**/obj/
-bindings/dotnet/**/TestResults/
+bindings/csharp/**/bin/
+bindings/csharp/**/obj/
+bindings/csharp/**/TestResults/
 bench/csharp/bin/
 bench/csharp/obj/
 build-csharp/
@@ -40,3 +40,5 @@ pkg-consumer-cpp
 
 __pycache__/
 *.pyc
+
+bazel-*
