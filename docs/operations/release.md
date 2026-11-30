@@ -20,7 +20,8 @@ The release workflow cannot enable this setting.
 1. On a `dev/<topic>` branch, update the version in `MODULE.bazel`,
    `lakefile.toml`, `bindings/rust/Cargo.toml`,
    `bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj`,
-   `bindings/csharp/BUILD.bazel`, and `CHANGELOG.md`.
+   `bindings/csharp/BUILD.bazel`, `bindings/c/BUILD.bazel`, and
+   `CHANGELOG.md`.
 2. Run `cargo check --manifest-path bindings/rust/Cargo.toml --all-targets` to
    refresh `bindings/rust/Cargo.lock`, then commit the manifests and lockfile
    together.

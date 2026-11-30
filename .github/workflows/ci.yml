@@ -226,6 +226,18 @@ jobs:
             $(pkg-config --libs mpmc) -o pkg-consumer-cpp
           ./pkg-consumer
           ./pkg-consumer-cpp
+          cmake -S tests/consumer -B build-consumer-shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMPMC_USE_SHARED=ON \
+            -DCMAKE_C_COMPILER="$CC" \
+            -DCMAKE_CXX_COMPILER="$CXX" \
+            -DCMAKE_PREFIX_PATH="$PWD/stage"
+          cmake --build build-consumer-shared -j 4
+          export LD_LIBRARY_PATH="$PWD/stage/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export DYLD_LIBRARY_PATH="$PWD/stage/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          ./build-consumer-shared/mpmc_consumer
+          ./build-consumer-shared/mpmc_consumer_ffi
+          ./build-consumer-shared/mpmc_consumer_cpp
 
       - name: Native archive audit
         run: |

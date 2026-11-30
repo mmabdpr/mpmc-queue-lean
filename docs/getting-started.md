@@ -52,6 +52,7 @@ Build it with:
 
 ```sh
 cc -std=c11 -I bindings/c/include first_queue.c -o first_queue
+# Linux x86-64 header-only builds also need -mcx16, and GCC may need -latomic.
 ```
 
 The queue is header-only for C; the same symbols are also exported by

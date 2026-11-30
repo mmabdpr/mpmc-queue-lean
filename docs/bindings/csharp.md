@@ -44,9 +44,10 @@ memory, and progress are tested and audited, not proved. See the
 The package ships `lib/net11.0/Mpmc.Lean.dll` and `runtimes/<rid>/native`
 assets for `linux-x64`, `linux-arm64`, and `osx-arm64`. The Linux arm64 asset
 uses LSE and refuses non-LSE CPUs at first native use; all peers need the same
-atomic backend. The resolver checks `MPMC_LIBRARY_PATH` first (relative paths
-resolved; missing fails with no fallback), then `runtimes/<rid>/native` and the
-library beside the application, then the same two beside the managed assembly.
+atomic backend. The resolver checks `MPMC_LIBRARY_PATH` first (it must be an
+absolute path; the Bazel examples resolve a runfile path in a module
+initializer), then `runtimes/<rid>/native` and the library beside the
+application, then the same two beside the managed assembly.
 There is no platform-default or working-directory fallback. A missing asset
 throws `DllNotFoundException` naming the RID and searched paths.
 

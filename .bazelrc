@@ -21,6 +21,12 @@ test:asan --test_env=ASAN_OPTIONS --test_env=UBSAN_OPTIONS
 test:ubsan --test_env=UBSAN_OPTIONS
 test:tsan --test_env=TSAN_OPTIONS
 
+# x86-64 consumers: header-only users need the CX16 target flag.  In-tree
+# targets carry it in bindings/c/copts.bzl; downstream Bazel builds can select
+# this config.
+build:x86_64 --copt=-mcx16
+build:x86_64 --linkopt=-latomic
+
 # Linux arm64 shared-memory configurations.
 build:arm64-baseline --copt=-march=armv8-a
 build:arm64-lse --copt=-march=armv8.1-a+lse

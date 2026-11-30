@@ -26,6 +26,8 @@ _SONAME_LINKOPTS = select({
     "//conditions:default": [],
 })
 
+# `copts` are not transitive in Bazel.  x86-64 header-only consumers must
+# select `--config=x86_64` (or pass `--copt=-mcx16` and GCC's `-latomic`).
 cc_library(
     name = "mpmc",
     srcs = _SRCS,

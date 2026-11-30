@@ -12,6 +12,10 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 keep="${MPMC_RUST_KEEP_STAGE:-0}"
 if [[ -n "${MPMC_RUST_STAGE:-}" ]]; then
   work="$MPMC_RUST_STAGE"
+  case "$work" in
+    /*) ;;
+    *) work="$PWD/$work" ;;
+  esac
   if [[ -e "$work" ]]; then
     echo "package_rust: refusing to remove existing MPMC_RUST_STAGE: $work" >&2
     exit 2

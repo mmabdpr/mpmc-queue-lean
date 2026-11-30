@@ -29,6 +29,14 @@ bazel build -c opt //bindings/rust:mpmc_lean
 bazel build -c opt //bindings/csharp:Mpmc.Lean
 ```
 
+Bazel cannot propagate `-mcx16` from a `cc_library` to a downstream target's
+compile flags. On x86-64, header-only Bazel consumers must select the repository
+config (or pass `--copt=-mcx16` and, for GCC, `--linkopt=-latomic`):
+
+```sh
+bazel test --config=x86_64 //...
+```
+
 Build configurations in `.bazelrc`:
 
 | Config | Meaning |

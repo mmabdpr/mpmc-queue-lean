@@ -110,20 +110,43 @@ cat > "$prefix/lib/cmake/mpmc/mpmcConfig.cmake" <<EOF
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 
+option(MPMC_USE_SHARED "Link the shared mpmc library" OFF)
+if(MPMC_USE_SHARED)
+  if(APPLE)
+    set(_mpmc_library "\${CMAKE_CURRENT_LIST_DIR}/../../../lib/libmpmc.dylib")
+  else()
+    set(_mpmc_library "\${CMAKE_CURRENT_LIST_DIR}/../../../lib/libmpmc.so")
+  endif()
+  set(_mpmc_link "Threads::Threads")
+else()
+  set(_mpmc_library "\${CMAKE_CURRENT_LIST_DIR}/../../../lib/libmpmc.a")
+  set(_mpmc_link "$cmake_link")
+endif()
+if(NOT EXISTS "\${_mpmc_library}")
+  message(FATAL_ERROR "mpmc library not found: \${_mpmc_library}")
+endif()
+
 if(NOT TARGET mpmc::mpmc)
   add_library(mpmc::mpmc UNKNOWN IMPORTED)
   set_target_properties(mpmc::mpmc PROPERTIES
-    IMPORTED_LOCATION "\${CMAKE_CURRENT_LIST_DIR}/../../../lib/libmpmc.a"
+    IMPORTED_LOCATION "\${_mpmc_library}"
     INTERFACE_INCLUDE_DIRECTORIES "\${CMAKE_CURRENT_LIST_DIR}/../../../include"
-    INTERFACE_LINK_LIBRARIES "$cmake_link"
-    INTERFACE_COMPILE_FEATURES "cxx_std_17"
+    INTERFACE_LINK_LIBRARIES "\${_mpmc_link}"
+    INTERFACE_COMPILE_FEATURES "c_std_11;cxx_std_17"
     INTERFACE_COMPILE_OPTIONS "$cmake_compile")
 endif()
 EOF
 
 cat > "$prefix/lib/cmake/mpmc/mpmcConfigVersion.cmake" <<EOF
 set(PACKAGE_VERSION "$version")
+string(REPLACE "." ";" _mpmc_version_parts "\${PACKAGE_VERSION}")
+list(GET _mpmc_version_parts 0 _mpmc_version_major)
+list(GET _mpmc_version_parts 1 _mpmc_version_minor)
 if(PACKAGE_FIND_VERSION VERSION_GREATER PACKAGE_VERSION)
+  set(PACKAGE_VERSION_COMPATIBLE FALSE)
+elseif(NOT PACKAGE_FIND_VERSION_MAJOR EQUAL _mpmc_version_major)
+  set(PACKAGE_VERSION_COMPATIBLE FALSE)
+elseif(NOT PACKAGE_FIND_VERSION_MINOR EQUAL _mpmc_version_minor)
   set(PACKAGE_VERSION_COMPATIBLE FALSE)
 else()
   set(PACKAGE_VERSION_COMPATIBLE TRUE)

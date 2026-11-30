@@ -175,6 +175,19 @@ def _changelog_section(changelog: str, version: str) -> str:
     return body
 
 
+def _bazel_c_version(build: str) -> str:
+    matches = re.findall(
+        r"-current_version,(\d+\.\d+\.\d+)",
+        build,
+    )
+    if len(matches) != 1:
+        raise ReleaseError(
+            "bindings/c/BUILD.bazel must contain exactly one "
+            "-current_version,X.Y.Z"
+        )
+    return matches[0]
+
+
 def _bazel_csharp_versions(build: str) -> list[str]:
     matches = re.findall(
         r'^[ \t]*version[ \t]*=[ \t]*"(\d+\.\d+\.[0-9]+)"',
@@ -230,6 +243,14 @@ def validate_tag(tag: str) -> tuple[str, str]:
     if csharp_version != version:
         raise ReleaseError(
             f"C# package version is {csharp_version}, expected {version}"
+        )
+    c_build_version = _bazel_c_version(
+        _commit_file(commit, "bindings/c/BUILD.bazel")
+    )
+    if c_build_version != version:
+        raise ReleaseError(
+            f"bindings/c/BUILD.bazel -current_version is "
+            f"{c_build_version}, expected {version}"
         )
     build_versions = _bazel_csharp_versions(
         _commit_file(commit, "bindings/csharp/BUILD.bazel")

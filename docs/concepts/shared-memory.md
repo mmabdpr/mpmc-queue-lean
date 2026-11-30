@@ -68,8 +68,9 @@ creator.
   prefix according to the witness and the live record. It is not a retry loop
   and is not safe to use while a conforming peer is still live.
 - After `fork`, inherited handles report `FORKED` and leak the inherited
-  reservation. The child must close them and connect afresh; the channel
-  detects the fork epoch.
+  reservation. A multithreaded parent's child must `exec` or `_exit` (only
+  async-signal-safe functions are safe there) and connect afresh. A
+  single-threaded child may close the inherited handle and reconnect.
 
 The exhaustive status list, including `CORRUPT`, `MISMATCH`,
 `VERSION_MISMATCH`, `PERMISSION`, `IO`, `UNSUPPORTED`, `NO_SPACE`,
