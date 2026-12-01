@@ -41,14 +41,26 @@ inline constexpr std::uint64_t kDocumentBlobBytes = 960;
  * modulo 2^64; every remainder is taken after the wrap. Unused entries and
  * padding are zero.
  */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
 inline void document_fill(std::uint64_t stream_id, std::uint64_t record_index,
                           std::uint8_t *out) {
-  std::memset(out, 0, kDocumentBytes);
-
   const std::uint64_t string_len = 32 + record_index % 193;
   const std::uint64_t map_count = 8 + record_index % 25;
   const std::uint64_t tree_nodes = UINT64_C(8) << (record_index % 3);
   const std::uint64_t graph_edges = 16 + record_index % 49;
+
+  /* Zero only the unused tails. Every other byte is written by a field below,
+   * so a full-record memset would write the whole record twice. */
+  std::memset(out + kDocumentStringOffset + string_len, 0,
+              kDocumentStringBytes - string_len);
+  std::memset(out + kDocumentMapOffset + map_count * 16, 0,
+              (kDocumentTreeOffset - kDocumentMapOffset) - map_count * 16);
+  std::memset(out + kDocumentTreeOffset + tree_nodes * 24, 0,
+              (kDocumentGraphOffset - kDocumentTreeOffset) - tree_nodes * 24);
+  std::memset(out + kDocumentGraphOffset + graph_edges * 24, 0,
+              (kDocumentBlobOffset - kDocumentGraphOffset) - graph_edges * 24);
 
   put_u64(out + 0, kDocumentMagic);
   put_u64(out + 8, record_index);
@@ -124,8 +136,13 @@ inline void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
     const std::uint64_t within = global % kDocumentBytes;
     const std::uint64_t take =
         std::min(len - done, kDocumentBytes - within);
-    document_fill(stream_id, record_index, scratch);
-    std::memcpy(out + done, scratch + within, static_cast<std::size_t>(take));
+    if (within == 0 && take == kDocumentBytes) {
+      document_fill(stream_id, record_index, out + done);
+    } else {
+      document_fill(stream_id, record_index, scratch);
+      std::memcpy(out + done, scratch + within,
+                  static_cast<std::size_t>(take));
+    }
     done += take;
   }
 }
@@ -141,8 +158,12 @@ inline bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
     const std::uint64_t take =
         std::min(len - done, kDocumentBytes - within);
     document_fill(stream_id, record_index, scratch);
-    if (std::memcmp(scratch + within, data + done,
-                    static_cast<std::size_t>(take)) != 0) {
+    if (within == 0 && take == kDocumentBytes) {
+      if (std::memcmp(scratch, data + done, kDocumentBytes) != 0) {
+        return false;
+      }
+    } else if (std::memcmp(scratch + within, data + done,
+                           static_cast<std::size_t>(take)) != 0) {
       return false;
     }
     done += take;

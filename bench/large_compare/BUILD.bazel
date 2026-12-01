@@ -18,11 +18,14 @@ cc_library(
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
 
+# The Rust worker uses release thin LTO. Give the C++ harness the same
+# whole-program optimization so a build-flag difference is not reported as a
+# transport difference. Tests keep the faster non-LTO build.
 cc_binary(
     name = "large_compare",
     srcs = ["main.cpp"],
-    copts = COPTS + ["-O3"],
-    linkopts = LINKOPTS,
+    copts = COPTS + ["-O3", "-flto=thin"],
+    linkopts = LINKOPTS + ["-flto=thin"],
     deps = [":large_compare_lib"],
 )
 

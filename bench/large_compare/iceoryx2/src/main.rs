@@ -28,7 +28,6 @@ use std::fs;
 use std::io::Error as IoError;
 use std::ptr;
 use std::sync::atomic::{fence, AtomicU64, Ordering};
-use std::time::Duration;
 
 type Ipc = iceoryx2::service::ipc::Service;
 type DataService = PortFactory<Ipc, [u8], ()>;
@@ -51,7 +50,6 @@ const DOC_BYTES: usize = 4096;
 const DOC_MAGIC: u64 = 0x3143_4f44_434d_504d;
 const MAX_CHUNK: u64 = 1 << 30;
 const MAX_CHUNKS: u64 = 1 << 24;
-const SPIN: Duration = Duration::from_micros(50);
 
 /* ----------------------------- config ----------------------------- */
 
@@ -377,6 +375,30 @@ fn now_ns() -> u64 {
     (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
 }
 
+fn wait_spin(
+    control: &Control,
+    deadline_ns: u64,
+    what: &str,
+    spin: &mut u32,
+) -> Result<(), String> {
+    *spin = spin.wrapping_add(1);
+    if control.abort() {
+        return Err("supervisor requested abort".into());
+    }
+    if *spin & 255 == 0 {
+        if now_ns() > deadline_ns {
+            return Err(format!("{what} deadline exceeded"));
+        }
+        let expected = control.supervisor_pid();
+        let parent = unsafe { libc::getppid() } as u64;
+        if (expected != 0 && parent != expected) || (expected == 0 && parent == 1) {
+            return Err("supervisor exited".into());
+        }
+    }
+    std::hint::spin_loop();
+    Ok(())
+}
+
 fn check_alive(control: &Control, deadline_ns: u64, what: &str) -> Result<(), String> {
     if control.abort() {
         return Err("supervisor requested abort".into());
@@ -625,12 +647,19 @@ fn hash_byte(mut hash: u64, data: &[u8]) -> u64 {
     hash
 }
 
+#[inline(always)]
 fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES]) {
-    out.fill(0);
     let string_len = 32 + record.wrapping_rem(193);
     let map_count = 8 + record.wrapping_rem(25);
     let tree_nodes = 8u64 << (record.wrapping_rem(3) as u32);
     let graph_edges = 16 + record.wrapping_rem(49);
+
+    /* Zero only the unused tails; every other byte is a field write below. */
+    out[64 + string_len as usize..320].fill(0);
+    out[320 + (map_count * 16) as usize..832].fill(0);
+    out[832 + (tree_nodes * 24) as usize..1600].fill(0);
+    out[1600 + (graph_edges * 24) as usize..3136].fill(0);
+
     put_u64(out, 0, DOC_MAGIC);
     put_u64(out, 8, record);
     put_u64(out, 16, stream_id);
@@ -696,8 +725,13 @@ fn document_fill_range(stream_id: u64, offset: u64, out: &mut [u8]) {
         let record = global / DOC_BYTES as u64;
         let within = (global % DOC_BYTES as u64) as usize;
         let take = (out.len() - done).min(DOC_BYTES - within);
-        document_fill(stream_id, record, &mut scratch);
-        out[done..done + take].copy_from_slice(&scratch[within..within + take]);
+        if within == 0 && take == DOC_BYTES {
+            let full: &mut [u8; DOC_BYTES] = (&mut out[done..done + DOC_BYTES]).try_into().unwrap();
+            document_fill(stream_id, record, full);
+        } else {
+            document_fill(stream_id, record, &mut scratch);
+            out[done..done + take].copy_from_slice(&scratch[within..within + take]);
+        }
         done += take;
     }
 }
@@ -711,7 +745,11 @@ fn document_check_range(stream_id: u64, offset: u64, data: &[u8]) -> bool {
         let within = (global % DOC_BYTES as u64) as usize;
         let take = (data.len() - done).min(DOC_BYTES - within);
         document_fill(stream_id, record, &mut scratch);
-        if scratch[within..within + take] != data[done..done + take] {
+        if within == 0 && take == DOC_BYTES {
+            if scratch[..] != data[done..done + DOC_BYTES] {
+                return false;
+            }
+        } else if scratch[within..within + take] != data[done..done + take] {
             return false;
         }
         done += take;
@@ -800,13 +838,23 @@ fn check_payload(kind: u16, stream_id: u64, offset: u64, data: &[u8]) -> bool {
             if data.len() % 8 != 0 {
                 return false;
             }
-            for (i, word) in data.chunks_exact(8).enumerate() {
-                let index = (offset + (i * 8) as u64) / 8;
-                if get_u64(word, 0) != stream_id ^ index.wrapping_mul(VALUE_PRIME) {
-                    return false;
-                }
+            let base = offset / 8;
+            let mut diff = 0u64;
+            let mut i = 0usize;
+            while i + 32 <= data.len() {
+                let index = base + (i as u64) / 8;
+                diff |= get_u64(data, i) ^ (stream_id ^ index.wrapping_mul(VALUE_PRIME));
+                diff |= get_u64(data, i + 8) ^ (stream_id ^ (index + 1).wrapping_mul(VALUE_PRIME));
+                diff |= get_u64(data, i + 16) ^ (stream_id ^ (index + 2).wrapping_mul(VALUE_PRIME));
+                diff |= get_u64(data, i + 24) ^ (stream_id ^ (index + 3).wrapping_mul(VALUE_PRIME));
+                i += 32;
             }
-            true
+            while i < data.len() {
+                let index = base + (i as u64) / 8;
+                diff |= get_u64(data, i) ^ (stream_id ^ index.wrapping_mul(VALUE_PRIME));
+                i += 8;
+            }
+            diff == 0
         }
         KIND_RECORDS => {
             if data.len() % 32 != 0 {
@@ -1028,7 +1076,7 @@ impl Iceoryx {
             let mut sample = match publisher.loan_slice_uninit(framed) {
                 Ok(sample) => sample,
                 Err(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans) => {
-                    std::thread::yield_now();
+                    std::hint::spin_loop();
                     continue;
                 }
                 Err(error) => return Err(format!("data loan: {error}")),
@@ -1068,7 +1116,7 @@ impl Iceoryx {
             let recipients = match sample.send() {
                 Ok(recipients) => recipients,
                 Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
-                    std::thread::yield_now();
+                    std::hint::spin_loop();
                     continue;
                 }
                 Err(error) => return Err(format!("publish: {error}")),
@@ -1112,7 +1160,7 @@ impl Iceoryx {
             let mut sample = match publisher.loan_slice_uninit(8) {
                 Ok(sample) => sample,
                 Err(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans) => {
-                    std::thread::yield_now();
+                    std::hint::spin_loop();
                     continue;
                 }
                 Err(error) => return Err(format!("ack loan: {error}")),
@@ -1125,12 +1173,12 @@ impl Iceoryx {
             match sample.send() {
                 Ok(1) => return Ok(()),
                 Ok(0) => {
-                    std::thread::yield_now();
+                    std::hint::spin_loop();
                     continue;
                 }
                 Ok(other) => return Err(format!("ack reached {other} subscribers")),
                 Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
-                    std::thread::yield_now();
+                    std::hint::spin_loop();
                     continue;
                 }
                 Err(error) => return Err(format!("ack publish: {error}")),
@@ -1170,6 +1218,7 @@ fn poll_acks(
     deadline_ns: &mut u64,
     timeout_ms: u64,
 ) -> Result<(), String> {
+    let mut spin = 0u32;
     loop {
         match transport.poll_ack()? {
             Some(count) => {
@@ -1193,8 +1242,7 @@ fn poll_acks(
                 if !blocking {
                     return Ok(());
                 }
-                check_alive(control, *deadline_ns, "producer credit wait")?;
-                std::thread::sleep(SPIN);
+                wait_spin(control, *deadline_ns, "producer credit wait", &mut spin)?;
             }
         }
     }
@@ -1281,13 +1329,13 @@ fn run_consumer(
     let mut hash = HASH_OFFSET;
     let mut touch = 0u64;
     let mut deadline = now_ns() + config.deadline_ms * 1_000_000;
+    let mut spin = 0u32;
     while received < geo.count {
         let receive_start = now_ns();
         let sample = match transport.receive_chunk()? {
             Some(sample) => sample,
             None => {
-                check_alive(control, deadline, "consumer receive")?;
-                std::thread::sleep(SPIN);
+                wait_spin(control, deadline, "consumer receive", &mut spin)?;
                 continue;
             }
         };

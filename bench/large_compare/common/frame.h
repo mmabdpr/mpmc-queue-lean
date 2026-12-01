@@ -50,6 +50,32 @@ struct geometry {
   std::uint16_t kind = kKindDocument;
 };
 
+/*
+ * The wire format is little-endian. On the supported little-endian hosts the
+ * compiler lowers these to single loads/stores; the byte-wise fallback keeps
+ * the header portable. Payload buffers are not required to be aligned.
+ */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+inline void put_u32(std::uint8_t *p, std::uint32_t value) {
+  std::memcpy(p, &value, sizeof(value));
+}
+
+inline void put_u64(std::uint8_t *p, std::uint64_t value) {
+  std::memcpy(p, &value, sizeof(value));
+}
+
+inline std::uint32_t get_u32(const std::uint8_t *p) {
+  std::uint32_t value = 0;
+  std::memcpy(&value, p, sizeof(value));
+  return value;
+}
+
+inline std::uint64_t get_u64(const std::uint8_t *p) {
+  std::uint64_t value = 0;
+  std::memcpy(&value, p, sizeof(value));
+  return value;
+}
+#else
 inline void put_u32(std::uint8_t *p, std::uint32_t value) {
   p[0] = static_cast<std::uint8_t>(value);
   p[1] = static_cast<std::uint8_t>(value >> 8);
@@ -73,6 +99,7 @@ inline std::uint64_t get_u64(const std::uint8_t *p) {
   return static_cast<std::uint64_t>(get_u32(p)) |
          (static_cast<std::uint64_t>(get_u32(p + 4)) << 32);
 }
+#endif
 
 inline std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
                                  std::uint64_t len) {

@@ -11,9 +11,13 @@ Stages 1-5 are implemented on `dev/large-compare-impl`: the shared frame,
 document payload, control region, supervisor, mpmc/iceoryx2/Redis/NATS
 adapters, golden selftest, the exact/odd-tail/boundary/one-chunk/three-chunk
 smokes, and the matrix runner plus summary. The 64 MiB-8 GiB 1P1C pilot and
-the 4x1P1C scaling pilot have run on the macOS development host. The 4P4C
-competing pilot is not implemented; the runner does not yet orchestrate
-4x1P1C (the pilot used four concurrent `large_compare run` invocations).
+the 4x1P1C scaling pilot have run on the macOS development host. A harness
+correction (wide payload stores, direct document writes, matched spin waits,
+and thin-LTO parity) invalidated the first pilot's mpmc/Redis/NATS rows; the
+corrected mpmc-versus-iceoryx2 rows are below, and the broker, 8/16 MiB, and
+server-cost rows are withdrawn pending a rerun. The 4P4C competing pilot is
+not implemented; the runner does not yet orchestrate 4x1P1C (the pilot used
+four concurrent `large_compare run` invocations).
 
 ## What is compared
 
@@ -130,6 +134,13 @@ on timeout.
   stream for every implementation; the consumer validates it. The document
   generator writes every byte from `(stream_id, global offset)`; the Transport
   track still writes and reads every byte.
+- **Same wait and build policy.** Both workers spin on an empty transport with
+  the same periodic liveness check. The C++ harness uses thin LTO to match the
+  Rust release profile, and both payload kernels use wide stores and direct
+  full-record writes. The iceoryx2 safe-loan path zeroes a new loan before the
+  fill; that cost is reported in its send-call time, while the mpmc fill writes
+  every payload byte directly. This is an adapter API cost, not a hidden
+  transport advantage.
 - **Same in-flight budget.** Use a chunk-count window, not a byte count:
   `W = min(8, max(2, chunk_count / 4))`, identical for every implementation
   at a given object/chunk size. At 1 GiB/4 MiB, W=8; at 64 MiB/4 MiB, W=4.
@@ -163,6 +174,13 @@ on timeout.
   sends and preallocated receive buffers; payload bytes are not copied into a
   per-message string. Command prefixes and line buffers are small. The
   unavoidable kernel socket copy is counted.
+- **Payload-bound interpretation.** The Object track includes generation,
+  hashing, and full validation; the send call is below 1% of its time at
+  4 MiB chunks. Do not rank transports from Object-track differences smaller
+  than the reported fill/validation uncertainty. The Transport track is the
+  queue comparison, but it still includes the payload generator; fill time is
+  reported per row. A common prefilled-template copy control is planned, not
+  yet a headline row.
 
 ## Credit return
 
@@ -333,59 +351,109 @@ job exists yet. Missing comparators are recorded as skipped, never as an empty
 or zero result. Results and `.bench/` artifacts are gitignored and never
 committed.
 
-## Pilot (provisional)
+## Pilot correction (2026-12-01)
 
-The first pilot ran on macOS 27.2.1 (Mac15,10, Apple M3 Max), Clang, Redis
-7.4.5 over a Unix socket with `maxmemory 1gb`/`noeviction`, NATS 2.15.3 with
-`max_payload 16 MiB` (`32 MiB` for the tuned 16 MiB row) and `max_pending
-256 MiB`, and iceoryx2 0.10.1. There is no hard affinity or governor control on
-this host. These are development-host pilot numbers, not a published claim.
+The first pilot's mpmc, Redis, and NATS rows were dominated by a C++ payload
+bug, not by the transport:
 
-`document`, object track, 4 MiB chunks, median of 5 runs (1 GiB: 3 runs):
+- `put_u64`/`get_u64` used byte-wise stores/loads. Wide `memcpy` stores are
+  now used on little-endian hosts, with a portable byte-wise fallback.
+- `document_fill_range` filled a 4096-byte scratch and copied it. C++ and Rust
+  now write full records directly and zero only the unused tails.
+- The iceoryx2 worker slept 50 us on an empty receive or credit wait while the
+  mpmc worker spun. Both workers now spin with the same periodic liveness and
+  deadline check.
+- The array validator is branchless and four-way unrolled in both adapters.
+- The C++ harness builds with thin LTO, matching the Rust release profile.
 
-| Adapter | 64 MiB | 256 MiB | 1 GiB | 4 GiB* | 8 GiB* |
-|---|---:|---:|---:|---:|---:|
-| mpmc | 3.40 | 3.63 | 3.66 | 3.66 | 3.65 |
-| iceoryx2 | 3.71 | 3.90 | 3.94 | 3.92 | 3.93 |
-| NATS | 2.20 | 2.32 | 2.35 | 2.36 | 2.34 |
-| Redis | 0.054 | 0.054 | 0.054 | 0.053 | 0.054 |
+The first pilot's Redis/NATS, 8/16 MiB chunk, 4x1P1C, and server-cost rows are
+withdrawn: they were produced with the slow C++ client and are not comparable
+with the corrected rows. The iceoryx2 rows changed too (matched spin wait and
+direct document writes), so no first-pilot row is directly comparable. The
+reported iceoryx2-versus-mpmc gap was mostly the harness, not the queue.
 
-`*` 4/8 GiB rows are one manual repetition each, not a headline median. All
-rows completed with bounded client RSS (mpmc about 69 MiB, iceoryx2 about
-36 MiB, Redis/NATS about 9 MiB); no object-sized allocation was made.
+## Corrected pilot (provisional)
 
-Transport track, same 4 MiB chunks: mpmc 8.5-8.7 GiB/s, iceoryx2 9.3-9.6 GiB/s,
-NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis server CPU is about one core for the 64 MiB run; it is broker-bound in
-this configuration and its object and transport rows are nearly identical.
+Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang, iceoryx2 0.10.1, no hard
+affinity or governor control. `document` kind, 4 MiB chunks unless noted,
+median of 11 measured runs (4/8 GiB: 3; 4x1P1C: 5 groups). Provisional; not a
+published claim.
 
-Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, three groups of
-four concurrent harness invocations, one repetition each: median aggregate
-throughput (`4 * object_bytes / max(per-stream completion)`) was mpmc
-13.0 GiB/s (group range 10.2-13.4), iceoryx2 14.1 GiB/s, NATS 2.8 GiB/s, and
-Redis 0.27 GiB/s. This is dedicated-stream scaling, not competing
-consumption. The 4P4C competing pilot
-is not implemented yet.
+### One object, one producer, one consumer
 
-Chunk sensitivity, 256 MiB object, 8/16 MiB chunks: mpmc 3.68/3.61 GiB/s,
-iceoryx2 3.99/3.88 GiB/s, Redis 0.052/0.053 GiB/s. NATS 8 MiB chunks reached
-2.07 GiB/s; the 16 MiB NATS row reached 1.99 GiB/s only with the labeled
-32 MiB `max_payload` configuration. A 16 MiB chunk does not fit the 16 MiB
-pilot limit; stock NATS is 1 MiB.
+Object track GiB/s (full payload validation; compute-bound):
 
-Server cost for one 64 MiB/4 MiB object run: Redis about 1.17 s CPU (about one
-core) and 27.8 MiB RSS; NATS about 31 ms CPU and 33.5 MiB RSS. Server CPU/RSS are reported
-separately from client CPU/RSS. macOS reports the current physical footprint;
-Linux `VmHWM` is a lifetime peak.
+| Object | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
+|---|---:|---:|
+| 64 MiB | 4.21 / 4.19 | 4.03 / 4.03 |
+| 256 MiB | 4.26 / 4.25 | 4.18 / 4.16 |
+| 1 GiB | 4.26 / 4.24 | 4.15 / 4.09 |
+
+Transport track GiB/s (geometry only; the queue comparison):
+
+| Object | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
+|---|---:|---:|
+| 64 MiB | 13.42 / 13.14 | 13.58 / 13.11 |
+| 256 MiB | 13.40 / 13.02 | 13.05 / 12.59 |
+| 1 GiB | 12.97 / 12.53 | 13.03 / 12.54 |
+
+The Object track spends most of its time generating, hashing, and validating
+the payload; the send call is well under 1% of it. Its mpmc-versus-iceoryx2
+differences are within about 0.5% and are ties at this precision. The
+Transport track is the queue comparison and mpmc is 2-4% faster in every row
+above. A separate 31-repetition 64 MiB/4 MiB object run measured mpmc
+15.506 ms and iceoryx2 15.458 ms (0.3% apart); do not read a transport ranking
+from that row.
+
+### Large objects and four streams
+
+4/8 GiB, 4 MiB chunks, 3 repetitions, object / transport GiB/s:
+
+| Object | mpmc | iceoryx2 |
+|---|---:|---:|
+| 4 GiB | 4.18 / 13.03 | 4.17 / 12.56 |
+| 8 GiB | 4.06 / 13.01 | 4.04 / 12.57 |
+
+Four independent 1P1C streams, 64 MiB each, 4 MiB chunks, five groups:
+aggregate `4 * 64 MiB / makespan` was mpmc 14.78 GiB/s versus iceoryx2 14.68
+GiB/s on the Object track, and mpmc 46.90 GiB/s versus iceoryx2 42.16 GiB/s on
+the Transport track. This is dedicated-stream scaling, not competing
+consumption.
+
+### Sensitivity rows
+
+64 MiB, 4 MiB chunks, object / transport GiB/s:
+
+| Kind | mpmc | iceoryx2 |
+|---|---:|---:|
+| array | 5.68 / 37.9 | 5.65 / 32.8 |
+| records | 5.82 / 49.6 | 5.81 / 41.0 |
+
+Redis and NATS are not in this corrected table. Their first-pilot rows were
+withdrawn because the C++ client shared the payload bug; rerun them with the
+corrected harness before publishing a broker comparison. The 8/16 MiB chunk
+sensitivity rows and the Redis/NATS server-cost numbers are withdrawn for the
+same reason. The 4P4C competing pilot remains unimplemented.
+
+**What this supports.** On this host/version/configuration, no tested
+mpmc-versus-iceoryx2 row is materially slower. The transport path is 2-4%
+faster for 1P1C and 11% faster for four independent streams; the Object-track
+rows are ties because full document validation dominates. These are
+provisional macOS numbers; a pinned Linux run with paired repetitions and
+confidence intervals is required before a universal claim.
 
 ## Claims boundary
 
-- No universal "faster than Redis/NATS/iceoryx2" claim. Results are for the
-  stated host, versions, chunk size, window, and topology.
+- No universal "faster than Redis/NATS/iceoryx2" claim. On the corrected
+  macOS pilot, mpmc is ahead or tied against iceoryx2 in every tested row; the
+  transport path is faster, while the compute-bound Object rows are ties
+  within about 0.5%. Redis/NATS rows are withdrawn pending a rerun. Pinned
+  Linux with paired repetitions and confidence intervals is required before a
+  published claim.
 - Shared-memory rows and brokered socket rows are separate families.
 - iceoryx2 has no competing-consumer result; the 4P4C pilot is not
   implemented yet.
-- 4/8 GiB results are reported only for configurations actually run. The pilot
-  used one repetition each and is provisional.
+- 4/8 GiB results use three repetitions and remain provisional.
 - This harness does not test durability, remote networking, authentication,
   crash recovery, or exactly-once delivery.
 
@@ -403,3 +471,7 @@ Linux `VmHWM` is a lifetime peak.
 5. Add the orchestrator, matrix runner, summary, and manifest.
 6. Run a pilot; verify variance, credit-return behavior, and resource limits
    before publishing any comparison.
+7. Rerun the withdrawn Redis/NATS, 8/16 MiB, and server-cost rows with the
+   corrected client; add the common prefilled-template Transport control.
+8. Run a pinned Linux matrix with paired repetitions and confidence intervals
+   before a universal claim.

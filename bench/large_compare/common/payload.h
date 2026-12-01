@@ -72,12 +72,26 @@ inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
     if (len % 8 != 0) {
       return false;
     }
-    for (std::uint64_t i = 0; i < len; i += 8) {
-      if (get_u64(data + i) != array_value(stream_id, (offset + i) / 8)) {
-        return false;
-      }
+    const std::uint64_t base = offset / 8;
+    std::uint64_t i = 0;
+    std::uint64_t diff = 0;
+    for (; i + 32 <= len; i += 32) {
+      const std::uint64_t index = base + i / 8;
+      diff |= get_u64(data + i + 0) ^
+              (stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data + i + 8) ^
+              (stream_id ^ ((index + 1) * kValuePrime));
+      diff |= get_u64(data + i + 16) ^
+              (stream_id ^ ((index + 2) * kValuePrime));
+      diff |= get_u64(data + i + 24) ^
+              (stream_id ^ ((index + 3) * kValuePrime));
     }
-    return true;
+    for (; i < len; i += 8) {
+      const std::uint64_t index = base + i / 8;
+      diff |= get_u64(data + i) ^
+              (stream_id ^ (index * kValuePrime));
+    }
+    return diff == 0;
   }
   if (kind == kKindRecords) {
     if (len % 32 != 0) {
