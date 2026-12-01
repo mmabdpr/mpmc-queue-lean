@@ -27,10 +27,10 @@ makespan. The 4P4C competing pilot is deferred and outside this matrix.
 
 ## Latest clean macOS run
 
-The clean four-adapter 1P1C table used the `b3f604c` harness with the fixed
-summarizer. The matched-zero and as-written paired 11-repetition runs used
-`c0271e1`; the final synchronized four-stream rerun used `0b5e499`; the 4/8 GiB,
-short-tail, and 8/16 MiB sensitivity rows used `241c8a8`. The post-run
+The clean four-adapter 1P1C table used `106f15d` (`core-final`). The
+matched-zero and as-written paired 11-repetition runs used `c0271e1`; the final
+synchronized four-stream rerun used `0b5e499`; the 4/8 GiB, short-tail, and
+8/16 MiB sensitivity rows used `241c8a8`. The post-run
 hardening commit `a04a637` changes barrier/supervisor/runner contracts and
 Linux broker RSS sampling, not the timed producer/consumer payload loop; it is
 not represented as a rerun. `d619885` is the
@@ -48,27 +48,29 @@ Object track, GiB/s (median completion time; full payload validation):
 
 | Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
 |---|---:|---:|---:|---:|---:|
-| 64 MiB | 1 MiB | 3.87 | 3.86 | 0.051 | 2.18 |
-| 64 MiB | 4 MiB | 3.66 | 3.68 | 0.051 | 2.21 |
-| 256 MiB | 1 MiB | 3.91 | 3.96 | 0.053 | 2.30 |
-| 256 MiB | 4 MiB | 3.90 | 3.88 | 0.052 | 2.63 |
-| 1 GiB | 1 MiB | 3.95 | 3.98 | 0.053 | 2.34 |
-| 1 GiB | 4 MiB | 3.89 | 3.90 | 0.052 | 2.65 |
+| 64 MiB | 1 MiB | 4.14 | 4.17 | 0.057 | 2.48 |
+| 64 MiB | 4 MiB | 3.80 | 3.81 | 0.054 | 2.44 |
+| 256 MiB | 1 MiB | 4.01 | 4.01 | 0.058 | 2.43 |
+| 256 MiB | 4 MiB | 3.95 | 3.94 | 0.055 | 2.67 |
+| 1 GiB | 1 MiB | 4.04 | 4.04 | 0.058 | 2.46 |
+| 1 GiB | 4 MiB | 4.00 | 4.01 | 0.055 | 2.67 |
 
 Transport track, GiB/s (header/geometry plus payload write and touch; not a
 queue-only measurement):
 
 | Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
 |---|---:|---:|---:|---:|---:|
-| 64 MiB | 1 MiB | 12.18 | 12.38 | 0.056 | 2.88 |
-| 64 MiB | 4 MiB | 11.96 | 12.21 | 0.052 | 2.89 |
-| 256 MiB | 1 MiB | 11.86 | 11.25 | 0.054 | 3.05 |
-| 256 MiB | 4 MiB | 11.93 | 12.26 | 0.053 | 3.19 |
-| 1 GiB | 1 MiB | 11.90 | 12.35 | 0.055 | 3.11 |
-| 1 GiB | 4 MiB | 12.25 | 12.13 | 0.053 | 3.15 |
+| 64 MiB | 1 MiB | 12.38 | 12.45 | 0.057 | 3.35 |
+| 64 MiB | 4 MiB | 12.23 | 12.40 | 0.055 | 3.16 |
+| 256 MiB | 1 MiB | 12.27 | 12.49 | 0.058 | 3.41 |
+| 256 MiB | 4 MiB | 12.32 | 12.52 | 0.055 | 3.51 |
+| 1 GiB | 1 MiB | 12.32 | 12.49 | 0.058 | 3.31 |
+| 1 GiB | 4 MiB | 12.30 | 12.49 | 0.055 | 3.54 |
 
-The Redis column in this table is limited by this adapter/server interaction
-(about 0.05 GiB/s) and is not a general Redis baseline or capability limit.
+The Redis column in these tables is limited by this adapter/server interaction
+(about 0.05-0.06 GiB/s) and is not a general Redis baseline or capability
+limit. The four-adapter run is descriptive; the paired 11-repetition table is
+the materiality evidence.
 
 The paired 11-repetition mpmc-versus-iceoryx2 run uses the same deterministic
 stream id per repetition. `delta %` is the median of the per-pair relative
@@ -219,6 +221,7 @@ of SHA-256 over `summary.md`.
 
 | Run | `git_head` | dirty | summary digest |
 |---|---|---|---|
+| `core-final` | `106f15d62a` | false | `57f0c13eaec32022` |
 | `paired-final` | `c0271e1ed8` | false | `a9bb6c4b218b4508` |
 | `as-written-final` | `c0271e1ed8` | false | `3f608ec5b93de5d6` |
 | `four-stream-final` | `0b5e499386` | false | `82efda1e71b786e7` |
@@ -226,17 +229,17 @@ of SHA-256 over `summary.md`.
 | `chunk-16m-final` | `241c8a8707` | false | `20c8c4cedfe3af7f` |
 | `large-4g8g-final` | `241c8a8707` | false | `aabe224e7ddcb43f` |
 | `tail-final` | `241c8a8707` | false | `ac402dd1d98925a0` |
-| `clean-core` | `b3f604c3977` | false | `5e6704292fbeb147` |
 
-`clean-core` used the `b3f604c` harness. Every later row used the
-`c0271e1`-tree harness: the Bazel binary was rebuilt after `c0271e1`, and
-`bench/large_compare` sources were unchanged from `c0271e1` through `0b5e499`.
-Those later rows therefore include the deadline-renewal change noted below;
-`clean-core` predates it. The subsequent `a04a637` hardening changes the
-barrier, supervisor, and runner contracts and Linux broker RSS sampling but not
-the timed producer/consumer payload loop; the rows below were not rerun after
-it. Runners are at each run's recorded head; `git_head` is that checkout head, not
-a hash of the prebuilt harness binary, and the cited artifacts predate the
+`core-final` used the `106f15d` harness with the current plan schema and is the
+only row set rerun after the final hardening. The paired and as-written rows
+used the `c0271e1`-tree harness; `bench/large_compare` sources were unchanged
+from `c0271e1` through `0b5e499`, so the four-stream and sensitivity rows share
+that pre-hardening harness. Those earlier rows include the deadline-renewal
+change noted below. The `a04a637`, `6527da3`, and `106f15d` hardening changes
+the barrier, supervisor, and runner contracts and Linux broker RSS sampling but
+not the timed producer/consumer payload loop; only `core-final` was rerun after
+it. Runners are at each run's recorded head; `git_head` is that checkout head,
+not a hash of the prebuilt harness binary, and the cited artifacts predate the
 executable-hash field. New runs record the SHA-256 of the harness and iceoryx2
 binaries in `env.json`. The four-stream run is the serialized
 current-runner rerun; an earlier four-stream attempt was discarded because it
@@ -699,7 +702,8 @@ bug, not by the transport:
 - The C++ harness is `-O3`; the Rust release uses LTO. The direction of that
   asymmetry is unmeasured and is not described as LTO parity.
 - Deadline renewal on every accepted contiguous ack was added in `ad9af96`.
-  `clean-core` predates it; later rows include it.
+  The earlier `b3f604c` core run predates it; `core-final` and the other cited
+  rows include it.
 
 The first pilot's Redis/NATS, 8/16 MiB chunk, 4x1P1C, and server-cost rows were
 invalid: they were produced with the slow C++ client, and the 4x1P1C runs had
