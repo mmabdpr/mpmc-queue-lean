@@ -1,0 +1,369 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+#ifndef MPMC_BENCH_SHM_BENCH_COMMON_H
+#define MPMC_BENCH_SHM_BENCH_COMMON_H
+
+/*
+ * Small helpers shared by the shared-memory benchmark and the in-process
+ * kernel comparator.  Everything here is portable C++17 with POSIX and
+ * macOS/Linux placement guarded by the platform macros.
+ */
+
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <sys/types.h>
+#include <vector>
+
+#include <sched.h>
+#include <unistd.h>
+
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#include <mach-o/dyld.h>
+#include <pthread.h>
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <sched.h>
+#include <sys/sysinfo.h>
+#endif
+
+namespace mpmc_bench {
+
+/* ------------------------------------------------------------------ */
+/* Clock.  CLOCK_MONOTONIC is the only clock used for measurement.     */
+
+inline double now_seconds() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<double>(ts.tv_sec) +
+         static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+
+inline std::uint64_t now_nanos() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
+         static_cast<std::uint64_t>(ts.tv_nsec);
+}
+
+/*
+ * Infer the smallest positive step the clock can report.  Apple Silicon's
+ * timebase is 24 MHz (41.67 ns), so consecutive calls frequently return the
+ * same value and per-operation differences are quantized.  Batched
+ * measurements are the only honest central value on such a clock.
+ */
+inline double estimate_timer_quantum_ns(std::uint64_t probes = 200000) {
+  double best = 1e12;
+  std::uint64_t previous = now_nanos();
+  for (std::uint64_t i = 0; i < probes; ++i) {
+    const std::uint64_t current = now_nanos();
+    if (current > previous) {
+      const double delta = static_cast<double>(current - previous);
+      if (delta < best) {
+        best = delta;
+      }
+      previous = current;
+    }
+  }
+  return best == 1e12 ? 0.0 : best;
+}
+
+/* ------------------------------------------------------------------ */
+/* Payload pattern: every byte is derived from (producer, sequence).   */
+
+constexpr std::uint32_t kPayloadTag = 0x4d504d43u; /* "MPMC" */
+
+struct message_header {
+  std::uint64_t sequence;
+  std::uint32_t producer;
+  std::uint32_t tag;
+};
+
+/*
+ * One deterministic pattern per payload size, generated once per process.
+ * Filling and checking then reduce to memcpy/memcmp, so the benchmark
+ * measures the channel's payload stream rather than a hash loop.  Every body
+ * byte is still written and compared; per-message identity lives in the
+ * header and the exact bitmap.
+ */
+inline const std::vector<std::uint8_t> &pattern_for(std::uint64_t len) {
+  static thread_local std::uint64_t cached_len = 0;
+  static thread_local std::vector<std::uint8_t> cached;
+  if (cached_len != len) {
+    const std::uint64_t body = len > sizeof(message_header)
+                                   ? len - sizeof(message_header)
+                                   : 0;
+    cached.resize(static_cast<std::size_t>(body));
+    for (std::uint64_t i = 0; i < body; ++i) {
+      cached[static_cast<std::size_t>(i)] =
+          static_cast<std::uint8_t>((i * 31u + (i >> 8) * 7u + 0x5au) & 0xffu);
+    }
+    cached_len = len;
+  }
+  return cached;
+}
+
+inline void fill_header(std::uint8_t *destination, std::uint32_t producer,
+                        std::uint64_t sequence) {
+  message_header header;
+  header.sequence = sequence;
+  header.producer = producer;
+  header.tag = kPayloadTag;
+  std::memcpy(destination, &header, sizeof(header));
+}
+
+/*
+ * Fill exactly `len` bytes.  The header carries the producer and sequence;
+ * the body is the shared pattern.  `len` must be at least the header size.
+ */
+inline void fill_message(std::uint8_t *destination, std::uint64_t len,
+                         std::uint32_t producer, std::uint64_t sequence) {
+  if (len < sizeof(message_header)) {
+    return;
+  }
+  fill_header(destination, producer, sequence);
+  const auto &pattern = pattern_for(len);
+  if (!pattern.empty()) {
+    std::memcpy(destination + sizeof(message_header), pattern.data(),
+                pattern.size());
+  }
+}
+
+/*
+ * Verify every byte and return the decoded producer/sequence.  The header is
+ * checked field by field; the body is re-derived from the header values.
+ * Returns false on the first mismatch.  A trailing partial word is not used
+ * by the benchmark (all payloads are multiples of 8).
+ */
+inline bool verify_message(const std::uint8_t *source, std::uint64_t len,
+                           std::uint32_t expected_producer,
+                           std::uint64_t expected_sequence) {
+  if (len < sizeof(message_header)) {
+    return false;
+  }
+  message_header header;
+  std::memcpy(&header, source, sizeof(header));
+  if (header.tag != kPayloadTag || header.producer != expected_producer ||
+      header.sequence != expected_sequence) {
+    return false;
+  }
+  const auto &pattern = pattern_for(len);
+  if (pattern.empty()) {
+    return true;
+  }
+  return std::memcmp(source + sizeof(message_header), pattern.data(),
+                     pattern.size()) == 0;
+}
+
+/* Decode only the header (used to route a message to its bitmap). */
+inline bool read_message_header(const std::uint8_t *source, std::uint64_t len,
+                                message_header *out) {
+  if (len < sizeof(message_header)) {
+    return false;
+  }
+  std::memcpy(out, source, sizeof(*out));
+  return out->tag == kPayloadTag;
+}
+
+/* ------------------------------------------------------------------ */
+/* Placement.  macOS has no public hard affinity on Apple Silicon; the  */
+/* best available hint is a per-thread QoS class.  Linux uses          */
+/* sched_setaffinity.  Both return a short human-readable description. */
+
+inline void spin_pause() {
+#if defined(__aarch64__) || defined(__arm__)
+  asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+  asm volatile("pause" ::: "memory");
+#else
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
+
+inline std::string apply_placement(bool pin, int core) {
+#if defined(__APPLE__)
+  (void)core;
+  if (pin) {
+    /*
+     * USER_INTERACTIVE is the highest non-real-time class a normal process
+     * may request without privileges.  It biases the scheduler but is not
+     * affinity.  Report it as a best-effort hint.
+     */
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    return "macos:qos=user-interactive,no-affinity";
+  }
+  return "macos:default-qos,no-affinity";
+#elif defined(__linux__)
+  if (pin) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(static_cast<int>(core), &set);
+    if (sched_setaffinity(0, sizeof(set), &set) == 0) {
+      char text[64];
+      std::snprintf(text, sizeof(text), "linux:affinity=cpu%d", core);
+      return std::string(text);
+    }
+    char text[96];
+    std::snprintf(text, sizeof(text), "linux:affinity-failed(errno=%d)", errno);
+    return std::string(text);
+  }
+  return "linux:no-affinity";
+#else
+  (void)pin;
+  (void)core;
+  return "portable:no-placement";
+#endif
+}
+
+inline int cpu_count() {
+#if defined(__APPLE__)
+  int count = 0;
+  std::size_t size = sizeof(count);
+  if (sysctlbyname("hw.logicalcpu", &count, &size, nullptr, 0) != 0 ||
+      count <= 0) {
+    return 1;
+  }
+  return count;
+#elif defined(__linux__)
+  const long count = sysconf(_SC_NPROCESSORS_ONLN);
+  return count > 0 ? static_cast<int>(count) : 1;
+#else
+  return 1;
+#endif
+}
+
+inline std::string host_description() {
+#if defined(__APPLE__)
+  char os[256] = {0};
+  std::size_t os_size = sizeof(os);
+  std::string product = "macOS";
+  if (sysctlbyname("kern.osproductversion", os, &os_size, nullptr, 0) == 0) {
+    product += " ";
+    product += os;
+  }
+  char machine[128] = {0};
+  std::size_t machine_size = sizeof(machine);
+  if (sysctlbyname("hw.model", machine, &machine_size, nullptr, 0) == 0) {
+    product += " (";
+    product += machine;
+    product += ")";
+  }
+  return product;
+#elif defined(__linux__)
+  char buffer[256] = {0};
+  FILE *file = std::fopen("/etc/os-release", "r");
+  std::string os = "Linux";
+  if (file != nullptr) {
+    while (std::fgets(buffer, sizeof(buffer), file) != nullptr) {
+      if (std::strncmp(buffer, "PRETTY_NAME=", 12) == 0) {
+        std::string value(buffer + 12);
+        while (!value.empty() &&
+               (value.back() == '\n' || value.back() == '\r')) {
+          value.pop_back();
+        }
+        if (!value.empty() && value.front() == '"') {
+          value.erase(value.begin());
+        }
+        if (!value.empty() && value.back() == '"') {
+          value.pop_back();
+        }
+        os = value;
+        break;
+      }
+    }
+    std::fclose(file);
+  }
+  return os;
+#else
+  return "unknown";
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* Small file helpers.                                                 */
+
+inline bool write_all(int fd, const void *data, std::size_t length) {
+  const auto *bytes = static_cast<const std::uint8_t *>(data);
+  std::size_t done = 0;
+  while (done < length) {
+    const ssize_t written = ::write(fd, bytes + done, length - done);
+    if (written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    done += static_cast<std::size_t>(written);
+  }
+  return true;
+}
+
+inline bool read_all(int fd, void *data, std::size_t length) {
+  auto *bytes = static_cast<std::uint8_t *>(data);
+  std::size_t done = 0;
+  while (done < length) {
+    const ssize_t got = ::read(fd, bytes + done, length - done);
+    if (got < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    if (got == 0) {
+      return false;
+    }
+    done += static_cast<std::size_t>(got);
+  }
+  return true;
+}
+
+inline std::string json_escape(const std::string &value) {
+  std::string out;
+  out.reserve(value.size() + 8);
+  for (char c : value) {
+    switch (c) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      out += c;
+    }
+  }
+  return out;
+}
+
+} /* namespace mpmc_bench */
+
+#endif /* MPMC_BENCH_SHM_BENCH_COMMON_H */

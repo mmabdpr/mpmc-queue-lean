@@ -1,5 +1,85 @@
 # Changelog
 
+## Unreleased
+
+- Restructure the repository around `bindings/{c,cpp,rust,csharp}`, replace
+  the CMake build with Bazel, add five runnable examples per language, and
+  rewrite the usage/API documentation as a structured set of concepts,
+  bindings, operations, and design pages. Cargo and `dotnet pack` remain the
+  crates.io/NuGet packaging paths; Lake remains the proof build. The C# test
+  suite now runs through Bazel with NUnitLite.
+- Add the safe C# 15 / .NET 11 `Mpmc.Lean` package for the in-process queue
+  and the shared-memory channel. It exposes scoped zero-copy callbacks,
+  copy-out receive, retained reservation/receive sessions, strict UTF-8
+  names, and a closed native-asset resolver. The package supports macOS arm64,
+  Linux x64, and Linux arm64.
+- Replace the C# striped admission gate and session finalizers with
+  per-operation `SafeHandle.DangerousAddRef`/`DangerousRelease` leases.
+  Sessions have no finalizers; an abandoned session may leak its token, but
+  finalizer ordering can no longer unmap memory still reachable by an
+  operation. The ready-to-use `MpmcQueue`/`ShmChannel` API is unchanged.
+- Add source-level CBMC checks for `mpmc_queue_bytes`, the production
+  shared-memory layout arithmetic over the full 64-bit input domain, the
+  in-place initializer at fixed capacity, and one small printed-kernel FIFO
+  schedule. The bounded harnesses use a verification-only atomic-hook profile;
+  `docs/operations/verify.md` records the exact bounds and the remaining trusted
+  computing base. GenMC 0.20 was evaluated and does not model the
+  16-byte pair CAS faithfully, so no weak-memory verification result is
+  claimed.
+- Add the C# test suite, process harness, production package consumer, and
+  CI matrix. Tests cover queue MPMC behavior, shared-memory semantics,
+  exactly-once multi-process delivery, callback lifetime, disposal races,
+  status mapping, and zero-allocation hot paths.
+- Add a real runtime LSE check to the in-process arm64 queue path. An
+  LSE-compiled build now refuses a CPU without `HWCAP_ATOMICS` before
+  executing `caspal`/`casal`, and a test-only seam (`MPMC_TEST_LSE_UNAVAILABLE`)
+  exercises both in-process and shared-memory refusal paths on ordinary arm64
+  CI runners.
+- Add named same-machine shared-memory channels: a bounded MPMC FIFO of
+  fixed-size slots shared by ordinary processes, with zero-copy receive,
+  optional zero-copy send, and no broker, daemon, or helper thread.
+- Add the C API in `include/mpmc/shm.h`: `mpmc_shm_connect`,
+  `mpmc_shm_close`, `mpmc_shm_remove`, `mpmc_shm_recover`, `mpmc_shm_send`,
+  `mpmc_shm_try_reserve`/`publish`/`cancel`, `mpmc_shm_try_recv`/`release`,
+  versioned `mpmc_shm_config`, single-use tickets/messages,
+  `mpmc_shm_strerror`, and informational getters and ABI fingerprints.
+- Add the header-only C++17 `mpmc::shm` wrapper in `include/mpmc/shm.hpp`:
+  move-only `channel`/`message`, `send_with`, status-returning non-blocking
+  operations, and an always-on close-with-live-message check.
+- Add the safe `mpmc_lean::shm` Rust module: `Config::new`,
+  `trust_peers(Peers::SameUid)`, `Channel::connect`, `try_send`, `send_with`
+  with an HRTB closure, borrowing `Message` with release on `Drop`,
+  `Channel::remove`, and `Channel::recover`.
+- Add the shared-memory implementation in `bindings/c/src/mpmc_shm.c` and the audited
+  inline IPC atomic backend: x86-64 `lock cmpxchg16b`/`lock cmpxchgq`, arm64
+  LSE `caspal`/`casal`, and baseline arm64 `ldaxp`/`stlxp` plus an
+  `ldaxr`/`stlxr` hint loop. The shared-memory path does not use libatomic;
+  GCC arm64 is rejected.
+- Add `Mpmc/ShmLayout.lean` (layout constants, offsets, non-overlap,
+  alignment, no signed-64-bit overflow, payload/descriptor containment) and
+  `Mpmc/Shm.lean` (abstract slot-ownership/FIFO model, F/R/D/M/L partition,
+  ticket linearity, crash/leak semantics) under sequential consistency.
+  `docs/design/proof.md` section 9 records the exact claims and the remaining gaps.
+- Add the crash-safe lifecycle: persistent per-user anchor, namespace and
+  `.live` sidecars, frozen ownership prefix, bounded last-close cleanup,
+  reclaim after an authenticated prefix, explicit post-witness pre-prefix
+  recovery with an object-bound nonce, and fail-closed handling of
+  anchor/sidecar replacement.
+- Add shared-memory tests: C API/lifecycle, C++ wrapper, single-process core,
+  two-process fork/attach, geometry/limits, Rust single-process and
+  multi-process exactly-once tests, and the IPC atomics audit
+  (`tools/check_shm_atomics.sh`).
+- Add the multi-process shared-memory benchmark harness
+  (`bench/shm/shm_bench.cpp`) and a clean-commit descriptive comparison in
+  `docs/operations/benchmark.md`. It is not a preregistered statistical verdict; the
+  protocol is in `docs/design/shared-memory-design.md`.
+- Add `docs/concepts/shared-memory.md` and a shared-memory section in `docs/bindings/index.md`.
+- Baseline (non-LSE) arm64 shared memory is explicitly experimental and makes
+  no lock-freedom claim until the marker/split-read lemma and real-hardware
+  evidence are in place. Functional QEMU Cortex-A72 (ARMv8.0, no LSE) runs
+  cover the CTest suite and Rust tests; they are not bare-metal or progress
+  evidence.
+
 ## 0.1.1
 
 - Add the safe `mpmc-lean` Rust crate at the repository root. It compiles the

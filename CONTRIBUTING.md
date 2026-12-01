@@ -1,47 +1,64 @@
 # Contributing
 
-Contributions are accepted under the Common Public Attribution License 1.0
-(CPAL-1.0). By submitting a change you agree that it may be distributed under
-those terms. See `LICENSE` and `NOTICE`.
+Contributions are accepted under CPAL-1.0. By submitting a change you agree it
+may be distributed under those terms. See `LICENSE` and `NOTICE`.
 
-## Before sending a change
+## Checks
 
 ```sh
+bazel test -c opt //...
 lake build
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
-test -z "$(git status --porcelain -- include/mpmc/detail/kernel.inc 'tests/kernel_trace*.txt')"
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets --locked
-cargo test --release --all-targets --locked
-cargo test --doc --locked
-cargo package --locked
+test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
+cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
+tools/package_rust.sh
+tools/test_csharp.sh
+tools/verify_cbmc.sh
 ```
 
-The Lean sources must contain no `sorry` or `admit`, and no new `axiom`
-declarations. The axiom audit allows only `propext`, `Quot.sound`, and
-`Classical.choice`.
+- The C# check runs the NUnit suite, formatting, and the scoped-span negative
+  fixture. `tools/package_smoke.sh` checks the production package separately.
+- CBMC 6.11.0 or newer is required. The checks consume the production C
+  translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
+- Lean sources must contain no `sorry` or `admit`, and no new `axiom`
+  declarations. The audit allows only `propext`, `Quot.sound`, and
+  `Classical.choice`.
+- The Rust crate supports 1.74+ on Linux x86-64 (GCC or Clang), Linux arm64
+  (Clang 18), and macOS (Apple Clang). Bazel builds Rust with 1.74; Cargo
+  covers the crate's MSRV and packaging.
 
-Rust tests compile the same `src/mpmc.c` and generated kernel through
-`build.rs`; no CMake build is required for the crate. The crate supports Rust
-1.74 and newer on Linux x86-64 with GCC or Clang, Linux arm64 with Clang 18,
-and macOS with Apple Clang.
+## Branches and reviews
+
+Follow [`AGENTS.md`](AGENTS.md): work on `dev/<topic>` from current `main`, keep
+the branch green, squash-integrate one reviewed commit, and do not rewrite
+published tags. For consequential changes, use independent read-only review and
+address every material finding before integration.
+
+## Docs style
+
+- Lead with the answer or the command. One idea per paragraph, at most three
+  sentences.
+- Use tables for rules, limits, and status mappings; bullets for independent
+  facts; code blocks for anything runnable.
+- Keep one authoritative page per fact and link to it instead of repeating it.
+- Use “queue” for the in-process FIFO and “channel” for shared memory. Do not
+  use “verified” without a qualifier.
 
 ## Generated files
 
-`include/mpmc/detail/kernel.inc` and `tests/kernel_trace*.txt` are generated.
-Change the Lean IR or trace generator, then regenerate and commit the result.
-CI rejects generated-file drift.
+`bindings/c/include/mpmc/detail/kernel.inc` and
+`bindings/c/tests/kernel_trace*.txt` are generated. Change the Lean IR or trace
+generator, regenerate, and commit the result. CI rejects drift.
 
 ## Scope
 
-The machine-checked result is the SC kernel-event core described in
-`docs/proof.md`. The C printer, compiler/atomic lowering, allocator/init
-wrapper, C11/C++ lowering, the Rust ownership/FFI wrapper, and kernel-level
-progress are trusted or unmechanized. Do not describe the C code as verified
-end to end.
+The machine-checked result is the SC kernel-event core in
+[`docs/design/proof.md`](docs/design/proof.md). CBMC checks and their bounds are
+in [`docs/operations/verify.md`](docs/operations/verify.md). The C printer,
+compiler/atomic lowering, POSIX lifecycle, weak-memory refinement, the Rust FFI
+layer, the C# state machine, and progress are trusted or unmechanized. Do not
+describe the C code as verified end to end.

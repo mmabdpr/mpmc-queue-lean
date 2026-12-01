@@ -1,0 +1,361 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/*
+ * 03_ping_pong -- two-process shared-memory ping-pong.
+ *
+ * Scenario: a parent process creates two named channels (one for requests,
+ * one for replies), forks, and the child attaches to both.  They exchange
+ * 100 request/reply pairs; every receive has a wall-clock deadline and
+ * treats MPMC_SHM_EMPTY as "sleep briefly and retry".  Two channels keep
+ * the directions separate, so neither peer can consume its own message.
+ *
+ * The channel names are ASCII and contain the PID plus a CLOCK_MONOTONIC
+ * nonce, so concurrent runs and reruns cannot collide.  Both peers declare
+ * MPMC_SHM_PEERS_SAME_UID.  The inherited handles are not usable after
+ * fork: the single-threaded child closes them (which only drops the
+ * inherited mappings and descriptors) and connects again.
+ *
+ * All failures print a reason, close both channels, and remove both shared
+ * objects; the process exits nonzero.  The last close normally unlinks an
+ * object, so the final remove is expected to report MPMC_SHM_NOT_FOUND and
+ * is deliberately treated as success.
+ *
+ * Run:  bazel test //examples/c:03_ping_pong --test_output=all
+ *   or: bazel run //examples/c:03_ping_pong
+ */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
+
+#include "mpmc/shm.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define ROUNDS 100u
+#define SLOT_SIZE UINT64_C(64)
+#define WAIT_MS UINT64_C(3000)
+
+enum { KIND_PING = 1, KIND_PONG = 2 };
+
+typedef struct wire_message {
+  uint32_t kind;
+  uint32_t round;
+  uint64_t sequence;
+  uint8_t text[48];
+} wire_message;
+
+_Static_assert(sizeof(wire_message) == SLOT_SIZE,
+               "wire message must fit exactly one slot");
+
+static uint64_t now_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    return 0;
+  }
+  return (uint64_t)ts.tv_sec * UINT64_C(1000) +
+         (uint64_t)ts.tv_nsec / UINT64_C(1000000);
+}
+
+static void sleep_ms(long milliseconds) {
+  struct timespec delay;
+  delay.tv_sec = milliseconds / 1000;
+  delay.tv_nsec = (milliseconds % 1000) * 1000000L;
+  (void)nanosleep(&delay, NULL);
+}
+
+static int make_names(char *request, size_t request_capacity, char *reply,
+                      size_t reply_capacity) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    return -1;
+  }
+  const uint64_t nonce = (uint64_t)ts.tv_sec * UINT64_C(1000000000) +
+                         (uint64_t)ts.tv_nsec;
+  char base[96];
+  int written = snprintf(base, sizeof(base), "mpmc-pingpong-%ld-%016" PRIx64,
+                         (long)getpid(), nonce);
+  if (written < 0 || (size_t)written >= sizeof(base)) {
+    return -1;
+  }
+
+  written = snprintf(request, request_capacity, "%s-req", base);
+  if (written < 0 || (size_t)written >= request_capacity ||
+      (size_t)written > MPMC_SHM_NAME_MAX) {
+    return -1;
+  }
+  written = snprintf(reply, reply_capacity, "%s-rsp", base);
+  if (written < 0 || (size_t)written >= reply_capacity ||
+      (size_t)written > MPMC_SHM_NAME_MAX) {
+    return -1;
+  }
+  return 0;
+}
+
+static mpmc_shm_config make_config(void) {
+  mpmc_shm_config config;
+  memset(&config, 0, sizeof(config));
+  config.size = (uint32_t)sizeof(config);
+  config.slots = 8;
+  config.slot_size = SLOT_SIZE;
+  config.peers = MPMC_SHM_PEERS_SAME_UID;
+  return config;
+}
+
+static void fill_text(uint8_t *text, size_t capacity, const char *word,
+                      uint32_t round) {
+  memset(text, 0, capacity);
+  (void)snprintf((char *)text, capacity, "%s %u", word, round);
+}
+
+static int check_text(const wire_message *message, const char *word) {
+  uint8_t expected[48];
+  memset(expected, 0, sizeof(expected));
+  (void)snprintf((char *)expected, sizeof(expected), "%s %u", word,
+                 message->round);
+  return memcmp(message->text, expected, sizeof(expected)) == 0;
+}
+
+static int send_message(mpmc_shm *channel, const wire_message *message,
+                        const char *role) {
+  for (unsigned attempt = 0; attempt < 10000u; ++attempt) {
+    mpmc_shm_status status =
+        mpmc_shm_send(channel, message, (uint64_t)sizeof(*message));
+    if (status == MPMC_SHM_OK) {
+      return 0;
+    }
+    if (status != MPMC_SHM_NO_BUFFER) {
+      fprintf(stderr, "%s: send failed: %s\n", role,
+              mpmc_shm_strerror(status));
+      return -1;
+    }
+    sleep_ms(1); /* full: one message is in flight, so this is transient */
+  }
+  fprintf(stderr, "%s: send timed out waiting for free capacity\n", role);
+  return -1;
+}
+
+/* Receive one message of the expected kind and round before the deadline. */
+static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
+                           wire_message *out, const char *role) {
+  const uint64_t deadline = now_ms() + WAIT_MS;
+  unsigned attempts = 0;
+
+  for (;;) {
+    mpmc_shm_message message;
+    memset(&message, 0, sizeof(message));
+    mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
+
+    if (status == MPMC_SHM_OK) {
+      int valid = 1;
+      if (message.len != (uint64_t)sizeof(*out)) {
+        fprintf(stderr, "%s: bad message length %" PRIu64 "\n", role,
+                message.len);
+        valid = 0;
+      } else {
+        memcpy(out, message.data, sizeof(*out));
+      }
+      status = mpmc_shm_release(channel, &message);
+      if (status != MPMC_SHM_OK) {
+        fprintf(stderr, "%s: release failed: %s\n", role,
+                mpmc_shm_strerror(status));
+        return -1;
+      }
+      if (!valid) {
+        return -1;
+      }
+      if (out->kind != kind || out->round != round) {
+        fprintf(stderr, "%s: unexpected message kind %u round %u\n", role,
+                out->kind, out->round);
+        return -1;
+      }
+      return 0;
+    }
+
+    if (status != MPMC_SHM_EMPTY) {
+      fprintf(stderr, "%s: receive failed: %s\n", role,
+              mpmc_shm_strerror(status));
+      return -1;
+    }
+    if (now_ms() >= deadline || ++attempts > 10000u) {
+      fprintf(stderr, "%s: timed out waiting for %s round %u\n", role,
+              kind == KIND_PING ? "ping" : "pong", round);
+      return -1;
+    }
+    sleep_ms(1);
+  }
+}
+
+static int child_run(const char *request_name, const char *reply_name,
+                     const mpmc_shm_config *config) {
+  mpmc_shm_status error = MPMC_SHM_OK;
+  mpmc_shm *requests = mpmc_shm_connect(request_name, config, &error);
+  if (requests == NULL) {
+    fprintf(stderr, "pingpong child: connect %s failed: %s\n", request_name,
+            mpmc_shm_strerror(error));
+    return 2;
+  }
+  mpmc_shm *replies = mpmc_shm_connect(reply_name, config, &error);
+  if (replies == NULL) {
+    fprintf(stderr, "pingpong child: connect %s failed: %s\n", reply_name,
+            mpmc_shm_strerror(error));
+    mpmc_shm_close(requests);
+    return 2;
+  }
+
+  int rc = 0;
+  for (uint32_t round = 0; round < ROUNDS && rc == 0; ++round) {
+    wire_message ping;
+    memset(&ping, 0, sizeof(ping));
+    if (receive_message(requests, KIND_PING, round, &ping,
+                        "pingpong child") != 0) {
+      rc = 3;
+      break;
+    }
+    if (!check_text(&ping, "ping")) {
+      fprintf(stderr, "pingpong child: corrupted ping text in round %u\n",
+              round);
+      rc = 3;
+      break;
+    }
+
+    wire_message pong;
+    memset(&pong, 0, sizeof(pong));
+    pong.kind = KIND_PONG;
+    pong.round = round;
+    pong.sequence = ping.sequence + 1;
+    fill_text(pong.text, sizeof(pong.text), "pong", round);
+    if (send_message(replies, &pong, "pingpong child") != 0) {
+      rc = 4;
+    }
+  }
+
+  mpmc_shm_close(replies);
+  mpmc_shm_close(requests);
+  return rc;
+}
+
+int main(void) {
+  char request_name[128];
+  char reply_name[128];
+  if (make_names(request_name, sizeof(request_name), reply_name,
+                 sizeof(reply_name)) != 0) {
+    fprintf(stderr, "03_ping_pong: could not build unique channel names\n");
+    return 1;
+  }
+
+  mpmc_shm_config config = make_config();
+  mpmc_shm_status error = MPMC_SHM_OK;
+  mpmc_shm *requests =
+      mpmc_shm_connect(request_name, &config, &error);
+  if (requests == NULL) {
+    fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", request_name,
+            mpmc_shm_strerror(error));
+    (void)mpmc_shm_remove(request_name, NULL);
+    (void)mpmc_shm_remove(reply_name, NULL);
+    return 1;
+  }
+  mpmc_shm *replies = mpmc_shm_connect(reply_name, &config, &error);
+  if (replies == NULL) {
+    fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", reply_name,
+            mpmc_shm_strerror(error));
+    mpmc_shm_close(requests);
+    (void)mpmc_shm_remove(request_name, NULL);
+    (void)mpmc_shm_remove(reply_name, NULL);
+    return 1;
+  }
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    fprintf(stderr, "03_ping_pong: fork failed: %s\n", strerror(errno));
+    mpmc_shm_close(replies);
+    mpmc_shm_close(requests);
+    (void)mpmc_shm_remove(request_name, NULL);
+    (void)mpmc_shm_remove(reply_name, NULL);
+    return 1;
+  }
+  if (pid == 0) {
+    /* Single-threaded child: drop the parent's inherited handles, then
+     * attach to the live generations as an independent peer. */
+    mpmc_shm_close(replies);
+    mpmc_shm_close(requests);
+    _exit(child_run(request_name, reply_name, &config));
+  }
+
+  int rc = 0;
+  for (uint32_t round = 0; round < ROUNDS && rc == 0; ++round) {
+    wire_message ping;
+    memset(&ping, 0, sizeof(ping));
+    ping.kind = KIND_PING;
+    ping.round = round;
+    ping.sequence = (uint64_t)round * UINT64_C(0x100000000) + 1;
+    fill_text(ping.text, sizeof(ping.text), "ping", round);
+
+    if (send_message(requests, &ping, "pingpong parent") != 0) {
+      rc = 1;
+      break;
+    }
+
+    wire_message pong;
+    memset(&pong, 0, sizeof(pong));
+    if (receive_message(replies, KIND_PONG, round, &pong,
+                        "pingpong parent") != 0) {
+      rc = 1;
+      break;
+    }
+    if (!check_text(&pong, "pong")) {
+      fprintf(stderr, "pingpong parent: corrupted pong text in round %u\n",
+              round);
+      rc = 1;
+      break;
+    }
+    if (pong.sequence != ping.sequence + 1) {
+      fprintf(stderr, "pingpong parent: sequence mismatch in round %u\n",
+              round);
+      rc = 1;
+      break;
+    }
+  }
+
+  int child_status = 0;
+  pid_t waited;
+  do {
+    waited = waitpid(pid, &child_status, 0);
+  } while (waited < 0 && errno == EINTR);
+  if (waited != pid) {
+    fprintf(stderr, "03_ping_pong: waitpid failed: %s\n", strerror(errno));
+    rc = 1;
+  } else if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
+    fprintf(stderr, "pingpong parent: child exited with status %d\n",
+            WIFEXITED(child_status) ? WEXITSTATUS(child_status) : -1);
+    rc = 1;
+  }
+
+  mpmc_shm_close(replies);
+  mpmc_shm_close(requests);
+  (void)mpmc_shm_remove(request_name, NULL); /* NOT_FOUND: already gone */
+  (void)mpmc_shm_remove(reply_name, NULL);
+
+  if (rc != 0) {
+    return 1;
+  }
+  printf("03_ping_pong: ok (%u round trips between parent %ld and child)\n",
+         ROUNDS, (long)getpid());
+  return 0;
+}

@@ -16,7 +16,7 @@
   a list of events is proved to refine an abstract `Steps` trace.  The
   control-flow-to-event mapping is mechanized in `Mpmc/KernelSim.lean`
   (local stages and the `GStep` simulation) and `Mpmc/KernelTrace.lean`
-  (finite global schedules); see `docs/proof.md`.
+  (finite global schedules); see `docs/design/proof.md`.
 -/
 
 import Mpmc.Protocol

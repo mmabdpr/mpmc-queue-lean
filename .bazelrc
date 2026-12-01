@@ -1,0 +1,40 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+common --enable_platform_specific_config
+common --incompatible_strict_action_env
+
+# Sanitizer configurations.  They are additive to the default compiler flags.
+# Bazel's C++ link action invokes the C compiler driver, so force the C++
+# sanitizer runtime explicitly instead of the driver's automatic selection.
+build:asan --copt=-fsanitize=address,undefined
+build:asan --copt=-fno-omit-frame-pointer
+build:asan --copt=-fno-sanitize-recover=undefined
+build:asan --linkopt=-fsanitize=address,undefined
+build:asan --linkopt=-fsanitize-link-c++-runtime
+build:ubsan --copt=-fsanitize=undefined
+build:ubsan --copt=-fno-omit-frame-pointer
+build:ubsan --copt=-fno-sanitize-recover=undefined
+build:ubsan --linkopt=-fsanitize=undefined
+build:ubsan --linkopt=-fsanitize-link-c++-runtime
+build:tsan --copt=-fsanitize=thread
+build:tsan --copt=-fno-omit-frame-pointer
+build:tsan --linkopt=-fsanitize=thread
+
+test:asan --test_env=ASAN_OPTIONS --test_env=UBSAN_OPTIONS
+test:ubsan --test_env=UBSAN_OPTIONS
+test:tsan --test_env=TSAN_OPTIONS
+
+# x86-64 consumers: header-only users need the CX16 target flag.  In-tree
+# targets carry it in bindings/c/copts.bzl; downstream Bazel builds can select
+# this config.
+build:x86_64 --copt=-mcx16
+build:x86_64 --linkopt=-latomic
+
+# Linux arm64 shared-memory configurations.
+build:arm64-baseline --copt=-march=armv8-a
+build:arm64-lse --copt=-march=armv8.1-a+lse
+
+# CI builds optimized artifacts by default.
+build:ci --compilation_mode=opt
+build:ci --@rules_dotnet//dotnet/settings:invariant_globalization=true

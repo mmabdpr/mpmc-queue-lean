@@ -1,0 +1,32 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "hooks",
+    hdrs = ["shm_test_hooks.h"],
+    includes = ["."],
+    testonly = True,
+    deps = ["//bindings/c:mpmc_header_only"],
+)
+
+cc_library(
+    name = "util",
+    hdrs = ["test_util.h"],
+    includes = ["."],
+    testonly = True,
+)
+
+cc_library(
+    name = "shm_util",
+    hdrs = ["test_shm_util.h"],
+    includes = ["."],
+    testonly = True,
+    deps = [
+        ":util",
+        "//bindings/c:mpmc_header_only",
+    ],
+)

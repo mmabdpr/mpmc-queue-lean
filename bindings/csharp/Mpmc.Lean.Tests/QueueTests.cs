@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+// SPDX-License-Identifier: CPAL-1.0
+
+using NUnit.Framework;
+
+namespace Mpmc.Lean.Tests;
+
+public sealed class QueueTests
+{
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(3)]
+    [TestCase(16777217)]
+    public void InvalidCapacityRejected(int capacity)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MpmcQueue(capacity));
+    }
+
+    [Test]
+    public void FifoAndEdgeValues()
+    {
+        using var queue = new MpmcQueue(8);
+        Assert.True(queue.TryPush(0));
+        Assert.True(queue.TryPush(ulong.MaxValue));
+        Assert.True(queue.TryPush(42));
+        Assert.True(queue.TryPop(out ulong first));
+        Assert.AreEqual(0UL, first);
+        Assert.True(queue.TryPop(out ulong second));
+        Assert.AreEqual(ulong.MaxValue, second);
+        Assert.True(queue.TryPop(out ulong third));
+        Assert.AreEqual(42UL, third);
+        Assert.False(queue.TryPop(out ulong empty));
+        Assert.AreEqual(0UL, empty);
+    }
+
+    [Test]
+    public void FullQueueRejectsAndCapacityIsFixed()
+    {
+        using var queue = new MpmcQueue(2);
+        Assert.AreEqual(2, queue.Capacity);
+        Assert.True(queue.TryPush(1));
+        Assert.True(queue.TryPush(2));
+        Assert.False(queue.TryPush(3));
+        Assert.True(queue.TryPop(out _));
+        Assert.True(queue.TryPush(3));
+        Assert.True(queue.TryPop(out ulong value));
+        Assert.AreEqual(2UL, value);
+    }
+
+    [Test]
+    public async Task ConcurrentExactlyOnce()
+    {
+        const int producers = 4;
+        const int consumers = 4;
+        const int perProducer = 25_000;
+        using var queue = new MpmcQueue(1024);
+        int[] seen = new int[producers * perProducer];
+        int seenCount = 0;
+        int total = producers * perProducer;
+        var start = new Barrier(producers + consumers);
+        Task[] tasks = new Task[producers + consumers];
+
+        for (int p = 0; p < producers; p++)
+        {
+            int producer = p;
+            tasks[p] = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                for (int i = 0; i < perProducer; i++)
+                {
+                    ulong value = (ulong)((producer * perProducer) + i);
+                    while (!queue.TryPush(value))
+                    {
+                        Thread.SpinWait(8);
+                    }
+                }
+            });
+        }
+
+        for (int c = 0; c < consumers; c++)
+        {
+            tasks[producers + c] = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                while (Volatile.Read(ref seenCount) < total)
+                {
+                    if (!queue.TryPop(out ulong value))
+                    {
+                        Thread.SpinWait(8);
+                        continue;
+                    }
+                    if (value >= (ulong)seen.Length)
+                    {
+                        throw new InvalidDataException($"out-of-range value {value}");
+                    }
+                    if (Interlocked.Increment(ref seen[value]) != 1)
+                    {
+                        throw new InvalidDataException($"duplicate value {value}");
+                    }
+                    Interlocked.Increment(ref seenCount);
+                }
+            });
+        }
+
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20));
+        foreach (int count in seen) { Assert.That(count, Is.EqualTo(1)); }
+        Assert.False(queue.TryPop(out _));
+    }
+
+    [Test]
+    public void DisposeIsIdempotentAndRejectsOperations()
+    {
+        var queue = new MpmcQueue(2);
+        queue.Dispose();
+        queue.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
+        Assert.Throws<ObjectDisposedException>(() => queue.TryPop(out _));
+    }
+}

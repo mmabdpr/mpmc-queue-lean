@@ -1,0 +1,34 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Runnable C++17 examples, also executed as tests.
+#
+# The shared-memory anchor lives below the real home directory (resolved with
+# getpwuid, not HOME) and the channel object lives in the system shm mount;
+# both are outside Bazel's sandbox. //bindings/cpp/tests:shm_cpp and the
+# //bindings/c/tests shm targets carry the same tag for this reason.
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//bindings/c:copts.bzl", "COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+_EXAMPLES = {
+    "01_job_queue": ("small", []),
+    "02_worker_pool": ("small", []),
+    "03_ping_pong": ("small", ["no-sandbox"]),
+    "04_zero_copy": ("small", ["no-sandbox"]),
+    "05_backpressure": ("small", ["no-sandbox"]),
+}
+
+[
+    cc_test(
+        name = name,
+        srcs = ["%s.cpp" % name],
+        copts = COPTS,
+        size = size,
+        tags = tags,
+        deps = ["//bindings/cpp:mpmc_cpp"],
+    )
+    for name, (size, tags) in _EXAMPLES.items()
+]

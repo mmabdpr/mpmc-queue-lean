@@ -168,3 +168,31 @@ import Mpmc
 #print axioms Mpmc.GPathTrace.buildScanExec
 #print axioms Mpmc.GPathTrace.buildHistory
 #print axioms Mpmc.trace_linearizable
+
+-- Shared-memory layout and ownership model.
+#print axioms Mpmc.ShmLayout.payload_range_within_mapping
+#print axioms Mpmc.ShmLayout.descriptor_roundtrip
+#print axioms Mpmc.ShmLayout.descriptor_payload_within
+#print axioms Mpmc.ShmLayout.totalBytes_lt_two_pow_63
+#print axioms Mpmc.ShmLayout.layoutOK
+#print axioms Mpmc.Shm.initial_inv'
+#print axioms Mpmc.Shm.Step.inv
+#print axioms Mpmc.Shm.Steps.inv
+#print axioms Mpmc.Shm.counts_partition
+#print axioms Mpmc.Shm.Inv.ids_duplicate_free
+#print axioms Mpmc.Shm.Inv.liveTickets_nodup
+#print axioms Mpmc.Shm.dataq_descriptor_valid
+#print axioms Mpmc.Shm.msg_descriptor_valid
+#print axioms Mpmc.Shm.publish_full_impossible
+#print axioms Mpmc.Shm.recycle_full_impossible_reservation
+#print axioms Mpmc.Shm.recycle_full_impossible_message
+#print axioms Mpmc.Shm.Step.published_payload_stable
+#print axioms Mpmc.Shm.crash_status_eq_or_leaked
+#print axioms Mpmc.Shm.crash_preserves_free
+#print axioms Mpmc.Shm.crash_preserves_published
+#print axioms Mpmc.Shm.crash_tickets_removed
+#print axioms Mpmc.Shm.cancel_disposition
+#print axioms Mpmc.Shm.release_disposition
+#print axioms Mpmc.Shm.publishOk_appends
+#print axioms Mpmc.Shm.receive_pops_head
+#print axioms Mpmc.Shm.publish_nonok_status

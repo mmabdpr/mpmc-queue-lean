@@ -1,0 +1,28 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//bindings/c:copts.bzl", "COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_test(
+    name = "cpp",
+    srcs = ["test_cpp.cpp"],
+    copts = COPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "shm_cpp",
+    srcs = ["test_shm_cpp.cpp"],
+    copts = COPTS,
+    tags = ["no-sandbox"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_test(
+    name = "linked_cpp_no_mcx16",
+    srcs = ["test_cpp.cpp"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)

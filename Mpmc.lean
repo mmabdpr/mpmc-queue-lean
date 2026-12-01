@@ -31,3 +31,5 @@ import Mpmc.KernelTrace
 import Mpmc.ObsHistory
 
 import Mpmc.KernelBuild
+import Mpmc.ShmLayout
+import Mpmc.Shm

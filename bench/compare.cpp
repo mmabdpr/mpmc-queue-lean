@@ -10,13 +10,13 @@
 /*
  * Same-shape throughput comparison against the C++ reference queue.
  *
- * Build with:
- *   cmake -S . -B build-compare \
- *     -DMPMC_ENABLE_LTO=OFF \
- *     -DMPMC_REFERENCE_INCLUDE_DIR=/path/to/mpmc-queue/include
- *   cmake --build build-compare --target mpmc_compare
- *   ./build-compare/mpmc_compare 5 2000000
- *   ./build-compare/mpmc_compare 20 1000000 1 1   # one topology
+ * Build with Bazel after adding the reference include path to the target, or
+ * compile directly:
+ *   c++ -O3 -std=c++17 -I bindings/c/include \
+ *     -I /path/to/mpmc-queue/include bench/compare.cpp \
+ *     bazel-bin/bindings/c/libmpmc.a -lpthread -o mpmc_compare
+ *   ./mpmc_compare 5 2000000
+ *   ./mpmc_compare 20 1000000 1 1   # one topology
  *
  * Reference: https://github.com/mmabdpr/mpmc-queue at commit
  * 0b980ff60ee9164252b3e4ff5a0c5f03a048ef84.

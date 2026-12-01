@@ -56,6 +56,11 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Install Bazelisk
+        run: |
+          go install github.com/bazelbuild/bazelisk@v1.31.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
       - name: Validate tag and versions
         id: metadata
         shell: bash
@@ -82,49 +87,51 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "Release $TAG: version $version at $commit"
 
-      - name: Require green CI for the tagged commit
+      - name: Require green push CI for the tagged commit
         shell: bash
         env:
           COMMIT: ${{ steps.metadata.outputs.commit }}
         run: |
           set -euo pipefail
           deadline=$((SECONDS + 2700))
-          while true; do
-            runs="$(gh run list \
-              --workflow=ci.yml \
-              --event=push \
-              --branch=main \
-              --commit="$COMMIT" \
-              --limit=1 \
-              --json status,conclusion,headSha,url)"
-            if [[ "$runs" == "[]" ]]; then
+          for workflow in ci.yml macos.yml; do
+            while true; do
+              runs="$(gh run list \
+                --workflow="$workflow" \
+                --event=push \
+                --branch=main \
+                --commit="$COMMIT" \
+                --limit=1 \
+                --json status,conclusion,headSha,url)"
+              if [[ "$runs" == "[]" ]]; then
+                if (( SECONDS >= deadline )); then
+                  echo "::error::No main-branch $workflow run appeared for $COMMIT." >&2
+                  exit 1
+                fi
+                sleep 15
+                continue
+              fi
+              head_sha="$(jq -r '.[0].headSha // ""' <<<"$runs")"
+              if [[ "$head_sha" != "$COMMIT" ]]; then
+                echo "::error::$workflow query returned $head_sha, expected $COMMIT." >&2
+                exit 1
+              fi
+              status="$(jq -r '.[0].status' <<<"$runs")"
+              conclusion="$(jq -r '.[0].conclusion // ""' <<<"$runs")"
+              if [[ "$status" == completed ]]; then
+                if [[ "$conclusion" == success ]]; then
+                  echo "$workflow succeeded for $COMMIT."
+                  break
+                fi
+                echo "::error::$workflow concluded $conclusion for $COMMIT." >&2
+                exit 1
+              fi
               if (( SECONDS >= deadline )); then
-                echo "::error::No main-branch CI run appeared for $COMMIT." >&2
+                echo "::error::$workflow did not complete within 45 minutes." >&2
                 exit 1
               fi
               sleep 15
-              continue
-            fi
-            head_sha="$(jq -r '.[0].headSha // ""' <<<"$runs")"
-            if [[ "$head_sha" != "$COMMIT" ]]; then
-              echo "::error::CI query returned $head_sha, expected $COMMIT." >&2
-              exit 1
-            fi
-            status="$(jq -r '.[0].status' <<<"$runs")"
-            conclusion="$(jq -r '.[0].conclusion // ""' <<<"$runs")"
-            if [[ "$status" == completed ]]; then
-              if [[ "$conclusion" == success ]]; then
-                echo "CI succeeded for $COMMIT."
-                exit 0
-              fi
-              echo "::error::CI concluded $conclusion for $COMMIT." >&2
-              exit 1
-            fi
-            if (( SECONDS >= deadline )); then
-              echo "::error::CI did not complete within 45 minutes." >&2
-              exit 1
-            fi
-            sleep 15
+            done
           done
 
       - name: Build release notes and archives
@@ -153,16 +160,14 @@ jobs:
           mkdir -p "$root"
           tar -xzf "release-bundle/assets/mpmc-lean-$VERSION.tar.gz" -C "$root"
           source_tree="$root/mpmc-lean-$VERSION"
-          test -f "$source_tree/CMakeLists.txt"
-          test -f "$source_tree/include/mpmc/detail/kernel.inc"
+          test -f "$source_tree/MODULE.bazel"
+          test -f "$source_tree/bindings/c/include/mpmc/detail/kernel.inc"
           test -f "$source_tree/lakefile.toml"
-          cmake -S "$source_tree" -B "$root/build" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DMPMC_BUILD_TESTS=ON \
-            -DMPMC_BUILD_BENCH=ON
-          cmake --build "$root/build" -j 4
-          ctest --test-dir "$root/build" --output-on-failure
-          cmake --install "$root/build" --prefix "$root/install"
+          (
+            cd "$source_tree"
+            bazel test -c opt //... --test_output=errors
+          )
+          MPMC_BAZEL_ARGS='-c opt' "$source_tree/tools/install.sh" "$root/install"
           test -f "$root/install/share/doc/mpmc/LICENSE"
           test -f "$root/install/share/doc/mpmc/NOTICE"
           test -f "$root/install/share/doc/mpmc/CHANGELOG.md"
@@ -173,12 +178,10 @@ jobs:
           "$root/consumer/mpmc_consumer"
           "$root/consumer/mpmc_consumer_ffi"
           "$root/consumer/mpmc_consumer_cpp"
-          if [[ -f "$source_tree/Cargo.toml" ]]; then
-            cargo test --manifest-path "$source_tree/Cargo.toml" --all-targets --locked
-            cargo test --manifest-path "$source_tree/Cargo.toml" --release --all-targets --locked
-            cargo test --manifest-path "$source_tree/Cargo.toml" --doc --locked
-            (cd "$source_tree" && cargo package --locked)
-          fi
+          cargo test --manifest-path "$source_tree/bindings/rust/Cargo.toml" --all-targets --locked
+          cargo test --manifest-path "$source_tree/bindings/rust/Cargo.toml" --release --all-targets --locked
+          cargo test --manifest-path "$source_tree/bindings/rust/Cargo.toml" --doc --locked
+          (cd "$source_tree" && tools/package_rust.sh)
           export PKG_CONFIG_PATH="$root/install/lib/pkgconfig"
           test "$(pkg-config --modversion mpmc)" = "$VERSION"
           read -r -a cflags <<<"$(pkg-config --cflags mpmc)"
@@ -206,7 +209,7 @@ jobs:
           test -f "$headers/LICENSE"
           test -f "$headers/NOTICE"
           test -f "$headers/CHANGELOG.md"
-          test -f "$headers/docs/proof.md"
+          test -f "$headers/docs/design/proof.md"
           extra=''
           atomic=''
           case "$(uname -m)" in
