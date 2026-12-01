@@ -31,10 +31,12 @@ The clean four-adapter 1P1C table used `106f15d` (`core-final`). The
 matched-zero and as-written paired 11-repetition runs used `c0271e1`; the final
 synchronized four-stream rerun used `0b5e499`; the 4/8 GiB, short-tail, and
 8/16 MiB sensitivity rows used `241c8a8`. The hardening commits `a04a637`,
-`6527da3`, and `106f15d` change barrier/supervisor/runner contracts and Linux
-broker RSS sampling, not the timed producer/consumer payload loop. `core-final`
-is the 1P1C rerun after that hardening; the paired, four-stream, and sensitivity
-rows predate it. `d619885` is the numeric stream-id fix that predates those runs.
+`6527da3`, `106f15d`, and `f07c174` change barrier/supervisor/runner contracts,
+signal-mask handling, and Linux broker RSS sampling, not the timed
+producer/consumer payload loop. `core-final` is the 1P1C rerun after the
+a04a637/6527da3/106f15d changes; `f07c174` only clears inherited signal masks
+and tightens runner/CI contracts. The paired, four-stream, and sensitivity rows
+predate the hardening. `d619885` is the numeric stream-id fix that predates those runs.
 Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang; Redis 7.4.5 on a Unix socket
 (`maxmemory` 1 GiB, `noeviction`); NATS 2.15.3 on loopback (`max_payload`
 16 MiB, `max_pending` 256 MiB configured); iceoryx2 0.10.1. No CPU affinity or
@@ -236,10 +238,10 @@ only row set rerun after the final hardening. The paired and as-written rows
 used the `c0271e1`-tree harness; `bench/large_compare` sources were unchanged
 from `c0271e1` through `0b5e499`, so the four-stream and sensitivity rows share
 that pre-hardening harness. Those earlier rows include the deadline-renewal
-change noted below. The `a04a637`, `6527da3`, and `106f15d` hardening changes
-the barrier, supervisor, and runner contracts and Linux broker RSS sampling but
+change noted below. The `a04a637`, `6527da3`, `106f15d`, and `f07c174` hardening changes barrier,
+supervisor, runner, and signal-mask contracts and Linux broker RSS sampling but
 not the timed producer/consumer payload loop; only `core-final` was rerun after
-it. Runners are at each run's recorded head; `git_head` is that checkout head,
+the measurement-relevant changes. Runners are at each run's recorded head; `git_head` is that checkout head,
 not a hash of the prebuilt harness binary. `core-final` records both executable
 hashes; the older cited artifacts predate that field and are reported as
 prebuilt. The four-stream run is the serialized rerun at `0b5e499`, before the

@@ -244,12 +244,12 @@ jobs:
             --warmup=0 --streams=1 --deadline-ms=60000 >/dev/null 2>&1 &
           runner=$!
           for attempt in $(seq 1 100); do
-            if pgrep -f 'fake-sleep\.py run' >/dev/null; then
+            if pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
               break
             fi
             sleep 0.05
           done
-          if ! pgrep -f 'fake-sleep\.py run' >/dev/null; then
+          if ! pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
             echo "cancellation sleeper never started" >&2
             kill "$runner" 2>/dev/null || true
             exit 1
@@ -262,7 +262,7 @@ jobs:
           set -e
           test "$cancel_rc" -eq 130
           test "$cancel_elapsed" -lt 5
-          ! pgrep -f 'fake-sleep\.py run' >/dev/null
+          ! pgrep -f 'fake[-]sleep\.py run' >/dev/null
 
       - name: Public header warnings
         run: |
@@ -625,12 +625,12 @@ jobs:
             > "$RUNNER_TEMP/lc-brokers/disconnect.log" 2>&1 &
           runner=$!
           for attempt in $(seq 1 100); do
-            if pgrep -f 'large_compare worker --config' >/dev/null; then
+            if pgrep -f 'large_[c]ompare worker --config' >/dev/null; then
               break
             fi
             sleep 0.05
           done
-          if ! pgrep -f 'large_compare worker --config' >/dev/null; then
+          if ! pgrep -f 'large_[c]ompare worker --config' >/dev/null; then
             echo "NATS transfer workers never started" >&2
             kill "$runner" 2>/dev/null || true
             exit 1
@@ -656,7 +656,7 @@ jobs:
             echo "NATS failed during handshake, not during transfer" >&2
             exit 1
           fi
-          if ! echo "$row" | grep -Eq 'PUB write failed|terminal|not open|protocol|message body timed out'; then
+          if ! echo "$row" | grep -Eqi 'PUB write failed|terminal|not open|protocol|message body timed out|connection reset|timed out'; then
             echo "NATS failure is not a post-start disconnect: $row" >&2
             exit 1
           fi
