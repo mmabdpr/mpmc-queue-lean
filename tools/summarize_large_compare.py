@@ -28,6 +28,7 @@ FIELDS = [
     "chunks",
     "window",
     "slots",
+    "prezero",
     "reps",
     "fails",
     "median_ms",
@@ -83,6 +84,7 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
             row.get("chunk"),
             row.get("window", 0),
             row.get("slots", 0),
+            bool(row.get("prezero", False)),
         )
         groups.setdefault(key, []).append(row)
 
@@ -112,6 +114,7 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
                 "chunks": first.get("chunks", 0),
                 "window": key[5],
                 "slots": key[6],
+                "prezero": key[7],
                 "reps": len(passes),
                 "fails": fails,
                 "median_ms": median_ns / 1e6,
@@ -198,6 +201,7 @@ def write_markdown(path: Path, summary: list[dict], errors: list[str]) -> None:
         "bytes",
         "chunk",
         "window",
+        "prezero",
         "reps",
         "fails",
         "median_ms",

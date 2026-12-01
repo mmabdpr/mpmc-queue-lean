@@ -239,6 +239,10 @@ inline bool document_selftest(std::string &error) {
                 "golden case is too long", error)) {
       return false;
     }
+    /* Poison the destination so an unwritten byte cannot pass by matching
+     * a zero-initialized buffer. */
+    std::memset(record, 0xa5, sizeof(record));
+    std::memset(slice, 0xa5, sizeof(slice));
     const std::uint8_t *data = nullptr;
     if (test.use_global_offset) {
       document_fill_range(test.stream_id, test.global_offset, slice,
@@ -354,6 +358,27 @@ inline bool payload_selftest(std::string &error) {
                              sizeof(array)),
               "array corruption accepted", error)) {
     return false;
+  }
+  /* Exercise nonzero base offsets and every 8-byte tail remainder. */
+  for (std::uint64_t offset : {UINT64_C(8), UINT64_C(16), UINT64_C(24)}) {
+    for (std::uint64_t length : {UINT64_C(32), UINT64_C(40), UINT64_C(48),
+                                 UINT64_C(56)}) {
+      std::uint8_t tail[64];
+      if (!expect(fill_payload(kKindArray, UINT64_C(0x0123456789abcdef),
+                               offset, tail, length),
+                  "array offset fill", error) ||
+          !expect(check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
+                                offset, tail, length),
+                  "array offset check", error)) {
+        return false;
+      }
+      tail[0] ^= 1;
+      if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
+                                 offset, tail, length),
+                  "array offset corruption accepted", error)) {
+        return false;
+      }
+    }
   }
 
   std::uint8_t records[64];

@@ -142,7 +142,9 @@ on timeout.
   full-record writes. The iceoryx2 adapter zeroes a full loan before fill; the
   `--prezero` control makes mpmc pay the same cost. Without that control, a
   transport difference is an adapter-as-written effect, not an isolated queue
-  result.
+  result. The iceoryx2 publisher uses its `RetryUntilDelivered` backpressure;
+  the mpmc producer retries in user space. Both are retry-on-full, and the
+  completion includes either path; send-call time is reported separately.
 - **Same in-flight budget.** Use a chunk-count window, not a byte count:
   `W = min(8, max(2, chunk_count / 4))`, identical for every implementation
   at a given object/chunk size. At 1 GiB/4 MiB, W=8; at 64 MiB/4 MiB, W=4.
