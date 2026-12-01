@@ -682,7 +682,17 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
     errors: list[str] = []
     components: dict[str, list[dict]] = {}
     for row in rows:
-        if row.get("status") == "skip" or row.get("scope") == "adapter":
+        if row.get("status") == "skip" and row.get("scope") == "adapter":
+            continue
+        for flag in ("aggregate", "component"):
+            if flag in row and not isinstance(row[flag], bool):
+                errors.append(
+                    f"{row.get('label', '<unlabelled>')}: {flag} is not boolean"
+                )
+                break
+        else:
+            flag = ""
+        if flag:
             continue
         if row.get("aggregate") and row.get("component"):
             errors.append(
@@ -691,9 +701,8 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             )
             continue
         if "streams" in row:
-            try:
-                int(row["streams"])
-            except (TypeError, ValueError, OverflowError):
+            value = row["streams"]
+            if (not isinstance(value, int) or isinstance(value, bool)):
                 errors.append(
                     f"{row.get('label', '<unlabelled>')}: streams is not an integer"
                 )
@@ -707,12 +716,7 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
         components.setdefault(label, []).append(row)
 
     used: set[str] = set()
-    aggregates = [
-        row for row in rows
-        if row_role(row) == "aggregate"
-        and row.get("status") != "skip"
-        and row.get("scope") != "adapter"
-    ]
+    aggregates = [row for row in rows if row_role(row) == "aggregate"]
     for aggregate in aggregates:
         label = aggregate.get("label")
         if not isinstance(label, str):
@@ -770,7 +774,8 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                     f"{label}: stream {index} reports "
                     f"stream_index={component.get('stream_index')}"
                 )
-            if component.get("aggregate") or not component.get("component"):
+            if (component.get("aggregate") is not False
+                    or component.get("component") is not True):
                 errors.append(
                     f"{label}: stream {index} does not have the component role"
                 )
@@ -873,7 +878,7 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             completion = finished - started
             skew = max(starts) - min(starts)
             reported_skew = _int_field(aggregate, "start_skew_ns")
-            if reported_skew not in (None, 0, skew):
+            if reported_skew is not None and reported_skew != skew:
                 errors.append(f"{label}: aggregate start_skew_ns is inconsistent")
             if _int_field(aggregate, "started_ns") != started:
                 errors.append(f"{label}: aggregate started_ns is not min(started_ns)")
