@@ -162,10 +162,35 @@ inline bool writev_all(int fd, struct iovec *vectors, int count,
   return true;
 }
 
+inline bool finish_connect(int fd, std::uint64_t deadline_ns,
+                           std::string &error) {
+  const int ready = wait_fd(fd, POLLOUT, deadline_ns);
+  if (ready != 1) {
+    error = ready == 0 ? "connect timed out" : "connect failed";
+    return false;
+  }
+  int code = 0;
+  socklen_t length = sizeof(code);
+  if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &length) != 0) {
+    error = std::string("getsockopt: ") + std::strerror(errno);
+    return false;
+  }
+  if (code != 0) {
+    error = std::string("connect: ") + std::strerror(code);
+    return false;
+  }
+  return true;
+}
+
 inline int connect_unix(const std::string &path, std::string &error) {
   const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) {
     error = std::string("socket: ") + std::strerror(errno);
+    return -1;
+  }
+  if (!set_nonblocking(fd)) {
+    error = "could not set non-blocking mode";
+    ::close(fd);
     return -1;
   }
   struct sockaddr_un address;
@@ -177,16 +202,19 @@ inline int connect_unix(const std::string &path, std::string &error) {
     return -1;
   }
   std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-  if (::connect(fd, reinterpret_cast<struct sockaddr *>(&address),
-                sizeof(address)) != 0) {
-    error = "connect " + path + ": " + std::strerror(errno);
-    ::close(fd);
-    return -1;
-  }
-  if (!set_nonblocking(fd)) {
-    error = "could not set non-blocking mode";
-    ::close(fd);
-    return -1;
+  const int result =
+      ::connect(fd, reinterpret_cast<struct sockaddr *>(&address),
+                sizeof(address));
+  if (result != 0) {
+    if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
+      error = "connect " + path + ": " + std::strerror(errno);
+      ::close(fd);
+      return -1;
+    }
+    if (!finish_connect(fd, now_ns() + UINT64_C(5000000000), error)) {
+      ::close(fd);
+      return -1;
+    }
   }
   return fd;
 }
@@ -212,20 +240,28 @@ inline int connect_tcp(const std::string &host, int port,
     if (fd < 0) {
       continue;
     }
-    if (::connect(fd, entry->ai_addr, entry->ai_addrlen) == 0) {
+    if (!set_nonblocking(fd)) {
+      ::close(fd);
+      fd = -1;
+      continue;
+    }
+    const int status = ::connect(fd, entry->ai_addr, entry->ai_addrlen);
+    if (status == 0) {
       break;
+    }
+    if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
+      if (finish_connect(fd, now_ns() + UINT64_C(5000000000), error)) {
+        break;
+      }
     }
     ::close(fd);
     fd = -1;
   }
   ::freeaddrinfo(result);
   if (fd < 0) {
-    error = "connect " + host + ":" + service + " failed";
-    return -1;
-  }
-  if (!set_nonblocking(fd)) {
-    error = "could not set non-blocking mode";
-    ::close(fd);
+    if (error.empty()) {
+      error = "connect " + host + ":" + service + " failed";
+    }
     return -1;
   }
   return fd;

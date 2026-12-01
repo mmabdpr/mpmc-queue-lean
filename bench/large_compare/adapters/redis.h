@@ -101,12 +101,16 @@ public:
     if (header != 1) {
       return header;
     }
-    if (kind == '-' || kind == ':') {
-      error = kind == '-' ? error : "unexpected Redis integer reply";
+    if (kind != '$') {
+      error = kind == '-' ? error : "expected a Redis bulk reply";
       return -1;
     }
-    if (length < 0) {
+    if (length == -1) {
       return 0;
+    }
+    if (length < 0) {
+      error = "invalid Redis bulk length";
+      return -1;
     }
     if (length < static_cast<long long>(kHeaderBytes) ||
         static_cast<std::uint64_t>(length) > frame_.size()) {
@@ -116,8 +120,12 @@ public:
     const int body = data_reader_.read_exact(frame_.data(),
                                              static_cast<std::size_t>(length),
                                              deadline_ns, error);
-    if (body != 1) {
-      return body;
+    if (body == 0) {
+      error = "Redis bulk body timed out";
+      return -1;
+    }
+    if (body < 0) {
+      return -1;
     }
     if (!consume_crlf(data_reader_, deadline_ns, error)) {
       return -1;
@@ -175,12 +183,16 @@ public:
     if (header != 1) {
       return header;
     }
-    if (kind == '-' || kind == ':') {
-      error = kind == '-' ? error : "unexpected Redis integer reply";
+    if (kind != '$') {
+      error = kind == '-' ? error : "expected a Redis bulk reply";
       return -1;
     }
-    if (length < 0) {
+    if (length == -1) {
       return 0;
+    }
+    if (length < 0) {
+      error = "invalid Redis ack length";
+      return -1;
     }
     if (length != 8) {
       error = "Redis ack has the wrong size";
@@ -189,8 +201,12 @@ public:
     std::uint8_t payload[8];
     const int body = ack_reader_.read_exact(payload, sizeof(payload),
                                             deadline_ns, error);
-    if (body != 1) {
-      return body;
+    if (body == 0) {
+      error = "Redis ack body timed out";
+      return -1;
+    }
+    if (body < 0) {
+      return -1;
     }
     if (!consume_crlf(ack_reader_, deadline_ns, error)) {
       return -1;

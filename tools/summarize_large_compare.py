@@ -65,16 +65,6 @@ def median(values: list[float]) -> float:
     return float(statistics.median(values)) if values else 0.0
 
 
-def _payload_bound(first: dict, passes: list[dict], median_ns: int) -> str:
-    chunks = first.get("chunks", 0)
-    if not chunks or not median_ns:
-        return "n/a"
-    per_chunk = median_ns / chunks
-    fill = median([row.get("fill_p50_ns", 0) for row in passes])
-    validate = median([row.get("validate_p50_ns", 0) for row in passes])
-    return "yes" if max(fill, validate) >= 0.5 * per_chunk else "no"
-
-
 def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
     measured = [
         row
@@ -91,6 +81,8 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
             row.get("track"),
             row.get("bytes"),
             row.get("chunk"),
+            row.get("window", 0),
+            row.get("slots", 0),
         )
         groups.setdefault(key, []).append(row)
 
@@ -118,8 +110,8 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
                 "bytes": key[3],
                 "chunk": key[4],
                 "chunks": first.get("chunks", 0),
-                "window": first.get("window", 0),
-                "slots": first.get("slots", 0),
+                "window": key[5],
+                "slots": key[6],
                 "reps": len(passes),
                 "fails": fails,
                 "median_ms": median_ns / 1e6,
@@ -157,8 +149,27 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
                     [row.get("server_rss_bytes", 0) for row in passes]
                 )
                 / (1 << 20),
-                "payload_bound": _payload_bound(first, passes, median_ns),
+                "payload_bound": "n/a",
             }
+        )
+
+    transport = {
+        (row["adapter"], row["kind"], row["bytes"], row["chunk"]): row["gib_s"]
+        for row in summary
+        if row["track"] == "transport"
+    }
+    for row in summary:
+        if row["track"] != "object":
+            continue
+        base = transport.get(
+            (row["adapter"], row["kind"], row["bytes"], row["chunk"])
+        )
+        if not base or not row["fill_p50_ns"] or not row["validate_p50_ns"]:
+            continue
+        fill_rate = row["chunk"] / (row["fill_p50_ns"] * 1e-9 * GIB)
+        validate_rate = row["chunk"] / (row["validate_p50_ns"] * 1e-9 * GIB)
+        row["payload_bound"] = (
+            "yes" if min(fill_rate, validate_rate) < 3.0 * base else "no"
         )
     for row in failures:
         if row.get("warmup"):
@@ -224,13 +235,13 @@ def main() -> int:
     args = parser.parse_args()
     rows = load(args.jsonl)
     summary, errors = summarize(rows)
-    if not summary:
-        print("no passing measured rows", file=sys.stderr)
-        return 1
     if args.csv:
         write_csv(args.csv, summary)
     if args.md:
         write_markdown(args.md, summary, errors)
+    if not summary:
+        print("no passing measured rows", file=sys.stderr)
+        return 1
     if not args.csv and not args.md:
         writer = csv.DictWriter(sys.stdout, fieldnames=FIELDS)
         writer.writeheader()

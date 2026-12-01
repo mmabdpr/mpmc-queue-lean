@@ -87,8 +87,13 @@ def build_harness() -> Path:
 
 def build_iceoryx2() -> Path | None:
     manifest = "bench/large_compare/iceoryx2/Cargo.toml"
-    result = subprocess.run(["cargo", "build", "--release", "--manifest-path", manifest],
-                            check=False)
+    try:
+        result = subprocess.run(
+            ["cargo", "build", "--release", "--manifest-path", manifest],
+            check=False,
+        )
+    except FileNotFoundError:
+        return None
     if result.returncode != 0:
         return None
     binary = Path("bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
@@ -136,12 +141,37 @@ def run_row(
     ] + extra_args
     append_command(commands, command)
     print(f"==> {label}", flush=True)
+    before = jsonl.stat().st_size if jsonl.exists() else 0
     started = time.monotonic()
     with log_path.open("a", encoding="utf-8") as log:
         log.write("# " + shlex.join(command) + "\n")
         log.flush()
         result = subprocess.run(command, stdout=log, stderr=log, check=False)
     elapsed = time.monotonic() - started
+    after = jsonl.stat().st_size if jsonl.exists() else 0
+    if result.returncode != 0 and after == before:
+        row = {
+            "schema": "large_compare/1",
+            "run_id": f"no-row-{label}",
+            "adapter": adapter,
+            "status": "fail",
+            "warmup": False,
+            "error": "harness exited without a result row",
+            "completion_ns": 0,
+            "bytes": 0,
+            "chunk": 0,
+            "chunks": 0,
+            "window": 0,
+            "slots": 0,
+            "stream_id": "0x0",
+            "rep": 0,
+            "kind": kind,
+            "track": track,
+            "family": "",
+            "gib_s": 0.0,
+        }
+        with jsonl.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
     print(f"    exit={result.returncode} elapsed={elapsed:.2f}s", flush=True)
     return result.returncode
 
@@ -183,7 +213,7 @@ def main() -> int:
         else build_harness()
     )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out_dir = (args.out / stamp).resolve()
+    out_dir = (args.out / f"{stamp}-{os.getpid()}").resolve()
     for sub in ("logs", "histograms", "runs"):
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
 

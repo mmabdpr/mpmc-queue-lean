@@ -354,10 +354,12 @@ Transport track, same 4 MiB chunks: mpmc 8.5-8.7 GiB/s, iceoryx2 9.3-9.6 GiB/s,
 NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis server CPU is about one core for the 64 MiB run; it is broker-bound in
 this configuration and its object and transport rows are nearly identical.
 
-Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, one repetition,
-run as four concurrent harness invocations: mpmc 13.1 GiB/s, iceoryx2
-13.8 GiB/s, NATS 2.8 GiB/s, Redis 0.26 GiB/s aggregate (makespan). This is
-dedicated-stream scaling, not competing consumption. The 4P4C competing pilot
+Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, three groups of
+four concurrent harness invocations, one repetition each: median aggregate
+throughput (`4 * object_bytes / max(per-stream completion)`) was mpmc
+13.0 GiB/s (group range 10.2-13.4), iceoryx2 14.1 GiB/s, NATS 2.8 GiB/s, and
+Redis 0.27 GiB/s. This is dedicated-stream scaling, not competing
+consumption. The 4P4C competing pilot
 is not implemented yet.
 
 Chunk sensitivity, 256 MiB object, 8/16 MiB chunks: mpmc 3.68/3.61 GiB/s,

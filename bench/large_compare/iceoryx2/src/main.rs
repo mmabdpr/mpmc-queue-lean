@@ -1014,6 +1014,10 @@ impl Iceoryx {
                 Err(error) => return Err(format!("data loan: {error}")),
             };
             let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
+            /* The loan is uninitialized. Initialize every byte before forming
+             * a u8 slice; otherwise from_raw_parts_mut over uninitialized
+             * memory is undefined behavior. */
+            unsafe { std::ptr::write_bytes(dst, 0, framed) };
             let buffer = unsafe { std::slice::from_raw_parts_mut(dst, framed) };
             let fill_start = now_ns();
             if !fill_payload(geo.kind, stream_id, offset, &mut buffer[HEADER_BYTES..]) {

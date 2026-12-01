@@ -44,8 +44,7 @@ public:
     if (!wait_pong(data_, data_reader_, now_ns() + deadline_ns(), error)) {
       return false;
     }
-    const std::string subscribe =
-        "SUB " + opts_.ack_subject + " 1\r\nPING\r\n";
+    const std::string subscribe = "SUB " + opts_.ack_subject + " 1\r\n";
     if (!write_all(ack_.get(), subscribe.data(), subscribe.size(),
                    now_ns() + deadline_ns(), error) ||
         !wait_pong(ack_, ack_reader_, now_ns() + deadline_ns(), error)) {
@@ -58,8 +57,7 @@ public:
     if (!open_connections(error)) {
       return false;
     }
-    const std::string subscribe =
-        "SUB " + opts_.subject + " 1\r\nPING\r\n";
+    const std::string subscribe = "SUB " + opts_.subject + " 1\r\n";
     if (!write_all(data_.get(), subscribe.data(), subscribe.size(),
                    now_ns() + deadline_ns(), error) ||
         !wait_pong(data_, data_reader_, now_ns() + deadline_ns(), error)) {
@@ -128,7 +126,7 @@ public:
         return -1;
       }
       std::uint64_t length = 0;
-      if (!parse_msg_length(line, length, error)) {
+      if (!parse_msg_line(line, opts_.subject, "1", length, error)) {
         return -1;
       }
       if (length < kHeaderBytes || length > frame_.size()) {
@@ -138,8 +136,12 @@ public:
       const int body = data_reader_.read_exact(frame_.data(),
                                                static_cast<std::size_t>(length),
                                                deadline_ns, error);
-      if (body != 1) {
-        return body;
+      if (body == 0) {
+        error = "NATS message body timed out";
+        return -1;
+      }
+      if (body < 0) {
+        return -1;
       }
       if (!consume_crlf(data_reader_, deadline_ns, error)) {
         return -1;
@@ -185,22 +187,26 @@ public:
       error = "NATS ack connection is not open";
       return -1;
     }
-    if (!ack_reader_.buffered()) {
-      struct pollfd entry;
-      entry.fd = ack_.get();
-      entry.events = POLLIN;
-      entry.revents = 0;
-      const int ready = ::poll(&entry, 1, 0);
-      if (ready <= 0) {
+    for (;;) {
+      if (!ack_reader_.buffered()) {
+        struct pollfd entry;
+        entry.fd = ack_.get();
+        entry.events = POLLIN;
+        entry.revents = 0;
+        if (::poll(&entry, 1, 0) <= 0) {
+          return 0;
+        }
+      }
+      std::string line;
+      const std::uint64_t short_deadline =
+          std::min(deadline_ns, now_ns() + 2000000);
+      const int result =
+          ack_reader_.read_line(line, 65536, short_deadline, error);
+      if (result == 0) {
         return 0;
       }
-    }
-    for (;;) {
-      std::string line;
-      const int result =
-          ack_reader_.read_line(line, 65536, deadline_ns, error);
-      if (result != 1) {
-        return result;
+      if (result < 0) {
+        return -1;
       }
       if (line == "PING") {
         if (!write_all(ack_.get(), "PONG\r\n", 6, deadline_ns, error)) {
@@ -221,7 +227,7 @@ public:
         return -1;
       }
       std::uint64_t length = 0;
-      if (!parse_msg_length(line, length, error)) {
+      if (!parse_msg_line(line, opts_.ack_subject, "1", length, error)) {
         return -1;
       }
       if (length != 8) {
@@ -231,8 +237,12 @@ public:
       std::uint8_t payload[8];
       const int body = ack_reader_.read_exact(payload, sizeof(payload),
                                               deadline_ns, error);
-      if (body != 1) {
-        return body;
+      if (body == 0) {
+        error = "NATS ack body timed out";
+        return -1;
+      }
+      if (body < 0) {
+        return -1;
       }
       if (!consume_crlf(ack_reader_, deadline_ns, error)) {
         return -1;
@@ -318,12 +328,16 @@ private:
       error = "NATS INFO has no max_payload";
       return false;
     }
+    const char *start_digits = line.c_str() + position + key.size();
+    if (*start_digits < '0' || *start_digits > '9') {
+      error = "invalid NATS max_payload";
+      return false;
+    }
     char *end = nullptr;
     errno = 0;
-    const unsigned long long value =
-        std::strtoull(line.c_str() + position + key.size(), &end, 10);
-    if (errno != 0 || end == line.c_str() + position + key.size() ||
-        value == 0) {
+    const unsigned long long value = std::strtoull(start_digits, &end, 10);
+    if (errno != 0 || end == start_digits || value == 0 ||
+        (*end != ',' && *end != '}' && *end != ' ' && *end != '\0')) {
       error = "invalid NATS max_payload";
       return false;
     }
@@ -403,18 +417,42 @@ private:
     return true;
   }
 
-  static bool parse_msg_length(const std::string &line, std::uint64_t &length,
-                               std::string &error) {
-    const std::size_t position = line.rfind(' ');
-    if (position == std::string::npos) {
+  static bool parse_msg_line(const std::string &line,
+                             const std::string &subject,
+                             const std::string &sid, std::uint64_t &length,
+                             std::string &error) {
+    std::size_t positions[3];
+    std::size_t found = 0;
+    for (std::size_t i = 0; i < line.size() && found < 3; ++i) {
+      if (line[i] == ' ') {
+        positions[found++] = i;
+      }
+    }
+    if (found != 3) {
       error = "malformed NATS MSG line";
       return false;
+    }
+    const std::string field_subject =
+        line.substr(positions[0] + 1, positions[1] - positions[0] - 1);
+    const std::string field_sid =
+        line.substr(positions[1] + 1, positions[2] - positions[1] - 1);
+    const std::string field_length = line.substr(positions[2] + 1);
+    if (line.rfind("MSG ", 0) != 0 || field_subject != subject ||
+        field_sid != sid || field_length.empty()) {
+      error = "NATS MSG does not match the subscription";
+      return false;
+    }
+    for (char c : field_length) {
+      if (c < '0' || c > '9') {
+        error = "malformed NATS MSG length";
+        return false;
+      }
     }
     char *end = nullptr;
     errno = 0;
     const unsigned long long value =
-        std::strtoull(line.c_str() + position + 1, &end, 10);
-    if (errno != 0 || end == line.c_str() + position + 1 || *end != '\0') {
+        std::strtoull(field_length.c_str(), &end, 10);
+    if (errno != 0 || end == field_length.c_str() || *end != '\0') {
       error = "malformed NATS MSG length";
       return false;
     }

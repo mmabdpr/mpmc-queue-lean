@@ -219,6 +219,7 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
 } // namespace
 
 int main(int argc, char **argv) {
+  std::signal(SIGPIPE, SIG_IGN);
   if (argc < 2) {
     usage();
     return 2;
