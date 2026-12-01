@@ -80,11 +80,13 @@
   NATS adapters, plus the matrix runner and summarizer
   (`tools/bench_large_compare.py`, `tools/summarize_large_compare.py`) with a
   plan, unpaired summary, paired deltas, and synchronized four-stream mode.
+  The runner holds a per-user lock so overlapping matrices are refused.
   Clean macOS 1P1C, as-written, four-stream, 4/8 GiB, short-tail, and 8/16 MiB
   runs are recorded in `bench/large_compare/README.md`; pinned-Linux
   publication and the 4P4C competing pilot remain outstanding. Add the checked C++
   `mpmc::shm::message::release()`, which consumes the token, returns the C
-  status, and invalidates the message and its views even when recycling fails.
+  status, and invalidates the message and its views even when recycling fails;
+  the Rust `Message::release()` mirrors it with `ReleaseError`.
   Add `bench/shm/large_object_bench.cpp` and
   `tools/bench_large_objects.sh` for chunk/object-size throughput, tail
   latency, copy-vs-zero-copy, and peak RSS measurements.

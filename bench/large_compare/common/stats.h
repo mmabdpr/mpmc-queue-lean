@@ -117,7 +117,7 @@ inline bool read_linux_pid_usage(pid_t pid, usage &out) {
   std::ifstream status(status_path);
   std::string key;
   while (status >> key) {
-    if (key == "VmHWM:") {
+    if (key == "VmRSS:") {
       std::uint64_t kib = 0;
       status >> kib;
       out.rss_bytes = kib * 1024;

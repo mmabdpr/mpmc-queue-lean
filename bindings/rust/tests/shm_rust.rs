@@ -259,6 +259,26 @@ fn message_drop_releases_the_slot() {
 }
 
 #[test]
+fn message_checked_release_returns_the_slot() {
+    let _serial = serial();
+    let name = unique_name("checked-release");
+    let channel = create(&name, 2, 8);
+    channel.try_send(b"a").expect("first");
+    channel.try_send(b"b").expect("second");
+
+    let message = channel
+        .try_recv()
+        .expect("receive")
+        .expect("message is available");
+    assert_eq!(&*message, b"a");
+    message.release().expect("checked release");
+
+    channel.try_send(b"c").expect("released slot is reusable");
+    drop(channel);
+    assert_eq!(Channel::remove(&name), Ok(()));
+}
+
+#[test]
 fn forgetting_a_message_leaks_one_slot_but_remains_safe() {
     let _serial = serial();
     let name = unique_name("forget");

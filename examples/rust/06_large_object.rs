@@ -410,6 +410,10 @@ fn consume(run: &Run) {
                     fail(run, format!("invalid chunk {received}"));
                     return;
                 }
+                if let Err(error) = message.release() {
+                    fail(run, format!("release failed for chunk {received}: {error}"));
+                    return;
+                }
                 received += 1;
                 deadline = Instant::now() + WAIT;
             }

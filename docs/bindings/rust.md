@@ -18,7 +18,8 @@ losing a race; the design is lock-free but not wait-free.
 
 The `shm` module exposes `Config`, `Peers`, `Channel`, and `Message`. Zero-copy
 send uses `send_with`; zero-copy receive returns a borrowed `Message`.
-`Message` releases its slot on drop.
+`Message` releases its slot on drop, and `Message::release()` reports a recycle
+failure explicitly.
 
 Bazel builds the repository; Cargo remains the crates.io packaging and MSRV
 path. Both compile the local C sources.
@@ -163,10 +164,12 @@ hides raw tickets: it calls `try_reserve`, then `publish`, and the guard calls
 
 `Message` is move-only, dereferences to `[u8]`, and reads in place. Dropping it
 calls C `release`, but `Drop` cannot return the status: a failed recycle leaks
-the slot for that generation and is not reported. Use the C or C++ API when a
-failed release must fail the caller. There is no `recv_with` callback;
-`to_vec()` is the copy-out option. A defensive bad descriptor returns
-`Corrupt` and leaks the popped slot.
+the slot for that generation and is not reported. `Message::release(self)`
+performs the same consuming release and returns `Result<(), ReleaseError>`;
+use it when a failed recycle must fail the caller, as the large-object example
+does on every chunk. There is no `recv_with` callback; `to_vec()` is the
+copy-out option. A defensive bad descriptor returns `Corrupt` and leaks the
+popped slot.
 
 ## Lifetime and concurrency
 

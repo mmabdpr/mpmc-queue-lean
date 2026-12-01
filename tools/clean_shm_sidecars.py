@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
-"""Remove orphaned mpmc POSIX-shm sidecar pairs.
+"""Audit orphaned mpmc POSIX-shm sidecar pairs.
 
-This is offline cleanup, not a library lifecycle change. It scans the
+This is offline inspection, not a library lifecycle change. It scans the
 production anchor directory for `<key>.live` / `<key>.lock` pairs whose key
-matches `m[0-9a-f]+`, derives the POSIX shm name `/<key>`, and removes both
-sidecars only when the shm object is absent (ENOENT).
+matches `m[0-9a-f]+` and reports whether the POSIX shm object `/<key>` is
+present in this IPC namespace.
+
+The tool is deliberately audit-only, including `--apply`. A POSIX shm name is
+namespace-local, so an absent name in this namespace does not prove that the
+same sidecar key has no live object in another IPC namespace sharing the
+anchor. Removing the .live record would destroy the identity witness for that
+object. Deletion therefore requires manual confirmation outside this tool.
 
 Safety rules:
-  * Dry-run by default; `--apply` requires explicit `--key`/`--keys-file` and
-    performs the unlink. A global apply is refused because a POSIX shm name is
-    namespace-local and an absent name in this namespace is not proof that
-    another mount sharing the anchor has no live object.
-  * Never unlink a sidecar whose shm object still exists.
+  * Never unlink a sidecar.
   * Never unlink a sidecar that is still locked by a live channel. The C
     library holds `.live` EX while creating and `.live` SH for the lifetime of
     an open handle, and `.lock` EX during namespace operations; a nonblocking
@@ -133,8 +135,7 @@ def lock_sidecar(path: Path) -> tuple[int | None, str]:
         return None, f"lock {path}: {error}"
 
 
-def inspect_pair(anchor: Path, key: str, shm_open,
-                 apply: bool) -> dict:
+def inspect_pair(anchor: Path, key: str, shm_open) -> dict:
     live = anchor / f"{key}.live"
     lock = anchor / f"{key}.lock"
     result = {
@@ -168,17 +169,7 @@ def inspect_pair(anchor: Path, key: str, shm_open,
             result["outcome"] = "error"
             result["error"] = detail
             return result
-        if not apply:
-            result["outcome"] = "would-remove"
-            return result
-        try:
-            live.unlink()
-            lock.unlink()
-        except OSError as error:
-            result["outcome"] = "error"
-            result["error"] = f"unlink: {error}"
-            return result
-        result["outcome"] = "removed"
+        result["outcome"] = "would-remove"
         return result
     finally:
         os.close(live_fd)
@@ -196,7 +187,7 @@ def main() -> int:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="unlink orphan pairs (default is a dry run; requires --key)",
+        help="refused; this tool is audit-only (see the module docstring)",
     )
     parser.add_argument(
         "--key",
@@ -224,10 +215,11 @@ def main() -> int:
         except OSError as error:
             print(f"error: cannot read {args.keys_file}: {error}", file=sys.stderr)
             return 1
-    if args.apply and not requested_keys:
+    if args.apply:
         print(
-            "error: refusing a global --apply; name the sidecar keys with "
-            "--key or --keys-file",
+            "error: sidecar deletion is disabled; an absent local shm name "
+            "cannot prove absence in another IPC namespace sharing the anchor. "
+            "This tool is audit-only.",
             file=sys.stderr,
         )
         return 1
@@ -240,7 +232,7 @@ def main() -> int:
     anchor = anchor.expanduser()
     print(f"anchor: {anchor}", flush=True)
     if not anchor.exists():
-        print("anchor directory does not exist; nothing to clean", flush=True)
+        print("anchor directory does not exist; nothing to inspect", flush=True)
         return 0
     if not anchor.is_dir():
         print(f"error: {anchor} is not a directory", file=sys.stderr)
@@ -274,7 +266,7 @@ def main() -> int:
     shm_open = load_shm_open()
     if shm_open is None:
         print(
-            "error: shm_open is unavailable; refusing to inspect or delete",
+            "error: shm_open is unavailable; refusing to inspect",
             file=sys.stderr,
         )
         return 1
@@ -290,7 +282,7 @@ def main() -> int:
     }
     for key in sorted(keys):
         counts["pairs"] += 1
-        result = inspect_pair(anchor, key, shm_open, args.apply)
+        result = inspect_pair(anchor, key, shm_open)
         counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
         if result["outcome"] in ("would-remove", "removed"):
             print(
@@ -309,8 +301,12 @@ def main() -> int:
         "errors={error} ignored={ignored}".format(ignored=ignored, **counts),
         flush=True,
     )
-    if not args.apply and counts["would-remove"]:
-        print("dry run: pass --apply to unlink these pairs", flush=True)
+    if counts["would-remove"]:
+        print(
+            "audit only: these pairs are candidates for manual review; "
+            "automatic unlink is disabled",
+            flush=True,
+        )
     return 1 if counts["incomplete"] or counts["error"] else 0
 
 

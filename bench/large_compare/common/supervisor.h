@@ -508,12 +508,48 @@ public:
            WEXITSTATUS(status[index]) == 0;
   }
 
-  void terminate_and_reap() {
+  bool all_reaped() const {
     for (int i = 0; i < 2; ++i) {
       if (pids[i] > 0 && !reaped[i]) {
-        if (::kill(-pids[i], SIGKILL) != 0) {
-          (void)::kill(pids[i], SIGKILL);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool wait_for_workers(std::uint64_t grace_ns) {
+    const std::uint64_t deadline = now_ns() + grace_ns;
+    while (!all_reaped() && now_ns() < deadline) {
+      for (int i = 0; i < 2; ++i) {
+        (void)reap_nonblocking(i);
+      }
+      if (!all_reaped()) {
+        ::usleep(1000);
+      }
+    }
+    return all_reaped();
+  }
+
+  void signal_workers(int signal_number) {
+    for (int i = 0; i < 2; ++i) {
+      if (pids[i] > 0 && !reaped[i]) {
+        if (::kill(-pids[i], signal_number) != 0) {
+          (void)::kill(pids[i], signal_number);
         }
+      }
+    }
+  }
+
+  void terminate_and_reap() {
+    /* Cooperative abort first: workers poll the control region at a bounded
+     * cadence and can run adapter teardown. Only survivors are signalled. */
+    if (control.valid()) {
+      control.request_abort();
+    }
+    if (!wait_for_workers(UINT64_C(2000000000))) {
+      signal_workers(SIGTERM);
+      if (!wait_for_workers(UINT64_C(500000000))) {
+        signal_workers(SIGKILL);
       }
     }
     for (int i = 0; i < 2; ++i) {

@@ -187,10 +187,9 @@ public:
       error = "external barrier stream index is already ready";
       return false;
     }
-    if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0) {
-      error = "external barrier is single-use and already terminal";
-      return false;
-    }
+    /* Publish the ready bit before returning. A release that observes this bit
+     * is a valid release for this arrival; it must not be rejected by a second
+     * go check. A concurrent abort is handled by wait_go. */
     return true;
   }
 
@@ -204,6 +203,24 @@ public:
            __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1);
   }
 
+  bool release_go() {
+    if (!valid()) {
+      return false;
+    }
+    std::uint64_t expected = 0;
+    return __atomic_compare_exchange_n(
+        &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
+        __ATOMIC_ACQUIRE);
+  }
+
+  std::uint64_t go_value() const {
+    return valid() ? __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) : 0;
+  }
+
+  std::uint64_t abort_value() const {
+    return valid() ? __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) : 0;
+  }
+
   bool aborted() const {
     return valid() &&
            (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(2) ||
@@ -212,10 +229,12 @@ public:
 
   void abort() {
     if (valid()) {
-      __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
       std::uint64_t expected = 0;
-      __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2), false,
-                                  __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
+      if (__atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2),
+                                      false, __ATOMIC_RELEASE,
+                                      __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
+      }
     }
   }
 
@@ -410,21 +429,23 @@ public:
         __ATOMIC_ACQUIRE);
   }
 
-  void abort() {
-    if (valid()) {
-      __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
-      std::uint64_t expected = 0;
-      __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2), false,
-                                  __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
-    }
-  }
-
   std::uint64_t go_value() const {
     return valid() ? __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) : 0;
   }
 
   std::uint64_t abort_value() const {
     return valid() ? __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) : 0;
+  }
+
+  void abort() {
+    if (valid()) {
+      std::uint64_t expected = 0;
+      if (__atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2),
+                                      false, __ATOMIC_RELEASE,
+                                      __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
+      }
+    }
   }
 
 private:

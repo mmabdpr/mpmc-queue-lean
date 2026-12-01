@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import mmap
 import os
@@ -38,6 +39,7 @@ import platform
 import re
 import shlex
 import signal
+import stat
 import socket
 import struct
 import subprocess
@@ -268,9 +270,31 @@ def nats_environment(host: str, port: int) -> dict:
     return result
 
 
+def file_digest(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "N/A"
+
+
 def environment(redis_socket: str, nats_host: str, nats_port: int,
                 harness: Path, iceoryx_build: dict) -> dict:
-    git_status = command_output(["git", "status", "--porcelain"])
+    git_head = command_output(["git", "rev-parse", "HEAD"])
+    git_status_text: str | None = None
+    git_status_ok = False
+    try:
+        probe = subprocess.run(
+            ["git", "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        probe = None
+    if probe is not None and probe.returncode == 0:
+        git_status_ok = True
+        git_status_text = (probe.stdout or "").strip()
     cpu_model = "N/A"
     if sys.platform == "darwin":
         cpu_model = (command_output(
@@ -316,9 +340,12 @@ def environment(redis_socket: str, nats_host: str, nats_port: int,
         "cpu_model": cpu_model,
         "cpu_governor": governor,
         "cpu_affinity": affinity,
-        "git_head": command_output(["git", "rev-parse", "HEAD"]) or "N/A",
-        "git_dirty": bool(git_status),
-        "git_status": git_status.splitlines() if git_status else [],
+        "git_head": git_head or "N/A",
+        "git_dirty": (bool(git_status_text) if git_status_ok else None),
+        "git_status_query": "ok" if git_status_ok else "failed",
+        "git_status": (
+            git_status_text.splitlines() if git_status_text else []
+        ),
         "build": {
             "cc": cc_version or "N/A",
             "cargo": command_output(["cargo", "--version"]) or "N/A",
@@ -326,6 +353,7 @@ def environment(redis_socket: str, nats_host: str, nats_port: int,
             "iceoryx2": iceoryx_build,
         },
         "harness": str(harness),
+        "harness_sha256": file_digest(harness),
         "broker": {
             "redis": redis_environment(redis_socket),
             "nats": nats_environment(nats_host, nats_port),
@@ -382,6 +410,7 @@ def build_iceoryx2(out_dir: Path,
         }
         if not binary.exists():
             return None, record
+        record["binary_sha256"] = file_digest(binary)
         return binary.resolve(), record
     record: dict[str, object] = {
         "command": shlex.join(command),
@@ -406,6 +435,7 @@ def build_iceoryx2(out_dir: Path,
         record["status"] = f"binary missing at {binary}"
         return None, record
     record["status"] = "ok"
+    record["binary_sha256"] = file_digest(binary)
     return binary.resolve(), record
 
 
@@ -433,6 +463,15 @@ def read_appended(path: Path, offset: int) -> list[dict]:
             print(
                 f"warning: {path}: appended line {number}: {error}",
                 file=sys.stderr,
+            )
+            rows.append(
+                {
+                    "schema": "large_compare/1",
+                    "status": "fail",
+                    "warmup": False,
+                    "error": f"malformed JSONL line {number}: {error}",
+                    "malformed": True,
+                }
             )
     return rows
 
@@ -468,15 +507,18 @@ def row_identity_problems(
         ("chunks", expected_chunks),
         ("window", expected_window),
         ("prezero", bool(prezero)),
-        ("streams", streams),
         ("stream_count", streams),
         ("stream_index", index),
         ("rep", rep),
     ):
-        if row.get(field) not in (None, expected):
-            problems.append(f"{field}={row.get(field)} expected {expected}")
+        if field not in row:
+            problems.append(f"{field} is missing; expected {expected}")
+        elif row[field] != expected:
+            problems.append(f"{field}={row[field]} expected {expected}")
     raw_seed = row.get("stream_id")
-    if raw_seed is not None and parse_stream_id(raw_seed) != seed:
+    if "stream_id" not in row:
+        problems.append(f"stream_id is missing; expected {seed_hex(seed)}")
+    elif parse_stream_id(raw_seed) != seed:
         problems.append(f"stream_id={raw_seed} expected {seed_hex(seed)}")
     if bool(row.get("warmup", False)) != warmup:
         problems.append(
@@ -563,7 +605,17 @@ def run_row(
     with log_path.open("a", encoding="utf-8") as log:
         log.write("# " + shlex.join(command) + "\n")
         log.flush()
-        result = subprocess.run(command, stdout=log, stderr=log, check=False)
+        process = subprocess.Popen(
+            command,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+        try:
+            returncode = process.wait()
+        except KeyboardInterrupt:
+            terminate_group([process])
+            raise
     elapsed = time.monotonic() - started
     appended = read_appended(jsonl, before)
     measured = [row for row in appended if not row.get("warmup")]
@@ -571,8 +623,13 @@ def run_row(
     problems = []
     if len(measured) != 1:
         problems.append(f"wrote {len(measured)} measured rows; expected 1")
-    if len(warmups) > 1:
-        problems.append(f"wrote {len(warmups)} warmup rows; expected at most 1")
+    expected_warmups = 1 if warmup else 0
+    if len(warmups) != expected_warmups:
+        problems.append(
+            f"wrote {len(warmups)} warmup rows; expected {expected_warmups}"
+        )
+    if returncode != 0:
+        problems.append(f"worker exited with {returncode}")
     if len(measured) == 1:
         problems.extend(
             row_identity_problems(
@@ -596,7 +653,15 @@ def run_row(
             problems.append(f"warmup status is {row.get('status')!r}")
     if problems:
         reason = "row contract: " + "; ".join(problems)
-        if not measured:
+        try:
+            with jsonl.open("rb") as handle:
+                handle.seek(before)
+                rejected = handle.read()
+            if rejected:
+                with (run_dir / "rejected.jsonl").open("ab") as handle:
+                    handle.write(rejected)
+            with jsonl.open("r+b") as handle:
+                handle.truncate(before)
             row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
                            label, reason)
             row["prezero"] = prezero
@@ -605,21 +670,29 @@ def run_row(
             row["component"] = False
             with jsonl.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row, sort_keys=True) + "\n")
-        else:
-            for row in measured:
-                row["status"] = "fail"
-                row["error"] = reason
+        except OSError as error:
+            problems.append(f"could not quarantine the rejected output: {error}")
+            failure_row = base_row(
+                adapter, kind, track, bytes_, chunk_bytes, rep, seed, label,
+                "row contract: " + "; ".join(problems),
+            )
+            failure_row["prezero"] = prezero
+            failure_row["streams"] = 1
+            failure_row["aggregate"] = False
+            failure_row["component"] = False
+            with jsonl.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(failure_row, sort_keys=True) + "\n")
         measured_passed = False
     else:
         measured_passed = True
     passed = (
-        result.returncode == 0
+        returncode == 0
         and measured_passed
         and len(measured) == 1
         and all(row.get("status") == "pass" for row in measured)
         and all(row.get("status") in ("pass", "warmup") for row in warmups)
     )
-    print(f"    exit={result.returncode} elapsed={elapsed:.2f}s", flush=True)
+    print(f"    exit={returncode} elapsed={elapsed:.2f}s", flush=True)
     return passed
 
 
@@ -650,20 +723,47 @@ def barrier_value(mapping: mmap.mmap, offset: int, fmt: str) -> int:
     return struct.unpack_from(fmt, mapping, offset)[0]
 
 
-def barrier_set(mapping: mmap.mmap, offset: int, value: int,
-                fmt: str = "<Q") -> None:
-    struct.pack_into(fmt, mapping, offset, value)
-    mapping.flush()
-
+def barrier_command(harness: Path, path: Path, count: int, op: str) -> None:
+    """Use the harness's atomic barrier transition, never a Python store."""
+    result = subprocess.run(
+        [
+            str(harness),
+            "barrier",
+            "--file",
+            str(path),
+            "--count",
+            str(count),
+            "--op",
+            op,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"barrier {op} failed: {detail or result.returncode}")
 
 def terminate_group(processes: list[subprocess.Popen]) -> None:
-    """Signal a tracked process group even after its leader has exited."""
+    """Let each supervisor retire endpoints, then force the process group."""
+    for process in processes:
+        if process.poll() is None:
+            try:
+                os.kill(process.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if all(process.poll() is not None for process in processes):
+            break
+        time.sleep(0.02)
     for process in processes:
         try:
             os.killpg(process.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         if all(process.poll() is not None for process in processes):
             break
@@ -879,6 +979,7 @@ def run_four_stream_attempt(
             path.unlink()
     failure = ""
     go_ns = 0
+    released = False
     try:
         for index in range(4):
             artifact_dir = attempt_dir / f"stream{index}"
@@ -937,12 +1038,17 @@ def run_four_stream_attempt(
                 break
             time.sleep(0.005)
         if not exited and not failure:
-            # Abort wins over go; the harness also checks abort before go.
+            # Abort wins over go; the native helper performs one atomic
+            # terminal transition for release versus abort.
             if barrier_value(mapping, BARRIER_OFF_ABORT, "<Q") != 0:
                 failure = "a stream aborted before the start barrier"
             else:
                 go_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
-                barrier_set(mapping, BARRIER_OFF_GO, 1)
+                try:
+                    barrier_command(harness, barrier_path, 4, "go")
+                    released = True
+                except (OSError, RuntimeError) as error:
+                    failure = f"start barrier release failed: {error}"
         if not failure and not exited:
             deadline = time.monotonic() + (deadline_ms / 1000.0) + 60.0
             while True:
@@ -964,8 +1070,11 @@ def run_four_stream_attempt(
                     failure = "streams did not finish before the deadline"
                     break
                 time.sleep(0.005)
-        elif failure:
-            barrier_set(mapping, BARRIER_OFF_ABORT, 1)
+        elif failure and not released:
+            try:
+                barrier_command(harness, barrier_path, 4, "abort")
+            except (OSError, RuntimeError):
+                pass
         terminate_group(processors)
         for process in processors:
             if process.returncode not in (0, None) and not failure:
@@ -973,8 +1082,11 @@ def run_four_stream_attempt(
     except OSError as error:
         failure = f"four-stream orchestration failed: {error}"
     finally:
-        if any(process.poll() is None for process in processors):
-            barrier_set(mapping, BARRIER_OFF_ABORT, 1)
+        if not released and any(process.poll() is None for process in processors):
+            try:
+                barrier_command(harness, barrier_path, 4, "abort")
+            except (OSError, RuntimeError):
+                pass
         terminate_group(processors)
         for log in logs:
             try:
@@ -1007,38 +1119,11 @@ def run_four_stream_attempt(
         else:
             row = appended[0]
             expected_seed = measured_or_warmup_seed(seed_base, index, warmup)
-            expected_chunks = (bytes_ + chunk_bytes - 1) // chunk_bytes
             raw_problems = row_identity_problems(
                 row, adapter, kind, track, bytes_, chunk_bytes, rep,
                 measured_or_warmup_seed(seed_base, index, warmup), prezero, 4,
                 index, warmup,
             )
-            if row.get("stream_index") not in (None, index):
-                raw_problems.append(
-                    f"stream_index={row.get('stream_index')} expected {index}"
-                )
-            if row.get("stream_count") not in (None, 4):
-                raw_problems.append(
-                    f"stream_count={row.get('stream_count')} expected 4"
-                )
-            raw_stream_id = row.get("stream_id")
-            if (raw_stream_id is not None
-                    and parse_stream_id(raw_stream_id) != expected_seed):
-                raw_problems.append(
-                    f"stream_id={raw_stream_id} expected "
-                    f"{seed_hex(expected_seed)}"
-                )
-            for field, expected in (
-                ("bytes", bytes_),
-                ("chunk", chunk_bytes),
-                ("chunks", expected_chunks),
-                ("kind", kind),
-                ("track", track),
-            ):
-                if row.get(field) not in (None, expected):
-                    raw_problems.append(
-                        f"{field}={row.get(field)} expected {expected}"
-                    )
             if bool(row.get("warmup")) != warmup:
                 raw_problems.append(
                     f"warmup={bool(row.get('warmup'))} expected {warmup}"
@@ -1175,8 +1260,17 @@ def _interrupt(signum: int, _frame: object) -> None:
 
 def acquire_runner_lock() -> int:
     """Refuse overlapping matrices; concurrent runs contaminate timing."""
-    path = os.path.join(tempfile.gettempdir(), f"mpmc-large-compare-{os.getuid()}.lock")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    lock_dir = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+    path = os.path.join(lock_dir, f"mpmc-large-compare-{os.getuid()}.lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise SystemExit(f"cannot open the large_compare runner lock: {exc}") from exc
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        os.close(fd)
+        raise SystemExit("the large_compare runner lock is not a regular file owned by this user")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -1228,9 +1322,7 @@ def main() -> int:
         help="override the harness binary (advanced/testing)",
     )
     parser.add_argument("--cleanup-sidecars", action="store_true",
-                        help="run a sidecar dry-run audit afterwards; pass "
-                             "explicit --key values to clean_shm_sidecars.py "
-                             "for removal")
+                        help="run the audit-only sidecar inspection afterwards")
     parser.add_argument("--out", type=Path, default=Path(".bench/large-compare"))
     args = parser.parse_args()
     args.runner_lock = acquire_runner_lock()  # held until process exit

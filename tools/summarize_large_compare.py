@@ -659,6 +659,181 @@ def result_plan_key(row: dict) -> tuple | None:
     )
 
 
+FOUR_WARMUP_XOR = 0x5BD1E9955BD1E995
+
+
+def _int_field(row: dict, field: str) -> int | None:
+    value = row.get(field)
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def four_stream_errors(rows: list[dict]) -> list[str]:
+    """Require every aggregate to match exactly four validated components."""
+    errors: list[str] = []
+    components: dict[str, list[dict]] = {}
+    for row in rows:
+        if not row.get("component"):
+            continue
+        label = row.get("label")
+        if not isinstance(label, str):
+            errors.append("component row has no string label")
+            continue
+        components.setdefault(label, []).append(row)
+
+    used: set[str] = set()
+    aggregates = [row for row in rows if row.get("aggregate")]
+    for aggregate in aggregates:
+        label = aggregate.get("label")
+        if not isinstance(label, str):
+            errors.append("aggregate row has no string label")
+            continue
+        prefix = f"{label}-s"
+        expected = [f"{prefix}{index}" for index in range(4)]
+        related = sorted(
+            key for key in components
+            if key.startswith(prefix)
+        )
+        if related != expected:
+            errors.append(
+                f"{label}: aggregate components are {related}, "
+                f"expected {expected}"
+            )
+            continue
+        group = []
+        for component_label in expected:
+            values = components[component_label]
+            if len(values) != 1:
+                errors.append(
+                    f"{component_label}: {len(values)} component rows; "
+                    "expected exactly one"
+                )
+                break
+            group.append(values[0])
+        if len(group) != 4:
+            continue
+        used.update(expected)
+
+        if aggregate.get("status") not in ("pass", "fail"):
+            errors.append(f"{label}: invalid aggregate status")
+        if aggregate.get("run_id") != f"{label}-aggregate":
+            errors.append(f"{label}: aggregate run_id does not match its label")
+        if aggregate.get("streams") != 4 or aggregate.get("stream_count") != 4:
+            errors.append(f"{label}: aggregate is not a four-stream row")
+        if aggregate.get("stream_index") is not None:
+            errors.append(f"{label}: aggregate has a stream_index")
+        if aggregate.get("warmup") not in (True, False):
+            errors.append(f"{label}: aggregate warmup flag is not boolean")
+
+        cbytes = _int_field(group[0], "bytes")
+        chunk = _int_field(group[0], "chunk")
+        if cbytes is None or cbytes <= 0 or chunk is None or chunk <= 0:
+            errors.append(f"{label}: component bytes/chunk are invalid")
+            continue
+        chunks = (cbytes + chunk - 1) // chunk
+        window = expected_window(cbytes, chunk)
+        for index, component in enumerate(group):
+            if component.get("stream_index") != index:
+                errors.append(
+                    f"{label}: stream {index} reports "
+                    f"stream_index={component.get('stream_index')}"
+                )
+            if component.get("aggregate"):
+                errors.append(f"{label}: stream {index} is marked aggregate")
+            if component.get("streams") != 4 or component.get("stream_count") != 4:
+                errors.append(f"{label}: stream {index} is not four-stream")
+            if component.get("warmup") != aggregate.get("warmup"):
+                errors.append(f"{label}: stream {index} warmup flag differs")
+            for field, expected_value in (
+                ("adapter", aggregate.get("adapter")),
+                ("kind", aggregate.get("kind")),
+                ("track", aggregate.get("track")),
+                ("chunk", chunk),
+                ("chunks", chunks),
+                ("window", window),
+                ("prezero", aggregate.get("prezero")),
+                ("rep", aggregate.get("rep")),
+            ):
+                if component.get(field) != expected_value:
+                    errors.append(
+                        f"{label}: stream {index} {field}="
+                        f"{component.get(field)!r} expected {expected_value!r}"
+                    )
+            if _int_field(component, "bytes") != cbytes:
+                errors.append(f"{label}: stream {index} byte count differs")
+        if _int_field(aggregate, "bytes") != 4 * cbytes:
+            errors.append(f"{label}: aggregate bytes are not four objects")
+        if aggregate.get("per_stream_bytes") not in (None, cbytes):
+            errors.append(f"{label}: per_stream_bytes differs from components")
+        if _int_field(aggregate, "chunk") != chunk:
+            errors.append(f"{label}: aggregate chunk differs")
+        if _int_field(aggregate, "chunks") != chunks:
+            errors.append(f"{label}: aggregate chunks differ")
+        if _int_field(aggregate, "window") != window:
+            errors.append(f"{label}: aggregate window differs")
+        slots = aggregate.get("slots")
+        if any(component.get("slots") != slots for component in group):
+            errors.append(f"{label}: component slots differ from the aggregate")
+
+        try:
+            base = parse_stream_id(aggregate.get("stream_id"))
+        except (TypeError, ValueError):
+            base = None
+        if base is None:
+            errors.append(f"{label}: aggregate stream_id is invalid")
+        else:
+            warmup_xor = FOUR_WARMUP_XOR if aggregate.get("warmup") else 0
+            for index, component in enumerate(group):
+                raw = parse_stream_id(component.get("stream_id"))
+                expected_id = (base + index) & 0xFFFFFFFFFFFFFFFF
+                if expected_id == 0:
+                    expected_id = 1
+                expected_id ^= warmup_xor
+                if raw != expected_id:
+                    errors.append(
+                        f"{label}: stream {index} stream_id={raw} "
+                        f"expected {expected_id}"
+                    )
+
+        if aggregate.get("status") == "pass":
+            allowed = ("pass", "warmup") if aggregate.get("warmup") else ("pass",)
+            if any(component.get("status") not in allowed for component in group):
+                errors.append(f"{label}: a passing aggregate has a non-passing component")
+                continue
+            starts = [_int_field(component, "started_ns") for component in group]
+            finishes = [_int_field(component, "finished_ns") for component in group]
+            if any(value is None or value <= 0 for value in starts + finishes):
+                errors.append(f"{label}: component timestamps are invalid")
+                continue
+            if any(finish <= start for start, finish in zip(starts, finishes)):
+                errors.append(f"{label}: component finish is not after start")
+                continue
+            started = min(starts)
+            finished = max(finishes)
+            completion = finished - started
+            if _int_field(aggregate, "started_ns") != started:
+                errors.append(f"{label}: aggregate started_ns is not min(started_ns)")
+            if _int_field(aggregate, "finished_ns") != finished:
+                errors.append(f"{label}: aggregate finished_ns is not max(finished_ns)")
+            if _int_field(aggregate, "completion_ns") != completion:
+                errors.append(f"{label}: aggregate completion_ns is not makespan")
+            gib = _int_field(aggregate, "bytes") / (completion * 1e-9 * (1 << 30))
+            reported = aggregate.get("gib_s")
+            if not isinstance(reported, (int, float)) or abs(reported - gib) > max(1e-9, gib * 1e-6):
+                errors.append(f"{label}: aggregate GiB/s does not match its makespan")
+        elif aggregate.get("status") == "fail":
+            if all(component.get("status") == "pass" for component in group):
+                errors.append(f"{label}: failed aggregate has four passing components")
+
+    for label in sorted(set(components) - used):
+        errors.append(f"component {label} has no matching aggregate")
+    return errors
+
+
 def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
     measured = [
         row
@@ -984,10 +1159,81 @@ def summarizer_selftest() -> int:
     if len(invalid["invalid"]) != 1:
         print("selftest: wrong-window result was accepted", file=sys.stderr)
         return 1
+    base_id = 0x2000
+    aggregate_row = {
+        "schema": "large_compare/1",
+        "run_id": "synthetic-four-aggregate",
+        "label": "synthetic-four",
+        "adapter": "mpmc",
+        "kind": "document",
+        "track": "object",
+        "prezero": False,
+        "bytes": 4 * 8388608,
+        "per_stream_bytes": 8388608,
+        "chunk": 1048576,
+        "chunks": 8,
+        "window": 2,
+        "slots": 4,
+        "streams": 4,
+        "stream_count": 4,
+        "stream_index": None,
+        "aggregate": True,
+        "component": False,
+        "status": "pass",
+        "warmup": False,
+        "started_ns": 1000,
+        "finished_ns": 3003,
+        "completion_ns": 2003,
+        "gib_s": (4 * 8388608) / (2003 * 1e-9 * (1 << 30)),
+        "rep": 0,
+        "stream_id": f"0x{base_id:016x}",
+    }
+    component_rows = []
+    for index in range(4):
+        component_rows.append(
+            {
+                "schema": "large_compare/1",
+                "label": f"synthetic-four-s{index}",
+                "adapter": "mpmc",
+                "kind": "document",
+                "track": "object",
+                "prezero": False,
+                "bytes": 8388608,
+                "chunk": 1048576,
+                "chunks": 8,
+                "window": 2,
+                "slots": 4,
+                "streams": 4,
+                "stream_count": 4,
+                "stream_index": index,
+                "aggregate": False,
+                "component": True,
+                "status": "pass",
+                "warmup": False,
+                "started_ns": 1000 + index,
+                "finished_ns": 3000 + index,
+                "stream_id": f"0x{base_id + index:016x}",
+                "rep": 0,
+            }
+        )
+    valid_four = [aggregate_row] + component_rows
+    if four_stream_errors(valid_four):
+        print(f"selftest: valid four-stream group rejected: {four_stream_errors(valid_four)}",
+              file=sys.stderr)
+        return 1
+    for name, changed in (
+        ("missing component", valid_four[:-1]),
+        ("wrong aggregate bytes", [dict(aggregate_row, bytes=1)] + component_rows),
+        ("negative completion", [dict(aggregate_row, completion_ns=-1)] + component_rows),
+        ("invalid seed", [dict(aggregate_row, stream_id="0x1")] + component_rows),
+    ):
+        if not four_stream_errors(changed):
+            print(f"selftest: four-stream {name} was accepted", file=sys.stderr)
+            return 1
     print(
         "summarizer selftest: ok; paired group n=12 with slots 4 vs 3, "
         "unpadded stream id paired, prezero-mismatch excluded, duplicate and "
-        "wrong-window results rejected"
+        "wrong-window results rejected, four-stream tampering rejected"
     )
     return 0
 
@@ -1016,6 +1262,7 @@ def main() -> int:
     plan_rows = load(plan_path) if plan_path is not None else None
 
     summary, errors = summarize(rows)
+    errors.extend(four_stream_errors(rows))
     paired = paired_summary(pair_rows(rows))
     reconciliation = (
         reconcile_plan(rows, plan_rows) if plan_rows is not None else None

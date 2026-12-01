@@ -70,6 +70,7 @@ void usage() {
       "       large_compare worker --config PATH\n"
       "       large_compare barrier-smoke\n"
       "       large_compare stream-smoke\n"
+      "       large_compare barrier --file PATH --count N --op go|abort\n"
       "       large_compare run --adapter NAME --bytes N --chunk N\n"
       "              [--kind document|records|array]\n"
       "              [--track object|transport] [--reps N] [--warmup N]\n"
@@ -843,6 +844,59 @@ int main(int argc, char **argv) {
       return 1;
     }
     std::printf("large_compare stream-smoke: ok\n");
+    return 0;
+  }
+  if (command == "barrier") {
+    std::string path;
+    std::string op;
+    std::uint32_t count = 0;
+    for (int i = 2; i < argc; ++i) {
+      if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) {
+        path = argv[++i];
+      } else if (std::strcmp(argv[i], "--count") == 0 && i + 1 < argc) {
+        char *end = nullptr;
+        const unsigned long value = std::strtoul(argv[++i], &end, 10);
+        if (end == argv[i] || *end != '\0' || value == 0 ||
+            value > UINT32_MAX) {
+          std::fprintf(stderr, "large_compare barrier: invalid --count\n");
+          return 2;
+        }
+        count = static_cast<std::uint32_t>(value);
+      } else if (std::strcmp(argv[i], "--op") == 0 && i + 1 < argc) {
+        op = argv[++i];
+      } else {
+        std::fprintf(stderr, "large_compare barrier: unknown argument %s\n",
+                     argv[i]);
+        return 2;
+      }
+    }
+    if (path.empty() || count == 0 || (op != "go" && op != "abort")) {
+      std::fprintf(stderr,
+                   "large_compare barrier: --file, --count, and "
+                   "--op go|abort are required\n");
+      return 2;
+    }
+    large_compare::external_barrier barrier;
+    std::string error;
+    if (!barrier.open(path, count, error)) {
+      std::fprintf(stderr, "large_compare barrier: %s\n", error.c_str());
+      return 1;
+    }
+    if (op == "go" && !barrier.release_go()) {
+      std::fprintf(stderr,
+                   "large_compare barrier: release lost to an abort\n");
+      return 1;
+    }
+    if (op == "abort") {
+      barrier.abort();
+      if (barrier.go_value() != UINT64_C(2) &&
+          barrier.go_value() != UINT64_C(1)) {
+        std::fprintf(stderr,
+                     "large_compare barrier: abort did not reach a terminal "
+                     "state\n");
+        return 1;
+      }
+    }
     return 0;
   }
   if (command == "worker") {
