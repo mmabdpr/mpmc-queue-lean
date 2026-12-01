@@ -30,6 +30,7 @@ or a summary error, including an unreconciled plan.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import mmap
 import os
@@ -41,6 +42,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1171,6 +1173,20 @@ def _interrupt(signum: int, _frame: object) -> None:
     raise KeyboardInterrupt(f"signal {signum}")
 
 
+def acquire_runner_lock() -> int:
+    """Refuse overlapping matrices; concurrent runs contaminate timing."""
+    path = os.path.join(tempfile.gettempdir(), f"mpmc-large-compare-{os.getuid()}.lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise SystemExit(
+            "another large_compare runner is active; benchmark rows must be serialized"
+        )
+    return fd
+
+
 def main() -> int:
     signal.signal(signal.SIGTERM, _interrupt)
     signal.signal(signal.SIGINT, _interrupt)
@@ -1217,6 +1233,7 @@ def main() -> int:
                              "for removal")
     parser.add_argument("--out", type=Path, default=Path(".bench/large-compare"))
     args = parser.parse_args()
+    args.runner_lock = acquire_runner_lock()  # held until process exit
 
     adapters = parse_list(args.adapters)
     sizes = parse_list(args.sizes)

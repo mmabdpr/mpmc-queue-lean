@@ -163,19 +163,19 @@ mpmc and iceoryx2. The whole object is never allocated.
 
 | Object | mpmc obj / tr | iceoryx2 obj / tr | Redis obj | NATS obj |
 |---|---:|---:|---:|---:|
-| 4 GiB | 3.873 / 11.339 | 3.886 / 10.671 | 0.052 | 2.607 |
-| 8 GiB | 3.886 / 11.343 | 3.894 / 10.953 | 0.052 | 2.616 |
+| 4 GiB | 4.001 / 12.320 | 4.001 / 12.532 | 0.054 | 2.699 |
+| 8 GiB | 4.008 / 12.282 | 4.016 / 12.520 | 0.054 | 2.696 |
 
-GiB/s from median completion time. Object rows are tied within 0.7%; transport
-is also within about 3%, with iceoryx2 ahead at 4 GiB and mpmc ahead at 8 GiB,
-and no interval at three repetitions. A 4 GiB + 32-byte object with a short
-final chunk also passed for both shared-memory adapters in both tracks. Redis
-is completion-time-bound in this adapter configuration at about 77 s for 4 GiB
-and 154 s for 8 GiB; its sampled server CPU is about 77 s and 153 s and its end
-RSS about 45 MiB. The cause was not isolated from adapter polling, so this is
-not a Redis capability result. NATS server CPU is
-about 2.6 s and 5.0 s, with end RSS 43 and 39 MiB. These are completion-time
-results, not a ranking.
+GiB/s from median completion time. Object rows are tied within 0.4%; transport
+is within about 1.7-1.9%, with iceoryx2 ahead in both rows, and no interval at
+three repetitions. A 4 GiB + 32-byte object with a short final chunk passed for
+both shared-memory adapters in both tracks at 3.912/3.877 GiB/s (object) and
+12.091/11.657 GiB/s (transport) mpmc/iceoryx2; two repetitions, no interval.
+Redis is completion-time-bound in this adapter configuration at about 74 s for
+4 GiB and 147 s for 8 GiB; its sampled server CPU is about 73 s and 146 s and
+its end RSS about 61 MiB. The cause was not isolated from adapter polling, so
+this is not a Redis capability result. NATS server CPU is about 2.5 s and 5.0 s,
+with end RSS 48 MiB. These are completion-time results, not a ranking.
 
 ### Chunk sensitivity
 
@@ -183,8 +183,8 @@ results, not a ranking.
 
 | Chunk | mpmc | iceoryx2 | Redis | NATS |
 |---:|---:|---:|---:|---:|
-| 8 MiB | 3.587 / 11.438 | 3.595 / 11.483 | 0.067 / 0.065 | 2.115 / 2.392 |
-| 16 MiB | 3.439 / 11.071 | 3.448 / 11.344 | 0.069 / 0.070 | 2.003 / 2.394 |
+| 8 MiB | 3.792 / 12.007 | 3.830 / 11.683 | 0.052 / 0.052 | 2.292 / 2.760 |
+| 16 MiB | 3.701 / 11.583 | 3.737 / 12.132 | 0.052 / 0.052 | 2.203 / 2.508 |
 
 The 8 MiB NATS row used the 16 MiB `max_payload` server; the 16 MiB row used
 the separately started 32 MiB server, so it is a labeled tuned configuration,
@@ -454,7 +454,9 @@ a UTC artifact directory with `env.json`, `manifest.txt`, `commands.txt`,
 the per-row harness JSONL. Four-stream runs also write
 `summary-four-stream.csv` and `summary-four-stream-components.csv`. The runner
 exits nonzero when a row fails or is skipped, when plan reconciliation fails, or
-when `--cleanup-sidecars` fails. Redis and NATS endpoints are external; the
+when `--cleanup-sidecars` fails. A runner-wide lock refuses a second
+concurrent matrix, because overlapping benchmark processes contaminate CPU and
+I/O timing; rows must be serialized. Redis and NATS endpoints are external; the
 runner records skips when an endpoint is absent. Explicit `--redis-data-key`,
 `--redis-ack-key`, `--nats-subject`, `--nats-ack-subject`, `--iceoryx-service`,
 and `--iceoryx-ack-service` values are prefixes; the attempt nonce is appended.
@@ -772,6 +774,9 @@ about contended MPMC performance.
   affinity, fixed frequency, or governor control. A pinned-Linux,
   counterbalanced run with confidence intervals is still required before a
   production performance claim.
+- Timed rows require an otherwise idle host. The runner now refuses a second
+  concurrent matrix, but it cannot detect unrelated load, thermal throttling,
+  or a concurrent build started outside the runner.
 - Linux CI builds and tests the Rust iceoryx2 adapter and runs the mpmc
   four-stream runner smoke; it does not run the external Redis or NATS
   services. macOS CI runs the Rust adapter tests and an odd-tail harness smoke.
