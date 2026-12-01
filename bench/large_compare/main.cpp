@@ -878,7 +878,7 @@ int main(int argc, char **argv) {
     }
     large_compare::external_barrier barrier;
     std::string error;
-    if (!barrier.open(path, count, error)) {
+    if (!barrier.open(path, count, error, op == "abort")) {
       std::fprintf(stderr, "large_compare barrier: %s\n", error.c_str());
       return 1;
     }
@@ -886,6 +886,11 @@ int main(int argc, char **argv) {
       std::fprintf(stderr,
                    "large_compare barrier: release lost to an abort\n");
       return 1;
+    }
+    if (op == "go") {
+      std::printf("%llu\n",
+                  static_cast<unsigned long long>(large_compare::now_ns()));
+      return 0;
     }
     if (op == "abort") {
       barrier.abort();

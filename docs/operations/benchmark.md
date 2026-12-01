@@ -54,8 +54,10 @@ harness is in
 comparative runner is separate from `tools/bench_large_objects.sh`: Linux CI
 builds it and runs the mpmc smokes plus a four-stream mpmc cell through the
 Python runner, while macOS CI also tests the Rust iceoryx2 adapter and runs a
-two-process odd-tail smoke. Redis and NATS are not built or
-run in normal CI, and there is no scheduled all-adapter job. The latest clean
+two-process odd-tail smoke. A separate Linux CI job starts Redis and pinned
+NATS 2.15.3, runs a small mpmc/Redis/NATS smoke with a short tail, and requires
+a forced NATS disconnect to produce a failed row. It does not publish
+throughput and does not run the full four-adapter matrix. The latest clean
 macOS 1P1C and paired results are in
 [`bench/large_compare/README.md#latest-clean-macos-run`](../../bench/large_compare/README.md#latest-clean-macos-run);
 they are a development-host pilot, not a pinned-Linux publication. The runner

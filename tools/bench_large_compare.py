@@ -55,7 +55,7 @@ CHUNKS = ["1M", "4M"]
 
 BARRIER_MAGIC = 0x4C43424152524931
 BARRIER_VERSION = 1
-BARRIER_BYTES = 64
+BARRIER_BYTES = 4096
 BARRIER_OFF_MAGIC = 0
 BARRIER_OFF_VERSION = 8
 BARRIER_OFF_COUNT = 12
@@ -648,6 +648,15 @@ def run_row(
     for row in measured:
         if row.get("status") not in ("pass",):
             problems.append(f"measured status is {row.get('status')!r}")
+        if row.get("error"):
+            problems.append(f"measured error is {row.get('error')!r}")
+        try:
+            completion = float(row.get("completion_ns"))
+        except (TypeError, ValueError):
+            problems.append("measured completion_ns is missing or invalid")
+        else:
+            if not completion > 0.0:
+                problems.append("measured completion_ns is not positive")
     for row in warmups:
         if row.get("status") not in ("pass", "warmup"):
             problems.append(f"warmup status is {row.get('status')!r}")
@@ -671,17 +680,10 @@ def run_row(
             with jsonl.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row, sort_keys=True) + "\n")
         except OSError as error:
-            problems.append(f"could not quarantine the rejected output: {error}")
-            failure_row = base_row(
-                adapter, kind, track, bytes_, chunk_bytes, rep, seed, label,
-                "row contract: " + "; ".join(problems),
-            )
-            failure_row["prezero"] = prezero
-            failure_row["streams"] = 1
-            failure_row["aggregate"] = False
-            failure_row["component"] = False
-            with jsonl.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(failure_row, sort_keys=True) + "\n")
+            raise RuntimeError(
+                f"could not quarantine rejected output in {jsonl}: {error}; "
+                "refusing to leave an unvalidated pass row"
+            ) from error
         measured_passed = False
     else:
         measured_passed = True
@@ -723,27 +725,36 @@ def barrier_value(mapping: mmap.mmap, offset: int, fmt: str) -> int:
     return struct.unpack_from(fmt, mapping, offset)[0]
 
 
-def barrier_command(harness: Path, path: Path, count: int, op: str) -> None:
+def barrier_command(harness: Path, path: Path, count: int, op: str) -> int | None:
     """Use the harness's atomic barrier transition, never a Python store."""
-    result = subprocess.run(
-        [
-            str(harness),
-            "barrier",
-            "--file",
-            str(path),
-            "--count",
-            str(count),
-            "--op",
-            op,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            [
+                str(harness),
+                "barrier",
+                "--file",
+                str(path),
+                "--count",
+                str(count),
+                "--op",
+                op,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"barrier {op} timed out") from error
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise RuntimeError(f"barrier {op} failed: {detail or result.returncode}")
+    if op == "go":
+        try:
+            return int(result.stdout.strip())
+        except ValueError as error:
+            raise RuntimeError("barrier go did not report a timestamp") from error
+    return None
 
 def terminate_group(processes: list[subprocess.Popen]) -> None:
     """Let each supervisor retire endpoints, then force the process group."""
@@ -931,6 +942,8 @@ def synthetic_component(
     seed: int,
     label: str,
     error: str,
+    prezero: bool,
+    warmup: bool,
 ) -> dict:
     row = base_row(adapter, kind, track, bytes_, chunk, rep, seed, label, error)
     row.update(
@@ -940,6 +953,8 @@ def synthetic_component(
             "stream_index": index,
             "aggregate": False,
             "component": True,
+            "prezero": prezero,
+            "warmup": warmup,
         }
     )
     return row
@@ -1043,9 +1058,8 @@ def run_four_stream_attempt(
             if barrier_value(mapping, BARRIER_OFF_ABORT, "<Q") != 0:
                 failure = "a stream aborted before the start barrier"
             else:
-                go_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
                 try:
-                    barrier_command(harness, barrier_path, 4, "go")
+                    go_ns = barrier_command(harness, barrier_path, 4, "go")
                     released = True
                 except (OSError, RuntimeError) as error:
                     failure = f"start barrier release failed: {error}"
@@ -1073,7 +1087,7 @@ def run_four_stream_attempt(
         elif failure and not released:
             try:
                 barrier_command(harness, barrier_path, 4, "abort")
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, subprocess.SubprocessError):
                 pass
         terminate_group(processors)
         for process in processors:
@@ -1085,7 +1099,7 @@ def run_four_stream_attempt(
         if not released and any(process.poll() is None for process in processors):
             try:
                 barrier_command(harness, barrier_path, 4, "abort")
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, subprocess.SubprocessError):
                 pass
         terminate_group(processors)
         for log in logs:
@@ -1099,11 +1113,12 @@ def run_four_stream_attempt(
     rows: list[dict] = []
     for index, path in enumerate(jsonls):
         appended = read_appended(path, 0)
-        if len(appended) > 1:
-            failure = failure or (
+        reason = ""
+        row: dict
+        if len(appended) != 1:
+            reason = (
                 f"stream {index} wrote {len(appended)} rows; expected exactly one"
             )
-        if not appended:
             row = synthetic_component(
                 adapter,
                 kind,
@@ -1112,13 +1127,14 @@ def run_four_stream_attempt(
                 chunk_bytes,
                 rep,
                 index,
-                stream_seed(seed_base, index),
+                measured_or_warmup_seed(seed_base, index, warmup),
                 f"{label}-s{index}",
-                failure or "stream wrote no result row",
+                reason,
+                prezero,
+                warmup,
             )
         else:
             row = appended[0]
-            expected_seed = measured_or_warmup_seed(seed_base, index, warmup)
             raw_problems = row_identity_problems(
                 row, adapter, kind, track, bytes_, chunk_bytes, rep,
                 measured_or_warmup_seed(seed_base, index, warmup), prezero, 4,
@@ -1145,21 +1161,35 @@ def run_four_stream_attempt(
                 if barrier_wait_ns < 0:
                     raw_problems.append("negative barrier_wait_ns")
             if raw_problems:
-                failure = failure or (
-                    f"stream {index} row contract: " + "; ".join(raw_problems)
+                reason = "stream " + str(index) + " row contract: " + "; ".join(
+                    raw_problems
                 )
-                row["status"] = "fail"
-                row["error"] = "; ".join(raw_problems)
-            row["aggregate"] = False
-            row["component"] = True
-            row["streams"] = 4
-            row["stream_count"] = 4
-            row["stream_index"] = index
-            row["rep"] = rep
-            row["warmup"] = warmup
-            row["label"] = f"{label}-s{index}"
-            if warmup and row.get("status") == "warmup":
-                row["status"] = "pass"
+                row = synthetic_component(
+                    adapter,
+                    kind,
+                    track,
+                    bytes_,
+                    chunk_bytes,
+                    rep,
+                    index,
+                    measured_or_warmup_seed(seed_base, index, warmup),
+                    f"{label}-s{index}",
+                    reason,
+                    prezero,
+                    warmup,
+                )
+        if reason:
+            failure = failure or reason
+        row["aggregate"] = False
+        row["component"] = True
+        row["streams"] = 4
+        row["stream_count"] = 4
+        row["stream_index"] = index
+        row["rep"] = rep
+        row["warmup"] = warmup
+        row["label"] = f"{label}-s{index}"
+        if warmup and row.get("status") == "warmup":
+            row["status"] = "pass"
         rows.append(row)
     if not failure:
         failures = [

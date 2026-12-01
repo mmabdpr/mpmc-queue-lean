@@ -30,7 +30,10 @@ makespan. The 4P4C competing pilot is deferred and outside this matrix.
 The clean four-adapter 1P1C table used the `b3f604c` harness with the fixed
 summarizer. The matched-zero and as-written paired 11-repetition runs used
 `c0271e1`; the final synchronized four-stream rerun used `0b5e499`; the 4/8 GiB,
-short-tail, and 8/16 MiB sensitivity rows used `241c8a8`. `d619885` is the
+short-tail, and 8/16 MiB sensitivity rows used `241c8a8`. The post-run
+hardening commit `a04a637` changes barrier/supervisor/runner contracts and
+Linux broker RSS sampling, not the timed producer/consumer payload loop; it is
+not represented as a rerun. `d619885` is the
 numeric stream-id fix that predates those runs.
 Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang; Redis 7.4.5 on a Unix socket
 (`maxmemory` 1 GiB, `noeviction`); NATS 2.15.3 on loopback (`max_payload`
@@ -226,10 +229,13 @@ of SHA-256 over `summary.md`.
 | `clean-core` | `b3f604c3977` | false | `5e6704292fbeb147` |
 
 `clean-core` used the `b3f604c` harness. Every later row used the
-`c0271e1`-tree harness (the Bazel binary was rebuilt after `c0271e1`;
-`bench/large_compare` sources from `c0271e1` to this head differ only in the
-README). Those later rows therefore include the deadline-renewal change noted
-below; `clean-core` predates it. Runners are at each run's recorded head. New
+`c0271e1`-tree harness: the Bazel binary was rebuilt after `c0271e1`, and
+`bench/large_compare` sources were unchanged from `c0271e1` through `0b5e499`.
+Those later rows therefore include the deadline-renewal change noted below;
+`clean-core` predates it. The subsequent `a04a637` hardening changes the
+barrier, supervisor, and runner contracts and Linux broker RSS sampling but not
+the timed producer/consumer payload loop; the rows below were not rerun after
+it. Runners are at each run's recorded head. New
 runs record the SHA-256 of the harness and iceoryx2 binaries in `env.json`;
 the cited artifacts predate that field. The four-stream run is the serialized
 current-runner rerun; an earlier four-stream attempt was discarded because it

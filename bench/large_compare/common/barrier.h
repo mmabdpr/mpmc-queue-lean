@@ -92,7 +92,8 @@ public:
     return *this;
   }
 
-  bool open(const std::string &path, std::uint32_t count, std::string &error) {
+  bool open(const std::string &path, std::uint32_t count, std::string &error,
+            bool allow_terminal = false) {
     if (count == 0 || count > kBarrierMaxStreams) {
       error = "invalid external barrier stream count";
       return false;
@@ -147,7 +148,8 @@ public:
       close();
       return false;
     }
-    if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0) {
+    if (!allow_terminal &&
+        __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0) {
       error = "external barrier is single-use and already terminal";
       close();
       return false;

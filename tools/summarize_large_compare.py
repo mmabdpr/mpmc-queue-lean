@@ -677,7 +677,7 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
     errors: list[str] = []
     components: dict[str, list[dict]] = {}
     for row in rows:
-        if not row.get("component"):
+        if row_role(row) != "component":
             continue
         label = row.get("label")
         if not isinstance(label, str):
@@ -686,7 +686,7 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
         components.setdefault(label, []).append(row)
 
     used: set[str] = set()
-    aggregates = [row for row in rows if row.get("aggregate")]
+    aggregates = [row for row in rows if row_role(row) == "aggregate"]
     for aggregate in aggregates:
         label = aggregate.get("label")
         if not isinstance(label, str):
@@ -821,13 +821,14 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                 errors.append(f"{label}: aggregate finished_ns is not max(finished_ns)")
             if _int_field(aggregate, "completion_ns") != completion:
                 errors.append(f"{label}: aggregate completion_ns is not makespan")
-            gib = _int_field(aggregate, "bytes") / (completion * 1e-9 * (1 << 30))
+            aggregate_bytes = _int_field(aggregate, "bytes")
+            if aggregate_bytes is None or aggregate_bytes <= 0:
+                errors.append(f"{label}: aggregate bytes are invalid")
+                continue
+            gib = aggregate_bytes / (completion * 1e-9 * (1 << 30))
             reported = aggregate.get("gib_s")
             if not isinstance(reported, (int, float)) or abs(reported - gib) > max(1e-9, gib * 1e-6):
                 errors.append(f"{label}: aggregate GiB/s does not match its makespan")
-        elif aggregate.get("status") == "fail":
-            if all(component.get("status") == "pass" for component in group):
-                errors.append(f"{label}: failed aggregate has four passing components")
 
     for label in sorted(set(components) - used):
         errors.append(f"component {label} has no matching aggregate")
@@ -1226,6 +1227,22 @@ def summarizer_selftest() -> int:
         ("wrong aggregate bytes", [dict(aggregate_row, bytes=1)] + component_rows),
         ("negative completion", [dict(aggregate_row, completion_ns=-1)] + component_rows),
         ("invalid seed", [dict(aggregate_row, stream_id="0x1")] + component_rows),
+        ("invalid aggregate bytes", [dict(aggregate_row, bytes=None)] + component_rows),
+        (
+            "orphan component",
+            [aggregate_row]
+            + component_rows
+            + [
+                {
+                    "label": "orphan-component",
+                    "adapter": "mpmc",
+                    "kind": "document",
+                    "track": "object",
+                    "streams": 4,
+                    "status": "pass",
+                }
+            ],
+        ),
     ):
         if not four_stream_errors(changed):
             print(f"selftest: four-stream {name} was accepted", file=sys.stderr)
