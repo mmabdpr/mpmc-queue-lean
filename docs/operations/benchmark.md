@@ -39,8 +39,9 @@ The default matrix covers 64 MiB, 256 MiB, and 1 GiB with 1 MiB, 4 MiB, and
 16 MiB chunks and a two-slot ring. `LARGE=1` adds 4 GiB and 8 GiB rows. The transfer is generated
 and verified incrementally; the channel mapping is the ring plus alignment and
 queue metadata, not the logical object size.
-The benchmark reports GiB/s, per-chunk end-to-end latency (including fill,
-backpressure, and verification), and peak RSS. It measures generation plus
+Timing starts after the consumer is ready and excludes copy scratch
+allocation. The benchmark reports GiB/s, per-chunk end-to-end latency
+(including fill, backpressure, and verification), and peak RSS. It measures generation plus
 transport plus verification, not a serializer comparison. `--verify none`
 still generates and validates the header, but omits the cumulative wire hash
 and payload check. See [`bench/shm/large_object_bench.cpp`](../../bench/shm/large_object_bench.cpp)

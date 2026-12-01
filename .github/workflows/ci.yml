@@ -163,6 +163,8 @@ jobs:
           bazel test -c opt ${{ matrix.config }} \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //bench:large_object_bench_smoke \
+            //bench:large_object_bench_copy_smoke \
             --test_output=errors
 
       - name: Public header warnings

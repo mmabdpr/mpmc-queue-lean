@@ -74,12 +74,14 @@ struct run {
   bool verify_checksum = true;
   bool verify_payload = true;
   std::atomic<bool> start{false};
+  std::atomic<bool> ready{false};
   std::atomic<bool> failed{false};
   std::mutex error_mutex;
   std::string error;
   std::unique_ptr<std::atomic<std::uint64_t>[]> published;
   std::uint64_t ring_size = 0;
   bool latency_enabled = false;
+  std::vector<std::uint8_t> copy_buffer;
   std::vector<std::uint64_t> latency_ns;
 };
 
@@ -215,6 +217,7 @@ bool check_payload(const run &state, const std::uint8_t *data,
 }
 
 void consume(run &state) {
+  state.ready.store(true, std::memory_order_release);
   try {
     while (!state.start.load(std::memory_order_acquire)) {
       mpmc_bench::spin_pause();
@@ -289,10 +292,6 @@ void produce(run &state) {
       mpmc_bench::spin_pause();
     }
     std::uint64_t hash = kHashOffset;
-    std::vector<std::uint8_t> copy;
-    if (!state.zero_copy) {
-      copy.resize(state.chunk + kHeaderBytes);
-    }
     std::uint64_t deadline = now_ns() + kWaitMs * 1000000u;
     for (std::uint64_t index = 0; index < state.chunk_count; ++index) {
       if (state.failed.load()) {
@@ -306,11 +305,13 @@ void produce(run &state) {
           started, std::memory_order_relaxed);
       std::uint64_t checksum = 0;
       if (!state.zero_copy) {
-        fill_payload(state, copy.data() + kHeaderBytes, offset, payload);
+        fill_payload(state, state.copy_buffer.data() + kHeaderBytes, offset,
+                     payload);
         if (state.verify_checksum) {
-          checksum = hash_update(hash, copy.data() + kHeaderBytes, payload);
+          checksum = hash_update(hash, state.copy_buffer.data() + kHeaderBytes,
+                                 payload);
         }
-        write_header(copy.data(), state, offset, payload,
+        write_header(state.copy_buffer.data(), state, offset, payload,
                      static_cast<std::uint32_t>(index),
                      index + 1 == state.chunk_count, checksum);
       }
@@ -335,7 +336,8 @@ void produce(run &state) {
                 return kHeaderBytes + payload;
               });
         } else {
-          status = state.channel->try_send(copy.data(), kHeaderBytes + payload);
+          status = state.channel->try_send(state.copy_buffer.data(),
+                                           kHeaderBytes + payload);
         }
         if (status == mpmc::shm::status::no_buffer) {
           if (now_ns() > deadline) {
@@ -366,7 +368,13 @@ struct channel_guard {
   bool armed = true;
   ~channel_guard() {
     if (armed) {
-      (void)mpmc::shm::channel::remove(name);
+      const auto status = mpmc::shm::channel::remove(name);
+      if (status != mpmc::shm::status::ok &&
+          status != mpmc::shm::status::not_found) {
+        std::fprintf(stderr,
+                     "large_object_bench: remove failed for channel %s\n",
+                     name.c_str());
+      }
     }
   }
 };
@@ -394,6 +402,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
   char name[MPMC_SHM_NAME_MAX + 1];
   std::snprintf(name, sizeof(name), "mpmc-large-bench-%ld-%" PRIx64,
                 static_cast<long>(::getpid()), stream_id);
+  std::fprintf(stderr, "large_object_bench: channel=%s\n", name);
   mpmc::shm::channel channel = mpmc::shm::channel::connect(
       name, {opts.slots, slot_size, mpmc::shm::peers::same_uid});
   channel_guard guard{name};
@@ -418,11 +427,18 @@ result run_once(const options &opts, std::uint64_t sequence) {
   state.latency_ns.reserve(
       static_cast<std::size_t>(std::min<std::uint64_t>(chunk_count,
                                                        kLatencySampleLimit)));
+  if (!state.zero_copy) {
+    state.copy_buffer.resize(state.chunk + kHeaderBytes);
+  }
 
   std::thread consumer;
-  const double started = mpmc_bench::now_seconds();
+  double started = 0;
   try {
     consumer = std::thread([&] { consume(state); });
+    while (!state.ready.load(std::memory_order_acquire)) {
+      mpmc_bench::spin_pause();
+    }
+    started = mpmc_bench::now_seconds();
     state.start.store(true, std::memory_order_release);
     produce(state);
   } catch (...) {
@@ -456,7 +472,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
 }
 
 std::uint64_t parse_count(const char *text) {
-  if (text == nullptr || text[0] == '-') {
+  if (text == nullptr || text[0] < '0' || text[0] > '9') {
     throw std::runtime_error("invalid count");
   }
   char *end = nullptr;
@@ -469,7 +485,7 @@ std::uint64_t parse_count(const char *text) {
 }
 
 std::uint64_t parse_size(const char *text) {
-  if (text == nullptr || text[0] == '-') {
+  if (text == nullptr || text[0] < '0' || text[0] > '9') {
     throw std::runtime_error("invalid size");
   }
   char *end = nullptr;
@@ -632,16 +648,30 @@ int main(int argc, char **argv) {
             : (sorted[sorted.size() / 2 - 1] + sorted[sorted.size() / 2]) / 2.0;
     const std::uint64_t peak = peak_rss_bytes();
 
+    char p50[32];
+    char p95[32];
+    char p99[32];
+    if (all_latency.empty()) {
+      std::snprintf(p50, sizeof(p50), "N/A");
+      std::snprintf(p95, sizeof(p95), "N/A");
+      std::snprintf(p99, sizeof(p99), "N/A");
+    } else {
+      std::snprintf(p50, sizeof(p50), "%.0f",
+                    percentile(all_latency, 0.50));
+      std::snprintf(p95, sizeof(p95), "%.0f",
+                    percentile(all_latency, 0.95));
+      std::snprintf(p99, sizeof(p99), "%.0f",
+                    percentile(all_latency, 0.99));
+    }
     std::printf(
         "large_object_bench: bytes=%" PRIu64 " chunk=%" PRIu64
         " slots=%" PRIu64 " api=%s verify=%s kind=%s median=%.3f GiB/s "
         "min=%.3f max=%.3f chunks=%" PRIu64 " peak_rss=%" PRIu64
-        " p50=%.0f p95=%.0f p99=%.0f ns\n",
+        " p50=%s p95=%s p99=%s ns\n",
         opts.bytes, opts.chunk, opts.slots, opts.api.c_str(),
         opts.verify.c_str(), opts.kind == kKindArray ? "array" : "records",
-        median, sorted.front(), sorted.back(), chunk_count, peak,
-        percentile(all_latency, 0.50), percentile(all_latency, 0.95),
-        percentile(all_latency, 0.99));
+        median, sorted.front(), sorted.back(), chunk_count, peak, p50, p95,
+        p99);
 
     if (!opts.json.empty()) {
       std::ofstream out(opts.json);
@@ -662,12 +692,25 @@ int main(int argc, char **argv) {
           << "  \"median_gib_s\": " << median << ",\n"
           << "  \"min_gib_s\": " << sorted.front() << ",\n"
           << "  \"max_gib_s\": " << sorted.back() << ",\n"
-          << "  \"latency_p50_ns\": " << percentile(all_latency, 0.50)
-          << ",\n"
-          << "  \"latency_p95_ns\": " << percentile(all_latency, 0.95)
-          << ",\n"
-          << "  \"latency_p99_ns\": " << percentile(all_latency, 0.99)
-          << ",\n"
+          << "  \"latency_p50_ns\": ";
+      if (all_latency.empty()) {
+        out << "null";
+      } else {
+        out << percentile(all_latency, 0.50);
+      }
+      out << ",\n  \"latency_p95_ns\": ";
+      if (all_latency.empty()) {
+        out << "null";
+      } else {
+        out << percentile(all_latency, 0.95);
+      }
+      out << ",\n  \"latency_p99_ns\": ";
+      if (all_latency.empty()) {
+        out << "null";
+      } else {
+        out << percentile(all_latency, 0.99);
+      }
+      out << ",\n"
           << "  \"latency_samples\": " << all_latency.size() << ",\n"
           << "  \"peak_rss_bytes\": " << peak << ",\n"
           << "  \"runs\": [";

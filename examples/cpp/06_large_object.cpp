@@ -289,7 +289,7 @@ void produce(run &state) {
 }
 
 std::uint64_t parse_size(const char *text) {
-  if (text == nullptr || text[0] == '-') {
+  if (text == nullptr || text[0] < '0' || text[0] > '9') {
     throw std::runtime_error("invalid size");
   }
   char *end = nullptr;
@@ -345,7 +345,7 @@ int main(int argc, char **argv) {
         state.chunk = parse_size(argv[++i]);
       } else if (std::strcmp(argv[i], "--slots") == 0 && i + 1 < argc) {
         char *end = nullptr;
-        if (argv[i + 1][0] == '-') {
+        if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
           throw std::runtime_error("invalid --slots");
         }
         slots = std::strtoull(argv[++i], &end, 10);
@@ -398,6 +398,7 @@ int main(int argc, char **argv) {
     std::snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64,
                   static_cast<long>(::getpid()), state.stream_id);
 
+    std::fprintf(stderr, "06_large_object: channel=%s\n", name);
     mpmc::shm::channel channel = mpmc::shm::channel::connect(
         name, {slots, slot_size, mpmc::shm::peers::same_uid});
     channel_name = name;
@@ -430,7 +431,7 @@ int main(int argc, char **argv) {
     const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
-      std::fprintf(stderr, "warning: remove failed\n");
+      std::fprintf(stderr, "warning: remove %s failed\n", name);
     }
     return 0;
   } catch (const std::exception &error) {

@@ -330,7 +330,7 @@ static int producer(run *r) {
 }
 
 static int parse_size(const char *text, uint64_t *out) {
-  if (text == NULL || text[0] == '-') {
+  if (text == NULL || text[0] < '0' || text[0] > '9') {
     return 0;
   }
   char *end = NULL;
@@ -390,7 +390,7 @@ int main(int argc, char **argv) {
       }
     } else if (strcmp(argv[i], "--slots") == 0 && i + 1 < argc) {
       char *end = NULL;
-      if (argv[i + 1][0] == '-') {
+      if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
         fprintf(stderr, "invalid --slots\n");
         return 2;
       }
@@ -450,6 +450,7 @@ int main(int argc, char **argv) {
       .slots = slots,
       .slot_size = slot_size,
   };
+  fprintf(stderr, "06_large_object: channel=%s\n", name);
   mpmc_shm_status status = MPMC_SHM_INVALID;
   r.channel = mpmc_shm_connect(name, &config, &status);
   if (r.channel == NULL) {
@@ -481,7 +482,8 @@ int main(int argc, char **argv) {
   mpmc_shm_close(r.channel);
   status = mpmc_shm_remove(name, NULL);
   if (status != MPMC_SHM_OK && status != MPMC_SHM_NOT_FOUND) {
-    fprintf(stderr, "warning: remove returned %s\n", mpmc_shm_strerror(status));
+    fprintf(stderr, "warning: remove %s returned %s\n", name,
+            mpmc_shm_strerror(status));
   }
   return 0;
 }

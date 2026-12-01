@@ -98,6 +98,7 @@ internal static class Program
             }
             ulong streamId = ((ulong)Environment.ProcessId << 32) ^
                              (ulong)DateTime.UtcNow.Ticks;
+            Console.Error.WriteLine($"06_large_object: channel={name}");
             channel = ShmChannel.Connect(
                 name,
                 new ShmOptions((int)slots, slotSize, ShmPeers.SameUid));
@@ -138,7 +139,12 @@ internal static class Program
             if (channel is not null)
             {
                 channel.Dispose();
-                _ = ShmChannel.Remove(name);
+                ShmStatus removed = ShmChannel.Remove(name);
+                if (removed is not (ShmStatus.Ok or ShmStatus.NotFound))
+                {
+                    Console.Error.WriteLine(
+                        $"warning: remove {name} failed: {removed}");
+                }
             }
         }
     }

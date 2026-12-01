@@ -69,6 +69,13 @@ import sys
 ) = sys.argv[1:]
 with open(path, encoding="utf-8") as handle:
     result = json.load(handle)
+
+
+def latency(field):
+    value = result[field]
+    return "N/A" if value is None else f"{value:.0f}"
+
+
 with open(summary, "a", encoding="utf-8") as handle:
     handle.write(
         "\t".join(
@@ -85,9 +92,9 @@ with open(summary, "a", encoding="utf-8") as handle:
                 f"{result['median_gib_s']:.3f}",
                 f"{result['min_gib_s']:.3f}",
                 f"{result['max_gib_s']:.3f}",
-                f"{result['latency_p50_ns']:.0f}",
-                f"{result['latency_p95_ns']:.0f}",
-                f"{result['latency_p99_ns']:.0f}",
+                latency("latency_p50_ns"),
+                latency("latency_p95_ns"),
+                latency("latency_p99_ns"),
                 result["latency_samples"],
                 result["peak_rss_bytes"],
             )

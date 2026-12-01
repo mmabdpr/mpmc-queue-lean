@@ -76,7 +76,8 @@ cumulative hash; `--verify none` omits both the hash and payload check. The
 4/8 GiB rows are opt-in because they move real data; ordinary CI uses 64 MiB
 examples only.
 
-`peak_rss` is the process high-water mark across warmup and repetitions and
+Timing starts after the consumer is ready and excludes copy scratch
+allocation. `peak_rss` is the process high-water mark across warmup and repetitions and
 includes touched shared-memory pages. Latency is sampled from at most the
 first 100,000 chunks per repetition; sampling is omitted when the object has
 more than 4096 chunks and `slots` is at least 4096.

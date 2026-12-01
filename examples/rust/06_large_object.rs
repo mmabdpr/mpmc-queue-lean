@@ -380,6 +380,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos() as u64;
     let name = format!("mpmc-large-{}-{stream_id:x}", std::process::id());
+    eprintln!("06_large_object: channel={name}");
     let config = Config::new(slots, slot_size)?.trust_peers(Peers::SameUid);
     let channel = Arc::new(Channel::connect(&name, config)?);
     let run = Arc::new(Run {
@@ -399,7 +400,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(handle) => handle,
             Err(error) => {
                 drop(channel);
-                let _ = Channel::remove(&name);
+                if let Err(cleanup) = Channel::remove(&name) {
+                    eprintln!("06_large_object: remove {name} failed: {cleanup}");
+                }
                 return Err(error.into());
             }
         }
@@ -425,20 +428,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         drop(run);
         drop(channel);
-        let _ = Channel::remove(&name);
+        if let Err(cleanup) = Channel::remove(&name) {
+            eprintln!("06_large_object: remove {name} failed: {cleanup}");
+        }
         return Err(error);
     }
     if consumer_failed {
         drop(run);
         drop(channel);
-        let _ = Channel::remove(&name);
+        if let Err(cleanup) = Channel::remove(&name) {
+            eprintln!("06_large_object: remove {name} failed: {cleanup}");
+        }
         return Err("consumer thread panicked".into());
     }
     if run.failed.load(Ordering::Relaxed) {
         let message = run.error.lock().expect("error lock").clone();
         drop(run);
         drop(channel);
-        let _ = Channel::remove(&name);
+        if let Err(cleanup) = Channel::remove(&name) {
+            eprintln!("06_large_object: remove {name} failed: {cleanup}");
+        }
         return Err(message.into());
     }
 
@@ -448,6 +457,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     drop(run);
     drop(channel);
-    let _ = Channel::remove(&name);
+    if let Err(cleanup) = Channel::remove(&name) {
+        eprintln!("06_large_object: remove {name} failed: {cleanup}");
+    }
     Ok(())
 }
