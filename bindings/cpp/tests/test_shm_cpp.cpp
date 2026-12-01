@@ -48,6 +48,8 @@ static_assert(!std::is_copy_assignable<mpmc::shm::message>::value,
               "message must be move-only");
 static_assert(std::is_nothrow_destructible<mpmc::shm::message>::value,
               "message destructor must be noexcept");
+static_assert(noexcept(std::declval<mpmc::shm::message &>().release()),
+              "checked release must not throw");
 
 static_assert(noexcept(std::declval<mpmc::shm::channel &>().try_send(
                   std::declval<const void *>(), 0)),
@@ -398,6 +400,10 @@ static void test_messages() {
     mpmc::shm::message x;
     CHECK_STATUS(ch.try_recv(x), mpmc::shm::status::ok);
     CHECK(std::string(x.begin(), x.end()) == "x");
+    CHECK_STATUS(x.release(), mpmc::shm::status::ok);
+    CHECK(!x.valid());
+    CHECK_STATUS(x.release(), mpmc::shm::status::invalid);
+    CHECK_STATUS(ch.try_send("z", 1), mpmc::shm::status::ok);
     mpmc::shm::message y;
     CHECK_STATUS(ch.try_recv(y), mpmc::shm::status::ok);
     CHECK(std::string(y.begin(), y.end()) == "y");

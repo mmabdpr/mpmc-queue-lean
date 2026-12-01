@@ -12,9 +12,21 @@ are ordinary processes; there is no broker, daemon, socket, or helper thread.
   directly into a reserved slot.
 - Messages are delivered in publication order. A slow producer cannot block
   the queue head.
-- A crash can lose an in-flight message or leak capacity. Under the peer
-  contract it should not corrupt queue cells or leave the queue unusable; that
-  behavior is tested and audited, not proved.
+- A crash can lose an in-flight message or exhaust every slot in a generation,
+  making that generation unavailable. `remove` is the cleanup path; there is no
+  online reclamation while a peer is live. Exhaustion is an availability
+  failure, not a structural one: under the peer contract a crash should not
+  corrupt queue cells or metadata. That behavior is tested and audited, not
+  proved.
+
+## Progress
+
+On x86-64 and arm64 LSE builds, the hot path is designed to be lock-free under
+the channel contract. There is no machine-checked lock-freedom, wait-freedom,
+or liveness theorem. The Clang non-LSE arm64 baseline is functional and
+experimental and does not claim lock-freedom under contention; its 16-byte
+LL/SC load writes back, so concurrent producers on one cell can invalidate each
+other's pending `stlxp`. See [non-LSE progress](../design/shared-memory-design.md#non-lse-progress).
 
 ## Not guaranteed
 
@@ -78,6 +90,23 @@ child may close the inherited handle and connect again.
 
 All peers must use the same name, geometry, kernel ABI, and atomic backend.
 Different geometry or identity is a mismatch, not a reinterpretation.
+
+## Large objects
+
+One message fits in one slot, so the payload limit is 1 GiB. For a 4 GiB or
+8 GiB object, stream chunks over a channel dedicated to one producer and one
+consumer. The channel holds only the ring; the object is generated or written
+to a sink incrementally. Peers must agree on the chunk capacity, total size,
+kind, and stream id out of band; the header does not carry the chunk capacity.
+A multi-producer stream needs either one channel per transfer or an
+offset-addressed destination with its own completion protocol; do not assume
+that chunks from different producers arrive together. The mapping includes
+alignment, queue headers, and guards, so budget above `slots * slot_size`;
+many Linux `/dev/shm` mounts default to 64 MiB.
+
+The C, C++, Rust, and C# examples use the same versioned wire format:
+[large-object stream](../../examples/large_object/README.md). That protocol is
+an application pattern, not part of the channel ABI.
 
 ## Verification
 

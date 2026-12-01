@@ -42,3 +42,6 @@ __pycache__/
 *.pyc
 
 bazel-*
+
+# Local benchmark results and build products.
+/.bench/

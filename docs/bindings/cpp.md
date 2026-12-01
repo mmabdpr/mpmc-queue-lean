@@ -17,8 +17,8 @@ are thin RAII wrappers over the C implementation.
 only for bad construction. `push`/`pop` are `noexcept` and non-blocking.
 
 `mpmc::shm::channel` owns one C channel handle. `message` owns one received
-token and releases it on destruction. `send_with` owns the
-reserve/publish/cancel sequence, so the C ticket type is not exposed.
+token and releases it on destruction or through `release()`. `send_with` owns
+the reserve/publish/cancel sequence, so the C ticket type is not exposed.
 
 The queue wrapper stays in `mpmc.h` for source compatibility with code that
 already includes the C header.
@@ -97,7 +97,7 @@ int main() {
 
   mpmc::shm::message msg;
   if (ch.try_recv(msg) != mpmc::shm::status::ok) return 1;
-  // msg.data() has msg.size() bytes, valid until msg is destroyed.
+  // msg.data() has msg.size() bytes, valid until msg is released or destroyed.
 }
 ```
 
@@ -142,6 +142,7 @@ shared memory and no hot-path allocation.
 | `try_send(data, len)` / `try_send(string_view)` | Copy once; returns a status. |
 | `send_with(fn)` | Reserve, call `fn(buffer, capacity)`, publish the returned length. |
 | `try_recv(message&)` | Receive in publication order; `invalid` if `out` already owns a message. |
+| `message::release()` | Consume the token; return the C status. Invalidates the message and its views even on failure. |
 
 `config` is aggregate-initialized as `{slots, slot_size, peers}`. Slots are a
 power of two in `[2, 2^24]`, slot size is `[1, 1 GiB]`, and the mapping is at
@@ -155,8 +156,18 @@ and `..`. `error::code()` returns the status and `error::what()` returns
 
 `message` is movable and non-copyable. `valid()` reports whether it owns a
 token; `size()` and `data()` describe the payload. `data()` is non-NULL for a
-valid message, including zero length. Destruction releases the slot exactly
-once; a failed recycle leaks it. A failed `try_recv` leaves `out` untouched.
+valid message, including zero length. `release()` consumes the token, returns
+the C `status`, and invalidates the message and every view even when recycling
+fails. A failed release leaks that slot for the generation, so a caller that
+must detect the failure has to fail the run. Destruction releases exactly once
+but discards the status, so it cannot report a failed recycle. A failed
+`try_recv` leaves `out` untouched.
+
+Recycle failures are observable differently by binding. C releases explicitly
+and returns a status. C# exposes the same failure through
+`ReceiveSession.Release()`, whose `ShmReceiveResult` reports `Cleanup` and
+`CleanupStatus`; the one-shot `TryReceive` reports cleanup the same way. Rust
+releases in `Drop` and cannot report a recycle failure.
 
 `send_with` writes only up to the provided capacity, may see stale initialized
 bytes, and publishes the returned length.
@@ -183,6 +194,8 @@ the callback; do not retain it.
   destruction of the channel before the message is released is not allowed.
   No operation may race destruction even when no message is outstanding.
 - A `send_with` buffer is valid only during the callback; do not retain it.
+- `release()` invalidates `data()` and every view, including when recycling
+  fails. A failed release is a run failure, not a retryable receive state.
 - Close-with-live-message aborts in every build. An atomic counter detects it;
   it does not make concurrent destruction safe. C instead allows abandoning the
   token and leaking the slot.
@@ -219,14 +232,15 @@ the queue unusable; that behavior is tested, not proved.
 
 ## Examples
 
-Five C++ examples are Bazel `cc_test` targets:
+Six C++ examples are Bazel `cc_test` targets:
 
 ```sh
 bazel test -c opt //examples/cpp/... --test_output=errors
 ```
 
-See `01_job_queue` for the queue, `03_ping_pong` for two-process channels, and
-`04_zero_copy` for `send_with`. Shared-memory examples are tagged `no-sandbox`.
+See `01_job_queue` for the queue, `03_ping_pong` for two-process channels,
+`04_zero_copy` for `send_with`, and `06_large_object` for a streamed
+4/8 GiB object. Shared-memory examples are tagged `no-sandbox`.
 
 ## Verification boundary
 

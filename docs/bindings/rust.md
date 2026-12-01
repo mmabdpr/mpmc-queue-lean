@@ -18,7 +18,8 @@ losing a race; the design is lock-free but not wait-free.
 
 The `shm` module exposes `Config`, `Peers`, `Channel`, and `Message`. Zero-copy
 send uses `send_with`; zero-copy receive returns a borrowed `Message`.
-`Message` releases its slot on drop.
+`Message` releases its slot on drop, and `Message::release()` reports a recycle
+failure explicitly.
 
 Bazel builds the repository; Cargo remains the crates.io packaging and MSRV
 path. Both compile the local C sources.
@@ -162,8 +163,13 @@ hides raw tickets: it calls `try_reserve`, then `publish`, and the guard calls
 `cancel` on unwind.
 
 `Message` is move-only, dereferences to `[u8]`, and reads in place. Dropping it
-calls C `release`. There is no `recv_with` callback; `to_vec()` is the copy-out
-option. A defensive bad descriptor returns `Corrupt` and leaks the popped slot.
+calls C `release`, but `Drop` cannot return the status: a failed recycle leaks
+the slot for that generation and is not reported. `Message::release(self)`
+performs the same consuming release and returns `Result<(), ReleaseError>`;
+use it when a failed recycle must fail the caller, as the large-object example
+does on every chunk. There is no `recv_with` callback; `to_vec()` is the
+copy-out option. A defensive bad descriptor returns `Corrupt` and leaks the
+popped slot.
 
 ## Lifetime and concurrency
 
@@ -205,9 +211,9 @@ Fixed-size slots are not a general allocator.
 
 ## Examples
 
-Five Bazel examples under `examples/rust/`: `01_job_queue`, `02_worker_pool`,
-`03_ping_pong`, `04_zero_copy`, and `05_backpressure`. Run one with
-`bazel run //examples/rust:01_job_queue`. Examples 03–05 use system shared
+Six Bazel examples under `examples/rust/`: `01_job_queue`, `02_worker_pool`,
+`03_ping_pong`, `04_zero_copy`, `05_backpressure`, and `06_large_object`. Run one with
+`bazel run //examples/rust:01_job_queue`. Examples 03–06 use system shared
 memory and are `no-sandbox`.
 
 ## Verification boundary

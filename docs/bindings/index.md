@@ -35,7 +35,7 @@ language-specific behavior and link here for full detail:
 
 ## Examples
 
-Five scenarios per language are in
+Six scenarios per language are in
 [`examples/`](https://github.com/mmabdpr/mpmc-queue-lean/tree/main/examples).
 Run all of them with:
 

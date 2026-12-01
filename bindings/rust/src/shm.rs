@@ -308,6 +308,34 @@ impl fmt::Display for TryRecvError {
 
 impl std::error::Error for TryRecvError {}
 
+/// Error returned by [`Message::release`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseError {
+    /// The free-queue publication horizon is exhausted; the slot leaked.
+    Exhausted,
+    /// The descriptor, slot, or channel state is inconsistent.
+    Corrupt,
+    /// The message was inherited across `fork` and is not usable in the child.
+    Forked,
+    /// The native release returned an unexpected status.
+    Other,
+}
+
+impl fmt::Display for ReleaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::Exhausted => "the free-queue publication horizon is exhausted",
+            Self::Corrupt => "the message or channel state is inconsistent",
+            Self::Forked => "the message was inherited across fork",
+            Self::Other => "the native release returned an unexpected status",
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for ReleaseError {}
+
 /// Error returned by [`Channel::remove`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -682,6 +710,30 @@ impl fmt::Debug for Message<'_> {
         f.debug_struct("Message")
             .field("len", &self.raw.len)
             .finish_non_exhaustive()
+    }
+}
+
+impl Message<'_> {
+    /// Release the message slot with an explicit status.
+    ///
+    /// `Drop` remains the fallback and discards a recycle failure. Use this
+    /// method when a leaked slot must be observable, for example on the final
+    /// received chunk of a long transfer.
+    pub fn release(self) -> Result<(), ReleaseError> {
+        let channel = self.channel;
+        let mut raw = self.raw;
+        std::mem::forget(self);
+        // SAFETY: this is the unique owner of the message token, and
+        // `channel` is alive for the borrow's lifetime. The C release
+        // consumes the token exactly once.
+        let status = unsafe { ffi::mpmc_shm_release(channel.inner.as_ptr(), &mut raw) };
+        match status {
+            ffi::status::OK => Ok(()),
+            ffi::status::EXHAUSTED => Err(ReleaseError::Exhausted),
+            ffi::status::CORRUPT => Err(ReleaseError::Corrupt),
+            ffi::status::FORKED => Err(ReleaseError::Forked),
+            _ => Err(ReleaseError::Other),
+        }
     }
 }
 

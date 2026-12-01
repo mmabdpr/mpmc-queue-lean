@@ -1,0 +1,383 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
+ *
+ * Timing, histogram, CPU/RSS, and JSON helpers for the comparison harness.
+ */
+
+#ifndef LARGE_COMPARE_COMMON_STATS_H
+#define LARGE_COMPARE_COMMON_STATS_H
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <vector>
+
+#include <sys/resource.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <fstream>
+#include <sstream>
+#endif
+
+namespace large_compare {
+
+inline std::uint64_t now_ns() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
+         static_cast<std::uint64_t>(ts.tv_nsec);
+}
+
+inline void spin_pause() {
+#if defined(__aarch64__) || defined(__arm__)
+  asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+  asm volatile("pause" ::: "memory");
+#else
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
+
+struct usage {
+  std::uint64_t cpu_ns = 0;
+  std::uint64_t rss_bytes = 0;
+  bool valid = false;
+};
+
+inline std::uint64_t timeval_ns(const struct timeval &value) {
+  return static_cast<std::uint64_t>(value.tv_sec) * UINT64_C(1000000000) +
+         static_cast<std::uint64_t>(value.tv_usec) * 1000;
+}
+
+inline usage self_usage() {
+  usage out;
+  struct rusage info;
+  if (getrusage(RUSAGE_SELF, &info) != 0) {
+    return out;
+  }
+  out.cpu_ns = timeval_ns(info.ru_utime) + timeval_ns(info.ru_stime);
+#if defined(__APPLE__)
+  out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss);
+#else
+  out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss) * 1024;
+#endif
+  out.valid = true;
+  return out;
+}
+
+#if defined(__linux__)
+inline bool read_linux_pid_usage(pid_t pid, usage &out) {
+  char path[64];
+  std::snprintf(path, sizeof(path), "/proc/%ld/stat", static_cast<long>(pid));
+  std::ifstream stat(path);
+  if (!stat) {
+    return false;
+  }
+  std::string line;
+  std::getline(stat, line);
+  const std::size_t close = line.rfind(')');
+  if (close == std::string::npos || close + 2 >= line.size()) {
+    return false;
+  }
+  std::istringstream fields(line.substr(close + 2));
+  std::string value;
+  std::uint64_t utime = 0;
+  std::uint64_t stime = 0;
+  for (int index = 0; index < 15 && fields >> value; ++index) {
+    /* After the comm field, field 1 is state. utime/stime are fields 14/15
+     * in procfs numbering, so they are the 12th/13th values here. */
+    if (index == 11) {
+      utime = std::strtoull(value.c_str(), nullptr, 10);
+    } else if (index == 12) {
+      stime = std::strtoull(value.c_str(), nullptr, 10);
+    }
+  }
+  const long ticks = sysconf(_SC_CLK_TCK);
+  if (ticks <= 0) {
+    return false;
+  }
+  out.cpu_ns = (utime + stime) * UINT64_C(1000000000) /
+               static_cast<std::uint64_t>(ticks);
+  char status_path[64];
+  std::snprintf(status_path, sizeof(status_path), "/proc/%ld/status",
+                static_cast<long>(pid));
+  std::ifstream status(status_path);
+  std::string key;
+  while (status >> key) {
+    if (key == "VmRSS:") {
+      std::uint64_t kib = 0;
+      status >> kib;
+      out.rss_bytes = kib * 1024;
+      break;
+    }
+    std::string rest;
+    std::getline(status, rest);
+  }
+  out.valid = true;
+  return true;
+}
+#endif
+
+#if defined(__APPLE__)
+inline std::uint64_t mach_ticks_to_ns(std::uint64_t ticks) {
+  static mach_timebase_info_data_t info = {0, 0};
+  if (info.denom == 0) {
+    (void)mach_timebase_info(&info);
+  }
+  if (info.denom == 0) {
+    return ticks;
+  }
+  return ticks * info.numer / info.denom;
+}
+#endif
+
+inline usage pid_usage(pid_t pid) {
+  usage out;
+#if defined(__linux__)
+  (void)read_linux_pid_usage(pid, out);
+#elif defined(__APPLE__)
+  struct rusage_info_v4 info;
+  std::memset(&info, 0, sizeof(info));
+  if (proc_pid_rusage(pid, RUSAGE_INFO_V4,
+                      reinterpret_cast<rusage_info_t *>(&info)) == 0) {
+    /* These fields are Mach absolute-time ticks, not nanoseconds. */
+    out.cpu_ns = mach_ticks_to_ns(info.ri_user_time + info.ri_system_time);
+    out.rss_bytes = info.ri_phys_footprint;
+    out.valid = true;
+  }
+#else
+  (void)pid;
+#endif
+  return out;
+}
+
+struct histogram {
+  std::vector<std::uint64_t> samples;
+  std::uint64_t max_samples = 4000000;
+  std::uint64_t observed = 0;
+  std::uint64_t maximum = 0;
+  std::uint64_t rng = UINT64_C(0x9e3779b97f4a7c15);
+
+  void add(std::uint64_t value) {
+    ++observed;
+    if (value > maximum) {
+      maximum = value;
+    }
+    if (samples.size() < max_samples) {
+      samples.push_back(value);
+      return;
+    }
+    /* Deterministic reservoir sample so a capped histogram stays unbiased. */
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    const std::uint64_t index = rng % observed;
+    if (index < max_samples) {
+      samples[static_cast<std::size_t>(index)] = value;
+    }
+  }
+
+  void clear() {
+    samples.clear();
+    observed = 0;
+    maximum = 0;
+  }
+
+  bool empty() const { return observed == 0; }
+  std::size_t count() const { return static_cast<std::size_t>(observed); }
+  std::size_t retained() const { return samples.size(); }
+
+  std::uint64_t max() const { return maximum; }
+
+  std::uint64_t percentile(double p) const {
+    if (samples.empty()) {
+      return 0;
+    }
+    std::vector<std::uint64_t> sorted = samples;
+    std::sort(sorted.begin(), sorted.end());
+    double clamped = p;
+    if (clamped < 0.0) {
+      clamped = 0.0;
+    }
+    if (clamped > 1.0) {
+      clamped = 1.0;
+    }
+    const std::size_t index = static_cast<std::size_t>(
+        clamped * static_cast<double>(sorted.size() - 1));
+    return sorted[index];
+  }
+
+  /* p99 is only meaningful with at least 1,000 observations; otherwise max. */
+  std::uint64_t reported_p99() const {
+    return observed >= 1000 ? percentile(0.99) : max();
+  }
+};
+
+inline std::string json_escape(const std::string &value) {
+  std::string out;
+  out.reserve(value.size() + 8);
+  for (char c : value) {
+    switch (c) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if (static_cast<unsigned char>(c) < 0x20) {
+        char buffer[8];
+        std::snprintf(buffer, sizeof(buffer), "\\u%04x",
+                      static_cast<unsigned>(static_cast<unsigned char>(c)));
+        out += buffer;
+      } else {
+        out += c;
+      }
+    }
+  }
+  return out;
+}
+
+inline std::string format_double(double value, int precision = 6) {
+  char buffer[64];
+  std::snprintf(buffer, sizeof(buffer), "%.*f", precision, value);
+  return std::string(buffer);
+}
+
+inline std::uint64_t median_time_ns(std::vector<std::uint64_t> times) {
+  if (times.empty()) {
+    return 0;
+  }
+  std::sort(times.begin(), times.end());
+  const std::size_t middle = times.size() / 2;
+  if (times.size() % 2 == 1) {
+    return times[middle];
+  }
+  return (times[middle - 1] + times[middle]) / 2;
+}
+
+inline double gib_per_second(std::uint64_t bytes, std::uint64_t elapsed_ns) {
+  if (elapsed_ns == 0) {
+    return 0.0;
+  }
+  return static_cast<double>(bytes) /
+         (static_cast<double>(elapsed_ns) * 1e-9 * 1073741824.0);
+}
+
+inline std::uint64_t parse_u64_arg(const char *text, bool &ok) {
+  ok = false;
+  if (text == nullptr || text[0] == '\0') {
+    return 0;
+  }
+  char *end = nullptr;
+  errno = 0;
+  const unsigned long long value = std::strtoull(text, &end, 0);
+  if (errno != 0 || end == text || *end != '\0') {
+    return 0;
+  }
+  ok = true;
+  return static_cast<std::uint64_t>(value);
+}
+
+/*
+ * Accept a nonzero decimal or 0x-prefixed hexadecimal stream id. Base-0
+ * strtoull would also accept octal, which is too easy to misread in a runner
+ * argument, so the digits are checked explicitly here.
+ */
+inline std::uint64_t parse_stream_id_arg(const char *text, bool &ok) {
+  ok = false;
+  if (text == nullptr || text[0] == '\0') {
+    return 0;
+  }
+  const char *cursor = text;
+  bool hexadecimal = false;
+  if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+    hexadecimal = true;
+    cursor += 2;
+  }
+  if (*cursor == '\0') {
+    return 0;
+  }
+  const std::uint64_t base = hexadecimal ? 16 : 10;
+  std::uint64_t value = 0;
+  for (; *cursor != '\0'; ++cursor) {
+    unsigned digit = 0;
+    if (*cursor >= '0' && *cursor <= '9') {
+      digit = static_cast<unsigned>(*cursor - '0');
+    } else if (hexadecimal && *cursor >= 'a' && *cursor <= 'f') {
+      digit = static_cast<unsigned>(*cursor - 'a') + 10;
+    } else if (hexadecimal && *cursor >= 'A' && *cursor <= 'F') {
+      digit = static_cast<unsigned>(*cursor - 'A') + 10;
+    } else {
+      return 0;
+    }
+    if (value > (UINT64_MAX - digit) / base) {
+      return 0;
+    }
+    value = value * base + digit;
+  }
+  if (value == 0) {
+    return 0;
+  }
+  ok = true;
+  return value;
+}
+
+inline std::uint64_t parse_size_arg(const char *text, bool &ok) {
+  ok = false;
+  if (text == nullptr || text[0] < '0' || text[0] > '9') {
+    return 0;
+  }
+  char *end = nullptr;
+  errno = 0;
+  unsigned long long value = std::strtoull(text, &end, 10);
+  if (errno != 0 || end == text || value == 0) {
+    return 0;
+  }
+  std::uint64_t multiplier = 1;
+  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' ||
+      *end == 'g' || *end == 'G') {
+    multiplier = *end == 'g' || *end == 'G'
+                     ? UINT64_C(1) << 30
+                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
+                                                   : UINT64_C(1) << 10);
+    ++end;
+  }
+  if (*end == 'i' || *end == 'I') {
+    ++end;
+  }
+  if (*end == 'b' || *end == 'B') {
+    ++end;
+  }
+  if (*end != '\0' || value > UINT64_MAX / multiplier) {
+    return 0;
+  }
+  ok = true;
+  return value * multiplier;
+}
+
+} // namespace large_compare
+
+#endif /* LARGE_COMPARE_COMMON_STATS_H */

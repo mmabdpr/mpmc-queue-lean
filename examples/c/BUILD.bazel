@@ -25,6 +25,7 @@ _EXAMPLES = {
     "03_ping_pong": ("medium", ["no-sandbox"]),
     "04_zero_copy": ("small", ["no-sandbox"]),
     "05_backpressure": ("small", ["no-sandbox"]),
+    "06_large_object": ("medium", ["no-sandbox"]),
 }
 
 [
