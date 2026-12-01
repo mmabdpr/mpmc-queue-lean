@@ -29,13 +29,16 @@ makespan. The 4P4C competing pilot is deferred and outside this matrix.
 
 The clean 1P1C matrix used commit `b3f604c` (harness) with the fixed summarizer.
 The matched-zero 11-repetition paired run is `ad9af96`; the as-written
-11-repetition paired run and the synchronized four-stream run are `d619885`.
+11-repetition, synchronized four-stream, and large-object runs are
+`34cdd02`; `d619885` is the later numeric stream-id fix.
 Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang; Redis 7.4.5 on a Unix socket
 (`maxmemory` 1 GiB, `noeviction`); NATS 2.15.3 on loopback (`max_payload`
 16 MiB, `max_pending` 256 MiB configured); iceoryx2 0.10.1. No CPU affinity or
 governor control. The `document` body, one warmup, and 5 measured repetitions
-for the four-adapter table; the paired tables use 11. These are macOS pilot
-numbers, not a pinned-Linux publication.
+for the four-adapter table; every row in that table uses `--prezero`. The
+as-written section below shows why that flag changes the Transport result. The
+paired tables use 11 repetitions. These are macOS pilot numbers, not a
+pinned-Linux publication.
 
 Object track, GiB/s (median completion time; full payload validation):
 
@@ -87,10 +90,11 @@ run. Use the paired table for mpmc/ice materiality; the four-adapter table is a
 descriptive snapshot.
 
 The largest paired object difference is about 1.6%; the largest Transport
-difference is about 1.7%. Under matched initialization the data support neither
-a material mpmc lead nor equivalence; they rule out only a difference larger
-than the stated criterion. Redis and NATS are brokered socket baselines and are
-not ranked with the shared-memory transports.
+difference is about 1.7%. No cell shows a material difference under the stated
+2% rule, but the intervals are wide: Transport intervals extend to about ±6%,
+so differences larger than 2% are not excluded. The data establish neither a
+material mpmc lead nor equivalence. Redis and NATS are brokered socket
+baselines and are not ranked with the shared-memory transports.
 
 ### As-written adapter configuration
 
@@ -110,11 +114,13 @@ rows are not material. A negative delta means mpmc finished sooner.
 | Transport | 1 GiB | 4 MiB | 12.377 | 11.408 | -7.83 | [-10.87, -5.29] | yes |
 
 Object medians in the same run are 3.68-3.95 GiB/s for mpmc and 3.69-3.93 for
-iceoryx2; the paired medians range from -3.2% to +0.4%, and every interval
-includes zero or is below the 2% threshold. The as-written Transport advantage
-is therefore a real end-to-end adapter result on this host, but it is exactly
-the extra write the matched-zero control removes; it is not evidence that the
-mpmc queue is faster. The iceoryx2 side could remove that zero with a sound
+iceoryx2. The only object median beyond 2% is 64 MiB/1 MiB at -3.20%, whose
+paired interval is [-3.92, 1.90]%; the other medians are below 2% or their
+intervals include zero, so none is material under the rule. The as-written
+Transport advantage is a real end-to-end adapter result on this host, but it is
+consistent with the extra iceoryx2 loan zero plus two different payload
+generators; those contributions were not isolated. It is not evidence that the
+mpmc queue is faster, and the iceoryx2 side could remove the zero with a sound
 uninitialized-loan path.
 
 ### Four independent 1P1C streams
@@ -123,7 +129,8 @@ The synchronized four-stream run starts four one-rep processes per cell behind
 one shared barrier and reports the aggregate makespan over four objects. It uses
 3 measured repetitions, `--prezero`, and 4 MiB or 1 MiB chunks. These are
 medians of three runs, not paired intervals; they are descriptive and are not a
-ranking.
+ranking. The largest observed start skew in this run was 0.209 ms across the
+C++ `started_ns` values; the streams never started at exactly one instant.
 
 | Object | Chunk | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
 |---|---:|---:|---:|---:|---:|
@@ -158,8 +165,10 @@ GiB/s from median completion time. Object rows are tied within 0.7%; transport
 is also within about 3%, with iceoryx2 ahead at 4 GiB and mpmc ahead at 8 GiB,
 and no interval at three repetitions. A 4 GiB + 32-byte object with a short
 final chunk also passed for both shared-memory adapters in both tracks. Redis
-is broker-bound at about 77 s for 4 GiB and 154 s for 8 GiB; its sampled server
-CPU is about 77 s and 153 s and its end RSS about 45 MiB. NATS server CPU is
+is completion-time-bound in this adapter configuration at about 77 s for 4 GiB
+and 154 s for 8 GiB; its sampled server CPU is about 77 s and 153 s and its end
+RSS about 45 MiB. The cause was not isolated from adapter polling, so this is
+not a Redis capability result. NATS server CPU is
 about 2.6 s and 5.0 s, with end RSS 43 and 39 MiB. These are completion-time
 results, not a ranking.
 
@@ -178,6 +187,29 @@ not stock NATS. Redis falls to about 0.052 GiB/s at these larger chunk sizes;
 that is a property of this adapter/server configuration, not a general Redis
 limit. Three repetitions give no confidence interval; the rows are correctness
 and sensitivity evidence, not a ranking.
+
+### Run provenance
+
+Every cited clean row has an artifact directory with `env.json`, the plan, the
+raw JSONL, commands, summaries, and logs. Artifacts are gitignored and kept at
+`.bench/large-compare/provenance/<name>` on the measurement host; `env.json`
+records the checkout `git_head` and `git_dirty`. No cited run below used a
+dirty tree. The digest is the first 16 hex digits of SHA-256 over `summary.md`.
+
+| Run | `git_head` | dirty | summary digest |
+|---|---|---|---|
+| `clean-core` | `b3f604c397` | false | `5e6704292fbeb147` |
+| `paired11` | `ad9af96696` | false | `e91811f913f61d9c` |
+| `as-written11` | `34cdd02b13` | false | `84853cd0737def20` |
+| `four-stream3` | `34cdd02b13` | false | `20889f653c282c28` |
+| `large-objects` | `34cdd02b13` | false | `d82bd8bcfaa8cddc` |
+
+`clean-core` used the harness from `b3f604c`; `paired11` used `ad9af96`;
+`as-written11`, `four-stream3`, and `large-objects` used a prebuilt `b3f604c`
+harness with the runner from `34cdd02`. Later commits in this branch add the
+barrier/runner validation described below; they do not change the timed worker
+loop except for the deadline-renewal fix already noted. These are still macOS
+pilot results, and a pinned-Linux run is required before publication.
 
 ## What is compared
 
@@ -266,8 +298,9 @@ consumption. iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC. The
 runner's `--streams 4` mode starts four one-rep processes behind a shared
 barrier and derives the aggregate from `max(finished_ns) - min(started_ns)`; a
 failed stream fails the cell. `barrier_go_ns` and `start_skew_ns` are recorded
-so the release boundary and local start spread are visible. Broker CPU/RSS are
-sampled per stream after go; the intervals overlap, so they are not summed into
+so the release boundary and local start spread are visible; the summary reports
+`start_skew_ms`, `max_start_skew_ms`, and `release_to_start_ms`. Broker CPU/RSS
+are sampled per stream after go; the intervals overlap, so they are not summed into
 the aggregate and are not a cell-level broker cost.
 
 A separate 4P4C competing-consumer pilot is deferred and outside this matrix.
@@ -335,12 +368,13 @@ on timeout.
   reported separately; it is not hidden inside a send-call label.
 - **Record server cost.** Redis/NATS broker CPU and RSS are part of the
   result, not hidden from the client measurement. Adapter endpoint
-  configuration is recorded in each row. The runner records broker versions,
-  advertised NATS payload limits, effective socket buffers, and Redis
-  `used_memory_peak` before and after the matrix in `env.json` when the
-  endpoints are reachable; an unavailable value is `N/A`, never zero. NATS
-  `max_pending` is operator-configured and not advertised, so it is recorded
-  as unavailable.
+  configuration, including effective socket buffers, is recorded in each row.
+  The runner records broker versions, advertised NATS payload limits, and
+  Redis `used_memory_peak` before and after the matrix in `env.json` when the
+  endpoints are reachable; an unavailable CPU sample is `N/A`, distinct from a
+  real zero. `server_rss_end_mib` is an end sample (macOS `phys_footprint`;
+  Linux `VmHWM`), not a peak-over-time sample. NATS `max_pending` is
+  operator-configured and not advertised, so it is recorded as unavailable.
 - **No silent drops.** iceoryx2 history/overflow off; NATS slow-consumer
   failures reported; Redis list bounded; every run must end with all required
   chunks validated exactly once.
@@ -462,8 +496,10 @@ accounting, and result schema.
 - Set `maxmemory >= 3 * window_bytes` and `maxmemory-policy noeviction`;
   keep `client-query-buffer-limit` above pipelined bytes; disable save and
   appendonly; fix `SO_SNDBUF`/`SO_RCVBUF`; record `used_memory_peak`.
-- Redis is single-threaded and broker-bound; label it as a brokered socket
-  baseline. Record broker CPU and RSS.
+- Redis is single-threaded and completion-time-bound in this adapter
+  configuration; the cause was not isolated from adapter polling. Label it as
+  a brokered socket baseline, and do not cite the result as a Redis capability
+  limit. Record broker CPU and RSS.
 
 ### NATS 2.15.3
 
@@ -497,9 +533,11 @@ Per run, emit raw JSONL plus a summary:
   per-GiB CPU time, user/system CPU split, the 4P4C competing pilot, and
   targeted iceoryx2 dead-node cleanup after a SIGKILL. Broker versions,
   Redis `maxmemory`/`used_memory_peak`, advertised NATS limits, and effective
-  socket buffers are recorded in `env.json`; Redis memory is sampled before and
-  after the matrix, and an unavailable value is `N/A`.
-- Peak RSS for each client and each broker; report them separately.
+  socket buffers are recorded where available; Redis memory is sampled before
+  and after the matrix, and an unavailable value is `N/A`.
+- Client RSS high-water marks are reported separately. `server_rss_end_mib` is
+  a broker end sample, not a peak-over-time claim; four-stream broker samples
+  are per stream and are not summed into an aggregate.
 - Failure count and reason; a failed run is never replaced or silently
   retried.
 - Configuration: object size, chunk size, header bytes, window, slots,
@@ -570,7 +608,10 @@ Linux CI builds the harness and runs the two-process mpmc smokes: an exact
 64 MiB object on both tracks, a 64 MiB + 32-byte object, a 3,000,019-byte
 object with a 1,000,003-byte chunk (mid-document starts and a 10-byte tail), a
 one-chunk object, a three-chunk object, the matched-zero control smoke, the
-barrier and synchronized four-stream smokes, and the golden selftest. The
+barrier and synchronized four-stream smokes, and the golden selftest. One
+Linux job also runs the Python runner on a one-rep four-stream mpmc cell,
+exercising the external barrier, per-stream result files, contract checks, and
+summarizer end to end. The
 harness checks exit status, completion counts, per-chunk timestamps, ack drain,
 and cleanup; there is no external JSON-schema check. The golden selftest also
 feeds split RESP and NATS lines through a socketpair into the bounded reader.
@@ -694,9 +735,10 @@ run finds a material mpmc Transport advantage of 5.6-8.2%, which is the extra
 iceoryx2 loan zero and two different payload generators, not a queue-only
 effect. The as-written Object rows remain tied. The synchronized four-stream
 run ties on Object and mostly favors mpmc on Transport, with three-repetition
-medians and no interval. The differentiators remain bounded MPMC with competing
-consumers (iceoryx2 0.10.1 has no competing-consumer mode), the verification
-story, and no broker.
+medians and no interval. The differentiators remain the bounded MPMC interface
+(iceoryx2 0.10.1 has no competing-consumer mode; this harness does not exercise
+it), the verification story, and no broker. This benchmark is not evidence
+about contended MPMC performance.
 
 ## Claims boundary
 

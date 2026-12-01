@@ -598,14 +598,92 @@ bool barrier_validation_case() {
   return ok;
 }
 
+
+bool barrier_single_use_case() {
+  const std::string path = smoke_path("barrier-single-use");
+  large_compare::barrier_admin admin;
+  std::string error;
+  if (!admin.create(path, 1, error)) {
+    barrier_failure("create single-use", error);
+    return false;
+  }
+  bool ok = true;
+  large_compare::external_barrier reader;
+  if (!reader.open(path, 1, error)) {
+    barrier_failure("single-use open", error);
+    ok = false;
+  } else {
+    if (!reader.mark_ready(0, error)) {
+      barrier_failure("single-use ready", error);
+      ok = false;
+    }
+    if (reader.mark_ready(0, error)) {
+      barrier_failure("single-use duplicate", "accepted a duplicate index");
+      ok = false;
+    }
+    if (!admin.release_go()) {
+      barrier_failure("single-use release", "release did not win");
+      ok = false;
+    }
+    if (admin.release_go()) {
+      barrier_failure("single-use release", "accepted a second release");
+      ok = false;
+    }
+    if (!reader.go()) {
+      barrier_failure("single-use release", "go was not latched");
+      ok = false;
+    }
+    if (reader.mark_ready(0, error)) {
+      barrier_failure("single-use late ready", "accepted a ready after go");
+      ok = false;
+    }
+    reader.close();
+  }
+  large_compare::external_barrier late;
+  if (late.open(path, 1, error)) {
+    barrier_failure("single-use late open", "accepted a late join");
+    ok = false;
+  }
+  admin.abort();
+  if (admin.go_value() != 1) {
+    barrier_failure("single-use abort", "abort overwrote a released barrier");
+    ok = false;
+  }
+  admin.close();
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+
+  const std::string aborted_path = smoke_path("barrier-aborted-terminal");
+  large_compare::barrier_admin aborted;
+  if (!aborted.create(aborted_path, 1, error)) {
+    barrier_failure("create aborted-terminal", error);
+    return false;
+  }
+  aborted.abort();
+  if (aborted.release_go()) {
+    barrier_failure("aborted-terminal", "released an aborted barrier");
+    ok = false;
+  }
+  large_compare::external_barrier late_aborted;
+  if (late_aborted.open(aborted_path, 1, error)) {
+    barrier_failure("aborted-terminal", "accepted a late join");
+    ok = false;
+  }
+  aborted.close();
+  std::filesystem::remove(aborted_path, ignored);
+  return ok;
+}
+
 bool run_barrier_smoke() {
   bool ok = true;
   ok = barrier_happy_case() && ok;
   ok = barrier_abort_case() && ok;
   ok = barrier_timeout_case() && ok;
   ok = barrier_validation_case() && ok;
+  ok = barrier_single_use_case() && ok;
   return ok;
 }
+
 
 bool run_stream_smoke(const std::string &self_path) {
   const std::uint32_t streams = 4;

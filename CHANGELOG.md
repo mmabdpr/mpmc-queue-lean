@@ -79,8 +79,10 @@
   comparative `bench/large_compare` harness with mpmc, iceoryx2, Redis, and
   NATS adapters, plus the matrix runner and summarizer
   (`tools/bench_large_compare.py`, `tools/summarize_large_compare.py`) with a
-  plan, unpaired summary, paired deltas, and synchronized four-stream mode. A
-  clean full four-adapter matrix run remains outstanding. Add the checked C++
+  plan, unpaired summary, paired deltas, and synchronized four-stream mode.
+  Clean macOS 1P1C, as-written, four-stream, 4/8 GiB, short-tail, and 8/16 MiB
+  runs are recorded in `bench/large_compare/README.md`; pinned-Linux
+  publication and the 4P4C competing pilot remain outstanding. Add the checked C++
   `mpmc::shm::message::release()`, which consumes the token, returns the C
   status, and invalidates the message and its views even when recycling fails.
   Add `bench/shm/large_object_bench.cpp` and

@@ -109,6 +109,11 @@ AGGREGATE_FIELDS = [
     "min_makespan_ms",
     "max_makespan_ms",
     "aggregate_gib_s",
+    "start_skew_ms",
+    "max_start_skew_ms",
+    "release_to_start_ms",
+    "server_cpu_ms",
+    "server_rss_end_mib",
     "config",
 ]
 
@@ -309,6 +314,30 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
         ),
         "server_rss_end_mib": (
             server_rss / (1 << 20) if server_rss is not None else None
+        ),
+        "start_skew_ms": (
+            median_or_none([row.get("start_skew_ns", 0) for row in passes])
+            / 1e6
+            if median_or_none([row.get("start_skew_ns", 0) for row in passes])
+            is not None else None
+        ),
+        "max_start_skew_ms": (
+            max((row.get("start_skew_ns", 0) for row in passes), default=0)
+            / 1e6 if passes else None
+        ),
+        "release_to_start_ms": (
+            median_or_none([
+                max(0, int(row.get("started_ns", 0))
+                    - int(row.get("barrier_go_ns", 0)))
+                for row in passes
+                if row.get("started_ns") and row.get("barrier_go_ns")
+            ]) / 1e6
+            if median_or_none([
+                max(0, int(row.get("started_ns", 0))
+                    - int(row.get("barrier_go_ns", 0)))
+                for row in passes
+                if row.get("started_ns") and row.get("barrier_go_ns")
+            ]) is not None else None
         ),
         "payload_bound": "N/A",
         "config": key[11],
@@ -588,6 +617,11 @@ def paired_summary(pairs: list[dict]) -> list[dict]:
     return output
 
 
+def expected_window(bytes_: int, chunk: int) -> int:
+    chunks = (bytes_ + chunk - 1) // chunk
+    return min(min(8, max(2, chunks // 4)), chunks)
+
+
 def plan_key(row: dict) -> tuple:
     return (
         row.get("adapter"),
@@ -597,6 +631,7 @@ def plan_key(row: dict) -> tuple:
         row.get("chunk"),
         row.get("rep", 0),
         int(row.get("streams", 1) or 1),
+        bool(row.get("prezero", False)),
     )
 
 
@@ -620,6 +655,7 @@ def result_plan_key(row: dict) -> tuple | None:
         row.get("chunk"),
         row.get("rep", 0),
         streams,
+        bool(row.get("prezero", False)),
     )
 
 
@@ -630,6 +666,14 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
         if not row.get("warmup") and row.get("status") != "skip"
     ]
     planned = {plan_key(row): row for row in plan_rows}
+    if len(planned) != len(plan_rows):
+        duplicate_plan = [
+            plan for plan in plan_rows
+            if sum(1 for other in plan_rows
+                   if plan_key(other) == plan_key(plan)) > 1
+        ]
+    else:
+        duplicate_plan = []
     seen: dict[tuple, list[dict]] = {}
     for row in measured:
         key = result_plan_key(row)
@@ -637,17 +681,38 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
             seen.setdefault(key, []).append(row)
     missing = []
     mismatched = []
+    invalid = []
+    duplicates = []
     for key, plan in planned.items():
         if plan.get("status") == "skip":
             continue
         if key not in seen:
             missing.append(plan)
             continue
+        rows = seen[key]
+        if len(rows) != 1:
+            duplicates.append((plan, len(rows)))
+            continue
+        row = rows[0]
+        row_bytes = row.get("bytes")
+        if int(row.get("streams", 1) or 1) != 1:
+            row_bytes = row.get("per_stream_bytes", row_bytes)
+        row_chunk = row.get("chunk")
+        try:
+            window = expected_window(int(row_bytes), int(row_chunk))
+        except (TypeError, ValueError):
+            invalid.append((plan, row))
+            continue
+        plan_window = plan.get("window")
+        plan_prezero = bool(plan.get("prezero", False))
+        if (row.get("window") != window
+                or (plan_window is not None and plan_window != window)
+                or bool(row.get("prezero", False)) != plan_prezero):
+            invalid.append((plan, row))
+            continue
         expected = plan.get("status")
         actual = (
-            "pass"
-            if any(row.get("status") == "pass" for row in seen[key])
-            else "fail"
+            "pass" if row.get("status") == "pass" else "fail"
         )
         if expected in ("pass", "fail") and expected != actual:
             mismatched.append((plan, actual))
@@ -658,6 +723,9 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
     return {
         "missing": missing,
         "mismatched": mismatched,
+        "invalid": invalid,
+        "duplicates": duplicates,
+        "duplicate_plan": duplicate_plan,
         "unplanned": unplanned,
         "planned": plan_rows,
         "skipped": skipped,
@@ -738,7 +806,9 @@ def write_markdown(
                 [
                     "adapter", "kind", "track", "bytes", "chunk", "window",
                     "slots", "prezero", "reps", "fails", "makespan_ms",
-                    "aggregate_gib_s", "config",
+                    "aggregate_gib_s", "start_skew_ms", "max_start_skew_ms",
+                    "release_to_start_ms", "server_cpu_ms",
+                    "server_rss_end_mib", "config",
                 ],
                 aggregate,
             )
@@ -845,7 +915,11 @@ def summarizer_selftest() -> int:
                 "slots": slots,
                 "prezero": prezero,
                 "rep": rep,
-                "stream_id": f"0x{0x1000 + rep:016x}",
+                "stream_id": (
+                    f"0x{0x1000 + rep:016x}"
+                    if adapter == "iceoryx2"
+                    else f"0x{0x1000 + rep:x}"
+                ),
                 "warmup": False,
                 "status": "pass",
                 "completion_ns": int(ms * 1e6),
@@ -886,9 +960,34 @@ def summarizer_selftest() -> int:
             or group["ci_high_percent"] is None):
         print("selftest: n=12 did not produce a bootstrap CI", file=sys.stderr)
         return 1
+
+    plan_row = {
+        "adapter": "mpmc", "kind": "document", "track": "object",
+        "bytes": 8388608, "chunk": 1048576, "window": 2, "prezero": False,
+        "rep": 0, "streams": 1, "status": "pass",
+    }
+    result_row = {
+        "adapter": "mpmc", "family": "shared-memory", "kind": "document",
+        "track": "object", "bytes": 8388608, "chunk": 1048576,
+        "window": 2, "prezero": False, "rep": 0, "streams": 1,
+        "aggregate": False, "component": False, "status": "pass",
+        "warmup": False, "completion_ns": 1000000,
+    }
+    duplicate = reconcile_plan([result_row, result_row], [plan_row])
+    if len(duplicate["duplicates"]) != 1:
+        print("selftest: duplicate measured result was accepted",
+              file=sys.stderr)
+        return 1
+    wrong_window = dict(result_row)
+    wrong_window["window"] = 4
+    invalid = reconcile_plan([wrong_window], [plan_row])
+    if len(invalid["invalid"]) != 1:
+        print("selftest: wrong-window result was accepted", file=sys.stderr)
+        return 1
     print(
         "summarizer selftest: ok; paired group n=12 with slots 4 vs 3, "
-        "prezero-mismatch cell excluded"
+        "unpadded stream id paired, prezero-mismatch excluded, duplicate and "
+        "wrong-window results rejected"
     )
     return 0
 
@@ -931,6 +1030,21 @@ def main() -> int:
                 f"plan/result mismatch: "
                 f"{plan.get('cell_id', plan_key(plan))}: "
                 f"plan={plan.get('status')} result={actual}"
+            )
+        for plan, count in reconciliation["duplicates"]:
+            errors.append(
+                f"duplicate measured rows for planned cell "
+                f"{plan.get('cell_id', plan_key(plan))}: {count}"
+            )
+        for plan, row in reconciliation["invalid"]:
+            errors.append(
+                f"result geometry/configuration mismatch for planned cell "
+                f"{plan.get('cell_id', plan_key(plan))}: "
+                f"window={row.get('window')} prezero={row.get('prezero')}"
+            )
+        for plan in reconciliation["duplicate_plan"]:
+            errors.append(
+                f"duplicate plan entry: {plan.get('cell_id', plan_key(plan))}"
             )
         if reconciliation["unplanned"]:
             errors.append(

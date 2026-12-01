@@ -435,6 +435,54 @@ def read_appended(path: Path, offset: int) -> list[dict]:
     return rows
 
 
+def expected_geometry(bytes_: int, chunk: int) -> tuple[int, int]:
+    chunks = (bytes_ + chunk - 1) // chunk
+    return chunks, credit_window(chunks)
+
+
+def row_identity_problems(
+    row: dict,
+    adapter: str,
+    kind: str,
+    track: str,
+    bytes_: int,
+    chunk: int,
+    rep: int,
+    seed: int,
+    prezero: bool,
+    streams: int,
+    index: int = 0,
+    warmup: bool = False,
+) -> list[str]:
+    """Check a harness row before its metadata is normalized or rewritten."""
+    expected_chunks, expected_window = expected_geometry(bytes_, chunk)
+    problems = []
+    for field, expected in (
+        ("adapter", adapter),
+        ("kind", kind),
+        ("track", track),
+        ("bytes", bytes_),
+        ("chunk", chunk),
+        ("chunks", expected_chunks),
+        ("window", expected_window),
+        ("prezero", bool(prezero)),
+        ("streams", streams),
+        ("stream_count", streams),
+        ("stream_index", index),
+        ("rep", rep),
+    ):
+        if row.get(field) not in (None, expected):
+            problems.append(f"{field}={row.get(field)} expected {expected}")
+    raw_seed = row.get("stream_id")
+    if raw_seed is not None and parse_stream_id(raw_seed) != seed:
+        problems.append(f"stream_id={raw_seed} expected {seed_hex(seed)}")
+    if bool(row.get("warmup", False)) != warmup:
+        problems.append(
+            f"warmup={bool(row.get('warmup', False))} expected {warmup}"
+        )
+    return problems
+
+
 def base_row(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
              rep: int, seed: int, label: str, error: str) -> dict:
     chunks = (bytes_ + chunk - 1) // chunk
@@ -517,24 +565,55 @@ def run_row(
     elapsed = time.monotonic() - started
     appended = read_appended(jsonl, before)
     measured = [row for row in appended if not row.get("warmup")]
-    if not measured:
-        reason = (
-            f"harness exited {result.returncode} without a measured result row"
-            if result.returncode != 0
-            else "harness exited without a measured result row despite success"
-        )
-        row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
-                       label, reason)
-        row["prezero"] = prezero
-        row["streams"] = 1
-        row["aggregate"] = False
-        row["component"] = False
-        with jsonl.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row, sort_keys=True) + "\n")
     warmups = [row for row in appended if row.get("warmup")]
+    problems = []
+    if len(measured) != 1:
+        problems.append(f"wrote {len(measured)} measured rows; expected 1")
+    if len(warmups) > 1:
+        problems.append(f"wrote {len(warmups)} warmup rows; expected at most 1")
+    if len(measured) == 1:
+        problems.extend(
+            row_identity_problems(
+                measured[0], adapter, kind, track, bytes_, chunk_bytes, rep,
+                seed, prezero, 1, 0, warmup=False,
+            )
+        )
+    if len(warmups) == 1:
+        problems.extend(
+            row_identity_problems(
+                warmups[0], adapter, kind, track, bytes_, chunk_bytes, rep,
+                measured_or_warmup_seed(seed, 0, True), prezero, 1, 0,
+                warmup=True,
+            )
+        )
+    for row in measured:
+        if row.get("status") not in ("pass",):
+            problems.append(f"measured status is {row.get('status')!r}")
+    for row in warmups:
+        if row.get("status") not in ("pass", "warmup"):
+            problems.append(f"warmup status is {row.get('status')!r}")
+    if problems:
+        reason = "row contract: " + "; ".join(problems)
+        if not measured:
+            row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
+                           label, reason)
+            row["prezero"] = prezero
+            row["streams"] = 1
+            row["aggregate"] = False
+            row["component"] = False
+            with jsonl.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, sort_keys=True) + "\n")
+        else:
+            for row in measured:
+                row["status"] = "fail"
+                row["error"] = reason
+        measured_passed = False
+    else:
+        measured_passed = True
     passed = (
         result.returncode == 0
-        and bool(measured)
+        and measured_passed
+        and len(measured) == 1
         and all(row.get("status") == "pass" for row in measured)
         and all(row.get("status") in ("pass", "warmup") for row in warmups)
     )
@@ -543,16 +622,25 @@ def run_row(
 
 
 def barrier_create(path: Path, count: int) -> tuple[mmap.mmap, object]:
+    """Create a barrier file exclusively; a later join must never reuse it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as handle:
-        handle.write(b"\x00" * BARRIER_BYTES)
-    handle = path.open("r+b")
-    mapping = mmap.mmap(handle.fileno(), BARRIER_BYTES)
-    mapping[:] = b"\x00" * BARRIER_BYTES
-    struct.pack_into("<Q", mapping, BARRIER_OFF_MAGIC, BARRIER_MAGIC)
-    struct.pack_into("<I", mapping, BARRIER_OFF_VERSION, BARRIER_VERSION)
-    struct.pack_into("<I", mapping, BARRIER_OFF_COUNT, count)
-    mapping.flush()
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    handle = os.fdopen(fd, "r+b", buffering=0)
+    try:
+        os.ftruncate(handle.fileno(), BARRIER_BYTES)
+        mapping = mmap.mmap(handle.fileno(), BARRIER_BYTES)
+        mapping[:] = b"\x00" * BARRIER_BYTES
+        struct.pack_into("<Q", mapping, BARRIER_OFF_MAGIC, BARRIER_MAGIC)
+        struct.pack_into("<I", mapping, BARRIER_OFF_VERSION, BARRIER_VERSION)
+        struct.pack_into("<I", mapping, BARRIER_OFF_COUNT, count)
+        mapping.flush()
+    except BaseException:
+        handle.close()
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
     return mapping, handle
 
 
@@ -567,23 +655,22 @@ def barrier_set(mapping: mmap.mmap, offset: int, value: int,
 
 
 def terminate_group(processes: list[subprocess.Popen]) -> None:
+    """Signal a tracked process group even after its leader has exited."""
     for process in processes:
-        if process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                pass
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         if all(process.poll() is not None for process in processes):
             break
         time.sleep(0.02)
     for process in processes:
-        if process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
     for process in processes:
         try:
             process.wait(timeout=5)
@@ -852,8 +939,8 @@ def run_four_stream_attempt(
             if barrier_value(mapping, BARRIER_OFF_ABORT, "<Q") != 0:
                 failure = "a stream aborted before the start barrier"
             else:
+                go_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
                 barrier_set(mapping, BARRIER_OFF_GO, 1)
-                go_ns = time.monotonic_ns()
         if not failure and not exited:
             deadline = time.monotonic() + (deadline_ms / 1000.0) + 60.0
             while True:
@@ -919,7 +1006,11 @@ def run_four_stream_attempt(
             row = appended[0]
             expected_seed = measured_or_warmup_seed(seed_base, index, warmup)
             expected_chunks = (bytes_ + chunk_bytes - 1) // chunk_bytes
-            raw_problems = []
+            raw_problems = row_identity_problems(
+                row, adapter, kind, track, bytes_, chunk_bytes, rep,
+                measured_or_warmup_seed(seed_base, index, warmup), prezero, 4,
+                index, warmup,
+            )
             if row.get("stream_index") not in (None, index):
                 raw_problems.append(
                     f"stream_index={row.get('stream_index')} expected {index}"
@@ -1028,7 +1119,7 @@ def plan_key(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
 
 def build_plan(adapters: list[str], sizes: list[str], chunks: list[str],
                kinds: list[str], tracks: list[str], reps: int,
-               streams: int,
+               streams: int, prezero: bool,
                skip_reasons: dict[str, str]) -> list[dict]:
     plan = []
     for adapter in adapters:
@@ -1059,6 +1150,7 @@ def build_plan(adapters: list[str], sizes: list[str], chunks: list[str],
                                     "chunks": chunks_,
                                     "window": window,
                                     "slots": slots_for(window),
+                                    "prezero": prezero,
                                     "rep": rep,
                                     "streams": streams,
                                     "warmup": False,
@@ -1075,7 +1167,13 @@ def write_plan(path: Path, plan: list[dict]) -> None:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
 
 
+def _interrupt(signum: int, _frame: object) -> None:
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
 def main() -> int:
+    signal.signal(signal.SIGTERM, _interrupt)
+    signal.signal(signal.SIGINT, _interrupt)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapters", default="mpmc")
     parser.add_argument("--sizes", default=",".join(SIZES))
@@ -1221,7 +1319,7 @@ def main() -> int:
     available = [adapter for adapter in adapters
                  if adapter not in skip_reasons]
     plan = build_plan(adapters, sizes, chunks, kinds, tracks, args.reps,
-                      args.streams, skip_reasons)
+                      args.streams, args.prezero, skip_reasons)
     write_plan(plan_path, plan)
     plan_index = {
         plan_key(row["adapter"], row["kind"], row["track"], row["bytes"],
@@ -1406,4 +1504,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt as error:
+        print(f"large_compare runner interrupted: {error}", file=sys.stderr)
+        raise SystemExit(130)

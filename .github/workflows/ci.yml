@@ -179,6 +179,17 @@ jobs:
             //bench/large_compare/... \
             --test_output=errors
 
+      - name: Comparative runner four-stream smoke
+        if: matrix.os == 'ubuntu-24.04' && matrix.cc == 'gcc-13'
+        run: |
+          bazel build -c opt //bench/large_compare:large_compare
+          python3 tools/bench_large_compare.py --no-build \
+            --harness="$PWD/bazel-bin/bench/large_compare/large_compare" \
+            --out="$RUNNER_TEMP/large-compare-four" \
+            --adapters=mpmc --sizes=1M --chunks=1M --streams=4 \
+            --kinds=document --tracks=object --reps=1 --warmup=1 \
+            --prezero --deadline-ms=60000 --barrier-timeout-s=30
+
       - name: Public header warnings
         run: |
           extra='${{ matrix.arch_flags }}'

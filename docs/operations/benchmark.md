@@ -52,8 +52,9 @@ and the [wire format](../../examples/large_object/README.md). The comparative
 harness is in
 [`bench/large_compare/README.md`](../../bench/large_compare/README.md). The
 comparative runner is separate from `tools/bench_large_objects.sh`: Linux CI
-builds it and runs the mpmc smokes, while macOS CI also tests the Rust iceoryx2
-adapter and runs a two-process odd-tail smoke. Redis and NATS are not built or
+builds it and runs the mpmc smokes plus a four-stream mpmc cell through the
+Python runner, while macOS CI also tests the Rust iceoryx2 adapter and runs a
+two-process odd-tail smoke. Redis and NATS are not built or
 run in normal CI, and there is no scheduled all-adapter job. The latest clean
 macOS 1P1C and paired results are in
 [`bench/large_compare/README.md#latest-clean-macos-run`](../../bench/large_compare/README.md#latest-clean-macos-run);

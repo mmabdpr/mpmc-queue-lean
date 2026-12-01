@@ -15,9 +15,11 @@
  *   offset 32 u64 abort (0 = running, 1 = give up)
  *   offset 40..63 reserved
  *
- * The measured harness only opens an existing file. `barrier_admin` is the
- * runner/test side that creates the file and releases or aborts it; the
- * harness never creates or unlinks a barrier file.
+ * `go` is the terminal state: a new join is refused after either release or
+ * abort. `barrier_admin` creates the file exclusively, releases it with a
+ * compare-exchange from waiting, and aborts with the same transition. The
+ * measured harness only opens an existing file; it never creates or unlinks
+ * one.
  */
 
 #ifndef LARGE_COMPARE_COMMON_BARRIER_H
@@ -145,6 +147,11 @@ public:
       close();
       return false;
     }
+    if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0) {
+      error = "external barrier is single-use and already terminal";
+      close();
+      return false;
+    }
     count_ = count;
     return true;
   }
@@ -170,8 +177,20 @@ public:
       error = "external barrier stream index is out of range";
       return false;
     }
-    __atomic_fetch_or(&header_->ready_mask, UINT64_C(1) << index,
-                      __ATOMIC_RELEASE);
+    if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0) {
+      error = "external barrier is single-use and already terminal";
+      return false;
+    }
+    const std::uint64_t old = __atomic_fetch_or(
+        &header_->ready_mask, UINT64_C(1) << index, __ATOMIC_RELEASE);
+    if ((old & (UINT64_C(1) << index)) != 0) {
+      error = "external barrier stream index is already ready";
+      return false;
+    }
+    if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0) {
+      error = "external barrier is single-use and already terminal";
+      return false;
+    }
     return true;
   }
 
@@ -194,7 +213,9 @@ public:
   void abort() {
     if (valid()) {
       __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
-      __atomic_store_n(&header_->go, UINT64_C(2), __ATOMIC_RELEASE);
+      std::uint64_t expected = 0;
+      __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2), false,
+                                  __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
     }
   }
 
@@ -379,18 +400,31 @@ public:
                    : 0;
   }
 
-  void release_go() {
-    if (valid() &&
-        __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) == 0) {
-      __atomic_store_n(&header_->go, UINT64_C(1), __ATOMIC_RELEASE);
+  bool release_go() {
+    if (!valid()) {
+      return false;
     }
+    std::uint64_t expected = 0;
+    return __atomic_compare_exchange_n(
+        &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
+        __ATOMIC_ACQUIRE);
   }
 
   void abort() {
     if (valid()) {
       __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
-      __atomic_store_n(&header_->go, UINT64_C(2), __ATOMIC_RELEASE);
+      std::uint64_t expected = 0;
+      __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2), false,
+                                  __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
     }
+  }
+
+  std::uint64_t go_value() const {
+    return valid() ? __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) : 0;
+  }
+
+  std::uint64_t abort_value() const {
+    return valid() ? __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) : 0;
   }
 
 private:
