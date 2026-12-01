@@ -351,8 +351,8 @@ rows completed with bounded client RSS (mpmc about 69 MiB, iceoryx2 about
 36 MiB, Redis/NATS about 9 MiB); no object-sized allocation was made.
 
 Transport track, same 4 MiB chunks: mpmc 8.5-8.7 GiB/s, iceoryx2 9.3-9.6 GiB/s,
-NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis is broker/round-trip bound in this
-configuration; its object and transport rows are nearly identical.
+NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis server CPU is about one core for the 64 MiB run; it is broker-bound in
+this configuration and its object and transport rows are nearly identical.
 
 Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, one repetition,
 run as four concurrent harness invocations: mpmc 13.1 GiB/s, iceoryx2
@@ -366,8 +366,8 @@ iceoryx2 3.99/3.88 GiB/s, Redis 0.052/0.053 GiB/s. NATS 8 MiB chunks reached
 32 MiB `max_payload` configuration. A 16 MiB chunk does not fit the 16 MiB
 pilot limit; stock NATS is 1 MiB.
 
-Server cost for one 64 MiB/4 MiB object run: Redis 1.16 s CPU (about one core)
-and 27.8 MiB RSS; NATS 34 ms CPU and 34.2 MiB RSS. Server CPU/RSS are reported
+Server cost for one 64 MiB/4 MiB object run: Redis about 1.17 s CPU (about one
+core) and 27.8 MiB RSS; NATS about 31 ms CPU and 33.5 MiB RSS. Server CPU/RSS are reported
 separately from client CPU/RSS. macOS reports the current physical footprint;
 Linux `VmHWM` is a lifetime peak.
 
