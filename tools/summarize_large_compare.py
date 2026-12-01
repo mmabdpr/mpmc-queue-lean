@@ -174,9 +174,17 @@ def load(path: Path) -> list[dict]:
             if not line:
                 continue
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError as error:
+                parsed = json.loads(
+                    line,
+                    parse_constant=lambda value: (_ for _ in ()).throw(
+                        ValueError(f"non-finite JSON constant {value}")
+                    ),
+                )
+            except (json.JSONDecodeError, ValueError) as error:
                 raise SystemExit(f"{path}:{number}: {error}") from error
+            if not isinstance(parsed, dict):
+                raise SystemExit(f"{path}:{number}: row is not a JSON object")
+            rows.append(parsed)
     return rows
 
 
@@ -716,9 +724,15 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
         components.setdefault(label, []).append(row)
 
     used: set[str] = set()
+    seen_aggregates: set[str] = set()
     aggregates = [row for row in rows if row_role(row) == "aggregate"]
     for aggregate in aggregates:
         label = aggregate.get("label")
+        if isinstance(label, str):
+            if label in seen_aggregates:
+                errors.append(f"{label}: duplicate aggregate label")
+                continue
+            seen_aggregates.add(label)
         if not isinstance(label, str):
             errors.append("aggregate row has no string label")
             continue

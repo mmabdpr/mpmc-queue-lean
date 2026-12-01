@@ -455,8 +455,13 @@ def read_appended(path: Path, offset: int) -> list[dict]:
         if not line.strip():
             continue
         try:
-            parsed = json.loads(line)
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            parsed = json.loads(
+                line,
+                parse_constant=lambda value: (_ for _ in ()).throw(
+                    ValueError(f"non-finite JSON constant {value}")
+                ),
+            )
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
             # A killed stream can leave a torn trailing line. Preserve the
             # parsed rows, report the damage, and let plan reconciliation fail
             # the cell instead of aborting the whole matrix.
@@ -585,8 +590,10 @@ def append_validated_rows(path: Path, rows: list[dict]) -> None:
     try:
         with path.open("a", encoding="utf-8") as handle:
             for row in rows:
-                handle.write(json.dumps(row, sort_keys=True) + "\n")
-    except OSError as error:
+                handle.write(
+                    json.dumps(row, sort_keys=True, allow_nan=False) + "\n"
+                )
+    except (OSError, ValueError) as error:
         raise RuntimeError(f"could not append validated rows to {path}: {error}") from error
     finally:
         if old_mask is not None:
@@ -1017,6 +1024,8 @@ def synthetic_component(
     warmup: bool,
 ) -> dict:
     row = base_row(adapter, kind, track, bytes_, chunk, rep, seed, label, error)
+    if adapter == "iceoryx2":
+        row["slots"] = row["window"] + 1
     row.update(
         {
             "streams": 4,
