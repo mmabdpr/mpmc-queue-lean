@@ -337,6 +337,18 @@ jobs:
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
           cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
 
+      - name: Comparative iceoryx2 adapter
+        if: matrix.name == 'Linux x86_64 stable'
+        run: |
+          cargo build --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+          cargo test --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+          cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- --check
+          cargo clippy --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- -D warnings
+
       - name: Staged crate
         if: matrix.name == 'Linux arm64 stable'
         run: tools/package_rust.sh

@@ -766,6 +766,39 @@ about contended MPMC performance.
 - This harness does not test durability, remote networking, authentication,
   crash recovery, or exactly-once delivery.
 
+## Residual risks and limitations
+
+- All published rows here are macOS M3 Max pilot measurements with no CPU
+  affinity, fixed frequency, or governor control. A pinned-Linux,
+  counterbalanced run with confidence intervals is still required before a
+  production performance claim.
+- Linux CI builds and tests the Rust iceoryx2 adapter and runs the mpmc
+  four-stream runner smoke; it does not run the external Redis or NATS
+  services. macOS CI runs the Rust adapter tests and an odd-tail harness smoke.
+  Broker integration remains an explicit external prerequisite.
+- The 4/8 GiB and four-stream rows use three measured repetitions, so they
+  have no 95% interval and are sensitivity evidence, not a ranking.
+- Redis completion time is dominated by its adapter/server interaction; the
+  cause was not isolated from the adapter's polling. Do not cite it as a
+  Redis capability limit.
+- Redis `maxmemory`/`maxmemory-policy` and NATS `max_pending` are operator
+  settings that the harness cannot always verify. A run with unverified limits
+  must be labeled accordingly.
+- Sidecar cleanup is an explicit dry-run audit by default; `--apply` requires
+  named keys. Orphan sidecars can remain on a host after a killed run, and
+  iceoryx2 services left by SIGKILL are not automatically removed. Both are
+  lifecycle limitations of the surrounding system, not measured results.
+- The four-stream mode measures four independent 1P1C streams. It does not
+  exercise contended MPMC, and the 4P4C competing pilot is not implemented.
+- Four-stream broker CPU/RSS are sampled per stream after the barrier; the
+  intervals overlap and are not summed. Aggregate rows report `N/A` rather
+  than inventing a total.
+- Transport rows include payload generation, a full-chunk write, and (for
+  iceoryx2) a full-loan zero. They are end-to-end adapter measurements, not
+  queue-only measurements.
+- The C++ harness is `-O3`; the Rust release uses LTO. The direction of that
+  build asymmetry is unmeasured.
+
 ## Implemented sequence and remaining work
 
 1. Implemented: credit/ack protocol, supervisor/readiness/deadline/cleanup,
