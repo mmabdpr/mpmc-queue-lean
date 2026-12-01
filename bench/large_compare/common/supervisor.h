@@ -153,6 +153,7 @@ struct row {
   std::uint64_t missing_timestamps = 0;
   std::uint64_t server_cpu_ns = 0;
   std::uint64_t server_rss_bytes = 0;
+  std::string config = "{}";
   std::string cleanup_error;
 };
 
@@ -203,6 +204,7 @@ inline std::string row_json(const row &value) {
       << ",\"missing_timestamps\":" << value.missing_timestamps
       << ",\"server_cpu_ns\":" << value.server_cpu_ns
       << ",\"server_rss_bytes\":" << value.server_rss_bytes
+      << ",\"config\":" << value.config
       << ",\"cleanup_error\":\"" << json_escape(value.cleanup_error) << '"'
       << "}\n";
   return out.str();
@@ -526,9 +528,6 @@ inline bool run_once(const run_config &config, const geometry &geo,
     return false;
   }
 
-  const usage server_before =
-      config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
-
   /* Retain the mpmc generation before forking either worker. The children
    * exec immediately; the parent's handles keep the generation alive even if
    * one worker dies during setup. */
@@ -584,6 +583,8 @@ inline bool run_once(const run_config &config, const geometry &geo,
     return false;
   }
 
+  const usage server_before =
+      config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
   state.control.release_start(now_ns());
 
   const std::uint64_t transfer_deadline =
@@ -701,6 +702,11 @@ inline bool run_once(const run_config &config, const geometry &geo,
     out.send_p50_ns = producer_stats.number("send_p50_ns");
     out.send_p99_ns = producer_stats.number("send_p99_ns");
     out.send_max_ns = producer_stats.number("send_max_ns");
+    const std::string transport_config =
+        producer_stats.text("transport_config");
+    if (!transport_config.empty()) {
+      out.config = transport_config;
+    }
   }
   if (consumer_stats.present) {
     out.consumer_cpu_ns = consumer_stats.number("cpu_ns");

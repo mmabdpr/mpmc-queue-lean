@@ -66,8 +66,36 @@ inline bool cleanup_adapter(const worker_config &config, std::string &error) {
     return true;
   }
   if (config.adapter == "redis") {
-    /* The producer clears both lists before the run. The supervisor has no
-     * Redis client, so it records cleanup as adapter-owned. */
+    if (config.redis_socket.empty()) {
+      return true;
+    }
+    std::string local_error;
+    const int fd = connect_unix(config.redis_socket, local_error);
+    if (fd < 0) {
+      error = "redis cleanup: " + local_error;
+      return false;
+    }
+    const auto bulk = [](const std::string &value) {
+      return "$" + std::to_string(value.size()) + "\r\n" + value + "\r\n";
+    };
+    const std::string command = "*3\r\n$3\r\nDEL\r\n" +
+                                bulk(config.redis_data_key) +
+                                bulk(config.redis_ack_key);
+    const std::uint64_t deadline = now_ns() + UINT64_C(5000000000);
+    bool ok = write_all(fd, command.data(), command.size(), deadline, error);
+    if (ok) {
+      socket_reader reader(fd);
+      std::string line;
+      const int result = reader.read_line(line, 4096, deadline, error);
+      ok = result == 1 && !line.empty() && line[0] == ':';
+    }
+    ::close(fd);
+    if (!ok) {
+      if (error.empty()) {
+        error = "redis cleanup failed";
+      }
+      return false;
+    }
     return true;
   }
   if (config.adapter == "nats" || config.adapter == "iceoryx2") {

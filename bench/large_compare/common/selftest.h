@@ -11,6 +11,7 @@
 #include "common/document.h"
 #include "common/frame.h"
 #include "common/payload.h"
+#include "adapters/socket_io.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -377,6 +378,71 @@ inline bool payload_selftest(std::string &error) {
   return true;
 }
 
+inline bool socket_selftest(std::string &error) {
+  int fds[2];
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+    error = "socketpair failed";
+    return false;
+  }
+  socket_reader reader;
+  reader.set_fd(fds[0]);
+  const std::string wire =
+      ":123\r\n$8\r\nabcdefgh\r\nMSG subj 1 8\r\nABCDEFGH\r\n";
+  const std::uint64_t deadline = now_ns() + UINT64_C(2000000000);
+  if (!write_all(fds[1], wire.data(), wire.size(), deadline, error)) {
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return false;
+  }
+  std::string line;
+  if (reader.read_line(line, 4096, deadline, error) != 1 || line != ":123") {
+    error = "socket_reader integer line mismatch";
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return false;
+  }
+  if (reader.read_line(line, 4096, deadline, error) != 1 || line != "$8") {
+    error = "socket_reader bulk header mismatch";
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return false;
+  }
+  std::uint8_t body[8];
+  if (reader.read_exact(body, sizeof(body), deadline, error) != 1 ||
+      std::memcmp(body, "abcdefgh", sizeof(body)) != 0) {
+    error = "socket_reader bulk body mismatch";
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return false;
+  }
+  std::uint8_t crlf[2];
+  if (reader.read_exact(crlf, sizeof(crlf), deadline, error) != 1 ||
+      crlf[0] != '\r' || crlf[1] != '\n') {
+    error = "socket_reader bulk CRLF mismatch";
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return false;
+  }
+  if (reader.read_line(line, 4096, deadline, error) != 1 ||
+      line != "MSG subj 1 8") {
+    error = "socket_reader NATS line mismatch";
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return false;
+  }
+  if (reader.read_exact(body, sizeof(body), deadline, error) != 1 ||
+      std::memcmp(body, "ABCDEFGH", sizeof(body)) != 0 ||
+      reader.read_exact(crlf, sizeof(crlf), deadline, error) != 1) {
+    error = "socket_reader NATS body mismatch";
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return false;
+  }
+  ::close(fds[0]);
+  ::close(fds[1]);
+  return true;
+}
+
 inline bool run_selftest(std::string &error) {
   if (!frame_selftest(error)) {
     return false;
@@ -384,7 +450,10 @@ inline bool run_selftest(std::string &error) {
   if (!document_selftest(error)) {
     return false;
   }
-  return payload_selftest(error);
+  if (!payload_selftest(error)) {
+    return false;
+  }
+  return socket_selftest(error);
 }
 
 } // namespace selftest_detail

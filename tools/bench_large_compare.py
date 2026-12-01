@@ -278,6 +278,11 @@ def main() -> int:
                                 extra.append(f"--server-pid={args.nats_pid}")
                         else:
                             extra = []
+                        row_reps = (
+                            min(args.reps, 3)
+                            if size in LARGE_SIZES
+                            else args.reps
+                        )
                         code = run_row(
                             harness,
                             adapter,
@@ -285,7 +290,7 @@ def main() -> int:
                             chunk,
                             kind,
                             track,
-                            args.reps,
+                            row_reps,
                             args.warmup,
                             args.deadline_ms,
                             out_dir,

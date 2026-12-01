@@ -76,13 +76,13 @@ rate.
 
 | Object | Chunk | Scope |
 |---|---:|---|
-| 256 MiB | 8 MiB | mpmc, iceoryx2, Redis; NATS only with `max_payload >= 8 MiB + 64`, labeled tuned |
+| 256 MiB | 8 MiB | mpmc, iceoryx2, Redis; NATS with `max_payload >= 8 MiB + 64`, labeled tuned |
 | 256 MiB | 16 MiB | mpmc, iceoryx2, Redis; NATS only with a raised, labeled limit |
 
-Do not present a tuned NATS or Redis row as the default configuration.
-NATS' configured `max_payload` is 8 MiB in the existing runner. A framed chunk
-must satisfy `chunk + 64 <= max_payload`; 4 MiB chunks fit, 8 MiB and 16 MiB
-chunks require an explicitly raised limit and a labeled tuned row.
+NATS' stock `max_payload` is 1 MiB, so every NATS row uses a raised limit. The
+pilot used 16 MiB for 1/4/8 MiB chunks and 32 MiB for the 16 MiB chunk. A
+framed chunk must satisfy `chunk + 64 <= max_payload`. Label every tuned NATS
+row with its limit; do not present it as stock NATS.
 
 ### Four independent streams
 
@@ -107,17 +107,18 @@ memory. Do not compare that row with iceoryx2.
 
 | Object | Chunk | Topology | Scope |
 |---|---:|---|---|
-| 4 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; all four require resource preflight and the same chunk window |
-| 8 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; all four require resource preflight and the same chunk window |
+| 4 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
+| 8 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
 
 These are manual stress rows, not a different algorithmic matrix. One ordered
 stream per pair streams into a validation-only consumer or a preallocated,
 pre-touched chunk-sized scratch buffer. Do not allocate an object-sized
 buffer. Do not add 4P4C or every chunk-size cross product at these sizes.
 Redis and NATS are included only when their list/pending memory is bounded by
-the same chunk window and the preflight proves the configured broker can hold
-the window without eviction. A skipped run is recorded with a reason; it is
-not silently omitted. Three measured repetitions; never drop a failed run.
+the same chunk window. The operator must configure Redis `maxmemory` above the
+window and NATS `max_pending` above the admitted data; the runner records the
+endpoint configuration but does not probe broker memory. A skipped run is
+recorded with a reason; it is not silently omitted. Three measured repetitions; never drop a failed run.
 The wire index/count are 32-bit, so an 8 GiB object at 1 MiB chunks is 8192
 chunks. Add one 4 GiB + 32-byte tail pilot at 4 MiB chunks as a correctness
 case, not a headline row. Cap wall time per row and stop with a failed result
@@ -147,8 +148,9 @@ on timeout.
   connection setup, and scratch allocation. The producer payload fill is
   reported separately; it is not hidden inside a send-call label.
 - **Record server cost.** Redis/NATS broker CPU and RSS are part of the
-  result, not hidden from the client measurement. Fix and record socket
-  buffers, NATS pending limits, Redis `maxmemory`, and server versions.
+  result, not hidden from the client measurement. Adapter endpoint
+  configuration is recorded in each row; socket buffers, broker versions, and
+  `used_memory_peak` are not yet recorded automatically.
 - **No silent drops.** iceoryx2 history/overflow off; NATS slow-consumer
   failures reported; Redis list bounded; every run must end with all required
   chunks validated exactly once.
@@ -157,11 +159,10 @@ on timeout.
 - **No cross-machine comparison.** Record CPU, OS, compiler, affinity,
   governor, page-cache policy, and broker versions. Published claims require
   pinned Linux hardware; the macOS development host is a pilot only.
-- **No hidden user-space copies.** Redis and NATS adapters must use
-  scatter/gather sends and preallocated receive buffers, not per-message
-  `std::string` construction. The unavoidable kernel socket copy is counted;
-  any additional adapter copy is either removed or reported as a separate
-  client-copy row.
+- **No hidden payload copies.** Redis and NATS adapters use scatter/gather
+  sends and preallocated receive buffers; payload bytes are not copied into a
+  per-message string. Command prefixes and line buffers are small. The
+  unavoidable kernel socket copy is counted.
 
 ## Credit return
 
@@ -195,17 +196,18 @@ python3 tools/bench_large_compare.py \
 
 `--large` adds 4 GiB and 8 GiB rows. The runner creates a UTC artifact
 directory with `env.json`, `manifest.txt`, `commands.txt`, `results.jsonl`,
-`summary.csv`, `summary.md`, `logs/`, `histograms/`, and per-run config/stats
-files. Redis and NATS endpoints are external; the runner records skips when an
+`summary.csv`, `summary.md`, `logs/`, `runs/` (per-run config, stats, and
+sample files), and the per-row harness JSONL. Redis and NATS endpoints are external; the runner records skips when an
 endpoint is absent. Redis must use `maxmemory-policy noeviction` with
 `maxmemory` above the window. NATS must advertise `max_payload >= chunk + 64`
 and `max_pending` above the admitted window. iceoryx2 is built by the runner.
 
 ## Adapters
 
-All adapters implement a small interface: `open`, `try_send`, `try_recv`,
-`release`, `close`, and `limits`. They share the frame encoder, decoder,
-checksum, credit accounting, and result schema.
+All adapters implement `producer_open`/`consumer_open`, `send`, `receive`,
+`release`, `send_ack`, `poll_ack`, `close`, `config_json`, and
+`max_framed_chunk`. They share the frame encoder, decoder, checksum, credit
+accounting, and result schema.
 
 ### mpmc_shm
 
@@ -246,8 +248,9 @@ checksum, credit accounting, and result schema.
   the competing pilot. Use scatter/gather sends and a bounded line/read buffer;
   no per-message `std::string`.
 - Confirm the subscription before timing; wait for a flush/ready handshake.
-- Enforce `chunk + 64 <= max_payload`. With the current 8 MiB cap, use at most
-  4 MiB chunks; 8/16 MiB rows require a raised, labeled `max_payload`.
+- Enforce `chunk + 64 <= max_payload`. The pilot used 16 MiB for 1/4/8 MiB
+  chunks and 32 MiB for the 16 MiB chunk; stock NATS is 1 MiB. Label the
+  raised limit in every row.
 - Set `max_pending` above admitted data plus framing headroom, not just
   `W * (chunk + 64)`. Service publisher `PING` and `-ERR` messages during long
   runs; treat any slow-consumer disconnect or drop as a failed run. Record
@@ -265,15 +268,18 @@ Per run, emit raw JSONL plus a summary:
   validation time separately. Reserve is not the same operation across
   systems. Use a bounded histogram; report p99 only with at least 1,000
   samples, otherwise report max.
-- Credit-stall count and time, send-call time, validation time, checksum time.
-- Producer and consumer CPU user/system time; CPU-seconds per GiB.
+- Send-call, validation, and checksum time.
+- Producer and consumer total CPU time; CPU-seconds per GiB.
+- Not yet implemented: credit-stall count/time, steady-state chunk GiB/s,
+  user/system CPU split, server version/`maxmemory`/`used_memory_peak`
+  recording, 4x1P1C orchestration, and the 4P4C competing pilot.
 - Peak RSS for each client and each broker; report them separately.
 - Failure count and reason; a failed run is never replaced or silently
   retried.
 - Configuration: object size, chunk size, header bytes, window, slots,
-  successful completion and byte counts, socket buffers, effective NATS
-  payload/pending limits, Redis maxmemory and RSS, iceoryx2 pool/buffer sizes,
-  CPU affinity, and first-touch policy.
+  successful completion and byte counts, adapter endpoint configuration
+  (mpmc geometry, Redis socket/keys, NATS subject/max_payload, iceoryx2 service
+  names), CPU affinity, and first-touch policy.
 - Per-row `pass`/`fail`/`skip` with a reason and unique run id. Preserve raw
   rows and logs for failures.
 
@@ -286,8 +292,9 @@ ready barrier through the consumer's final validation and release; report the
 final ack drain separately. Report four-stream makespan separately from
 per-object completion. When a histogram has fewer than 1,000 observations, the
 p99 field is the maximum; use the explicit `*_max_ns` fields.
-Measured repetitions: 5 for 64 MiB–1 GiB, 3 for 4/8 GiB; interleave systems
-to reduce drift. Report the median, min, and max of per-run wall time, then
+Measured repetitions: 5 for 64 MiB–1 GiB, 3 for 4/8 GiB. The matrix runner
+interleaves adapters per object/chunk/track row; repetitions stay within one
+run. Report the median, min, and max of per-run wall time, then
 derive GiB/s from those times. Do not average per-run GiB/s. A bootstrap 95%
 interval of the median may be reported only with at least 11 measured runs;
 otherwise label the result provisional.
@@ -305,18 +312,22 @@ otherwise label the result provisional.
   summary.csv
   summary.md
   logs/
-  histograms/
+  runs/
 ```
 
-CI builds the harness and runs the two-process mpmc smoke; iceoryx2 is
-optional only when its cached build is available. Redis and NATS are skipped
-unless their pinned servers are present. A scheduled/opt-in job builds all
-adapters so skips cannot hide regressions. CI runs only correctness smokes:
-an exact 64 MiB object and a 64 MiB + 32-byte object with a short final chunk,
-both tracks, 1P1C, and two repetitions. It verifies checksums, exit codes, JSON schema, deadlines,
-and cleanup. It must not gate on throughput. Missing comparators are recorded
-as skipped, never as an empty or zero result. Results and `.bench/` artifacts
-are gitignored and never committed.
+CI builds the harness and runs the two-process mpmc smokes: an exact 64 MiB
+object on both tracks, a 64 MiB + 32-byte object, a 3,000,019-byte object with
+a 1,000,003-byte chunk (mid-document starts and a 10-byte tail), a one-chunk
+object, a three-chunk object, and the golden selftest. The harness checks exit
+status, completion counts, per-chunk timestamps, ack drain, and cleanup; there
+is no external JSON-schema check. The golden selftest also feeds split RESP
+and NATS lines through a socketpair into the bounded reader. It must not gate
+on throughput.
+iceoryx2, Redis, and NATS are not built or run in normal CI; the matrix runner
+builds iceoryx2 and expects external broker endpoints. No scheduled all-adapter
+job exists yet. Missing comparators are recorded as skipped, never as an empty
+or zero result. Results and `.bench/` artifacts are gitignored and never
+committed.
 
 ## Pilot (provisional)
 
@@ -352,12 +363,13 @@ is not implemented yet.
 Chunk sensitivity, 256 MiB object, 8/16 MiB chunks: mpmc 3.68/3.61 GiB/s,
 iceoryx2 3.99/3.88 GiB/s, Redis 0.052/0.053 GiB/s. NATS 8 MiB chunks reached
 2.07 GiB/s; the 16 MiB NATS row reached 1.99 GiB/s only with the labeled
-32 MiB `max_payload` configuration. A 16 MiB chunk does not fit the default
-16 MiB limit.
+32 MiB `max_payload` configuration. A 16 MiB chunk does not fit the 16 MiB
+pilot limit; stock NATS is 1 MiB.
 
-Server cost for the 64 MiB/4 MiB object row (median of 5): Redis 55.6 ms CPU
-and 27.8 MiB RSS; NATS 1.5 ms CPU and 35.5 MiB RSS. Server CPU/RSS are reported
-separately from client CPU/RSS.
+Server cost for one 64 MiB/4 MiB object run: Redis 1.16 s CPU (about one core)
+and 27.8 MiB RSS; NATS 34 ms CPU and 34.2 MiB RSS. Server CPU/RSS are reported
+separately from client CPU/RSS. macOS reports the current physical footprint;
+Linux `VmHWM` is a lifetime peak.
 
 ## Claims boundary
 

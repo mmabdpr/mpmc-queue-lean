@@ -76,12 +76,13 @@ def _payload_bound(first: dict, passes: list[dict], median_ns: int) -> str:
 
 
 def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
-    measured = [row for row in rows if not row.get("warmup")]
-    failures = [
+    measured = [
         row
-        for row in measured
-        if row.get("status") != "pass"
+        for row in rows
+        if not row.get("warmup") and row.get("status") != "skip"
     ]
+    failures = [row for row in rows if row.get("status") == "fail"]
+    skips = [row for row in rows if row.get("status") == "skip"]
     groups: dict[tuple, list[dict]] = {}
     for row in measured:
         key = (
@@ -159,6 +160,14 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
                 "payload_bound": _payload_bound(first, passes, median_ns),
             }
         )
+    for row in failures:
+        if row.get("warmup"):
+            errors.append(
+                f"{row.get('adapter')} {row.get('kind')} {row.get('track')} "
+                f"warmup failed: {row.get('error', 'failed')}"
+            )
+    if skips:
+        errors.append(f"{len(skips)} row(s) skipped; see results.jsonl")
     return summary, errors
 
 
@@ -202,7 +211,7 @@ def write_markdown(path: Path, summary: list[dict], errors: list[str]) -> None:
                 values.append(str(value))
             handle.write("| " + " | ".join(values) + " |\n")
         if errors:
-            handle.write("\n## Failures\n\n")
+            handle.write("\n## Failures and skips\n\n")
             for error in errors:
                 handle.write(f"- {error}\n")
 

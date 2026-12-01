@@ -131,6 +131,19 @@ inline bool read_linux_pid_usage(pid_t pid, usage &out) {
 }
 #endif
 
+#if defined(__APPLE__)
+inline std::uint64_t mach_ticks_to_ns(std::uint64_t ticks) {
+  static mach_timebase_info_data_t info = {0, 0};
+  if (info.denom == 0) {
+    (void)mach_timebase_info(&info);
+  }
+  if (info.denom == 0) {
+    return ticks;
+  }
+  return ticks * info.numer / info.denom;
+}
+#endif
+
 inline usage pid_usage(pid_t pid) {
   usage out;
 #if defined(__linux__)
@@ -140,7 +153,8 @@ inline usage pid_usage(pid_t pid) {
   std::memset(&info, 0, sizeof(info));
   if (proc_pid_rusage(pid, RUSAGE_INFO_V4,
                       reinterpret_cast<rusage_info_t *>(&info)) == 0) {
-    out.cpu_ns = info.ri_user_time + info.ri_system_time;
+    /* These fields are Mach absolute-time ticks, not nanoseconds. */
+    out.cpu_ns = mach_ticks_to_ns(info.ri_user_time + info.ri_system_time);
     out.rss_bytes = info.ri_phys_footprint;
     out.valid = true;
   }

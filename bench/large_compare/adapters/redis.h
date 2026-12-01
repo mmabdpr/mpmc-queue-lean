@@ -74,7 +74,8 @@ public:
       return -1;
     }
     ++outstanding_;
-    if (outstanding_ >= 4) {
+    if (outstanding_ >= 4 ||
+        (header.flags & static_cast<std::uint16_t>(kFlagLast)) != 0) {
       if (!drain_replies(deadline_ns, error)) {
         return -1;
       }

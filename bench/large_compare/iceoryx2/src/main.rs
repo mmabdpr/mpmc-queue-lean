@@ -17,6 +17,7 @@
 
 use iceoryx2::port::publisher::Publisher;
 use iceoryx2::port::subscriber::Subscriber;
+use iceoryx2::port::{LoanError, SendError};
 use iceoryx2::prelude::*;
 use iceoryx2::sample::Sample;
 use iceoryx2::service::port_factory::publish_subscribe::PortFactory;
@@ -450,6 +451,7 @@ struct Stats {
     validate: Histogram,
     latency: Histogram,
     validated_latency: Histogram,
+    transport_config: String,
     error: String,
 }
 
@@ -474,6 +476,7 @@ impl Stats {
             validate: Histogram::new(),
             latency: Histogram::new(),
             validated_latency: Histogram::new(),
+            transport_config: String::new(),
             error: String::new(),
         }
     }
@@ -493,12 +496,14 @@ impl Stats {
         writeln!(out, "missing_timestamps={}", self.missing_timestamps).unwrap();
         writeln!(out, "cpu_ns={}", self.cpu_ns).unwrap();
         writeln!(out, "rss_bytes={}", self.rss_bytes).unwrap();
+        writeln!(out, "transport_config={}", self.transport_config).unwrap();
         writeln!(out, "error={}", escape(&self.error)).unwrap();
         let mut summary = |name: &str, values: &Histogram| {
             writeln!(out, "{name}_p50_ns={}", values.percentile(0.50)).unwrap();
             writeln!(out, "{name}_p99_ns={}", values.reported_p99()).unwrap();
             writeln!(out, "{name}_max_ns={}", values.max()).unwrap();
             writeln!(out, "{name}_samples={}", values.samples.len()).unwrap();
+            writeln!(out, "{name}_retained={}", values.samples.len()).unwrap();
         };
         summary("fill", &self.fill);
         summary("hash", &self.hash);
@@ -1002,10 +1007,11 @@ impl Iceoryx {
             let call_start = now_ns();
             let mut sample = match publisher.loan_slice_uninit(framed) {
                 Ok(sample) => sample,
-                Err(_) => {
+                Err(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans) => {
                     std::thread::yield_now();
                     continue;
                 }
+                Err(error) => return Err(format!("data loan: {error}")),
             };
             let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
             let buffer = unsafe { std::slice::from_raw_parts_mut(dst, framed) };
@@ -1035,7 +1041,14 @@ impl Iceoryx {
             control.store_published(index, hash_done);
             let sample = unsafe { sample.assume_init() };
             let send_start = now_ns();
-            let recipients = sample.send().map_err(|error| format!("publish: {error}"))?;
+            let recipients = match sample.send() {
+                Ok(recipients) => recipients,
+                Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
+                    std::thread::yield_now();
+                    continue;
+                }
+                Err(error) => return Err(format!("publish: {error}")),
+            };
             let send_end = now_ns();
             let overhead = (fill_done - fill_start) + (hash_done - fill_done);
             let total = send_end - call_start;
@@ -1074,10 +1087,11 @@ impl Iceoryx {
             check_alive(control, deadline_ns, "consumer ack")?;
             let mut sample = match publisher.loan_slice_uninit(8) {
                 Ok(sample) => sample,
-                Err(_) => {
+                Err(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans) => {
                     std::thread::yield_now();
                     continue;
                 }
+                Err(error) => return Err(format!("ack loan: {error}")),
             };
             let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
             unsafe {
@@ -1091,6 +1105,10 @@ impl Iceoryx {
                     continue;
                 }
                 Ok(other) => return Err(format!("ack reached {other} subscribers")),
+                Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
+                    std::thread::yield_now();
+                    continue;
+                }
                 Err(error) => return Err(format!("ack publish: {error}")),
             }
         }
@@ -1331,6 +1349,10 @@ fn run_worker(config: &Config) -> Result<(), String> {
         }
     };
     let mut stats = Stats::new();
+    stats.transport_config = format!(
+        "{{\"service\":\"{}\",\"ack_service\":\"{}\"}}",
+        config.data_name, config.ack_name
+    );
     let deadline = now_ns() + config.deadline_ms * 1_000_000;
 
     control.mark_endpoint_ready(config.producer);

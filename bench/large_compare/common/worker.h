@@ -34,6 +34,7 @@ struct worker_result {
   std::uint64_t missing_timestamps = 0;
   std::uint64_t cpu_ns = 0;
   std::uint64_t rss_bytes = 0;
+  std::string transport_config;
   histogram fill_ns;
   histogram hash_ns;
   histogram send_ns;
@@ -375,6 +376,7 @@ inline bool write_worker_stats(const std::string &path,
       << "missing_timestamps=" << result.missing_timestamps << '\n'
       << "cpu_ns=" << result.cpu_ns << '\n'
       << "rss_bytes=" << result.rss_bytes << '\n'
+      << "transport_config=" << result.transport_config << '\n'
       << "error=" << json_escape(result.error) << '\n';
   const auto write_summary = [&](const char *name, const histogram &values) {
     out << name << "_p50_ns=" << values.percentile(0.50) << '\n'
@@ -461,6 +463,7 @@ inline int run_worker(const worker_config &config, std::string &error) {
 
   worker_result result;
   result.role = config.producer ? "producer" : "consumer";
+  result.transport_config = channel->config_json();
 
   const std::uint64_t deadline =
       now_ns() + config.deadline_ms * UINT64_C(1000000);
