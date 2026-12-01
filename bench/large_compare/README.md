@@ -27,10 +27,11 @@ makespan. The 4P4C competing pilot is deferred and outside this matrix.
 
 ## Latest clean macOS run
 
-The clean 1P1C matrix used commit `b3f604c` (harness) with the fixed summarizer.
-The matched-zero 11-repetition paired run is `ad9af96`; the as-written
-11-repetition, synchronized four-stream, and large-object runs are
-`34cdd02`; `d619885` is the later numeric stream-id fix.
+The clean four-adapter 1P1C table used the `b3f604c` harness with the fixed
+summarizer. The matched-zero and as-written paired 11-repetition runs used
+`c0271e1`; the final synchronized four-stream rerun used `0b5e499`; the 4/8 GiB,
+short-tail, and 8/16 MiB sensitivity rows used `241c8a8`. `d619885` is the
+numeric stream-id fix that predates those runs.
 Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang; Redis 7.4.5 on a Unix socket
 (`maxmemory` 1 GiB, `noeviction`); NATS 2.15.3 on loopback (`max_payload`
 16 MiB, `max_pending` 256 MiB configured); iceoryx2 0.10.1. No CPU affinity or
@@ -134,26 +135,26 @@ The synchronized four-stream run starts four one-rep processes per cell behind
 one shared barrier and reports the aggregate makespan over four objects. It uses
 3 measured repetitions, `--prezero`, and 4 MiB or 1 MiB chunks. These are
 medians of three runs, not paired intervals; they are descriptive and are not a
-ranking. The largest observed start skew in this run was 0.209 ms across the
+ranking. The largest observed start skew in this run was 1.342 ms across the
 C++ `started_ns` values; the streams never started at exactly one instant.
 
 | Object | Chunk | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
 |---|---:|---:|---:|---:|---:|
-| 64 MiB | 1 MiB | 15.39 / 40.94 | 15.32 / 43.03 | 0.259 / 0.262 | 2.61 / 2.51 |
-| 64 MiB | 4 MiB | 14.69 / 42.97 | 14.75 / 40.86 | 0.271 / 0.273 | 2.93 / 2.61 |
-| 256 MiB | 1 MiB | 15.55 / 44.25 | 15.55 / 34.78 | 0.263 / 0.266 | 2.63 / 2.53 |
-| 256 MiB | 4 MiB | 15.37 / 44.26 | 15.26 / 38.69 | 0.266 / 0.275 | 3.00 / 2.51 |
-| 1 GiB | 1 MiB | 15.62 / 42.48 | 15.66 / 40.68 | 0.261 / 0.271 | 2.62 / 2.44 |
-| 1 GiB | 4 MiB | 15.48 / 44.04 | 15.49 / 42.46 | 0.271 / 0.279 | 2.98 / 2.18 |
+| 64 MiB | 1 MiB | 15.31 / 43.30 | 15.25 / 36.00 | 0.26 / 0.26 | 2.59 / 2.49 |
+| 64 MiB | 4 MiB | 14.63 / 41.76 | 14.70 / 42.07 | 0.27 / 0.28 | 2.71 / 2.40 |
+| 256 MiB | 1 MiB | 15.50 / 39.98 | 15.52 / 37.18 | 0.26 / 0.27 | 2.59 / 2.49 |
+| 256 MiB | 4 MiB | 15.37 / 44.61 | 15.29 / 42.74 | 0.27 / 0.28 | 2.97 / 2.48 |
+| 1 GiB | 1 MiB | 15.63 / 44.66 | 15.66 / 41.95 | 0.26 / 0.27 | 2.63 / 2.53 |
+| 1 GiB | 4 MiB | 15.49 / 44.95 | 15.53 / 40.36 | 0.27 / 0.28 | 3.00 / 2.38 |
 
 Values are GiB/s from the aggregate makespan; `obj` is the full document object
 track and `tr` is the transport track. Object throughput is essentially tied
-between mpmc and iceoryx2. Transport favors mpmc in five of six rows; 64 MiB/
-1 MiB favors iceoryx2 by about 5%, and the 256 MiB/1 MiB iceoryx2 value is a low
-outlier across three runs. These medians have no interval. Redis and NATS are broker
-baselines: Redis is about 0.26-0.28 GiB/s and NATS about 2.2-3.0 GiB/s. Four
-independent streams exercise aggregate scaling, not competing consumers; the
-4P4C pilot remains separate and is not implemented.
+between mpmc and iceoryx2. Transport medians favor mpmc in five of six rows by
+about 4-17%; 64 MiB/4 MiB favors iceoryx2 by about 1%. The run-to-run spread is
+material at three repetitions, so these are descriptive, not a ranking. Redis
+and NATS are broker baselines: Redis is about 0.26-0.28 GiB/s and NATS about
+2.4-3.0 GiB/s. Four independent streams exercise aggregate scaling, not
+competing consumers; the 4P4C pilot remains separate and is not implemented.
 
 ### 4 GiB and 8 GiB
 
@@ -205,16 +206,20 @@ dirty tree. The digest is the first 16 hex digits of SHA-256 over `summary.md`.
 |---|---|---|---|
 | `paired-final` | `c0271e1ed8` | false | `a9bb6c4b218b4508` |
 | `as-written-final` | `c0271e1ed8` | false | `3f608ec5b93de5d6` |
-| `four-stream3` | `34cdd02b13` | false | `20889f653c282c28` |
-| `large-objects` | `34cdd02b13` | false | `d82bd8bcfaa8cddc` |
+| `four-stream-final` | `0b5e499386` | false | `82efda1e71b786e7` |
+| `chunk-8m-final` | `241c8a8707` | false | `9dcf799f13e834e6` |
+| `chunk-16m-final` | `241c8a8707` | false | `20c8c4cedfe3af7f` |
+| `large-4g8g-final` | `241c8a8707` | false | `aabe224e7ddcb43f` |
+| `tail-final` | `241c8a8707` | false | `ac402dd1d98925a0` |
 
-`clean-core` used the harness from `b3f604c`; `four-stream3` and
-`large-objects` used a prebuilt `b3f604c` harness with the runner from
-`34cdd02`. `paired-final` and `as-written-final` used the final `c0271e1`
-harness and runner. Later commits add the barrier/runner validation described
-below; they do not change the timed worker loop except for the deadline-renewal
-fix already noted. These are still macOS pilot results, and a pinned-Linux run
-is required before publication.
+`clean-core` used the harness from `b3f604c`. The final sensitivity and
+four-stream runs used the prebuilt harness from `b3f604c` with the runner at
+their recorded heads; the later commits add the barrier/runner validation
+described below and do not change the timed worker loop except for the
+deadline-renewal fix already noted. The four-stream run is the serialized
+current-runner rerun; an earlier four-stream attempt was discarded because it
+overlapped other benchmarks on the same host. These are still macOS pilot
+results, and a pinned-Linux run is required before publication.
 
 ## What is compared
 
