@@ -344,8 +344,8 @@ NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis is broker/round-trip bound in this
 configuration; its object and transport rows are nearly identical.
 
 Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, one repetition,
-run as four concurrent harness invocations: mpmc 11.2 GiB/s, iceoryx2
-13.6 GiB/s, NATS 2.7 GiB/s, Redis 0.26 GiB/s aggregate (makespan). This is
+run as four concurrent harness invocations: mpmc 13.1 GiB/s, iceoryx2
+13.8 GiB/s, NATS 2.8 GiB/s, Redis 0.26 GiB/s aggregate (makespan). This is
 dedicated-stream scaling, not competing consumption. The 4P4C competing pilot
 is not implemented yet.
 
