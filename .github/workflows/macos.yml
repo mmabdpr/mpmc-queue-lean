@@ -172,6 +172,9 @@ jobs:
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml
           cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- --check
+          cargo clippy --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- -D warnings
 
       - name: Comparative odd-tail smoke
         run: |

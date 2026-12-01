@@ -87,7 +87,11 @@ jobs:
           test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
 
       - name: Documentation contract
-        run: python3 tools/check_docs.py
+        run: |
+          python3 tools/check_docs.py
+          python3 -m py_compile tools/bench_large_compare.py \
+            tools/summarize_large_compare.py tools/clean_shm_sidecars.py
+          python3 tools/summarize_large_compare.py --selftest
 
       - name: Document golden reference
         run: |

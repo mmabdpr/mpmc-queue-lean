@@ -196,12 +196,15 @@ on timeout.
   per-message string. Command prefixes and line buffers are small. The
   unavoidable kernel socket copy is counted.
 - **Payload-bound interpretation.** The Object track includes generation,
-  hashing, and full validation; the send call, including the matched zero, is
-  about 2% of its time at 4 MiB chunks. Do not rank transports from Object-track differences smaller
-  than the reported fill/validation uncertainty. The Transport track includes
-  transport plus the payload write/touch and generator, so it is not a
-  queue-only comparison; fill time is reported per row. A common
-  prefilled-template copy control is planned, not yet a headline row.
+  hashing, and full validation; the transport send call is a small fraction of
+  its time at 4 MiB chunks. With `--prezero`, the matched zero is part of the
+  producer fill, not the send label. Do not rank transports from Object-track
+  differences smaller than the reported fill/validation uncertainty. The
+  Transport track includes transport plus the payload write/touch and
+  generator, so it is not a queue-only comparison; fill time is reported per
+  row. A common prefilled-template copy control is not implemented; the
+  adapter-as-written rows and the matched-zero control are the available
+  evidence.
 
 ## Credit return
 

@@ -14,6 +14,8 @@ lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
 test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
 python3 tools/check_docs.py
+python3 -m py_compile tools/bench_large_compare.py tools/summarize_large_compare.py tools/clean_shm_sidecars.py
+python3 tools/summarize_large_compare.py --selftest
 python3 tools/document_reference.py > "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'chunked-wire: 0x327cc9a6152af18d' "${TMPDIR:-/tmp}/mpmc-document.txt"
@@ -22,6 +24,7 @@ cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnin
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
 cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
+cargo clippy --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- -D warnings
 tools/package_rust.sh
 tools/test_csharp.sh
 tools/verify_cbmc.sh

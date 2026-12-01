@@ -346,10 +346,22 @@ def build_harness(out_dir: Path) -> Path:
     return path.resolve()
 
 
-def build_iceoryx2(out_dir: Path) -> tuple[Path | None, dict]:
+def build_iceoryx2(out_dir: Path,
+                   no_build: bool = False) -> tuple[Path | None, dict]:
     manifest = "bench/large_compare/iceoryx2/Cargo.toml"
     command = ["cargo", "build", "--release", "--locked",
                "--manifest-path", manifest]
+    binary = Path(
+        "bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
+    if no_build:
+        record: dict[str, object] = {
+            "command": "none (--no-build)",
+            "returncode": None,
+            "status": "prebuilt" if binary.exists() else "prebuilt binary missing",
+        }
+        if not binary.exists():
+            return None, record
+        return binary.resolve(), record
     record: dict[str, object] = {
         "command": shlex.join(command),
         "returncode": None,
@@ -369,8 +381,6 @@ def build_iceoryx2(out_dir: Path) -> tuple[Path | None, dict]:
     if result.returncode != 0:
         record["status"] = f"build failed with exit {result.returncode}"
         return None, record
-    binary = Path(
-        "bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
     if not binary.exists():
         record["status"] = f"binary missing at {binary}"
         return None, record
@@ -1071,7 +1081,7 @@ def main() -> int:
     iceoryx_binary = None
     iceoryx_build: dict = {"status": "not requested"}
     if "iceoryx2" in adapters:
-        iceoryx_binary, iceoryx_build = build_iceoryx2(out_dir)
+        iceoryx_binary, iceoryx_build = build_iceoryx2(out_dir, args.no_build)
     env = environment(args.redis_socket, args.nats_host, args.nats_port,
                       harness, iceoryx_build)
     (out_dir / "env.json").write_text(
