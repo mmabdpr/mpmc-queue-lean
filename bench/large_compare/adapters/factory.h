@@ -28,6 +28,7 @@ inline std::unique_ptr<transport> make_transport(const worker_config &config,
     options.slots = config.slots;
     options.slot_size = config.chunk + kHeaderBytes;
     options.open_deadline_ms = config.deadline_ms;
+    options.first_touch = config.first_touch;
     return std::make_unique<mpmc_transport>(options);
   }
   if (config.adapter == "redis") {

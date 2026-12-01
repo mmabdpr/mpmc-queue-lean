@@ -12,9 +12,19 @@ are ordinary processes; there is no broker, daemon, socket, or helper thread.
   directly into a reserved slot.
 - Messages are delivered in publication order. A slow producer cannot block
   the queue head.
-- A crash can lose an in-flight message or leak capacity. Under the peer
-  contract it should not corrupt queue cells or leave the queue unusable; that
-  behavior is tested and audited, not proved.
+- A crash can lose an in-flight message or strand all slots in a generation.
+  `remove` is the cleanup path; there is no online reclamation while a peer is
+  live. Under the peer contract a crash should not corrupt queue cells or leave
+  the queue unusable; that behavior is tested and audited, not proved.
+
+## Progress
+
+On x86-64 and arm64 LSE builds, the hot path is designed to be lock-free under
+the channel contract. There is no machine-checked lock-freedom, wait-freedom,
+or liveness theorem. The Clang non-LSE arm64 baseline is functional and
+experimental and does not claim lock-freedom under contention; its 16-byte
+LL/SC load writes back, so concurrent producers on one cell can invalidate each
+other's pending `stlxp`. See [non-LSE progress](../design/shared-memory-design.md#non-lse-progress).
 
 ## Not guaranteed
 

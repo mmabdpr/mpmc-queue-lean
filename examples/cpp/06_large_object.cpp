@@ -6,7 +6,7 @@
 //
 // Usage:
 //   bazel run -c opt //examples/cpp:06_large_object -- \
-//     --bytes 64M --chunk 4M --slots 8 --kind records
+//     --bytes 64M --chunk 4M --slots 8 --kind document
 //
 // The default is small for CI; pass 4G or 8G for a production-sized run.
 // The wire format is documented in examples/large_object/README.md.
@@ -408,6 +408,11 @@ void consume(run &state) {
         fail(state, "invalid chunk " + std::to_string(received));
         return;
       }
+      const mpmc::shm::status released = message.release();
+      if (released != mpmc::shm::status::ok) {
+        fail(state, "release failed");
+        return;
+      }
       ++received;
       deadline = monotonic_ms() + kWaitMs;
     }
@@ -494,8 +499,8 @@ std::uint64_t parse_size(const char *text) {
 void usage(std::FILE *out) {
   std::fprintf(out,
                "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
-               "[--kind array|records]\n"
-               "  defaults: --bytes 64M --chunk 4M --slots 2 --kind records\n"
+               "[--kind array|records|document]\n"
+               "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
                "  suffixes: K, M, G (powers of 1024)\n");
 }
 

@@ -4,21 +4,41 @@
 """Run the large-object comparison matrix.
 
 This runner owns the artifact directory, the command log, the environment
-record, and the summary. It never deletes a failed row. Adapters that are not
-available are recorded as skipped, not silently omitted.
+record, the plan, and the summary. It never deletes a failed row. Adapters that
+are not available are recorded as skipped, not silently omitted.
 
 The harness itself is `bench/large_compare/large_compare`. The iceoryx2
-adapter is a Rust binary built by this runner; Redis and NATS endpoints are
-passed with `--redis-socket` and `--nats-port`.
+adapter is a Rust binary built by this runner with
+`cargo build --release --locked`; a build failure is recorded and skips that
+adapter. Redis and NATS endpoints are passed with `--redis-socket` and
+`--nats-port`.
+
+`--streams=1` keeps the interleaved single-stream matrix: each repetition is a
+separate harness invocation. `--streams=4` launches four independent one-rep
+`large_compare run` processes per cell behind a 64-byte mmap barrier, waits
+for every stream's ready bit, sets `go`, and derives the aggregate from
+`max(finished_ns) - min(started_ns)`. A failed stream fails the cell; a
+passing subset is never reported as a four-stream result. `--warmup>0` runs a
+separate four-stream warmup cell (`--reps=0 --warmup=1`) and never mixes it
+into the measured aggregate. The per-worker endpoint pre-touch remains setup,
+not a result row.
+
+The runner exits nonzero on any failed attempt, any skipped requested adapter,
+or a summary error, including an unreconciled plan.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import mmap
 import os
 import platform
+import re
 import shlex
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -29,12 +49,242 @@ SIZES = ["64M", "256M", "1G"]
 LARGE_SIZES = ["4G", "8G"]
 CHUNKS = ["1M", "4M"]
 
+BARRIER_MAGIC = 0x4C43424152524931
+BARRIER_VERSION = 1
+BARRIER_BYTES = 64
+BARRIER_OFF_MAGIC = 0
+BARRIER_OFF_VERSION = 8
+BARRIER_OFF_COUNT = 12
+BARRIER_OFF_READY = 16
+BARRIER_OFF_GO = 24
+BARRIER_OFF_ABORT = 32
+
 
 def parse_list(text: str) -> list[str]:
     return [item.strip() for item in text.split(",") if item.strip()]
 
 
-def environment() -> dict:
+def parse_size(text: str) -> int:
+    """Match bench/large_compare/common/stats.h parse_size_arg."""
+    match = re.fullmatch(r"([0-9]+)([kKmMgG]?)([iI]?)([bB]?)", text)
+    if not match:
+        raise ValueError(f"invalid size: {text}")
+    value = int(match.group(1))
+    if value == 0:
+        raise ValueError(f"invalid size: {text}")
+    suffix = match.group(2).lower()
+    multiplier = {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}[suffix]
+    return value * multiplier
+
+
+def next_pow2(value: int) -> int:
+    if value <= 1:
+        return 1
+    return 1 << (value - 1).bit_length()
+
+
+def credit_window(chunks: int) -> int:
+    window = max(2, chunks // 4)
+    window = min(window, 8)
+    return min(window, chunks)
+
+
+def slots_for(window: int) -> int:
+    return max(2, next_pow2(window + 1))
+
+
+def fnv1a64(text: str) -> int:
+    value = 0xCBF29CE484222325
+    for byte in text.encode("utf-8"):
+        value ^= byte
+        value = (value * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return value
+
+
+def cell_seed(bytes_: int, chunk: int, kind: str, track: str, prezero: bool,
+              rep: int) -> int:
+    """Adapter- and PID-independent seed for a paired cell."""
+    key = f"large_compare|{bytes_}|{chunk}|{kind}|{track}|{int(prezero)}|{rep}"
+    value = fnv1a64(key)
+    return value if value else 1
+
+
+def stream_seed(base: int, index: int) -> int:
+    value = (base + index) & 0xFFFFFFFFFFFFFFFF
+    return value if value else 1
+
+
+def seed_hex(value: int) -> str:
+    return f"0x{value:016x}"
+
+
+def command_output(command: list[str], timeout: float = 10.0) -> str | None:
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    text = (result.stdout or result.stderr or "").strip()
+    return text if result.returncode == 0 and text else None
+
+
+def parse_info_fields(text: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+def redis_command(socket_path: str, command: bytes,
+                  timeout: float = 2.0) -> bytes | None:
+    if not socket_path:
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(socket_path)
+            sock.sendall(command)
+            with sock.makefile("rb") as handle:
+                line = handle.readline()
+                if not line or not line.startswith(b"$"):
+                    return None
+                length = int(line[1:].strip())
+                if length < 0:
+                    return b""
+                data = handle.read(length)
+                handle.read(2)
+                return data
+    except (OSError, ValueError):
+        return None
+
+
+def redis_environment(socket_path: str) -> dict:
+    result: dict[str, object] = {
+        "socket": socket_path or "N/A",
+        "version": "N/A",
+        "used_memory_peak": "N/A",
+        "used_memory_peak_human": "N/A",
+        "maxmemory": "N/A",
+        "maxmemory_policy": "N/A",
+        "maxmemory_note": (
+            "operator-configured INFO value; not exercised or enforced by "
+            "this run"
+        ),
+    }
+    if not socket_path:
+        result["error"] = "no --redis-socket"
+        return result
+    server = redis_command(socket_path, b"INFO server\r\n")
+    memory = redis_command(socket_path, b"INFO memory\r\n")
+    if server is None or memory is None:
+        result["error"] = "could not query Redis INFO over the Unix socket"
+        return result
+    server_fields = parse_info_fields(server.decode("utf-8", "replace"))
+    memory_fields = parse_info_fields(memory.decode("utf-8", "replace"))
+    result["version"] = server_fields.get("redis_version", "N/A")
+    for key in ("used_memory_peak", "used_memory_peak_human",
+                "maxmemory", "maxmemory_policy"):
+        if key in memory_fields:
+            result[key] = memory_fields[key]
+    return result
+
+
+def nats_environment(host: str, port: int) -> dict:
+    result: dict[str, object] = {
+        "host": host,
+        "port": port,
+        "version": "N/A",
+        "server_id": "N/A",
+        "max_payload": "N/A",
+        "max_pending": "N/A",
+        "max_control_line": "N/A",
+        "auth_required": "N/A",
+        "tls_required": "N/A",
+    }
+    if port == 0:
+        result["error"] = "no --nats-port"
+        return result
+    try:
+        with socket.create_connection((host, port), timeout=2.0) as sock:
+            sock.settimeout(2.0)
+            data = b""
+            while b"\r\n" not in data:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError as error:
+        result["error"] = f"could not query NATS INFO: {error}"
+        return result
+    line = data.split(b"\r\n", 1)[0]
+    if not line.startswith(b"INFO "):
+        result["error"] = "NATS did not send an INFO line"
+        return result
+    try:
+        info = json.loads(line[5:].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        result["error"] = f"malformed NATS INFO: {error}"
+        return result
+    for source, target in (
+        ("version", "version"),
+        ("server_id", "server_id"),
+        ("max_payload", "max_payload"),
+        ("max_pending", "max_pending"),
+        ("max_control_line", "max_control_line"),
+        ("auth_required", "auth_required"),
+        ("tls_required", "tls_required"),
+    ):
+        if source in info:
+            result[target] = info[source]
+    return result
+
+
+def environment(redis_socket: str, nats_host: str, nats_port: int,
+                harness: Path, iceoryx_build: dict) -> dict:
+    git_status = command_output(["git", "status", "--porcelain"])
+    cpu_model = "N/A"
+    if sys.platform == "darwin":
+        cpu_model = (command_output(
+            ["sysctl", "-n", "machdep.cpu.brand_string"]) or "N/A")
+    elif os.path.exists("/proc/cpuinfo"):
+        try:
+            with open("/proc/cpuinfo", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("model name"):
+                        cpu_model = line.split(":", 1)[1].strip()
+                        break
+        except OSError:
+            pass
+    governor = "N/A"
+    governor_path = Path(
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    try:
+        if governor_path.exists():
+            governor = governor_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    affinity: object = "N/A"
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            affinity = sorted(os.sched_getaffinity(0))
+        except OSError:
+            pass
+    cc = os.environ.get("CC", "cc")
+    try:
+        cc_command = shlex.split(cc)
+    except ValueError:
+        cc_command = ["cc"]
+    cc_version = command_output(cc_command + ["--version"])
+    if cc_version is None:
+        cc_version = command_output(["cc", "--version"])
     env = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "platform": platform.platform(),
@@ -42,41 +292,52 @@ def environment() -> dict:
         "processor": platform.processor(),
         "python": platform.python_version(),
         "cpu_count": os.cpu_count(),
-        "git_head": subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip(),
-        "git_status": subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.splitlines(),
+        "cpu_model": cpu_model,
+        "cpu_governor": governor,
+        "cpu_affinity": affinity,
+        "git_head": command_output(["git", "rev-parse", "HEAD"]) or "N/A",
+        "git_dirty": bool(git_status),
+        "git_status": git_status.splitlines() if git_status else [],
+        "build": {
+            "cc": cc_version or "N/A",
+            "cargo": command_output(["cargo", "--version"]) or "N/A",
+            "bazel": command_output(["bazel", "--version"]) or "N/A",
+            "iceoryx2": iceoryx_build,
+        },
+        "harness": str(harness),
+        "broker": {
+            "redis": redis_environment(redis_socket),
+            "nats": nats_environment(nats_host, nats_port),
+        },
+        "env": {
+            key: os.environ[key]
+            for key in sorted(os.environ)
+            if key.startswith(("MPMC_", "LARGE_", "BAZEL_", "CC", "CXX"))
+        },
     }
     if os.path.exists("/proc/meminfo"):
-        with open("/proc/meminfo", encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("MemTotal:"):
-                    env["mem_total"] = line.split()[1] + " kB"
-                    break
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("MemTotal:"):
+                        env["mem_total"] = line.split()[1] + " kB"
+                        break
+        except OSError:
+            pass
     if os.path.isdir("/dev/shm"):
         stats = os.statvfs("/dev/shm")
         env["dev_shm_bytes"] = stats.f_bavail * stats.f_frsize
-    env["env"] = {
-        key: os.environ[key]
-        for key in sorted(os.environ)
-        if key.startswith(("MPMC_", "LARGE_", "BAZEL_", "CC", "CXX"))
-    }
     return env
 
 
-def build_harness() -> Path:
-    result = subprocess.run(
-        ["bazel", "build", "-c", "opt", "//bench/large_compare:large_compare"],
-        check=False,
-    )
+def build_harness(out_dir: Path) -> Path:
+    log_path = out_dir / "logs" / "build-harness.log"
+    command = ["bazel", "build", "-c", "opt",
+               "//bench/large_compare:large_compare"]
+    with log_path.open("w", encoding="utf-8") as log:
+        log.write("# " + shlex.join(command) + "\n")
+        log.flush()
+        result = subprocess.run(command, stdout=log, stderr=log, check=False)
     if result.returncode != 0:
         raise SystemExit("could not build the comparison harness")
     path = Path("bazel-bin/bench/large_compare/large_compare")
@@ -85,24 +346,89 @@ def build_harness() -> Path:
     return path.resolve()
 
 
-def build_iceoryx2() -> Path | None:
+def build_iceoryx2(out_dir: Path) -> tuple[Path | None, dict]:
     manifest = "bench/large_compare/iceoryx2/Cargo.toml"
+    command = ["cargo", "build", "--release", "--locked",
+               "--manifest-path", manifest]
+    record: dict[str, object] = {
+        "command": shlex.join(command),
+        "returncode": None,
+        "status": "not built",
+    }
+    log_path = out_dir / "logs" / "build-iceoryx2.log"
     try:
-        result = subprocess.run(
-            ["cargo", "build", "--release", "--manifest-path", manifest],
-            check=False,
-        )
+        with log_path.open("w", encoding="utf-8") as log:
+            log.write("# " + shlex.join(command) + "\n")
+            log.flush()
+            result = subprocess.run(command, stdout=log, stderr=log,
+                                    check=False)
     except FileNotFoundError:
-        return None
+        record["status"] = "cargo not found"
+        return None, record
+    record["returncode"] = result.returncode
     if result.returncode != 0:
-        return None
-    binary = Path("bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
-    return binary.resolve() if binary.exists() else None
+        record["status"] = f"build failed with exit {result.returncode}"
+        return None, record
+    binary = Path(
+        "bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
+    if not binary.exists():
+        record["status"] = f"binary missing at {binary}"
+        return None, record
+    record["status"] = "ok"
+    return binary.resolve(), record
 
 
 def append_command(path: Path, command: list[str]) -> None:
     with path.open("a", encoding="utf-8") as handle:
         handle.write(shlex.join(command) + "\n")
+
+
+def read_appended(path: Path, offset: int) -> list[dict]:
+    if not path.exists():
+        return []
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        data = handle.read()
+    rows = []
+    for number, line in enumerate(data.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as error:
+            raise SystemExit(f"{path}: appended line {number}: {error}") from error
+    return rows
+
+
+def base_row(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
+             rep: int, seed: int, label: str, error: str) -> dict:
+    chunks = (bytes_ + chunk - 1) // chunk
+    window = credit_window(chunks)
+    return {
+        "schema": "large_compare/1",
+        "run_id": f"no-row-{label}",
+        "label": label,
+        "adapter": adapter,
+        "family": ("shared-memory"
+                   if adapter in ("mpmc", "iceoryx2")
+                   else "brokered-socket"),
+        "kind": kind,
+        "track": track,
+        "prezero": False,
+        "bytes": bytes_,
+        "chunk": chunk,
+        "chunks": chunks,
+        "window": window,
+        "slots": slots_for(window),
+        "stream_id": seed_hex(seed),
+        "rep": rep,
+        "warmup": False,
+        "status": "fail",
+        "error": error,
+        "completion_ns": 0,
+        "gib_s": 0.0,
+        "config": {},
+    }
 
 
 def run_row(
@@ -112,15 +438,19 @@ def run_row(
     chunk: str,
     kind: str,
     track: str,
-    reps: int,
+    rep: int,
     warmup: int,
     deadline_ms: int,
+    seed: int,
+    prezero: bool,
     out_dir: Path,
     jsonl: Path,
     commands: Path,
     extra_args: list[str],
-) -> int:
-    label = f"{adapter}-{kind}-{track}-{size}-{chunk}"
+) -> bool:
+    bytes_ = parse_size(size)
+    chunk_bytes = parse_size(chunk)
+    label = f"{adapter}-{kind}-{track}-{size}-{chunk}-r{rep}"
     run_dir = out_dir / "runs" / label
     run_dir.mkdir(parents=True, exist_ok=True)
     log_path = out_dir / "logs" / f"{label}.log"
@@ -128,16 +458,18 @@ def run_row(
         str(harness),
         "run",
         f"--adapter={adapter}",
-        f"--bytes={size}",
-        f"--chunk={chunk}",
+        f"--bytes={bytes_}",
+        f"--chunk={chunk_bytes}",
         f"--kind={kind}",
         f"--track={track}",
-        f"--reps={reps}",
+        f"--reps=1",
         f"--warmup={warmup}",
         f"--deadline-ms={deadline_ms}",
         f"--jsonl={jsonl}",
         f"--artifacts={run_dir}",
         f"--label={label}",
+        f"--rep-index={rep}",
+        f"--stream-id={seed_hex(seed)}",
     ] + extra_args
     append_command(commands, command)
     print(f"==> {label}", flush=True)
@@ -148,32 +480,507 @@ def run_row(
         log.flush()
         result = subprocess.run(command, stdout=log, stderr=log, check=False)
     elapsed = time.monotonic() - started
-    after = jsonl.stat().st_size if jsonl.exists() else 0
-    if result.returncode != 0 and after == before:
-        row = {
-            "schema": "large_compare/1",
-            "run_id": f"no-row-{label}",
-            "adapter": adapter,
-            "status": "fail",
-            "warmup": False,
-            "error": "harness exited without a result row",
-            "completion_ns": 0,
-            "bytes": 0,
-            "chunk": 0,
-            "chunks": 0,
-            "window": 0,
-            "slots": 0,
-            "stream_id": "0x0",
-            "rep": 0,
-            "kind": kind,
-            "track": track,
-            "family": "",
-            "gib_s": 0.0,
-        }
+    appended = read_appended(jsonl, before)
+    measured = [row for row in appended if not row.get("warmup")]
+    if not measured:
+        reason = (
+            f"harness exited {result.returncode} without a measured result row"
+            if result.returncode != 0
+            else "harness exited without a measured result row despite success"
+        )
+        row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
+                       label, reason)
+        row["prezero"] = prezero
+        row["streams"] = 1
+        row["aggregate"] = False
+        row["component"] = False
         with jsonl.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
+    warmups = [row for row in appended if row.get("warmup")]
+    passed = (
+        result.returncode == 0
+        and bool(measured)
+        and all(row.get("status") == "pass" for row in measured)
+        and all(row.get("status") in ("pass", "warmup") for row in warmups)
+    )
     print(f"    exit={result.returncode} elapsed={elapsed:.2f}s", flush=True)
-    return result.returncode
+    return passed
+
+
+def barrier_create(path: Path, count: int) -> tuple[mmap.mmap, object]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        handle.write(b"\x00" * BARRIER_BYTES)
+    handle = path.open("r+b")
+    mapping = mmap.mmap(handle.fileno(), BARRIER_BYTES)
+    mapping[:] = b"\x00" * BARRIER_BYTES
+    struct.pack_into("<Q", mapping, BARRIER_OFF_MAGIC, BARRIER_MAGIC)
+    struct.pack_into("<I", mapping, BARRIER_OFF_VERSION, BARRIER_VERSION)
+    struct.pack_into("<I", mapping, BARRIER_OFF_COUNT, count)
+    mapping.flush()
+    return mapping, handle
+
+
+def barrier_value(mapping: mmap.mmap, offset: int, fmt: str) -> int:
+    return struct.unpack_from(fmt, mapping, offset)[0]
+
+
+def barrier_set(mapping: mmap.mmap, offset: int, value: int,
+                fmt: str = "<Q") -> None:
+    struct.pack_into(fmt, mapping, offset, value)
+    mapping.flush()
+
+
+def terminate_group(processes: list[subprocess.Popen]) -> None:
+    for process in processes:
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if all(process.poll() is not None for process in processes):
+            break
+        time.sleep(0.02)
+    for process in processes:
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    for process in processes:
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def stream_command(
+    harness: Path,
+    adapter: str,
+    bytes_: int,
+    chunk: int,
+    kind: str,
+    track: str,
+    rep: int,
+    index: int,
+    count: int,
+    barrier_path: Path,
+    seed: int,
+    prezero: bool,
+    deadline_ms: int,
+    reps: int,
+    warmup: int,
+    jsonl: Path,
+    artifacts: Path,
+    label: str,
+    extra_args: list[str],
+) -> list[str]:
+    return [
+        str(harness),
+        "run",
+        f"--adapter={adapter}",
+        f"--bytes={bytes_}",
+        f"--chunk={chunk}",
+        f"--kind={kind}",
+        f"--track={track}",
+        f"--reps={reps}",
+        f"--warmup={warmup}",
+        f"--deadline-ms={deadline_ms}",
+        f"--stream-index={index}",
+        f"--stream-count={count}",
+        f"--barrier-file={barrier_path}",
+        f"--stream-id={seed_hex(seed)}",
+        f"--rep-index={rep}",
+        f"--jsonl={jsonl}",
+        f"--artifacts={artifacts}",
+        f"--label={label}",
+    ] + extra_args
+
+
+def aggregate_row(
+    adapter: str,
+    family: str,
+    kind: str,
+    track: str,
+    prezero: bool,
+    bytes_: int,
+    chunk: int,
+    rep: int,
+    label: str,
+    base_seed: int,
+    rows: list[dict],
+    warmup: bool,
+    failure: str,
+) -> dict:
+    chunks = (bytes_ + chunk - 1) // chunk
+    window = credit_window(chunks)
+    slots = slots_for(window)
+    stream0 = rows[0] if rows else {}
+    if stream0.get("chunks"):
+        chunks = int(stream0["chunks"])
+    if stream0.get("window"):
+        window = int(stream0["window"])
+    if stream0.get("slots"):
+        slots = int(stream0["slots"])
+    aggregate_bytes = bytes_ * 4
+    pass_ = (
+        not failure
+        and len(rows) == 4
+        and all(row.get("status") == "pass" for row in rows)
+        and all(bool(row.get("warmup")) == warmup for row in rows)
+    )
+    started = 0
+    finished = 0
+    makespan = 0
+    barrier_wait = 0
+    if pass_:
+        starts = [int(row.get("started_ns", 0)) for row in rows]
+        finishes = [int(row.get("finished_ns", 0)) for row in rows]
+        if min(starts) <= 0 or min(finishes) <= 0 or max(finishes) <= min(starts):
+            pass_ = False
+            failure = (
+                "harness rows are missing started_ns/finished_ns "
+                "(four-stream contract mismatch)"
+            )
+        else:
+            started = min(starts)
+            finished = max(finishes)
+            makespan = finished - started
+            barrier_wait = max(
+                int(row.get("barrier_wait_ns", 0)) for row in rows
+            )
+    return {
+        "schema": "large_compare/1",
+        "run_id": f"{label}-aggregate",
+        "label": label,
+        "adapter": adapter,
+        "family": family,
+        "kind": kind,
+        "track": track,
+        "prezero": prezero,
+        "bytes": aggregate_bytes,
+        "per_stream_bytes": bytes_,
+        "chunk": chunk,
+        "chunks": chunks,
+        "window": window,
+        "slots": slots,
+        "stream_id": seed_hex(base_seed),
+        "rep": rep,
+        "warmup": warmup,
+        "status": "pass" if pass_ else "fail",
+        "error": "" if pass_ else (failure or "four-stream aggregate failed"),
+        "completion_ns": makespan,
+        "started_ns": started,
+        "finished_ns": finished,
+        "barrier_wait_ns": barrier_wait,
+        "gib_s": (
+            aggregate_bytes / (makespan * 1e-9 * (1 << 30))
+            if makespan else 0.0
+        ),
+        "streams": 4,
+        "stream_count": 4,
+        "aggregate": True,
+        "component": False,
+        "config": stream0.get("config", {}),
+    }
+
+
+def synthetic_component(
+    adapter: str,
+    kind: str,
+    track: str,
+    bytes_: int,
+    chunk: int,
+    rep: int,
+    index: int,
+    seed: int,
+    label: str,
+    error: str,
+) -> dict:
+    row = base_row(adapter, kind, track, bytes_, chunk, rep, seed, label, error)
+    row.update(
+        {
+            "streams": 4,
+            "stream_count": 4,
+            "stream_index": index,
+            "aggregate": False,
+            "component": True,
+        }
+    )
+    return row
+
+
+def run_four_stream_attempt(
+    harness: Path,
+    adapter: str,
+    size: str,
+    chunk: str,
+    kind: str,
+    track: str,
+    rep: int,
+    warmup: bool,
+    seed_base: int,
+    prezero: bool,
+    deadline_ms: int,
+    barrier_timeout_s: float,
+    out_dir: Path,
+    commands: Path,
+    extra_args: list[str],
+) -> tuple[bool, dict, list[dict]]:
+    """Run one four-stream attempt and return (passed, aggregate, components)."""
+    bytes_ = parse_size(size)
+    chunk_bytes = parse_size(chunk)
+    suffix = "-warmup" if warmup else ""
+    label = f"{adapter}-{kind}-{track}-{size}-{chunk}-r{rep}{suffix}"
+    attempt_dir = out_dir / "runs" / label
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    barrier_path = attempt_dir / "barrier.bin"
+    mapping, handle = barrier_create(barrier_path, 4)
+    processors: list[subprocess.Popen] = []
+    logs: list[object] = []
+    jsonls = [attempt_dir / f"stream{index}.jsonl" for index in range(4)]
+    for path in jsonls:
+        if path.exists():
+            path.unlink()
+    failure = ""
+    try:
+        for index in range(4):
+            artifact_dir = attempt_dir / f"stream{index}"
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            seed = stream_seed(seed_base, index)
+            command = stream_command(
+                harness,
+                adapter,
+                bytes_,
+                chunk_bytes,
+                kind,
+                track,
+                rep,
+                index,
+                4,
+                barrier_path,
+                seed,
+                prezero,
+                deadline_ms,
+                0 if warmup else 1,
+                1 if warmup else 0,
+                jsonls[index],
+                artifact_dir,
+                f"{label}-s{index}",
+                extra_args,
+            )
+            append_command(commands, command)
+            log = (out_dir / "logs" / f"{label}-s{index}.log").open(
+                "a", encoding="utf-8"
+            )
+            log.write("# " + shlex.join(command) + "\n")
+            log.flush()
+            logs.append(log)
+            processors.append(
+                subprocess.Popen(
+                    command,
+                    stdout=log,
+                    stderr=log,
+                    start_new_session=True,
+                )
+            )
+        print(f"==> {label} (4 streams)", flush=True)
+
+        ready_mask = (1 << 4) - 1
+        deadline = time.monotonic() + barrier_timeout_s
+        exited = False
+        while True:
+            if barrier_value(mapping, BARRIER_OFF_READY, "<Q") == ready_mask:
+                break
+            if any(process.poll() is not None for process in processors):
+                failure = "a stream exited before the start barrier"
+                exited = True
+                break
+            if time.monotonic() >= deadline:
+                failure = "streams did not become ready before the barrier deadline"
+                break
+            time.sleep(0.005)
+        if not exited and not failure:
+            barrier_set(mapping, BARRIER_OFF_GO, 1)
+            deadline = time.monotonic() + (deadline_ms / 1000.0) + 60.0
+            while True:
+                failed_streams = [
+                    process.returncode
+                    for process in processors
+                    if process.poll() is not None
+                    and process.returncode not in (0, None)
+                ]
+                if failed_streams:
+                    failure = (
+                        "stream process exited with "
+                        + ", ".join(str(code) for code in failed_streams)
+                    )
+                    break
+                if all(process.poll() is not None for process in processors):
+                    break
+                if time.monotonic() >= deadline:
+                    failure = "streams did not finish before the deadline"
+                    break
+                time.sleep(0.005)
+        elif failure:
+            barrier_set(mapping, BARRIER_OFF_ABORT, 1)
+        terminate_group(processors)
+        for process in processors:
+            if process.returncode not in (0, None) and not failure:
+                failure = f"stream process exited with {process.returncode}"
+    except OSError as error:
+        failure = f"four-stream orchestration failed: {error}"
+    finally:
+        if any(process.poll() is None for process in processors):
+            barrier_set(mapping, BARRIER_OFF_ABORT, 1)
+        terminate_group(processors)
+        for log in logs:
+            try:
+                log.close()
+            except OSError:
+                pass
+        mapping.close()
+        handle.close()
+
+    rows: list[dict] = []
+    for index, path in enumerate(jsonls):
+        appended = read_appended(path, 0)
+        if len(appended) > 1:
+            failure = failure or (
+                f"stream {index} wrote {len(appended)} rows; expected exactly one"
+            )
+        if not appended:
+            row = synthetic_component(
+                adapter,
+                kind,
+                track,
+                bytes_,
+                chunk_bytes,
+                rep,
+                index,
+                stream_seed(seed_base, index),
+                f"{label}-s{index}",
+                failure or "stream wrote no result row",
+            )
+        else:
+            row = appended[0]
+            reported_warmup = bool(row.get("warmup"))
+            row["aggregate"] = False
+            row["component"] = True
+            row["streams"] = 4
+            row["stream_count"] = 4
+            row["stream_index"] = index
+            row["rep"] = rep
+            row["warmup"] = warmup
+            row["label"] = f"{label}-s{index}"
+            if row.get("stream_index") not in (None, index):
+                failure = failure or (
+                    f"stream {index} reported stream_index "
+                    f"{row.get('stream_index')}"
+                )
+            if row.get("stream_count") not in (None, 4):
+                failure = failure or (
+                    f"stream {index} reported stream_count "
+                    f"{row.get('stream_count')}"
+                )
+            if warmup:
+                row["status"] = (
+                    "pass" if row.get("status") in ("pass", "warmup") else "fail"
+                )
+            elif reported_warmup:
+                failure = failure or f"stream {index} wrote a warmup row"
+        rows.append(row)
+    if not failure:
+        failures = [
+            f"stream {index}: {row.get('error', 'failed')}"
+            for index, row in enumerate(rows)
+            if row.get("status") != "pass"
+        ]
+        if failures:
+            failure = "; ".join(failures)
+    aggregate = aggregate_row(
+        adapter,
+        "shared-memory" if adapter in ("mpmc", "iceoryx2") else "brokered-socket",
+        kind,
+        track,
+        prezero,
+        bytes_,
+        chunk_bytes,
+        rep,
+        label,
+        seed_base,
+        rows,
+        warmup,
+        failure,
+    )
+    print(
+        f"    aggregate={aggregate['status']} "
+        f"makespan_ms={aggregate['completion_ns'] / 1e6:.2f}",
+        flush=True,
+    )
+    return aggregate["status"] == "pass", aggregate, rows
+
+
+def append_jsonl(path: Path, rows: list[dict]) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def plan_key(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
+             rep: int, streams: int) -> tuple:
+    return (adapter, kind, track, bytes_, chunk, rep, streams)
+
+
+def build_plan(adapters: list[str], sizes: list[str], chunks: list[str],
+               kinds: list[str], tracks: list[str], reps: int,
+               streams: int,
+               skip_reasons: dict[str, str]) -> list[dict]:
+    plan = []
+    for adapter in adapters:
+        for size in sizes:
+            chunk_list = ["4M"] if size in LARGE_SIZES else chunks
+            for chunk in chunk_list:
+                bytes_ = parse_size(size)
+                chunk_bytes = parse_size(chunk)
+                chunks_ = (bytes_ + chunk_bytes - 1) // chunk_bytes
+                window = credit_window(chunks_)
+                row_reps = min(reps, 3) if size in LARGE_SIZES else reps
+                for kind in kinds:
+                    for track in tracks:
+                        for rep in range(row_reps):
+                            reason = skip_reasons.get(adapter, "")
+                            plan.append(
+                                {
+                                    "schema": "large_compare/plan/1",
+                                    "cell_id": (
+                                        f"{adapter}|{kind}|{track}|{size}|"
+                                        f"{chunk}|r{rep}|s{streams}"
+                                    ),
+                                    "adapter": adapter,
+                                    "kind": kind,
+                                    "track": track,
+                                    "bytes": bytes_,
+                                    "chunk": chunk_bytes,
+                                    "chunks": chunks_,
+                                    "window": window,
+                                    "slots": slots_for(window),
+                                    "rep": rep,
+                                    "streams": streams,
+                                    "warmup": False,
+                                    "status": "skip" if reason else "planned",
+                                    "reason": reason,
+                                }
+                            )
+    return plan
+
+
+def write_plan(path: Path, plan: list[dict]) -> None:
+    with path.open("w", encoding="utf-8") as handle:
+        for row in plan:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
 
 
 def main() -> int:
@@ -191,14 +998,31 @@ def main() -> int:
         help="zero the mpmc payload before fill to match the iceoryx2 loan cost",
     )
     parser.add_argument("--deadline-ms", type=int, default=120_000)
+    parser.add_argument(
+        "--streams", type=int, choices=(1, 4), default=1,
+        help="1 = interleaved single streams; 4 = synchronized four-stream rows",
+    )
+    parser.add_argument(
+        "--barrier-timeout-s", type=float, default=120.0,
+        help="deadline for all four streams to reach the ready barrier",
+    )
     parser.add_argument("--large", action="store_true",
                         help="add 4 GiB and 8 GiB rows at 4 MiB chunks")
     parser.add_argument("--redis-socket", default=os.environ.get("REDIS_SOCKET", ""))
-    parser.add_argument("--redis-pid", type=int, default=int(os.environ.get("REDIS_PID", "0")))
+    parser.add_argument("--redis-pid", type=int,
+                        default=int(os.environ.get("REDIS_PID", "0")))
     parser.add_argument("--nats-host", default=os.environ.get("NATS_HOST", "127.0.0.1"))
-    parser.add_argument("--nats-port", type=int, default=int(os.environ.get("NATS_PORT", "0")))
-    parser.add_argument("--nats-pid", type=int, default=int(os.environ.get("NATS_PID", "0")))
+    parser.add_argument("--nats-port", type=int,
+                        default=int(os.environ.get("NATS_PORT", "0")))
+    parser.add_argument("--nats-pid", type=int,
+                        default=int(os.environ.get("NATS_PID", "0")))
     parser.add_argument("--no-build", action="store_true")
+    parser.add_argument(
+        "--harness", type=Path, default=None,
+        help="override the harness binary (advanced/testing)",
+    )
+    parser.add_argument("--cleanup-sidecars", action="store_true",
+                        help="run tools/clean_shm_sidecars.py --apply afterwards")
     parser.add_argument("--out", type=Path, default=Path(".bench/large-compare"))
     args = parser.parse_args()
 
@@ -208,24 +1032,52 @@ def main() -> int:
     kinds = parse_list(args.kinds)
     tracks = parse_list(args.tracks)
     if args.large:
-        sizes += LARGE_SIZES
+        for extra in LARGE_SIZES:
+            if extra not in sizes:
+                sizes.append(extra)
         if args.deadline_ms == 120_000:
             args.deadline_ms = 600_000
+    for size in sizes:
+        try:
+            parse_size(size)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+    for chunk in chunks:
+        try:
+            parse_size(chunk)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
 
-    harness = (
-        Path("bazel-bin/bench/large_compare/large_compare").resolve()
-        if args.no_build
-        else build_harness()
-    )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = (args.out / f"{stamp}-{os.getpid()}").resolve()
     for sub in ("logs", "histograms", "runs"):
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
 
+    if args.harness is not None:
+        harness = args.harness.resolve()
+        if not harness.exists():
+            raise SystemExit(f"harness not found at {harness}")
+    elif args.no_build:
+        harness = Path("bazel-bin/bench/large_compare/large_compare").resolve()
+        if not harness.exists():
+            raise SystemExit(f"harness not found at {harness}")
+    else:
+        harness = build_harness(out_dir)
+
     jsonl = out_dir / "results.jsonl"
     commands = out_dir / "commands.txt"
-    manifest = out_dir / "manifest.txt"
-    manifest.write_text(
+    plan_path = out_dir / "plan.jsonl"
+
+    iceoryx_binary = None
+    iceoryx_build: dict = {"status": "not requested"}
+    if "iceoryx2" in adapters:
+        iceoryx_binary, iceoryx_build = build_iceoryx2(out_dir)
+    env = environment(args.redis_socket, args.nats_host, args.nats_port,
+                      harness, iceoryx_build)
+    (out_dir / "env.json").write_text(
+        json.dumps(env, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    (out_dir / "manifest.txt").write_text(
         "\n".join(
             [
                 f"harness={harness}",
@@ -238,25 +1090,22 @@ def main() -> int:
                 f"warmup={args.warmup}",
                 f"prezero={args.prezero}",
                 f"large={args.large}",
+                f"streams={args.streams}",
+                f"barrier_timeout_s={args.barrier_timeout_s}",
+                f"iceoryx2_build={iceoryx_build.get('status', '')}",
+                f"four_stream_warmup={'separate' if args.warmup else 'per-worker pre-touch'}",
             ]
         )
         + "\n",
         encoding="utf-8",
     )
-    (out_dir / "env.json").write_text(
-        json.dumps(environment(), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
 
-    iceoryx_binary = build_iceoryx2() if "iceoryx2" in adapters else None
-
-    available = []
-    failures = 0
-    skipped = 0
+    skip_reasons: dict[str, str] = {}
     for adapter in adapters:
         reason = ""
         if adapter == "iceoryx2" and iceoryx_binary is None:
-            reason = "could not build the Rust adapter"
+            reason = "could not build the Rust adapter: " + str(
+                iceoryx_build.get("status", "unknown"))
         elif adapter == "redis" and not args.redis_socket:
             reason = "no --redis-socket"
         elif adapter == "nats" and args.nats_port == 0:
@@ -264,47 +1113,42 @@ def main() -> int:
         elif adapter not in ("mpmc", "iceoryx2", "redis", "nats"):
             reason = "adapter is not available in this build"
         if reason:
-            skipped += 1
-            row = {
-                "schema": "large_compare/1",
-                "run_id": f"skip-{adapter}",
-                "adapter": adapter,
-                "status": "skip",
-                "warmup": False,
-                "error": reason,
-                "completion_ns": 0,
-                "bytes": 0,
-                "chunk": 0,
-                "chunks": 0,
-                "window": 0,
-                "slots": 0,
-                "stream_id": "0x0",
-                "rep": 0,
-                "kind": "",
-                "track": "",
-                "family": "",
-                "gib_s": 0.0,
-            }
-            with jsonl.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, sort_keys=True) + "\n")
+            skip_reasons[adapter] = reason
+            row = base_row(adapter, "", "", 0, 1, 0, 0, f"skip-{adapter}",
+                           reason)
+            row["status"] = "skip"
+            row["scope"] = "adapter"
+            row["streams"] = args.streams
+            row["aggregate"] = False
+            row["component"] = False
+            append_jsonl(jsonl, [row])
             print(f"==> {adapter}: skipped ({reason})", flush=True)
-        else:
-            available.append(adapter)
 
-    # Interleave adapters within each object/chunk/track row so slow drift does
-    # not systematically favor one implementation.
+    available = [adapter for adapter in adapters
+                 if adapter not in skip_reasons]
+    plan = build_plan(adapters, sizes, chunks, kinds, tracks, args.reps,
+                      args.streams, skip_reasons)
+    write_plan(plan_path, plan)
+    plan_index = {
+        plan_key(row["adapter"], row["kind"], row["track"], row["bytes"],
+                 row["chunk"], row["rep"], row["streams"]): row
+        for row in plan
+    }
+
+    failures = 0
+    skipped = sum(1 for reason in skip_reasons.values() if reason)
+    common_extra: list[str] = []
+    if args.prezero:
+        common_extra.append("--prezero")
+
     for size in sizes:
         chunk_list = ["4M"] if size in LARGE_SIZES else chunks
         for chunk in chunk_list:
             for kind in kinds:
                 for track in tracks:
                     row_reps = (
-                        min(args.reps, 3)
-                        if size in LARGE_SIZES
-                        else args.reps
+                        min(args.reps, 3) if size in LARGE_SIZES else args.reps
                     )
-                    # Interleave adapters per repetition, not in adapter
-                    # blocks, so thermal drift does not favor one side.
                     for rep in range(row_reps):
                         order = (
                             list(available)
@@ -327,49 +1171,132 @@ def main() -> int:
                                     extra.append(f"--server-pid={args.nats_pid}")
                             else:
                                 extra = []
-                            if args.prezero:
-                                extra.append("--prezero")
-                            extra.append(f"--rep-index={rep}")
-                            warmup = args.warmup if rep == 0 else 0
-                            code = run_row(
-                                harness,
-                                adapter,
-                                size,
-                                chunk,
-                                kind,
-                                track,
-                                1,
-                                warmup,
-                                args.deadline_ms,
-                                out_dir,
-                                jsonl,
-                                commands,
-                                extra,
+                            extra = extra + common_extra
+                            seed = cell_seed(
+                                parse_size(size), parse_size(chunk), kind,
+                                track, args.prezero, rep,
                             )
-                            if code != 0:
-                                failures += 1
+                            key = plan_key(adapter, kind, track,
+                                           parse_size(size), parse_size(chunk),
+                                           rep, args.streams)
+                            passed = False
+                            if args.streams == 1:
+                                warmup = args.warmup if rep == 0 else 0
+                                passed = run_row(
+                                    harness,
+                                    adapter,
+                                    size,
+                                    chunk,
+                                    kind,
+                                    track,
+                                    rep,
+                                    warmup,
+                                    args.deadline_ms,
+                                    seed,
+                                    args.prezero,
+                                    out_dir,
+                                    jsonl,
+                                    commands,
+                                    extra,
+                                )
+                                if not passed:
+                                    failures += 1
+                            else:
+                                if args.warmup and rep == 0:
+                                    warm_passed, warm_row, warm_rows = (
+                                        run_four_stream_attempt(
+                                            harness,
+                                            adapter,
+                                            size,
+                                            chunk,
+                                            kind,
+                                            track,
+                                            rep,
+                                            True,
+                                            seed,
+                                            args.prezero,
+                                            args.deadline_ms,
+                                            args.barrier_timeout_s,
+                                            out_dir,
+                                            commands,
+                                            extra,
+                                        )
+                                    )
+                                    append_jsonl(jsonl, [warm_row] + warm_rows)
+                                    if not warm_passed:
+                                        failures += 1
+                                passed, row, rows = run_four_stream_attempt(
+                                    harness,
+                                    adapter,
+                                    size,
+                                    chunk,
+                                    kind,
+                                    track,
+                                    rep,
+                                    False,
+                                    seed,
+                                    args.prezero,
+                                    args.deadline_ms,
+                                    args.barrier_timeout_s,
+                                    out_dir,
+                                    commands,
+                                    extra,
+                                )
+                                append_jsonl(jsonl, [row] + rows)
+                                if not passed:
+                                    failures += 1
+                            planned = plan_index.get(key)
+                            if planned is not None:
+                                planned["status"] = "pass" if passed else "fail"
 
+    write_plan(plan_path, plan)
     summary_csv = out_dir / "summary.csv"
     summary_md = out_dir / "summary.md"
+    paired_csv = out_dir / "paired.csv"
     summary = subprocess.run(
         [
             sys.executable,
-            "tools/summarize_large_compare.py",
+            str(Path(__file__).resolve().parent
+                / "summarize_large_compare.py"),
             str(jsonl),
             "--csv",
             str(summary_csv),
             "--md",
             str(summary_md),
+            "--paired-csv",
+            str(paired_csv),
+            "--plan",
+            str(plan_path),
         ],
         check=False,
     )
+    cleanup_ok = True
+    if args.cleanup_sidecars:
+        cleanup_command = [
+            sys.executable,
+            str(Path(__file__).resolve().parent / "clean_shm_sidecars.py"),
+            "--apply",
+        ]
+        append_command(commands, cleanup_command)
+        cleanup_log = out_dir / "logs" / "cleanup-sidecars.log"
+        with cleanup_log.open("w", encoding="utf-8") as log:
+            log.write("# " + shlex.join(cleanup_command) + "\n")
+            log.flush()
+            cleanup = subprocess.run(cleanup_command, stdout=log, stderr=log,
+                                     check=False)
+        cleanup_ok = cleanup.returncode == 0
+        print(
+            f"sidecar cleanup: exit={cleanup.returncode} log={cleanup_log}",
+            flush=True,
+        )
     print(f"artifacts: {out_dir}")
     print(f"harness rows: {jsonl}")
+    print(f"plan: {plan_path}")
     print(f"summary: {summary_md}")
-    if failures or skipped or summary.returncode != 0:
+    if failures or skipped or summary.returncode != 0 or not cleanup_ok:
         print(
             f"failures={failures} skipped={skipped} "
-            f"summary_exit={summary.returncode}",
+            f"summary_exit={summary.returncode} cleanup_ok={cleanup_ok}",
             file=sys.stderr,
         )
         return 1

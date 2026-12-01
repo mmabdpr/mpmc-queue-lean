@@ -29,6 +29,7 @@ public:
     std::uint64_t slots = 2;
     std::uint64_t slot_size = 0;
     std::uint64_t open_deadline_ms = 30000;
+    std::string first_touch = "unknown";
   };
 
   explicit mpmc_transport(options opts) : opts_(std::move(opts)) {}
@@ -176,14 +177,18 @@ public:
   }
 
   std::string config_json() const override {
-    char buffer[256];
+    char buffer[512];
     std::snprintf(buffer, sizeof(buffer),
                   "{\"data\":\"%s\",\"ack\":\"%s\",\"slots\":%llu,"
-                  "\"slot_size\":%llu}",
+                  "\"slot_size\":%llu,\"subscriber_slots\":0,"
+                  "\"pool_slots\":%llu,\"initial_slice_bytes\":0,"
+                  "\"first_touch\":\"%s\",\"page_coverage\":\"not_asserted\"}",
                   json_escape(opts_.data_name).c_str(),
                   json_escape(opts_.ack_name).c_str(),
                   static_cast<unsigned long long>(opts_.slots),
-                  static_cast<unsigned long long>(opts_.slot_size));
+                  static_cast<unsigned long long>(opts_.slot_size),
+                  static_cast<unsigned long long>(opts_.slots),
+                  json_escape(opts_.first_touch).c_str());
     return std::string(buffer);
   }
 

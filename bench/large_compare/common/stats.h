@@ -301,6 +301,50 @@ inline std::uint64_t parse_u64_arg(const char *text, bool &ok) {
   return static_cast<std::uint64_t>(value);
 }
 
+/*
+ * Accept a nonzero decimal or 0x-prefixed hexadecimal stream id. Base-0
+ * strtoull would also accept octal, which is too easy to misread in a runner
+ * argument, so the digits are checked explicitly here.
+ */
+inline std::uint64_t parse_stream_id_arg(const char *text, bool &ok) {
+  ok = false;
+  if (text == nullptr || text[0] == '\0') {
+    return 0;
+  }
+  const char *cursor = text;
+  bool hexadecimal = false;
+  if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+    hexadecimal = true;
+    cursor += 2;
+  }
+  if (*cursor == '\0') {
+    return 0;
+  }
+  const std::uint64_t base = hexadecimal ? 16 : 10;
+  std::uint64_t value = 0;
+  for (; *cursor != '\0'; ++cursor) {
+    unsigned digit = 0;
+    if (*cursor >= '0' && *cursor <= '9') {
+      digit = static_cast<unsigned>(*cursor - '0');
+    } else if (hexadecimal && *cursor >= 'a' && *cursor <= 'f') {
+      digit = static_cast<unsigned>(*cursor - 'a') + 10;
+    } else if (hexadecimal && *cursor >= 'A' && *cursor <= 'F') {
+      digit = static_cast<unsigned>(*cursor - 'A') + 10;
+    } else {
+      return 0;
+    }
+    if (value > (UINT64_MAX - digit) / base) {
+      return 0;
+    }
+    value = value * base + digit;
+  }
+  if (value == 0) {
+    return 0;
+  }
+  ok = true;
+  return value;
+}
+
 inline std::uint64_t parse_size_arg(const char *text, bool &ok) {
   ok = false;
   if (text == nullptr || text[0] < '0' || text[0] > '9') {

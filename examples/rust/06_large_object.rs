@@ -6,7 +6,7 @@
 //
 // Usage:
 //   bazel run -c opt //examples/rust:06_large_object -- \
-//     --bytes 64M --chunk 4M --slots 8 --kind records
+//     --bytes 64M --chunk 4M --slots 8 --kind document
 //
 // The default is small for CI; pass 4G or 8G for a production-sized run.
 // The wire format is documented in examples/large_object/README.md.
@@ -497,8 +497,8 @@ fn parse_size(text: &str) -> Result<u64, Box<dyn Error>> {
 
 fn usage() {
     eprintln!(
-        "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] [--kind array|records]\n\
-         defaults: --bytes 64M --chunk 4M --slots 2 --kind records\n\
+        "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] [--kind array|records|document]\n\
+         defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n\
          suffixes: K, M, G (powers of 1024)"
     );
 }

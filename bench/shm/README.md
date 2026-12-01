@@ -72,9 +72,9 @@ LARGE=1 tools/bench_large_objects.sh
 
 `--kind document` is a fixed-layout synthetic record with a string, map, tree,
 and graph; it is the default for `tools/bench_large_objects.sh` and the
-examples. It is payload-bound, so use `--kind records` for the transport
-baseline row. `--api copy` measures copy-in send instead of
-reservation/publish.
+examples. It is payload-bound, so use `--kind records` for a smaller, uniform
+record payload; that row is still fully validated. `--api copy` measures
+copy-in send instead of reservation/publish.
 `--verify full` checks every payload byte; `--verify checksum` checks the
 cumulative hash; `--verify none` omits both the hash and payload check. The
 4/8 GiB rows are opt-in because they move real data; ordinary CI uses 64 MiB

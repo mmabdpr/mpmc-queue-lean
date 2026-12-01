@@ -21,6 +21,8 @@ use iceoryx2::port::{LoanError, SendError};
 use iceoryx2::prelude::*;
 use iceoryx2::sample::Sample;
 use iceoryx2::service::port_factory::publish_subscribe::PortFactory;
+/* Bring static_config() from the service port-factory trait into scope. */
+use iceoryx2::service::port_factory::PortFactory as _;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fmt::Write as _;
@@ -68,6 +70,7 @@ struct Config {
     deadline_ms: u64,
     kind: u16,
     track: String,
+    first_touch: String,
     stats_path: String,
 }
 
@@ -120,6 +123,10 @@ fn read_config(path: &str) -> Result<Config, String> {
         deadline_ms: number("deadline_ms")?,
         kind,
         track: text("track")?,
+        first_touch: fields
+            .get("first_touch")
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string()),
         stats_path: text("stats_path")?,
     })
 }
@@ -293,9 +300,9 @@ impl Control {
     }
 
     fn wait_start(&self, deadline_ns: u64) -> Result<(), String> {
+        let mut checks = 0u32;
         while self.load(CTL_START) == 0 {
-            check_alive(self, deadline_ns, "start barrier")?;
-            spin_pause();
+            wait_spin(self, deadline_ns, "start barrier", &mut checks)?;
         }
         Ok(())
     }
@@ -389,33 +396,29 @@ fn now_ns() -> u64 {
     (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
 }
 
-fn wait_spin(
+/*
+ * Liveness sampling cadence, matched with the C++ worker. Abort is checked on
+ * every call; the clock and getppid syscalls run every 256th call. Both
+ * measured send loops make one sampled check per chunk attempt, so neither
+ * side pays a syscall per chunk on its own. At the runner's deadlines this
+ * still notices a killed supervisor or an expired deadline well before the
+ * transfer deadline.
+ */
+const LIVENESS_CHECK_INTERVAL: u32 = 256;
+
+fn worker_alive(
     control: &Control,
     deadline_ns: u64,
     what: &str,
-    spin: &mut u32,
+    checks: &mut u32,
 ) -> Result<(), String> {
-    *spin = spin.wrapping_add(1);
+    let sampled = *checks % LIVENESS_CHECK_INTERVAL == 0;
+    *checks = checks.wrapping_add(1);
     if control.abort() {
         return Err("supervisor requested abort".into());
     }
-    if *spin & 255 == 0 {
-        if now_ns() > deadline_ns {
-            return Err(format!("{what} deadline exceeded"));
-        }
-        let expected = control.supervisor_pid();
-        let parent = unsafe { libc::getppid() } as u64;
-        if (expected != 0 && parent != expected) || (expected == 0 && parent == 1) {
-            return Err("supervisor exited".into());
-        }
-    }
-    spin_pause();
-    Ok(())
-}
-
-fn check_alive(control: &Control, deadline_ns: u64, what: &str) -> Result<(), String> {
-    if control.abort() {
-        return Err("supervisor requested abort".into());
+    if !sampled {
+        return Ok(());
     }
     if now_ns() > deadline_ns {
         return Err(format!("{what} deadline exceeded"));
@@ -425,6 +428,17 @@ fn check_alive(control: &Control, deadline_ns: u64, what: &str) -> Result<(), St
     if (expected != 0 && parent != expected) || (expected == 0 && parent == 1) {
         return Err("supervisor exited".into());
     }
+    Ok(())
+}
+
+fn wait_spin(
+    control: &Control,
+    deadline_ns: u64,
+    what: &str,
+    checks: &mut u32,
+) -> Result<(), String> {
+    worker_alive(control, deadline_ns, what, checks)?;
+    spin_pause();
     Ok(())
 }
 
@@ -505,6 +519,7 @@ struct Stats {
     send: Histogram,
     receive: Histogram,
     validate: Histogram,
+    payload_check: Histogram,
     latency: Histogram,
     validated_latency: Histogram,
     transport_config: String,
@@ -530,6 +545,7 @@ impl Stats {
             send: Histogram::new(),
             receive: Histogram::new(),
             validate: Histogram::new(),
+            payload_check: Histogram::new(),
             latency: Histogram::new(),
             validated_latency: Histogram::new(),
             transport_config: String::new(),
@@ -566,6 +582,7 @@ impl Stats {
         summary("send", &self.send);
         summary("receive", &self.receive);
         summary("validate", &self.validate);
+        summary("payload_check", &self.payload_check);
         summary("latency", &self.latency);
         summary("validated_latency", &self.validated_latency);
         fs::write(path, out).map_err(|error| format!("write stats: {error}"))?;
@@ -582,6 +599,7 @@ impl Stats {
         section("send", &self.send);
         section("receive", &self.receive);
         section("validate", &self.validate);
+        section("payload_check", &self.payload_check);
         section("latency", &self.latency);
         section("validated_latency", &self.validated_latency);
         fs::write(format!("{path}.samples"), samples)
@@ -1002,6 +1020,16 @@ struct Iceoryx {
     subscriber: Option<DataSubscriber>,
     ack_publisher: Option<DataPublisher>,
     ack_subscriber: Option<DataSubscriber>,
+    geometry: IceoryxGeometry,
+}
+
+/* Data-service values from the opened service and the publisher settings, not
+ * inferred from the mpmc ring formula. */
+struct IceoryxGeometry {
+    loan_capacity: usize,
+    subscriber_slots: usize,
+    pool_slots: usize,
+    initial_slice_bytes: usize,
 }
 
 struct SendMetrics {
@@ -1019,6 +1047,15 @@ impl Iceoryx {
             .map_err(|error| format!("node: {error}"))?;
         let data = create_service(&node, &config.data_name, config.window as usize)?;
         let ack = create_service(&node, &config.ack_name, config.window.max(16) as usize)?;
+        let loan_capacity = (config.window + 1) as usize;
+        let initial_slice_bytes = (config.chunk + HEADER_BYTES as u64) as usize;
+        let static_config = data.static_config();
+        let subscriber_slots = static_config.subscriber_max_buffer_size();
+        let pool_slots = static_config.max_subscribers()
+            * (static_config.subscriber_max_buffer_size()
+                + static_config.subscriber_max_borrowed_samples())
+            + static_config.history_size()
+            + loan_capacity;
         let mut transport = Self {
             _node: node,
             _data: data,
@@ -1027,6 +1064,12 @@ impl Iceoryx {
             subscriber: None,
             ack_publisher: None,
             ack_subscriber: None,
+            geometry: IceoryxGeometry {
+                loan_capacity,
+                subscriber_slots,
+                pool_slots,
+                initial_slice_bytes,
+            },
         };
         if config.producer {
             let publisher = transport
@@ -1066,6 +1109,22 @@ impl Iceoryx {
         Ok(transport)
     }
 
+    fn config_json(&self, config: &Config) -> String {
+        format!(
+            "{{\"service\":\"{}\",\"ack_service\":\"{}\",\"slots\":{},\
+             \"subscriber_slots\":{},\"pool_slots\":{},\
+             \"initial_slice_bytes\":{},\"first_touch\":\"{}\",\
+             \"page_coverage\":\"not_asserted\"}}",
+            escape(&config.data_name),
+            escape(&config.ack_name),
+            self.geometry.loan_capacity,
+            self.geometry.subscriber_slots,
+            self.geometry.pool_slots,
+            self.geometry.initial_slice_bytes,
+            escape(&config.first_touch),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_chunk(
         &self,
@@ -1076,6 +1135,7 @@ impl Iceoryx {
         index: u64,
         hash: u64,
         deadline_ns: u64,
+        checks: &mut u32,
     ) -> Result<SendMetrics, String> {
         let publisher = self
             .publisher
@@ -1085,7 +1145,7 @@ impl Iceoryx {
         let framed = HEADER_BYTES + payload as usize;
         let offset = index * geo.chunk;
         loop {
-            check_alive(control, deadline_ns, "producer send")?;
+            worker_alive(control, deadline_ns, "producer send", checks)?;
             let call_start = now_ns();
             let mut sample = match publisher.loan_slice_uninit(framed) {
                 Ok(sample) => sample,
@@ -1164,17 +1224,22 @@ impl Iceoryx {
             .map_err(|error| format!("receive: {error}"))
     }
 
-    fn send_ack(&self, control: &Control, count: u64, deadline_ns: u64) -> Result<(), String> {
+    fn send_ack(
+        &self,
+        control: &Control,
+        count: u64,
+        deadline_ns: u64,
+        checks: &mut u32,
+    ) -> Result<(), String> {
         let publisher = self
             .ack_publisher
             .as_ref()
             .ok_or_else(|| "ack publisher is not open".to_string())?;
         loop {
-            check_alive(control, deadline_ns, "consumer ack")?;
             let mut sample = match publisher.loan_slice_uninit(8) {
                 Ok(sample) => sample,
                 Err(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans) => {
-                    spin_pause();
+                    wait_spin(control, deadline_ns, "consumer ack", checks)?;
                     continue;
                 }
                 Err(error) => return Err(format!("ack loan: {error}")),
@@ -1187,12 +1252,12 @@ impl Iceoryx {
             match sample.send() {
                 Ok(1) => return Ok(()),
                 Ok(0) => {
-                    spin_pause();
+                    wait_spin(control, deadline_ns, "consumer ack", checks)?;
                     continue;
                 }
                 Ok(other) => return Err(format!("ack reached {other} subscribers")),
                 Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
-                    spin_pause();
+                    wait_spin(control, deadline_ns, "consumer ack", checks)?;
                     continue;
                 }
                 Err(error) => return Err(format!("ack publish: {error}")),
@@ -1231,8 +1296,8 @@ fn poll_acks(
     blocking: bool,
     deadline_ns: &mut u64,
     timeout_ms: u64,
+    checks: &mut u32,
 ) -> Result<(), String> {
-    let mut spin = 0u32;
     loop {
         match transport.poll_ack()? {
             Some(count) => {
@@ -1240,7 +1305,7 @@ fn poll_acks(
                     return Err("zero ack".into());
                 }
                 if count <= *acked {
-                    check_alive(control, *deadline_ns, "producer ack")?;
+                    worker_alive(control, *deadline_ns, "producer ack", checks)?;
                     continue;
                 }
                 if count > sent {
@@ -1260,7 +1325,7 @@ fn poll_acks(
                 if !blocking {
                     return Ok(());
                 }
-                wait_spin(control, *deadline_ns, "producer credit wait", &mut spin)?;
+                wait_spin(control, *deadline_ns, "producer credit wait", checks)?;
             }
         }
     }
@@ -1278,6 +1343,7 @@ fn run_producer(
     let mut sent = 0u64;
     let mut acked = 0u64;
     let mut hash = HASH_OFFSET;
+    let mut checks = 0u32;
     let mut deadline = now_ns() + config.deadline_ms * 1_000_000;
     while sent < geo.count {
         while sent.saturating_sub(acked) >= config.window {
@@ -1289,10 +1355,19 @@ fn run_producer(
                 true,
                 &mut deadline,
                 config.deadline_ms,
+                &mut checks,
             )?;
         }
-        let metrics =
-            transport.send_chunk(control, config, geo, stream_id, sent, hash, deadline)?;
+        let metrics = transport.send_chunk(
+            control,
+            config,
+            geo,
+            stream_id,
+            sent,
+            hash,
+            deadline,
+            &mut checks,
+        )?;
         if metrics.delivered {
             hash = if config.track == "object" {
                 metrics.checksum
@@ -1315,6 +1390,7 @@ fn run_producer(
             false,
             &mut deadline,
             config.deadline_ms,
+            &mut checks,
         )?;
     }
     while acked < geo.count {
@@ -1326,6 +1402,7 @@ fn run_producer(
             true,
             &mut deadline,
             config.deadline_ms,
+            &mut checks,
         )?;
     }
     if measured {
@@ -1346,14 +1423,14 @@ fn run_consumer(
     let mut received = 0u64;
     let mut hash = HASH_OFFSET;
     let mut touch = 0u64;
+    let mut checks = 0u32;
     let mut deadline = now_ns() + config.deadline_ms * 1_000_000;
-    let mut spin = 0u32;
     while received < geo.count {
         let receive_start = now_ns();
         let sample = match transport.receive_chunk()? {
             Some(sample) => sample,
             None => {
-                wait_spin(control, deadline, "consumer receive", &mut spin)?;
+                wait_spin(control, deadline, "consumer receive", &mut checks)?;
                 continue;
             }
         };
@@ -1372,9 +1449,10 @@ fn run_consumer(
             return Err("transport chunk carries a nonzero checksum".into());
         }
         let validate_start = now_ns();
-        let hash_start = now_ns();
         let mut hash_ns = 0;
+        let payload_check_ns;
         if config.track == "object" {
+            let hash_start = now_ns();
             hash = hash_update(
                 hash,
                 &payload[HEADER_BYTES..HEADER_BYTES + header.payload as usize],
@@ -1383,16 +1461,21 @@ fn run_consumer(
             if hash != header.checksum {
                 return Err("cumulative checksum mismatch".into());
             }
-            if !check_payload(
+            let check_start = now_ns();
+            let valid = check_payload(
                 geo.kind,
                 stream_id,
                 header.offset,
                 &payload[HEADER_BYTES..HEADER_BYTES + header.payload as usize],
-            ) {
+            );
+            payload_check_ns = now_ns() - check_start;
+            if !valid {
                 return Err("payload validation failed".into());
             }
         } else {
+            let check_start = now_ns();
             touch ^= touch_payload(&payload[HEADER_BYTES..HEADER_BYTES + header.payload as usize]);
+            payload_check_ns = now_ns() - check_start;
         }
         let validate_end = now_ns();
         let validate_ns = validate_end - validate_start;
@@ -1411,11 +1494,12 @@ fn run_consumer(
         if measured && received + 1 == geo.count {
             stats.done_ns = now_ns();
         }
-        transport.send_ack(control, received + 1, deadline)?;
+        transport.send_ack(control, received + 1, deadline, &mut checks)?;
         if measured {
             stats.receive.add(receive_ns);
             stats.hash.add(hash_ns);
             stats.validate.add(validate_ns);
+            stats.payload_check.add(payload_check_ns);
             stats.received = received + 1;
             stats.payload_bytes += header.payload;
         }
@@ -1442,10 +1526,7 @@ fn run_worker(config: &Config) -> Result<(), String> {
         }
     };
     let mut stats = Stats::new();
-    stats.transport_config = format!(
-        "{{\"service\":\"{}\",\"ack_service\":\"{}\"}}",
-        config.data_name, config.ack_name
-    );
+    stats.transport_config = transport.config_json(config);
     let deadline = now_ns() + config.deadline_ms * 1_000_000;
 
     control.mark_endpoint_ready(config.producer);

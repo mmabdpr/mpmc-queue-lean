@@ -7,19 +7,46 @@ may be distributed under those terms. See `LICENSE` and `NOTICE`.
 
 ```sh
 bazel test -c opt //...
+bazel test -c opt //bench/large_compare/...
 lake build
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
 test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+python3 tools/check_docs.py
+python3 tools/document_reference.py > "${TMPDIR:-/tmp}/mpmc-document.txt"
+grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' "${TMPDIR:-/tmp}/mpmc-document.txt"
+grep -q 'chunked-wire: 0x327cc9a6152af18d' "${TMPDIR:-/tmp}/mpmc-document.txt"
 cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
 cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
+cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
 tools/package_rust.sh
 tools/test_csharp.sh
 tools/verify_cbmc.sh
 ```
 
+The two-process iceoryx2 odd-tail smoke is separate from the Bazel tests:
+
+```sh
+bazel build -c opt //bench/large_compare:large_compare
+cargo build --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+bazel-bin/bench/large_compare/large_compare run \
+  --adapter=iceoryx2 \
+  --iceoryx-binary="$PWD/bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2" \
+  --bytes=1048577 --chunk=1048576 --kind=document \
+  --track=object --reps=1 --warmup=0 --deadline-ms=60000 \
+  --label=odd-tail
+```
+
+- The document reference check must print the aggregate and chunked hashes
+  above. The C, C++, Rust, and C# examples run the same golden vectors at
+  startup.
+- `//bench/large_compare/...` covers the golden selftest, the barrier and
+  synchronized four-stream smokes, and the mpmc
+  exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
+  The macOS job adds the two-process iceoryx2 odd-tail smoke above.
 - The C# check runs the NUnit suite, formatting, and the scoped-span negative
   fixture. `tools/package_smoke.sh` checks the production package separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C

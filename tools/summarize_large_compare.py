@@ -6,6 +6,20 @@
 The summary is derived from per-run wall times. GiB/s is computed from the
 median time, never by averaging per-run GiB/s. Failed measured rows are never
 dropped; they are counted and reported.
+
+Groups include the effective configuration: adapter, payload kind, track,
+object and chunk bytes, credit window, physical slots, prezero, stream count,
+aggregate/component role, and a stable signature of the adapter/server
+configuration. Rows with different broker limits or socket modes are never
+pooled. Four-stream component rows are excluded from the 1P1C table; aggregate
+rows are summarized separately with their makespan.
+
+Paired mpmc-vs-iceoryx2 statistics use matching 1P1C
+kind/track/geometry/window/prezero/rep cells. Physical ring slots are
+adapter-specific (mpmc uses max(2, nextpow2(window + 1)); iceoryx2 may reserve
+a different count) and are reported per adapter, never used to split a pair.
+Rows with different prezero modes are not paired. A bootstrap 95% confidence
+interval of the median delta is reported only with n >= 11 and a fixed seed.
 """
 
 from __future__ import annotations
@@ -13,11 +27,30 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import random
 import statistics
 import sys
 from pathlib import Path
 
 GIB = 1 << 30
+BOOTSTRAP_SEED = 0x4C434F4D50
+BOOTSTRAP_ROUNDS = 10000
+
+# Run-specific endpoint names are unique per attempt (a nonce is appended), so
+# they must not split otherwise identical groups. Server limits, versions,
+# socket modes, and effective buffer sizes are stable and remain in the key.
+VOLATILE_CONFIG_KEYS = {
+    "data_key",
+    "ack_key",
+    "data",
+    "ack",
+    "subject",
+    "ack_subject",
+    "client_id",
+    "data_client_id",
+    "ack_client_id",
+}
+
 FIELDS = [
     "adapter",
     "family",
@@ -29,6 +62,8 @@ FIELDS = [
     "window",
     "slots",
     "prezero",
+    "streams",
+    "aggregate",
     "reps",
     "fails",
     "median_ms",
@@ -41,10 +76,77 @@ FIELDS = [
     "producer_cpu_ms",
     "consumer_cpu_ms",
     "server_cpu_ms",
-    "producer_rss_mib",
-    "consumer_rss_mib",
-    "server_rss_mib",
+    "producer_rss_peak_mib",
+    "consumer_rss_peak_mib",
+    "server_rss_end_mib",
     "payload_bound",
+    "config",
+]
+
+AGGREGATE_FIELDS = [
+    "adapter",
+    "family",
+    "kind",
+    "track",
+    "bytes",
+    "per_stream_bytes",
+    "chunk",
+    "chunks",
+    "window",
+    "slots",
+    "prezero",
+    "streams",
+    "reps",
+    "fails",
+    "makespan_ms",
+    "min_makespan_ms",
+    "max_makespan_ms",
+    "aggregate_gib_s",
+    "config",
+]
+
+COMPONENT_FIELDS = [
+    "adapter",
+    "family",
+    "kind",
+    "track",
+    "bytes",
+    "chunk",
+    "window",
+    "slots",
+    "prezero",
+    "streams",
+    "reps",
+    "fails",
+    "median_ms",
+    "min_ms",
+    "max_ms",
+    "gib_s",
+    "config",
+]
+
+PAIRED_FIELDS = [
+    "kind",
+    "track",
+    "bytes",
+    "chunk",
+    "window",
+    "slots_mpmc",
+    "slots_iceoryx2",
+    "prezero_mpmc",
+    "prezero_iceoryx2",
+    "n",
+    "median_delta_ms",
+    "min_delta_ms",
+    "max_delta_ms",
+    "median_ratio",
+    "min_ratio",
+    "max_ratio",
+    "median_delta_percent",
+    "ci_low_ms",
+    "ci_high_ms",
+    "material",
+    "reason",
 ]
 
 
@@ -62,11 +164,136 @@ def load(path: Path) -> list[dict]:
     return rows
 
 
-def median(values: list[float]) -> float:
-    return float(statistics.median(values)) if values else 0.0
+def median(values: list[float]) -> float | None:
+    return float(statistics.median(values)) if values else None
 
 
-def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
+def median_or_none(values: list[float]) -> float | None:
+    filtered = [value for value in values if value]
+    return median(filtered)
+
+
+def fmt(value: object, digits: int = 3) -> str:
+    if value is None:
+        return "N/A"
+    if isinstance(value, float):
+        return f"{value:.{digits}f}"
+    return str(value)
+
+
+def config_signature(row: dict) -> str:
+    config = row.get("config")
+    if not isinstance(config, dict):
+        return ""
+    stable = {
+        key: value
+        for key, value in config.items()
+        if key not in VOLATILE_CONFIG_KEYS
+    }
+    return json.dumps(stable, sort_keys=True, separators=(",", ":"))
+
+
+def group_key(row: dict) -> tuple:
+    return (
+        row.get("adapter"),
+        row.get("kind"),
+        row.get("track"),
+        row.get("bytes"),
+        row.get("chunk"),
+        row.get("window", 0),
+        row.get("slots", 0),
+        bool(row.get("prezero", False)),
+        int(row.get("streams", 1) or 1),
+        bool(row.get("aggregate", False)),
+        bool(row.get("component", False)),
+        config_signature(row),
+    )
+
+
+def row_role(row: dict) -> str:
+    if bool(row.get("aggregate", False)):
+        return "aggregate"
+    if bool(row.get("component", False)) or int(row.get("streams", 1) or 1) != 1:
+        return "component"
+    return "single"
+
+
+def summarize_group(key: tuple, members: list[dict]) -> dict:
+    passes = [row for row in members if row.get("status") == "pass"]
+    fails = len(members) - len(passes)
+    times = [float(row["completion_ns"]) for row in passes
+             if row.get("completion_ns")]
+    median_ns = median(times)
+    first = members[0] if members else {}
+    producer_cpu = median_or_none(
+        [row.get("producer_cpu_ns", 0) for row in passes])
+    consumer_cpu = median_or_none(
+        [row.get("consumer_cpu_ns", 0) for row in passes])
+    server_cpu = median_or_none(
+        [row.get("server_cpu_ns", 0) for row in passes])
+    producer_rss = median_or_none(
+        [row.get("producer_rss_bytes", 0) for row in passes])
+    consumer_rss = median_or_none(
+        [row.get("consumer_rss_bytes", 0) for row in passes])
+    server_rss = median_or_none(
+        [row.get("server_rss_bytes", 0) for row in passes])
+    row = {
+        "adapter": key[0],
+        "family": first.get("family", ""),
+        "kind": key[1],
+        "track": key[2],
+        "bytes": key[3],
+        "chunk": key[4],
+        "chunks": first.get("chunks", 0),
+        "window": key[5],
+        "slots": key[6],
+        "prezero": key[7],
+        "streams": key[8],
+        "aggregate": key[9],
+        "reps": len(passes),
+        "fails": fails,
+        "median_ms": median_ns / 1e6 if median_ns else None,
+        "min_ms": min(times) / 1e6 if times else None,
+        "max_ms": max(times) / 1e6 if times else None,
+        "gib_s": (
+            key[3] / (median_ns * 1e-9 * GIB)
+            if median_ns and key[3]
+            else None
+        ),
+        "fill_p50_ns": median_or_none(
+            [row.get("fill_p50_ns", 0) for row in passes]
+        ),
+        "validate_p50_ns": median_or_none(
+            [row.get("validate_p50_ns", 0) for row in passes]
+        ),
+        "latency_p50_ns": median_or_none(
+            [row.get("latency_p50_ns", 0) for row in passes]
+        ),
+        "producer_cpu_ms": (
+            producer_cpu / 1e6 if producer_cpu is not None else None
+        ),
+        "consumer_cpu_ms": (
+            consumer_cpu / 1e6 if consumer_cpu is not None else None
+        ),
+        "server_cpu_ms": (
+            server_cpu / 1e6 if server_cpu is not None else None
+        ),
+        "producer_rss_peak_mib": (
+            producer_rss / (1 << 20) if producer_rss is not None else None
+        ),
+        "consumer_rss_peak_mib": (
+            consumer_rss / (1 << 20) if consumer_rss is not None else None
+        ),
+        "server_rss_end_mib": (
+            server_rss / (1 << 20) if server_rss is not None else None
+        ),
+        "payload_bound": "N/A",
+        "config": key[11],
+    }
+    return row
+
+
+def summarize(rows: list[dict]) -> tuple[dict, list[str]]:
     measured = [
         row
         for row in rows
@@ -76,85 +303,33 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
     skips = [row for row in rows if row.get("status") == "skip"]
     groups: dict[tuple, list[dict]] = {}
     for row in measured:
-        key = (
-            row.get("adapter"),
-            row.get("kind"),
-            row.get("track"),
-            row.get("bytes"),
-            row.get("chunk"),
-            row.get("window", 0),
-            row.get("slots", 0),
-            bool(row.get("prezero", False)),
-        )
-        groups.setdefault(key, []).append(row)
+        groups.setdefault(group_key(row), []).append(row)
 
-    summary = []
-    errors = []
-    for key, members in sorted(groups.items()):
-        passes = [row for row in members if row.get("status") == "pass"]
-        fails = len(members) - len(passes)
-        if fails:
+    single: list[dict] = []
+    aggregate: list[dict] = []
+    component: list[dict] = []
+    errors: list[str] = []
+    for key, members in sorted(groups.items(), key=lambda item: str(item[0])):
+        role = row_role(members[0])
+        summary = summarize_group(key, members)
+        if summary["fails"]:
             errors.append(
-                f"{key[0]} {key[1]} {key[2]} {key[3]}B/{key[4]}B: "
-                f"{fails} failed measured run(s)"
+                f"{key[0]} {key[1]} {key[2]} {key[3]}B/{key[4]}B "
+                f"streams={key[8]} role={role}: "
+                f"{summary['fails']} failed measured run(s)"
             )
-        if not passes:
-            continue
-        times = [row["completion_ns"] for row in passes]
-        median_ns = median(times)
-        first = passes[0]
-        summary.append(
-            {
-                "adapter": key[0],
-                "family": first.get("family", ""),
-                "kind": key[1],
-                "track": key[2],
-                "bytes": key[3],
-                "chunk": key[4],
-                "chunks": first.get("chunks", 0),
-                "window": key[5],
-                "slots": key[6],
-                "prezero": key[7],
-                "reps": len(passes),
-                "fails": fails,
-                "median_ms": median_ns / 1e6,
-                "min_ms": min(times) / 1e6,
-                "max_ms": max(times) / 1e6,
-                "gib_s": key[3] / (median_ns * 1e-9 * GIB) if median_ns else 0.0,
-                "fill_p50_ns": median([row.get("fill_p50_ns", 0) for row in passes]),
-                "validate_p50_ns": median(
-                    [row.get("validate_p50_ns", 0) for row in passes]
-                ),
-                "latency_p50_ns": median(
-                    [row.get("latency_p50_ns", 0) for row in passes]
-                ),
-                "producer_cpu_ms": median(
-                    [row.get("producer_cpu_ns", 0) for row in passes]
-                )
-                / 1e6,
-                "consumer_cpu_ms": median(
-                    [row.get("consumer_cpu_ns", 0) for row in passes]
-                )
-                / 1e6,
-                "server_cpu_ms": median(
-                    [row.get("server_cpu_ns", 0) for row in passes]
-                )
-                / 1e6,
-                "producer_rss_mib": median(
-                    [row.get("producer_rss_bytes", 0) for row in passes]
-                )
-                / (1 << 20),
-                "consumer_rss_mib": median(
-                    [row.get("consumer_rss_bytes", 0) for row in passes]
-                )
-                / (1 << 20),
-                "server_rss_mib": median(
-                    [row.get("server_rss_bytes", 0) for row in passes]
-                )
-                / (1 << 20),
-                "payload_bound": "n/a",
-            }
-        )
+        if role == "aggregate":
+            summary["aggregate_gib_s"] = summary["gib_s"]
+            summary["makespan_ms"] = summary["median_ms"]
+            summary["min_makespan_ms"] = summary["min_ms"]
+            summary["max_makespan_ms"] = summary["max_ms"]
+            summary["per_stream_bytes"] = members[0].get("per_stream_bytes",
+                                                         key[3] // 4)
+            aggregate.append(summary)
+        elif role == "component":
+            component.append(summary)
+        else:
+            single.append(summary)
 
     transport = {
         (
@@ -165,11 +340,12 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
             row["window"],
             row["slots"],
             row["prezero"],
+            row["config"],
         ): row["gib_s"]
-        for row in summary
+        for row in single
         if row["track"] == "transport"
     }
-    for row in summary:
+    for row in single:
         if row["track"] != "object":
             continue
         base = transport.get(
@@ -181,94 +357,566 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
                 row["window"],
                 row["slots"],
                 row["prezero"],
+                row["config"],
             )
         )
         if not base or not row["fill_p50_ns"] or not row["validate_p50_ns"]:
+            row["payload_bound"] = "N/A"
             continue
         fill_rate = row["chunk"] / (row["fill_p50_ns"] * 1e-9 * GIB)
         validate_rate = row["chunk"] / (row["validate_p50_ns"] * 1e-9 * GIB)
         row["payload_bound"] = (
             "yes" if min(fill_rate, validate_rate) < 3.0 * base else "no"
         )
+
     for row in failures:
         if row.get("warmup"):
             errors.append(
                 f"{row.get('adapter')} {row.get('kind')} {row.get('track')} "
                 f"warmup failed: {row.get('error', 'failed')}"
             )
-    if skips:
-        errors.append(f"{len(skips)} row(s) skipped; see results.jsonl")
-    return summary, errors
+    return {
+        "single": single,
+        "aggregate": aggregate,
+        "component": component,
+        "errors": errors,
+        "failures": failures,
+        "skips": skips,
+    }, errors
 
 
-def write_csv(path: Path, summary: list[dict]) -> None:
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        for row in summary:
-            writer.writerow({field: row[field] for field in FIELDS})
+def pair_rows(rows: list[dict]) -> list[dict]:
+    """Paired mpmc-vs-iceoryx2 1P1C statistics."""
+    cells: dict[tuple, dict[str, list[dict]]] = {}
+    for row in rows:
+        if row.get("warmup") or row.get("status") != "pass":
+            continue
+        if row_role(row) != "single":
+            continue
+        if row.get("adapter") not in ("mpmc", "iceoryx2"):
+            continue
+        # The physical ring capacity is adapter-specific: mpmc uses
+        # max(2, nextpow2(window + 1)) slots while iceoryx2 may reserve a
+        # different number. It is not a comparable cell attribute and must not
+        # be part of the pairing key.
+        key = (
+            row.get("kind"),
+            row.get("track"),
+            row.get("bytes"),
+            row.get("chunk"),
+            row.get("window", 0),
+            bool(row.get("prezero", False)),
+            row.get("rep", 0),
+        )
+        cells.setdefault(key, {}).setdefault(row["adapter"], []).append(row)
+
+    output = []
+    for key, adapters in sorted(cells.items(), key=lambda item: str(item[0])):
+        mpmc_rows = adapters.get("mpmc", [])
+        iceoryx_rows = adapters.get("iceoryx2", [])
+        if len(mpmc_rows) != 1 or len(iceoryx_rows) != 1:
+            continue
+        mpmc = mpmc_rows[0]
+        iceoryx = iceoryx_rows[0]
+        # The key already carries prezero; this is a defensive check so a
+        # future key change cannot silently mix the matched-zero control with
+        # an unmatched run.
+        if (bool(mpmc.get("prezero", False))
+                != bool(iceoryx.get("prezero", False))):
+            continue
+        mpmc_ms = float(mpmc["completion_ns"]) / 1e6
+        iceoryx_ms = float(iceoryx["completion_ns"]) / 1e6
+        if mpmc_ms <= 0 or iceoryx_ms <= 0:
+            continue
+        output.append(
+            {
+                "kind": key[0],
+                "track": key[1],
+                "bytes": key[2],
+                "chunk": key[3],
+                "window": key[4],
+                "prezero": key[5],
+                "rep": key[6],
+                "slots_mpmc": mpmc.get("slots", 0),
+                "slots_iceoryx2": iceoryx.get("slots", 0),
+                "prezero_mpmc": bool(mpmc.get("prezero", False)),
+                "prezero_iceoryx2": bool(iceoryx.get("prezero", False)),
+                "delta_ms": mpmc_ms - iceoryx_ms,
+                "ratio": mpmc_ms / iceoryx_ms,
+                "mpmc_ms": mpmc_ms,
+                "iceoryx_ms": iceoryx_ms,
+            }
+        )
+    return output
 
 
-def write_markdown(path: Path, summary: list[dict], errors: list[str]) -> None:
-    columns = [
-        "adapter",
-        "kind",
-        "track",
-        "bytes",
-        "chunk",
-        "window",
-        "prezero",
-        "reps",
-        "fails",
-        "median_ms",
-        "gib_s",
-        "server_cpu_ms",
-        "server_rss_mib",
+def bootstrap_ci(values: list[float]) -> tuple[float, float] | None:
+    if len(values) < 11:
+        return None
+    rng = random.Random(BOOTSTRAP_SEED)
+    medians = []
+    count = len(values)
+    for _ in range(BOOTSTRAP_ROUNDS):
+        sample = [values[rng.randrange(count)] for _ in range(count)]
+        medians.append(statistics.median(sample))
+    medians.sort()
+    low_index = int(0.025 * (len(medians) - 1))
+    high_index = int(0.975 * (len(medians) - 1))
+    return medians[low_index], medians[high_index]
+
+
+def paired_summary(pairs: list[dict]) -> list[dict]:
+    groups: dict[tuple, list[dict]] = {}
+    for pair in pairs:
+        groups.setdefault(
+            (
+                pair["kind"],
+                pair["track"],
+                pair["bytes"],
+                pair["chunk"],
+                pair["window"],
+                pair["prezero"],
+            ),
+            [],
+        ).append(pair)
+    output = []
+    for key, members in sorted(groups.items(), key=lambda item: str(item[0])):
+        deltas = [member["delta_ms"] for member in members]
+        ratios = [member["ratio"] for member in members]
+        n = len(members)
+        median_delta = median(deltas)
+        median_iceoryx = median([member["iceoryx_ms"] for member in members])
+        median_percent = (
+            (median_delta / median_iceoryx * 100.0)
+            if median_delta is not None and median_iceoryx
+            else None
+        )
+        interval = bootstrap_ci(deltas)
+        ci_low = interval[0] if interval else None
+        ci_high = interval[1] if interval else None
+        material = "no"
+        if n < 11:
+            reason = "n<11: no bootstrap CI"
+        elif interval is None:
+            reason = "no bootstrap CI"
+        elif ci_low is not None and ci_high is not None and (
+            ci_low <= 0.0 <= ci_high
+        ):
+            reason = "95% CI of the median delta includes zero"
+        elif median_percent is None or abs(median_percent) < 2.0:
+            reason = "median difference is below the 2% materiality threshold"
+        else:
+            material = "yes"
+            reason = "median >=2% and 95% CI excludes zero"
+        prezero_mpmc = members[0]["prezero_mpmc"]
+        prezero_iceoryx = members[0]["prezero_iceoryx2"]
+        if any(member["prezero_mpmc"] != prezero_mpmc
+               or member["prezero_iceoryx2"] != prezero_iceoryx
+               for member in members):
+            prezero_mpmc = "mixed"
+            prezero_iceoryx = "mixed"
+        slots_mpmc = members[0]["slots_mpmc"]
+        slots_iceoryx = members[0]["slots_iceoryx2"]
+        if any(member["slots_mpmc"] != slots_mpmc
+               or member["slots_iceoryx2"] != slots_iceoryx
+               for member in members):
+            slots_mpmc = "mixed"
+            slots_iceoryx = "mixed"
+        output.append(
+            {
+                "kind": key[0],
+                "track": key[1],
+                "bytes": key[2],
+                "chunk": key[3],
+                "window": key[4],
+                "slots_mpmc": slots_mpmc,
+                "slots_iceoryx2": slots_iceoryx,
+                "prezero_mpmc": prezero_mpmc,
+                "prezero_iceoryx2": prezero_iceoryx,
+                "n": n,
+                "median_delta_ms": median_delta,
+                "min_delta_ms": min(deltas),
+                "max_delta_ms": max(deltas),
+                "median_ratio": median(ratios),
+                "min_ratio": min(ratios),
+                "max_ratio": max(ratios),
+                "median_delta_percent": median_percent,
+                "ci_low_ms": ci_low,
+                "ci_high_ms": ci_high,
+                "material": material,
+                "reason": reason,
+            }
+        )
+    return output
+
+
+def plan_key(row: dict) -> tuple:
+    return (
+        row.get("adapter"),
+        row.get("kind"),
+        row.get("track"),
+        row.get("bytes"),
+        row.get("chunk"),
+        row.get("rep", 0),
+        int(row.get("streams", 1) or 1),
+    )
+
+
+def result_plan_key(row: dict) -> tuple | None:
+    streams = int(row.get("streams", 1) or 1)
+    if streams == 1:
+        if row_role(row) != "single":
+            return None
+        bytes_ = row.get("bytes")
+    else:
+        # A four-stream plan cell is keyed by one object; its aggregate row
+        # carries four objects and its component rows are not cells.
+        if not row.get("aggregate", False):
+            return None
+        bytes_ = row.get("per_stream_bytes", row.get("bytes"))
+    return (
+        row.get("adapter"),
+        row.get("kind"),
+        row.get("track"),
+        bytes_,
+        row.get("chunk"),
+        row.get("rep", 0),
+        streams,
+    )
+
+
+def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
+    measured = [
+        row
+        for row in rows
+        if not row.get("warmup") and row.get("status") != "skip"
     ]
+    planned = {plan_key(row): row for row in plan_rows}
+    seen: dict[tuple, list[dict]] = {}
+    for row in measured:
+        key = result_plan_key(row)
+        if key is not None:
+            seen.setdefault(key, []).append(row)
+    missing = []
+    mismatched = []
+    for key, plan in planned.items():
+        if plan.get("status") == "skip":
+            continue
+        if key not in seen:
+            missing.append(plan)
+            continue
+        expected = plan.get("status")
+        actual = (
+            "pass"
+            if any(row.get("status") == "pass" for row in seen[key])
+            else "fail"
+        )
+        if expected in ("pass", "fail") and expected != actual:
+            mismatched.append((plan, actual))
+    unplanned = [
+        values[0] for key, values in seen.items() if key not in planned
+    ]
+    skipped = [plan for plan in plan_rows if plan.get("status") == "skip"]
+    return {
+        "missing": missing,
+        "mismatched": mismatched,
+        "unplanned": unplanned,
+        "planned": plan_rows,
+        "skipped": skipped,
+    }
+
+
+def write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames,
+                                extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({field: fmt(row.get(field)) for field in fieldnames})
+
+
+def markdown_table(handle, columns: list[str], rows: list[dict]) -> None:
+    handle.write("| " + " | ".join(columns) + " |\n")
+    handle.write("|" + "---|" * len(columns) + "\n")
+    for row in rows:
+        values = []
+        for column in columns:
+            value = fmt(row.get(column))
+            values.append(str(value).replace("|", "\\|"))
+        handle.write("| " + " | ".join(values) + " |\n")
+
+
+def write_markdown(
+    path: Path,
+    summary: dict,
+    paired: list[dict],
+    reconciliation: dict | None,
+) -> None:
+    single = summary["single"]
+    aggregate = summary["aggregate"]
+    component = summary["component"]
+    errors = summary["errors"]
     with path.open("w", encoding="utf-8") as handle:
         handle.write("# Large-object comparison summary\n\n")
         handle.write(
-            "GiB/s is derived from the median completion time. "
-            "Failed measured runs are counted, never dropped.\n\n"
+            "GiB/s is derived from the median completion time, never by "
+            "averaging per-run GiB/s. Failed measured runs are counted and "
+            "kept; a failed row is never replaced. `N/A` means the harness "
+            "did not report that metric, not zero.\n\n"
         )
-        handle.write("| " + " | ".join(columns) + " |\n")
-        handle.write("|" + "---|" * len(columns) + "\n")
-        for row in summary:
-            values = []
-            for column in columns:
-                value = row[column]
-                if isinstance(value, float):
-                    value = f"{value:.3f}"
-                values.append(str(value))
-            handle.write("| " + " | ".join(values) + " |\n")
+        handle.write(
+            "RSS: `producer_rss_peak_mib` and `consumer_rss_peak_mib` are "
+            "lifetime high-water marks (`ru_maxrss`). "
+            "`server_rss_end_mib` is a broker sample taken at the end of the "
+            "run (macOS `phys_footprint`; Linux `VmHWM`, itself a high-water "
+            "mark). They are different estimators and are named separately.\n\n"
+        )
+        handle.write("## 1P1C single-stream\n\n")
+        if single:
+            markdown_table(
+                handle,
+                [
+                    "adapter", "kind", "track", "bytes", "chunk", "window",
+                    "slots", "prezero", "reps", "fails", "median_ms", "gib_s",
+                    "server_cpu_ms", "server_rss_end_mib", "payload_bound",
+                    "config",
+                ],
+                single,
+            )
+        else:
+            handle.write("No single-stream measured rows.\n")
+        handle.write("\n## Four independent streams (aggregate)\n\n")
+        handle.write(
+            "Each row is four independent 1P1C streams started behind one "
+            "barrier. `makespan_ms = max(finished_ns) - min(started_ns)`; "
+            "`bytes` is four objects and `aggregate_gib_s` uses that "
+            "makespan. Component rows below are not a ranking.\n\n"
+        )
+        if aggregate:
+            markdown_table(
+                handle,
+                [
+                    "adapter", "kind", "track", "bytes", "chunk", "window",
+                    "slots", "prezero", "reps", "fails", "makespan_ms",
+                    "aggregate_gib_s", "config",
+                ],
+                aggregate,
+            )
+        else:
+            handle.write("No four-stream aggregate rows.\n")
+        handle.write("\n## Four-stream per-stream components (not for ranking)\n\n")
+        if component:
+            markdown_table(
+                handle,
+                [
+                    "adapter", "kind", "track", "bytes", "chunk", "window",
+                    "slots", "streams", "reps", "fails", "median_ms", "gib_s",
+                    "config",
+                ],
+                component,
+            )
+        else:
+            handle.write("No four-stream component rows.\n")
+        handle.write("\n## Paired mpmc vs iceoryx2 (1P1C)\n\n")
+        handle.write(
+            "Delta is `mpmc_ms - iceoryx2_ms` (negative means mpmc finished "
+            "sooner); ratio is `mpmc_ms / iceoryx2_ms` (below 1 means mpmc "
+            "faster). Pairs match kind/track/bytes/chunk/window/prezero/rep; "
+            "physical ring slots are adapter-specific and are reported "
+            "separately, never used to split a comparable cell. A bootstrap "
+            "95% interval of the median delta is shown only with n >= 11 and "
+            "a fixed seed. `material` is `yes` only when the median differs "
+            "by at least 2% and the interval excludes zero; otherwise the row "
+            "is provisional, not material.\n\n"
+        )
+        if paired:
+            markdown_table(
+                handle,
+                [
+                    "kind", "track", "bytes", "chunk", "window",
+                    "slots_mpmc", "slots_iceoryx2", "n", "median_delta_ms",
+                    "median_ratio", "median_delta_percent", "ci_low_ms",
+                    "ci_high_ms", "material", "reason",
+                ],
+                paired,
+            )
+        else:
+            handle.write("No matching paired cells.\n")
+        if reconciliation is not None:
+            handle.write("\n## Plan reconciliation\n\n")
+            handle.write(
+                f"Planned cells: {len(reconciliation['planned'])}; "
+                f"skipped: {len(reconciliation['skipped'])}; "
+                f"missing: {len(reconciliation['missing'])}; "
+                f"status mismatches: {len(reconciliation['mismatched'])}; "
+                f"unplanned measured rows: "
+                f"{len(reconciliation['unplanned'])}.\n\n"
+            )
+            for plan in reconciliation["missing"]:
+                handle.write(
+                    f"- missing: {plan.get('cell_id', plan_key(plan))}\n"
+                )
+            for plan, actual in reconciliation["mismatched"]:
+                handle.write(
+                    f"- plan/result mismatch: "
+                    f"{plan.get('cell_id', plan_key(plan))}: "
+                    f"plan={plan.get('status')} result={actual}\n"
+                )
+            for row in reconciliation["unplanned"]:
+                handle.write(
+                    f"- unplanned measured row: "
+                    f"{row.get('run_id', result_plan_key(row))}\n"
+                )
+            skipped_reasons: dict[str, int] = {}
+            for plan in reconciliation["skipped"]:
+                reason = str(plan.get("reason", "skipped"))
+                skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+            for reason, count in sorted(skipped_reasons.items()):
+                handle.write(f"- skipped {count} cell(s): {reason}\n")
         if errors:
             handle.write("\n## Failures and skips\n\n")
             for error in errors:
                 handle.write(f"- {error}\n")
 
 
+def summarizer_selftest() -> int:
+    """Regression check for the paired-cell key.
+
+    mpmc and iceoryx2 reserve different physical slot counts for the same
+    credit window. The pair must still form, and a cell whose two rows carry
+    different prezero modes must not pair.
+    """
+    rows: list[dict] = []
+
+    def add(adapter: str, slots: int, prezero: bool, rep: int, ms: float,
+            window: int = 2) -> None:
+        rows.append(
+            {
+                "adapter": adapter,
+                "family": "shared-memory",
+                "kind": "document",
+                "track": "object",
+                "bytes": 8388608,
+                "chunk": 1048576,
+                "chunks": 8,
+                "window": window,
+                "slots": slots,
+                "prezero": prezero,
+                "rep": rep,
+                "warmup": False,
+                "status": "pass",
+                "completion_ns": int(ms * 1e6),
+                "config": {"adapter_specific": adapter},
+            }
+        )
+
+    for rep in range(12):
+        add("mpmc", 4, False, rep, 100.0 + rep * 0.1)
+        add("iceoryx2", 3, False, rep, 110.0 + rep * 0.1)
+    for rep in range(12):
+        add("mpmc", 4, True, rep, 300.0, window=4)
+        add("iceoryx2", 3, False, rep, 310.0, window=4)
+
+    pairs = pair_rows(rows)
+    stats = paired_summary(pairs)
+    if len(pairs) != 12:
+        print(f"selftest: expected 12 pairs, got {len(pairs)}", file=sys.stderr)
+        return 1
+    if len(stats) != 1:
+        print(f"selftest: expected 1 paired group, got {len(stats)}",
+              file=sys.stderr)
+        return 1
+    group = stats[0]
+    if (group["n"] != 12 or group["slots_mpmc"] != 4
+            or group["slots_iceoryx2"] != 3):
+        print(f"selftest: wrong paired group: {group}", file=sys.stderr)
+        return 1
+    if group["prezero_mpmc"] is not False:
+        print("selftest: paired group mixed prezero modes", file=sys.stderr)
+        return 1
+    if group["ci_low_ms"] is None or group["ci_high_ms"] is None:
+        print("selftest: n=12 did not produce a bootstrap CI", file=sys.stderr)
+        return 1
+    print(
+        "summarizer selftest: ok; paired group n=12 with slots 4 vs 3, "
+        "prezero-mismatch cell excluded"
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("jsonl", type=Path)
+    parser.add_argument("jsonl", type=Path, nargs="?")
     parser.add_argument("--csv", type=Path, default=None)
     parser.add_argument("--md", type=Path, default=None)
+    parser.add_argument("--paired-csv", type=Path, default=None)
+    parser.add_argument("--plan", type=Path, default=None)
+    parser.add_argument("--selftest", action="store_true",
+                        help="run the paired-cell regression check and exit")
     args = parser.parse_args()
+    if args.selftest:
+        return summarizer_selftest()
+    if args.jsonl is None:
+        parser.error("jsonl is required unless --selftest is used")
     rows = load(args.jsonl)
+
+    plan_path = args.plan
+    if plan_path is None:
+        candidate = args.jsonl.parent / "plan.jsonl"
+        if candidate.exists():
+            plan_path = candidate
+    plan_rows = load(plan_path) if plan_path is not None else None
+
     summary, errors = summarize(rows)
+    paired = paired_summary(pair_rows(rows))
+    reconciliation = (
+        reconcile_plan(rows, plan_rows) if plan_rows is not None else None
+    )
+    if reconciliation is not None:
+        for plan in reconciliation["missing"]:
+            errors.append(
+                f"missing planned cell: {plan.get('cell_id', plan_key(plan))}"
+            )
+        for plan, actual in reconciliation["mismatched"]:
+            errors.append(
+                f"plan/result mismatch: "
+                f"{plan.get('cell_id', plan_key(plan))}: "
+                f"plan={plan.get('status')} result={actual}"
+            )
+        if reconciliation["unplanned"]:
+            errors.append(
+                f"{len(reconciliation['unplanned'])} measured row(s) have no "
+                "plan entry"
+            )
+        skipped_count = len(reconciliation["skipped"])
+        if skipped_count:
+            errors.append(f"{skipped_count} planned cell(s) skipped")
+    elif summary["skips"]:
+        errors.append(f"{len(summary['skips'])} row(s) skipped")
+
     if args.csv:
-        write_csv(args.csv, summary)
+        write_csv(args.csv, FIELDS, summary["single"])
+        aggregate_csv = args.csv.with_name("summary-four-stream.csv")
+        write_csv(aggregate_csv, AGGREGATE_FIELDS, summary["aggregate"])
+        component_csv = args.csv.with_name("summary-four-stream-components.csv")
+        write_csv(component_csv, COMPONENT_FIELDS, summary["component"])
+    paired_path = args.paired_csv
+    if paired_path is None and args.md is not None:
+        paired_path = args.md.parent / "paired.csv"
+    if paired_path is not None:
+        write_csv(paired_path, PAIRED_FIELDS, paired)
     if args.md:
-        write_markdown(args.md, summary, errors)
-    if not summary:
-        print("no passing measured rows", file=sys.stderr)
-        return 1
+        write_markdown(args.md, summary, paired, reconciliation)
     if not args.csv and not args.md:
         writer = csv.DictWriter(sys.stdout, fieldnames=FIELDS)
         writer.writeheader()
-        for row in summary:
-            writer.writerow({field: row[field] for field in FIELDS})
+        for row in summary["single"]:
+            writer.writerow({field: fmt(row.get(field)) for field in FIELDS})
     for error in errors:
         print(error, file=sys.stderr)
+    if not summary["single"] and not summary["aggregate"]:
+        print("no passing measured rows", file=sys.stderr)
+        return 1
     return 1 if errors else 0
 
 

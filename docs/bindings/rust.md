@@ -162,8 +162,11 @@ hides raw tickets: it calls `try_reserve`, then `publish`, and the guard calls
 `cancel` on unwind.
 
 `Message` is move-only, dereferences to `[u8]`, and reads in place. Dropping it
-calls C `release`. There is no `recv_with` callback; `to_vec()` is the copy-out
-option. A defensive bad descriptor returns `Corrupt` and leaks the popped slot.
+calls C `release`, but `Drop` cannot return the status: a failed recycle leaks
+the slot for that generation and is not reported. Use the C or C++ API when a
+failed release must fail the caller. There is no `recv_with` callback;
+`to_vec()` is the copy-out option. A defensive bad descriptor returns
+`Corrupt` and leaks the popped slot.
 
 ## Lifetime and concurrency
 

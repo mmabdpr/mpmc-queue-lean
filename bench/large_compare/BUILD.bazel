@@ -19,8 +19,9 @@ cc_library(
 )
 
 # The Rust release profile uses LTO; the C++ harness is built with -O3 only.
-# That asymmetry errs against mpmc and keeps the GCC 13 CI build working
-# (GCC does not accept Clang's -flto=thin). Do not describe this as LTO parity.
+# The direction of that asymmetry is unmeasured, and the split keeps the GCC 13
+# CI build working (GCC does not accept Clang's -flto=thin). Do not describe
+# this as LTO parity.
 cc_binary(
     name = "large_compare",
     srcs = ["main.cpp"],
@@ -37,6 +38,31 @@ cc_test(
     linkopts = LINKOPTS,
     size = "small",
     timeout = "moderate",
+    deps = [":large_compare_lib"],
+)
+
+cc_test(
+    name = "large_compare_barrier_smoke",
+    srcs = ["main.cpp"],
+    args = ["barrier-smoke"],
+    copts = COPTS + ["-O3"],
+    linkopts = LINKOPTS,
+    size = "small",
+    timeout = "short",
+    deps = [":large_compare_lib"],
+)
+
+# End-to-end four-stream MPMC smoke: one shared barrier file, one supplied
+# stream id, four supervisors, and four JSONL rows checked for a shared start.
+cc_test(
+    name = "large_compare_four_stream_smoke",
+    srcs = ["main.cpp"],
+    args = ["stream-smoke"],
+    copts = COPTS + ["-O3"],
+    linkopts = LINKOPTS,
+    size = "small",
+    timeout = "short",
+    tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
 )
 

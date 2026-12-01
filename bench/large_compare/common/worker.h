@@ -41,21 +41,29 @@ struct worker_result {
   histogram send_ns;
   histogram receive_ns;
   histogram validate_ns;
+  histogram payload_check_ns;
   histogram latency_ns;
   histogram validated_latency_ns;
   std::string error;
 };
 
+/*
+ * Liveness sampling cadence, matched with the Rust adapter: abort is checked on
+ * every call, while the clock and getppid syscalls run every 256th call. Both
+ * measured send loops make one sampled check per chunk, so neither side pays a
+ * syscall per chunk on its own. At the runner's deadlines this still notices a
+ * killed supervisor or an expired deadline well before the transfer deadline.
+ */
+inline constexpr std::uint64_t kLivenessCheckInterval = 256;
+
 inline bool worker_alive(control_region &control, std::uint64_t deadline_ns,
-                         std::string &error) {
+                         std::uint64_t &checks, std::string &error) {
+  const bool sampled = (checks++ & (kLivenessCheckInterval - 1)) == 0;
   if (control.abort_requested()) {
     error = "supervisor requested abort";
     return false;
   }
-  /* The clock and parent check are syscalls; check them periodically rather
-   * than on every shared-memory spin. Abort is still checked every time. */
-  static thread_local std::uint64_t checks = 0;
-  if ((checks++ & 0xffu) != 0) {
+  if (!sampled) {
     return true;
   }
   if (now_ns() > deadline_ns) {
@@ -73,14 +81,59 @@ inline bool worker_alive(control_region &control, std::uint64_t deadline_ns,
 
 inline bool wait_for_start(control_region &control, std::uint64_t deadline_ns,
                            std::string &error) {
+  std::uint64_t checks = 0;
   while (!control.started()) {
-    if (!worker_alive(control, deadline_ns, error)) {
+    if (!worker_alive(control, deadline_ns, checks, error)) {
       return false;
     }
     spin_pause();
   }
   return true;
 }
+
+/* One fill callback per producer stream, updated per chunk. Capturing only a
+ * pointer keeps it inside std::function's small-object buffer, so the measured
+ * send path allocates nothing. */
+struct producer_fill_context {
+  const worker_config *config = nullptr;
+  control_region *control = nullptr;
+  const geometry *geo = nullptr;
+  std::uint64_t stream_id = 0;
+  frame_header *header = nullptr;
+  std::uint64_t published_index = 0;
+  std::uint64_t hash = kHashOffset;
+  bool ok = true;
+  std::uint64_t fill_ns = 0;
+  std::uint64_t hash_ns = 0;
+
+  void begin(frame_header &next, std::uint64_t index) {
+    header = &next;
+    published_index = index;
+    ok = true;
+    fill_ns = 0;
+    hash_ns = 0;
+  }
+
+  void operator()(std::uint8_t *destination, std::uint64_t length) {
+    if (config->prezero && config->adapter == "mpmc") {
+      std::memset(destination, 0, static_cast<std::size_t>(length));
+    }
+    const std::uint64_t fill_started = now_ns();
+    ok = fill_payload(geo->kind, stream_id, header->offset, destination,
+                      length);
+    const std::uint64_t fill_done = now_ns();
+    if (config->track == "object") {
+      hash = hash_update(hash, destination, length);
+      header->checksum = hash;
+    }
+    const std::uint64_t hash_done = now_ns();
+    /* The timestamp is visible before the publish/first socket write. */
+    control_store(control->published_slot(published_index), hash_done,
+                  __ATOMIC_RELEASE);
+    fill_ns = fill_done - fill_started;
+    hash_ns = hash_done - fill_done;
+  }
+};
 
 inline bool run_producer_stream(transport &channel, control_region &control,
                                 const worker_config &config,
@@ -90,8 +143,18 @@ inline bool run_producer_stream(transport &channel, control_region &control,
   const std::uint64_t window = config.window;
   std::uint64_t sent = 0;
   std::uint64_t acked = 0;
-  std::uint64_t hash = kHashOffset;
+  std::uint64_t checks = 0;
   std::uint64_t deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
+
+  producer_fill_context fill_context;
+  fill_context.config = &config;
+  fill_context.control = &control;
+  fill_context.geo = &geo;
+  fill_context.stream_id = stream_id;
+  const fill_fn fill = [&fill_context](std::uint8_t *destination,
+                                       std::uint64_t length) {
+    fill_context(destination, length);
+  };
 
   const auto poll_acks = [&](bool blocking) -> bool {
     for (;;) {
@@ -107,7 +170,7 @@ inline bool run_producer_stream(transport &channel, control_region &control,
         }
         if (count <= acked) {
           /* A duplicate is harmless, but it must not bypass liveness. */
-          if (!worker_alive(control, deadline, error)) {
+          if (!worker_alive(control, deadline, checks, error)) {
             return false;
           }
           continue;
@@ -133,7 +196,7 @@ inline bool run_producer_stream(transport &channel, control_region &control,
       if (!blocking) {
         return true;
       }
-      if (!worker_alive(control, deadline, error)) {
+      if (!worker_alive(control, deadline, checks, error)) {
         return false;
       }
       spin_pause();
@@ -145,6 +208,12 @@ inline bool run_producer_stream(transport &channel, control_region &control,
       if (!poll_acks(true)) {
         return false;
       }
+    }
+
+    /* Matched with the Rust adapter: sampled liveness outside the measured
+     * send interval, once per chunk attempt. */
+    if (!worker_alive(control, deadline, checks, error)) {
+      return false;
     }
 
     const std::uint64_t payload_len =
@@ -160,28 +229,7 @@ inline bool run_producer_stream(transport &channel, control_region &control,
     header.flags =
         sent + 1 == geo.chunk_count ? static_cast<std::uint16_t>(kFlagLast) : 0;
     header.checksum = 0;
-
-    bool fill_ok = true;
-    std::uint64_t fill_ns = 0;
-    std::uint64_t hash_ns = 0;
-    const fill_fn fill = [&](std::uint8_t *destination, std::uint64_t length) {
-      if (config.prezero && config.adapter == "mpmc") {
-        std::memset(destination, 0, static_cast<std::size_t>(length));
-      }
-      const std::uint64_t fill_started = now_ns();
-      fill_ok = fill_payload(geo.kind, stream_id, header.offset, destination,
-                             length);
-      const std::uint64_t fill_done = now_ns();
-      if (config.track == "object") {
-        hash = hash_update(hash, destination, length);
-        header.checksum = hash;
-      }
-      const std::uint64_t hash_done = now_ns();
-      /* The timestamp is visible before the publish/first socket write. */
-      control_store(control.published_slot(sent), hash_done, __ATOMIC_RELEASE);
-      fill_ns = fill_done - fill_started;
-      hash_ns = hash_done - fill_done;
-    };
+    fill_context.begin(header, sent);
 
     const std::uint64_t send_started = now_ns();
     const int rc = channel.send(header, payload_len, fill, deadline, error);
@@ -189,13 +237,13 @@ inline bool run_producer_stream(transport &channel, control_region &control,
     if (rc < 0) {
       return false;
     }
-    if (!fill_ok) {
+    if (!fill_context.ok) {
       error = "payload fill rejected the chunk geometry";
       return false;
     }
     if (rc == 0) {
       /* No slot: the callback was not called, so no state was committed. */
-      if (!worker_alive(control, deadline, error)) {
+      if (!worker_alive(control, deadline, checks, error)) {
         return false;
       }
       if (!poll_acks(false)) {
@@ -205,9 +253,10 @@ inline bool run_producer_stream(transport &channel, control_region &control,
       continue;
     }
     if (measured) {
-      result.fill_ns.add(fill_ns);
-      result.hash_ns.add(hash_ns);
-      const std::uint64_t overhead = fill_ns + hash_ns;
+      result.fill_ns.add(fill_context.fill_ns);
+      result.hash_ns.add(fill_context.hash_ns);
+      const std::uint64_t overhead =
+          fill_context.fill_ns + fill_context.hash_ns;
       result.send_ns.add(send_elapsed > overhead ? send_elapsed - overhead : 0);
     }
     ++sent;
@@ -239,6 +288,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
   std::uint64_t received = 0;
   std::uint64_t hash = kHashOffset;
   std::uint64_t touch = 0;
+  std::uint64_t checks = 0;
   std::uint64_t deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
 
   while (received < geo.chunk_count) {
@@ -250,7 +300,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
       return false;
     }
     if (rc == 0) {
-      if (!worker_alive(control, deadline, error)) {
+      if (!worker_alive(control, deadline, checks, error)) {
         return false;
       }
       spin_pause();
@@ -276,6 +326,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
 
     const std::uint64_t validate_started = now_ns();
     std::uint64_t hash_elapsed = 0;
+    std::uint64_t payload_check_elapsed = 0;
     bool valid = true;
     if (config.track == "object") {
       const std::uint64_t hash_started = now_ns();
@@ -285,10 +336,14 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
         error = "cumulative checksum mismatch";
         return false;
       }
+      const std::uint64_t check_started = now_ns();
       valid = check_payload(geo.kind, stream_id, header.offset,
                             view.data + kHeaderBytes, header.payload_bytes);
+      payload_check_elapsed = now_ns() - check_started;
     } else {
+      const std::uint64_t check_started = now_ns();
       touch ^= touch_payload(view.data + kHeaderBytes, header.payload_bytes);
+      payload_check_elapsed = now_ns() - check_started;
     }
     const std::uint64_t validate_finished = now_ns();
     const std::uint64_t validate_elapsed = validate_finished - validate_started;
@@ -328,7 +383,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
       if (ack_rc == 1) {
         break;
       }
-      if (!worker_alive(control, deadline, error)) {
+      if (!worker_alive(control, deadline, checks, error)) {
         return false;
       }
       spin_pause();
@@ -338,6 +393,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
       result.receive_ns.add(receive_elapsed);
       result.hash_ns.add(hash_elapsed);
       result.validate_ns.add(validate_elapsed);
+      result.payload_check_ns.add(payload_check_elapsed);
     }
     ++received;
     if (measured) {
@@ -394,6 +450,7 @@ inline bool write_worker_stats(const std::string &path,
   write_summary("send", result.send_ns);
   write_summary("receive", result.receive_ns);
   write_summary("validate", result.validate_ns);
+  write_summary("payload_check", result.payload_check_ns);
   write_summary("latency", result.latency_ns);
   write_summary("validated_latency", result.validated_latency_ns);
   out.flush();
@@ -417,6 +474,7 @@ inline bool write_worker_stats(const std::string &path,
       !write_histogram(samples, "send_ns", result.send_ns) ||
       !write_histogram(samples, "receive_ns", result.receive_ns) ||
       !write_histogram(samples, "validate_ns", result.validate_ns) ||
+      !write_histogram(samples, "payload_check_ns", result.payload_check_ns) ||
       !write_histogram(samples, "latency_ns", result.latency_ns) ||
       !write_histogram(samples, "validated_latency_ns",
                        result.validated_latency_ns)) {

@@ -155,8 +155,11 @@ and rethrows. The copy-out overload requires a destination of at least
 
 Each session holds at most one token, accepts one operation at a time, and
 exposes payloads only through `scoped` spans. A publish, cancel, or release
-consumes the token once. A conflicting operation throws
-`InvalidOperationException`; after `Dispose` it throws `ObjectDisposedException`.
+consumes the token once. `ReceiveSession.Release()` returns a
+`ShmReceiveResult`; a recycle failure is reported in `Cleanup` and
+`CleanupStatus`, and the token is consumed either way. A conflicting operation
+throws `InvalidOperationException`; after `Dispose` it throws
+`ObjectDisposedException`.
 
 ## Lifetime and concurrency
 

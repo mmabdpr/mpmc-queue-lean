@@ -439,6 +439,11 @@ void consume(run &state) {
           state.latency_ns.size() < kLatencySampleLimit) {
         state.latency_ns.push_back(now_ns() - published);
       }
+      const mpmc::shm::status released = message.release();
+      if (released != mpmc::shm::status::ok) {
+        fail(state, "release failed");
+        return;
+      }
       ++received;
       deadline = now_ns() + kWaitMs * 1000000u;
     }

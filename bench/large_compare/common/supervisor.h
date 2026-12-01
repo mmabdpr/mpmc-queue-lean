@@ -11,6 +11,7 @@
 #define LARGE_COMPARE_COMMON_SUPERVISOR_H
 
 #include "adapters/factory.h"
+#include "common/barrier.h"
 #include "common/control.h"
 #include "common/frame.h"
 #include "common/stats.h"
@@ -52,9 +53,13 @@ struct run_config {
   std::uint64_t window_override = 0;
   std::uint64_t slots_override = 0;
   std::uint64_t deadline_ms = 120000;
+  std::uint64_t stream_id = 0;
   std::string jsonl_path;
   std::string artifact_dir;
   std::string label;
+  std::string barrier_file;
+  std::uint32_t stream_index = 0;
+  std::uint32_t stream_count = 1;
 
   std::string redis_socket;
   std::string redis_data_key;
@@ -108,6 +113,102 @@ inline stat_summary read_stat_summary(const std::string &path) {
   return summary;
 }
 
+/*
+ * Minimal reader for the flat adapter configuration objects this harness
+ * writes itself (adapter config_json output). It never parses arbitrary JSON;
+ * it only extracts a top-level numeric or string member.
+ */
+inline bool json_value_position(const std::string &json, const char *key,
+                                std::size_t &position) {
+  const std::string needle = std::string("\"") + key + "\"";
+  std::size_t at = json.find(needle);
+  while (at != std::string::npos) {
+    std::size_t before = at;
+    while (before > 0 && (json[before - 1] == ' ' || json[before - 1] == '\t' ||
+                          json[before - 1] == '\n' ||
+                          json[before - 1] == '\r')) {
+      --before;
+    }
+    const bool field_start =
+        before == 0 || json[before - 1] == '{' || json[before - 1] == ',';
+    std::size_t after = at + needle.size();
+    while (after < json.size() &&
+           (json[after] == ' ' || json[after] == '\t' || json[after] == '\n' ||
+            json[after] == '\r')) {
+      ++after;
+    }
+    if (field_start && after < json.size() && json[after] == ':') {
+      position = after + 1;
+      return true;
+    }
+    at = json.find(needle, at + 1);
+  }
+  return false;
+}
+
+inline std::uint64_t json_number_field(const std::string &json,
+                                       const char *key) {
+  std::size_t position = 0;
+  if (!json_value_position(json, key, position)) {
+    return 0;
+  }
+  while (position < json.size() &&
+         (json[position] == ' ' || json[position] == '\t')) {
+    ++position;
+  }
+  std::uint64_t value = 0;
+  bool any = false;
+  while (position < json.size() && json[position] >= '0' &&
+         json[position] <= '9') {
+    const std::uint64_t digit =
+        static_cast<std::uint64_t>(json[position] - '0');
+    if (value > (UINT64_MAX - digit) / 10) {
+      return 0;
+    }
+    value = value * 10 + digit;
+    any = true;
+    ++position;
+  }
+  return any ? value : 0;
+}
+
+inline std::string json_string_field(const std::string &json,
+                                     const char *key) {
+  std::size_t position = 0;
+  if (!json_value_position(json, key, position)) {
+    return std::string();
+  }
+  while (position < json.size() &&
+         (json[position] == ' ' || json[position] == '\t')) {
+    ++position;
+  }
+  if (position >= json.size() || json[position] != '"') {
+    return std::string();
+  }
+  const std::size_t begin = ++position;
+  const std::size_t end = json.find('"', begin);
+  if (end == std::string::npos) {
+    return std::string();
+  }
+  return json.substr(begin, end - begin);
+}
+
+/*
+ * The pre-touch transfer is 2 * ring-slots chunks for every adapter. That is
+ * not a claim that the same number of pages is faulted: the mpmc fill writes
+ * each mapped slot, while iceoryx2 allocates its own pool. Record the policy
+ * and leave page coverage explicitly unasserted.
+ */
+inline const char *first_touch_policy(const std::string &adapter) {
+  if (adapter == "mpmc") {
+    return "warmup-fill-2x-ring-slots";
+  }
+  if (adapter == "iceoryx2") {
+    return "loan-warmup-2x-ring-slots";
+  }
+  return "adapter-defined";
+}
+
 struct row {
   std::string run_id;
   std::string label;
@@ -121,11 +222,16 @@ struct row {
   std::uint64_t window = 0;
   std::uint64_t slots = 0;
   std::uint64_t stream_id = 0;
+  std::uint32_t stream_index = 0;
+  std::uint32_t stream_count = 1;
   std::uint32_t rep = 0;
   bool warmup = false;
   bool prezero = false;
   std::string status = "fail";
   std::string error;
+  std::uint64_t started_ns = 0;
+  std::uint64_t finished_ns = 0;
+  std::uint64_t barrier_wait_ns = 0;
   std::uint64_t completion_ns = 0;
   std::uint64_t producer_ns = 0;
   std::uint64_t ack_drain_ns = 0;
@@ -135,17 +241,30 @@ struct row {
   std::uint64_t consumer_cpu_ns = 0;
   std::uint64_t producer_rss_bytes = 0;
   std::uint64_t consumer_rss_bytes = 0;
+  std::uint64_t subscriber_slots = 0;
+  std::uint64_t pool_slots = 0;
+  std::uint64_t initial_slice_bytes = 0;
+  std::string first_touch;
   std::uint64_t fill_p50_ns = 0;
   std::uint64_t fill_p99_ns = 0;
   std::uint64_t fill_max_ns = 0;
   std::uint64_t hash_p50_ns = 0;
   std::uint64_t hash_p99_ns = 0;
+  std::uint64_t hash_max_ns = 0;
+  std::uint64_t consumer_hash_p50_ns = 0;
+  std::uint64_t consumer_hash_p99_ns = 0;
+  std::uint64_t consumer_hash_max_ns = 0;
   std::uint64_t send_p50_ns = 0;
   std::uint64_t send_p99_ns = 0;
   std::uint64_t send_max_ns = 0;
   std::uint64_t validate_p50_ns = 0;
   std::uint64_t validate_p99_ns = 0;
   std::uint64_t validate_max_ns = 0;
+  std::uint64_t payload_check_p50_ns = 0;
+  std::uint64_t payload_check_p99_ns = 0;
+  std::uint64_t payload_check_max_ns = 0;
+  std::uint64_t payload_check_samples = 0;
+  std::uint64_t payload_check_retained = 0;
   std::uint64_t latency_p50_ns = 0;
   std::uint64_t latency_p99_ns = 0;
   std::uint64_t latency_max_ns = 0;
@@ -174,10 +293,19 @@ inline std::string row_json(const row &value) {
       << ",\"chunks\":" << value.chunks << ",\"window\":" << value.window
       << ",\"slots\":" << value.slots << ",\"stream_id\":\"0x"
       << std::hex << value.stream_id << std::dec << '"'
+      << ",\"stream_index\":" << value.stream_index
+      << ",\"stream_count\":" << value.stream_count
+      << ",\"subscriber_slots\":" << value.subscriber_slots
+      << ",\"pool_slots\":" << value.pool_slots
+      << ",\"initial_slice_bytes\":" << value.initial_slice_bytes
+      << ",\"first_touch\":\"" << json_escape(value.first_touch) << '"'
       << ",\"rep\":" << value.rep
       << ",\"warmup\":" << (value.warmup ? "true" : "false")
       << ",\"status\":\"" << value.status << '"'
       << ",\"error\":\"" << json_escape(value.error) << '"'
+      << ",\"started_ns\":" << value.started_ns
+      << ",\"finished_ns\":" << value.finished_ns
+      << ",\"barrier_wait_ns\":" << value.barrier_wait_ns
       << ",\"completion_ns\":" << value.completion_ns
       << ",\"producer_ns\":" << value.producer_ns
       << ",\"consumer_ns\":" << value.consumer_ns
@@ -192,12 +320,21 @@ inline std::string row_json(const row &value) {
       << ",\"fill_max_ns\":" << value.fill_max_ns
       << ",\"hash_p50_ns\":" << value.hash_p50_ns
       << ",\"hash_p99_ns\":" << value.hash_p99_ns
+      << ",\"hash_max_ns\":" << value.hash_max_ns
+      << ",\"consumer_hash_p50_ns\":" << value.consumer_hash_p50_ns
+      << ",\"consumer_hash_p99_ns\":" << value.consumer_hash_p99_ns
+      << ",\"consumer_hash_max_ns\":" << value.consumer_hash_max_ns
       << ",\"send_p50_ns\":" << value.send_p50_ns
       << ",\"send_p99_ns\":" << value.send_p99_ns
       << ",\"send_max_ns\":" << value.send_max_ns
       << ",\"validate_p50_ns\":" << value.validate_p50_ns
       << ",\"validate_p99_ns\":" << value.validate_p99_ns
       << ",\"validate_max_ns\":" << value.validate_max_ns
+      << ",\"payload_check_p50_ns\":" << value.payload_check_p50_ns
+      << ",\"payload_check_p99_ns\":" << value.payload_check_p99_ns
+      << ",\"payload_check_max_ns\":" << value.payload_check_max_ns
+      << ",\"payload_check_samples\":" << value.payload_check_samples
+      << ",\"payload_check_retained\":" << value.payload_check_retained
       << ",\"latency_p50_ns\":" << value.latency_p50_ns
       << ",\"latency_p99_ns\":" << value.latency_p99_ns
       << ",\"latency_max_ns\":" << value.latency_max_ns
@@ -269,6 +406,11 @@ inline std::uint64_t make_stream_id(std::uint64_t sequence, std::uint32_t rep,
   return value == 0 ? 1 : value;
 }
 
+/* The paired-start seed uses this constant to derive the endpoint pre-touch
+ * stream. An explicit --stream-id is never mixed with the PID. */
+inline constexpr std::uint64_t kStreamWarmupXor =
+    UINT64_C(0x5bd1e9955bd1e995);
+
 class attempt {
 public:
   attempt() = default;
@@ -295,6 +437,7 @@ public:
   std::string wait_error_;
   std::string spawn_path;
   bool spawn_worker_subcommand = true;
+  bool mpmc_created_ = false;
   std::unique_ptr<transport> keepalive;
 
   bool hold_mpmc(const worker_config &config, std::string &error) {
@@ -305,7 +448,11 @@ public:
     if (!keepalive) {
       return false;
     }
-    return keepalive->producer_open(error);
+    if (!keepalive->producer_open(error)) {
+      return false;
+    }
+    mpmc_created_ = true;
+    return true;
   }
 
   bool spawn(const std::string &self_path, int index, std::string &error) {
@@ -391,7 +538,21 @@ public:
     }
     terminate_and_reap();
     keepalive.reset();
-    const bool ok = cleanup_adapter(base, cleanup_error);
+    bool ok = true;
+    if (base.adapter == "mpmc") {
+      /* Never remove an endpoint this attempt did not create: a preflight or
+       * configuration failure must not touch the shared-memory namespace. */
+      const bool worker_opened =
+          control.valid() &&
+          (control.endpoint_ready(true) || control.endpoint_ready(false));
+      if (mpmc_created_ || worker_opened) {
+        ok = cleanup_adapter(base, cleanup_error);
+      } else {
+        cleanup_error.clear();
+      }
+    } else {
+      ok = cleanup_adapter(base, cleanup_error);
+    }
     control.close(true);
     if (!wait_error_.empty()) {
       cleanup_error = wait_error_;
@@ -422,8 +583,41 @@ inline bool run_once(const run_config &config, const geometry &geo,
   out.rep = config.rep_index + rep;
   out.warmup = warmup;
   out.label = config.label;
+  out.stream_index = config.stream_index;
+  out.stream_count = config.stream_count;
+  out.first_touch = first_touch_policy(config.adapter);
 
-  out.stream_id = make_stream_id(sequence, rep, warmup);
+  /* Physical geometry. mpmc reports its mapped ring slots. iceoryx2 reports
+   * the publisher loan capacity as `slots` and the surrounding pool terms.
+   * Worker-reported values replace these after the run when stats exist. */
+  const bool iceoryx = config.adapter == "iceoryx2";
+  out.slots = iceoryx ? window + 1 : slots;
+  if (iceoryx) {
+    out.subscriber_slots = std::max<std::uint64_t>(window, 2);
+    /* iceoryx2 0.10 pool samples per data segment:
+     * max_subscribers * (buffer slots + 2 borrowed) + history + publisher
+     * loans, with one subscriber, no history, and window + 1 loans. */
+    out.pool_slots = out.subscriber_slots + 2 + window + 1;
+    out.initial_slice_bytes = geo.chunk_bytes + kHeaderBytes;
+  } else if (config.adapter == "mpmc") {
+    out.pool_slots = slots;
+  }
+
+  std::uint64_t measured_stream = 0;
+  std::uint64_t warmup_stream = 0;
+  if (config.stream_id != 0) {
+    /* A runner-supplied seed pairs the measured streams and never mixes in
+     * the PID. The endpoint pre-touch uses the same seed XOR the fixed
+     * constant. */
+    measured_stream = config.stream_id;
+    warmup_stream = config.stream_id ^ kStreamWarmupXor;
+    out.stream_id = warmup ? warmup_stream : measured_stream;
+  } else {
+    measured_stream = make_stream_id(sequence, rep, false);
+    warmup_stream = make_stream_id(sequence, rep, true) ^ kStreamWarmupXor;
+    /* Preserve the historical row value for --warmup repetitions. */
+    out.stream_id = make_stream_id(sequence, rep, warmup);
+  }
   char run_id[192];
   std::snprintf(run_id, sizeof(run_id), "%s-%s-%s-%llu-%llu-r%u-%s-%llx",
                 config.label.empty() ? "run" : config.label.c_str(),
@@ -444,6 +638,15 @@ inline bool run_once(const run_config &config, const geometry &geo,
   const std::string control_name = control_unique_name(nonce);
 
   attempt state;
+  external_barrier barrier;
+  if (!config.barrier_file.empty()) {
+    if (!barrier.open(config.barrier_file, config.stream_count, error)) {
+      out.error = "external barrier: " + error;
+      return false;
+    }
+  }
+  /* Until go is observed, any failure aborts sibling streams. */
+  barrier_abort_guard barrier_guard(barrier);
   /* Explicit endpoint names are prefixes; the attempt nonce keeps concurrent
    * runs isolated. */
   const auto isolated = [&](const std::string &prefix,
@@ -484,18 +687,19 @@ inline bool run_once(const run_config &config, const geometry &geo,
   state.base.chunk = geo.chunk_bytes;
   state.base.stream_id = out.stream_id;
   state.base.window = window;
-  state.base.slots = slots;
+  state.base.slots = out.slots;
   state.base.kind = geo.kind;
   state.base.track = config.track;
   state.base.prezero = config.prezero;
+  state.base.first_touch = out.first_touch;
   state.base.deadline_ms = config.deadline_ms;
 
   /* Pre-touch every physical slot and wrap the ring once. This is endpoint
-   * setup, separate from any full warmup repetition row. */
+   * setup, separate from any full warmup repetition row. The count stays
+   * 2 * ring slots for every adapter; it is not a page-coverage claim. */
   const std::uint64_t warmup_chunks = std::max<std::uint64_t>(2, 2 * slots);
   state.base.warmup_bytes = warmup_chunks * geo.chunk_bytes;
-  state.base.warmup_stream_id =
-      make_stream_id(sequence, rep, true) ^ UINT64_C(0x5bd1e9955bd1e995);
+  state.base.warmup_stream_id = warmup_stream;
 
   state.spawn_path =
       config.adapter == "iceoryx2" ? config.iceoryx_binary : config.self_path;
@@ -504,6 +708,15 @@ inline bool run_once(const run_config &config, const geometry &geo,
       ::access(state.spawn_path.c_str(), X_OK) != 0) {
     out.error = "adapter worker binary is missing or not executable: " +
                 state.spawn_path;
+    return false;
+  }
+
+  /* Cheap capacity preflight before any artifact or benchmark endpoint exists:
+   * a failed preflight must not leave sidecar files behind. */
+  if (config.adapter == "mpmc" &&
+      !preflight_mpmc(geo, slots, window, error)) {
+    out.error = error;
+    (void)state.finish(out.cleanup_error);
     return false;
   }
 
@@ -533,13 +746,6 @@ inline bool run_once(const run_config &config, const geometry &geo,
     return false;
   }
 
-  if (config.adapter == "mpmc" &&
-      !preflight_mpmc(geo, slots, window, error)) {
-    out.error = error;
-    (void)state.finish(out.cleanup_error);
-    return false;
-  }
-
   if (!state.control.create(control_name, geo.chunk_count, window, error)) {
     out.error = error;
     return false;
@@ -566,6 +772,10 @@ inline bool run_once(const run_config &config, const geometry &geo,
   while (now_ns() < ready_deadline) {
     if (g_supervisor_interrupted != 0) {
       error = "interrupted";
+      break;
+    }
+    if (barrier.valid() && !barrier.go() && barrier.aborted()) {
+      error = "external barrier aborted by a peer stream";
       break;
     }
     if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
@@ -602,7 +812,65 @@ inline bool run_once(const run_config &config, const geometry &geo,
 
   const usage server_before =
       config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
-  state.control.release_start(now_ns());
+
+  if (barrier.valid()) {
+    const std::uint64_t barrier_ready_ns = now_ns();
+    if (!barrier.mark_ready(config.stream_index, error)) {
+      out.error = "external barrier: " + error;
+      state.control.request_abort();
+      (void)state.finish(out.cleanup_error);
+      return false;
+    }
+    const std::uint64_t barrier_deadline =
+        now_ns() + config.deadline_ms * UINT64_C(1000000);
+    std::uint64_t barrier_polls = 0;
+    const bool started = barrier.wait_go(
+        barrier_deadline, error, [&](std::string &poll_error) {
+          /* Sample the forked workers without spinning on waitpid. */
+          if ((barrier_polls++ & 0xffu) != 0) {
+            return true;
+          }
+          ::usleep(100);
+          if (g_supervisor_interrupted != 0) {
+            poll_error = "interrupted";
+            return false;
+          }
+          if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
+            poll_error = "waitpid failed";
+            return false;
+          }
+          if (state.control.has_error(true)) {
+            poll_error = state.control.error_text(true);
+            return false;
+          }
+          if (state.control.has_error(false)) {
+            poll_error = state.control.error_text(false);
+            return false;
+          }
+          if (state.exited(0) || state.exited(1)) {
+            poll_error = "worker exited before the external start barrier";
+            return false;
+          }
+          return true;
+        });
+    if (!started) {
+      const std::uint64_t failed_ns = now_ns();
+      out.barrier_wait_ns =
+          failed_ns >= barrier_ready_ns ? failed_ns - barrier_ready_ns : 0;
+      out.error = "external barrier: " + error;
+      state.control.request_abort();
+      (void)state.finish(out.cleanup_error);
+      return false;
+    }
+    const std::uint64_t started_ns = now_ns();
+    out.started_ns = started_ns;
+    out.barrier_wait_ns =
+        started_ns >= barrier_ready_ns ? started_ns - barrier_ready_ns : 0;
+    state.control.release_start(started_ns);
+    barrier_guard.release();
+  } else {
+    state.control.release_start(now_ns());
+  }
 
   const std::uint64_t transfer_deadline =
       now_ns() + config.deadline_ms * UINT64_C(1000000);
@@ -650,6 +918,19 @@ inline bool run_once(const run_config &config, const geometry &geo,
     out.server_rss_bytes = server_after.rss_bytes;
   }
 
+  /* Absolute timestamps are recorded even on a failure path so a failed row
+   * still describes the real geometry and the real start/finish interval. */
+  const std::uint64_t barrier_start = state.control.start_ns();
+  const std::uint64_t producer_start = state.control.worker_start_ns(true);
+  const std::uint64_t consumer_start = state.control.worker_start_ns(false);
+  const std::uint64_t producer_done = state.control.done_ns(true);
+  const std::uint64_t consumer_done = state.control.done_ns(false);
+  out.started_ns = barrier_start;
+  out.finished_ns = consumer_done;
+  if (barrier_start != 0 && consumer_done >= barrier_start) {
+    out.completion_ns = consumer_done - barrier_start;
+  }
+
   if (!both_exited) {
     out.error = error;
     state.control.request_abort();
@@ -657,11 +938,6 @@ inline bool run_once(const run_config &config, const geometry &geo,
     return false;
   }
 
-  const std::uint64_t barrier_start = state.control.start_ns();
-  const std::uint64_t producer_start = state.control.worker_start_ns(true);
-  const std::uint64_t consumer_start = state.control.worker_start_ns(false);
-  const std::uint64_t producer_done = state.control.done_ns(true);
-  const std::uint64_t consumer_done = state.control.done_ns(false);
   const bool producer_error = state.control.has_error(true);
   const bool consumer_error = state.control.has_error(false);
   const std::string producer_text =
@@ -697,7 +973,6 @@ inline bool run_once(const run_config &config, const geometry &geo,
   out.consumer_ns = consumer_done >= consumer_start
                         ? consumer_done - consumer_start
                         : 0;
-  out.completion_ns = consumer_done - barrier_start;
   out.ack_drain_ns = producer_done > consumer_done
                          ? producer_done - consumer_done
                          : 0;
@@ -716,6 +991,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
     out.fill_max_ns = producer_stats.number("fill_max_ns");
     out.hash_p50_ns = producer_stats.number("hash_p50_ns");
     out.hash_p99_ns = producer_stats.number("hash_p99_ns");
+    out.hash_max_ns = producer_stats.number("hash_max_ns");
     out.send_p50_ns = producer_stats.number("send_p50_ns");
     out.send_p99_ns = producer_stats.number("send_p99_ns");
     out.send_max_ns = producer_stats.number("send_max_ns");
@@ -723,14 +999,48 @@ inline bool run_once(const run_config &config, const geometry &geo,
         producer_stats.text("transport_config");
     if (!transport_config.empty()) {
       out.config = transport_config;
+      const std::uint64_t reported_slots =
+          json_number_field(out.config, "slots");
+      if (reported_slots != 0) {
+        out.slots = reported_slots;
+      }
+      const std::uint64_t reported_subscriber_slots =
+          json_number_field(out.config, "subscriber_slots");
+      if (reported_subscriber_slots != 0) {
+        out.subscriber_slots = reported_subscriber_slots;
+      }
+      const std::uint64_t reported_pool_slots =
+          json_number_field(out.config, "pool_slots");
+      if (reported_pool_slots != 0) {
+        out.pool_slots = reported_pool_slots;
+      }
+      const std::uint64_t reported_initial_slice =
+          json_number_field(out.config, "initial_slice_bytes");
+      if (reported_initial_slice != 0) {
+        out.initial_slice_bytes = reported_initial_slice;
+      }
+      const std::string reported_first_touch =
+          json_string_field(out.config, "first_touch");
+      if (!reported_first_touch.empty()) {
+        out.first_touch = reported_first_touch;
+      }
     }
   }
   if (consumer_stats.present) {
     out.consumer_cpu_ns = consumer_stats.number("cpu_ns");
     out.consumer_rss_bytes = consumer_stats.number("rss_bytes");
+    out.consumer_hash_p50_ns = consumer_stats.number("hash_p50_ns");
+    out.consumer_hash_p99_ns = consumer_stats.number("hash_p99_ns");
+    out.consumer_hash_max_ns = consumer_stats.number("hash_max_ns");
     out.validate_p50_ns = consumer_stats.number("validate_p50_ns");
     out.validate_p99_ns = consumer_stats.number("validate_p99_ns");
     out.validate_max_ns = consumer_stats.number("validate_max_ns");
+    out.payload_check_p50_ns = consumer_stats.number("payload_check_p50_ns");
+    out.payload_check_p99_ns = consumer_stats.number("payload_check_p99_ns");
+    out.payload_check_max_ns = consumer_stats.number("payload_check_max_ns");
+    out.payload_check_samples = consumer_stats.number("payload_check_samples");
+    out.payload_check_retained =
+        consumer_stats.number("payload_check_retained");
     out.latency_p50_ns = consumer_stats.number("latency_p50_ns");
     out.latency_p99_ns = consumer_stats.number("latency_p99_ns");
     out.latency_max_ns = consumer_stats.number("latency_max_ns");
@@ -815,6 +1125,12 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
   }
   if (config.track != "object" && config.track != "transport") {
     error = "invalid track";
+    return false;
+  }
+  if (config.stream_count == 0 ||
+      config.stream_count > kBarrierMaxStreams ||
+      config.stream_index >= config.stream_count) {
+    error = "invalid stream index/count (need 0 <= index < count <= 64)";
     return false;
   }
   std::uint64_t window =

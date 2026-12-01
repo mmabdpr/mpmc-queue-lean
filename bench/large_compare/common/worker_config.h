@@ -51,6 +51,7 @@ struct worker_config {
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
   bool prezero = false;
+  std::string first_touch = "unknown";
   std::string stats_path;
 };
 
@@ -83,6 +84,7 @@ inline std::map<std::string, std::string> worker_config_map(
   fields["kind"] = kind_name(config.kind);
   fields["track"] = config.track;
   fields["prezero"] = config.prezero ? "1" : "0";
+  fields["first_touch"] = config.first_touch;
   fields["stats_path"] = config.stats_path;
   return fields;
 }
@@ -179,6 +181,10 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
     return false;
   }
   config.prezero = prezero != 0;
+  const auto first_touch = fields.find("first_touch");
+  if (first_touch != fields.end()) {
+    config.first_touch = first_touch->second;
+  }
   if (!parse_kind(kind_text, config.kind)) {
     error = "invalid worker payload kind";
     return false;

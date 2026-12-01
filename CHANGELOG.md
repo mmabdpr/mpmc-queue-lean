@@ -70,16 +70,28 @@
   multi-process exactly-once tests, and the IPC atomics audit
   (`tools/check_shm_atomics.sh`).
 - Add streamed large-object examples in C, C++, Rust, and C# for logical
-  4 GiB/8 GiB arrays and custom 32-byte records over a dedicated channel.
-  The wire format uses a 64-byte header, checked chunk geometry, and a
-  cumulative word-wise FNV-1a-style hash; the default 64 MiB run is CI-sized, and 4/8 GiB
-  runs are opt-in. Add `bench/shm/large_object_bench.cpp` and
+  4 GiB/8 GiB objects over a dedicated channel. The default `document` kind is
+  a fixed-layout synthetic record with string, map, tree, graph, and blob
+  sections; `array` and 32-byte `records` remain sensitivity rows. The wire
+  format uses a 64-byte header, checked chunk geometry, and a cumulative
+  word-wise FNV-1a-style hash. The four examples and
+  `tools/document_reference.py` share golden conformance vectors. Add the
+  comparative `bench/large_compare` harness with mpmc, iceoryx2, Redis, and
+  NATS adapters, plus the matrix runner and summarizer
+  (`tools/bench_large_compare.py`, `tools/summarize_large_compare.py`) with a
+  plan, unpaired summary, paired deltas, and synchronized four-stream mode. A
+  clean full four-adapter matrix run remains outstanding. Add the checked C++
+  `mpmc::shm::message::release()`, which consumes the token, returns the C
+  status, and invalidates the message and its views even when recycling fails.
+  Add `bench/shm/large_object_bench.cpp` and
   `tools/bench_large_objects.sh` for chunk/object-size throughput, tail
   latency, copy-vs-zero-copy, and peak RSS measurements.
 - Add the multi-process shared-memory benchmark harness
-  (`bench/shm/shm_bench.cpp`) and a clean-commit descriptive comparison in
-  `docs/operations/benchmark.md`. It is not a preregistered statistical verdict; the
-  protocol is in `docs/design/shared-memory-design.md`.
+  (`bench/shm/shm_bench.cpp`) and its run and reporting rules in
+  `docs/operations/benchmark.md`. The page describes the measurements; it does
+  not contain a clean-commit comparison table. It is not a preregistered
+  statistical verdict; the protocol is in
+  `docs/design/shared-memory-design.md`.
 - Add `docs/concepts/shared-memory.md` and a shared-memory section in `docs/bindings/index.md`.
 - Baseline (non-LSE) arm64 shared memory is explicitly experimental and makes
   no lock-freedom claim until the marker/split-read lemma and real-hardware

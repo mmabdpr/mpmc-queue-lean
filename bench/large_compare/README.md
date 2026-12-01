@@ -7,18 +7,23 @@ one transport is universally faster.
 
 ## Status
 
-Stages 1-5 are implemented on `dev/large-compare-impl`: the shared frame,
-document payload, control region, supervisor, mpmc/iceoryx2/Redis/NATS
-adapters, golden selftest, the exact/odd-tail/boundary/one-chunk/three-chunk
-smokes, and the matrix runner plus summary. The 64 MiB-8 GiB 1P1C pilot and
-the 4x1P1C scaling pilot have run on the macOS development host. A harness
+Implemented: the shared frame and document payload, the control region, the
+supervisor, the mpmc/iceoryx2/Redis/NATS adapters, the golden and barrier
+selftests, the exact/odd-tail/boundary/one-chunk/three-chunk smokes, a
+synchronized four-stream smoke, and the matrix runner with a plan, summary,
+paired-summary output, and `--streams 4` mode. The 64 MiB-8 GiB 1P1C pilot and an
+earlier 4x1P1C scaling pilot ran on the macOS development host. A harness
 correction (wide payload stores, direct document writes, matched spin waits,
 and a matched loan-zero control) invalidated the first pilot's mpmc/Redis/NATS
-rows. The corrected mpmc-versus-iceoryx2 rows show a comparable result, not an
-mpmc throughput lead; the broker, 8/16 MiB, server-cost, and 4x1P1C rows are
-withdrawn pending a rerun. The 4P4C competing pilot is
-not implemented; the runner does not yet orchestrate 4x1P1C (the pilot used
-four concurrent `large_compare run` invocations).
+rows.
+
+The corrected mpmc-versus-iceoryx2 tables below are historical adapter
+measurements. They establish neither a raw-throughput lead nor equivalence. No
+clean four-stream or full four-adapter matrix result is archived yet, so this
+page reports only historical 1P1C measurements. Earlier 4x1P1C numbers came
+from independent `large_compare run` invocations with independent start
+barriers and are not a synchronized makespan. The 4P4C competing pilot is
+deferred and outside this matrix.
 
 ## What is compared
 
@@ -31,15 +36,19 @@ Two tracks use the same chunk envelope and admission window:
 
 | Track | Payload validation | Purpose |
 |---|---|---|
-| Transport | Header and chunk geometry only; checksum omitted | Isolate the transport and framing cost |
+| Transport | Header and chunk geometry only; checksum omitted | Transport plus payload write/touch; not queue-only |
 | Object | Full payload check plus cumulative checksum | Headline end-to-end result |
 
 Both tracks write every payload byte on the producer and read/touch every
 payload byte on the consumer. The Transport track uses the same v1 header
 with a zero checksum and geometry checks; the Object track enables the
 cumulative checksum and payload validation. The difference is validation
-under that configuration, not an isolated checksum cost. The unordered
-competing pilot uses a separately labeled per-chunk-checksum protocol.
+under that configuration, not an isolated checksum cost. The Transport track
+is not a queue-only measurement: it still includes the payload write/touch and
+two adapter-specific generators. With `--prezero` it also adds a full-chunk
+zero to the mpmc side. Do not attribute a Transport difference to the queue
+alone. The unordered competing pilot uses a separately labeled
+per-chunk-checksum protocol.
 
 Each adapter receives and sends the same bytes. The shared pieces live in
 `bench/large_compare/common`:
@@ -99,14 +108,19 @@ row with its limit; do not present it as stock NATS.
 
 This is four independent 1P1C streams, one per pair, aggregating four objects.
 It measures scaling of dedicated channels/services/queues, not competing
-consumption. iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC.
+consumption. iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC. The
+runner's `--streams 4` mode starts four one-rep processes behind a shared
+barrier and derives the aggregate from `max(finished_ns) - min(started_ns)`; a
+failed stream fails the cell. No clean four-stream result is archived yet, so
+this page does not report a four-stream makespan.
 
-A separate 4P4C competing-consumer pilot is limited to mpmc, Redis, and NATS.
-It uses one object per stream, four producers with disjoint offset ranges,
-per-chunk checksums, and a completeness bitmap. It does not use a cumulative
-ordered hash or an object-sized reassembly buffer. The shared credit pool and
-completion bitmap live in shared memory; the credit pool is not broker
-memory. Do not compare that row with iceoryx2.
+A separate 4P4C competing-consumer pilot is deferred and outside this matrix.
+It would be limited to mpmc, Redis, and NATS, with one object per stream, four
+producers with disjoint offset ranges, per-chunk checksums, and a completeness
+bitmap. It would not use a cumulative ordered hash or an object-sized
+reassembly buffer. The shared credit pool and completion bitmap would live in
+shared memory; the credit pool is not broker memory. Do not compare that row
+with iceoryx2.
 
 ### 4 GiB and 8 GiB
 
@@ -137,14 +151,15 @@ on timeout.
   track still writes and reads every byte.
 - **Same wait and build policy.** Both workers use the same architecture
   pause hint and the same periodic liveness check. The C++ harness is built
-  with `-O3`; the Rust release uses LTO. That asymmetry errs against mpmc and
-  is not LTO parity. Both payload kernels use wide stores and direct
-  full-record writes. The iceoryx2 adapter zeroes a full loan before fill; the
-  `--prezero` control makes mpmc pay the same cost. Without that control, a
-  transport difference is an adapter-as-written effect, not an isolated queue
-  result. The iceoryx2 publisher uses its `RetryUntilDelivered` backpressure;
-  the mpmc producer retries in user space. Both are retry-on-full, and the
-  completion includes either path; send-call time is reported separately.
+  with `-O3`; the Rust release uses LTO. The direction of that asymmetry is
+  unmeasured, and it is not LTO parity. Both payload kernels use wide stores
+  and direct full-record writes. The iceoryx2 adapter zeroes a full loan before
+  fill; the `--prezero` control adds the same full-chunk zero to the mpmc side
+  only. Without that control, a transport difference is an adapter-as-written
+  effect, not an isolated queue result. The iceoryx2 publisher uses its
+  `RetryUntilDelivered` backpressure; the mpmc producer retries in user space.
+  Both are retry-on-full, and the completion includes either path; send-call
+  time is reported separately.
 - **Same in-flight budget.** Use a chunk-count window, not a byte count:
   `W = min(8, max(2, chunk_count / 4))`, identical for every implementation
   at a given object/chunk size. At 1 GiB/4 MiB, W=8; at 64 MiB/4 MiB, W=4.
@@ -164,8 +179,10 @@ on timeout.
   reported separately; it is not hidden inside a send-call label.
 - **Record server cost.** Redis/NATS broker CPU and RSS are part of the
   result, not hidden from the client measurement. Adapter endpoint
-  configuration is recorded in each row; socket buffers, broker versions, and
-  `used_memory_peak` are not yet recorded automatically.
+  configuration is recorded in each row. The runner records broker versions,
+  advertised limits, effective socket buffers, and Redis `used_memory_peak`
+  in `env.json` when the endpoints are reachable; an unavailable value is
+  `N/A`, never zero.
 - **No silent drops.** iceoryx2 history/overflow off; NATS slow-consumer
   failures reported; Redis list bounded; every run must end with all required
   chunks validated exactly once.
@@ -181,10 +198,10 @@ on timeout.
 - **Payload-bound interpretation.** The Object track includes generation,
   hashing, and full validation; the send call, including the matched zero, is
   about 2% of its time at 4 MiB chunks. Do not rank transports from Object-track differences smaller
-  than the reported fill/validation uncertainty. The Transport track is the
-  queue comparison, but it still includes the payload generator; fill time is
-  reported per row. A common prefilled-template copy control is planned, not
-  yet a headline row.
+  than the reported fill/validation uncertainty. The Transport track includes
+  transport plus the payload write/touch and generator, so it is not a
+  queue-only comparison; fill time is reported per row. A common
+  prefilled-template copy control is planned, not yet a headline row.
 
 ## Credit return
 
@@ -217,24 +234,32 @@ python3 tools/bench_large_compare.py \
   --prezero
 ```
 
-`--prezero` is the mpmc matched-initialization control: mpmc zeroes the
-payload before fill so mpmc pays the same full-chunk cost as the iceoryx2
-adapter. It is ignored by Redis and NATS; iceoryx2 always zeroes. The `prezero`
-JSON boolean is the requested comparison mode, not a claim that every adapter
-zeroed. Use it for a transport comparison. Without it, the iceoryx2 loan
-zeroing is unmatched, and the result is only an adapter-as-written number.
+`--prezero` adds a full-chunk zero to the mpmc fill only, matching the zero the
+iceoryx2 adapter performs on its full loan. It does not add work to the
+iceoryx2 side; Redis and NATS ignore it. The `prezero` JSON boolean is the
+requested comparison mode, not a claim that every adapter zeroed. As-written
+rows (without `--prezero`) leave the iceoryx2 loan zero unmatched and are
+adapter-as-written measurements, not queue evidence. Even with `--prezero`,
+generator and write-path differences remain.
 
 `--large` adds 4 GiB and 8 GiB rows. The runner interleaves adapters per
-repetition; repetitions are not run in adapter blocks. It creates a UTC artifact
-directory with `env.json`, `manifest.txt`, `commands.txt`, `results.jsonl`,
-`summary.csv`, `summary.md`, `logs/`, `runs/` (per-run config, stats, and
-sample files), and the per-row harness JSONL. Redis and NATS endpoints are external; the runner records skips when an
-endpoint is absent. Explicit `--redis-data-key`, `--redis-ack-key`,
-`--nats-subject`, `--nats-ack-subject`, `--iceoryx-service`, and
-`--iceoryx-ack-service` values are prefixes; the attempt nonce is appended.
-Redis must use `maxmemory-policy noeviction` with
-`maxmemory` above the window. NATS must advertise `max_payload >= chunk + 64`
-and `max_pending` above the admitted window. iceoryx2 is built by the runner.
+repetition; repetitions are not run in adapter blocks. Add `--streams 4` for
+synchronized four-stream rows: it starts four one-rep processes per cell behind
+a shared barrier, and a failed stream fails the cell. A four-stream warmup is a
+separate cell and is never mixed into the measured aggregate. The runner creates
+a UTC artifact directory with `env.json`, `manifest.txt`, `commands.txt`,
+`plan.jsonl`, `results.jsonl`, `summary.csv`, `summary.md`, `paired.csv`,
+`logs/`, `histograms/`, `runs/` (per-run config, stats, and sample files), and
+the per-row harness JSONL. Four-stream runs also write
+`summary-four-stream.csv` and `summary-four-stream-components.csv`. The runner
+exits nonzero when a row fails or is skipped, when plan reconciliation fails, or
+when `--cleanup-sidecars` fails. Redis and NATS endpoints are external; the
+runner records skips when an endpoint is absent. Explicit `--redis-data-key`,
+`--redis-ack-key`, `--nats-subject`, `--nats-ack-subject`, `--iceoryx-service`,
+and `--iceoryx-ack-service` values are prefixes; the attempt nonce is appended.
+Redis must use `maxmemory-policy noeviction` with `maxmemory` above the window.
+NATS must advertise `max_payload >= chunk + 64` and `max_pending` above the
+admitted window. iceoryx2 is built by the runner.
 
 ## Adapters
 
@@ -295,18 +320,16 @@ accounting, and result schema.
 Per run, emit raw JSONL plus a summary:
 
 - Object completion wall time and body GiB/s.
-- Steady-state chunk GiB/s from consumer completions, excluding first/last
-  window; report `N/A` when fewer than two interior windows remain.
 - Per-chunk submit-to-receive and submit-to-validated latency with explicit
   per-adapter boundaries. Report fill, hash, send-call, receive-call, and
   validation time separately. Reserve is not the same operation across
   systems. Use a bounded histogram; report p99 only with at least 1,000
   samples, otherwise report max.
 - Send-call, validation, and checksum time.
-- Producer and consumer total CPU time; CPU-seconds per GiB.
+- Producer and consumer total CPU time.
 - Not yet implemented: credit-stall count/time, steady-state chunk GiB/s,
-  user/system CPU split, server version/`maxmemory`/`used_memory_peak`
-  recording, 4x1P1C orchestration, the 4P4C competing pilot, and targeted
+  per-GiB CPU time, user/system CPU split, server version, `maxmemory`, and
+  `used_memory_peak` recording, the 4P4C competing pilot, and targeted
   iceoryx2 dead-node cleanup after a SIGKILL.
 - Peak RSS for each client and each broker; report them separately.
 - Failure count and reason; a failed run is never replaced or silently
@@ -318,16 +341,23 @@ Per run, emit raw JSONL plus a summary:
 - Per-row `pass`/`fail`/`skip` with a reason and unique run id. Preserve raw
   rows and logs for failures.
 
+**Performance criterion.** A material difference requires a paired median of
+at least 2% and a 95% confidence interval excluding zero; otherwise report no
+material difference. The summarizer emits paired deltas and ratios in
+`paired.csv` and the paired section of `summary.md` when geometry keys match;
+the interval needs at least 11 paired runs, so smaller samples are provisional.
+Unpaired per-adapter medians are descriptive, not material-difference evidence.
+
 Warmup: each worker first runs a small endpoint pre-touch transfer of
-`2 * slots` chunks on the same endpoint. It is setup, not a result row. A
+`2 * ring slots` chunks on the same endpoint. It is setup, not a result row. A
 separate `--warmup N` full-object row may also run; failed warmups fail the
 command. Do not discard the first 10% of a measured object because that changes
 the completion-time metric. Measure from the supervisor's common monotonic
 ready barrier through the consumer's final validation and release; report the
-final ack drain separately. Report a four-stream makespan only when all
-streams share the same start barrier; the current four-stream row is
-withdrawn. When a histogram has fewer than 1,000 observations, the
-p99 field is the maximum; use the explicit `*_max_ns` fields.
+final ack drain separately. A four-stream makespan requires the synchronized
+runner; independent `run` invocations are not a makespan. When a histogram has
+fewer than 1,000 observations, the p99 field is the maximum; use the explicit
+`*_max_ns` fields.
 Measured repetitions: 11 for the corrected pilot, 5 by default, 3 for
 4/8 GiB. The matrix runner interleaves adapters per repetition, alternating
 the adapter order; each repetition is a separate harness invocation. Report the median, min, and max of per-run wall time, then
@@ -344,30 +374,53 @@ otherwise label the result provisional.
   env.json
   manifest.txt
   commands.txt
+  plan.jsonl
   results.jsonl
   summary.csv
   summary.md
+  paired.csv
+  summary-four-stream.csv
+  summary-four-stream-components.csv
   logs/
+  histograms/
   runs/
 ```
 
-CI builds the harness and runs the two-process mpmc smokes: an exact 64 MiB
-object on both tracks, a 64 MiB + 32-byte object, a 3,000,019-byte object with
-a 1,000,003-byte chunk (mid-document starts and a 10-byte tail), a one-chunk
-object, a three-chunk object, the matched-zero control smoke, and the golden
-selftest. The harness checks exit
-status, completion counts, per-chunk timestamps, ack drain, and cleanup; there
-is no external JSON-schema check. The golden selftest also feeds split RESP
-and NATS lines through a socketpair into the bounded reader. It must not gate
-on throughput.
-The Rust iceoryx2 worker runs `document_conformance` (the same golden
-aggregate as the C++/Python references) at startup, so a payload divergence
-fails the run. It is not built in normal CI; the matrix runner builds it.
-Redis and NATS are not built or run in normal CI; the matrix runner expects
-external broker endpoints. No scheduled all-adapter
-job exists yet. Missing comparators are recorded as skipped, never as an empty
-or zero result. Results and `.bench/` artifacts are gitignored and never
-committed.
+`summary.csv` holds single-stream per-adapter medians. `summary.md` holds the
+same rows when present, plus the four-stream aggregate, per-stream components,
+and the paired section. Four-stream runs also write
+`summary-four-stream.csv` and `summary-four-stream-components.csv`; component
+rows are not a ranking. `paired.csv` contains mpmc-versus-iceoryx2 deltas,
+ratios, and bootstrap intervals for matching geometry keys; when no cells pair,
+it is empty and `summary.md` says so. `plan.jsonl` reconciles every planned cell
+with its result. The runner exits nonzero when any row fails or is skipped, when
+the plan is unreconciled, or when `--cleanup-sidecars` fails.
+
+Linux CI builds the harness and runs the two-process mpmc smokes: an exact
+64 MiB object on both tracks, a 64 MiB + 32-byte object, a 3,000,019-byte
+object with a 1,000,003-byte chunk (mid-document starts and a 10-byte tail), a
+one-chunk object, a three-chunk object, the matched-zero control smoke, the
+barrier and synchronized four-stream smokes, and the golden selftest. The
+harness checks exit status, completion counts, per-chunk timestamps, ack drain,
+and cleanup; there is no external JSON-schema check. The golden selftest also
+feeds split RESP and NATS lines through a socketpair into the bounded reader.
+It must not gate on throughput. macOS CI builds and tests the Rust iceoryx2
+adapter (`cargo test`, `cargo fmt -- --check`) and runs a two-process odd-tail
+smoke (1,048,577 bytes at 1 MiB chunks) through the harness. The iceoryx2 worker
+runs `document_conformance` (the same golden aggregate as the C++/Python
+references) at startup, so a payload divergence fails the run. Redis and NATS
+are not built or run in normal CI; the matrix runner expects external broker
+endpoints. No scheduled or opt-in all-adapter job exists yet. Missing
+comparators are recorded as skipped and excluded from the summary, never
+counted as an empty or zero result. Results and `.bench/` artifacts are
+gitignored and never committed.
+
+Each attempt uses a unique channel name. The library unlinks the POSIX shm
+object when a channel is retired, but it leaves the per-channel `.live` and
+`.lock` sidecars. Offline cleanup is `tools/clean_shm_sidecars.py`: it is a dry
+run by default, `--apply` removes only sidecars whose POSIX object is absent,
+and it refuses an active holder's sidecar. The runner's `--cleanup-sidecars`
+invokes it after the summary. Never unlink a sidecar for an active channel.
 
 ## Pilot correction (2026-12-01)
 
@@ -385,25 +438,26 @@ bug, not by the transport:
 - The iceoryx2 adapter zeroes a full loan before fill; the mpmc fill overwrites
   every payload byte and did not. The first transport comparison therefore put
   a full-chunk write on only one side. The corrected table uses `--prezero`,
-  which makes mpmc pay the same initialization cost.
-- The C++ harness is `-O3`; the Rust release uses LTO. That asymmetry errs
-  against mpmc and is not described as LTO parity.
+  which adds a full-chunk zero to the mpmc side only.
+- The C++ harness is `-O3`; the Rust release uses LTO. The direction of that
+  asymmetry is unmeasured and is not described as LTO parity.
 
 The first pilot's Redis/NATS, 8/16 MiB chunk, 4x1P1C, and server-cost rows are
-withdrawn: they were produced with the slow C++ client, and the 4x1P1C runs
-had independent start barriers. The iceoryx2 rows changed too (matched spin
-wait and direct document writes), so no first-pilot row is directly
-comparable. The reported iceoryx2-versus-mpmc gap largely disappeared after
-the harness changes; matching an extra payload write does not by itself
-establish equal cost, so this is not a claim that the harness explains every
-percent.
+invalid and not reported here: they were produced with the slow C++ client, and
+the 4x1P1C runs had independent start barriers. The iceoryx2 rows changed too
+(matched spin wait and direct document writes), so no first-pilot row is
+directly comparable. The corrected medians are closer to mpmc than the first
+pilot's, but matching an extra payload write does not by itself establish equal
+cost, and these measurements do not identify how much of any remaining
+difference is the queue.
 
-## Corrected pilot (provisional)
+## Corrected pilot (historical adapter measurements; provisional)
 
 Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang, iceoryx2 0.10.1, no hard
 affinity or governor control. `document` kind unless noted, median of 11
 interleaved measured runs (4/8 GiB: 3); the headline uses the matched-zero
-control. Provisional; not a published claim.
+control. These are historical adapter medians, not a clean paired or
+counterbalanced run. Provisional; not a published claim.
 
 ### Matched-zero control
 
@@ -424,24 +478,25 @@ Transport track GiB/s (geometry only):
 | 256 MiB | 12.81 / 13.21 | 12.48 / 12.61 |
 | 1 GiB | 12.33 / 12.52 | 12.29 / 12.49 |
 
-Transport differences are within about ±4%, and the sign varies by row:
-mpmc is ahead at 8 GiB, array, and records; iceoryx2 is ahead in most 1P1C
-document rows. The track still includes two separate payload generators and a
-full-chunk zero, so these gaps are not attributable to the queue alone.
-Matched 64 MiB/4 MiB fill p50 was about 283 us (mpmc) and 281 us (iceoryx2);
-validate p50 was about 921 us for both. The Object rows are mixed within about
-1%. Do not claim a raw-throughput lead from these rows.
+In the six headline document 1P1C Transport rows, the iceoryx2 median is ahead
+in every row by roughly 1-4%. That is descriptive only: the track includes two
+payload generators and a full-chunk zero, so the difference is not attributable
+to the queue alone. The broader 8 GiB, array, and records rows have mixed sign;
+see below. Matched 64 MiB/4 MiB fill p50 was about 283 us (mpmc) and 281 us
+(iceoryx2); validate p50 was about 921 us for both. The Object rows differ by
+about 1% or less. These medians establish neither a material difference nor a
+raw-throughput lead.
 
 ### As-written adapter rows
 
-Without `--prezero`, mpmc transport rows were 2-4% faster (for example
-64 MiB/4 MiB: mpmc 13.48 versus iceoryx2 13.12 GiB/s). This is consistent
-with the iceoryx2 adapter's full-loan zeroing; the mpmc fill writes every
-payload byte directly. A sound uninitialized-loan path on the iceoryx2 side
-could remove that cost, so this is an adapter-as-written number, not evidence
-that the mpmc queue is faster. At 1 GiB/4 MiB the fill medians alone were
-about 298 us (mpmc) and 292 us (iceoryx2), enough to account for a gap of this
-scale; do not attribute it to the queue.
+Without `--prezero`, mpmc transport medians were 2-4% higher (for example
+64 MiB/4 MiB: mpmc 13.48 versus iceoryx2 13.12 GiB/s). These rows are
+adapter-as-written: the iceoryx2 adapter zeroes a full loan, while the mpmc
+fill writes every payload byte directly and does not pay that extra zero. A
+sound uninitialized-loan path on the iceoryx2 side could remove the cost, so
+this is not evidence that the mpmc queue is faster. At 1 GiB/4 MiB the fill
+medians were about 298 us (mpmc) and 292 us (iceoryx2); that difference is one
+possible contributor, not an attribution.
 
 ### Large objects and sensitivity
 
@@ -459,62 +514,68 @@ scale; do not attribute it to the queue.
 | array | 5.17 / 31.4 | 5.26 / 31.2 |
 | records | 5.31 / 38.9 | 5.27 / 38.2 |
 
-These are mixed within about 1-2%; there is no consistent winner.
+These broader rows have mixed sign and differ by about 1-2%; this is
+descriptive, not an equivalence result.
 
 ### Four streams
 
-The four-stream row is withdrawn. Four concurrent harness invocations have
-independent start barriers; taking the maximum per-stream completion is not a
-synchronized makespan. A shared multi-stream barrier/orchestrator is required
-before this row is reported. The earlier 4x1P1C numbers are not usable.
+The four-stream row is not reported until a synchronized run is archived. Four
+concurrent harness invocations have independent start barriers; taking the
+maximum per-stream completion is not a synchronized makespan. The earlier
+4x1P1C numbers are not usable.
 
-Redis and NATS are not in this corrected table. Their first-pilot rows were
-withdrawn because the C++ client shared the payload bug; rerun them with the
-corrected harness before publishing a broker comparison. The 8/16 MiB chunk
-sensitivity rows and the Redis/NATS server-cost numbers are withdrawn for the
-same reason. The 4P4C competing pilot remains unimplemented.
+Redis and NATS are not in this corrected table. Their first-pilot rows are
+invalid because the C++ client shared the payload bug; rerun them with the
+corrected harness before reporting a broker comparison. The 8/16 MiB chunk
+sensitivity rows and the Redis/NATS server-cost numbers are not reported for
+the same reason. The 4P4C competing pilot is deferred and outside this matrix.
 
-**What this supports.** The first pilot's 5-10% iceoryx2 lead was a harness
-artifact. After removing it, mpmc and iceoryx2 are comparable on this host:
-Object rows are ties within about 1%, and with matched initialization
-Transport differences are within about ±4% with mixed sign. There is no
-demonstrated mpmc raw-throughput win in this large-object 1P1C workload.
-mpmc's differentiators are bounded MPMC (iceoryx2 has no competing-consumer
-mode), the safe Rust API and C/C++/C# bindings, the verification story, and no
-broker, not raw speed.
+**What this supports.** The first pilot's 5-10% iceoryx2 lead did not survive
+the harness corrections, so it is not evidence of a queue difference. The
+corrected medians establish neither an mpmc raw-throughput lead nor
+equivalence: in the six headline document 1P1C Transport rows iceoryx2's median
+is ahead by roughly 1-4%, but the track includes different generators and a
+full-chunk zero, and no paired interval is available. The broader sensitivity
+rows have mixed sign. mpmc's differentiators are bounded MPMC (iceoryx2 has no
+competing-consumer mode), the safe Rust API and C/C++/C# bindings, the
+verification story, and no broker, not raw speed.
 
 ## Claims boundary
 
-- No universal "faster than Redis/NATS/iceoryx2" claim. The corrected macOS
-  pilot does not show a consistent mpmc throughput lead over iceoryx2.
-  As-written rows can look faster because the iceoryx2 adapter zeroes a loan;
-  the matched-zero control removes that difference. Transport differences are
-  within about ±4% with mixed sign; Object rows are ties within about 1%.
-  Redis/NATS and 4x1P1C rows are withdrawn pending a rerun with a synchronized
-  harness. Pinned Linux with paired repetitions and confidence intervals is
-  required before a published claim.
+- No universal "faster than Redis/NATS/iceoryx2" claim. The historical macOS
+  medians establish neither a consistent mpmc lead nor equivalence. In the six
+  headline document 1P1C Transport rows iceoryx2 is ahead by roughly 1-4%, but
+  the track includes different generators and a full-chunk zero, so it is not
+  queue-only. As-written rows leave the iceoryx2 loan zero unmatched, and the
+  broader 8 GiB/array/records rows have mixed sign. A clean paired,
+  counterbalanced rerun on pinned Linux with 95% confidence intervals is
+  required before any material-difference claim. As written, a material
+  difference requires a paired median of at least 2% and an interval excluding
+  zero.
 - Shared-memory rows and brokered socket rows are separate families.
-- iceoryx2 has no competing-consumer result; the 4P4C pilot is not
-  implemented yet.
+- iceoryx2 has no competing-consumer result; the 4P4C pilot is deferred and
+  outside this matrix.
 - 4/8 GiB results use three repetitions and remain provisional.
 - This harness does not test durability, remote networking, authentication,
   crash recovery, or exactly-once delivery.
 
-## Implementation order
+## Implemented sequence and remaining work
 
-1. Define the credit/ack protocol, supervisor/readiness/deadline/cleanup,
-   zero-copy socket I/O, shared frame/checksum, histogram, and result schema;
-   add a golden-wire test with an offset above 4 GiB.
-2. Add the mpmc adapter and exact/odd-tail 64 MiB correctness smokes in normal
-   CI.
-3. Add the iceoryx2 adapter with the pool/buffer sizing and readiness
+1. Implemented: credit/ack protocol, supervisor/readiness/deadline/cleanup,
+   zero-copy socket I/O, shared frame/checksum, histogram, result schema, and a
+   golden-wire test with an offset above 4 GiB.
+2. Implemented: mpmc adapter and exact/odd-tail 64 MiB correctness smokes in
+   normal CI.
+3. Implemented: iceoryx2 adapter with the pool/buffer sizing and readiness
    preflight above.
-4. Add Redis and NATS adapters with scatter/gather I/O, bounded windows, and
-   server RSS/CPU.
-5. Add the orchestrator, matrix runner, summary, and manifest.
-6. Run a pilot; verify variance, credit-return behavior, and resource limits
-   before publishing any comparison.
-7. Rerun the withdrawn Redis/NATS, 8/16 MiB, and server-cost rows with the
-   corrected client; add the common prefilled-template Transport control.
-8. Run a pinned Linux matrix with paired repetitions and confidence intervals
-   before a universal claim.
+4. Implemented: Redis and NATS adapters with scatter/gather I/O, bounded
+   windows, and server RSS/CPU.
+5. Implemented: matrix runner, plan reconciliation, summary, paired
+   differences, and synchronized four-stream mode (`--streams 4`). No clean
+   full four-adapter matrix run is archived yet.
+6. Ran a pilot on the macOS development host. Variance, credit-return behavior,
+   and resource limits are not yet verified on pinned Linux.
+7. Remaining: rerun the invalid Redis/NATS, 8/16 MiB, and server-cost rows with
+   the corrected client; add the common prefilled-template Transport control.
+8. Remaining: run a pinned Linux matrix with paired repetitions and confidence
+   intervals before any universal claim.

@@ -11,12 +11,16 @@
 #include "common/document.h"
 #include "common/frame.h"
 #include "common/payload.h"
+#include "adapters/nats.h"
+#include "adapters/redis.h"
 #include "adapters/socket_io.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace large_compare {
 
@@ -408,6 +412,491 @@ inline bool payload_selftest(std::string &error) {
   return true;
 }
 
+struct test_socket_pair {
+  int fds[2] = {-1, -1};
+
+  ~test_socket_pair() { close_all(); }
+
+  void close_all() {
+    for (int &fd : fds) {
+      if (fd >= 0) {
+        ::close(fd);
+        fd = -1;
+      }
+    }
+  }
+
+  int release(int index) {
+    const int fd = fds[index];
+    fds[index] = -1;
+    return fd;
+  }
+
+  bool open(std::string &error) {
+    close_all();
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+      error = "socketpair failed";
+      return false;
+    }
+    if (!set_nonblocking(fds[0]) || !set_nonblocking(fds[1])) {
+      error = "could not set a socketpair end nonblocking";
+      close_all();
+      return false;
+    }
+    return true;
+  }
+};
+
+inline bool write_text(int fd, const std::string &text, std::string &error) {
+  return write_all(fd, text.data(), text.size(),
+                   now_ns() + UINT64_C(2000000000), error);
+}
+
+inline bool socket_available_selftest(std::string &error) {
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    if (!write_text(pair.fds[1], "MSG ac", error)) {
+      return false;
+    }
+    std::string line;
+    if (!expect(reader.read_line_available(line, 64, error) == 0,
+                "partial line was not deferred", error) ||
+        !expect(reader.buffered(), "partial line was not retained", error)) {
+      return false;
+    }
+    if (!write_text(pair.fds[1], "k 1 8\r\n", error)) {
+      return false;
+    }
+    if (!expect(reader.read_line_available(line, 64, error) == 1 &&
+                    line == "MSG ack 1 8",
+                "split line mismatch", error)) {
+      return false;
+    }
+    if (!write_text(pair.fds[1], "PING\r\nPONG\r\n", error)) {
+      return false;
+    }
+    if (!expect(reader.read_line_available(line, 64, error) == 1 &&
+                    line == "PING",
+                "first queued line mismatch", error) ||
+        !expect(reader.read_line_available(line, 64, error) == 1 &&
+                    line == "PONG",
+                "second queued line mismatch", error) ||
+        !expect(reader.read_line_available(line, 64, error) == 0,
+                "empty available read did not return 0", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    if (!write_text(pair.fds[1], std::string(200, 'x'), error)) {
+      return false;
+    }
+    std::string line;
+    if (!expect(reader.read_line_available(line, 16, error) == -1 &&
+                    error == "socket line is too long",
+                "oversized available line was accepted", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    const std::uint64_t started = now_ns();
+    std::string line;
+    const int result = reader.read_line_available(line, 64, error);
+    const std::uint64_t elapsed = now_ns() - started;
+    if (!expect(result == 0,
+                "available read on an empty socket did not return 0",
+                error) ||
+        !expect(elapsed < UINT64_C(500000000),
+                "available read blocked on an empty socket", error)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool socket_available_body_selftest(std::string &error) {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
+  }
+  socket_reader reader(pair.fds[0]);
+  if (!write_text(pair.fds[1], "1234", error)) {
+    return false;
+  }
+  std::uint8_t body[8];
+  std::size_t done = 0;
+  if (!expect(reader.read_exact_available(body, sizeof(body), done, error) == 0,
+              "partial available body completed early", error) ||
+      !expect(done == 4, "partial available body count mismatch", error)) {
+    return false;
+  }
+  if (!write_text(pair.fds[1], "5678", error)) {
+    return false;
+  }
+  if (!expect(reader.read_exact_available(body, sizeof(body), done, error) == 1,
+              "split available body did not complete", error) ||
+      !expect(done == sizeof(body), "split available body count mismatch",
+              error) ||
+      !expect(std::memcmp(body, "12345678", sizeof(body)) == 0,
+              "split available body mismatch", error)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool socket_timeout_selftest(std::string &error) {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
+  }
+  socket_reader reader(pair.fds[0]);
+  const std::uint64_t started = now_ns();
+  std::string line;
+  const int line_result =
+      reader.read_line(line, 64, now_ns() + UINT64_C(20000000), error);
+  std::uint8_t byte = 0;
+  const int exact_result =
+      reader.read_exact(&byte, 1, now_ns() + UINT64_C(20000000), error);
+  const std::uint64_t elapsed = now_ns() - started;
+  if (!expect(line_result == 0 && exact_result == 0,
+              "blocking readers did not report a deadline", error) ||
+      !expect(elapsed < UINT64_C(1000000000),
+              "blocking readers overshot a short deadline", error)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool nats_ack_selftest(std::string &error) {
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    fd_guard reader_fd(pair.release(0));
+    socket_reader reader(reader_fd.get());
+    nats_detail::ack_state state;
+    std::uint64_t bytes = 0;
+    std::string local;
+    const std::uint64_t started = now_ns();
+    const int empty = nats_detail::poll_ack(
+        reader_fd, reader, "ack", "1", state, bytes,
+        now_ns() + UINT64_C(2000000000), local);
+    if (!expect(empty == 0, "empty NATS ack poll did not return 0", error) ||
+        !expect(now_ns() - started < UINT64_C(500000000),
+                "empty NATS ack poll blocked", error)) {
+      return false;
+    }
+    if (!write_text(pair.fds[1], "MSG ack 1 ", error) ||
+        !expect(nats_detail::poll_ack(
+                    reader_fd, reader, "ack", "1", state, bytes,
+                    now_ns() + UINT64_C(2000000000), local) == 0,
+                "partial NATS ack line completed early", error) ||
+        !write_text(pair.fds[1], "8\r\nAB", error) ||
+        !expect(nats_detail::poll_ack(
+                    reader_fd, reader, "ack", "1", state, bytes,
+                    now_ns() + UINT64_C(2000000000), local) == 0,
+                "partial NATS ack body completed early", error) ||
+        !write_text(pair.fds[1], "CDEFGH\r\n", error)) {
+      return false;
+    }
+    const int complete = nats_detail::poll_ack(
+        reader_fd, reader, "ack", "1", state, bytes,
+        now_ns() + UINT64_C(2000000000), local);
+    const std::uint64_t expected =
+        get_u64(reinterpret_cast<const std::uint8_t *>("ABCDEFGH"));
+    if (!expect(complete == 1, "split NATS ack did not complete", error) ||
+        !expect(bytes == expected, "split NATS ack value mismatch", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    fd_guard reader_fd(pair.release(0));
+    socket_reader reader(reader_fd.get());
+    socket_reader peer(pair.fds[1]);
+    nats_detail::ack_state state;
+    std::uint64_t bytes = 0;
+    std::string local;
+    if (!write_text(pair.fds[1], "PING\r\n", error) ||
+        !expect(nats_detail::poll_ack(
+                    reader_fd, reader, "ack", "1", state, bytes,
+                    now_ns() + UINT64_C(2000000000), local) == 0,
+                "NATS PING was misparsed as an ack", error)) {
+      return false;
+    }
+    std::uint8_t pong[6];
+    if (!expect(peer.read_exact(pong, sizeof(pong),
+                                now_ns() + UINT64_C(2000000000),
+                                local) == 1,
+                "NATS PONG was not written", error) ||
+        !expect(std::memcmp(pong, "PONG\r\n", sizeof(pong)) == 0,
+                "NATS PONG mismatch", error)) {
+      return false;
+    }
+    if (!write_text(pair.fds[1], "MSG ack 1 8\r\nABCDEFGH\r\n", error) ||
+        !expect(nats_detail::poll_ack(
+                    reader_fd, reader, "ack", "1", state, bytes,
+                    now_ns() + UINT64_C(2000000000), local) == 1,
+                "NATS ack after PING was not parsed", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    fd_guard reader_fd(pair.release(0));
+    socket_reader reader(reader_fd.get());
+    nats_detail::ack_state state;
+    std::uint64_t bytes = 0;
+    std::string local;
+    if (!write_text(pair.fds[1], "MSG ack 1 7\r\n1234567\r\n", error) ||
+        !expect(nats_detail::poll_ack(
+                    reader_fd, reader, "ack", "1", state, bytes,
+                    now_ns() + UINT64_C(2000000000), local) == -1,
+                "wrong-size NATS ack was accepted", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    fd_guard reader_fd(pair.release(0));
+    socket_reader reader(reader_fd.get());
+    nats_detail::ack_state state;
+    std::uint64_t bytes = 0;
+    std::string local;
+    if (!write_text(pair.fds[1], "-ERR 'Slow Consumer'\r\n", error) ||
+        !expect(nats_detail::poll_ack(
+                    reader_fd, reader, "ack", "1", state, bytes,
+                    now_ns() + UINT64_C(2000000000), local) == -1,
+                "NATS -ERR was not fatal", error) ||
+        !expect(local.find("Slow Consumer") != std::string::npos,
+                "NATS -ERR text was lost", error)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool nats_info_selftest(std::string &error) {
+  const std::string line =
+      "INFO {\"server_id\":\"abc\",\"server_name\":\"n1\","
+      "\"version\":\"2.15.3\",\"proto\":1,\"max_payload\":1048576,"
+      "\"max_pending\":67108864,\"max_control_line\":4096,"
+      "\"auth_required\":false,\"tls_required\":false}";
+  nats_detail::info_fields fields;
+  std::string local;
+  if (!expect(nats_detail::parse_info_line(line, fields, local),
+              "valid NATS INFO was rejected", error) ||
+      !expect(fields.has_max_payload && fields.max_payload == 1048576,
+              "NATS max_payload was not parsed", error) ||
+      !expect(fields.has_max_pending && fields.max_pending == 67108864,
+              "NATS max_pending was not parsed", error) ||
+      !expect(fields.has_max_control_line && fields.max_control_line == 4096,
+              "NATS max_control_line was not parsed", error) ||
+      !expect(fields.has_version && fields.version == "2.15.3",
+              "NATS version was not parsed", error) ||
+      !expect(fields.has_auth_required && !fields.auth_required,
+              "NATS auth_required was not parsed", error)) {
+    return false;
+  }
+  nats_detail::info_fields partial;
+  if (!expect(nats_detail::parse_info_line("INFO {\"version\":\"2.15.3\"}",
+                                            partial, local),
+              "partial NATS INFO was rejected", error) ||
+      !expect(!partial.has_max_payload,
+              "partial NATS INFO invented a payload limit", error)) {
+    return false;
+  }
+  nats_detail::info_fields malformed;
+  if (!expect(!nats_detail::parse_info_line(
+                  "INFO {\"max_payload\":\"big\"}", malformed, local),
+              "string max_payload was accepted", error)) {
+    return false;
+  }
+  nats_detail::info_fields quoted;
+  if (!expect(nats_detail::parse_info_line(
+                  "INFO {\"note\":\"\\\"max_payload\\\":1\"}", quoted,
+                  local),
+              "INFO with a quoted key was rejected", error) ||
+      !expect(!quoted.has_max_payload,
+              "a quoted key was mistaken for max_payload", error)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool redis_reply_selftest(std::string &error) {
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    std::string body;
+    for (std::size_t i = 0; i < 64; ++i) {
+      body.push_back(static_cast<char>(i));
+    }
+    const std::string header = "*2\r\n$3\r\nkey\r\n$64\r\n";
+    if (!write_text(pair.fds[1], header + body.substr(0, 17), error) ||
+        !write_text(pair.fds[1], body.substr(17) + "\r\n", error)) {
+      return false;
+    }
+    std::uint8_t frame[128];
+    long long length = 0;
+    std::string local;
+    const int result = redis_detail::read_brpop_reply(
+        reader, frame, sizeof(frame), now_ns() + UINT64_C(2000000000), length,
+        local);
+    if (!expect(result == 1, "split Redis BRPOP reply did not parse", error) ||
+        !expect(length == 64, "Redis BRPOP length mismatch", error) ||
+        !expect(std::memcmp(frame, body.data(), body.size()) == 0,
+                "Redis BRPOP body mismatch", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    if (!write_text(pair.fds[1], "*-1\r\n", error)) {
+      return false;
+    }
+    std::uint8_t frame[16];
+    long long length = 0;
+    std::string local;
+    if (!expect(redis_detail::read_brpop_reply(
+                    reader, frame, sizeof(frame),
+                    now_ns() + UINT64_C(2000000000), length, local) == 0,
+                "Redis nil BRPOP reply was not reported as empty", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    if (!write_text(pair.fds[1], "*2\r\n", error)) {
+      return false;
+    }
+    std::uint8_t frame[16];
+    long long length = 0;
+    std::string local;
+    const int timed_out = redis_detail::read_brpop_reply(
+        reader, frame, sizeof(frame), now_ns() + UINT64_C(20000000), length,
+        local);
+    if (!expect(timed_out == -2,
+                "partial Redis reply was not distinguished from nil", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    std::uint8_t payload[8];
+    put_u64(payload, UINT64_C(0x1122334455667788));
+    if (!write_text(pair.fds[1], "$8\r\n", error) ||
+        !write_text(pair.fds[1],
+                    std::string(reinterpret_cast<char *>(payload), 8) + "\r\n",
+                    error)) {
+      return false;
+    }
+    std::uint8_t out[8];
+    std::string local;
+    if (!expect(redis_detail::read_ack_reply(
+                    reader, out, now_ns() + UINT64_C(2000000000), local) == 1,
+                "Redis ack reply did not parse", error) ||
+        !expect(get_u64(out) == UINT64_C(0x1122334455667788),
+                "Redis ack value mismatch", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    if (!write_text(pair.fds[1], "$-1\r\n", error)) {
+      return false;
+    }
+    std::uint8_t out[8];
+    std::string local;
+    if (!expect(redis_detail::read_ack_reply(
+                    reader, out, now_ns() + UINT64_C(2000000000), local) == 0,
+                "Redis nil ack reply was not reported as empty", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    if (!write_text(pair.fds[1], "-ERR boom\r\n", error)) {
+      return false;
+    }
+    std::uint8_t out[8];
+    std::string local;
+    if (!expect(redis_detail::read_ack_reply(
+                    reader, out, now_ns() + UINT64_C(2000000000), local) == -1,
+                "Redis error reply was accepted", error) ||
+        !expect(local.find("ERR boom") != std::string::npos,
+                "Redis error text was lost", error)) {
+      return false;
+    }
+  }
+  {
+    test_socket_pair pair;
+    if (!pair.open(error)) {
+      return false;
+    }
+    socket_reader reader(pair.fds[0]);
+    if (!write_text(pair.fds[1], "*3\r\n", error)) {
+      return false;
+    }
+    std::uint8_t frame[16];
+    long long length = 0;
+    std::string local;
+    if (!expect(redis_detail::read_brpop_reply(
+                    reader, frame, sizeof(frame),
+                    now_ns() + UINT64_C(2000000000), length, local) == -1,
+                "malformed Redis array was accepted", error)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline bool socket_selftest(std::string &error) {
   int fds[2];
   if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
@@ -483,7 +972,25 @@ inline bool run_selftest(std::string &error) {
   if (!payload_selftest(error)) {
     return false;
   }
-  return socket_selftest(error);
+  if (!socket_selftest(error)) {
+    return false;
+  }
+  if (!socket_available_selftest(error)) {
+    return false;
+  }
+  if (!socket_available_body_selftest(error)) {
+    return false;
+  }
+  if (!socket_timeout_selftest(error)) {
+    return false;
+  }
+  if (!nats_ack_selftest(error)) {
+    return false;
+  }
+  if (!nats_info_selftest(error)) {
+    return false;
+  }
+  return redis_reply_selftest(error);
 }
 
 } // namespace selftest_detail
