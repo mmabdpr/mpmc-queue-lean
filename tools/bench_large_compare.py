@@ -899,7 +899,7 @@ def stream_command(
         f"--barrier-file={barrier_path}",
         f"--stream-id={seed_hex(seed)}",
         f"--rep-index={rep}",
-        f"--jsonl={attempt_jsonl}",
+        f"--jsonl={jsonl}",
         f"--artifacts={artifacts}",
         f"--label={label}",
     ] + extra_args
