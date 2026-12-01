@@ -306,7 +306,12 @@ def main() -> int:
                     # Interleave adapters per repetition, not in adapter
                     # blocks, so thermal drift does not favor one side.
                     for rep in range(row_reps):
-                        for adapter in available:
+                        order = (
+                            list(available)
+                            if rep % 2 == 0
+                            else list(reversed(available))
+                        )
+                        for adapter in order:
                             if adapter == "iceoryx2":
                                 extra = [f"--iceoryx-binary={iceoryx_binary}"]
                             elif adapter == "redis":
@@ -324,7 +329,8 @@ def main() -> int:
                                 extra = []
                             if args.prezero:
                                 extra.append("--prezero")
-                            warmup = 1 if (rep == 0 and args.warmup) else 0
+                            extra.append(f"--rep-index={rep}")
+                            warmup = args.warmup if rep == 0 else 0
                             code = run_row(
                                 harness,
                                 adapter,

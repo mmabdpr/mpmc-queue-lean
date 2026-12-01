@@ -166,6 +166,13 @@ jobs:
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
           cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
 
+      - name: Comparative adapter tests
+        run: |
+          cargo test --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+          cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- --check
+
       - name: Staged crate
         run: tools/package_rust.sh
 

@@ -372,11 +372,16 @@ inline bool payload_selftest(std::string &error) {
                   "array offset check", error)) {
         return false;
       }
-      tail[0] ^= 1;
-      if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
-                                 offset, tail, length),
-                  "array offset corruption accepted", error)) {
-        return false;
+      for (std::uint64_t position : {UINT64_C(0),
+                                     (length / 2) & ~UINT64_C(7),
+                                     length - 8}) {
+        tail[position] ^= 1;
+        if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
+                                   offset, tail, length),
+                    "array offset corruption accepted", error)) {
+          return false;
+        }
+        tail[position] ^= 1;
       }
     }
   }

@@ -68,6 +68,7 @@ void usage() {
       "              [--kind document|records|array]\n"
       "              [--track object|transport] [--reps N] [--warmup N]\n"
       "              [--window N] [--slots N] [--deadline-ms N] [--prezero]\n"
+      "              [--rep-index N]\n"
       "              [--jsonl FILE] [--artifacts DIR] [--label TEXT]\n"
       "              [--redis-socket PATH] [--redis-data-key K]\n"
       "              [--redis-ack-key K] [--nats-host H] [--nats-port N]\n"
@@ -164,6 +165,15 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       }
     } else if (std::strcmp(argv[i], "--prezero") == 0) {
       config.prezero = true;
+    } else if (take_value(argc, argv, i, value, "--rep-index", error)) {
+      bool ok = false;
+      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
+                                                                ok);
+      if (!ok || parsed > UINT32_MAX) {
+        error = "invalid --rep-index";
+        return false;
+      }
+      config.rep_index = static_cast<std::uint32_t>(parsed);
     } else if (take_value(argc, argv, i, value, "--jsonl", error)) {
       config.jsonl_path = value;
     } else if (take_value(argc, argv, i, value, "--artifacts", error)) {

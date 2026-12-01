@@ -157,7 +157,15 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
         )
 
     transport = {
-        (row["adapter"], row["kind"], row["bytes"], row["chunk"]): row["gib_s"]
+        (
+            row["adapter"],
+            row["kind"],
+            row["bytes"],
+            row["chunk"],
+            row["window"],
+            row["slots"],
+            row["prezero"],
+        ): row["gib_s"]
         for row in summary
         if row["track"] == "transport"
     }
@@ -165,7 +173,15 @@ def summarize(rows: list[dict]) -> tuple[list[dict], list[str]]:
         if row["track"] != "object":
             continue
         base = transport.get(
-            (row["adapter"], row["kind"], row["bytes"], row["chunk"])
+            (
+                row["adapter"],
+                row["kind"],
+                row["bytes"],
+                row["chunk"],
+                row["window"],
+                row["slots"],
+                row["prezero"],
+            )
         )
         if not base or not row["fill_p50_ns"] or not row["validate_p50_ns"]:
             continue

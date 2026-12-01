@@ -179,8 +179,8 @@ on timeout.
   per-message string. Command prefixes and line buffers are small. The
   unavoidable kernel socket copy is counted.
 - **Payload-bound interpretation.** The Object track includes generation,
-  hashing, and full validation; the send call is below 1% of its time at
-  4 MiB chunks. Do not rank transports from Object-track differences smaller
+  hashing, and full validation; the send call, including the matched zero, is
+  about 2% of its time at 4 MiB chunks. Do not rank transports from Object-track differences smaller
   than the reported fill/validation uncertainty. The Transport track is the
   queue comparison, but it still includes the payload generator; fill time is
   reported per row. A common prefilled-template copy control is planned, not
@@ -217,10 +217,12 @@ python3 tools/bench_large_compare.py \
   --prezero
 ```
 
-`--prezero` is the matched-initialization control: mpmc zeroes the payload
-before fill so both adapters pay the same full-chunk cost. Use it for a
-transport comparison. Without it, the iceoryx2 adapter's loan zeroing is
-unmatched, and the result is only an adapter-as-written number.
+`--prezero` is the mpmc matched-initialization control: mpmc zeroes the
+payload before fill so mpmc pays the same full-chunk cost as the iceoryx2
+adapter. It is ignored by Redis and NATS; iceoryx2 always zeroes. The `prezero`
+JSON boolean is the requested comparison mode, not a claim that every adapter
+zeroed. Use it for a transport comparison. Without it, the iceoryx2 loan
+zeroing is unmatched, and the result is only an adapter-as-written number.
 
 `--large` adds 4 GiB and 8 GiB rows. The runner interleaves adapters per
 repetition; repetitions are not run in adapter blocks. It creates a UTC artifact
@@ -322,12 +324,13 @@ separate `--warmup N` full-object row may also run; failed warmups fail the
 command. Do not discard the first 10% of a measured object because that changes
 the completion-time metric. Measure from the supervisor's common monotonic
 ready barrier through the consumer's final validation and release; report the
-final ack drain separately. Report four-stream makespan separately from
-per-object completion. When a histogram has fewer than 1,000 observations, the
+final ack drain separately. Report a four-stream makespan only when all
+streams share the same start barrier; the current four-stream row is
+withdrawn. When a histogram has fewer than 1,000 observations, the
 p99 field is the maximum; use the explicit `*_max_ns` fields.
-Measured repetitions: 5 for 64 MiB–1 GiB, 3 for 4/8 GiB. The matrix runner
-interleaves adapters per object/chunk/track row; repetitions stay within one
-run. Report the median, min, and max of per-run wall time, then
+Measured repetitions: 11 for the corrected pilot, 5 by default, 3 for
+4/8 GiB. The matrix runner interleaves adapters per repetition, alternating
+the adapter order; each repetition is a separate harness invocation. Report the median, min, and max of per-run wall time, then
 derive GiB/s from those times. Do not average per-run GiB/s. A bootstrap 95%
 interval of the median may be reported only with at least 11 measured runs;
 otherwise label the result provisional.
@@ -351,13 +354,17 @@ otherwise label the result provisional.
 CI builds the harness and runs the two-process mpmc smokes: an exact 64 MiB
 object on both tracks, a 64 MiB + 32-byte object, a 3,000,019-byte object with
 a 1,000,003-byte chunk (mid-document starts and a 10-byte tail), a one-chunk
-object, a three-chunk object, and the golden selftest. The harness checks exit
+object, a three-chunk object, the matched-zero control smoke, and the golden
+selftest. The harness checks exit
 status, completion counts, per-chunk timestamps, ack drain, and cleanup; there
 is no external JSON-schema check. The golden selftest also feeds split RESP
 and NATS lines through a socketpair into the bounded reader. It must not gate
 on throughput.
-iceoryx2, Redis, and NATS are not built or run in normal CI; the matrix runner
-builds iceoryx2 and expects external broker endpoints. No scheduled all-adapter
+The Rust iceoryx2 worker runs `document_conformance` (the same golden
+aggregate as the C++/Python references) at startup, so a payload divergence
+fails the run. It is not built in normal CI; the matrix runner builds it.
+Redis and NATS are not built or run in normal CI; the matrix runner expects
+external broker endpoints. No scheduled all-adapter
 job exists yet. Missing comparators are recorded as skipped, never as an empty
 or zero result. Results and `.bench/` artifacts are gitignored and never
 committed.
@@ -386,8 +393,10 @@ The first pilot's Redis/NATS, 8/16 MiB chunk, 4x1P1C, and server-cost rows are
 withdrawn: they were produced with the slow C++ client, and the 4x1P1C runs
 had independent start barriers. The iceoryx2 rows changed too (matched spin
 wait and direct document writes), so no first-pilot row is directly
-comparable. The reported iceoryx2-versus-mpmc gap was mostly the harness, not
-the queue.
+comparable. The reported iceoryx2-versus-mpmc gap largely disappeared after
+the harness changes; matching an extra payload write does not by itself
+establish equal cost, so this is not a claim that the harness explains every
+percent.
 
 ## Corrected pilot (provisional)
 
@@ -415,18 +424,24 @@ Transport track GiB/s (geometry only):
 | 256 MiB | 12.81 / 13.21 | 12.48 / 12.61 |
 | 1 GiB | 12.33 / 12.52 | 12.29 / 12.49 |
 
-Under matched initialization, iceoryx2 is equal or up to about 4% faster in
-the Transport rows; mpmc is not ahead. The Object rows are mixed within about
-0.8%. Do not claim a raw-throughput lead from these rows.
+Transport differences are within about ±4%, and the sign varies by row:
+mpmc is ahead at 8 GiB, array, and records; iceoryx2 is ahead in most 1P1C
+document rows. The track still includes two separate payload generators and a
+full-chunk zero, so these gaps are not attributable to the queue alone.
+Matched 64 MiB/4 MiB fill p50 was about 283 us (mpmc) and 281 us (iceoryx2);
+validate p50 was about 921 us for both. The Object rows are mixed within about
+1%. Do not claim a raw-throughput lead from these rows.
 
 ### As-written adapter rows
 
 Without `--prezero`, mpmc transport rows were 2-4% faster (for example
-64 MiB/4 MiB: mpmc 13.48 versus iceoryx2 13.12 GiB/s; 1 GiB/4 MiB: 13.03
-versus 12.49). The difference is the iceoryx2 adapter's full-loan zeroing; the
-mpmc fill writes every payload byte directly. A sound uninitialized-loan path
-on the iceoryx2 side could remove that cost, so this is an adapter-as-written
-number, not evidence that the mpmc queue is faster.
+64 MiB/4 MiB: mpmc 13.48 versus iceoryx2 13.12 GiB/s). This is consistent
+with the iceoryx2 adapter's full-loan zeroing; the mpmc fill writes every
+payload byte directly. A sound uninitialized-loan path on the iceoryx2 side
+could remove that cost, so this is an adapter-as-written number, not evidence
+that the mpmc queue is faster. At 1 GiB/4 MiB the fill medians alone were
+about 298 us (mpmc) and 292 us (iceoryx2), enough to account for a gap of this
+scale; do not attribute it to the queue.
 
 ### Large objects and sensitivity
 
@@ -462,7 +477,7 @@ same reason. The 4P4C competing pilot remains unimplemented.
 **What this supports.** The first pilot's 5-10% iceoryx2 lead was a harness
 artifact. After removing it, mpmc and iceoryx2 are comparable on this host:
 Object rows are ties within about 1%, and with matched initialization
-iceoryx2 is equal or slightly faster on the Transport rows. There is no
+Transport differences are within about ±4% with mixed sign. There is no
 demonstrated mpmc raw-throughput win in this large-object 1P1C workload.
 mpmc's differentiators are bounded MPMC (iceoryx2 has no competing-consumer
 mode), the safe Rust API and C/C++/C# bindings, the verification story, and no
@@ -471,9 +486,10 @@ broker, not raw speed.
 ## Claims boundary
 
 - No universal "faster than Redis/NATS/iceoryx2" claim. The corrected macOS
-  pilot does not show an mpmc throughput lead over iceoryx2. As-written rows
-  can look faster because the iceoryx2 adapter zeroes a loan; the matched-zero
-  control removes that difference. Object rows are ties within about 1%.
+  pilot does not show a consistent mpmc throughput lead over iceoryx2.
+  As-written rows can look faster because the iceoryx2 adapter zeroes a loan;
+  the matched-zero control removes that difference. Transport differences are
+  within about ±4% with mixed sign; Object rows are ties within about 1%.
   Redis/NATS and 4x1P1C rows are withdrawn pending a rerun with a synchronized
   harness. Pinned Linux with paired repetitions and confidence intervals is
   required before a published claim.

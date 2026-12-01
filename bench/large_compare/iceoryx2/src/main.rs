@@ -378,7 +378,7 @@ fn spin_pause() {
         core::arch::asm!("pause", options(nostack, preserves_flags));
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    spin_pause();
+    std::hint::spin_loop();
 }
 
 fn now_ns() -> u64 {
@@ -1236,6 +1236,9 @@ fn poll_acks(
     loop {
         match transport.poll_ack()? {
             Some(count) => {
+                if count == 0 {
+                    return Err("zero ack".into());
+                }
                 if count <= *acked {
                     check_alive(control, *deadline_ns, "producer ack")?;
                     continue;
@@ -1591,6 +1594,47 @@ fn document_conformance() -> bool {
         return false;
     }
     wire == 0x34f3_b4e5_2e57_f20b && byte == 0x238f_b2d7_7ea8_c547
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_goldens_match() {
+        assert!(document_conformance());
+    }
+
+    #[test]
+    fn array_offsets_and_corruption() {
+        for offset in [8u64, 16, 24] {
+            for length in [32usize, 40, 48, 56] {
+                let mut data = [0u8; 64];
+                assert!(fill_payload(
+                    KIND_ARRAY,
+                    0x0123_4567_89ab_cdef,
+                    offset,
+                    &mut data[..length]
+                ));
+                assert!(check_payload(
+                    KIND_ARRAY,
+                    0x0123_4567_89ab_cdef,
+                    offset,
+                    &data[..length]
+                ));
+                for position in [0usize, (length / 2) & !7, length - 8] {
+                    data[position] ^= 1;
+                    assert!(!check_payload(
+                        KIND_ARRAY,
+                        0x0123_4567_89ab_cdef,
+                        offset,
+                        &data[..length]
+                    ));
+                    data[position] ^= 1;
+                }
+            }
+        }
+    }
 }
 
 fn main() {

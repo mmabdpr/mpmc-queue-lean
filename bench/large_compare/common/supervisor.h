@@ -46,6 +46,7 @@ struct run_config {
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
   bool prezero = false;
+  std::uint32_t rep_index = 0;
   std::uint32_t reps = 5;
   std::uint32_t warmup_reps = 1;
   std::uint64_t window_override = 0;
@@ -418,7 +419,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
   out.chunks = geo.chunk_count;
   out.window = window;
   out.slots = slots;
-  out.rep = rep;
+  out.rep = config.rep_index + rep;
   out.warmup = warmup;
   out.label = config.label;
 
