@@ -1297,6 +1297,9 @@ fn run_consumer(
             stats.missing_timestamps += 1;
         }
         drop(sample);
+        if measured && received + 1 == geo.count {
+            stats.done_ns = now_ns();
+        }
         transport.send_ack(control, received + 1, deadline)?;
         if measured {
             stats.receive.add(receive_ns);
@@ -1398,7 +1401,9 @@ fn run_worker(config: &Config) -> Result<(), String> {
             &mut stats,
         )
     };
-    stats.done_ns = now_ns();
+    if stats.done_ns == 0 {
+        stats.done_ns = now_ns();
+    }
     let (cpu_end, rss) = usage();
     stats.cpu_ns = cpu_end.saturating_sub(cpu_start);
     stats.rss_bytes = rss;
