@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Runnable Rust examples. They are Bazel-only (there are no Cargo
+# `[[example]]` entries), so `cargo package` for the crate is unaffected.
+#
+# Examples 03-05 attach to the system shared-memory namespace, so their tests
+# are tagged `no-sandbox`: the test sandbox denies `shm_open` on macOS.
+
+load(":examples.bzl", "rust_example")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_example("01_job_queue", "small")
+rust_example("02_worker_pool", "small")
+rust_example("03_ping_pong", "small", ["no-sandbox"])
+rust_example("04_zero_copy", "small", ["no-sandbox"])
+rust_example("05_backpressure", "small", ["no-sandbox"])

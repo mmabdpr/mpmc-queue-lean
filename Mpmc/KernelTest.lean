@@ -12,7 +12,7 @@
 
   Generates deterministic single-threaded operation traces, runs them through
   the kernel interpreter, and checks the results against the abstract queue
-  model.  It also writes the traces under `tests/`; `tests/test_kernel_trace.c`
+  model.  It also writes the traces under `bindings/c/tests/`; `bindings/c/tests/test_kernel_trace.c`
   replays the same traces through the generated C kernel, so an interpreter /
   code-generator disagreement becomes a test failure.
 -/
@@ -150,21 +150,21 @@ structure TraceSpec where
   seed : Nat
 
 def traces : List TraceSpec :=
-  [ { path := "tests/kernel_trace.txt", capacity := 4, limit := 100000,
+  [ { path := "bindings/c/tests/kernel_trace.txt", capacity := 4, limit := 100000,
       operations := 5000, seed := 1 },
-    { path := "tests/kernel_trace_exhaust.txt", capacity := 8, limit := 12,
+    { path := "bindings/c/tests/kernel_trace_exhaust.txt", capacity := 8, limit := 12,
       operations := 400, seed := 7 },
-    { path := "tests/kernel_trace_fuzz_1.txt", capacity := 2, limit := 3,
+    { path := "bindings/c/tests/kernel_trace_fuzz_1.txt", capacity := 2, limit := 3,
       operations := 300, seed := 11 },
-    { path := "tests/kernel_trace_fuzz_2.txt", capacity := 4, limit := 4,
+    { path := "bindings/c/tests/kernel_trace_fuzz_2.txt", capacity := 4, limit := 4,
       operations := 500, seed := 23 },
-    { path := "tests/kernel_trace_fuzz_3.txt", capacity := 16, limit := 40,
+    { path := "bindings/c/tests/kernel_trace_fuzz_3.txt", capacity := 16, limit := 40,
       operations := 800, seed := 101 },
-    { path := "tests/kernel_trace_fuzz_4.txt", capacity := 64, limit := 100,
+    { path := "bindings/c/tests/kernel_trace_fuzz_4.txt", capacity := 64, limit := 100,
       operations := 1200, seed := 777 },
-    { path := "tests/kernel_trace_fuzz_5.txt", capacity := 256, limit := 1000,
+    { path := "bindings/c/tests/kernel_trace_fuzz_5.txt", capacity := 256, limit := 1000,
       operations := 2000, seed := 4242 },
-    { path := "tests/kernel_trace_fuzz_6.txt", capacity := 1024, limit := 5000,
+    { path := "bindings/c/tests/kernel_trace_fuzz_6.txt", capacity := 1024, limit := 5000,
       operations := 3000, seed := 9999 } ]
 
 def main : IO Unit := do

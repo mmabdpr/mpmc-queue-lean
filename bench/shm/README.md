@@ -1,0 +1,76 @@
+# Shared-memory benchmark harness
+
+Multi-process benchmark for `mpmc_shm`, plus an in-process kernel ablation.
+The runner is `tools/bench_shm.sh`; the preregistered protocol is
+[`PROTOCOL.md`](PROTOCOL.md).
+
+## What is measured
+
+| Endpoint | What it does |
+|---|---|
+| Throughput | `P` producers and `C` consumers on one channel. Every message carries `(sequence, producer)`; every body byte is checked. A lost, duplicated, or corrupted message fails the run. |
+| Latency | Closed-loop ping-pong over two unidirectional channels. Serial endpoint uses batch 1; batched endpoint exposes pipelined half-RTT. |
+| Control plane | Payload length 0; only the free/data queue operations run. |
+| Descriptor ablation | Writes only the 16-byte header; never credited with delivered bytes. |
+| Kernel ablation | Same queue kernel in one process with threads; the floor, not a competitor. |
+
+`clock_gettime(CLOCK_MONOTONIC)` is used throughout. On the macOS pilot
+machine it reports 1000 ns steps, so per-operation differences are quantized;
+serial half-RTT is computed over the whole run. Linux usually has nanosecond
+resolution.
+
+macOS has no public hard affinity on Apple Silicon. `--pin 1` requests
+`QOS_CLASS_USER_INTERACTIVE` and reports the placement string. Linux uses
+`sched_setaffinity` with one CPU per participant. Process count is recorded.
+
+## Build and run
+
+```sh
+mkdir -p .bench/build
+bazel build -c opt //bindings/c:mpmc
+clang++ -O3 -std=c++17 -I bindings/c/include bench/shm/shm_bench.cpp \
+  bazel-bin/bindings/c/libmpmc.a -lpthread -o .bench/build/shm_bench
+```
+
+One endpoint:
+
+```sh
+./.bench/build/shm_bench --mode throughput --producers 1 --consumers 1 \
+  --payload 64 --slots 4096 --reps 5 --warmup 1 --pin 1 \
+  --work-dir .bench/work --json result.json
+```
+
+`--payload 0` selects the control plane; `--verify descriptor` selects the
+ablation; `--api send` measures copying send instead of reserve/publish.
+
+Full matrix:
+
+```sh
+tools/bench_shm.sh                 # defaults: 1 warmup, 5 measured, 3 pilot
+REPS=30 WARMUP=7 tools/bench_shm.sh
+SKIP_REDIS=1 SKIP_NATS=1 SKIP_IOX2=1 tools/bench_shm.sh
+```
+
+Results, logs, commands, manifest, and summary land under
+`.bench/results/<UTC timestamp>/`. Redis and iceoryx2 are built under
+`.bench/deps/`; NATS is unpacked there. Broker sockets are unique per run and
+loopback-only.
+
+## Comparators
+
+- `bench/comparators/iceoryx2/`: Rust, `iceoryx2 = "=0.10.1"`, loan API,
+  pub/sub 1P1C only. No competing-consumer mode, so no 4P4C row.
+- `bench/comparators/resp_bench.cpp`: RESP client; Redis `LPUSH`/`RPOP`/`BRPOP`,
+  pipelined. 1P1C and 4P4C.
+- `bench/comparators/nats_bench.cpp`: NATS text client; core queue group,
+  loopback TCP. 1P1C and 4P4C.
+
+Redis and NATS cross a socket and a broker thread; report them as a separate
+family, not as the shared-memory headline.
+
+## Validity
+
+A run is valid only when total count equals `P * per_producer`, every
+per-producer count is exact, every sequence bit is set once, and no worker
+reported an error. Timeouts kill the process group and record a failed run.
+Warmup runs are executed and verified but excluded from the summary.

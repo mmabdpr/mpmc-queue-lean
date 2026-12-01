@@ -1,0 +1,131 @@
+#!/bin/sh
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Audit the shipped shared-memory translation unit's atomic backend.
+#
+# Usage: check_shm_atomics.sh [CC] [SOURCE_ROOT] [EXTRA_CFLAGS]
+#
+# The script compiles bindings/c/src/mpmc_shm.c with the same architecture flags as the
+# build (EXTRA_CFLAGS), verifies that no outlined
+# __atomic_*/__sync_*/libatomic helper is referenced, and checks that the
+# expected inline 16-byte sequence is present:
+#
+#   x86-64:        lock cmpxchg16b (+ lock cmpxchgq for hints)
+#   arm64 LSE:     caspal
+#   arm64 no-LSE:  ldaxp + stlxp
+#
+# Exit 0 on success, 1 on an audit failure, 77 when no disassembler or
+# architecture support is available (the CI caller treats 77 as a skip).
+
+set -eu
+
+CC=${1:-cc}
+ROOT=${2:-.}
+EXTRA_CFLAGS=${3:-}
+TMPBASE=${TMPDIR:-/tmp}
+TMP="$TMPBASE/mpmc-shm-atomics-audit-$$"
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+mkdir -p "$TMP"
+
+ARCH=$(uname -m)
+CFLAGS="-std=c11 -O2 -I$ROOT/bindings/c/include $EXTRA_CFLAGS"
+
+case "$ARCH" in
+  x86_64|amd64)
+    CFLAGS="$CFLAGS -mcx16"
+    ;;
+  arm64|aarch64)
+    ;;
+  *)
+    echo "skip: unsupported host architecture '$ARCH'" >&2
+    exit 77
+    ;;
+esac
+
+"$CC" $CFLAGS -c "$ROOT/bindings/c/src/mpmc_shm.c" -o "$TMP/mpmc_shm.o"
+
+if ! command -v nm >/dev/null 2>&1; then
+  echo "skip: nm is unavailable" >&2
+  exit 77
+fi
+UNDEFINED="$TMP/undefined.txt"
+if ! nm -u "$TMP/mpmc_shm.o" > "$UNDEFINED" 2>"$TMP/nm.err"; then
+  echo "audit: nm failed to inspect mpmc_shm.o" >&2
+  cat "$TMP/nm.err" >&2
+  exit 1
+fi
+if grep -E '(__atomic|__sync|__libatomic|__aarch64_cas|__aarch64_ld)' \
+    "$UNDEFINED" >/dev/null 2>&1; then
+  echo "audit: outlined atomic helper referenced:" >&2
+  grep -E '(__atomic|__sync|__libatomic|__aarch64_cas|__aarch64_ld)' \
+    "$UNDEFINED" >&2
+  exit 1
+fi
+
+DIS="$TMP/disassembly.txt"
+if command -v otool >/dev/null 2>&1; then
+  otool -tvV "$TMP/mpmc_shm.o" > "$DIS"
+elif command -v llvm-objdump >/dev/null 2>&1; then
+  llvm-objdump -d --no-show-raw-insn "$TMP/mpmc_shm.o" > "$DIS"
+elif command -v objdump >/dev/null 2>&1; then
+  objdump -d "$TMP/mpmc_shm.o" > "$DIS"
+else
+  echo "skip: no otool/objdump/llvm-objdump available" >&2
+  exit 77
+fi
+
+case "$ARCH" in
+  x86_64|amd64)
+    if ! grep -qi 'lock[[:space:]]*cmpxchg16b' "$DIS"; then
+      echo "audit: x86-64 cmpxchg16b sequence is missing" >&2
+      exit 1
+    fi
+    if ! grep -i 'cmpxchg' "$DIS" | grep -vq 'cmpxchg16b'; then
+      echo "audit: x86-64 64-bit cmpxchg sequence is missing" >&2
+      exit 1
+    fi
+    echo "audit: found inline cmpxchg16b and cmpxchg"
+    grep -i 'cmpxchg16b' "$DIS" | head -3
+    ;;
+  arm64|aarch64)
+    if "$CC" $CFLAGS -dM -E -x c /dev/null 2>/dev/null |
+        grep -q '__ARM_FEATURE_ATOMICS'; then
+      if ! grep -q 'caspal' "$DIS"; then
+        echo "audit: LSE build is missing the caspal sequence" >&2
+        exit 1
+      fi
+      if ! grep -q 'casal' "$DIS"; then
+        echo "audit: LSE build is missing the casal hint sequence" >&2
+        exit 1
+      fi
+      if ! grep -q 'dmb[[:space:]]*ish' "$DIS"; then
+        echo "audit: LSE build is missing the seq_cst dmb ish barrier" >&2
+        exit 1
+      fi
+      if grep -Eq '\b(ldaxr|stlxr|ldaxp|stlxp|clrex)\b' "$DIS"; then
+        echo "audit: LSE build contains a baseline LL/SC sequence" >&2
+        exit 1
+      fi
+      echo "audit: found inline caspal, casal, and dmb ish"
+      grep -E 'caspal|casal' "$DIS" | head -4
+    else
+      if ! grep -q 'ldaxp' "$DIS" || ! grep -q 'stlxp' "$DIS"; then
+        echo "audit: baseline arm64 build is missing ldaxp/stlxp" >&2
+        exit 1
+      fi
+      if ! grep -q 'ldaxr' "$DIS" || ! grep -q 'stlxr' "$DIS"; then
+        echo "audit: baseline arm64 build is missing the hint ldaxr/stlxr sequence" >&2
+        exit 1
+      fi
+      if grep -Eq '\b(casal|caspal|cas[abhl]?)\b' "$DIS"; then
+        echo "audit: baseline arm64 build contains an LSE CAS instruction" >&2
+        exit 1
+      fi
+      echo "audit: found inline ldaxp/stlxp and ldaxr/stlxr, no LSE CAS"
+      grep -E 'ldaxp|stlxp' "$DIS" | head -4
+    fi
+    ;;
+esac
+
+echo "audit: no outlined atomic helpers in mpmc_shm.o"

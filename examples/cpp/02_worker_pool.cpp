@@ -1,0 +1,208 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/*
+ * 02_worker_pool: two producers and three consumers sharing one queue.
+ *
+ * Scenario: a bounded 1024-slot mpmc::queue connects two producer threads
+ * with three worker threads.  Each producer owns a disjoint range of job
+ * IDs, so the IDs are unique by construction.  Every consumer marks each
+ * delivered ID in a shared observation table; after the producers finish,
+ * the main thread pushes one shutdown sentinel per consumer and joins the
+ * pool.  The final check proves that every job was delivered exactly once
+ * and that all workers stopped cleanly.
+ *
+ * Build and run:
+ *   bazel test //examples/cpp:02_worker_pool --test_output=errors
+ */
+#include "mpmc.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <limits>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr std::uint64_t kCapacity = 1024;
+constexpr std::uint64_t kProducerCount = 2;
+constexpr std::uint64_t kConsumerCount = 3;
+constexpr std::uint64_t kJobsPerProducer = 20000;
+constexpr std::uint64_t kTotalJobs = kProducerCount * kJobsPerProducer;
+constexpr std::uint64_t kShutdown =
+    std::numeric_limits<std::uint64_t>::max();
+
+std::atomic<int> errors{0};
+
+void note_error(const char *what) {
+  if (errors.fetch_add(1, std::memory_order_relaxed) == 0) {
+    std::fprintf(stderr, "02_worker_pool: %s\n", what);
+  }
+}
+
+// Joins every spawned thread on destruction, including during unwinding.
+class thread_group {
+ public:
+  thread_group() = default;
+  thread_group(const thread_group &) = delete;
+  thread_group &operator=(const thread_group &) = delete;
+
+  ~thread_group() { join(); }
+
+  template <typename F> void spawn(F &&fn) {
+    threads_.emplace_back(std::forward<F>(fn));
+  }
+
+  void join() {
+    for (std::thread &thread : threads_) {
+      if (thread.joinable()) {
+        thread.join();
+      }
+    }
+    threads_.clear();
+  }
+
+ private:
+  std::vector<std::thread> threads_;
+};
+
+} // namespace
+
+int main() {
+  try {
+    mpmc::queue jobs(kCapacity);
+
+    // One observation per job ID.  A correct run leaves every entry at 1.
+    std::vector<std::atomic<unsigned char>> seen(
+        static_cast<std::size_t>(kTotalJobs));
+    for (std::atomic<unsigned char> &entry : seen) {
+      entry.store(0, std::memory_order_relaxed);
+    }
+
+    std::atomic<std::uint64_t> consumed{0};
+    std::atomic<bool> abort{false};
+
+    thread_group producers;
+    thread_group consumers;
+
+    try {
+      for (std::uint64_t worker = 0; worker < kConsumerCount; ++worker) {
+        consumers.spawn([&jobs, &seen, &consumed, &abort]() {
+          for (;;) {
+            std::uint64_t job = 0;
+            if (!jobs.pop(job)) {
+              if (abort.load(std::memory_order_relaxed)) {
+                return;
+              }
+              std::this_thread::yield();
+              continue;
+            }
+            if (job == kShutdown) {
+              return;
+            }
+            if (job >= kTotalJobs) {
+              note_error("consumer received an out-of-range job id");
+              continue;
+            }
+            unsigned char prior = seen[static_cast<std::size_t>(job)].fetch_add(
+                1, std::memory_order_relaxed);
+            if (prior != 0) {
+              note_error("consumer received a duplicate job id");
+            }
+            consumed.fetch_add(1, std::memory_order_relaxed);
+          }
+        });
+      }
+
+      for (std::uint64_t producer = 0; producer < kProducerCount; ++producer) {
+        producers.spawn([&jobs, &abort, producer]() {
+          const std::uint64_t base = producer * kJobsPerProducer;
+          for (std::uint64_t offset = 0; offset < kJobsPerProducer;
+               ++offset) {
+            const std::uint64_t job = base + offset;
+            for (;;) {
+              if (jobs.push(job)) {
+                break;
+              }
+              if (abort.load(std::memory_order_relaxed)) {
+                return;
+              }
+              // The bounded queue is full; a producer applies backpressure.
+              std::this_thread::yield();
+            }
+          }
+        });
+      }
+    } catch (...) {
+      abort.store(true, std::memory_order_relaxed);
+      throw;
+    }
+
+    // All jobs are queued before any sentinel, so FIFO order guarantees that
+    // a consumer stops only after every earlier job has been delivered.
+    producers.join();
+    for (std::uint64_t sentinel = 0; sentinel < kConsumerCount; ++sentinel) {
+      while (!jobs.push(kShutdown)) {
+        std::this_thread::yield();
+      }
+    }
+    consumers.join();
+
+    std::uint64_t missing = 0;
+    std::uint64_t duplicated = 0;
+    for (std::uint64_t job = 0; job < kTotalJobs; ++job) {
+      const unsigned char count =
+          seen[static_cast<std::size_t>(job)].load(std::memory_order_relaxed);
+      if (count == 0) {
+        ++missing;
+      } else if (count > 1) {
+        ++duplicated;
+      }
+    }
+
+    int failures = 0;
+    if (missing != 0) {
+      std::fprintf(stderr, "02_worker_pool: %llu job(s) were never delivered\n",
+                   static_cast<unsigned long long>(missing));
+      ++failures;
+    }
+    if (duplicated != 0) {
+      std::fprintf(stderr, "02_worker_pool: %llu job(s) were delivered twice\n",
+                   static_cast<unsigned long long>(duplicated));
+      ++failures;
+    }
+    if (consumed.load(std::memory_order_relaxed) != kTotalJobs) {
+      std::fprintf(stderr,
+                   "02_worker_pool: consumers counted %llu of %llu jobs\n",
+                   static_cast<unsigned long long>(
+                       consumed.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(kTotalJobs));
+      ++failures;
+    }
+    if (errors.load(std::memory_order_relaxed) != 0) {
+      ++failures;
+    }
+    if (failures != 0) {
+      std::fprintf(stderr, "02_worker_pool: %d failure(s)\n", failures);
+      return 1;
+    }
+  } catch (const std::exception &e) {
+    std::fprintf(stderr, "02_worker_pool: %s\n", e.what());
+    return 1;
+  }
+
+  std::puts("02_worker_pool: ok (2 producers, 3 consumers, 40000 jobs "
+            "exactly once, clean shutdown)");
+  return 0;
+}

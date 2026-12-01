@@ -1,0 +1,15 @@
+[package]
+name = "iox2_bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Pinned comparator version from docs/design/shared-memory-design.md section 3.
+iceoryx2 = "=0.10.1"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Mpmc.Lean.PackageConsumer/Mpmc.Lean.PackageConsumer.csproj" />
+  <Project Path="Mpmc.Lean.ProcessHarness/Mpmc.Lean.ProcessHarness.csproj" />
+  <Project Path="Mpmc.Lean.Tests/Mpmc.Lean.Tests.csproj" />
+  <Project Path="Mpmc.Lean/Mpmc.Lean.csproj" />
+</Solution>

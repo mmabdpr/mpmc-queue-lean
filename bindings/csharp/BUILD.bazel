@@ -1,0 +1,108 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+load(
+    "@rules_dotnet//dotnet:defs.bzl",
+    "csharp_binary",
+    "csharp_library",
+    "csharp_nunit_test",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["global.json"])
+
+_LIB_SRCS = glob(
+    ["Mpmc.Lean/**/*.cs"],
+    exclude = [
+        "Mpmc.Lean/bin/**",
+        "Mpmc.Lean/obj/**",
+    ],
+)
+
+csharp_library(
+    name = "Mpmc.Lean",
+    srcs = _LIB_SRCS,
+    allow_unsafe_blocks = True,
+    generate_documentation_file = True,
+    langversion = "15.0",
+    nullable = "enable",
+    nowarn = [
+        "CA2255",
+        "CS1591",
+        "IL3000",
+    ],
+    out = "Mpmc.Lean",
+    target_frameworks = ["net11.0"],
+    treat_warnings_as_errors = True,
+    version = "0.1.1",
+)
+
+# The test assembly needs the internal seams.  It has the same assembly name
+# and file set as production so the friend-assembly contract is unchanged.
+csharp_library(
+    name = "Mpmc.Lean.Testing",
+    srcs = _LIB_SRCS,
+    allow_unsafe_blocks = True,
+    defines = ["MPMC_CSHARP_TESTING"],
+    generate_documentation_file = True,
+    langversion = "15.0",
+    nullable = "enable",
+    nowarn = [
+        "CA2255",
+        "CS1591",
+        "IL3000",
+    ],
+    out = "Mpmc.Lean",
+    target_frameworks = ["net11.0"],
+    testonly = True,
+    treat_warnings_as_errors = True,
+    version = "0.1.1",
+)
+
+csharp_binary(
+    name = "Mpmc.Lean.ProcessHarness",
+    srcs = glob(
+        ["Mpmc.Lean.ProcessHarness/**/*.cs"],
+        exclude = [
+            "Mpmc.Lean.ProcessHarness/bin/**",
+            "Mpmc.Lean.ProcessHarness/obj/**",
+        ],
+    ),
+    nullable = "enable",
+    target_frameworks = ["net11.0"],
+    testonly = True,
+    deps = [":Mpmc.Lean.Testing"],
+)
+
+csharp_nunit_test(
+    name = "Mpmc.Lean.Tests",
+    srcs = glob(
+        ["Mpmc.Lean.Tests/**/*.cs"],
+        exclude = [
+            "Mpmc.Lean.Tests/bin/**",
+            "Mpmc.Lean.Tests/obj/**",
+        ],
+    ),
+    allow_unsafe_blocks = True,
+    data = [
+        "//bindings/c:mpmc_testing",
+        ":Mpmc.Lean.ProcessHarness",
+    ],
+    envs = {
+        "MPMC_HARNESS_EXE": "$(rootpath :Mpmc.Lean.ProcessHarness)",
+        "MPMC_LIBRARY_PATH": "$(rootpath //bindings/c:mpmc_testing)",
+    },
+    langversion = "15.0",
+    nullable = "enable",
+    nowarn = [
+        "CA2255",
+        "CS1591",
+        "IL3000",
+    ],
+    size = "medium",
+    tags = ["no-sandbox"],
+    target_frameworks = ["net11.0"],
+    treat_warnings_as_errors = True,
+    deps = [":Mpmc.Lean.Testing"],
+)

@@ -52,19 +52,25 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
+      - name: Install Bazelisk
+        if: matrix.language == 'c-cpp'
+        run: |
+          go install github.com/bazelbuild/bazelisk@v1.31.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
       - name: Build C and C++
         if: matrix.language == 'c-cpp'
         env:
           CC: clang-18
           CXX: clang++-18
         run: |
-          cmake -S . -B build-codeql \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER="$CC" \
-            -DCMAKE_CXX_COMPILER="$CXX" \
-            -DMPMC_BUILD_TESTS=ON \
-            -DMPMC_BUILD_BENCH=OFF
-          cmake --build build-codeql -j 4
+          bazel shutdown
+          bazel build -c dbg \
+            --spawn_strategy=local \
+            --nouse_action_cache \
+            --noremote_accept_cached \
+            --noremote_upload_local_results \
+            //bindings/c/... //bindings/cpp/...
 
       - name: Analyze
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3

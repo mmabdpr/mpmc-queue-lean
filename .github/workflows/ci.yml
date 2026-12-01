@@ -20,21 +20,29 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BAZELISK_VERSION: '1.31.0'
+  CARGO_TERM_COLOR: always
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
 
 jobs:
   lean:
     name: Lean proofs and generated files
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install elan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl --fail --location --silent --show-error \
-            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz \
-            -o "$RUNNER_TEMP/elan.tar.gz"
+          gh release download v4.4.0 --repo leanprover/elan \
+            --pattern elan-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$RUNNER_TEMP/elan.tar.gz" --clobber
           echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  $RUNNER_TEMP/elan.tar.gz" \
             | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
@@ -76,118 +84,38 @@ jobs:
         run: |
           lake exe mpmc-codegen
           lake exe mpmc-kernel-trace
-          test -z "$(git status --porcelain -- include/mpmc/detail/kernel.inc 'tests/kernel_trace*.txt')"
+          test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
 
-  rust:
-    name: Rust ${{ matrix.toolchain }}
+      - name: Documentation contract
+        run: python3 tools/check_docs.py
+
+  verify_cbmc:
+    name: Source verification (CBMC)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - toolchain: "1.74.0"
-            cc: gcc
-          - toolchain: stable
-            cc: clang-18
-    env:
-      CARGO_TERM_COLOR: always
-      CC: ${{ matrix.cc }}
+    # The bounded kernel harness completes at unwind 3.  Keep a hard fence:
+    # a timeout or missing harness result is a failure, never a pass.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "${{ matrix.toolchain }}" \
-            --profile minimal --no-self-update
-          rustup default "${{ matrix.toolchain }}"
-          rustc --version
-          cargo --version
-
-      - name: Test
-        run: cargo test --all-targets --locked
-
-      - name: Release test
-        run: cargo test --release --all-targets --locked
-
-      - name: Documentation tests
-        run: cargo test --doc --locked
-
-      - name: Format and lint
-        if: matrix.toolchain == 'stable'
-        run: |
-          rustup component add rustfmt clippy
-          cargo fmt --all -- --check
-          cargo clippy --all-targets -- -D warnings
-
-      - name: Package
-        if: matrix.toolchain == 'stable'
-        run: cargo package --locked
-
-  rust_arm:
-    name: Rust Linux arm64
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
-      CC: clang-18
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
-          rustc --version
-          cargo --version
-
-      - name: Test
-        run: cargo test --all-targets --locked
-
-      - name: Release test
-        run: cargo test --release --all-targets --locked
-
-      - name: Documentation tests
-        run: cargo test --doc --locked
-
-      - name: Reject GCC arm64
+      - name: Install CBMC 6.11.0
         env:
-          CC: gcc
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if cargo build --locked 2>gcc-arm64.log; then
-            echo "GCC arm64 build unexpectedly succeeded" >&2
-            exit 1
-          fi
-          grep -q "requires Clang on Linux arm64" gcc-arm64.log
+          gh release download cbmc-6.11.0 --repo diffblue/cbmc \
+            --pattern ubuntu-24.04-cbmc-6.11.0-Linux.deb \
+            --output "$RUNNER_TEMP/cbmc.deb" --clobber
+          echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" \
+            | sha256sum -c -
+          sudo apt-get install -y "$RUNNER_TEMP/cbmc.deb"
 
-  rust_macos:
-    name: Rust macOS arm64
-    runs-on: macos-15
-    timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check shipped C against source-level obligations
+        run: tools/verify_cbmc.sh
 
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
-          rustc --version
-          cargo --version
-
-      - name: Test
-        run: |
-          cargo test --all-targets --locked
-          cargo test --release --all-targets --locked
-
-      - name: Documentation tests
-        run: cargo test --doc --locked
-
-  c:
-    name: ${{ matrix.name }}
+  bazel_c:
+    name: C/C++ ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -196,124 +124,113 @@ jobs:
             os: ubuntu-24.04
             cc: gcc-13
             cxx: g++-13
+            config: ''
             arch_flags: ''
           - name: Linux x86_64 Clang 18
             os: ubuntu-24.04
             cc: clang-18
             cxx: clang++-18
+            config: ''
             arch_flags: ''
-          - name: Linux arm64 Clang 18
+          - name: Linux arm64 Clang 18 LSE
             os: ubuntu-24.04-arm
             cc: clang-18
             cxx: clang++-18
+            config: '--config=arm64-lse'
             arch_flags: '-march=armv8.1-a+lse'
-          - name: macOS 15 Apple Clang
-            os: macos-15
-            cc: clang
-            cxx: clang++
-            arch_flags: ''
+          - name: Linux arm64 Clang 18 baseline
+            os: ubuntu-24.04-arm
+            cc: clang-18
+            cxx: clang++-18
+            config: '--config=arm64-baseline'
+            arch_flags: '-march=armv8-a'
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: ./.github/actions/install-bazelisk
+
       - name: Toolchain
         run: |
           "$CC" --version | sed -n '1p'
           "$CXX" --version | sed -n '1p'
-          cmake --version | sed -n '1p'
-          uname -srm
+          bazel --version
 
-      - name: Configure
+      - name: Build and test
         run: |
-          args=(
-            -S . -B build
-            -DCMAKE_BUILD_TYPE=Release
-            -DCMAKE_C_COMPILER="$CC"
-            -DCMAKE_CXX_COMPILER="$CXX"
-          )
-          if [ -n "${{ matrix.arch_flags }}" ]; then
-            args+=("-DCMAKE_C_FLAGS=${{ matrix.arch_flags }}")
-            args+=("-DCMAKE_CXX_FLAGS=${{ matrix.arch_flags }}")
-          fi
-          cmake "${args[@]}"
-
-      - name: Build
-        run: cmake --build build -j 4
+          bazel test -c opt ${{ matrix.config }} \
+            //bindings/c/... //bindings/cpp/... \
+            //examples/c/... //examples/cpp/... \
+            --test_output=errors
 
       - name: Public header warnings
         run: |
-          extra=''
-          case "$(uname -s):$(uname -m)" in
-            Linux:x86_64|Linux:amd64) extra='-mcx16' ;;
-            Linux:aarch64|Linux:arm64) extra='-march=armv8.1-a+lse' ;;
+          extra='${{ matrix.arch_flags }}'
+          case "$(uname -m)" in
+            x86_64|amd64) extra="$extra -mcx16" ;;
           esac
+          # shellcheck disable=SC2086
           "$CC" -std=c11 $extra -Wall -Wextra -Wpedantic -Werror \
-            -Iinclude -c tests/consumer/main.c -o /dev/null
+            -I bindings/c/include -c tests/consumer/main.c -o /dev/null
+          # shellcheck disable=SC2086
           "$CXX" -std=c++17 $extra -Wall -Wextra -Wpedantic -Werror \
-            -Iinclude -c tests/consumer/main.cpp -o /dev/null
+            -I bindings/c/include -I bindings/cpp/include \
+            -c tests/consumer/main.cpp -o /dev/null
 
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Static install and consumers
+      - name: Atomic backend audit
         run: |
-          cmake --install build --prefix "$PWD/stage"
-          consumer_args=(
-            -S tests/consumer -B build-consumer
-            -DCMAKE_BUILD_TYPE=Release
-            -DCMAKE_C_COMPILER="$CC"
-            -DCMAKE_CXX_COMPILER="$CXX"
-            -DCMAKE_PREFIX_PATH="$PWD/stage"
-          )
-          if [ -n "${{ matrix.arch_flags }}" ]; then
-            consumer_args+=("-DCMAKE_C_FLAGS=${{ matrix.arch_flags }}")
-            consumer_args+=("-DCMAKE_CXX_FLAGS=${{ matrix.arch_flags }}")
+          set +e
+          tools/check_shm_atomics.sh "$CC" "$PWD" "${{ matrix.arch_flags }}"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ] && [ "$status" -ne 77 ]; then
+            exit "$status"
           fi
-          cmake "${consumer_args[@]}"
+
+      - name: Install and consumers
+        run: |
+          if ! command -v pkg-config >/dev/null; then
+            if [ "$RUNNER_OS" = 'macOS' ]; then brew install pkgconf; fi
+          fi
+          rm -rf stage
+          MPMC_BAZEL_ARGS="-c opt ${{ matrix.config }}" tools/install.sh "$PWD/stage"
+          cmake -S tests/consumer -B build-consumer \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$CC" \
+            -DCMAKE_CXX_COMPILER="$CXX" \
+            -DCMAKE_PREFIX_PATH="$PWD/stage"
           cmake --build build-consumer -j 4
           ./build-consumer/mpmc_consumer
           ./build-consumer/mpmc_consumer_ffi
           ./build-consumer/mpmc_consumer_cpp
-
-      - name: Shared install and consumers
-        run: |
-          shared_args=(
-            -S . -B build-shared
-            -DCMAKE_BUILD_TYPE=Release
-            -DBUILD_SHARED_LIBS=ON
-            -DCMAKE_C_COMPILER="$CC"
-            -DCMAKE_CXX_COMPILER="$CXX"
-          )
-          if [ -n "${{ matrix.arch_flags }}" ]; then
-            shared_args+=("-DCMAKE_C_FLAGS=${{ matrix.arch_flags }}")
-            shared_args+=("-DCMAKE_CXX_FLAGS=${{ matrix.arch_flags }}")
-          fi
-          cmake "${shared_args[@]}"
-          cmake --build build-shared -j 4
-          ctest --test-dir build-shared --output-on-failure
-          cmake --install build-shared --prefix "$PWD/stage-shared"
-          consumer_args=(
-            -S tests/consumer -B build-consumer-shared
-            -DCMAKE_BUILD_TYPE=Release
-            -DCMAKE_C_COMPILER="$CC"
-            -DCMAKE_CXX_COMPILER="$CXX"
-            -DCMAKE_PREFIX_PATH="$PWD/stage-shared"
-          )
-          if [ -n "${{ matrix.arch_flags }}" ]; then
-            consumer_args+=("-DCMAKE_C_FLAGS=${{ matrix.arch_flags }}")
-            consumer_args+=("-DCMAKE_CXX_FLAGS=${{ matrix.arch_flags }}")
-          fi
-          cmake "${consumer_args[@]}"
+          export PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig"
+          pkg-config --cflags --libs mpmc
+          # shellcheck disable=SC2046
+          "$CC" -std=c11 ${{ matrix.arch_flags }} \
+            $(pkg-config --cflags mpmc) tests/consumer/main.c \
+            $(pkg-config --libs mpmc) -o pkg-consumer
+          # shellcheck disable=SC2046
+          "$CXX" -std=c++17 ${{ matrix.arch_flags }} \
+            $(pkg-config --cflags mpmc) tests/consumer/main.cpp \
+            $(pkg-config --libs mpmc) -o pkg-consumer-cpp
+          ./pkg-consumer
+          ./pkg-consumer-cpp
+          cmake -S tests/consumer -B build-consumer-shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMPMC_USE_SHARED=ON \
+            -DCMAKE_C_COMPILER="$CC" \
+            -DCMAKE_CXX_COMPILER="$CXX" \
+            -DCMAKE_PREFIX_PATH="$PWD/stage"
           cmake --build build-consumer-shared -j 4
-          export LD_LIBRARY_PATH="$PWD/stage-shared/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export DYLD_LIBRARY_PATH="$PWD/stage-shared/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="$PWD/stage/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export DYLD_LIBRARY_PATH="$PWD/stage/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
           ./build-consumer-shared/mpmc_consumer
           ./build-consumer-shared/mpmc_consumer_ffi
           ./build-consumer-shared/mpmc_consumer_cpp
 
-      - name: Native archive
+      - name: Native archive audit
         run: |
           archive="$PWD/stage/lib/libmpmc.a"
           tmpdir="$(mktemp -d)"
@@ -334,89 +251,164 @@ jobs:
             fi
           done
 
-      - name: pkg-config consumers
-        run: |
-          if ! command -v pkg-config >/dev/null; then
-            if [ "$RUNNER_OS" = 'macOS' ]; then brew install pkgconf; fi
-          fi
-          export PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig"
-          pkg-config --cflags --libs mpmc
-          read -r -a cflags <<<"$(pkg-config --cflags mpmc)"
-          read -r -a libs <<<"$(pkg-config --libs mpmc)"
-          extra=''
-          case "$(uname -m)" in
-            aarch64|arm64) extra='-march=armv8.1-a+lse' ;;
-          esac
-          "$CC" -std=c11 $extra "${cflags[@]}" tests/consumer/main.c \
-            "${libs[@]}" -o pkg-consumer
-          "$CXX" -std=c++17 $extra "${cflags[@]}" tests/consumer/main.cpp \
-            "${libs[@]}" -o pkg-consumer-cpp
-          ./pkg-consumer
-          ./pkg-consumer-cpp
-          prefix="$(pkg-config --variable=prefix mpmc)"
-          test "$(cd "$prefix" && pwd -P)" = "$(cd "$PWD/stage" && pwd -P)"
-
-  debug:
-    name: Debug build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  rust:
+    name: Rust ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64 1.74
+            os: ubuntu-24.04
+            cc: gcc
+            toolchain: 1.74.0
+            bazel: true
+          - name: Linux x86_64 stable
+            os: ubuntu-24.04
+            cc: clang-18
+            toolchain: stable
+            bazel: true
+          - name: Linux arm64 stable
+            os: ubuntu-24.04-arm
+            cc: clang-18
+            toolchain: stable
+            bazel: true
     env:
-      CC: clang-18
-      CXX: clang++-18
+      CC: ${{ matrix.cc }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Configure
-        run: >
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-      - name: Build and test
+
+      - name: Rust toolchain
         run: |
-          cmake --build build -j 4
-          ctest --test-dir build --output-on-failure
+          rustup toolchain install "${{ matrix.toolchain }}" \
+            --profile minimal --no-self-update
+          rustup default "${{ matrix.toolchain }}"
+          rustc --version
+          cargo --version
+
+      - uses: ./.github/actions/install-bazelisk
+
+      - name: Bazel tests
+        run: |
+          bazel test -c opt //bindings/rust/... --test_output=errors
+
+      - name: Rust examples
+        if: matrix.toolchain == 'stable'
+        run: |
+          bazel test -c opt //examples/rust/... --test_output=errors
+
+      - name: Cargo tests
+        if: matrix.name != 'Linux x86_64 stable'
+        run: |
+          cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
+          cargo test --manifest-path bindings/rust/Cargo.toml --release --all-targets --locked
+          cargo test --manifest-path bindings/rust/Cargo.toml --doc --locked
+
+      - name: Format and lint
+        if: matrix.name == 'Linux arm64 stable'
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
+          cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+
+      - name: Staged crate
+        if: matrix.name == 'Linux arm64 stable'
+        run: tools/package_rust.sh
+
+  csharp:
+    name: C# ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-24.04
+            arch_flags: ''
+            expect_atomic: '2'
+            package: true
+          - name: Linux arm64 LSE
+            os: ubuntu-24.04-arm
+            arch_flags: '-march=armv8.1-a+lse'
+            expect_atomic: '4'
+            package: true
+          - name: Linux arm64 baseline
+            os: ubuntu-24.04-arm
+            arch_flags: '-march=armv8-a'
+            expect_atomic: '8'
+            package: false
+    env:
+      CC: clang
+      MPMC_ARCH_FLAGS: ${{ matrix.arch_flags }}
+      MPMC_EXPECT_ATOMIC_ABI: ${{ matrix.expect_atomic }}
+      MPMC_CSHARP_STATIC_CHECKS: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: .NET SDK 11
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: ./.github/actions/install-bazelisk
+
+      - name: Build and test
+        run: tools/test_csharp.sh
+
+      - name: Run C# examples
+        if: matrix.name == 'Linux x64'
+        run: bazel test -c opt //examples/csharp/... --test_output=errors
+
+      - name: Production package smoke
+        if: matrix.name == 'Linux x64'
+        env:
+          MPMC_BAZEL_ARGS: ${{ matrix.arch_flags != '' && format('--copt={0}', matrix.arch_flags) || '' }}
+        run: tools/package_smoke.sh
+
+  csharp_static:
+    name: C# static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: .NET SDK 11
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Formatting and scoped-span fixture
+        run: tools/test_csharp_static.sh
 
   sanitizers:
-    name: ASan and UBSan
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan and UBSan
+            config: asan
+          - name: ThreadSanitizer
+            config: tsan
     env:
       CC: clang-18
       CXX: clang++-18
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Configure
-        run: |
-          # Clang sanitizers can collide with the runner's high mmap
-          # randomization; keep the shadow range available.
-          sudo sysctl -w vm.mmap_rnd_bits=28 || true
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DMPMC_SANITIZE=ON \
-            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-      - name: Build and test
-        run: |
-          cmake --build build -j 4
-          ctest --test-dir build --output-on-failure
-
-  tsan:
-    name: ThreadSanitizer
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      CC: clang-18
-      CXX: clang++-18
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Configure
+
+      - uses: ./.github/actions/install-bazelisk
+
+      - name: Sanitizer tests
         run: |
-          # Clang sanitizers can collide with the runner's high mmap
-          # randomization; keep the shadow range available.
           sudo sysctl -w vm.mmap_rnd_bits=28 || true
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DMPMC_TSAN=ON \
-            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-      - name: Build and test
-        run: |
-          cmake --build build -j 2
-          ctest --test-dir build --output-on-failure
+          bazel test -c dbg --config=${{ matrix.config }} \
+            --test_env=ASAN_OPTIONS --test_env=UBSAN_OPTIONS --test_env=TSAN_OPTIONS \
+            //bindings/c/... //bindings/cpp/... \
+            --test_output=errors

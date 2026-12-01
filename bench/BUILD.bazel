@@ -1,0 +1,59 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("//bindings/c:copts.bzl", "COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "mpmc_bench",
+    srcs = ["bench.cpp"],
+    copts = COPTS + ["-O3"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_binary(
+    name = "mpmc_bench_header",
+    srcs = ["bench_header.c"],
+    copts = COPTS + ["-O3"],
+    deps = ["//bindings/c:mpmc_header_only"],
+)
+
+cc_binary(
+    name = "shm_bench",
+    srcs = [
+        "shm/bench_common.h",
+        "shm/shm_bench.cpp",
+    ],
+    copts = COPTS + ["-O3"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_binary(
+    name = "kernel_bench",
+    srcs = [
+        "shm/bench_common.h",
+        "shm/kernel_bench.cpp",
+    ],
+    copts = COPTS + ["-O3"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "bench_smoke",
+    srcs = ["bench.cpp"],
+    args = ["1", "1", "1000", "4"],
+    copts = COPTS + ["-O3"],
+    size = "small",
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_test(
+    name = "bench_header_smoke",
+    srcs = ["bench_header.c"],
+    args = ["1", "1", "1000", "4"],
+    copts = COPTS + ["-O3"],
+    size = "small",
+    deps = ["//bindings/c:mpmc_header_only"],
+)

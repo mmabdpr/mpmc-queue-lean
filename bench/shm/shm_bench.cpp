@@ -1,0 +1,1663 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/*
+ * Multi-process benchmark for the mpmc shared-memory channel.
+ *
+ * One invocation is an orchestrator: it forks and execs itself once per
+ * participant so every producer and consumer is a real process, then
+ * synchronises them through pipes.  Participant processes connect to the
+ * named channel themselves (an inherited handle is deliberately unusable
+ * after fork).
+ *
+ * Modes:
+ *   throughput  P producer processes, C consumer processes, one FIFO,
+ *               exactly messages_per_producer messages per producer, every
+ *               message verified byte-for-byte at the consumer.
+ *   latency     closed-loop batched ping-pong over two unidirectional
+ *               channels (a single bidirectional FIFO would let a process
+ *               receive its own message).  Reported as half-RTT.
+ *
+ * payload 0 selects the control-plane variant: zero-length messages, so the
+ * four queue operations run without touching payload bytes.
+ *
+ * Build (from the repository root):
+ *   clang++ -O3 -std=c++17 -I include bench/shm/shm_bench.cpp \
+ *       build-shm-final2/libmpmc.a -lpthread -o .bench/build/shm_bench
+ */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "mpmc/shm.h"
+
+#include "bench_common.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <signal.h>
+#include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+#include <fcntl.h>
+#include <poll.h>
+
+namespace {
+
+using u64 = std::uint64_t;
+
+constexpr std::uint32_t kConsumerFileMagic = 0x53484331u; /* "SHC1" */
+
+struct options {
+  std::string mode = "throughput";
+  std::string worker; /* empty for the orchestrator */
+  std::uint32_t producers = 1;
+  std::uint32_t consumers = 1;
+  u64 payload = 64;
+  u64 slots = 0;      /* 0 => derived */
+  u64 slot_size = 0;  /* 0 => derived */
+  u64 messages_per_producer = 0; /* 0 => derived */
+  u64 per_producer = 0;          /* worker consumer: sequence bound */
+  u64 batch = 32;
+  u64 batches = 20000;
+  u64 warmup_batches = 100;
+  std::uint32_t reps = 5;
+  std::uint32_t warmup = 1;
+  std::string api = "reserve";
+  std::string verify = "full"; /* full | descriptor */
+  bool pin = true;
+  int core_base = 0;
+  std::string channel;
+  std::string ack_channel;
+  std::string bitmap;
+  std::string result;
+  std::string work_dir;
+  std::string json;
+  std::string label = "mpmc-shm";
+  std::uint32_t index = 0;
+  u64 quota = 0;
+};
+
+struct child_handle {
+  pid_t pid = -1;
+  int ready_fd = -1;
+  int start_fd = -1;
+};
+
+struct run_result {
+  bool ok = false;
+  bool warmup = false;
+  double seconds = 0.0;
+  double half_rtt_ns = 0.0;
+  double sample_median_ns = 0.0;
+  double sample_min_ns = 0.0;
+  double sample_max_ns = 0.0;
+  u64 messages = 0;
+  u64 bytes = 0;
+  std::string error;
+  double timer_quantum_ns = 0.0;
+};
+
+/* ------------------------------------------------------------------ */
+
+void die(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  std::fprintf(stderr, "shm_bench: ");
+  std::vfprintf(stderr, format, args);
+  std::fprintf(stderr, "\n");
+  va_end(args);
+  std::exit(2);
+}
+
+bool parse_u64(const char *text, u64 *out) {
+  if (text == nullptr || *text == '\0') {
+    return false;
+  }
+  char *end = nullptr;
+  errno = 0;
+  const unsigned long long value = std::strtoull(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0') {
+    return false;
+  }
+  *out = static_cast<u64>(value);
+  return true;
+}
+
+std::string base36(std::uint64_t value) {
+  static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+  if (value == 0) {
+    return "0";
+  }
+  std::string text;
+  while (value != 0) {
+    text.push_back(digits[value % 36]);
+    value /= 36;
+  }
+  std::reverse(text.begin(), text.end());
+  return text;
+}
+
+u64 derived_slots(const options &opts) {
+  if (opts.mode == "latency") {
+    const u64 target = std::max<u64>(64, opts.batch + 8);
+    return target;
+  }
+  if (opts.payload >= (1ull << 20)) {
+    return 256;
+  }
+  return 4096;
+}
+
+u64 derived_slot_size(const options &opts) {
+  return std::max<u64>(64, opts.payload);
+}
+
+u64 derived_messages(const options &opts) {
+  /* Total work is held roughly constant across producer counts. */
+  u64 total = 0;
+  if (opts.payload == 0) {
+    total = 8000000ull;
+  } else if (opts.payload <= 64) {
+    total = 8000000ull;
+  } else if (opts.payload <= 4096) {
+    total = 4000000ull;
+  } else {
+    total = 32768ull;
+  }
+  const u64 per = total / std::max<std::uint32_t>(1, opts.producers);
+  return std::max<u64>(1, per);
+}
+
+bool ensure_dir(const std::string &path) {
+  if (path.empty()) {
+    return false;
+  }
+  if (::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST) {
+    return true;
+  }
+  return false;
+}
+
+mpmc_shm *connect_channel(const std::string &name, u64 slots, u64 slot_size) {
+  mpmc_shm_config config;
+  std::memset(&config, 0, sizeof(config));
+  config.size = static_cast<std::uint32_t>(sizeof(config));
+  config.peers = MPMC_SHM_PEERS_SAME_UID;
+  config.slots = slots;
+  config.slot_size = slot_size;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name.c_str(), &config, &error);
+  if (channel == nullptr) {
+    std::fprintf(stderr, "shm_bench: connect(%s) failed: %s\n", name.c_str(),
+                 mpmc_shm_strerror(error));
+  }
+  return channel;
+}
+
+void remove_channel(const std::string &name) {
+  mpmc_shm_status error = MPMC_SHM_OK;
+  const mpmc_shm_status status = mpmc_shm_remove(name.c_str(), &error);
+  (void)status;
+}
+
+/* Send one message through the configured API.  Returns false on a fatal
+ * status; NO_BUFFER is retried with a pause/yield loop. */
+bool send_one(mpmc_shm *channel, const options &opts, std::uint32_t producer,
+              u64 sequence, std::vector<std::uint8_t> *scratch) {
+  const u64 len = opts.payload;
+  u64 spins = 0;
+  if (opts.api == "send") {
+    if (len != 0) {
+      if (opts.verify == "full") {
+        mpmc_bench::fill_message(scratch->data(), len, producer, sequence);
+      } else {
+        mpmc_bench::fill_header(scratch->data(), producer, sequence);
+      }
+    }
+    for (;;) {
+      const mpmc_shm_status status =
+          mpmc_shm_send(channel, len == 0 ? nullptr : scratch->data(), len);
+      if (status == MPMC_SHM_OK) {
+        return true;
+      }
+      if (status != MPMC_SHM_NO_BUFFER) {
+        std::fprintf(stderr, "shm_bench: send failed: %s\n",
+                     mpmc_shm_strerror(status));
+        return false;
+      }
+      mpmc_bench::spin_pause();
+      if ((++spins & 1023u) == 0) {
+        sched_yield();
+      }
+    }
+  }
+  for (;;) {
+    void *buffer = nullptr;
+    u64 capacity = 0;
+    mpmc_shm_ticket ticket;
+    std::memset(&ticket, 0, sizeof(ticket));
+    const mpmc_shm_status status =
+        mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+    if (status == MPMC_SHM_OK) {
+      if (len > capacity || buffer == nullptr) {
+        std::fprintf(stderr, "shm_bench: reservation too small\n");
+        return false;
+      }
+      if (len != 0) {
+        if (opts.verify == "full") {
+          mpmc_bench::fill_message(static_cast<std::uint8_t *>(buffer), len,
+                                   producer, sequence);
+        } else {
+          mpmc_bench::fill_header(static_cast<std::uint8_t *>(buffer),
+                                  producer, sequence);
+        }
+      }
+      const mpmc_shm_status published =
+          mpmc_shm_publish(channel, &ticket, len);
+      if (published != MPMC_SHM_OK) {
+        std::fprintf(stderr, "shm_bench: publish failed: %s\n",
+                     mpmc_shm_strerror(published));
+        return false;
+      }
+      return true;
+    }
+    if (status != MPMC_SHM_NO_BUFFER) {
+      std::fprintf(stderr, "shm_bench: reserve failed: %s\n",
+                   mpmc_shm_strerror(status));
+      return false;
+    }
+    mpmc_bench::spin_pause();
+    if ((++spins & 1023u) == 0) {
+      sched_yield();
+    }
+  }
+}
+
+/* Receive one message, verifying every payload byte.  The caller decides
+ * what to do with the message; release is handled here. */
+enum class recv_result { ok, timeout, error };
+
+recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
+                     std::uint32_t *producer, u64 *sequence, u64 timeout_ns) {
+  (void)opts;
+  const u64 deadline = mpmc_bench::now_nanos() + timeout_ns;
+  u64 spins = 0;
+  for (;;) {
+    mpmc_shm_message message;
+    std::memset(&message, 0, sizeof(message));
+    const mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
+    if (status == MPMC_SHM_OK) {
+      bool ok = message.len == expected_len;
+      if (ok && expected_len != 0) {
+        mpmc_bench::message_header header;
+        ok = mpmc_bench::read_message_header(message.data, message.len,
+                                             &header);
+        if (ok && opts.verify == "full") {
+          ok = mpmc_bench::verify_message(message.data, message.len,
+                                          header.producer, header.sequence);
+        }
+        if (ok) {
+          *producer = header.producer;
+          *sequence = header.sequence;
+        }
+      }
+      const mpmc_shm_status released = mpmc_shm_release(channel, &message);
+      if (!ok) {
+        std::fprintf(stderr, "shm_bench: payload verification failed\n");
+        return recv_result::error;
+      }
+      if (released != MPMC_SHM_OK) {
+        std::fprintf(stderr, "shm_bench: release failed: %s\n",
+                     mpmc_shm_strerror(released));
+        return recv_result::error;
+      }
+      return recv_result::ok;
+    }
+    if (status != MPMC_SHM_EMPTY) {
+      std::fprintf(stderr, "shm_bench: recv failed: %s\n",
+                   mpmc_shm_strerror(status));
+      return recv_result::error;
+    }
+    mpmc_bench::spin_pause();
+    if ((++spins & 8191u) == 0) {
+      if (mpmc_bench::now_nanos() >= deadline) {
+        return recv_result::timeout;
+      }
+      sched_yield();
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Worker roles.                                                       */
+
+std::string placement_text(const options &opts, int core) {
+  return mpmc_bench::apply_placement(opts.pin, core);
+}
+
+int worker_producer(const options &opts) {
+  mpmc_shm *channel =
+      connect_channel(opts.channel, opts.slots, opts.slot_size);
+  if (channel == nullptr) {
+    return 3;
+  }
+  const std::string placement = placement_text(opts, opts.core_base + opts.index);
+  std::fprintf(stderr, "worker producer %u: %s\n", opts.index, placement.c_str());
+  (void)mpmc_bench::pattern_for(opts.payload);
+
+  std::vector<std::uint8_t> scratch(static_cast<std::size_t>(
+      std::max<u64>(opts.payload, 1)));
+  const std::uint8_t ready = 1;
+  std::uint8_t go = 0;
+  if (!mpmc_bench::write_all(3, &ready, 1) ||
+      !mpmc_bench::read_all(4, &go, 1)) {
+    mpmc_shm_close(channel);
+    return 4;
+  }
+  for (u64 sequence = 0; sequence < opts.messages_per_producer; ++sequence) {
+    if (!send_one(channel, opts, opts.index, sequence, &scratch)) {
+      mpmc_shm_close(channel);
+      return 5;
+    }
+  }
+  mpmc_shm_close(channel);
+  return 0;
+}
+
+struct consumer_file_header {
+  std::uint32_t magic;
+  std::uint32_t producers;
+  u64 per_producer;
+  u64 count;
+  u64 duplicates;
+  u64 errors;
+  double end_time;
+};
+
+int worker_consumer(const options &opts) {
+  mpmc_shm *channel =
+      connect_channel(opts.channel, opts.slots, opts.slot_size);
+  if (channel == nullptr) {
+    return 3;
+  }
+  const std::string placement = placement_text(opts, opts.core_base + opts.index);
+  std::fprintf(stderr, "worker consumer %u: %s\n", opts.index, placement.c_str());
+  (void)mpmc_bench::pattern_for(opts.payload);
+
+  const u64 total_bits =
+      opts.payload == 0 ? 0 : static_cast<u64>(opts.producers) * opts.per_producer;
+  const std::size_t bitmap_bytes =
+      static_cast<std::size_t>((total_bits + 7) / 8);
+  std::vector<std::uint8_t> bitmap(bitmap_bytes, 0);
+  std::vector<u64> counts(opts.producers, 0);
+  u64 received = 0;
+  u64 duplicates = 0;
+  u64 errors = 0;
+
+  const std::uint8_t ready = 1;
+  std::uint8_t go = 0;
+  if (!mpmc_bench::write_all(3, &ready, 1) ||
+      !mpmc_bench::read_all(4, &go, 1)) {
+    mpmc_shm_close(channel);
+    return 4;
+  }
+
+  constexpr u64 kTimeoutNs = 600ull * 1000000000ull;
+  while (received < opts.quota) {
+    std::uint32_t producer = 0;
+    u64 sequence = 0;
+    const recv_result result =
+        recv_one(channel, opts, opts.payload, &producer, &sequence, kTimeoutNs);
+    if (result != recv_result::ok) {
+      ++errors;
+      break;
+    }
+    ++received;
+    if (opts.payload != 0) {
+      if (producer >= opts.producers || sequence >= opts.per_producer) {
+        ++errors;
+      } else {
+        const u64 bit = static_cast<u64>(producer) * opts.per_producer + sequence;
+        const std::uint8_t mask = static_cast<std::uint8_t>(1u << (bit & 7u));
+        if ((bitmap[bit >> 3] & mask) != 0) {
+          ++duplicates;
+        } else {
+          bitmap[bit >> 3] |= mask;
+        }
+        ++counts[producer];
+      }
+    }
+  }
+  const double end_time = mpmc_bench::now_seconds();
+
+  if (!opts.bitmap.empty()) {
+    FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
+    if (file == nullptr) {
+      std::fprintf(stderr, "shm_bench: cannot write bitmap %s: %s\n",
+                   opts.bitmap.c_str(), std::strerror(errno));
+      mpmc_shm_close(channel);
+      return 6;
+    }
+    consumer_file_header header;
+    header.magic = kConsumerFileMagic;
+    header.producers = opts.producers;
+    header.per_producer = opts.per_producer;
+    header.count = received;
+    header.duplicates = duplicates;
+    header.errors = errors;
+    header.end_time = end_time;
+    std::fwrite(&header, sizeof(header), 1, file);
+    if (!counts.empty()) {
+      std::fwrite(counts.data(), sizeof(u64), counts.size(), file);
+    }
+    if (!bitmap.empty()) {
+      std::fwrite(bitmap.data(), 1, bitmap.size(), file);
+    }
+    std::fclose(file);
+  }
+  mpmc_shm_close(channel);
+  return (errors == 0 && duplicates == 0) ? 0 : 7;
+}
+
+/* Batched ping-pong.  Two channels: request and acknowledgement. */
+int worker_ping(const options &opts) {
+  mpmc_shm *request =
+      connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *ack =
+      connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
+  if (request == nullptr || ack == nullptr) {
+    if (request != nullptr) {
+      mpmc_shm_close(request);
+    }
+    if (ack != nullptr) {
+      mpmc_shm_close(ack);
+    }
+    return 3;
+  }
+  const std::string placement = placement_text(opts, opts.core_base);
+  std::fprintf(stderr, "worker ping: %s\n", placement.c_str());
+  (void)mpmc_bench::pattern_for(opts.payload);
+
+  std::vector<std::uint8_t> scratch(static_cast<std::size_t>(
+      std::max<u64>(opts.payload, 1)));
+  std::vector<double> samples;
+  samples.reserve(static_cast<std::size_t>(opts.batches));
+
+  const std::uint8_t ready = 1;
+  std::uint8_t go = 0;
+  if (!mpmc_bench::write_all(3, &ready, 1) ||
+      !mpmc_bench::read_all(4, &go, 1)) {
+    mpmc_shm_close(request);
+    mpmc_shm_close(ack);
+    return 4;
+  }
+
+  constexpr u64 kTimeoutNs = 600ull * 1000000000ull;
+  u64 sequence = 0;
+  bool failed = false;
+  const u64 total_batches = opts.warmup_batches + opts.batches;
+  double measured_start = 0.0;
+  for (u64 batch_index = 0; batch_index < total_batches && !failed;
+       ++batch_index) {
+    const bool measured = batch_index >= opts.warmup_batches;
+    const double batch_start = measured ? mpmc_bench::now_seconds() : 0.0;
+    if (measured && measured_start == 0.0) {
+      measured_start = batch_start;
+    }
+    const u64 base_sequence = sequence;
+    for (u64 i = 0; i < opts.batch; ++i) {
+      if (!send_one(request, opts, 0, sequence, &scratch)) {
+        failed = true;
+        break;
+      }
+      ++sequence;
+    }
+    if (failed) {
+      break;
+    }
+    for (u64 i = 0; i < opts.batch; ++i) {
+      std::uint32_t producer = 0;
+      u64 received_sequence = 0;
+      const recv_result result = recv_one(ack, opts, opts.payload, &producer,
+                                          &received_sequence, kTimeoutNs);
+      const bool header_ok =
+          opts.payload == 0 ||
+          (producer == 1 && received_sequence == base_sequence + i);
+      if (result != recv_result::ok || !header_ok) {
+        std::fprintf(stderr, "shm_bench: ack mismatch at %llu (got %llu)\n",
+                     static_cast<unsigned long long>(base_sequence + i),
+                     static_cast<unsigned long long>(received_sequence));
+        failed = true;
+        break;
+      }
+    }
+    if (measured) {
+      const double batch_end = mpmc_bench::now_seconds();
+      if (opts.batch != 0) {
+        samples.push_back((batch_end - batch_start) * 1e9 /
+                          (2.0 * static_cast<double>(opts.batch)));
+      }
+    }
+  }
+  const double measured_end = mpmc_bench::now_seconds();
+
+  if (!failed && !opts.result.empty()) {
+    FILE *file = std::fopen(opts.result.c_str(), "wb");
+    if (file == nullptr) {
+      std::fprintf(stderr, "shm_bench: cannot write result %s: %s\n",
+                   opts.result.c_str(), std::strerror(errno));
+      failed = true;
+    } else {
+      std::fprintf(file, "ok 1\n");
+      std::fprintf(file, "seconds %.17g\n", measured_end - measured_start);
+      std::fprintf(file, "batch %llu\n",
+                   static_cast<unsigned long long>(opts.batch));
+      std::fprintf(file, "batches %llu\n",
+                   static_cast<unsigned long long>(opts.batches));
+      std::fprintf(file, "warmup_batches %llu\n",
+                   static_cast<unsigned long long>(opts.warmup_batches));
+      for (double sample : samples) {
+        std::fprintf(file, "sample %.17g\n", sample);
+      }
+      std::fclose(file);
+    }
+  }
+  mpmc_shm_close(request);
+  mpmc_shm_close(ack);
+  return failed ? 7 : 0;
+}
+
+int worker_pong(const options &opts) {
+  mpmc_shm *request =
+      connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *ack =
+      connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
+  if (request == nullptr || ack == nullptr) {
+    if (request != nullptr) {
+      mpmc_shm_close(request);
+    }
+    if (ack != nullptr) {
+      mpmc_shm_close(ack);
+    }
+    return 3;
+  }
+  const std::string placement = placement_text(opts, opts.core_base + 1);
+  std::fprintf(stderr, "worker pong: %s\n", placement.c_str());
+  (void)mpmc_bench::pattern_for(opts.payload);
+
+  std::vector<std::uint8_t> scratch(static_cast<std::size_t>(
+      std::max<u64>(opts.payload, 1)));
+  const std::uint8_t ready = 1;
+  std::uint8_t go = 0;
+  if (!mpmc_bench::write_all(3, &ready, 1) ||
+      !mpmc_bench::read_all(4, &go, 1)) {
+    mpmc_shm_close(request);
+    mpmc_shm_close(ack);
+    return 4;
+  }
+
+  constexpr u64 kTimeoutNs = 600ull * 1000000000ull;
+  const u64 total_messages = (opts.warmup_batches + opts.batches) * opts.batch;
+  for (u64 expected = 0; expected < total_messages; ++expected) {
+    std::uint32_t producer = 0;
+    u64 sequence = 0;
+    const recv_result result = recv_one(request, opts, opts.payload, &producer,
+                                        &sequence, kTimeoutNs);
+    const bool header_ok =
+        opts.payload == 0 || (producer == 0 && sequence == expected);
+    if (result != recv_result::ok || !header_ok) {
+      std::fprintf(stderr, "shm_bench: request mismatch at %llu\n",
+                   static_cast<unsigned long long>(expected));
+      mpmc_shm_close(request);
+      mpmc_shm_close(ack);
+      return 7;
+    }
+    if (!send_one(ack, opts, 1, sequence, &scratch)) {
+      mpmc_shm_close(request);
+      mpmc_shm_close(ack);
+      return 8;
+    }
+  }
+  mpmc_shm_close(request);
+  mpmc_shm_close(ack);
+  return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Process spawning.                                                   */
+
+std::string self_path() {
+  char buffer[4096];
+#if defined(__APPLE__)
+  std::uint32_t size = sizeof(buffer);
+  if (_NSGetExecutablePath(buffer, &size) == 0) {
+    char resolved[PATH_MAX];
+    if (realpath(buffer, resolved) != nullptr) {
+      return std::string(resolved);
+    }
+    return std::string(buffer);
+  }
+  return std::string();
+#elif defined(__linux__)
+  const ssize_t length = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+  if (length > 0) {
+    buffer[length] = '\0';
+    return std::string(buffer);
+  }
+  return std::string();
+#else
+  return std::string();
+#endif
+}
+
+void set_cloexec(int fd) {
+  const int flags = fcntl(fd, F_GETFD);
+  if (flags >= 0) {
+    fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+  }
+}
+
+child_handle spawn_worker(const std::string &self,
+                          const std::vector<std::string> &worker_args) {
+  int ready_pipe[2] = {-1, -1};
+  int start_pipe[2] = {-1, -1};
+  if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
+    die("pipe failed: %s", std::strerror(errno));
+  }
+  set_cloexec(ready_pipe[0]);
+  set_cloexec(ready_pipe[1]);
+  set_cloexec(start_pipe[0]);
+  set_cloexec(start_pipe[1]);
+
+  std::vector<std::string> arguments;
+  arguments.push_back(self);
+  arguments.push_back("--worker=1");
+  for (const std::string &argument : worker_args) {
+    arguments.push_back(argument);
+  }
+  std::vector<char *> argv;
+  argv.reserve(arguments.size() + 1);
+  for (std::string &argument : arguments) {
+    argv.push_back(const_cast<char *>(argument.c_str()));
+  }
+  argv.push_back(nullptr);
+
+  const pid_t pid = fork();
+  if (pid < 0) {
+    die("fork failed: %s", std::strerror(errno));
+  }
+  if (pid == 0) {
+    /* Keep only the ready write end and the start read end, remapped to 3
+     * and 4 so the worker CLI is stable.  Close in an order that cannot
+     * discard a descriptor that was just remapped. */
+    close(ready_pipe[0]);
+    close(start_pipe[1]);
+    if (ready_pipe[1] != 3) {
+      if (dup2(ready_pipe[1], 3) < 0) {
+        _exit(120);
+      }
+      close(ready_pipe[1]);
+    }
+    if (start_pipe[0] != 4) {
+      if (dup2(start_pipe[0], 4) < 0) {
+        _exit(120);
+      }
+      close(start_pipe[0]);
+    }
+    /* dup2 leaves the close-on-exec flag alone when old and new are equal. */
+    fcntl(3, F_SETFD, 0);
+    fcntl(4, F_SETFD, 0);
+    execv(self.c_str(), argv.data());
+    _exit(121);
+  }
+  close(ready_pipe[1]);
+  close(start_pipe[0]);
+  child_handle handle;
+  handle.pid = pid;
+  handle.ready_fd = ready_pipe[0];
+  handle.start_fd = start_pipe[1];
+  return handle;
+}
+
+bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+  struct pollfd poller;
+  poller.fd = fd;
+  poller.events = POLLIN;
+  poller.revents = 0;
+  for (;;) {
+    const int ready = poll(&poller, 1, timeout_ms);
+    if (ready < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      std::fprintf(stderr, "shm_bench: poll fd %d failed: %s\n", fd,
+                   std::strerror(errno));
+      return false;
+    }
+    if (ready == 0) {
+      std::fprintf(stderr, "shm_bench: poll fd %d timed out\n", fd);
+      return false;
+    }
+    const ssize_t got = read(fd, byte, 1);
+    if (got < 0 && errno == EINTR) {
+      continue;
+    }
+    if (got != 1) {
+      std::fprintf(stderr,
+                   "shm_bench: ready read fd %d got %zd revents 0x%x errno %s\n",
+                   fd, got, static_cast<unsigned>(poller.revents),
+                   std::strerror(errno));
+      return false;
+    }
+    return true;
+  }
+}
+
+struct wait_outcome {
+  bool all_zero = true;
+  int first_bad = 0;
+};
+
+wait_outcome wait_children(std::vector<child_handle> *children, int timeout_ms) {
+  wait_outcome outcome;
+  std::vector<bool> reaped(children->size(), false);
+  std::size_t remaining = children->size();
+  const u64 deadline = mpmc_bench::now_nanos() +
+                       static_cast<u64>(timeout_ms) * 1000000ull;
+  while (remaining != 0) {
+    for (std::size_t i = 0; i < children->size(); ++i) {
+      if (reaped[i]) {
+        continue;
+      }
+      int status = 0;
+      const pid_t result = waitpid((*children)[i].pid, &status, WNOHANG);
+      if (result == (*children)[i].pid) {
+        reaped[i] = true;
+        --remaining;
+        const bool zero = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (!zero) {
+          outcome.all_zero = false;
+          if (outcome.first_bad == 0) {
+            outcome.first_bad =
+                WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+          }
+        }
+      }
+    }
+    if (remaining == 0) {
+      break;
+    }
+    if (mpmc_bench::now_nanos() >= deadline) {
+      for (std::size_t i = 0; i < children->size(); ++i) {
+        if (!reaped[i]) {
+          kill((*children)[i].pid, SIGKILL);
+          waitpid((*children)[i].pid, nullptr, 0);
+        }
+      }
+      outcome.all_zero = false;
+      outcome.first_bad = -2; /* timeout */
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  for (child_handle &child : *children) {
+    if (child.ready_fd >= 0) {
+      close(child.ready_fd);
+    }
+    if (child.start_fd >= 0) {
+      close(child.start_fd);
+    }
+  }
+  return outcome;
+}
+
+/* ------------------------------------------------------------------ */
+/* Statistics.                                                         */
+
+double median(std::vector<double> values) {
+  if (values.empty()) {
+    return 0.0;
+  }
+  std::sort(values.begin(), values.end());
+  const std::size_t middle = values.size() / 2;
+  if (values.size() % 2 == 0) {
+    return 0.5 * (values[middle - 1] + values[middle]);
+  }
+  return values[middle];
+}
+
+/* ------------------------------------------------------------------ */
+/* Orchestration.                                                      */
+
+struct bitmap_aggregate {
+  bool ok = false;
+  u64 count = 0;
+  u64 duplicates = 0;
+  u64 errors = 0;
+  double end_time = 0.0;
+  std::string error;
+};
+
+bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
+  bitmap_aggregate aggregate;
+  aggregate.ok = true;
+  const u64 total_bits =
+      opts.payload == 0 ? 0 : static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  std::vector<std::uint8_t> combined(static_cast<std::size_t>((total_bits + 7) / 8), 0);
+  std::vector<u64> totals(opts.producers, 0);
+
+  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
+    char path[1024];
+    std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin",
+                  opts.work_dir.c_str(), rep, c);
+    FILE *file = std::fopen(path, "rb");
+    if (file == nullptr) {
+      aggregate.ok = false;
+      aggregate.error = "missing consumer bitmap";
+      break;
+    }
+    consumer_file_header header;
+    if (std::fread(&header, sizeof(header), 1, file) != 1 ||
+        header.magic != kConsumerFileMagic) {
+      std::fclose(file);
+      aggregate.ok = false;
+      aggregate.error = "bad consumer bitmap header";
+      break;
+    }
+    std::vector<u64> counts(opts.producers, 0);
+    if (opts.producers != 0 &&
+        std::fread(counts.data(), sizeof(u64), counts.size(), file) !=
+            counts.size()) {
+      std::fclose(file);
+      aggregate.ok = false;
+      aggregate.error = "truncated consumer counts";
+      break;
+    }
+    if (!combined.empty()) {
+      std::vector<std::uint8_t> local(combined.size(), 0);
+      if (std::fread(local.data(), 1, local.size(), file) != local.size()) {
+        std::fclose(file);
+        aggregate.ok = false;
+        aggregate.error = "truncated consumer bitmap";
+        break;
+      }
+      for (std::size_t i = 0; i < combined.size(); ++i) {
+        combined[i] |= local[i];
+      }
+    }
+    std::fclose(file);
+    aggregate.count += header.count;
+    aggregate.duplicates += header.duplicates;
+    aggregate.errors += header.errors;
+    if (header.end_time > aggregate.end_time) {
+      aggregate.end_time = header.end_time;
+    }
+    for (std::uint32_t p = 0; p < opts.producers; ++p) {
+      totals[p] += counts[p];
+    }
+  }
+
+  if (!aggregate.ok) {
+    return aggregate;
+  }
+  const u64 expected_total =
+      static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  if (aggregate.count != expected_total) {
+    aggregate.ok = false;
+    aggregate.error = "consumer count mismatch";
+    return aggregate;
+  }
+  for (std::uint32_t p = 0; p < opts.producers; ++p) {
+    if (opts.payload == 0) {
+      break; /* no per-message producer identity without a payload */
+    }
+    if (totals[p] != opts.messages_per_producer) {
+      aggregate.ok = false;
+      aggregate.error = "per-producer count mismatch";
+      return aggregate;
+    }
+  }
+  if (opts.payload != 0) {
+    for (std::size_t i = 0; i < combined.size(); ++i) {
+      const std::uint8_t expected =
+          (i + 1 == combined.size() && total_bits % 8 != 0)
+              ? static_cast<std::uint8_t>((1u << (total_bits % 8)) - 1u)
+              : 0xffu;
+      if ((combined[i] & expected) != expected) {
+        aggregate.ok = false;
+        aggregate.error = "lost sequence in bitmap";
+        return aggregate;
+      }
+    }
+  }
+  aggregate.ok = true;
+  return aggregate;
+}
+
+run_result run_throughput_once(const std::string &self, const options &opts,
+                               std::uint32_t rep, bool warmup,
+                               u64 run_name_tag) {
+  run_result result;
+  result.warmup = warmup;
+  const u64 total = static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  result.messages = total;
+  result.bytes = total * opts.payload;
+
+  const std::string name = "mpb" + base36(run_name_tag);
+  remove_channel(name);
+
+  std::vector<child_handle> children;
+  children.reserve(opts.producers + opts.consumers);
+  for (std::uint32_t p = 0; p < opts.producers; ++p) {
+    std::vector<std::string> args;
+    args.push_back("--role=producer");
+    args.push_back("--channel=" + name);
+    args.push_back("--payload=" + std::to_string(opts.payload));
+    args.push_back("--messages=" + std::to_string(opts.messages_per_producer));
+    args.push_back("--slots=" + std::to_string(opts.slots));
+    args.push_back("--slot-size=" + std::to_string(opts.slot_size));
+    args.push_back("--api=" + opts.api);
+    args.push_back("--verify=" + opts.verify);
+    args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
+    args.push_back("--core-base=" + std::to_string(opts.core_base));
+    args.push_back("--index=" + std::to_string(p));
+    children.push_back(spawn_worker(self, args));
+  }
+  const u64 total_quota = total;
+  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
+    const u64 quota =
+        total_quota / opts.consumers + (c < total_quota % opts.consumers ? 1 : 0);
+    char bitmap[1024];
+    std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
+                  opts.work_dir.c_str(), rep, c);
+    std::vector<std::string> args;
+    args.push_back("--role=consumer");
+    args.push_back("--channel=" + name);
+    args.push_back("--payload=" + std::to_string(opts.payload));
+    args.push_back("--quota=" + std::to_string(quota));
+    args.push_back("--messages=" + std::to_string(opts.messages_per_producer));
+    args.push_back("--per-producer=" + std::to_string(opts.messages_per_producer));
+    args.push_back("--producers=" + std::to_string(opts.producers));
+    args.push_back("--bitmap=" + std::string(bitmap));
+    args.push_back("--slots=" + std::to_string(opts.slots));
+    args.push_back("--slot-size=" + std::to_string(opts.slot_size));
+    args.push_back("--api=" + opts.api);
+    args.push_back("--verify=" + opts.verify);
+    args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
+    args.push_back("--core-base=" + std::to_string(opts.core_base));
+    args.push_back("--index=" + std::to_string((opts.producers + c) % 14));
+    children.push_back(spawn_worker(self, args));
+  }
+
+  bool all_ready = true;
+  for (child_handle &child : children) {
+    std::uint8_t byte = 0;
+    if (!read_byte_with_timeout(child.ready_fd, &byte, 120000) || byte != 1) {
+      std::fprintf(stderr, "shm_bench: worker not ready\n");
+      all_ready = false;
+      break;
+    }
+  }
+
+  const double start_time = mpmc_bench::now_seconds();
+  if (all_ready) {
+    const std::uint8_t go = 1;
+    for (child_handle &child : children) {
+      if (!mpmc_bench::write_all(child.start_fd, &go, 1)) {
+        all_ready = false;
+      }
+    }
+  }
+  for (child_handle &child : children) {
+    if (child.start_fd >= 0) {
+      close(child.start_fd);
+      child.start_fd = -1;
+    }
+  }
+
+  const wait_outcome outcome = wait_children(&children, 600000);
+  const double parent_end = mpmc_bench::now_seconds();
+
+  const bitmap_aggregate aggregate = read_bitmaps(opts, rep);
+
+  result.seconds = (aggregate.end_time > start_time)
+                       ? aggregate.end_time - start_time
+                       : parent_end - start_time;
+  if (!all_ready) {
+    result.error = "worker did not become ready";
+  } else if (!outcome.all_zero) {
+    result.error = "worker exited with status " +
+                   std::to_string(outcome.first_bad);
+  } else if (!aggregate.ok) {
+    result.error = aggregate.error;
+  } else if (aggregate.errors != 0 || aggregate.duplicates != 0) {
+    result.error = "verification errors";
+  }
+  result.ok = all_ready && outcome.all_zero && aggregate.ok &&
+              aggregate.errors == 0 && aggregate.duplicates == 0;
+
+  remove_channel(name);
+  return result;
+}
+
+run_result run_latency_once(const std::string &self, const options &opts,
+                            std::uint32_t rep, bool warmup,
+                            u64 run_name_tag) {
+  run_result result;
+  result.warmup = warmup;
+  result.messages = opts.batches * opts.batch;
+  result.bytes = result.messages * opts.payload;
+
+  const std::string request_name = "mpr" + base36(run_name_tag);
+  const std::string ack_name = "mpa" + base36(run_name_tag);
+  remove_channel(request_name);
+  remove_channel(ack_name);
+
+  char result_path[1024];
+  std::snprintf(result_path, sizeof(result_path), "%s/rep%u.ping.txt",
+                opts.work_dir.c_str(), rep);
+  std::remove(result_path);
+
+  std::vector<std::string> ping_args;
+  ping_args.push_back("--role=ping");
+  ping_args.push_back("--channel=" + request_name);
+  ping_args.push_back("--ack-channel=" + ack_name);
+  ping_args.push_back("--payload=" + std::to_string(opts.payload));
+  ping_args.push_back("--slots=" + std::to_string(opts.slots));
+  ping_args.push_back("--slot-size=" + std::to_string(opts.slot_size));
+  ping_args.push_back("--api=" + opts.api);
+  ping_args.push_back("--verify=" + opts.verify);
+  ping_args.push_back("--batch=" + std::to_string(opts.batch));
+  ping_args.push_back("--batches=" + std::to_string(opts.batches));
+  ping_args.push_back("--warmup-batches=" + std::to_string(opts.warmup_batches));
+  ping_args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
+  ping_args.push_back("--core-base=" + std::to_string(opts.core_base));
+  ping_args.push_back("--result=" + std::string(result_path));
+
+  std::vector<std::string> pong_args;
+  pong_args.push_back("--role=pong");
+  pong_args.push_back("--channel=" + request_name);
+  pong_args.push_back("--ack-channel=" + ack_name);
+  pong_args.push_back("--payload=" + std::to_string(opts.payload));
+  pong_args.push_back("--slots=" + std::to_string(opts.slots));
+  pong_args.push_back("--slot-size=" + std::to_string(opts.slot_size));
+  pong_args.push_back("--api=" + opts.api);
+  pong_args.push_back("--verify=" + opts.verify);
+  pong_args.push_back("--batch=" + std::to_string(opts.batch));
+  pong_args.push_back("--batches=" + std::to_string(opts.batches));
+  pong_args.push_back("--warmup-batches=" + std::to_string(opts.warmup_batches));
+  pong_args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
+  pong_args.push_back("--core-base=" + std::to_string(opts.core_base + 1));
+
+  std::vector<child_handle> children;
+  children.push_back(spawn_worker(self, ping_args));
+  children.push_back(spawn_worker(self, pong_args));
+
+  bool all_ready = true;
+  for (child_handle &child : children) {
+    std::uint8_t byte = 0;
+    if (!read_byte_with_timeout(child.ready_fd, &byte, 120000) || byte != 1) {
+      all_ready = false;
+      break;
+    }
+  }
+  if (all_ready) {
+    const std::uint8_t go = 1;
+    for (child_handle &child : children) {
+      if (!mpmc_bench::write_all(child.start_fd, &go, 1)) {
+        all_ready = false;
+      }
+    }
+  }
+  for (child_handle &child : children) {
+    if (child.start_fd >= 0) {
+      close(child.start_fd);
+      child.start_fd = -1;
+    }
+  }
+  const wait_outcome outcome = wait_children(&children, 600000);
+
+  if (!all_ready) {
+    result.error = "worker did not become ready";
+  } else if (!outcome.all_zero) {
+    result.error = "worker exited with status " +
+                   std::to_string(outcome.first_bad);
+  } else {
+    FILE *file = std::fopen(result_path, "rb");
+    if (file == nullptr) {
+      result.error = "missing latency result";
+    } else {
+      int ok = 0;
+      double seconds = 0.0;
+      u64 batch = 0;
+      u64 batches = 0;
+      std::vector<double> samples;
+      char line[512];
+      while (std::fgets(line, sizeof(line), file) != nullptr) {
+        if (std::sscanf(line, "ok %d", &ok) == 1) {
+          continue;
+        }
+        if (std::sscanf(line, "seconds %lf", &seconds) == 1) {
+          continue;
+        }
+        unsigned long long parsed_batch = 0;
+        if (std::sscanf(line, "batch %llu", &parsed_batch) == 1) {
+          batch = static_cast<u64>(parsed_batch);
+          continue;
+        }
+        unsigned long long parsed_batches = 0;
+        if (std::sscanf(line, "batches %llu", &parsed_batches) == 1) {
+          batches = static_cast<u64>(parsed_batches);
+          continue;
+        }
+        double sample = 0.0;
+        if (std::sscanf(line, "sample %lf", &sample) == 1) {
+          samples.push_back(sample);
+        }
+      }
+      std::fclose(file);
+      if (ok != 1 || batch == 0 || batches == 0) {
+        result.error = "invalid latency result";
+      } else {
+        result.seconds = seconds;
+        result.half_rtt_ns =
+            seconds * 1e9 / (2.0 * static_cast<double>(batch * batches));
+        result.sample_median_ns = median(samples);
+        if (!samples.empty()) {
+          result.sample_min_ns =
+              *std::min_element(samples.begin(), samples.end());
+          result.sample_max_ns =
+              *std::max_element(samples.begin(), samples.end());
+        }
+        result.ok = true;
+      }
+    }
+  }
+
+  remove_channel(request_name);
+  remove_channel(ack_name);
+  return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* JSON summary.                                                       */
+
+void write_json(const options &opts, const std::vector<run_result> &runs,
+                double quantum_ns) {
+  if (opts.json.empty()) {
+    return;
+  }
+  /* Descriptor-only runs never touched the payload, so they are not
+   * credited with delivered bytes. */
+  const u64 credited_payload =
+      opts.verify == "full" ? opts.payload : 0;
+  std::vector<double> measured_throughput;
+  std::vector<double> measured_latency;
+  std::vector<double> sample_medians;
+  for (const run_result &run : runs) {
+    if (!run.ok || run.warmup) {
+      continue;
+    }
+    if (opts.mode == "throughput") {
+      if (run.seconds > 0.0) {
+        measured_throughput.push_back(
+            static_cast<double>(run.messages) / run.seconds);
+      }
+    } else {
+      measured_latency.push_back(run.half_rtt_ns);
+      sample_medians.push_back(run.sample_median_ns);
+    }
+  }
+
+  const auto median_or_zero = [](std::vector<double> v) {
+    return v.empty() ? 0.0 : median(std::move(v));
+  };
+  const auto min_or_zero = [](const std::vector<double> &v) {
+    return v.empty() ? 0.0 : *std::min_element(v.begin(), v.end());
+  };
+  const auto max_or_zero = [](const std::vector<double> &v) {
+    return v.empty() ? 0.0 : *std::max_element(v.begin(), v.end());
+  };
+
+  FILE *file = std::fopen(opts.json.c_str(), "wb");
+  if (file == nullptr) {
+    std::fprintf(stderr, "shm_bench: cannot write %s: %s\n", opts.json.c_str(),
+                 std::strerror(errno));
+    return;
+  }
+  const u64 process_count =
+      opts.mode == "throughput" ? opts.producers + opts.consumers : 2;
+  std::fprintf(file, "{\n");
+  std::fprintf(file, "  \"schema\": \"mpmc-shm-bench/1\",\n");
+  std::fprintf(file, "  \"implementation\": \"mpmc-shm\",\n");
+  std::fprintf(file, "  \"label\": \"%s\",\n",
+               mpmc_bench::json_escape(opts.label).c_str());
+  std::fprintf(file, "  \"mode\": \"%s\",\n", opts.mode.c_str());
+  std::fprintf(file, "  \"api\": \"%s\",\n", opts.api.c_str());
+  std::fprintf(file, "  \"verify\": \"%s\",\n", opts.verify.c_str());
+  std::fprintf(file, "  \"producers\": %u,\n", opts.producers);
+  std::fprintf(file, "  \"consumers\": %u,\n", opts.consumers);
+  std::fprintf(file, "  \"processes\": %llu,\n",
+               static_cast<unsigned long long>(process_count));
+  std::fprintf(file, "  \"payload_bytes\": %llu,\n",
+               static_cast<unsigned long long>(opts.payload));
+  std::fprintf(file, "  \"slots\": %llu,\n",
+               static_cast<unsigned long long>(opts.slots));
+  std::fprintf(file, "  \"slot_size\": %llu,\n",
+               static_cast<unsigned long long>(opts.slot_size));
+  std::fprintf(file, "  \"messages_per_producer\": %llu,\n",
+               static_cast<unsigned long long>(opts.messages_per_producer));
+  std::fprintf(file, "  \"batch\": %llu,\n",
+               static_cast<unsigned long long>(opts.batch));
+  std::fprintf(file, "  \"batches\": %llu,\n",
+               static_cast<unsigned long long>(opts.batches));
+  std::fprintf(file, "  \"warmup_batches\": %llu,\n",
+               static_cast<unsigned long long>(opts.warmup_batches));
+  std::fprintf(file, "  \"reps\": %u,\n", opts.reps);
+  std::fprintf(file, "  \"warmup_reps\": %u,\n", opts.warmup);
+  std::fprintf(file, "  \"pinned\": %s,\n", opts.pin ? "true" : "false");
+  std::fprintf(file, "  \"placement\": \"%s\",\n",
+               mpmc_bench::json_escape(
+                   mpmc_bench::apply_placement(opts.pin, opts.core_base))
+                   .c_str());
+  std::fprintf(file, "  \"host\": \"%s\",\n",
+               mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
+  std::fprintf(file, "  \"cpus\": %d,\n", mpmc_bench::cpu_count());
+  std::fprintf(file, "  \"timer_quantum_ns\": %.3f,\n", quantum_ns);
+  std::fprintf(file, "  \"clock\": \"CLOCK_MONOTONIC\",\n");
+  const std::time_t wall = std::time(nullptr);
+  std::fprintf(file, "  \"wall_time\": %lld,\n",
+               static_cast<long long>(wall));
+  std::fprintf(file, "  \"runs\": [\n");
+  for (std::size_t i = 0; i < runs.size(); ++i) {
+    const run_result &run = runs[i];
+    std::fprintf(file, "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s",
+                 i, run.warmup ? "true" : "false", run.ok ? "true" : "false");
+    std::fprintf(file, ", \"seconds\": %.9g, \"messages\": %llu",
+                 run.seconds, static_cast<unsigned long long>(run.messages));
+    if (opts.mode == "throughput") {
+      const double rate =
+          run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
+                            : 0.0;
+      std::fprintf(file, ", \"msg_per_s\": %.9g, \"gib_per_s\": %.9g",
+                   rate, rate * static_cast<double>(credited_payload) / 1073741824.0);
+    } else {
+      std::fprintf(file,
+                   ", \"half_rtt_ns\": %.9g, \"sample_median_ns\": %.9g"
+                   ", \"sample_min_ns\": %.9g, \"sample_max_ns\": %.9g",
+                   run.half_rtt_ns, run.sample_median_ns, run.sample_min_ns,
+                   run.sample_max_ns);
+    }
+    if (!run.error.empty()) {
+      std::fprintf(file, ", \"error\": \"%s\"",
+                   mpmc_bench::json_escape(run.error).c_str());
+    }
+    std::fprintf(file, "}%s\n", i + 1 == runs.size() ? "" : ",");
+  }
+  std::fprintf(file, "  ],\n");
+  if (opts.mode == "throughput") {
+    std::fprintf(file, "  \"summary\": {\"msg_per_s_median\": %.9g, "
+                       "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+                       "\"gib_per_s_median\": %.9g, "
+                       "\"ns_per_message_median\": %.9g, "
+                       "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+                 median_or_zero(measured_throughput),
+                 min_or_zero(measured_throughput),
+                 max_or_zero(measured_throughput),
+                 median_or_zero(measured_throughput) *
+                     static_cast<double>(credited_payload) / 1073741824.0,
+                 median_or_zero(measured_throughput) > 0.0
+                     ? 1e9 / median_or_zero(measured_throughput)
+                     : 0.0,
+                 measured_throughput.size(),
+                 [&runs]() {
+                   std::size_t failed = 0;
+                   for (const run_result &run : runs) {
+                     if (!run.warmup && !run.ok) {
+                       ++failed;
+                     }
+                   }
+                   return failed;
+                 }());
+  } else {
+    std::fprintf(file, "  \"summary\": {\"half_rtt_ns_median\": %.9g, "
+                       "\"half_rtt_ns_min\": %.9g, \"half_rtt_ns_max\": %.9g, "
+                       "\"batch_median_ns_median\": %.9g, "
+                       "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+                 median_or_zero(measured_latency),
+                 min_or_zero(measured_latency),
+                 max_or_zero(measured_latency),
+                 median_or_zero(sample_medians), measured_latency.size(),
+                 [&runs]() {
+                   std::size_t failed = 0;
+                   for (const run_result &run : runs) {
+                     if (!run.warmup && !run.ok) {
+                       ++failed;
+                     }
+                   }
+                   return failed;
+                 }());
+  }
+  std::fprintf(file, "}\n");
+  std::fclose(file);
+}
+
+/* ------------------------------------------------------------------ */
+/* Argument parsing.                                                   */
+
+options default_options() {
+  options opts;
+  return opts;
+}
+
+void parse_arguments(int argc, char **argv, options *opts,
+                     bool *orchestrator) {
+  *orchestrator = true;
+  for (int i = 1; i < argc; ++i) {
+    std::string argument = argv[i];
+    std::string value;
+    const std::size_t equals = argument.find('=');
+    if (equals != std::string::npos) {
+      value = argument.substr(equals + 1);
+      argument = argument.substr(0, equals);
+    } else if (i + 1 < argc) {
+      value = argv[++i];
+    }
+    const auto u64_value = [&]() -> u64 {
+      u64 parsed = 0;
+      if (!parse_u64(value.c_str(), &parsed)) {
+        die("invalid value for %s: %s", argument.c_str(), value.c_str());
+      }
+      return parsed;
+    };
+    if (argument == "--worker") {
+      opts->worker = value;
+      *orchestrator = false;
+    } else if (argument == "--mode") {
+      opts->mode = value;
+    } else if (argument == "--role") {
+      opts->worker = value;
+    } else if (argument == "--producers") {
+      opts->producers = static_cast<std::uint32_t>(u64_value());
+    } else if (argument == "--consumers") {
+      opts->consumers = static_cast<std::uint32_t>(u64_value());
+    } else if (argument == "--payload") {
+      opts->payload = u64_value();
+    } else if (argument == "--slots") {
+      opts->slots = u64_value();
+    } else if (argument == "--slot-size") {
+      opts->slot_size = u64_value();
+    } else if (argument == "--messages-per-producer" ||
+               argument == "--messages") {
+      opts->messages_per_producer = u64_value();
+    } else if (argument == "--batch") {
+      opts->batch = u64_value();
+    } else if (argument == "--batches") {
+      opts->batches = u64_value();
+    } else if (argument == "--warmup-batches") {
+      opts->warmup_batches = u64_value();
+    } else if (argument == "--reps") {
+      opts->reps = static_cast<std::uint32_t>(u64_value());
+    } else if (argument == "--warmup") {
+      opts->warmup = static_cast<std::uint32_t>(u64_value());
+    } else if (argument == "--api") {
+      opts->api = value;
+    } else if (argument == "--verify") {
+      opts->verify = value;
+    } else if (argument == "--pin") {
+      opts->pin = u64_value() != 0;
+    } else if (argument == "--core-base") {
+      opts->core_base = static_cast<int>(u64_value());
+    } else if (argument == "--index") {
+      opts->index = static_cast<std::uint32_t>(u64_value());
+    } else if (argument == "--channel") {
+      opts->channel = value;
+    } else if (argument == "--ack-channel") {
+      opts->ack_channel = value;
+    } else if (argument == "--bitmap") {
+      opts->bitmap = value;
+    } else if (argument == "--result") {
+      opts->result = value;
+    } else if (argument == "--work-dir") {
+      opts->work_dir = value;
+    } else if (argument == "--json") {
+      opts->json = value;
+    } else if (argument == "--label") {
+      opts->label = value;
+    } else if (argument == "--quota") {
+      opts->quota = u64_value();
+    } else if (argument == "--per-producer") {
+      opts->per_producer = u64_value();
+    } else if (argument == "--help" || argument == "-h") {
+      std::printf(
+          "usage: shm_bench [options]\n"
+          "  --mode throughput|latency\n"
+          "  --producers N --consumers N\n"
+          "  --payload BYTES (0 = control plane)\n"
+          "  --slots N --slot-size N\n"
+          "  --messages-per-producer N\n"
+          "  --batch N --batches N --warmup-batches N\n"
+          "  --reps N --warmup N --api reserve|send --verify full|descriptor\n"
+          "  --pin 0|1\n"
+          "  --work-dir DIR --json FILE --label NAME\n"
+          "worker flags: --role --channel --ack-channel --bitmap --result\n"
+          "              --index --quota --per-producer --core-base\n");
+      std::exit(0);
+    } else {
+      die("unknown argument: %s", argument.c_str());
+    }
+  }
+}
+
+int run_orchestrator(const options &input_opts) {
+  options opts = input_opts;
+  const std::string self = self_path();
+  if (self.empty() || access(self.c_str(), X_OK) != 0) {
+    die("cannot locate own executable");
+  }
+  if (opts.mode != "throughput" && opts.mode != "latency") {
+    die("unknown mode: %s", opts.mode.c_str());
+  }
+  if (opts.api != "reserve" && opts.api != "send") {
+    die("unknown api: %s", opts.api.c_str());
+  }
+  if (opts.verify != "full" && opts.verify != "descriptor") {
+    die("unknown verify mode: %s", opts.verify.c_str());
+  }
+  if (opts.mode == "throughput" &&
+      (opts.producers == 0 || opts.consumers == 0)) {
+    die("producers and consumers must be positive");
+  }
+  if (opts.slots == 0) {
+    opts.slots = derived_slots(opts);
+  }
+  if (opts.slot_size == 0) {
+    opts.slot_size = derived_slot_size(opts);
+  }
+  if (opts.slot_size < opts.payload) {
+    die("slot-size %llu is smaller than payload %llu",
+        static_cast<unsigned long long>(opts.slot_size),
+        static_cast<unsigned long long>(opts.payload));
+  }
+  if (opts.messages_per_producer == 0 && opts.mode == "throughput") {
+    opts.messages_per_producer = derived_messages(opts);
+  }
+  if (opts.mode == "latency") {
+    if (opts.batch == 0 || opts.batches == 0) {
+      die("batch and batches must be positive");
+    }
+    if (opts.slots < opts.batch) {
+      opts.slots = opts.batch;
+    }
+  }
+  if (opts.work_dir.empty()) {
+    opts.work_dir = "bench-shm-work";
+  }
+  if (!ensure_dir(opts.work_dir)) {
+    die("cannot create work directory %s", opts.work_dir.c_str());
+  }
+
+  const double quantum_ns = mpmc_bench::estimate_timer_quantum_ns();
+
+  std::fprintf(stderr,
+               "shm_bench: mode=%s P=%u C=%u payload=%llu slots=%llu "
+               "slot_size=%llu reps=%u warmup=%u api=%s pin=%d\n",
+               opts.mode.c_str(), opts.producers, opts.consumers,
+               static_cast<unsigned long long>(opts.payload),
+               static_cast<unsigned long long>(opts.slots),
+               static_cast<unsigned long long>(opts.slot_size), opts.reps,
+               opts.warmup, opts.api.c_str(), opts.pin ? 1 : 0);
+  std::fprintf(stderr, "shm_bench: timer quantum ~%.2f ns\n", quantum_ns);
+
+  std::vector<run_result> runs;
+  const u64 credited_payload = opts.verify == "full" ? opts.payload : 0;
+  const u64 base_tag = static_cast<u64>(getpid()) * 0x10000ull;
+  for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
+    const bool warmup = rep < opts.warmup;
+    const std::uint32_t measured_rep = warmup ? 0 : rep - opts.warmup;
+    const u64 tag = base_tag + rep * 0x100ull;
+    run_result result =
+        opts.mode == "throughput"
+            ? run_throughput_once(self, opts, measured_rep, warmup, tag)
+            : run_latency_once(self, opts, measured_rep, warmup, tag);
+    result.timer_quantum_ns = quantum_ns;
+    runs.push_back(result);
+    if (opts.mode == "throughput") {
+      const double rate =
+          result.seconds > 0.0
+              ? static_cast<double>(result.messages) / result.seconds
+              : 0.0;
+      std::printf(
+          "run %u%s: %s %.6f s  %.2f M msg/s  %.2f GiB/s  %.1f ns/msg  %s\n",
+          rep, warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
+          result.seconds, rate / 1e6,
+          rate * static_cast<double>(credited_payload) / 1073741824.0,
+          rate > 0.0 ? 1e9 / rate : 0.0,
+          result.error.empty() ? "" : result.error.c_str());
+    } else {
+      std::printf("run %u%s: %s  half-RTT %.1f ns  batch median %.1f ns  %s\n",
+                  rep, warmup ? " (warmup)" : "",
+                  result.ok ? "ok" : "FAIL", result.half_rtt_ns,
+                  result.sample_median_ns,
+                  result.error.empty() ? "" : result.error.c_str());
+    }
+    std::fflush(stdout);
+  }
+
+  std::vector<double> throughputs;
+  std::vector<double> latencies;
+  std::size_t failures = 0;
+  for (const run_result &run : runs) {
+    if (run.warmup) {
+      continue;
+    }
+    if (!run.ok) {
+      ++failures;
+      continue;
+    }
+    if (opts.mode == "throughput") {
+      throughputs.push_back(static_cast<double>(run.messages) / run.seconds);
+    } else {
+      latencies.push_back(run.half_rtt_ns);
+    }
+  }
+
+  if (opts.mode == "throughput") {
+    const double med = median(throughputs);
+    std::printf(
+        "summary %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, max "
+        "%.2f), %.2f GiB/s, %.1f ns/msg, failed %zu/%u\n",
+        opts.producers, opts.consumers,
+        static_cast<unsigned long long>(opts.payload), med / 1e6,
+        throughputs.empty() ? 0.0
+                            : *std::min_element(throughputs.begin(),
+                                                throughputs.end()) /
+                                  1e6,
+        throughputs.empty() ? 0.0
+                            : *std::max_element(throughputs.begin(),
+                                                throughputs.end()) /
+                                  1e6,
+        med * static_cast<double>(credited_payload) / 1073741824.0,
+        med > 0.0 ? 1e9 / med : 0.0, failures, opts.reps);
+  } else {
+    const double med = median(latencies);
+    std::printf(
+        "summary %uP/%uC payload %llu B: half-RTT median %.1f ns (min %.1f, "
+        "max %.1f), failed %zu/%u\n",
+        opts.producers, opts.consumers,
+        static_cast<unsigned long long>(opts.payload), med,
+        latencies.empty() ? 0.0
+                          : *std::min_element(latencies.begin(),
+                                              latencies.end()),
+        latencies.empty() ? 0.0
+                          : *std::max_element(latencies.begin(),
+                                              latencies.end()),
+        failures, opts.reps);
+  }
+
+  write_json(opts, runs, quantum_ns);
+  return failures == 0 ? 0 : 1;
+}
+
+int run_worker(const options &input_opts) {
+  options opts = input_opts;
+  if (opts.slots == 0) {
+    opts.slots = derived_slots(opts);
+  }
+  if (opts.slot_size == 0) {
+    opts.slot_size = derived_slot_size(opts);
+  }
+  if (opts.per_producer == 0) {
+    opts.per_producer = opts.messages_per_producer;
+  }
+  if (opts.worker == "producer") {
+    return worker_producer(opts);
+  }
+  if (opts.worker == "consumer") {
+    return worker_consumer(opts);
+  }
+  if (opts.worker == "ping") {
+    return worker_ping(opts);
+  }
+  if (opts.worker == "pong") {
+    return worker_pong(opts);
+  }
+  die("unknown worker role: %s", opts.worker.c_str());
+  return 2;
+}
+
+} /* namespace */
+
+int main(int argc, char **argv) {
+  options opts = default_options();
+  bool orchestrator = true;
+  parse_arguments(argc, argv, &opts, &orchestrator);
+  if (!orchestrator) {
+    return run_worker(opts);
+  }
+  return run_orchestrator(opts);
+}

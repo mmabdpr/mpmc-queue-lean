@@ -8,9 +8,14 @@
  * Abdollahpour. See LICENSE and NOTICE.
  */
 #include <mpmc.h>
+#include <mpmc/shm.hpp>
 
 #include <cstdint>
 #include <cstdio>
+#include <type_traits>
+
+static_assert(std::is_nothrow_move_constructible<mpmc::shm::channel>::value,
+              "mpmc/shm.hpp must expose a nothrow-movable channel");
 
 int main() {
   mpmc::queue q(8);
