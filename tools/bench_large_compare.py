@@ -109,9 +109,17 @@ def cell_seed(bytes_: int, chunk: int, kind: str, track: str, prezero: bool,
     return value if value else 1
 
 
+WARMUP_SEED_XOR = 0x5BD1E9955BD1E995
+
+
 def stream_seed(base: int, index: int) -> int:
     value = (base + index) & 0xFFFFFFFFFFFFFFFF
     return value if value else 1
+
+
+def measured_or_warmup_seed(base: int, index: int, warmup: bool) -> int:
+    value = stream_seed(base, index)
+    return (value ^ WARMUP_SEED_XOR) if warmup else value
 
 
 def seed_hex(value: int) -> str:
@@ -898,7 +906,7 @@ def run_four_stream_attempt(
             )
         else:
             row = appended[0]
-            expected_seed = stream_seed(seed_base, index)
+            expected_seed = measured_or_warmup_seed(seed_base, index, warmup)
             expected_chunks = (bytes_ + chunk_bytes - 1) // chunk_bytes
             raw_problems = []
             if row.get("stream_index") not in (None, index):
