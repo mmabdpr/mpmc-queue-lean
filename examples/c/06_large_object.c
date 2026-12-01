@@ -36,11 +36,15 @@
 #define VERSION 1u
 #define KIND_ARRAY 1u
 #define KIND_RECORDS 2u
+#define KIND_DOCUMENT 3u
 #define FLAG_LAST 1u
 #define HASH_OFFSET UINT64_C(0xcbf29ce484222325)
 #define HASH_PRIME UINT64_C(0x100000001b3)
 #define VALUE_PRIME UINT64_C(0x9e3779b97f4a7c15)
 #define WAIT_MS 120000u
+#define DOC_BYTES 4096u
+#define DOC_MAGIC UINT64_C(0x31434f44434d504d)
+#define DOC_HASH_OFFSET UINT64_C(0x84222325cbf29ce4)
 
 typedef struct run {
   mpmc_shm *channel;
@@ -101,6 +105,153 @@ static uint64_t hash_update(uint64_t hash, const uint8_t *data, size_t len) {
     hash = (hash ^ data[i]) * HASH_PRIME;
   }
   return hash;
+}
+
+static uint64_t hash_byte(uint64_t hash, const uint8_t *data, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    hash = (hash ^ data[i]) * HASH_PRIME;
+  }
+  return hash;
+}
+
+/*
+ * The `document` kind is a stream of fixed 4096-byte little-endian synthetic
+ * documents. See examples/large_object/README.md for the byte layout.
+ */
+static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
+  memset(out, 0, DOC_BYTES);
+  const uint64_t string_len = 32 + record % 193;
+  const uint64_t map_count = 8 + record % 25;
+  const uint64_t tree_nodes = UINT64_C(8) << (record % 3);
+  const uint64_t graph_edges = 16 + record % 49;
+  put_u64(out + 0, DOC_MAGIC);
+  put_u64(out + 8, record);
+  put_u64(out + 16, stream_id);
+  put_u32(out + 24, DOC_BYTES);
+  put_u32(out + 28, 0x1fu);
+  put_u32(out + 32, (uint32_t)string_len);
+  put_u32(out + 36, (uint32_t)map_count);
+  put_u32(out + 40, (uint32_t)tree_nodes);
+  put_u32(out + 44, (uint32_t)graph_edges);
+  put_u32(out + 48, 1);
+  put_u32(out + 52, 0);
+  put_u64(out + 56, 0);
+  for (uint64_t j = 0; j < string_len; ++j) {
+    uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xffu;
+    out[64 + j] = (uint8_t)(0x20 + (record * 37 + j * 11 + byte) % 95);
+  }
+  for (uint64_t k = 0; k < map_count; ++k) {
+    uint64_t key = (record * VALUE_PRIME) ^ (k * HASH_PRIME);
+    put_u64(out + 320 + k * 16, key);
+    put_u64(out + 320 + k * 16 + 8, key ^ (stream_id + k));
+  }
+  for (uint64_t n = 0; n < tree_nodes; ++n) {
+    uint64_t parent = n == 0 ? UINT64_MAX : (n - 1) / 2;
+    uint64_t value = record * VALUE_PRIME + n;
+    uint64_t child_mask = 0;
+    if (2 * n + 1 < tree_nodes) {
+      child_mask |= 1;
+    }
+    if (2 * n + 2 < tree_nodes) {
+      child_mask |= 2;
+    }
+    put_u64(out + 832 + n * 24, parent);
+    put_u64(out + 832 + n * 24 + 8, value);
+    put_u64(out + 832 + n * 24 + 16, child_mask);
+  }
+  const uint64_t mask = tree_nodes - 1;
+  for (uint64_t e = 0; e < graph_edges; ++e) {
+    put_u64(out + 1600 + e * 24, (record + e * 7) & mask);
+    put_u64(out + 1600 + e * 24 + 8, (record + e * 13 + 1) & mask);
+    put_u64(out + 1600 + e * 24 + 16,
+            stream_id ^ (record * VALUE_PRIME) ^ e);
+  }
+  for (uint64_t i = 0; i < 960; ++i) {
+    out[3136 + i] = (uint8_t)(0x5a + record * 31 + i * 17);
+  }
+}
+
+static void document_fill_range(uint64_t stream_id, uint64_t offset,
+                                uint8_t *out, size_t len) {
+  uint8_t scratch[DOC_BYTES];
+  size_t done = 0;
+  while (done < len) {
+    uint64_t global = offset + done;
+    uint64_t record = global / DOC_BYTES;
+    size_t within = (size_t)(global % DOC_BYTES);
+    size_t take = len - done < DOC_BYTES - within ? len - done
+                                                  : DOC_BYTES - within;
+    document_fill(stream_id, record, scratch);
+    memcpy(out + done, scratch + within, take);
+    done += take;
+  }
+}
+
+static int document_check_range(uint64_t stream_id, uint64_t offset,
+                                const uint8_t *data, size_t len) {
+  uint8_t scratch[DOC_BYTES];
+  size_t done = 0;
+  while (done < len) {
+    uint64_t global = offset + done;
+    uint64_t record = global / DOC_BYTES;
+    size_t within = (size_t)(global % DOC_BYTES);
+    size_t take = len - done < DOC_BYTES - within ? len - done
+                                                  : DOC_BYTES - within;
+    document_fill(stream_id, record, scratch);
+    if (memcmp(scratch + within, data + done, take) != 0) {
+      return 0;
+    }
+    done += take;
+  }
+  return 1;
+}
+
+static int document_conformance(void) {
+  static const struct {
+    uint64_t stream;
+    uint64_t record;
+    uint64_t begin;
+    size_t len;
+    uint64_t offset;
+    int global;
+  } cases[] = {
+      {UINT64_C(0x0123456789abcdef), 0, 0, DOC_BYTES, 0, 0},
+      {UINT64_C(0x0123456789abcdef), 1, 0, DOC_BYTES, 0, 0},
+      {UINT64_C(0x0123456789abcdef), 2, 0, DOC_BYTES, 0, 0},
+      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0, DOC_BYTES, 0,
+       0},
+      {UINT64_C(0xfedcba9876543210), UINT64_MAX, 0, DOC_BYTES, 0, 0},
+      {UINT64_C(0x0123456789abcdef), 1, 1000, 1000, 0, 0},
+      {UINT64_C(0x0123456789abcdef), 2, 0, 32, 0, 0},
+      {UINT64_C(0xfedcba9876543210), 3, 0, 13, 0, 0},
+      {UINT64_C(0x0123456789abcdef), 0, 0, 5000, UINT64_C(4294996091), 1},
+  };
+  uint8_t record[DOC_BYTES];
+  uint8_t slice[5000];
+  uint64_t wire = HASH_OFFSET;
+  uint64_t byte = DOC_HASH_OFFSET;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const uint8_t *data = NULL;
+    if (cases[i].global) {
+      document_fill_range(cases[i].stream, cases[i].offset, slice,
+                          cases[i].len);
+      data = slice;
+    } else {
+      document_fill(cases[i].stream, cases[i].record, record);
+      data = record + cases[i].begin;
+    }
+    wire = hash_update(wire, data, cases[i].len);
+    byte = hash_byte(byte, data, cases[i].len);
+  }
+  if (wire != UINT64_C(0x5fb70735a88c55a4) ||
+      byte != UINT64_C(0xbf2b2e076be4525b)) {
+    fprintf(stderr,
+            "document conformance failed: wire=%016" PRIx64
+            " byte=%016" PRIx64 "\n",
+            wire, byte);
+    return 0;
+  }
+  return 1;
 }
 
 static void write_header(uint8_t *p, const run *r, uint64_t offset,
@@ -165,6 +316,10 @@ static uint64_t array_value(uint64_t stream_id, uint64_t index) {
 static int fill_payload(const run *r, uint8_t *data, uint64_t offset,
                         size_t len) {
   size_t i = 0;
+  if (r->kind == KIND_DOCUMENT) {
+    document_fill_range(r->stream_id, offset, data, len);
+    return 1;
+  }
   if (r->kind == KIND_ARRAY) {
     for (; i + 8 <= len; i += 8) {
       uint64_t index = (offset + i) / 8u;
@@ -186,6 +341,9 @@ static int fill_payload(const run *r, uint8_t *data, uint64_t offset,
 static int check_payload(const run *r, const uint8_t *data, uint64_t offset,
                          size_t len) {
   size_t i = 0;
+  if (r->kind == KIND_DOCUMENT) {
+    return document_check_range(r->stream_id, offset, data, len);
+  }
   if (r->kind == KIND_ARRAY) {
     for (; i + 8 <= len; i += 8) {
       uint64_t index = (offset + i) / 8u;
@@ -361,21 +519,34 @@ static int parse_size(const char *text, uint64_t *out) {
   return *out > 0;
 }
 
+static const char *kind_name(unsigned kind) {
+  if (kind == KIND_ARRAY) {
+    return "array";
+  }
+  if (kind == KIND_RECORDS) {
+    return "records";
+  }
+  return "document";
+}
+
 static void usage(FILE *out) {
   fprintf(out,
           "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
-          "[--kind array|records]\n"
-          "  defaults: --bytes 64M --chunk 4M --slots 2 --kind records\n"
+          "[--kind array|records|document]\n"
+          "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
           "  suffixes: K, M, G (powers of 1024)\n");
 }
 
 int main(int argc, char **argv) {
   run r;
   memset(&r, 0, sizeof(r));
+  if (!document_conformance()) {
+    return 1;
+  }
   r.total = UINT64_C(64) << 20;
   r.chunk = UINT64_C(4) << 20;
   uint64_t slots = 2;
-  r.kind = KIND_RECORDS;
+  r.kind = KIND_DOCUMENT;
 
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--bytes") == 0 && i + 1 < argc) {
@@ -404,6 +575,8 @@ int main(int argc, char **argv) {
         r.kind = KIND_ARRAY;
       } else if (strcmp(argv[i], "records") == 0) {
         r.kind = KIND_RECORDS;
+      } else if (strcmp(argv[i], "document") == 0) {
+        r.kind = KIND_DOCUMENT;
       } else {
         fprintf(stderr, "invalid --kind\n");
         return 2;
@@ -417,8 +590,10 @@ int main(int argc, char **argv) {
     }
   }
 
-  const uint64_t width = r.kind == KIND_ARRAY ? 8u : 32u;
-  if (r.total % width != 0 || r.chunk % width != 0 || r.chunk < HEADER_BYTES ||
+  const uint64_t width =
+      r.kind == KIND_ARRAY ? 8u : (r.kind == KIND_RECORDS ? 32u : 1u);
+  if ((width > 1 && (r.total % width != 0 || r.chunk % width != 0)) ||
+      r.chunk == 0 ||
       r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
       slots < 2 || slots > MPMC_SHM_MAX_SLOTS ||
       (slots & (slots - 1)) != 0) {
@@ -477,8 +652,8 @@ int main(int argc, char **argv) {
 
   printf("06_large_object: kind=%s bytes=%" PRIu64 " chunks=%" PRIu64
          " chunk=%" PRIu64 " slots=%" PRIu64 " stream=%" PRIx64 "\n",
-         r.kind == KIND_ARRAY ? "array" : "records", r.total, r.chunk_count,
-         r.chunk, slots, r.stream_id);
+         kind_name(r.kind), r.total, r.chunk_count, r.chunk, slots,
+         r.stream_id);
   mpmc_shm_close(r.channel);
   status = mpmc_shm_remove(name, NULL);
   if (status != MPMC_SHM_OK && status != MPMC_SHM_NOT_FOUND) {

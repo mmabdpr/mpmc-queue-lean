@@ -1,9 +1,16 @@
 # Large-object comparison benchmark
 
-Design for comparing a streamed large object across `mpmc_shm`, iceoryx2,
-Redis, and NATS. This is a separate harness from the small-message
-comparators. It does not change the channel ABI or claim that one transport
-is universally faster.
+Design and implementation notes for comparing a streamed large object across
+`mpmc_shm`, iceoryx2, Redis, and NATS. This is a separate harness from the
+small-message comparators. It does not change the channel ABI or claim that
+one transport is universally faster.
+
+## Status
+
+Stage 1 is implemented on `dev/large-compare-impl`: the shared frame,
+document payload, control region, supervisor, mpmc adapter, golden selftest,
+and the exact/odd-tail/one-chunk/three-chunk smokes. Redis, NATS, iceoryx2,
+the matrix runner, and published comparative results are not implemented yet.
 
 ## What is compared
 
@@ -51,9 +58,15 @@ It is not part of the `mpmc_shm` ABI.
 | 1 GiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
 
 The default publication table is 1P1C. Every row uses the same logical object
-size, chunk size, in-flight byte budget, and validation mode. The headline
-body is the 32-byte record kind; the `u64` array is a sensitivity/correctness
-row, not a second full matrix.
+size, chunk size, in-flight budget, and validation mode. The headline body is
+the `document` kind: a fixed-layout synthetic record with a string, map, tree,
+and graph, specified in
+[`examples/large_object/README.md`](../../examples/large_object/README.md).
+It is a payload generator/validator, not a serializer or in-memory object
+graph. `records` and `array` are sensitivity/correctness rows, not a second
+full matrix. Report producer fill and consumer validation rates in every row;
+mark a row payload-bound when either rate is below about 3x the Transport-track
+rate.
 
 ### Chunk-size sensitivity
 
@@ -108,14 +121,17 @@ on timeout.
 
 ## Fairness rules
 
-- **Same object and chunk bytes.** The producer generates the same pattern
-  for every implementation; the consumer validates it.
+- **Same object and chunk bytes.** The producer generates the same document
+  stream for every implementation; the consumer validates it. The document
+  generator writes every byte from `(stream_id, global offset)`; the Transport
+  track still writes and reads every byte.
 - **Same in-flight budget.** Use a chunk-count window, not a byte count:
   `W = min(8, max(2, chunk_count / 4))`, identical for every implementation
   at a given object/chunk size. At 1 GiB/4 MiB, W=8; at 64 MiB/4 MiB, W=4.
   For the four-stream rows the window is per stream and the aggregate is 4W.
-  `mpmc_shm` uses `nextpow2(W + 1)` slots as its physical ring; the credit
-  count remains W. Record both. For NATS, set `max_pending` above
+  `mpmc_shm` uses `max(2, nextpow2(W + 1))` slots as its physical ring; the
+  credit count remains W. Record both. A one-chunk object therefore uses two
+  slots and W=1. For NATS, set `max_pending` above
   `W * (chunk + 64)`; for Redis, size `maxmemory` above the window and record
   the actual memory. Acquire credits before reserve/stage/send and return
   them only after validation and release.
@@ -220,18 +236,20 @@ Per run, emit raw JSONL plus a summary:
 - Object completion wall time and body GiB/s.
 - Steady-state chunk GiB/s from consumer completions, excluding first/last
   window; report `N/A` when fewer than two interior windows remain.
-- Per-chunk reserve-to-publish and receive-to-validate latency with explicit
-  per-adapter boundaries. Reserve is not the same operation across systems. Use a
-  bounded histogram; report p99 only with at least 1,000 samples, otherwise
-  report max.
+- Per-chunk submit-to-receive and submit-to-validated latency with explicit
+  per-adapter boundaries. Report fill, hash, send-call, receive-call, and
+  validation time separately. Reserve is not the same operation across
+  systems. Use a bounded histogram; report p99 only with at least 1,000
+  samples, otherwise report max.
 - Credit-stall count and time, send-call time, validation time, checksum time.
 - Producer and consumer CPU user/system time; CPU-seconds per GiB.
 - Peak RSS for each client and each broker; report them separately.
 - Failure count and reason; a failed run is never replaced or silently
   retried.
 - Configuration: object size, chunk size, header bytes, window, slots,
-  socket buffers, effective NATS payload/pending limits, Redis maxmemory and
-  RSS, iceoryx2 pool/buffer sizes, CPU affinity, and first-touch policy.
+  successful completion and byte counts, socket buffers, effective NATS
+  payload/pending limits, Redis maxmemory and RSS, iceoryx2 pool/buffer sizes,
+  CPU affinity, and first-touch policy.
 - Per-row `pass`/`fail`/`skip` with a reason and unique run id. Preserve raw
   rows and logs for failures.
 

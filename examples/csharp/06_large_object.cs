@@ -27,18 +27,27 @@ internal static class Program
     private const uint Version = 1;
     private const ushort KindArray = 1;
     private const ushort KindRecords = 2;
+    private const ushort KindDocument = 3;
     private const ushort FlagLast = 1;
     private const ulong HashOffset = 0xcbf29ce484222325;
     private const ulong HashPrime = 0x100000001b3;
     private const ulong ValuePrime = 0x9e3779b97f4a7c15;
     private const long WaitMilliseconds = 120_000;
+    private const int DocumentBytes = 4096;
+    private const ulong DocumentMagic = 0x31434f44434d504d;
+    private const ulong ByteHashOffset = 0x84222325cbf29ce4;
 
     private static int Main(string[] args)
     {
+        if (!DocumentConformance())
+        {
+            Console.Error.WriteLine("06_large_object: document conformance failed");
+            return 1;
+        }
         ulong total = 64UL << 20;
         int chunk = 4 << 20;
         ulong slots = 2;
-        ushort kind = KindRecords;
+        ushort kind = KindDocument;
         string name = $"mpmc-cs-large-{Environment.ProcessId}-{Guid.NewGuid():N}";
         ShmChannel? channel = null;
         try
@@ -61,6 +70,7 @@ internal static class Program
                         {
                             "array" => KindArray,
                             "records" => KindRecords,
+                            "document" => KindDocument,
                             _ => throw new ArgumentException("invalid --kind"),
                         };
                         break;
@@ -72,9 +82,9 @@ internal static class Program
                 }
             }
 
-            int width = kind == KindArray ? 8 : 32;
-            if (total % (ulong)width != 0 || chunk % width != 0 ||
-                chunk < HeaderBytes || chunk > (1 << 30) - HeaderBytes ||
+            int width = kind == KindArray ? 8 : (kind == KindRecords ? 32 : 1);
+            if ((width > 1 && (total % (ulong)width != 0 || chunk % width != 0)) ||
+                chunk == 0 || chunk > (1 << 30) - HeaderBytes ||
                 slots < 2 || slots > 1UL << 24 || (slots & (slots - 1)) != 0)
             {
                 throw new ArgumentException("invalid geometry or object width");
@@ -124,7 +134,7 @@ internal static class Program
             }
 
             Console.WriteLine(
-                $"06_large_object: kind={(kind == KindArray ? "array" : "records")} " +
+                $"06_large_object: kind={(kind == KindArray ? "array" : kind == KindRecords ? "records" : "document")} " +
                 $"bytes={total} chunks={chunkCount} chunk={chunk} slots={slots} " +
                 $"stream={streamId:x}");
             return 0;
@@ -174,9 +184,156 @@ internal static class Program
     private static void Usage(TextWriter output) =>
         output.WriteLine(
             "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] " +
-            "[--kind array|records]\n" +
-            "  defaults: --bytes 64M --chunk 4M --slots 2 --kind records\n" +
+            "[--kind array|records|document]\n" +
+            "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n" +
             "  suffixes: K, M, G (powers of 1024)");
+
+    private static void DocumentFill(Span<byte> output, ulong streamId, ulong record)
+    {
+        output.Clear();
+        ulong stringLength = 32 + record % 193;
+        ulong mapCount = 8 + record % 25;
+        ulong treeNodes = 8UL << (int)(record % 3);
+        ulong edgeCount = 16 + record % 49;
+        BinaryPrimitives.WriteUInt64LittleEndian(output, DocumentMagic);
+        BinaryPrimitives.WriteUInt64LittleEndian(output[8..], record);
+        BinaryPrimitives.WriteUInt64LittleEndian(output[16..], streamId);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[24..], (uint)DocumentBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[28..], 0x1f);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[32..], (uint)stringLength);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[36..], (uint)mapCount);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[40..], (uint)treeNodes);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[44..], (uint)edgeCount);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[48..], 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[52..], 0);
+        BinaryPrimitives.WriteUInt64LittleEndian(output[56..], 0);
+        for (ulong j = 0; j < stringLength; j++)
+        {
+            ulong value = (streamId >> (int)((j % 8) * 8)) & 0xff;
+            ulong mixed = unchecked(record * 37 + j * 11 + value) % 95;
+            output[64 + (int)j] = (byte)(0x20 + mixed);
+        }
+        for (ulong k = 0; k < mapCount; k++)
+        {
+            ulong key = unchecked(record * ValuePrime) ^ unchecked(k * HashPrime);
+            ulong value = key ^ unchecked(streamId + k);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(320 + (int)k * 16)..], key);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(320 + (int)k * 16 + 8)..], value);
+        }
+        for (ulong n = 0; n < treeNodes; n++)
+        {
+            ulong parent = n == 0 ? ulong.MaxValue : (n - 1) / 2;
+            ulong value = unchecked(record * ValuePrime + n);
+            ulong childMask = 0;
+            if (2 * n + 1 < treeNodes)
+            {
+                childMask |= 1;
+            }
+            if (2 * n + 2 < treeNodes)
+            {
+                childMask |= 2;
+            }
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + (int)n * 24)..], parent);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + (int)n * 24 + 8)..], value);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + (int)n * 24 + 16)..], childMask);
+        }
+        ulong mask = treeNodes - 1;
+        for (ulong e = 0; e < edgeCount; e++)
+        {
+            ulong source = unchecked(record + e * 7) & mask;
+            ulong target = unchecked(record + e * 13 + 1) & mask;
+            ulong weight = streamId ^ unchecked(record * ValuePrime) ^ e;
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + (int)e * 24)..], source);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + (int)e * 24 + 8)..], target);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + (int)e * 24 + 16)..], weight);
+        }
+        for (int i = 0; i < 960; i++)
+        {
+            output[3136 + i] = (byte)unchecked(0x5a + record * 31 + (ulong)i * 17);
+        }
+    }
+
+    private static void DocumentFillRange(Span<byte> data, ulong offset, ulong streamId)
+    {
+        Span<byte> scratch = stackalloc byte[DocumentBytes];
+        int done = 0;
+        while (done < data.Length)
+        {
+            ulong global = offset + (ulong)done;
+            ulong record = global / DocumentBytes;
+            int within = (int)(global % DocumentBytes);
+            int take = Math.Min(data.Length - done, DocumentBytes - within);
+            DocumentFill(scratch, streamId, record);
+            scratch.Slice(within, take).CopyTo(data.Slice(done, take));
+            done += take;
+        }
+    }
+
+    private static bool DocumentCheckRange(ReadOnlySpan<byte> data, ulong offset, ulong streamId)
+    {
+        Span<byte> scratch = stackalloc byte[DocumentBytes];
+        int done = 0;
+        while (done < data.Length)
+        {
+            ulong global = offset + (ulong)done;
+            ulong record = global / DocumentBytes;
+            int within = (int)(global % DocumentBytes);
+            int take = Math.Min(data.Length - done, DocumentBytes - within);
+            DocumentFill(scratch, streamId, record);
+            if (!scratch.Slice(within, take).SequenceEqual(data.Slice(done, take)))
+            {
+                return false;
+            }
+            done += take;
+        }
+        return true;
+    }
+
+    private static ulong HashByte(ulong hash, ReadOnlySpan<byte> data)
+    {
+        foreach (byte value in data)
+        {
+            hash = unchecked((hash ^ value) * HashPrime);
+        }
+        return hash;
+    }
+
+    private static bool DocumentConformance()
+    {
+        (ulong Stream, ulong Record, int Begin, int Length, ulong Offset, bool Global)[] cases =
+        {
+            (0x0123456789abcdef, 0, 0, DocumentBytes, 0, false),
+            (0x0123456789abcdef, 1, 0, DocumentBytes, 0, false),
+            (0x0123456789abcdef, 2, 0, DocumentBytes, 0, false),
+            (0x0123456789abcdef, (1UL << 32) + 3, 0, DocumentBytes, 0, false),
+            (0xfedcba9876543210, ulong.MaxValue, 0, DocumentBytes, 0, false),
+            (0x0123456789abcdef, 1, 1000, 1000, 0, false),
+            (0x0123456789abcdef, 2, 0, 32, 0, false),
+            (0xfedcba9876543210, 3, 0, 13, 0, false),
+            (0x0123456789abcdef, 0, 0, 5000, 4_294_996_091, true),
+        };
+        byte[] record = new byte[DocumentBytes];
+        byte[] slice = new byte[5000];
+        ulong wire = HashOffset;
+        ulong byteHash = ByteHashOffset;
+        foreach (var test in cases)
+        {
+            ReadOnlySpan<byte> data;
+            if (test.Global)
+            {
+                DocumentFillRange(slice.AsSpan(0, test.Length), test.Offset, test.Stream);
+                data = slice.AsSpan(0, test.Length);
+            }
+            else
+            {
+                DocumentFill(record, test.Stream, test.Record);
+                data = record.AsSpan(test.Begin, test.Length);
+            }
+            wire = Runner.HashUpdate(wire, data);
+            byteHash = HashByte(byteHash, data);
+        }
+        return wire == 0x5fb70735a88c55a4 && byteHash == 0xbf2b2e076be4525b;
+    }
 
     private sealed class WriteState
     {
@@ -422,6 +579,11 @@ internal static class Program
 
         internal void FillPayload(Span<byte> data, ulong offset)
         {
+            if (_kind == KindDocument)
+            {
+                DocumentFillRange(data, offset, _streamId);
+                return;
+            }
             if (data.Length % 8 != 0)
             {
                 throw new InvalidDataException("payload is not word-aligned");
@@ -451,6 +613,10 @@ internal static class Program
 
         private bool CheckPayload(ReadOnlySpan<byte> data, ulong offset)
         {
+            if (_kind == KindDocument)
+            {
+                return DocumentCheckRange(data, offset, _streamId);
+            }
             if (data.Length % 8 != 0)
             {
                 return false;
@@ -485,14 +651,15 @@ internal static class Program
 
         internal static ulong HashUpdate(ulong hash, ReadOnlySpan<byte> data)
         {
-            if (data.Length % 8 != 0)
-            {
-                throw new InvalidDataException("payload is not word-aligned");
-            }
-            ReadOnlySpan<ulong> words = MemoryMarshal.Cast<byte, ulong>(data);
+            int whole = data.Length & ~7;
+            ReadOnlySpan<ulong> words = MemoryMarshal.Cast<byte, ulong>(data[..whole]);
             foreach (ulong word in words)
             {
                 hash = unchecked((hash ^ word) * HashPrime);
+            }
+            for (int i = whole; i < data.Length; i++)
+            {
+                hash = unchecked((hash ^ data[i]) * HashPrime);
             }
             return hash;
         }

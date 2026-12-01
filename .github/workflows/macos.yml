@@ -54,6 +54,7 @@ jobs:
           bazel test -c opt \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //bench/large_compare/... \
             --test_output=errors
 
       - name: Public header warnings

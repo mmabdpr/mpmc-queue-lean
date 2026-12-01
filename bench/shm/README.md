@@ -66,11 +66,15 @@ The channel never holds the whole object.
 ```sh
 bazel run -c opt //bench:large_object_bench -- \
   --bytes 4G --chunk 4M --slots 2 --reps 3 --warmup 1 \
-  --api zero --verify full --kind records
+  --api zero --verify full --kind document
 LARGE=1 tools/bench_large_objects.sh
 ```
 
-`--api copy` measures copy-in send instead of reservation/publish.
+`--kind document` is a fixed-layout synthetic record with a string, map, tree,
+and graph; it is the default for `tools/bench_large_objects.sh` and the
+examples. It is payload-bound, so use `--kind records` for the transport
+baseline row. `--api copy` measures copy-in send instead of
+reservation/publish.
 `--verify full` checks every payload byte; `--verify checksum` checks the
 cumulative hash; `--verify none` omits both the hash and payload check. The
 4/8 GiB rows are opt-in because they move real data; ordinary CI uses 64 MiB

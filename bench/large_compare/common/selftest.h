@@ -1,0 +1,355 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
+ *
+ * Golden-wire and cross-language payload selftest.
+ */
+
+#ifndef LARGE_COMPARE_COMMON_SELFTEST_H
+#define LARGE_COMPARE_COMMON_SELFTEST_H
+
+#include "common/document.h"
+#include "common/frame.h"
+#include "common/payload.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace large_compare {
+
+namespace selftest_detail {
+
+inline bool expect(bool condition, const char *what, std::string &error) {
+  if (condition) {
+    return true;
+  }
+  error = what;
+  return false;
+}
+
+inline bool expect_equal(std::uint64_t actual, std::uint64_t expected,
+                         const char *what, std::string &error) {
+  if (actual == expected) {
+    return true;
+  }
+  char buffer[160];
+  std::snprintf(buffer, sizeof(buffer), "%s: got 0x%016llx, expected 0x%016llx",
+                what, static_cast<unsigned long long>(actual),
+                static_cast<unsigned long long>(expected));
+  error = buffer;
+  return false;
+}
+
+struct golden_case {
+  const char *name;
+  std::uint64_t stream_id;
+  std::uint64_t record_index;
+  std::uint64_t begin;
+  std::uint64_t length;
+  bool use_global_offset;
+  std::uint64_t global_offset;
+  std::uint64_t wire_hash;
+  std::uint64_t byte_hash;
+};
+
+inline bool frame_selftest(std::string &error) {
+  geometry geo;
+  if (!expect(make_geometry((UINT64_C(64) << 20) + 32, UINT64_C(4) << 20,
+                            kKindDocument, geo, error),
+              "geometry for 64 MiB + 32", error)) {
+    return false;
+  }
+  if (!expect(geo.chunk_count == 17,
+              "64 MiB + 32 / 4 MiB must be 17 chunks", error)) {
+    return false;
+  }
+
+  frame_header last;
+  last.stream_id = UINT64_C(0x0123456789abcdef);
+  last.total_bytes = geo.total_bytes;
+  last.offset = 16 * geo.chunk_bytes;
+  last.payload_bytes = 32;
+  last.chunk_index = 16;
+  last.chunk_count = 17;
+  last.kind = kKindDocument;
+  last.flags = kFlagLast;
+  last.checksum = UINT64_C(0xdeadbeefcafebabe);
+
+  std::uint8_t encoded[kHeaderBytes];
+  encode_header(encoded, last);
+  frame_header decoded;
+  if (!expect(decode_header(encoded, decoded), "decode short tail", error) ||
+      !expect(validate_header(decoded, geo, last.stream_id),
+              "validate short tail", error)) {
+    return false;
+  }
+  if (!expect_equal(decoded.offset, last.offset, "short tail offset", error) ||
+      !expect_equal(decoded.checksum, last.checksum, "short tail checksum",
+                    error)) {
+    return false;
+  }
+
+  geometry big;
+  if (!expect(make_geometry(UINT64_C(8) << 30, UINT64_C(4) << 20,
+                            kKindDocument, big, error),
+              "geometry for 8 GiB", error)) {
+    return false;
+  }
+  frame_header above_four;
+  above_four.stream_id = UINT64_C(0xfedcba9876543210);
+  above_four.total_bytes = big.total_bytes;
+  above_four.chunk_index = 1025;
+  above_four.chunk_count = static_cast<std::uint32_t>(big.chunk_count);
+  above_four.offset = static_cast<std::uint64_t>(above_four.chunk_index) *
+                      big.chunk_bytes;
+  above_four.payload_bytes = static_cast<std::uint32_t>(big.chunk_bytes);
+  above_four.kind = kKindDocument;
+  encode_header(encoded, above_four);
+  if (!expect(decode_header(encoded, decoded), "decode >4 GiB offset", error) ||
+      !expect(validate_header(decoded, big, above_four.stream_id),
+              "validate >4 GiB offset", error) ||
+      !expect_equal(decoded.offset, above_four.offset,
+                    ">4 GiB offset value", error) ||
+      !expect(decoded.offset > (UINT64_C(4) << 30), "offset is not above 4 GiB",
+              error)) {
+    return false;
+  }
+
+  const auto rejects = [&](std::uint8_t *bytes, const char *what) {
+    frame_header candidate;
+    const bool decoded_ok = decode_header(bytes, candidate);
+    return expect(!decoded_ok ||
+                      !validate_header(candidate, geo, last.stream_id),
+                  what, error);
+  };
+
+  std::uint8_t tamper[kHeaderBytes];
+  std::memcpy(tamper, encoded, sizeof(tamper));
+  encode_header(tamper, last);
+  tamper[0] ^= 0x01;
+  if (!rejects(tamper, "tampered magic accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[8] ^= 0x01;
+  if (!rejects(tamper, "tampered version accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[12] = 63;
+  if (!rejects(tamper, "tampered header size accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[24] ^= 0x01;
+  if (!rejects(tamper, "tampered total accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[32] ^= 0x01;
+  if (!rejects(tamper, "tampered offset accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[40] ^= 0x01;
+  if (!rejects(tamper, "tampered payload length accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[44] ^= 0x01;
+  if (!rejects(tamper, "tampered index accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[48] ^= 0x01;
+  if (!rejects(tamper, "tampered count accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[52] = kKindArray;
+  if (!rejects(tamper, "tampered kind accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[54] = 0;
+  if (!rejects(tamper, "missing final flag accepted")) {
+    return false;
+  }
+  encode_header(tamper, last);
+  tamper[53] = 1;
+  if (!rejects(tamper, "reserved byte accepted")) {
+    return false;
+  }
+
+  if (!expect_equal(credit_window(16), 4, "window for 16 chunks", error) ||
+      !expect_equal(credit_window(64), 8, "window for 64 chunks", error) ||
+      !expect_equal(credit_window(3), 2, "window for 3 chunks", error)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool document_selftest(std::string &error) {
+  const golden_case cases[] = {
+      {"document record 0", UINT64_C(0x0123456789abcdef), 0, 0,
+       kDocumentBytes, false, 0, UINT64_C(0x9a39af7f92a81e54),
+       UINT64_C(0x41faa8b118934aed)},
+      {"document record 1", UINT64_C(0x0123456789abcdef), 1, 0,
+       kDocumentBytes, false, 0, UINT64_C(0x9d98a4ea55577dfa),
+       UINT64_C(0x5a8973b3c96410bd)},
+      {"document record 2", UINT64_C(0x0123456789abcdef), 2, 0,
+       kDocumentBytes, false, 0, UINT64_C(0xd90acf88f908237e),
+       UINT64_C(0x46d510c3db9dd5f4)},
+      {"document record 2^32+3", UINT64_C(0x0123456789abcdef),
+       (UINT64_C(1) << 32) + 3, 0, kDocumentBytes, false, 0,
+       UINT64_C(0xa91721e54031d2ed), UINT64_C(0xf08d327666355f81)},
+      {"document record max", UINT64_C(0xfedcba9876543210), UINT64_MAX, 0,
+       kDocumentBytes, false, 0, UINT64_C(0xda7340c5aadba83e),
+       UINT64_C(0xc66565a442d3e0b9)},
+      {"document slice mid", UINT64_C(0x0123456789abcdef), 1, 1000, 1000,
+       false, 0, UINT64_C(0x203f89aae0dee51e),
+       UINT64_C(0x83db7b5e7b26f431)},
+      {"document slice tail 32", UINT64_C(0x0123456789abcdef), 2, 0, 32,
+       false, 0, UINT64_C(0xe2ef18116a836109),
+       UINT64_C(0x75cb3371f008a3d1)},
+      {"document slice tail 13", UINT64_C(0xfedcba9876543210), 3, 0, 13,
+       false, 0, UINT64_C(0x101a3a9effe96151),
+       UINT64_C(0x2ace7cb85d11a1cd)},
+      {"document slice above 4 GiB", UINT64_C(0x0123456789abcdef), 0, 0, 5000,
+       true, UINT64_C(4294996091), UINT64_C(0xe98c1482609d6797),
+       UINT64_C(0x43acc846913f5802)},
+  };
+
+  std::uint8_t record[kDocumentBytes];
+  std::uint8_t slice[5000];
+  std::uint64_t aggregate_wire = kHashOffset;
+  std::uint64_t aggregate_byte = UINT64_C(0x84222325cbf29ce4);
+  for (const golden_case &test : cases) {
+    if (!expect(test.length <= kDocumentBytes ||
+                    test.use_global_offset,
+                "golden case is too long", error)) {
+      return false;
+    }
+    const std::uint8_t *data = nullptr;
+    if (test.use_global_offset) {
+      document_fill_range(test.stream_id, test.global_offset, slice,
+                          test.length);
+      data = slice;
+    } else {
+      document_fill(test.stream_id, test.record_index, record);
+      data = record + test.begin;
+    }
+    const std::uint64_t wire = hash_whole(data, test.length);
+    const std::uint64_t byte =
+        hash_byte(UINT64_C(0x84222325cbf29ce4), data, test.length);
+    if (!expect_equal(wire, test.wire_hash, test.name, error)) {
+      return false;
+    }
+    char label[128];
+    std::snprintf(label, sizeof(label), "%s (byte hash)", test.name);
+    if (!expect_equal(byte, test.byte_hash, label, error)) {
+      return false;
+    }
+    aggregate_wire = hash_update(aggregate_wire, data, test.length);
+    aggregate_byte = hash_byte(aggregate_byte, data, test.length);
+  }
+  if (!expect_equal(aggregate_wire, UINT64_C(0x5fb70735a88c55a4),
+                    "document golden wire aggregate", error) ||
+      !expect_equal(aggregate_byte, UINT64_C(0xbf2b2e076be4525b),
+                    "document golden byte aggregate", error)) {
+    return false;
+  }
+
+  document_fill(UINT64_C(0x0123456789abcdef), 0, record);
+  const std::uint8_t prefix[32] = {
+      0x4d, 0x50, 0x4d, 0x43, 0x44, 0x4f, 0x43, 0x31,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01,
+      0x00, 0x10, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00};
+  if (!expect(std::memcmp(record, prefix, sizeof(prefix)) == 0,
+              "document prefix mismatch", error)) {
+    return false;
+  }
+
+  /* The range helper must agree with a full-record slice at every boundary. */
+  std::uint8_t a[5000];
+  std::uint8_t b[5000];
+  document_fill_range(UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), a,
+                      5000);
+  document_fill(UINT64_C(0x0123456789abcdef), 1048583, record);
+  std::memcpy(b, record + 123, 3973);
+  document_fill(UINT64_C(0x0123456789abcdef), 1048584, record);
+  std::memcpy(b + 3973, record, 1027);
+  if (!expect(std::memcmp(a, b, 5000) == 0, "document boundary mismatch",
+              error)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool payload_selftest(std::string &error) {
+  std::uint8_t array[64];
+  if (!expect(fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
+                           sizeof(array)),
+              "array fill", error)) {
+    return false;
+  }
+  if (!expect_equal(get_u64(array), UINT64_C(0x0123456789abcdef),
+                    "array first value", error) ||
+      !expect(check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
+                            sizeof(array)),
+              "array check", error) ||
+      !expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
+                             60),
+              "array misaligned check accepted", error) ||
+      !expect(!fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
+                            60),
+              "array misaligned fill accepted", error)) {
+    return false;
+  }
+  array[0] ^= 1;
+  if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
+                             sizeof(array)),
+              "array corruption accepted", error)) {
+    return false;
+  }
+
+  std::uint8_t records[64];
+  if (!expect(fill_payload(kKindRecords, UINT64_C(0x0123456789abcdef), 0,
+                           records, sizeof(records)),
+              "records fill", error) ||
+      !expect(check_payload(kKindRecords, UINT64_C(0x0123456789abcdef), 0,
+                            records, sizeof(records)),
+              "records check", error)) {
+    return false;
+  }
+  if (!expect_equal(get_u64(records), 0, "records key", error) ||
+      !expect_equal(get_u64(records + 16), UINT64_C(0x0123456789abcdef),
+                    "records tag", error)) {
+    return false;
+  }
+  if (!expect(!check_payload(kKindRecords, UINT64_C(0x0123456789abcdef), 0,
+                             records, 60),
+              "records misaligned check accepted", error)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool run_selftest(std::string &error) {
+  if (!frame_selftest(error)) {
+    return false;
+  }
+  if (!document_selftest(error)) {
+    return false;
+  }
+  return payload_selftest(error);
+}
+
+} // namespace selftest_detail
+
+} // namespace large_compare
+
+#endif /* LARGE_COMPARE_COMMON_SELFTEST_H */

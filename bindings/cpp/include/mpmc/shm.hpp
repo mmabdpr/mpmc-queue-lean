@@ -244,6 +244,22 @@ class message {
     return raw_.data == nullptr ? nullptr : raw_.data + raw_.len;
   }
 
+  /*
+   * Release the slot and return the C status. The token is consumed even when
+   * recycling fails, so the message is reset either way. A failed release
+   * leaks the slot for that generation; the caller must fail the run.
+   */
+  status release() noexcept {
+    if (raw_.owner == nullptr) {
+      return status::invalid;
+    }
+    const status result = to_status(mpmc_shm_release(raw_.owner, &raw_));
+    detail::live_count_release(live_);
+    raw_ = mpmc_shm_message{};
+    live_ = nullptr;
+    return result;
+  }
+
  private:
   friend class channel;
 
@@ -255,10 +271,7 @@ class message {
 
   void reset() noexcept {
     if (raw_.owner != nullptr) {
-      (void)mpmc_shm_release(raw_.owner, &raw_);
-      detail::live_count_release(live_);
-      raw_ = mpmc_shm_message{};
-      live_ = nullptr;
+      (void)release();
     }
   }
 

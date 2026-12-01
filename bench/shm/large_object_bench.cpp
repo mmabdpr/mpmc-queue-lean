@@ -43,6 +43,7 @@ constexpr std::uint64_t kMagic = UINT64_C(0x4d504d434c415247);
 constexpr std::uint32_t kVersion = 1;
 constexpr std::uint16_t kKindArray = 1;
 constexpr std::uint16_t kKindRecords = 2;
+constexpr std::uint16_t kKindDocument = 3;
 constexpr std::uint16_t kFlagLast = 1;
 constexpr std::uint64_t kHashOffset = UINT64_C(0xcbf29ce484222325);
 constexpr std::uint64_t kHashPrime = UINT64_C(0x100000001b3);
@@ -50,6 +51,9 @@ constexpr std::uint64_t kValuePrime = UINT64_C(0x9e3779b97f4a7c15);
 constexpr std::uint64_t kWaitMs = 120000;
 constexpr std::size_t kTimestampRing = 4096;
 constexpr std::size_t kLatencySampleLimit = 100000;
+constexpr std::uint64_t kDocumentBytes = 4096;
+constexpr std::uint64_t kDocumentMagic = UINT64_C(0x31434f44434d504d);
+constexpr std::uint64_t kByteHashOffset = UINT64_C(0x84222325cbf29ce4);
 
 struct options {
   std::uint64_t bytes = UINT64_C(256) << 20;
@@ -130,6 +134,147 @@ std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
   return hash;
 }
 
+std::uint64_t hash_byte(std::uint64_t hash, const std::uint8_t *data,
+                         std::size_t len) {
+  for (std::size_t i = 0; i < len; ++i) {
+    hash = (hash ^ data[i]) * kHashPrime;
+  }
+  return hash;
+}
+
+void document_fill(std::uint64_t stream_id, std::uint64_t record,
+                   std::uint8_t *out) {
+  std::memset(out, 0, kDocumentBytes);
+  const std::uint64_t string_len = 32 + record % 193;
+  const std::uint64_t map_count = 8 + record % 25;
+  const std::uint64_t tree_nodes = UINT64_C(8) << (record % 3);
+  const std::uint64_t graph_edges = 16 + record % 49;
+  put_u64(out + 0, kDocumentMagic);
+  put_u64(out + 8, record);
+  put_u64(out + 16, stream_id);
+  put_u32(out + 24, static_cast<std::uint32_t>(kDocumentBytes));
+  put_u32(out + 28, 0x1f);
+  put_u32(out + 32, static_cast<std::uint32_t>(string_len));
+  put_u32(out + 36, static_cast<std::uint32_t>(map_count));
+  put_u32(out + 40, static_cast<std::uint32_t>(tree_nodes));
+  put_u32(out + 44, static_cast<std::uint32_t>(graph_edges));
+  put_u32(out + 48, 1);
+  put_u32(out + 52, 0);
+  put_u64(out + 56, 0);
+  for (std::uint64_t j = 0; j < string_len; ++j) {
+    const std::uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xff;
+    out[64 + j] =
+        static_cast<std::uint8_t>(0x20 + (record * 37 + j * 11 + byte) % 95);
+  }
+  for (std::uint64_t k = 0; k < map_count; ++k) {
+    const std::uint64_t key = (record * kValuePrime) ^ (k * kHashPrime);
+    put_u64(out + 320 + k * 16, key);
+    put_u64(out + 320 + k * 16 + 8, key ^ (stream_id + k));
+  }
+  for (std::uint64_t n = 0; n < tree_nodes; ++n) {
+    const std::uint64_t parent = n == 0 ? UINT64_MAX : (n - 1) / 2;
+    const std::uint64_t value = record * kValuePrime + n;
+    std::uint64_t child_mask = 0;
+    if (2 * n + 1 < tree_nodes) {
+      child_mask |= 1;
+    }
+    if (2 * n + 2 < tree_nodes) {
+      child_mask |= 2;
+    }
+    put_u64(out + 832 + n * 24, parent);
+    put_u64(out + 832 + n * 24 + 8, value);
+    put_u64(out + 832 + n * 24 + 16, child_mask);
+  }
+  const std::uint64_t mask = tree_nodes - 1;
+  for (std::uint64_t e = 0; e < graph_edges; ++e) {
+    put_u64(out + 1600 + e * 24, (record + e * 7) & mask);
+    put_u64(out + 1600 + e * 24 + 8, (record + e * 13 + 1) & mask);
+    put_u64(out + 1600 + e * 24 + 16,
+            stream_id ^ (record * kValuePrime) ^ e);
+  }
+  for (std::uint64_t i = 0; i < 960; ++i) {
+    out[3136 + i] =
+        static_cast<std::uint8_t>(0x5a + record * 31 + i * 17);
+  }
+}
+
+void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
+                         std::uint8_t *out, std::uint64_t len) {
+  std::uint8_t scratch[kDocumentBytes];
+  std::uint64_t done = 0;
+  while (done < len) {
+    const std::uint64_t global = offset + done;
+    const std::uint64_t record = global / kDocumentBytes;
+    const std::uint64_t within = global % kDocumentBytes;
+    const std::uint64_t take =
+        std::min(len - done, kDocumentBytes - within);
+    document_fill(stream_id, record, scratch);
+    std::memcpy(out + done, scratch + within, static_cast<std::size_t>(take));
+    done += take;
+  }
+}
+
+bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
+                          const std::uint8_t *data, std::uint64_t len) {
+  std::uint8_t scratch[kDocumentBytes];
+  std::uint64_t done = 0;
+  while (done < len) {
+    const std::uint64_t global = offset + done;
+    const std::uint64_t record = global / kDocumentBytes;
+    const std::uint64_t within = global % kDocumentBytes;
+    const std::uint64_t take =
+        std::min(len - done, kDocumentBytes - within);
+    document_fill(stream_id, record, scratch);
+    if (std::memcmp(scratch + within, data + done,
+                    static_cast<std::size_t>(take)) != 0) {
+      return false;
+    }
+    done += take;
+  }
+  return true;
+}
+
+bool document_conformance() {
+  struct test_case {
+    std::uint64_t stream;
+    std::uint64_t record;
+    std::size_t begin;
+    std::size_t len;
+    std::uint64_t offset;
+    bool global;
+  };
+  const test_case cases[] = {
+      {UINT64_C(0x0123456789abcdef), 0, 0, kDocumentBytes, 0, false},
+      {UINT64_C(0x0123456789abcdef), 1, 0, kDocumentBytes, 0, false},
+      {UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes, 0, false},
+      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0,
+       kDocumentBytes, 0, false},
+      {UINT64_C(0xfedcba9876543210), UINT64_MAX, 0, kDocumentBytes, 0, false},
+      {UINT64_C(0x0123456789abcdef), 1, 1000, 1000, 0, false},
+      {UINT64_C(0x0123456789abcdef), 2, 0, 32, 0, false},
+      {UINT64_C(0xfedcba9876543210), 3, 0, 13, 0, false},
+      {UINT64_C(0x0123456789abcdef), 0, 0, 5000, UINT64_C(4294996091), true},
+  };
+  std::uint8_t record[kDocumentBytes];
+  std::uint8_t slice[5000];
+  std::uint64_t wire = kHashOffset;
+  std::uint64_t byte = kByteHashOffset;
+  for (const test_case &test : cases) {
+    const std::uint8_t *data = nullptr;
+    if (test.global) {
+      document_fill_range(test.stream, test.offset, slice, test.len);
+      data = slice;
+    } else {
+      document_fill(test.stream, test.record, record);
+      data = record + test.begin;
+    }
+    wire = hash_update(wire, data, test.len);
+    byte = hash_byte(byte, data, test.len);
+  }
+  return wire == UINT64_C(0x5fb70735a88c55a4) &&
+         byte == UINT64_C(0xbf2b2e076be4525b);
+}
+
 void write_header(std::uint8_t *p, const run &state, std::uint64_t offset,
                   std::uint64_t payload, std::uint32_t index, bool last,
                   std::uint64_t checksum) {
@@ -177,6 +322,10 @@ std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
 
 void fill_payload(const run &state, std::uint8_t *data, std::uint64_t offset,
                   std::size_t len) {
+  if (state.kind == kKindDocument) {
+    document_fill_range(state.stream_id, offset, data, len);
+    return;
+  }
   if (state.kind == kKindArray) {
     for (std::size_t i = 0; i + 8 <= len; i += 8) {
       put_u64(data + i, array_value(state.stream_id, (offset + i) / 8));
@@ -195,6 +344,9 @@ void fill_payload(const run &state, std::uint8_t *data, std::uint64_t offset,
 
 bool check_payload(const run &state, const std::uint8_t *data,
                    std::uint64_t offset, std::size_t len) {
+  if (state.kind == kKindDocument) {
+    return document_check_range(state.stream_id, offset, data, len);
+  }
   if (state.kind == kKindArray) {
     for (std::size_t i = 0; i + 8 <= len; i += 8) {
       if (get_u64(data + i) != array_value(state.stream_id, (offset + i) / 8)) {
@@ -521,7 +673,7 @@ void usage() {
       "usage: large_object_bench [--bytes N] [--chunk N] [--slots N] "
       "[--reps N] [--warmup N]\n"
       "         [--api zero|copy] [--verify checksum|full|none] "
-      "[--kind array|records] [--json FILE]\n"
+      "[--kind array|records|document] [--json FILE]\n"
       "  defaults: 256M 4M 2 3 1 zero checksum records\n");
 }
 
@@ -549,6 +701,10 @@ double percentile(const std::vector<std::uint64_t> &values, double p) {
 } // namespace
 
 int main(int argc, char **argv) {
+  if (!document_conformance()) {
+    std::fprintf(stderr, "large_object_bench: document conformance failed\n");
+    return 1;
+  }
   options opts;
   try {
     for (int i = 1; i < argc; ++i) {
@@ -580,6 +736,8 @@ int main(int argc, char **argv) {
           opts.kind = kKindArray;
         } else if (kind == "records") {
           opts.kind = kKindRecords;
+        } else if (kind == "document") {
+          opts.kind = kKindDocument;
         } else {
           throw std::runtime_error("invalid --kind");
         }
@@ -600,9 +758,11 @@ int main(int argc, char **argv) {
         opts.verify != "none") {
       throw std::runtime_error("invalid --verify");
     }
-    const std::uint64_t width = opts.kind == kKindArray ? 8 : 32;
-    if (opts.bytes % width != 0 || opts.chunk % width != 0 ||
-        opts.chunk < kHeaderBytes ||
+    const std::uint64_t width =
+        opts.kind == kKindArray ? 8 : (opts.kind == kKindRecords ? 32 : 1);
+    if ((width > 1 &&
+         (opts.bytes % width != 0 || opts.chunk % width != 0)) ||
+        opts.chunk == 0 ||
         opts.chunk > (UINT64_C(1) << 30) - kHeaderBytes || opts.slots < 2 ||
         opts.slots > (UINT64_C(1) << 24) ||
         (opts.slots & (opts.slots - 1)) != 0 || opts.reps == 0) {
@@ -669,7 +829,10 @@ int main(int argc, char **argv) {
         "min=%.3f max=%.3f chunks=%" PRIu64 " peak_rss=%" PRIu64
         " p50=%s p95=%s p99=%s ns\n",
         opts.bytes, opts.chunk, opts.slots, opts.api.c_str(),
-        opts.verify.c_str(), opts.kind == kKindArray ? "array" : "records",
+        opts.verify.c_str(),
+        opts.kind == kKindArray
+            ? "array"
+            : (opts.kind == kKindRecords ? "records" : "document"),
         median, sorted.front(), sorted.back(), chunk_count, peak, p50, p95,
         p99);
 
@@ -684,7 +847,10 @@ int main(int argc, char **argv) {
           << "  \"slots\": " << opts.slots << ",\n"
           << "  \"api\": \"" << opts.api << "\",\n"
           << "  \"verify\": \"" << opts.verify << "\",\n"
-          << "  \"kind\": \"" << (opts.kind == kKindArray ? "array" : "records")
+          << "  \"kind\": \""
+          << (opts.kind == kKindArray
+                  ? "array"
+                  : (opts.kind == kKindRecords ? "records" : "document"))
           << "\",\n"
           << "  \"reps\": " << opts.reps << ",\n"
           << "  \"warmup\": " << opts.warmup << ",\n"

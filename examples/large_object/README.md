@@ -26,7 +26,7 @@ The header is a fixed encoding, not a native struct.
 | 40 | 4 | `payload_bytes` | Chunk length, at most `slot_size - 64` |
 | 44 | 4 | `chunk_index` | Zero-based index |
 | 48 | 4 | `chunk_count` | Total number of chunks |
-| 52 | 2 | `kind` | `1` = u64 array, `2` = 32-byte records |
+| 52 | 2 | `kind` | `1` = u64 array, `2` = 32-byte records, `3` = document |
 | 54 | 2 | `flags` | Bit 0 set on the final chunk |
 | 56 | 8 | `checksum` | Cumulative word-wise FNV-1a-style hash over all payload bytes so far |
 
@@ -61,9 +61,75 @@ materializes the object.
   `tag = stream_id`, `check = key ^ value`.
 
 The object size and chunk size must be multiples of 8 for `array` and 32 for
-`records`. The default chunk size is 4 MiB; the default object is 64 MiB.
-The final chunk may be shorter; use `--bytes 67108896` with the defaults to
+`records`. The `document` kind has no width alignment: the object is the first
+`total_bytes` bytes of its generated stream, and the final chunk may be any
+length. The default kind is `document`, the default chunk size is 4 MiB, and
+the default object is 64 MiB. Use `--bytes 67108896` with the defaults to
 exercise a 32-byte tail.
+
+## Document payload (kind 3)
+
+`document` is an infinite stream of fixed 4096-byte little-endian synthetic
+records. A chunk may start and end in the middle of a record. The object is the
+first `total_bytes` bytes of the stream; there is no padding at the end. Every
+byte is a pure function of `stream_id`, the record index
+`global_offset / 4096`, and the byte offset inside the record.
+
+All arithmetic is unsigned 64-bit and wraps modulo 2^64 before each remainder.
+Unused entries and padding are zero.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 8 | `magic` = `0x31434f44434d504d` (`MPMCDOC1`) |
+| 8 | 8 | `record_index` |
+| 16 | 8 | `stream_id` |
+| 24 | 4 | `doc_bytes` = 4096 |
+| 28 | 4 | `field_mask` = `0x1f` |
+| 32 | 4 | `string_len` |
+| 36 | 4 | `map_count` |
+| 40 | 4 | `tree_nodes` |
+| 44 | 4 | `graph_edges` |
+| 48 | 4 | `version` = 1 |
+| 52 | 4 | reserved = 0 |
+| 56 | 8 | reserved = 0 |
+| 64 | 256 | `string`: printable ASCII, zero padded |
+| 320 | 512 | `map`: 32 entries of `{u64 key, u64 value}` |
+| 832 | 768 | `tree`: 32 nodes of `{u64 parent, u64 value, u64 child_mask}` |
+| 1600 | 1536 | `graph`: 64 edges of `{u64 from, u64 to, u64 weight}` |
+| 3136 | 960 | `blob`: opaque deterministic bytes |
+
+The variable fields are generated with `r = record_index` and
+`kValuePrime = 0x9e3779b97f4a7c15`:
+
+```text
+string_len = 32 + r % 193
+string[j]  = 0x20 + ((r*37 + j*11 + ((stream_id >> ((j % 8) * 8)) & 0xff)) % 95)
+map_count  = 8 + r % 25
+map[k]     = { key = (r*kValuePrime) ^ (k*0x100000001b3),
+               value = key ^ (stream_id + k) }
+tree_nodes = 8 << (r % 3)                  # 8, 16, or 32
+tree[n]    = { parent = n == 0 ? 2^64-1 : (n-1)/2,
+               value = r*kValuePrime + n,
+               child_mask = bit0 if 2n+1 < tree_nodes,
+                            bit1 if 2n+2 < tree_nodes }
+graph_edges = 16 + r % 49
+graph[e]    = { from = (r + e*7) & (tree_nodes - 1),
+                to = (r + e*13 + 1) & (tree_nodes - 1),
+                weight = stream_id ^ (r*kValuePrime) ^ e }
+blob[i]     = (0x5a + r*31 + i*17) & 0xff
+```
+
+`child_mask` bit 0 is the left child `2n+1`; bit 1 is the right child `2n+2`;
+all higher bits are zero for every node. Graph edges are ordered entries and may
+repeat endpoints or contain loops.
+
+The C, C++, Rust, and C# examples run a built-in conformance check before
+parsing arguments. It generates the full records at `stream_id`
+`0x0123456789abcdef` and `0xfedcba9876543210`, covers record indices
+`0, 1, 2, 2^32+3, 2^64-1`, the unaligned slices, a 13-byte tail, and a 5000-byte
+slice at global offset `4294996091`. The aggregate wire hash must be
+`0x5fb70735a88c55a4` and the byte hash must be `0xbf2b2e076be4525b`; a mismatch
+is a startup failure, not a skipped test.
 
 ## Deployment notes
 
@@ -105,7 +171,7 @@ Production-sized transfers are opt-in:
 
 ```sh
 bazel run -c opt //examples/c:06_large_object -- \
-  --bytes 4G --chunk 4M --slots 2 --kind records
+  --bytes 4G --chunk 4M --slots 2 --kind document
 ```
 
 `8G` is accepted the same way. The default 64 MiB test keeps CI bounded; a

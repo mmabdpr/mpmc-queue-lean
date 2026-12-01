@@ -24,7 +24,7 @@ chunks="${CHUNKS:-1M 4M 16M}"
 reps="${REPS:-3}"
 warmup="${WARMUP:-1}"
 slots="${SLOTS:-2}"
-kind="${KIND:-records}"
+kind="${KIND:-document}"
 api="${API:-zero}"
 verify="${VERIFY:-checksum}"
 

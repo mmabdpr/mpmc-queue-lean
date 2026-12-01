@@ -165,6 +165,7 @@ jobs:
             //examples/c/... //examples/cpp/... \
             //bench:large_object_bench_smoke \
             //bench:large_object_bench_copy_smoke \
+            //bench/large_compare/... \
             --test_output=errors
 
       - name: Public header warnings
