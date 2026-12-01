@@ -575,6 +575,24 @@ def base_row(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
     }
 
 
+def append_validated_rows(path: Path, rows: list[dict]) -> None:
+    """Append only validated rows, with signals blocked during the write."""
+    old_mask = None
+    if hasattr(signal, "pthread_sigmask"):
+        old_mask = signal.pthread_sigmask(
+            signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM}
+        )
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, sort_keys=True) + "\n")
+    except OSError as error:
+        raise RuntimeError(f"could not append validated rows to {path}: {error}") from error
+    finally:
+        if old_mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+
 def run_row(
     harness: Path,
     adapter: str,
@@ -597,6 +615,9 @@ def run_row(
     label = f"{adapter}-{kind}-{track}-{size}-{chunk}-r{rep}"
     run_dir = out_dir / "runs" / label
     run_dir.mkdir(parents=True, exist_ok=True)
+    attempt_jsonl = run_dir / "attempt.jsonl"
+    if attempt_jsonl.exists():
+        attempt_jsonl.unlink()
     log_path = out_dir / "logs" / f"{label}.log"
     command = [
         str(harness),
@@ -609,7 +630,7 @@ def run_row(
         f"--reps=1",
         f"--warmup={warmup}",
         f"--deadline-ms={deadline_ms}",
-        f"--jsonl={jsonl}",
+        f"--jsonl={attempt_jsonl}",
         f"--artifacts={run_dir}",
         f"--label={label}",
         f"--rep-index={rep}",
@@ -617,12 +638,6 @@ def run_row(
     ] + extra_args
     append_command(commands, command)
     print(f"==> {label}", flush=True)
-    if jsonl.exists() and jsonl.stat().st_size:
-        with jsonl.open("r+b") as handle:
-            handle.seek(-1, os.SEEK_END)
-            if handle.read(1) != b"\n":
-                handle.write(b"\n")
-    before = jsonl.stat().st_size if jsonl.exists() else 0
     started = time.monotonic()
     with log_path.open("a", encoding="utf-8") as log:
         log.write("# " + shlex.join(command) + "\n")
@@ -635,7 +650,7 @@ def run_row(
             terminate_group(processes)
             raise
     elapsed = time.monotonic() - started
-    appended = read_appended(jsonl, before)
+    appended = read_appended(attempt_jsonl, 0)
     measured = [row for row in appended if not row.get("warmup")]
     warmups = [row for row in appended if row.get("warmup")]
     problems = []
@@ -679,31 +694,24 @@ def run_row(
             problems.append(f"warmup status is {row.get('status')!r}")
     if problems:
         reason = "row contract: " + "; ".join(problems)
-        try:
-            if jsonl.exists():
-                with jsonl.open("rb") as handle:
-                    handle.seek(before)
-                    rejected = handle.read()
+        if attempt_jsonl.exists():
+            try:
+                rejected = attempt_jsonl.read_bytes()
                 if rejected:
                     with (run_dir / "rejected.jsonl").open("ab") as handle:
                         handle.write(rejected)
-                with jsonl.open("r+b") as handle:
-                    handle.truncate(before)
-            row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
-                           label, reason)
-            row["prezero"] = prezero
-            row["streams"] = 1
-            row["aggregate"] = False
-            row["component"] = False
-            with jsonl.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, sort_keys=True) + "\n")
-        except OSError as error:
-            raise RuntimeError(
-                f"could not quarantine rejected output in {jsonl}: {error}; "
-                "refusing to leave an unvalidated pass row"
-            ) from error
+            except OSError:
+                pass
+        row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
+                       label, reason)
+        row["prezero"] = prezero
+        row["streams"] = 1
+        row["aggregate"] = False
+        row["component"] = False
+        append_validated_rows(jsonl, [row])
         measured_passed = False
     else:
+        append_validated_rows(jsonl, measured + warmups)
         measured_passed = True
     passed = (
         returncode == 0
@@ -891,7 +899,7 @@ def stream_command(
         f"--barrier-file={barrier_path}",
         f"--stream-id={seed_hex(seed)}",
         f"--rep-index={rep}",
-        f"--jsonl={jsonl}",
+        f"--jsonl={attempt_jsonl}",
         f"--artifacts={artifacts}",
         f"--label={label}",
     ] + extra_args
@@ -1283,9 +1291,7 @@ def run_four_stream_attempt(
 
 
 def append_jsonl(path: Path, rows: list[dict]) -> None:
-    with path.open("a", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, sort_keys=True) + "\n")
+    append_validated_rows(path, rows)
 
 
 def plan_key(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
