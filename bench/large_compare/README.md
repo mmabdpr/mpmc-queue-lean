@@ -27,13 +27,15 @@ makespan. The 4P4C competing pilot is deferred and outside this matrix.
 
 ## Latest clean macOS run
 
-The clean 1P1C matrix used commit `b3f604c` (harness) with the fixed summarizer
-and 11-repetition paired run at `ad9af96`. Host: macOS 27.2.1, Mac15,10, Apple
-M3 Max, Clang; Redis 7.4.5 on a Unix socket (`maxmemory` 1 GiB, `noeviction`);
-NATS 2.15.3 on loopback (`max_payload` 16 MiB, `max_pending` 256 MiB configured);
-iceoryx2 0.10.1. No CPU affinity or governor control. The `document` body,
-`--prezero`, one warmup, and 5 measured repetitions for the four-adapter table.
-These are macOS pilot numbers, not a pinned-Linux publication.
+The clean 1P1C matrix used commit `b3f604c` (harness) with the fixed summarizer.
+The matched-zero 11-repetition paired run is `ad9af96`; the as-written
+11-repetition paired run and the synchronized four-stream run are `d619885`.
+Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang; Redis 7.4.5 on a Unix socket
+(`maxmemory` 1 GiB, `noeviction`); NATS 2.15.3 on loopback (`max_payload`
+16 MiB, `max_pending` 256 MiB configured); iceoryx2 0.10.1. No CPU affinity or
+governor control. The `document` body, one warmup, and 5 measured repetitions
+for the four-adapter table; the paired tables use 11. These are macOS pilot
+numbers, not a pinned-Linux publication.
 
 Object track, GiB/s (median completion time; full payload validation):
 
@@ -85,10 +87,97 @@ run. Use the paired table for mpmc/ice materiality; the four-adapter table is a
 descriptive snapshot.
 
 The largest paired object difference is about 1.6%; the largest Transport
-difference is about 1.7%. The data support neither a material mpmc lead nor
-equivalence; they rule out only a difference larger than the stated criterion.
-Redis and NATS are brokered socket baselines and are not ranked with the
-shared-memory transports.
+difference is about 1.7%. Under matched initialization the data support neither
+a material mpmc lead nor equivalence; they rule out only a difference larger
+than the stated criterion. Redis and NATS are brokered socket baselines and are
+not ranked with the shared-memory transports.
+
+### As-written adapter configuration
+
+The same 11-repetition paired design without `--prezero` measures the adapters
+as written. The iceoryx2 adapter zeroes the full loan before filling it; the
+mpmc adapter writes the payload directly and pays no extra zero pass. All six
+Transport rows favor mpmc materially under the stated 2% rule; all six Object
+rows are not material. A negative delta means mpmc finished sooner.
+
+| Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
+|---|---|---:|---:|---:|---:|---:|---|
+| Transport | 64 MiB | 1 MiB | 12.606 | 11.744 | -8.19 | [-20.31, -0.98] | yes |
+| Transport | 64 MiB | 4 MiB | 12.386 | 11.689 | -6.85 | [-10.49, -1.62] | yes |
+| Transport | 256 MiB | 1 MiB | 12.384 | 11.620 | -5.65 | [-7.78, -0.65] | yes |
+| Transport | 256 MiB | 4 MiB | 12.195 | 11.396 | -7.69 | [-9.65, -2.89] | yes |
+| Transport | 1 GiB | 1 MiB | 12.206 | 11.499 | -6.16 | [-7.48, -3.99] | yes |
+| Transport | 1 GiB | 4 MiB | 12.377 | 11.408 | -7.83 | [-10.87, -5.29] | yes |
+
+Object medians in the same run are 3.68-3.95 GiB/s for mpmc and 3.69-3.93 for
+iceoryx2; the paired medians range from -3.2% to +0.4%, and every interval
+includes zero or is below the 2% threshold. The as-written Transport advantage
+is therefore a real end-to-end adapter result on this host, but it is exactly
+the extra write the matched-zero control removes; it is not evidence that the
+mpmc queue is faster. The iceoryx2 side could remove that zero with a sound
+uninitialized-loan path.
+
+### Four independent 1P1C streams
+
+The synchronized four-stream run starts four one-rep processes per cell behind
+one shared barrier and reports the aggregate makespan over four objects. It uses
+3 measured repetitions, `--prezero`, and 4 MiB or 1 MiB chunks. These are
+medians of three runs, not paired intervals; they are descriptive and are not a
+ranking.
+
+| Object | Chunk | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
+|---|---:|---:|---:|---:|---:|
+| 64 MiB | 1 MiB | 15.39 / 40.94 | 15.32 / 43.03 | 0.259 / 0.262 | 2.61 / 2.51 |
+| 64 MiB | 4 MiB | 14.69 / 42.97 | 14.75 / 40.86 | 0.271 / 0.273 | 2.93 / 2.61 |
+| 256 MiB | 1 MiB | 15.55 / 44.25 | 15.55 / 34.78 | 0.263 / 0.266 | 2.63 / 2.53 |
+| 256 MiB | 4 MiB | 15.37 / 44.26 | 15.26 / 38.69 | 0.266 / 0.275 | 3.00 / 2.51 |
+| 1 GiB | 1 MiB | 15.62 / 42.48 | 15.66 / 40.68 | 0.261 / 0.271 | 2.62 / 2.44 |
+| 1 GiB | 4 MiB | 15.48 / 44.04 | 15.49 / 42.46 | 0.271 / 0.279 | 2.98 / 2.18 |
+
+Values are GiB/s from the aggregate makespan; `obj` is the full document object
+track and `tr` is the transport track. Object throughput is essentially tied
+between mpmc and iceoryx2. Transport favors mpmc in five of six rows; 64 MiB/
+1 MiB favors iceoryx2 by about 5%, and the 256 MiB/1 MiB iceoryx2 value is a low
+outlier across three runs. These medians have no interval. Redis and NATS are broker
+baselines: Redis is about 0.26-0.28 GiB/s and NATS about 2.2-3.0 GiB/s. Four
+independent streams exercise aggregate scaling, not competing consumers; the
+4P4C pilot remains separate and is not implemented.
+
+### 4 GiB and 8 GiB
+
+Manual stress rows, 4 MiB chunks, 1P1C, `--prezero`, 3 measured repetitions and
+no warmup. The object run tested all four adapters; the transport run tested
+mpmc and iceoryx2. The whole object is never allocated.
+
+| Object | mpmc obj / tr | iceoryx2 obj / tr | Redis obj | NATS obj |
+|---|---:|---:|---:|---:|
+| 4 GiB | 3.873 / 12.016 | 3.886 / 12.157 | 0.052 | 2.607 |
+| 8 GiB | 3.886 / 12.060 | 3.894 / 11.707 | 0.052 | 2.616 |
+
+GiB/s from median completion time. Object rows are tied within 0.7%; transport
+is also within about 3%, with iceoryx2 ahead at 4 GiB and mpmc ahead at 8 GiB,
+and no interval at three repetitions. A 4 GiB + 32-byte object with a short
+final chunk also passed for both shared-memory adapters in both tracks. Redis
+is broker-bound at about 77 s for 4 GiB and 154 s for 8 GiB; its sampled server
+CPU is about 77 s and 153 s and its end RSS about 45 MiB. NATS server CPU is
+about 2.6 s and 5.0 s, with end RSS 43 and 39 MiB. These are completion-time
+results, not a ranking.
+
+### Chunk sensitivity
+
+256 MiB object, 1P1C, 3 repetitions, `--prezero`; object / transport GiB/s:
+
+| Chunk | mpmc | iceoryx2 | Redis | NATS |
+|---:|---:|---:|---:|---:|
+| 8 MiB | 3.807 / 11.825 | 3.808 / 11.996 | 0.052 / 0.052 | 2.327 / 2.738 |
+| 16 MiB | 3.686 / 11.965 | 3.731 / 12.151 | 0.052 / 0.052 | 2.213 / 2.675 |
+
+The 8 MiB NATS row used the 16 MiB `max_payload` server; the 16 MiB row used
+the separately started 32 MiB server, so it is a labeled tuned configuration,
+not stock NATS. Redis falls to about 0.052 GiB/s at these larger chunk sizes;
+that is a property of this adapter/server configuration, not a general Redis
+limit. Three repetitions give no confidence interval; the rows are correctness
+and sensitivity evidence, not a ranking.
 
 ## What is compared
 
@@ -525,14 +614,13 @@ bug, not by the transport:
 - The C++ harness is `-O3`; the Rust release uses LTO. The direction of that
   asymmetry is unmeasured and is not described as LTO parity.
 
-The first pilot's Redis/NATS, 8/16 MiB chunk, 4x1P1C, and server-cost rows are
-invalid and not reported here: they were produced with the slow C++ client, and
-the 4x1P1C runs had independent start barriers. The iceoryx2 rows changed too
-(matched spin wait and direct document writes), so no first-pilot row is
-directly comparable. The corrected medians are closer to mpmc than the first
-pilot's, but matching an extra payload write does not by itself establish equal
-cost, and these measurements do not identify how much of any remaining
-difference is the queue.
+The first pilot's Redis/NATS, 8/16 MiB chunk, 4x1P1C, and server-cost rows were
+invalid: they were produced with the slow C++ client, and the 4x1P1C runs had
+independent start barriers. The iceoryx2 rows changed too (matched spin wait
+and direct document writes). The clean section above replaces those rows; no
+first-pilot row is used here. Matching an extra payload write does not by itself
+establish equal cost, and these measurements do not identify how much of any
+remaining difference is the queue.
 
 ## Earlier corrected pilot (historical; superseded by the clean run)
 
@@ -570,71 +658,58 @@ see below. Matched 64 MiB/4 MiB fill p50 was about 283 us (mpmc) and 281 us
 about 1% or less. These medians establish neither a material difference nor a
 raw-throughput lead.
 
-### As-written adapter rows
+### As-written adapter rows (historical)
 
-Without `--prezero`, mpmc transport medians were 2-4% higher (for example
-64 MiB/4 MiB: mpmc 13.48 versus iceoryx2 13.12 GiB/s). These rows are
-adapter-as-written: the iceoryx2 adapter zeroes a full loan, while the mpmc
-fill writes every payload byte directly and does not pay that extra zero. A
-sound uninitialized-loan path on the iceoryx2 side could remove the cost, so
-this is not evidence that the mpmc queue is faster. At 1 GiB/4 MiB the fill
-medians were about 298 us (mpmc) and 292 us (iceoryx2); that difference is one
-possible contributor, not an attribution.
+The clean as-written 11-repetition run above supersedes this older 2-4% estimate.
+It found a material 5.6-8.2% Transport advantage and no material Object
+difference. The iceoryx2 adapter zeroes a full loan while the mpmc fill writes
+every payload byte directly; a sound uninitialized-loan path on the iceoryx2
+side could remove that extra write, so this is not evidence that the mpmc queue
+is faster.
 
-### Large objects and sensitivity
+### Earlier large and sensitivity rows (historical)
 
-4/8 GiB, 4 MiB chunks, matched-zero, 3 repetitions, object / transport GiB/s:
-
-| Object | mpmc | iceoryx2 |
-|---|---:|---:|
-| 4 GiB | 4.23 / 12.52 | 4.24 / 12.80 |
-| 8 GiB | 4.05 / 12.14 | 4.09 / 11.90 |
-
-64 MiB, 4 MiB chunks, matched-zero, 11 repetitions, object / transport GiB/s:
-
-| Kind | mpmc | iceoryx2 |
-|---|---:|---:|
-| array | 5.17 / 31.4 | 5.26 / 31.2 |
-| records | 5.31 / 38.9 | 5.27 / 38.2 |
-
-These broader rows have mixed sign and differ by about 1-2%; this is
-descriptive, not an equivalence result.
+The current 4/8 GiB and 8/16 MiB chunk rows are in the clean section above. The
+earlier corrected pilot's 4/8 GiB medians (mpmc 4.23/4.05 object and 12.52/12.14
+transport; iceoryx2 4.24/4.09 and 12.80/11.90) and its array/records medians are
+kept only as history; they are superseded by the clean runs and are not used for
+claims.
 
 ### Four streams
 
-The four-stream row is not reported until a synchronized run is archived. Four
-concurrent harness invocations have independent start barriers; taking the
-maximum per-stream completion is not a synchronized makespan. The earlier
-4x1P1C numbers are not usable.
+The synchronized four independent 1P1C result is in the clean section above.
+Four concurrent harness invocations with independent start barriers are not a
+synchronized makespan and are not reported; the earlier 4x1P1C numbers are not
+usable.
 
-Redis and NATS are not in this corrected table. Their first-pilot rows are
-invalid because the C++ client shared the payload bug; rerun them with the
-corrected harness before reporting a broker comparison. The 8/16 MiB chunk
-sensitivity rows and the Redis/NATS server-cost numbers are not reported for
-the same reason. The 4P4C competing pilot is deferred and outside this matrix.
+The clean section above includes corrected Redis/NATS rows, 8/16 MiB chunk
+sensitivity, server CPU/RSS, and the synchronized four-stream run. The earlier
+pilot's broker and chunk rows are not used. The 4P4C competing pilot is deferred
+and outside this matrix.
 
 **What this supports.** The first pilot's 5-10% iceoryx2 lead did not survive
-the harness corrections, so it is not evidence of a queue difference. The
-corrected medians establish neither an mpmc raw-throughput lead nor
-equivalence: in the six headline document 1P1C Transport rows iceoryx2's median
-is ahead by roughly 1-4%, but the track includes different generators and a
-full-chunk zero, and no paired interval is available. The broader sensitivity
-rows have mixed sign. mpmc's differentiators are bounded MPMC with competing
-consumers (iceoryx2 has no competing-consumer mode), the verification story,
-and no broker, not raw speed.
+the harness corrections. Under matched initialization the 11-repetition paired
+run finds no material Object or Transport difference; the as-written adapter
+run finds a material mpmc Transport advantage of 5.6-8.2%, which is the extra
+iceoryx2 loan zero and two different payload generators, not a queue-only
+effect. The as-written Object rows remain tied. The synchronized four-stream
+run ties on Object and mostly favors mpmc on Transport, with three-repetition
+medians and no interval. The differentiators remain bounded MPMC with competing
+consumers (iceoryx2 0.10.1 has no competing-consumer mode), the verification
+story, and no broker.
 
 ## Claims boundary
 
-- No universal "faster than Redis/NATS/iceoryx2" claim. The historical macOS
-  medians establish neither a consistent mpmc lead nor equivalence. In the six
-  headline document 1P1C Transport rows iceoryx2 is ahead by roughly 1-4%, but
-  the track includes different generators and a full-chunk zero, so it is not
-  queue-only. As-written rows leave the iceoryx2 loan zero unmatched, and the
-  broader 8 GiB/array/records rows have mixed sign. A clean paired,
-  counterbalanced rerun on pinned Linux with 95% confidence intervals is
-  required before any material-difference claim. As written, a material
-  difference requires a paired median of at least 2% and an interval excluding
-  zero.
+- No universal "faster than Redis/NATS/iceoryx2" claim. Under matched
+  initialization the 11-repetition paired run finds no material Object or
+  Transport difference on this host. The as-written adapter run finds a
+  material mpmc Transport advantage of 5.6-8.2%; the difference is the full
+  iceoryx2 loan zero plus generator differences, so it is not queue-only.
+  Object rows are tied as written. The four-stream medians favor mpmc on
+  Transport in five of six rows and tie on Object, with only three repetitions.
+  A pinned-Linux, paired, counterbalanced rerun with confidence intervals is
+  required before any material queue claim. A material difference requires a
+  paired median of at least 2% and an interval excluding zero.
 - Shared-memory rows and brokered socket rows are separate families.
 - iceoryx2 has no competing-consumer result; the 4P4C pilot is deferred and
   outside this matrix.
@@ -654,11 +729,13 @@ and no broker, not raw speed.
 4. Implemented: Redis and NATS adapters with scatter/gather I/O, bounded
    windows, and server RSS/CPU.
 5. Implemented: matrix runner, plan reconciliation, summary, paired
-   differences, and synchronized four-stream mode (`--streams 4`). No clean
-   full four-adapter matrix run is archived yet.
-6. Ran a pilot on the macOS development host. Variance, credit-return behavior,
-   and resource limits are not yet verified on pinned Linux.
-7. Remaining: rerun the invalid Redis/NATS, 8/16 MiB, and server-cost rows with
-   the corrected client; add the common prefilled-template Transport control.
+   differences, synchronized four-stream mode (`--streams 4`), and clean
+   four-adapter 1P1C, four-stream, 4/8 GiB, short-tail, and 8/16 MiB chunk runs.
+6. Ran the clean matrix on the macOS development host. Redis/NATS server CPU
+   and RSS are recorded; variance and resource limits are not yet verified on
+   pinned Linux.
+7. Remaining: add the common prefilled-template Transport control and the 4P4C
+   competing-consumer pilot. The pilot is not silently implied by the
+   four-independent-stream row.
 8. Remaining: run a pinned Linux matrix with paired repetitions and confidence
    intervals before any universal claim.
