@@ -396,21 +396,41 @@ fn check_alive(control: &Control, deadline_ns: u64, what: &str) -> Result<(), St
 
 struct Histogram {
     samples: Vec<u64>,
+    observed: u64,
+    maximum: u64,
+    rng: u64,
+    max_samples: usize,
 }
 
 impl Histogram {
     fn new() -> Self {
         Self {
             samples: Vec::new(),
+            observed: 0,
+            maximum: 0,
+            rng: 0x9e37_79b9_7f4a_7c15,
+            max_samples: 4_000_000,
         }
     }
 
     fn add(&mut self, value: u64) {
-        self.samples.push(value);
+        self.observed += 1;
+        self.maximum = self.maximum.max(value);
+        if self.samples.len() < self.max_samples {
+            self.samples.push(value);
+            return;
+        }
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        let index = self.rng % self.observed;
+        if index < self.max_samples as u64 {
+            self.samples[index as usize] = value;
+        }
     }
 
     fn max(&self) -> u64 {
-        self.samples.iter().copied().max().unwrap_or(0)
+        self.maximum
     }
 
     fn percentile(&self, fraction: f64) -> u64 {
@@ -424,7 +444,7 @@ impl Histogram {
     }
 
     fn reported_p99(&self) -> u64 {
-        if self.samples.len() >= 1000 {
+        if self.observed >= 1000 {
             self.percentile(0.99)
         } else {
             self.max()
@@ -502,7 +522,7 @@ impl Stats {
             writeln!(out, "{name}_p50_ns={}", values.percentile(0.50)).unwrap();
             writeln!(out, "{name}_p99_ns={}", values.reported_p99()).unwrap();
             writeln!(out, "{name}_max_ns={}", values.max()).unwrap();
-            writeln!(out, "{name}_samples={}", values.samples.len()).unwrap();
+            writeln!(out, "{name}_samples={}", values.observed).unwrap();
             writeln!(out, "{name}_retained={}", values.samples.len()).unwrap();
         };
         summary("fill", &self.fill);
@@ -1281,6 +1301,9 @@ fn run_consumer(
         }
         if header.index as u64 != received {
             return Err("chunk is out of order".into());
+        }
+        if config.track == "transport" && header.checksum != 0 {
+            return Err("transport chunk carries a nonzero checksum".into());
         }
         let validate_start = now_ns();
         let hash_start = now_ns();

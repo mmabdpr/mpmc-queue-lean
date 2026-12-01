@@ -184,8 +184,9 @@ struct histogram {
     rng ^= rng << 13;
     rng ^= rng >> 7;
     rng ^= rng << 17;
-    if (rng % observed < max_samples) {
-      samples[static_cast<std::size_t>(rng % max_samples)] = value;
+    const std::uint64_t index = rng % observed;
+    if (index < max_samples) {
+      samples[static_cast<std::size_t>(index)] = value;
     }
   }
 

@@ -198,7 +198,10 @@ python3 tools/bench_large_compare.py \
 directory with `env.json`, `manifest.txt`, `commands.txt`, `results.jsonl`,
 `summary.csv`, `summary.md`, `logs/`, `runs/` (per-run config, stats, and
 sample files), and the per-row harness JSONL. Redis and NATS endpoints are external; the runner records skips when an
-endpoint is absent. Redis must use `maxmemory-policy noeviction` with
+endpoint is absent. Explicit `--redis-data-key`, `--redis-ack-key`,
+`--nats-subject`, `--nats-ack-subject`, `--iceoryx-service`, and
+`--iceoryx-ack-service` values are prefixes; the attempt nonce is appended.
+Redis must use `maxmemory-policy noeviction` with
 `maxmemory` above the window. NATS must advertise `max_payload >= chunk + 64`
 and `max_pending` above the admitted window. iceoryx2 is built by the runner.
 
@@ -272,7 +275,8 @@ Per run, emit raw JSONL plus a summary:
 - Producer and consumer total CPU time; CPU-seconds per GiB.
 - Not yet implemented: credit-stall count/time, steady-state chunk GiB/s,
   user/system CPU split, server version/`maxmemory`/`used_memory_peak`
-  recording, 4x1P1C orchestration, and the 4P4C competing pilot.
+  recording, 4x1P1C orchestration, the 4P4C competing pilot, and targeted
+  iceoryx2 dead-node cleanup after a SIGKILL.
 - Peak RSS for each client and each broker; report them separately.
 - Failure count and reason; a failed run is never replaced or silently
   retried.

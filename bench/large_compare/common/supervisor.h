@@ -439,31 +439,42 @@ inline bool run_once(const run_config &config, const geometry &geo,
   const std::string control_name = control_unique_name(nonce);
 
   attempt state;
+  /* Explicit endpoint names are prefixes; the attempt nonce keeps concurrent
+   * runs isolated. */
+  const auto isolated = [&](const std::string &prefix,
+                            const std::string &fallback) {
+    return prefix.empty() ? fallback
+                          : prefix + "-" + std::to_string(nonce);
+  };
+  const std::string redis_data =
+      isolated(config.redis_data_key, data_name);
+  const std::string redis_ack = isolated(config.redis_ack_key, ack_name);
+  const std::string nats_subject =
+      isolated(config.nats_subject, data_name);
+  const std::string nats_ack_subject =
+      isolated(config.nats_ack_subject, ack_name);
+  const std::string iceoryx_service =
+      isolated(config.iceoryx_service, data_name);
+  const std::string iceoryx_ack_service =
+      isolated(config.iceoryx_ack_service, ack_name);
+
   state.base.adapter = config.adapter;
   state.base.producer = false;
   state.base.run_id = out.run_id;
   state.base.control_name = control_name;
-  state.base.data_name = config.adapter == "mpmc" ? data_name : data_name;
-  state.base.ack_name = config.adapter == "mpmc" ? ack_name : ack_name;
+  state.base.data_name =
+      config.adapter == "iceoryx2" ? iceoryx_service : data_name;
+  state.base.ack_name =
+      config.adapter == "iceoryx2" ? iceoryx_ack_service : ack_name;
   state.base.redis_socket = config.redis_socket;
-  state.base.redis_data_key = config.redis_data_key.empty()
-                                  ? data_name
-                                  : config.redis_data_key;
-  state.base.redis_ack_key = config.redis_ack_key.empty()
-                                 ? ack_name
-                                 : config.redis_ack_key;
+  state.base.redis_data_key = redis_data;
+  state.base.redis_ack_key = redis_ack;
   state.base.nats_host = config.nats_host;
   state.base.nats_port = config.nats_port;
-  state.base.nats_subject =
-      config.nats_subject.empty() ? data_name : config.nats_subject;
-  state.base.nats_ack_subject =
-      config.nats_ack_subject.empty() ? ack_name : config.nats_ack_subject;
-  state.base.iceoryx_service = config.iceoryx_service.empty()
-                                   ? data_name
-                                   : config.iceoryx_service;
-  state.base.iceoryx_ack_service = config.iceoryx_ack_service.empty()
-                                       ? ack_name
-                                       : config.iceoryx_ack_service;
+  state.base.nats_subject = nats_subject;
+  state.base.nats_ack_subject = nats_ack_subject;
+  state.base.iceoryx_service = iceoryx_service;
+  state.base.iceoryx_ack_service = iceoryx_ack_service;
   state.base.bytes = geo.total_bytes;
   state.base.chunk = geo.chunk_bytes;
   state.base.stream_id = out.stream_id;
