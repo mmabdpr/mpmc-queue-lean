@@ -967,6 +967,8 @@ def run_four_stream_attempt(
             row["rep"] = rep
             row["warmup"] = warmup
             row["label"] = f"{label}-s{index}"
+            if warmup and row.get("status") == "warmup":
+                row["status"] = "pass"
         rows.append(row)
     if not failure:
         failures = [
