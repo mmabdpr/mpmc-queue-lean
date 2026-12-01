@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import random
 import statistics
 import sys
@@ -765,6 +766,19 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                     )
             if _int_field(component, "bytes") != cbytes:
                 errors.append(f"{label}: stream {index} byte count differs")
+            component_slots = _int_field(component, "slots")
+            if component_slots is None or component_slots <= 0:
+                errors.append(f"{label}: stream {index} slots are invalid")
+            c_start = _int_field(component, "started_ns")
+            c_finish = _int_field(component, "finished_ns")
+            c_completion = _int_field(component, "completion_ns")
+            if (c_start is not None and c_finish is not None
+                    and c_completion is not None
+                    and c_completion != c_finish - c_start):
+                errors.append(
+                    f"{label}: stream {index} completion_ns is not "
+                    "finished_ns-started_ns"
+                )
         if _int_field(aggregate, "bytes") != 4 * cbytes:
             errors.append(f"{label}: aggregate bytes are not four objects")
         if aggregate.get("per_stream_bytes") not in (None, cbytes):
@@ -775,8 +789,10 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             errors.append(f"{label}: aggregate chunks differ")
         if _int_field(aggregate, "window") != window:
             errors.append(f"{label}: aggregate window differs")
-        slots = aggregate.get("slots")
-        if any(component.get("slots") != slots for component in group):
+        slots = _int_field(aggregate, "slots")
+        if slots is None or slots <= 0:
+            errors.append(f"{label}: aggregate slots are invalid")
+        if any(component.get("slots") != aggregate.get("slots") for component in group):
             errors.append(f"{label}: component slots differ from the aggregate")
 
         try:
@@ -827,7 +843,10 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                 continue
             gib = aggregate_bytes / (completion * 1e-9 * (1 << 30))
             reported = aggregate.get("gib_s")
-            if not isinstance(reported, (int, float)) or abs(reported - gib) > max(1e-9, gib * 1e-6):
+            if (not isinstance(reported, (int, float))
+                    or isinstance(reported, bool)
+                    or not math.isfinite(reported)
+                    or abs(reported - gib) > max(1e-9, gib * 1e-6)):
                 errors.append(f"{label}: aggregate GiB/s does not match its makespan")
 
     for label in sorted(set(components) - used):
@@ -1278,8 +1297,12 @@ def main() -> int:
             plan_path = candidate
     plan_rows = load(plan_path) if plan_path is not None else None
 
+    structure_errors = four_stream_errors(rows)
+    if structure_errors:
+        for error in structure_errors:
+            print(error, file=sys.stderr)
+        return 1
     summary, errors = summarize(rows)
-    errors.extend(four_stream_errors(rows))
     paired = paired_summary(pair_rows(rows))
     reconciliation = (
         reconcile_plan(rows, plan_rows) if plan_rows is not None else None

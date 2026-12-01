@@ -312,8 +312,8 @@ impl std::error::Error for TryRecvError {}
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseError {
-    /// The message token belongs to a removed or otherwise retired channel.
-    Removed,
+    /// The free-queue publication horizon is exhausted; the slot leaked.
+    Exhausted,
     /// The descriptor, slot, or channel state is inconsistent.
     Corrupt,
     /// The message was inherited across `fork` and is not usable in the child.
@@ -325,7 +325,7 @@ pub enum ReleaseError {
 impl fmt::Display for ReleaseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            Self::Removed => "the channel was removed before release",
+            Self::Exhausted => "the free-queue publication horizon is exhausted",
             Self::Corrupt => "the message or channel state is inconsistent",
             Self::Forked => "the message was inherited across fork",
             Self::Other => "the native release returned an unexpected status",
@@ -729,7 +729,7 @@ impl Message<'_> {
         let status = unsafe { ffi::mpmc_shm_release(channel.inner.as_ptr(), &mut raw) };
         match status {
             ffi::status::OK => Ok(()),
-            ffi::status::REMOVED => Err(ReleaseError::Removed),
+            ffi::status::EXHAUSTED => Err(ReleaseError::Exhausted),
             ffi::status::CORRUPT => Err(ReleaseError::Corrupt),
             ffi::status::FORKED => Err(ReleaseError::Forked),
             _ => Err(ReleaseError::Other),

@@ -209,10 +209,15 @@ public:
     if (!valid()) {
       return false;
     }
+    const std::uint64_t ready =
+        __atomic_load_n(&header_->ready_mask, __ATOMIC_ACQUIRE);
+    if ((ready & barrier_full_mask(count_)) != barrier_full_mask(count_)) {
+      return false;
+    }
     std::uint64_t expected = 0;
     return __atomic_compare_exchange_n(
         &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
-        __ATOMIC_ACQUIRE);
+        __ATOMIC_RELAXED);
   }
 
   std::uint64_t go_value() const {
@@ -234,7 +239,7 @@ public:
       std::uint64_t expected = 0;
       if (__atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2),
                                       false, __ATOMIC_RELEASE,
-                                      __ATOMIC_ACQUIRE)) {
+                                      __ATOMIC_RELAXED)) {
         __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
       }
     }
@@ -425,10 +430,15 @@ public:
     if (!valid()) {
       return false;
     }
+    const std::uint64_t ready =
+        __atomic_load_n(&header_->ready_mask, __ATOMIC_ACQUIRE);
+    if ((ready & barrier_full_mask(count_)) != barrier_full_mask(count_)) {
+      return false;
+    }
     std::uint64_t expected = 0;
     return __atomic_compare_exchange_n(
         &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
-        __ATOMIC_ACQUIRE);
+        __ATOMIC_RELAXED);
   }
 
   std::uint64_t go_value() const {
@@ -444,7 +454,7 @@ public:
       std::uint64_t expected = 0;
       if (__atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(2),
                                       false, __ATOMIC_RELEASE,
-                                      __ATOMIC_ACQUIRE)) {
+                                      __ATOMIC_RELAXED)) {
         __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
       }
     }

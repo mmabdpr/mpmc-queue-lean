@@ -884,7 +884,8 @@ int main(int argc, char **argv) {
     }
     if (op == "go" && !barrier.release_go()) {
       std::fprintf(stderr,
-                   "large_compare barrier: release lost to an abort\n");
+                   "large_compare barrier: release refused: aborted or not "
+                   "all streams are ready\n");
       return 1;
     }
     if (op == "go") {

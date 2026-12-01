@@ -455,8 +455,8 @@ def read_appended(path: Path, offset: int) -> list[dict]:
         if not line.strip():
             continue
         try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError as error:
+            parsed = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
             # A killed stream can leave a torn trailing line. Preserve the
             # parsed rows, report the damage, and let plan reconciliation fail
             # the cell instead of aborting the whole matrix.
@@ -473,6 +473,19 @@ def read_appended(path: Path, offset: int) -> list[dict]:
                     "malformed": True,
                 }
             )
+            continue
+        if not isinstance(parsed, dict):
+            rows.append(
+                {
+                    "schema": "large_compare/1",
+                    "status": "fail",
+                    "warmup": False,
+                    "error": f"JSONL line {number} is not an object",
+                    "malformed": True,
+                }
+            )
+            continue
+        rows.append(parsed)
     return rows
 
 
@@ -520,10 +533,10 @@ def row_identity_problems(
         problems.append(f"stream_id is missing; expected {seed_hex(seed)}")
     elif parse_stream_id(raw_seed) != seed:
         problems.append(f"stream_id={raw_seed} expected {seed_hex(seed)}")
-    if bool(row.get("warmup", False)) != warmup:
-        problems.append(
-            f"warmup={bool(row.get('warmup', False))} expected {warmup}"
-        )
+    if "warmup" not in row or not isinstance(row["warmup"], bool):
+        problems.append(f"warmup is missing or not boolean; expected {warmup}")
+    elif row["warmup"] != warmup:
+        problems.append(f"warmup={row['warmup']} expected {warmup}")
     return problems
 
 
@@ -600,21 +613,22 @@ def run_row(
     ] + extra_args
     append_command(commands, command)
     print(f"==> {label}", flush=True)
+    if jsonl.exists() and jsonl.stat().st_size:
+        with jsonl.open("r+b") as handle:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
     before = jsonl.stat().st_size if jsonl.exists() else 0
     started = time.monotonic()
     with log_path.open("a", encoding="utf-8") as log:
         log.write("# " + shlex.join(command) + "\n")
         log.flush()
-        process = subprocess.Popen(
-            command,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-        )
+        processes: list[subprocess.Popen] = []
         try:
+            process = spawn_tracked(command, log, log, processes)
             returncode = process.wait()
         except KeyboardInterrupt:
-            terminate_group([process])
+            terminate_group(processes)
             raise
     elapsed = time.monotonic() - started
     appended = read_appended(jsonl, before)
@@ -756,6 +770,31 @@ def barrier_command(harness: Path, path: Path, count: int, op: str) -> int | Non
             raise RuntimeError("barrier go did not report a timestamp") from error
     return None
 
+def spawn_tracked(
+    command: list[str],
+    stdout: object,
+    stderr: object,
+    processes: list[subprocess.Popen],
+) -> subprocess.Popen:
+    """Spawn without allowing a signal to leave an unregistered child."""
+    blocked = {signal.SIGINT, signal.SIGTERM}
+    old_mask = None
+    if hasattr(signal, "pthread_sigmask"):
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+        )
+        processes.append(process)
+        return process
+    finally:
+        if old_mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+
 def terminate_group(processes: list[subprocess.Popen]) -> None:
     """Let each supervisor retire endpoints, then force the process group."""
     for process in processes:
@@ -764,7 +803,7 @@ def terminate_group(processes: list[subprocess.Popen]) -> None:
                 os.kill(process.pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
                 pass
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
         if all(process.poll() is not None for process in processes):
             break
@@ -1028,14 +1067,7 @@ def run_four_stream_attempt(
             log.write("# " + shlex.join(command) + "\n")
             log.flush()
             logs.append(log)
-            processors.append(
-                subprocess.Popen(
-                    command,
-                    stdout=log,
-                    stderr=log,
-                    start_new_session=True,
-                )
-            )
+            spawn_tracked(command, log, log, processors)
         print(f"==> {label} (4 streams)", flush=True)
 
         ready_mask = (1 << 4) - 1
@@ -1096,19 +1128,22 @@ def run_four_stream_attempt(
     except OSError as error:
         failure = f"four-stream orchestration failed: {error}"
     finally:
-        if not released and any(process.poll() is None for process in processors):
-            try:
-                barrier_command(harness, barrier_path, 4, "abort")
-            except (OSError, RuntimeError, subprocess.SubprocessError):
-                pass
-        terminate_group(processors)
-        for log in logs:
-            try:
-                log.close()
-            except OSError:
-                pass
-        mapping.close()
-        handle.close()
+        try:
+            if (not released
+                    and any(process.poll() is None for process in processors)):
+                try:
+                    barrier_command(harness, barrier_path, 4, "abort")
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    pass
+        finally:
+            terminate_group(processors)
+            for log in logs:
+                try:
+                    log.close()
+                except OSError:
+                    pass
+            mapping.close()
+            handle.close()
 
     rows: list[dict] = []
     for index, path in enumerate(jsonls):
@@ -1321,7 +1356,7 @@ def main() -> int:
     parser.add_argument("--kinds", default="document")
     parser.add_argument("--tracks", default="object,transport")
     parser.add_argument("--reps", type=int, default=5)
-    parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument("--warmup", type=int, choices=(0, 1), default=1)
     parser.add_argument(
         "--prezero",
         action="store_true",

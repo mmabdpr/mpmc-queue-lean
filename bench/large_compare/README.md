@@ -235,9 +235,10 @@ Those later rows therefore include the deadline-renewal change noted below;
 `clean-core` predates it. The subsequent `a04a637` hardening changes the
 barrier, supervisor, and runner contracts and Linux broker RSS sampling but not
 the timed producer/consumer payload loop; the rows below were not rerun after
-it. Runners are at each run's recorded head. New
-runs record the SHA-256 of the harness and iceoryx2 binaries in `env.json`;
-the cited artifacts predate that field. The four-stream run is the serialized
+it. Runners are at each run's recorded head; `git_head` is that checkout head, not
+a hash of the prebuilt harness binary, and the cited artifacts predate the
+executable-hash field. New runs record the SHA-256 of the harness and iceoryx2
+binaries in `env.json`. The four-stream run is the serialized
 current-runner rerun; an earlier four-stream attempt was discarded because it
 overlapped other benchmarks on the same host. These are still macOS pilot
 results, and a pinned-Linux run is required before publication.
@@ -332,7 +333,8 @@ It measures scaling of dedicated channels/services/queues, not competing
 consumption. iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC. The
 runner's `--streams 4` mode starts four one-rep processes behind a shared
 barrier and derives the aggregate from `max(finished_ns) - min(started_ns)`; a
-failed stream fails the cell. `barrier_go_ns` and `start_skew_ns` are recorded
+failed stream fails the cell. `barrier_go_ns` is the native helper's timestamp
+immediately after the successful release compare-exchange; `start_skew_ns` is recorded
 so the release boundary and local start spread are visible; the summary reports
 `start_skew_ms`, `max_start_skew_ms`, and `release_to_start_ms`. Broker CPU/RSS
 are sampled per stream after go; the intervals overlap, so they are not summed into
