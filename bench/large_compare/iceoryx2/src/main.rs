@@ -295,7 +295,7 @@ impl Control {
     fn wait_start(&self, deadline_ns: u64) -> Result<(), String> {
         while self.load(CTL_START) == 0 {
             check_alive(self, deadline_ns, "start barrier")?;
-            std::thread::yield_now();
+            spin_pause();
         }
         Ok(())
     }
@@ -367,6 +367,20 @@ impl Drop for Control {
     }
 }
 
+#[inline(always)]
+fn spin_pause() {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("yield", options(nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("pause", options(nostack, preserves_flags));
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    spin_pause();
+}
+
 fn now_ns() -> u64 {
     let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
@@ -395,7 +409,7 @@ fn wait_spin(
             return Err("supervisor exited".into());
         }
     }
-    std::hint::spin_loop();
+    spin_pause();
     Ok(())
 }
 
@@ -1076,7 +1090,7 @@ impl Iceoryx {
             let mut sample = match publisher.loan_slice_uninit(framed) {
                 Ok(sample) => sample,
                 Err(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans) => {
-                    std::hint::spin_loop();
+                    spin_pause();
                     continue;
                 }
                 Err(error) => return Err(format!("data loan: {error}")),
@@ -1116,7 +1130,7 @@ impl Iceoryx {
             let recipients = match sample.send() {
                 Ok(recipients) => recipients,
                 Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
-                    std::hint::spin_loop();
+                    spin_pause();
                     continue;
                 }
                 Err(error) => return Err(format!("publish: {error}")),
@@ -1160,7 +1174,7 @@ impl Iceoryx {
             let mut sample = match publisher.loan_slice_uninit(8) {
                 Ok(sample) => sample,
                 Err(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans) => {
-                    std::hint::spin_loop();
+                    spin_pause();
                     continue;
                 }
                 Err(error) => return Err(format!("ack loan: {error}")),
@@ -1173,12 +1187,12 @@ impl Iceoryx {
             match sample.send() {
                 Ok(1) => return Ok(()),
                 Ok(0) => {
-                    std::hint::spin_loop();
+                    spin_pause();
                     continue;
                 }
                 Ok(other) => return Err(format!("ack reached {other} subscribers")),
                 Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
-                    std::hint::spin_loop();
+                    spin_pause();
                     continue;
                 }
                 Err(error) => return Err(format!("ack publish: {error}")),
@@ -1223,6 +1237,7 @@ fn poll_acks(
         match transport.poll_ack()? {
             Some(count) => {
                 if count <= *acked {
+                    check_alive(control, *deadline_ns, "producer ack")?;
                     continue;
                 }
                 if count > sent {

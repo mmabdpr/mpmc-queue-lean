@@ -50,6 +50,7 @@ struct worker_config {
   std::uint64_t deadline_ms = 120000;
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
+  bool prezero = false;
   std::string stats_path;
 };
 
@@ -81,6 +82,7 @@ inline std::map<std::string, std::string> worker_config_map(
   fields["deadline_ms"] = std::to_string(config.deadline_ms);
   fields["kind"] = kind_name(config.kind);
   fields["track"] = config.track;
+  fields["prezero"] = config.prezero ? "1" : "0";
   fields["stats_path"] = config.stats_path;
   return fields;
 }
@@ -171,6 +173,12 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
       !get("stats_path", config.stats_path)) {
     return false;
   }
+  std::uint64_t prezero = 0;
+  if (!get_u64("prezero", prezero) || prezero > 1) {
+    error = "invalid worker prezero field";
+    return false;
+  }
+  config.prezero = prezero != 0;
   if (!parse_kind(kind_text, config.kind)) {
     error = "invalid worker payload kind";
     return false;

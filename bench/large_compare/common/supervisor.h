@@ -45,6 +45,7 @@ struct run_config {
   std::uint64_t chunk = UINT64_C(4) << 20;
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
+  bool prezero = false;
   std::uint32_t reps = 5;
   std::uint32_t warmup_reps = 1;
   std::uint64_t window_override = 0;
@@ -121,6 +122,7 @@ struct row {
   std::uint64_t stream_id = 0;
   std::uint32_t rep = 0;
   bool warmup = false;
+  bool prezero = false;
   std::string status = "fail";
   std::string error;
   std::uint64_t completion_ns = 0;
@@ -166,6 +168,7 @@ inline std::string row_json(const row &value) {
       << ",\"family\":\"" << json_escape(value.family) << '"'
       << ",\"track\":\"" << json_escape(value.track) << '"'
       << ",\"kind\":\"" << json_escape(value.kind) << '"'
+      << ",\"prezero\":" << (value.prezero ? "true" : "false")
       << ",\"bytes\":" << value.bytes << ",\"chunk\":" << value.chunk
       << ",\"chunks\":" << value.chunks << ",\"window\":" << value.window
       << ",\"slots\":" << value.slots << ",\"stream_id\":\"0x"
@@ -408,6 +411,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
                    ? "shared-memory"
                    : "brokered-socket";
   out.track = config.track;
+  out.prezero = config.prezero;
   out.kind = kind_name(geo.kind);
   out.bytes = geo.total_bytes;
   out.chunk = geo.chunk_bytes;
@@ -482,6 +486,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
   state.base.slots = slots;
   state.base.kind = geo.kind;
   state.base.track = config.track;
+  state.base.prezero = config.prezero;
   state.base.deadline_ms = config.deadline_ms;
 
   /* Pre-touch every physical slot and wrap the ring once. This is endpoint

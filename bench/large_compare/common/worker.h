@@ -16,6 +16,7 @@
 #include "transport.h"
 
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <string>
 
@@ -164,6 +165,9 @@ inline bool run_producer_stream(transport &channel, control_region &control,
     std::uint64_t fill_ns = 0;
     std::uint64_t hash_ns = 0;
     const fill_fn fill = [&](std::uint8_t *destination, std::uint64_t length) {
+      if (config.prezero) {
+        std::memset(destination, 0, static_cast<std::size_t>(length));
+      }
       const std::uint64_t fill_started = now_ns();
       fill_ok = fill_payload(geo.kind, stream_id, header.offset, destination,
                              length);

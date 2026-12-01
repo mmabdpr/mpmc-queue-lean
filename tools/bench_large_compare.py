@@ -185,6 +185,11 @@ def main() -> int:
     parser.add_argument("--tracks", default="object,transport")
     parser.add_argument("--reps", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument(
+        "--prezero",
+        action="store_true",
+        help="zero the mpmc payload before fill to match the iceoryx2 loan cost",
+    )
     parser.add_argument("--deadline-ms", type=int, default=120_000)
     parser.add_argument("--large", action="store_true",
                         help="add 4 GiB and 8 GiB rows at 4 MiB chunks")
@@ -231,6 +236,7 @@ def main() -> int:
                 f"tracks={','.join(tracks)}",
                 f"reps={args.reps}",
                 f"warmup={args.warmup}",
+                f"prezero={args.prezero}",
                 f"large={args.large}",
             ]
         )
@@ -292,44 +298,50 @@ def main() -> int:
         for chunk in chunk_list:
             for kind in kinds:
                 for track in tracks:
-                    for adapter in available:
-                        if adapter == "iceoryx2":
-                            extra = [f"--iceoryx-binary={iceoryx_binary}"]
-                        elif adapter == "redis":
-                            extra = [f"--redis-socket={args.redis_socket}"]
-                            if args.redis_pid:
-                                extra.append(f"--server-pid={args.redis_pid}")
-                        elif adapter == "nats":
-                            extra = [
-                                f"--nats-host={args.nats_host}",
-                                f"--nats-port={args.nats_port}",
-                            ]
-                            if args.nats_pid:
-                                extra.append(f"--server-pid={args.nats_pid}")
-                        else:
-                            extra = []
-                        row_reps = (
-                            min(args.reps, 3)
-                            if size in LARGE_SIZES
-                            else args.reps
-                        )
-                        code = run_row(
-                            harness,
-                            adapter,
-                            size,
-                            chunk,
-                            kind,
-                            track,
-                            row_reps,
-                            args.warmup,
-                            args.deadline_ms,
-                            out_dir,
-                            jsonl,
-                            commands,
-                            extra,
-                        )
-                        if code != 0:
-                            failures += 1
+                    row_reps = (
+                        min(args.reps, 3)
+                        if size in LARGE_SIZES
+                        else args.reps
+                    )
+                    # Interleave adapters per repetition, not in adapter
+                    # blocks, so thermal drift does not favor one side.
+                    for rep in range(row_reps):
+                        for adapter in available:
+                            if adapter == "iceoryx2":
+                                extra = [f"--iceoryx-binary={iceoryx_binary}"]
+                            elif adapter == "redis":
+                                extra = [f"--redis-socket={args.redis_socket}"]
+                                if args.redis_pid:
+                                    extra.append(f"--server-pid={args.redis_pid}")
+                            elif adapter == "nats":
+                                extra = [
+                                    f"--nats-host={args.nats_host}",
+                                    f"--nats-port={args.nats_port}",
+                                ]
+                                if args.nats_pid:
+                                    extra.append(f"--server-pid={args.nats_pid}")
+                            else:
+                                extra = []
+                            if args.prezero:
+                                extra.append("--prezero")
+                            warmup = 1 if (rep == 0 and args.warmup) else 0
+                            code = run_row(
+                                harness,
+                                adapter,
+                                size,
+                                chunk,
+                                kind,
+                                track,
+                                1,
+                                warmup,
+                                args.deadline_ms,
+                                out_dir,
+                                jsonl,
+                                commands,
+                                extra,
+                            )
+                            if code != 0:
+                                failures += 1
 
     summary_csv = out_dir / "summary.csv"
     summary_md = out_dir / "summary.md"

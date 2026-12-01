@@ -67,7 +67,7 @@ void usage() {
       "       large_compare run --adapter NAME --bytes N --chunk N\n"
       "              [--kind document|records|array]\n"
       "              [--track object|transport] [--reps N] [--warmup N]\n"
-      "              [--window N] [--slots N] [--deadline-ms N]\n"
+      "              [--window N] [--slots N] [--deadline-ms N] [--prezero]\n"
       "              [--jsonl FILE] [--artifacts DIR] [--label TEXT]\n"
       "              [--redis-socket PATH] [--redis-data-key K]\n"
       "              [--redis-ack-key K] [--nats-host H] [--nats-port N]\n"
@@ -162,6 +162,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
         error = "invalid --deadline-ms";
         return false;
       }
+    } else if (std::strcmp(argv[i], "--prezero") == 0) {
+      config.prezero = true;
     } else if (take_value(argc, argv, i, value, "--jsonl", error)) {
       config.jsonl_path = value;
     } else if (take_value(argc, argv, i, value, "--artifacts", error)) {

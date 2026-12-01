@@ -18,14 +18,14 @@ cc_library(
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
 
-# The Rust worker uses release thin LTO. Give the C++ harness the same
-# whole-program optimization so a build-flag difference is not reported as a
-# transport difference. Tests keep the faster non-LTO build.
+# The Rust release profile uses LTO; the C++ harness is built with -O3 only.
+# That asymmetry errs against mpmc and keeps the GCC 13 CI build working
+# (GCC does not accept Clang's -flto=thin). Do not describe this as LTO parity.
 cc_binary(
     name = "large_compare",
     srcs = ["main.cpp"],
-    copts = COPTS + ["-O3", "-flto=thin"],
-    linkopts = LINKOPTS + ["-flto=thin"],
+    copts = COPTS + ["-O3"],
+    linkopts = LINKOPTS,
     deps = [":large_compare_lib"],
 )
 
@@ -163,6 +163,29 @@ cc_test(
         "--reps=1",
         "--warmup=0",
         "--deadline-ms=60000",
+    ],
+    copts = COPTS + ["-O3"],
+    linkopts = LINKOPTS,
+    size = "small",
+    timeout = "moderate",
+    tags = ["no-sandbox"],
+    deps = [":large_compare_lib"],
+)
+
+cc_test(
+    name = "large_compare_mpmc_prezero_smoke",
+    srcs = ["main.cpp"],
+    args = [
+        "run",
+        "--adapter=mpmc",
+        "--bytes=1048576",
+        "--chunk=1048576",
+        "--kind=document",
+        "--track=object",
+        "--reps=1",
+        "--warmup=0",
+        "--deadline-ms=60000",
+        "--prezero",
     ],
     copts = COPTS + ["-O3"],
     linkopts = LINKOPTS,
