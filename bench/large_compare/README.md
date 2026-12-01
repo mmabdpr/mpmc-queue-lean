@@ -10,8 +10,10 @@ one transport is universally faster.
 Stages 1-5 are implemented on `dev/large-compare-impl`: the shared frame,
 document payload, control region, supervisor, mpmc/iceoryx2/Redis/NATS
 adapters, golden selftest, the exact/odd-tail/boundary/one-chunk/three-chunk
-smokes, and the matrix runner plus summary. The 4/8 GiB pilot and published
-comparative results are not run yet.
+smokes, and the matrix runner plus summary. The 64 MiB-8 GiB 1P1C pilot and
+the 4x1P1C scaling pilot have run on the macOS development host. The 4P4C
+competing pilot is not implemented; the runner does not yet orchestrate
+4x1P1C (the pilot used four concurrent `large_compare run` invocations).
 
 ## What is compared
 
@@ -185,7 +187,8 @@ within its deadline fails; it does not silently run unbounded.
 cargo build --release --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 python3 tools/bench_large_compare.py \
   --adapters mpmc,iceoryx2,redis,nats \
-  --redis-socket /tmp/redis.sock --nats-port 4222 \
+  --redis-socket /tmp/redis.sock --redis-pid "$(cat /tmp/redis.pid)" \
+  --nats-port 4222 --nats-pid "$(cat /tmp/nats.pid)" \
   --sizes 64M,256M,1G --chunks 1M,4M \
   --kinds document --tracks object,transport --reps 5 --warmup 1
 ```
@@ -340,10 +343,11 @@ Transport track, same 4 MiB chunks: mpmc 8.6 GiB/s, iceoryx2 9.4-9.6 GiB/s,
 NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis is broker/round-trip bound in this
 configuration; its object and transport rows are nearly identical.
 
-Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, one repetition:
-mpmc 11.2 GiB/s, iceoryx2 13.6 GiB/s, NATS 2.7 GiB/s, Redis 0.26 GiB/s
-aggregate (makespan). This is dedicated-stream scaling, not competing
-consumption. The 4P4C competing pilot is not implemented yet.
+Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, one repetition,
+run as four concurrent harness invocations: mpmc 11.2 GiB/s, iceoryx2
+13.6 GiB/s, NATS 2.7 GiB/s, Redis 0.26 GiB/s aggregate (makespan). This is
+dedicated-stream scaling, not competing consumption. The 4P4C competing pilot
+is not implemented yet.
 
 Chunk sensitivity, 256 MiB object, 8/16 MiB chunks: mpmc 3.68/3.61 GiB/s,
 iceoryx2 3.99/3.88 GiB/s, Redis 0.052/0.053 GiB/s. NATS 8 MiB chunks reached

@@ -174,7 +174,8 @@ def main() -> int:
     tracks = parse_list(args.tracks)
     if args.large:
         sizes += LARGE_SIZES
-        chunks = list(dict.fromkeys(chunks + ["4M"]))
+        if args.deadline_ms == 120_000:
+            args.deadline_ms = 600_000
 
     harness = (
         Path("bazel-bin/bench/large_compare/large_compare").resolve()
@@ -213,22 +214,20 @@ def main() -> int:
 
     iceoryx_binary = build_iceoryx2() if "iceoryx2" in adapters else None
 
+    available = []
     failures = 0
     skipped = 0
     for adapter in adapters:
+        reason = ""
         if adapter == "iceoryx2" and iceoryx_binary is None:
-            skipped += 1
-            print("==> iceoryx2: skipped (could not build the Rust adapter)", flush=True)
-            continue
-        if adapter == "redis" and not args.redis_socket:
-            skipped += 1
-            print("==> redis: skipped (no --redis-socket)", flush=True)
-            continue
-        if adapter == "nats" and args.nats_port == 0:
-            skipped += 1
-            print("==> nats: skipped (no --nats-port)", flush=True)
-            continue
-        if adapter not in ("mpmc", "iceoryx2", "redis", "nats"):
+            reason = "could not build the Rust adapter"
+        elif adapter == "redis" and not args.redis_socket:
+            reason = "no --redis-socket"
+        elif adapter == "nats" and args.nats_port == 0:
+            reason = "no --nats-port"
+        elif adapter not in ("mpmc", "iceoryx2", "redis", "nats"):
+            reason = "adapter is not available in this build"
+        if reason:
             skipped += 1
             row = {
                 "schema": "large_compare/1",
@@ -236,7 +235,7 @@ def main() -> int:
                 "adapter": adapter,
                 "status": "skip",
                 "warmup": False,
-                "error": "adapter is not available in this build",
+                "error": reason,
                 "completion_ns": 0,
                 "bytes": 0,
                 "chunk": 0,
@@ -252,12 +251,18 @@ def main() -> int:
             }
             with jsonl.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row, sort_keys=True) + "\n")
-            print(f"==> {adapter}: skipped", flush=True)
-            continue
-        for size in sizes:
-            for chunk in chunks:
-                for kind in kinds:
-                    for track in tracks:
+            print(f"==> {adapter}: skipped ({reason})", flush=True)
+        else:
+            available.append(adapter)
+
+    # Interleave adapters within each object/chunk/track row so slow drift does
+    # not systematically favor one implementation.
+    for size in sizes:
+        chunk_list = ["4M"] if size in LARGE_SIZES else chunks
+        for chunk in chunk_list:
+            for kind in kinds:
+                for track in tracks:
+                    for adapter in available:
                         if adapter == "iceoryx2":
                             extra = [f"--iceoryx-binary={iceoryx_binary}"]
                         elif adapter == "redis":

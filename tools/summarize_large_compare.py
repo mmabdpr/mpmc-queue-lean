@@ -182,6 +182,8 @@ def write_markdown(path: Path, summary: list[dict], errors: list[str]) -> None:
         "fails",
         "median_ms",
         "gib_s",
+        "server_cpu_ms",
+        "server_rss_mib",
     ]
     with path.open("w", encoding="utf-8") as handle:
         handle.write("# Large-object comparison summary\n\n")
