@@ -241,7 +241,11 @@ def group_key(row: dict) -> tuple:
 def row_role(row: dict) -> str:
     if bool(row.get("aggregate", False)):
         return "aggregate"
-    if bool(row.get("component", False)) or int(row.get("streams", 1) or 1) != 1:
+    try:
+        streams = int(row.get("streams", 1) or 1)
+    except (TypeError, ValueError, OverflowError):
+        streams = 1
+    if bool(row.get("component", False)) or streams != 1:
         return "component"
     return "single"
 
@@ -669,7 +673,7 @@ def _int_field(row: dict, field: str) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -678,6 +682,22 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
     errors: list[str] = []
     components: dict[str, list[dict]] = {}
     for row in rows:
+        if row.get("status") == "skip" or row.get("scope") == "adapter":
+            continue
+        if row.get("aggregate") and row.get("component"):
+            errors.append(
+                f"{row.get('label', '<unlabelled>')}: both aggregate and "
+                "component flags are set"
+            )
+            continue
+        if "streams" in row:
+            try:
+                int(row["streams"])
+            except (TypeError, ValueError, OverflowError):
+                errors.append(
+                    f"{row.get('label', '<unlabelled>')}: streams is not an integer"
+                )
+                continue
         if row_role(row) != "component":
             continue
         label = row.get("label")
@@ -687,7 +707,12 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
         components.setdefault(label, []).append(row)
 
     used: set[str] = set()
-    aggregates = [row for row in rows if row_role(row) == "aggregate"]
+    aggregates = [
+        row for row in rows
+        if row_role(row) == "aggregate"
+        and row.get("status") != "skip"
+        and row.get("scope") != "adapter"
+    ]
     for aggregate in aggregates:
         label = aggregate.get("label")
         if not isinstance(label, str):
@@ -721,6 +746,8 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
 
         if aggregate.get("status") not in ("pass", "fail"):
             errors.append(f"{label}: invalid aggregate status")
+        if aggregate.get("component"):
+            errors.append(f"{label}: aggregate is also marked component")
         if aggregate.get("run_id") != f"{label}-aggregate":
             errors.append(f"{label}: aggregate run_id does not match its label")
         if aggregate.get("streams") != 4 or aggregate.get("stream_count") != 4:
@@ -743,8 +770,10 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                     f"{label}: stream {index} reports "
                     f"stream_index={component.get('stream_index')}"
                 )
-            if component.get("aggregate"):
-                errors.append(f"{label}: stream {index} is marked aggregate")
+            if component.get("aggregate") or not component.get("component"):
+                errors.append(
+                    f"{label}: stream {index} does not have the component role"
+                )
             if component.get("streams") != 4 or component.get("stream_count") != 4:
                 errors.append(f"{label}: stream {index} is not four-stream")
             if component.get("warmup") != aggregate.get("warmup"):
@@ -828,9 +857,24 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             if any(finish <= start for start, finish in zip(starts, finishes)):
                 errors.append(f"{label}: component finish is not after start")
                 continue
+            for index, component in enumerate(group):
+                duration = _int_field(component, "completion_ns")
+                if duration is None or duration <= 0:
+                    errors.append(
+                        f"{label}: stream {index} completion_ns is not positive"
+                    )
+                elif duration != _int_field(component, "finished_ns") - _int_field(component, "started_ns"):
+                    errors.append(
+                        f"{label}: stream {index} completion_ns is not "
+                        "finished_ns-started_ns"
+                    )
             started = min(starts)
             finished = max(finishes)
             completion = finished - started
+            skew = max(starts) - min(starts)
+            reported_skew = _int_field(aggregate, "start_skew_ns")
+            if reported_skew not in (None, 0, skew):
+                errors.append(f"{label}: aggregate start_skew_ns is inconsistent")
             if _int_field(aggregate, "started_ns") != started:
                 errors.append(f"{label}: aggregate started_ns is not min(started_ns)")
             if _int_field(aggregate, "finished_ns") != finished:
@@ -969,8 +1013,8 @@ def write_markdown(
             "RSS: `producer_rss_peak_mib` and `consumer_rss_peak_mib` are "
             "lifetime high-water marks (`ru_maxrss`). "
             "`server_rss_end_mib` is a broker sample taken at the end of the "
-            "run (macOS `phys_footprint`; Linux `VmHWM`, itself a high-water "
-            "mark). They are different estimators and are named separately.\n\n"
+            "run (macOS `phys_footprint`; Linux `VmRSS`, an end sample). They "
+            "are different estimators and are named separately.\n\n"
         )
         handle.write("## 1P1C single-stream\n\n")
         if single:
@@ -1232,6 +1276,7 @@ def summarizer_selftest() -> int:
                 "warmup": False,
                 "started_ns": 1000 + index,
                 "finished_ns": 3000 + index,
+                "completion_ns": 2000,
                 "stream_id": f"0x{base_id + index:016x}",
                 "rep": 0,
             }

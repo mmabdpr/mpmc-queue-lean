@@ -815,6 +815,9 @@ bool run_stream_smoke(const std::string &self_path) {
 } // namespace
 
 int main(int argc, char **argv) {
+  sigset_t empty_mask;
+  sigemptyset(&empty_mask);
+  (void)::sigprocmask(SIG_SETMASK, &empty_mask, nullptr);
   std::signal(SIGPIPE, SIG_IGN);
   if (argc < 2) {
     usage();

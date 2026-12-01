@@ -202,8 +202,10 @@ jobs:
               "label": args.get("--label", "invalid"),
               "adapter": "mpmc", "kind": "document", "track": "object",
               "bytes": 8388608, "chunk": 1048576, "chunks": 8,
-              "window": 2, "prezero": True, "rep": 0, "warmup": False,
-              "status": "pass", "stream_id": "0x1", "completion_ns": 1000000,
+              "window": 2, "slots": 4, "prezero": True, "rep": 0,
+              "warmup": False, "stream_count": 1, "stream_index": 0,
+              "status": "pass", "stream_id": args["--stream-id"],
+              "completion_ns": 1000000, "error": "",
           }
           with open(args["--jsonl"], "a", encoding="utf-8") as handle:
               handle.write(json.dumps(row) + "\n")
@@ -218,13 +220,15 @@ jobs:
           invalid_rc=$?
           set -e
           test "$invalid_rc" -ne 0
-          result="$RUNNER_TEMP"/lc-invalid/*/results.jsonl
+          results=("$RUNNER_TEMP"/lc-invalid/*/results.jsonl)
+          test "${#results[@]}" -eq 1
+          result="${results[0]}"
           test "$(grep -c '"status": "fail"' "$result")" -eq 1
           test "$(wc -l < "$result")" -eq 1
           ! grep -q '"status": "pass"' "$result"
-          rejected="$RUNNER_TEMP"/lc-invalid/*/runs/*/rejected.jsonl
-          test -f "$rejected"
-          grep -q '{bad-json' "$rejected"
+          rejected_files=("$RUNNER_TEMP"/lc-invalid/*/runs/*/rejected.jsonl)
+          test "${#rejected_files[@]}" -eq 1
+          grep -q '{bad-json' "${rejected_files[0]}"
 
           sleep_harness="$RUNNER_TEMP/fake-sleep.py"
           cat > "$sleep_harness" <<'PY'
@@ -240,22 +244,25 @@ jobs:
             --warmup=0 --streams=1 --deadline-ms=60000 >/dev/null 2>&1 &
           runner=$!
           for attempt in $(seq 1 100); do
-            if pgrep -f 'fake-sleep\.py$' >/dev/null; then
+            if pgrep -f 'fake-sleep\.py run' >/dev/null; then
               break
             fi
             sleep 0.05
           done
-          if ! pgrep -f 'fake-sleep\.py$' >/dev/null; then
+          if ! pgrep -f 'fake-sleep\.py run' >/dev/null; then
             echo "cancellation sleeper never started" >&2
             kill "$runner" 2>/dev/null || true
             exit 1
           fi
+          cancel_start=$(date +%s)
           kill -INT "$runner"
           wait "$runner"
           cancel_rc=$?
+          cancel_elapsed=$(( $(date +%s) - cancel_start ))
           set -e
           test "$cancel_rc" -eq 130
-          ! pgrep -f 'fake-sleep\.py$' >/dev/null
+          test "$cancel_elapsed" -lt 5
+          ! pgrep -f 'fake-sleep\.py run' >/dev/null
 
       - name: Public header warnings
         run: |
@@ -629,6 +636,7 @@ jobs:
             exit 1
           fi
           sleep 1
+          disconnect_start=$(date +%s)
           if ! kill "$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")" 2>/dev/null; then
             echo "NATS was already gone before the transfer was interrupted" >&2
             kill "$runner" 2>/dev/null || true
@@ -636,17 +644,19 @@ jobs:
           fi
           wait "$runner"
           rc=$?
+          disconnect_elapsed=$(( $(date +%s) - disconnect_start ))
           set -e
           if [ "$rc" -eq 0 ]; then
             echo "NATS disconnect was silently accepted" >&2
             exit 1
           fi
+          test "$disconnect_elapsed" -lt 8
           row=$(grep -m1 '"status": "fail"' "$RUNNER_TEMP"/lc-brokers/disconnect/*/results.jsonl)
           if echo "$row" | grep -Eq 'did not send INFO|handshake|malformed NATS INFO'; then
             echo "NATS failed during handshake, not during transfer" >&2
             exit 1
           fi
-          if ! echo "$row" | grep -Eq 'PUB write failed|timed out|terminal|connection|protocol|not open'; then
+          if ! echo "$row" | grep -Eq 'PUB write failed|terminal|not open|protocol|message body timed out'; then
             echo "NATS failure is not a post-start disconnect: $row" >&2
             exit 1
           fi

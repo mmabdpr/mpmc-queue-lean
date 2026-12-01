@@ -512,6 +512,7 @@ def row_identity_problems(
     expected_chunks, expected_window = expected_geometry(bytes_, chunk)
     problems = []
     for field, expected in (
+        ("schema", "large_compare/1"),
         ("adapter", adapter),
         ("kind", kind),
         ("track", track),
@@ -528,6 +529,9 @@ def row_identity_problems(
             problems.append(f"{field} is missing; expected {expected}")
         elif row[field] != expected:
             problems.append(f"{field}={row[field]} expected {expected}")
+    slots = row.get("slots")
+    if (not isinstance(slots, int) or isinstance(slots, bool) or slots <= 0):
+        problems.append(f"slots={slots!r} is not a positive integer")
     raw_seed = row.get("stream_id")
     if "stream_id" not in row:
         problems.append(f"stream_id is missing; expected {seed_hex(seed)}")
@@ -664,27 +668,27 @@ def run_row(
             problems.append(f"measured status is {row.get('status')!r}")
         if row.get("error"):
             problems.append(f"measured error is {row.get('error')!r}")
-        try:
-            completion = float(row.get("completion_ns"))
-        except (TypeError, ValueError):
-            problems.append("measured completion_ns is missing or invalid")
-        else:
-            if not completion > 0.0:
-                problems.append("measured completion_ns is not positive")
+        completion = row.get("completion_ns")
+        if (not isinstance(completion, int) or isinstance(completion, bool)
+                or completion <= 0):
+            problems.append(
+                "measured completion_ns is not a positive integer"
+            )
     for row in warmups:
         if row.get("status") not in ("pass", "warmup"):
             problems.append(f"warmup status is {row.get('status')!r}")
     if problems:
         reason = "row contract: " + "; ".join(problems)
         try:
-            with jsonl.open("rb") as handle:
-                handle.seek(before)
-                rejected = handle.read()
-            if rejected:
-                with (run_dir / "rejected.jsonl").open("ab") as handle:
-                    handle.write(rejected)
-            with jsonl.open("r+b") as handle:
-                handle.truncate(before)
+            if jsonl.exists():
+                with jsonl.open("rb") as handle:
+                    handle.seek(before)
+                    rejected = handle.read()
+                if rejected:
+                    with (run_dir / "rejected.jsonl").open("ab") as handle:
+                        handle.write(rejected)
+                with jsonl.open("r+b") as handle:
+                    handle.truncate(before)
             row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
                            label, reason)
             row["prezero"] = prezero
@@ -781,12 +785,18 @@ def spawn_tracked(
     old_mask = None
     if hasattr(signal, "pthread_sigmask"):
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+    restore = None
+    if old_mask is not None:
+        def restore() -> None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
     try:
         process = subprocess.Popen(
             command,
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
+            preexec_fn=restore,
         )
         processes.append(process)
         return process
@@ -796,6 +806,20 @@ def spawn_tracked(
 
 
 def terminate_group(processes: list[subprocess.Popen]) -> None:
+    """Block a second interrupt while the supervisor is retired."""
+    old_mask = None
+    if hasattr(signal, "pthread_sigmask"):
+        old_mask = signal.pthread_sigmask(
+            signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM}
+        )
+    try:
+        terminate_group_unmasked(processes)
+    finally:
+        if old_mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+
+def terminate_group_unmasked(processes: list[subprocess.Popen]) -> None:
     """Let each supervisor retire endpoints, then force the process group."""
     for process in processes:
         if process.poll() is None:
@@ -1188,7 +1212,7 @@ def run_four_stream_attempt(
                 started_ns = int(row.get("started_ns", 0))
                 finished_ns = int(row.get("finished_ns", 0))
                 barrier_wait_ns = int(row.get("barrier_wait_ns", 0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raw_problems.append("non-integer timing fields")
             else:
                 if started_ns <= 0 or finished_ns <= started_ns:

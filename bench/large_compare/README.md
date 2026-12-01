@@ -30,11 +30,11 @@ makespan. The 4P4C competing pilot is deferred and outside this matrix.
 The clean four-adapter 1P1C table used `106f15d` (`core-final`). The
 matched-zero and as-written paired 11-repetition runs used `c0271e1`; the final
 synchronized four-stream rerun used `0b5e499`; the 4/8 GiB, short-tail, and
-8/16 MiB sensitivity rows used `241c8a8`. The post-run
-hardening commit `a04a637` changes barrier/supervisor/runner contracts and
-Linux broker RSS sampling, not the timed producer/consumer payload loop; it is
-not represented as a rerun. `d619885` is the
-numeric stream-id fix that predates those runs.
+8/16 MiB sensitivity rows used `241c8a8`. The hardening commits `a04a637`,
+`6527da3`, and `106f15d` change barrier/supervisor/runner contracts and Linux
+broker RSS sampling, not the timed producer/consumer payload loop. `core-final`
+is the 1P1C rerun after that hardening; the paired, four-stream, and sensitivity
+rows predate it. `d619885` is the numeric stream-id fix that predates those runs.
 Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang; Redis 7.4.5 on a Unix socket
 (`maxmemory` 1 GiB, `noeviction`); NATS 2.15.3 on loopback (`max_payload`
 16 MiB, `max_pending` 256 MiB configured); iceoryx2 0.10.1. No CPU affinity or
@@ -95,7 +95,7 @@ where mpmc finished 2.47% sooner; the other eleven are not material.
 | Transport | 1 GiB | 4 MiB | 12.097 | 11.756 | -2.47 | [-4.40, -1.61] | yes |
 
 Run-to-run variation is visible: the 256 MiB/1 MiB iceoryx2 Transport median
-was 11.25 GiB/s in the 5-rep core table and 11.76 GiB/s in the 11-rep paired
+was 12.49 GiB/s in the 5-rep core table and 11.76 GiB/s in the 11-rep paired
 run. Use the paired table for mpmc/ice materiality; the four-adapter table is a
 descriptive snapshot.
 
@@ -212,11 +212,12 @@ Every cited clean row has an artifact directory with `env.json`, the plan, the
 raw JSONL, commands, summaries, and logs. Artifacts are gitignored and kept at
 `.bench/large-compare/provenance/<name>` on the measurement host; `env.json`
 records the checkout `git_head` and `git_dirty`. Every cited run reports
-`git_dirty: false`; those runs predate `git_status_query`, so an empty dirty
-list cannot be distinguished from a failed git query. The recorded heads and
-stored summaries are the provenance witness. New runs record
-`git_status_query`, executable SHA-256 values, and a failed query as
-`git_dirty: null`, never as a clean tree. The digest is the first 16 hex digits
+`git_dirty: false`; `core-final` also records `git_status_query: ok` and
+SHA-256 values for the harness and iceoryx2 binaries. The older cited artifacts
+predate those fields, so an empty dirty list there cannot be distinguished from
+a failed git query, and their prebuilt binary identity is not independently
+hashed. A new run records a failed query as `git_dirty: null`, never as a clean
+tree. The digest is the first 16 hex digits
 of SHA-256 over `summary.md`.
 
 | Run | `git_head` | dirty | summary digest |
@@ -239,10 +240,10 @@ change noted below. The `a04a637`, `6527da3`, and `106f15d` hardening changes
 the barrier, supervisor, and runner contracts and Linux broker RSS sampling but
 not the timed producer/consumer payload loop; only `core-final` was rerun after
 it. Runners are at each run's recorded head; `git_head` is that checkout head,
-not a hash of the prebuilt harness binary, and the cited artifacts predate the
-executable-hash field. New runs record the SHA-256 of the harness and iceoryx2
-binaries in `env.json`. The four-stream run is the serialized
-current-runner rerun; an earlier four-stream attempt was discarded because it
+not a hash of the prebuilt harness binary. `core-final` records both executable
+hashes; the older cited artifacts predate that field and are reported as
+prebuilt. The four-stream run is the serialized rerun at `0b5e499`, before the
+final hardening; an earlier four-stream attempt was discarded because it
 overlapped other benchmarks on the same host. These are still macOS pilot
 results, and a pinned-Linux run is required before publication.
 
