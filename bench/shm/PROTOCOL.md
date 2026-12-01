@@ -38,6 +38,10 @@ Comparators: iceoryx2 0.10.1 (1P1C only), Redis 7.4.5 (`LPUSH`/`BRPOP`,
   and placement string are recorded.
 - Each sample is a fresh set of processes and a fresh channel/broker list.
 
+A separate `large_object_bench` measures streamed logical objects (4/8 GiB
+opt-in) and is documented in [`README.md`](README.md). It is not part of this
+preregistered small-message matrix.
+
 ## Samples and decision rule
 
 - Final gate: at least 7 warmup and 30 measured paired runs per endpoint,

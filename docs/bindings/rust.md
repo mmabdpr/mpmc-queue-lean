@@ -205,9 +205,9 @@ Fixed-size slots are not a general allocator.
 
 ## Examples
 
-Five Bazel examples under `examples/rust/`: `01_job_queue`, `02_worker_pool`,
-`03_ping_pong`, `04_zero_copy`, and `05_backpressure`. Run one with
-`bazel run //examples/rust:01_job_queue`. Examples 03–05 use system shared
+Six Bazel examples under `examples/rust/`: `01_job_queue`, `02_worker_pool`,
+`03_ping_pong`, `04_zero_copy`, `05_backpressure`, and `06_large_object`. Run one with
+`bazel run //examples/rust:01_job_queue`. Examples 03–06 use system shared
 memory and are `no-sandbox`.
 
 ## Verification boundary

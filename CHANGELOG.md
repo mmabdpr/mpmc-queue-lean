@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Restructure the repository around `bindings/{c,cpp,rust,csharp}`, replace
-  the CMake build with Bazel, add five runnable examples per language, and
+  the CMake build with Bazel, add six runnable examples per language, and
   rewrite the usage/API documentation as a structured set of concepts,
   bindings, operations, and design pages. Cargo and `dotnet pack` remain the
   crates.io/NuGet packaging paths; Lake remains the proof build. The C# test
@@ -69,6 +69,13 @@
   two-process fork/attach, geometry/limits, Rust single-process and
   multi-process exactly-once tests, and the IPC atomics audit
   (`tools/check_shm_atomics.sh`).
+- Add streamed large-object examples in C, C++, Rust, and C# for logical
+  4 GiB/8 GiB arrays and custom 32-byte records over a dedicated channel.
+  The wire format uses a 64-byte header, checked chunk geometry, and a
+  cumulative word-wise FNV-1a-style hash; the default 64 MiB run is CI-sized, and 4/8 GiB
+  runs are opt-in. Add `bench/shm/large_object_bench.cpp` and
+  `tools/bench_large_objects.sh` for chunk/object-size throughput, tail
+  latency, copy-vs-zero-copy, and peak RSS measurements.
 - Add the multi-process shared-memory benchmark harness
   (`bench/shm/shm_bench.cpp`) and a clean-commit descriptive comparison in
   `docs/operations/benchmark.md`. It is not a preregistered statistical verdict; the

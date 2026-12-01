@@ -28,6 +28,29 @@ latency/throughput matrix. The protocol and fairness rules are in
 iceoryx2 comparators are built when their local dependencies are available;
 they are not part of the proof or test surface.
 
+## Large-object streaming
+
+```sh
+tools/bench_large_objects.sh
+LARGE=1 tools/bench_large_objects.sh
+```
+
+The default matrix covers 64 MiB, 256 MiB, and 1 GiB with 1 MiB, 4 MiB, and
+16 MiB chunks and a two-slot ring. `LARGE=1` adds 4 GiB and 8 GiB rows. The transfer is generated
+and verified incrementally; the channel mapping is the ring plus alignment and
+queue metadata, not the logical object size.
+The benchmark reports GiB/s, per-chunk end-to-end latency (including fill,
+backpressure, and verification), and peak RSS. It measures generation plus
+transport plus verification, not a serializer comparison. `--verify none`
+still generates and validates the header, but omits the cumulative wire hash
+and payload check. See [`bench/shm/large_object_bench.cpp`](../../bench/shm/large_object_bench.cpp)
+and the [wire format](../../examples/large_object/README.md). The reported
+ring is `slots` times the slot stride plus queue headers and guards, not the
+logical object size. `peak_rss` is the process high-water mark across warmup
+and repetitions and includes touched shared-memory pages. Latency is sampled
+from at most the first 100,000 chunks per repetition; when the object has more than 4096 chunks and
+`slots` is at least 4096, latency sampling is omitted.
+
 ## C# lease cost
 
 ```sh

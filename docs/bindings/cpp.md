@@ -219,14 +219,15 @@ the queue unusable; that behavior is tested, not proved.
 
 ## Examples
 
-Five C++ examples are Bazel `cc_test` targets:
+Six C++ examples are Bazel `cc_test` targets:
 
 ```sh
 bazel test -c opt //examples/cpp/... --test_output=errors
 ```
 
-See `01_job_queue` for the queue, `03_ping_pong` for two-process channels, and
-`04_zero_copy` for `send_with`. Shared-memory examples are tagged `no-sandbox`.
+See `01_job_queue` for the queue, `03_ping_pong` for two-process channels,
+`04_zero_copy` for `send_with`, and `06_large_object` for a streamed
+4/8 GiB object. Shared-memory examples are tagged `no-sandbox`.
 
 ## Verification boundary
 

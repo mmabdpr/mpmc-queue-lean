@@ -57,7 +57,7 @@ atomic, and package details.
 - [Bindings](docs/bindings/index.md): [C](docs/bindings/c.md),
   [C++](docs/bindings/cpp.md), [Rust](docs/bindings/rust.md),
   [C#](docs/bindings/csharp.md)
-- [Examples](examples/): five runnable scenarios per language
+- [Examples](examples/): six runnable scenarios per language
 - [Operations](docs/operations/build.md): build, test, benchmark, verify, release
 - [Design](docs/design/proof.md): algorithm, proof, shared-memory, C# design
 

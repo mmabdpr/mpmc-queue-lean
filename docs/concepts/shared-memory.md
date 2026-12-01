@@ -79,6 +79,23 @@ child may close the inherited handle and connect again.
 All peers must use the same name, geometry, kernel ABI, and atomic backend.
 Different geometry or identity is a mismatch, not a reinterpretation.
 
+## Large objects
+
+One message fits in one slot, so the payload limit is 1 GiB. For a 4 GiB or
+8 GiB object, stream chunks over a channel dedicated to one producer and one
+consumer. The channel holds only the ring; the object is generated or written
+to a sink incrementally. Peers must agree on the chunk capacity, total size,
+kind, and stream id out of band; the header does not carry the chunk capacity.
+A multi-producer stream needs either one channel per transfer or an
+offset-addressed destination with its own completion protocol; do not assume
+that chunks from different producers arrive together. The mapping includes
+alignment, queue headers, and guards, so budget above `slots * slot_size`;
+many Linux `/dev/shm` mounts default to 64 MiB.
+
+The C, C++, Rust, and C# examples use the same versioned wire format:
+[large-object stream](../../examples/large_object/README.md). That protocol is
+an application pattern, not part of the channel ABI.
+
 ## Verification
 
 Lean checks the layout arithmetic and an abstract slot-ownership/FIFO model

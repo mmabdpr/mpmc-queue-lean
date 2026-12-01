@@ -31,6 +31,36 @@ cc_binary(
 )
 
 cc_binary(
+    name = "large_object_bench",
+    srcs = [
+        "shm/bench_common.h",
+        "shm/large_object_bench.cpp",
+    ],
+    copts = COPTS + ["-O3"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_test(
+    name = "large_object_bench_smoke",
+    srcs = [
+        "shm/bench_common.h",
+        "shm/large_object_bench.cpp",
+    ],
+    args = [
+        "--bytes", "8M",
+        "--chunk", "1M",
+        "--slots", "2",
+        "--reps", "1",
+        "--warmup", "0",
+        "--verify", "full",
+    ],
+    copts = COPTS + ["-O3"],
+    size = "small",
+    tags = ["no-sandbox"],
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_binary(
     name = "kernel_bench",
     srcs = [
         "shm/bench_common.h",

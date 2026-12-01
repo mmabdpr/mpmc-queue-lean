@@ -56,6 +56,31 @@ Results, logs, commands, manifest, and summary land under
 `.bench/deps/`; NATS is unpacked there. Broker sockets are unique per run and
 loopback-only.
 
+## Large-object stream
+
+`large_object_bench` streams a logical object through one producer/consumer
+channel using the wire format in
+[`examples/large_object/README.md`](../../examples/large_object/README.md).
+The channel never holds the whole object.
+
+```sh
+bazel run -c opt //bench:large_object_bench -- \
+  --bytes 4G --chunk 4M --slots 2 --reps 3 --warmup 1 \
+  --api zero --verify full --kind records
+LARGE=1 tools/bench_large_objects.sh
+```
+
+`--api copy` measures copy-in send instead of reservation/publish.
+`--verify full` checks every payload byte; `--verify checksum` checks the
+cumulative hash; `--verify none` omits both the hash and payload check. The
+4/8 GiB rows are opt-in because they move real data; ordinary CI uses 64 MiB
+examples only.
+
+`peak_rss` is the process high-water mark across warmup and repetitions and
+includes touched shared-memory pages. Latency is sampled from at most the
+first 100,000 chunks per repetition; sampling is omitted when the object has
+more than 4096 chunks and `slots` is at least 4096.
+
 ## Comparators
 
 - `bench/comparators/iceoryx2/`: Rust, `iceoryx2 = "=0.10.1"`, loan API,
