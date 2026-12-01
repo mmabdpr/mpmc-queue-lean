@@ -357,9 +357,28 @@ jobs:
         run: bazel test -c opt //examples/csharp/... --test_output=errors
 
       - name: Production package smoke
-        if: matrix.package
+        if: matrix.name == 'Linux x64'
         env:
           MPMC_BAZEL_ARGS: ${{ matrix.arch_flags != '' && format('--copt={0}', matrix.arch_flags) || '' }}
+        run: tools/package_smoke.sh
+
+  csharp_arm64_package:
+    name: C# Linux arm64 LSE package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: .NET SDK 11
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: ./.github/actions/install-bazelisk
+
+      - name: Production package smoke
         run: tools/package_smoke.sh
 
   sanitizers:
