@@ -330,16 +330,16 @@ this host. These are development-host pilot numbers, not a published claim.
 
 | Adapter | 64 MiB | 256 MiB | 1 GiB | 4 GiB* | 8 GiB* |
 |---|---:|---:|---:|---:|---:|
-| mpmc | 3.47 | 3.63 | 3.66 | 3.66 | 3.65 |
-| iceoryx2 | 3.70 | 3.89 | 3.94 | 3.92 | 3.93 |
-| NATS | 2.18 | 2.29 | 2.35 | 2.36 | 2.34 |
+| mpmc | 3.40 | 3.63 | 3.66 | 3.66 | 3.65 |
+| iceoryx2 | 3.71 | 3.90 | 3.94 | 3.92 | 3.93 |
+| NATS | 2.20 | 2.32 | 2.35 | 2.36 | 2.34 |
 | Redis | 0.054 | 0.054 | 0.054 | 0.053 | 0.054 |
 
 `*` 4/8 GiB rows are one manual repetition each, not a headline median. All
 rows completed with bounded client RSS (mpmc about 69 MiB, iceoryx2 about
 36 MiB, Redis/NATS about 9 MiB); no object-sized allocation was made.
 
-Transport track, same 4 MiB chunks: mpmc 8.6 GiB/s, iceoryx2 9.4-9.6 GiB/s,
+Transport track, same 4 MiB chunks: mpmc 8.5-8.7 GiB/s, iceoryx2 9.3-9.6 GiB/s,
 NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis is broker/round-trip bound in this
 configuration; its object and transport rows are nearly identical.
 
@@ -355,9 +355,9 @@ iceoryx2 3.99/3.88 GiB/s, Redis 0.052/0.053 GiB/s. NATS 8 MiB chunks reached
 32 MiB `max_payload` configuration. A 16 MiB chunk does not fit the default
 16 MiB limit.
 
-Server cost for the 64 MiB/4 MiB object row: Redis 57.8 ms CPU and 27.3 MiB
-RSS; NATS 1.8 ms CPU and 31.7 MiB RSS. Server CPU/RSS are reported separately
-from client CPU/RSS.
+Server cost for the 64 MiB/4 MiB object row (median of 5): Redis 55.6 ms CPU
+and 27.8 MiB RSS; NATS 1.5 ms CPU and 35.5 MiB RSS. Server CPU/RSS are reported
+separately from client CPU/RSS.
 
 ## Claims boundary
 
