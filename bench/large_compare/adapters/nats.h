@@ -924,7 +924,14 @@ private:
     std::uint8_t crlf[2];
     const int result =
         reader.read_exact(crlf, sizeof(crlf), deadline_ns, error);
-    return result == 1 && crlf[0] == '\r' && crlf[1] == '\n';
+    if (result != 1) {
+      return false;
+    }
+    if (crlf[0] != '\r' || crlf[1] != '\n') {
+      error = "NATS protocol: expected CRLF";
+      return false;
+    }
+    return true;
   }
 
   options opts_;

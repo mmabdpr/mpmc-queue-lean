@@ -9,7 +9,10 @@ matches `m[0-9a-f]+`, derives the POSIX shm name `/<key>`, and removes both
 sidecars only when the shm object is absent (ENOENT).
 
 Safety rules:
-  * Dry-run by default; `--apply` performs the unlink.
+  * Dry-run by default; `--apply` requires explicit `--key`/`--keys-file` and
+    performs the unlink. A global apply is refused because a POSIX shm name is
+    namespace-local and an absent name in this namespace is not proof that
+    another mount sharing the anchor has no live object.
   * Never unlink a sidecar whose shm object still exists.
   * Never unlink a sidecar that is still locked by a live channel. The C
     library holds `.live` EX while creating and `.live` SH for the lifetime of
@@ -31,6 +34,7 @@ import errno
 import fcntl
 import os
 import platform
+import pwd
 import re
 import stat
 import sys
@@ -40,10 +44,17 @@ KEY_RE = re.compile(r"^m[0-9a-f]+$")
 
 
 def default_anchor_dir() -> Path:
+    # The C library resolves the anchor from the effective user, not from
+    # $HOME. Use the same passwd entry so a root/sudo environment cannot point
+    # the cleaner at a different user's sidecars.
+    try:
+        home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    except (KeyError, OSError):
+        home = Path.home()
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "mpmc"
+        return home / "Library" / "Application Support" / "mpmc"
     if sys.platform.startswith("linux"):
-        return Path.home() / ".mpmc"
+        return home / ".mpmc"
     raise SystemExit(
         "unsupported platform: use --anchor-dir to name the production anchor"
     )
@@ -185,9 +196,45 @@ def main() -> int:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="unlink orphan pairs (default is a dry run)",
+        help="unlink orphan pairs (default is a dry run; requires --key)",
+    )
+    parser.add_argument(
+        "--key",
+        action="append",
+        default=[],
+        metavar="m...",
+        help="inspect one explicit sidecar key; repeatable",
+    )
+    parser.add_argument(
+        "--keys-file",
+        type=Path,
+        default=None,
+        help="read explicit sidecar keys, one per line",
     )
     args = parser.parse_args()
+
+    requested_keys = set(args.key)
+    if args.keys_file is not None:
+        try:
+            requested_keys.update(
+                line.strip()
+                for line in args.keys_file.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            )
+        except OSError as error:
+            print(f"error: cannot read {args.keys_file}: {error}", file=sys.stderr)
+            return 1
+    if args.apply and not requested_keys:
+        print(
+            "error: refusing a global --apply; name the sidecar keys with "
+            "--key or --keys-file",
+            file=sys.stderr,
+        )
+        return 1
+    for key in requested_keys:
+        if not KEY_RE.fullmatch(key):
+            print(f"error: invalid sidecar key: {key}", file=sys.stderr)
+            return 1
 
     anchor = args.anchor_dir if args.anchor_dir is not None else default_anchor_dir()
     anchor = anchor.expanduser()
@@ -214,6 +261,15 @@ def main() -> int:
                 ignored += 1
             continue
         keys.add(match.group(1))
+    if requested_keys:
+        missing = sorted(requested_keys - keys)
+        if missing:
+            print(
+                "error: sidecar key not found: " + ", ".join(missing),
+                file=sys.stderr,
+            )
+            return 1
+        keys = requested_keys
 
     shm_open = load_shm_open()
     if shm_open is None:

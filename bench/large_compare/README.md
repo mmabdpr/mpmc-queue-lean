@@ -111,8 +111,10 @@ It measures scaling of dedicated channels/services/queues, not competing
 consumption. iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC. The
 runner's `--streams 4` mode starts four one-rep processes behind a shared
 barrier and derives the aggregate from `max(finished_ns) - min(started_ns)`; a
-failed stream fails the cell. No clean four-stream result is archived yet, so
-this page does not report a four-stream makespan.
+failed stream fails the cell. `barrier_go_ns` and `start_skew_ns` are recorded
+so the release boundary and local start spread are visible. Broker CPU/RSS are
+sampled per stream after go; the intervals overlap, so they are not summed into
+the aggregate and are not a cell-level broker cost.
 
 A separate 4P4C competing-consumer pilot is deferred and outside this matrix.
 It would be limited to mpmc, Redis, and NATS, with one object per stream, four
@@ -180,9 +182,11 @@ on timeout.
 - **Record server cost.** Redis/NATS broker CPU and RSS are part of the
   result, not hidden from the client measurement. Adapter endpoint
   configuration is recorded in each row. The runner records broker versions,
-  advertised limits, effective socket buffers, and Redis `used_memory_peak`
-  in `env.json` when the endpoints are reachable; an unavailable value is
-  `N/A`, never zero.
+  advertised NATS payload limits, effective socket buffers, and Redis
+  `used_memory_peak` before and after the matrix in `env.json` when the
+  endpoints are reachable; an unavailable value is `N/A`, never zero. NATS
+  `max_pending` is operator-configured and not advertised, so it is recorded
+  as unavailable.
 - **No silent drops.** iceoryx2 history/overflow off; NATS slow-consumer
   failures reported; Redis list bounded; every run must end with all required
   chunks validated exactly once.
@@ -197,9 +201,10 @@ on timeout.
   unavoidable kernel socket copy is counted.
 - **Payload-bound interpretation.** The Object track includes generation,
   hashing, and full validation; the transport send call is a small fraction of
-  its time at 4 MiB chunks. With `--prezero`, the matched zero is part of the
-  producer fill, not the send label. Do not rank transports from Object-track
-  differences smaller than the reported fill/validation uncertainty. The
+  its time at 4 MiB chunks. With `--prezero`, the matched zero runs before the
+  fill timer and is included in the send label, not the fill label. Do not rank
+  transports from Object-track differences smaller than the reported
+  fill/validation uncertainty. The
   Transport track includes transport plus the payload write/touch and
   generator, so it is not a queue-only comparison; fill time is reported per
   row. A common prefilled-template copy control is not implemented; the
@@ -261,8 +266,10 @@ runner records skips when an endpoint is absent. Explicit `--redis-data-key`,
 `--redis-ack-key`, `--nats-subject`, `--nats-ack-subject`, `--iceoryx-service`,
 and `--iceoryx-ack-service` values are prefixes; the attempt nonce is appended.
 Redis must use `maxmemory-policy noeviction` with `maxmemory` above the window.
-NATS must advertise `max_payload >= chunk + 64` and `max_pending` above the
-admitted window. iceoryx2 is built by the runner.
+NATS must advertise `max_payload >= chunk + 64`; `max_pending` is an
+operator-configured server limit that NATS does not advertise, so the runner
+records it as unavailable and cannot verify the admitted window. iceoryx2 is
+built by the runner.
 
 ## Adapters
 
@@ -314,9 +321,11 @@ accounting, and result schema.
   chunks and 32 MiB for the 16 MiB chunk; stock NATS is 1 MiB. Label the
   raised limit in every row.
 - Set `max_pending` above admitted data plus framing headroom, not just
-  `W * (chunk + 64)`. Service publisher `PING` and `-ERR` messages during long
-  runs; treat any slow-consumer disconnect or drop as a failed run. Record
-  server CPU/RSS and the advertised payload/pending limits.
+  `W * (chunk + 64)`. NATS does not advertise `max_pending`; the adapter checks
+  the advertised payload limit and one PUB frame, and the operator-configured
+  pending limit remains unverified. Service publisher `PING` and `-ERR`
+  messages during long runs; treat any slow-consumer disconnect or drop as a
+  failed run. Record server CPU/RSS and the advertised payload limit.
 
 ## Metrics
 
@@ -331,9 +340,11 @@ Per run, emit raw JSONL plus a summary:
 - Send-call, validation, and checksum time.
 - Producer and consumer total CPU time.
 - Not yet implemented: credit-stall count/time, steady-state chunk GiB/s,
-  per-GiB CPU time, user/system CPU split, server version, `maxmemory`, and
-  `used_memory_peak` recording, the 4P4C competing pilot, and targeted
-  iceoryx2 dead-node cleanup after a SIGKILL.
+  per-GiB CPU time, user/system CPU split, the 4P4C competing pilot, and
+  targeted iceoryx2 dead-node cleanup after a SIGKILL. Broker versions,
+  Redis `maxmemory`/`used_memory_peak`, advertised NATS limits, and effective
+  socket buffers are recorded in `env.json`; Redis memory is sampled before and
+  after the matrix, and an unavailable value is `N/A`.
 - Peak RSS for each client and each broker; report them separately.
 - Failure count and reason; a failed run is never replaced or silently
   retried.
@@ -344,12 +355,14 @@ Per run, emit raw JSONL plus a summary:
 - Per-row `pass`/`fail`/`skip` with a reason and unique run id. Preserve raw
   rows and logs for failures.
 
-**Performance criterion.** A material difference requires a paired median of
-at least 2% and a 95% confidence interval excluding zero; otherwise report no
-material difference. The summarizer emits paired deltas and ratios in
-`paired.csv` and the paired section of `summary.md` when geometry keys match;
-the interval needs at least 11 paired runs, so smaller samples are provisional.
-Unpaired per-adapter medians are descriptive, not material-difference evidence.
+**Performance criterion.** A material difference requires a paired median
+relative effect of at least 2% and a 95% confidence interval of the paired
+percentages excluding zero; otherwise report no material difference. The
+summarizer emits paired deltas, ratios, percentages, and intervals in
+`paired.csv` and the paired section of `summary.md` when geometry and payload
+seeds match; the interval needs at least 11 paired runs, so smaller samples are
+provisional. Unpaired per-adapter medians are descriptive, not
+material-difference evidence.
 
 Warmup: each worker first runs a small endpoint pre-touch transfer of
 `2 * ring slots` chunks on the same endpoint. It is setup, not a result row. A
@@ -373,7 +386,7 @@ otherwise label the result provisional.
 `bench/large_compare` produces:
 
 ```text
-<UTC timestamp>/
+<UTC timestamp>-<pid>/
   env.json
   manifest.txt
   commands.txt
@@ -421,9 +434,11 @@ gitignored and never committed.
 Each attempt uses a unique channel name. The library unlinks the POSIX shm
 object when a channel is retired, but it leaves the per-channel `.live` and
 `.lock` sidecars. Offline cleanup is `tools/clean_shm_sidecars.py`: it is a dry
-run by default, `--apply` removes only sidecars whose POSIX object is absent,
-and it refuses an active holder's sidecar. The runner's `--cleanup-sidecars`
-invokes it after the summary. Never unlink a sidecar for an active channel.
+run by default; `--apply` requires explicit `--key`/`--keys-file` values and
+removes only those sidecars whose POSIX object is absent, and it refuses an
+active holder's sidecar. The runner's `--cleanup-sidecars` runs a dry-run audit
+after the summary; it does not perform a global delete. Never unlink a sidecar
+for an active channel.
 
 ## Pilot correction (2026-12-01)
 
@@ -539,9 +554,9 @@ corrected medians establish neither an mpmc raw-throughput lead nor
 equivalence: in the six headline document 1P1C Transport rows iceoryx2's median
 is ahead by roughly 1-4%, but the track includes different generators and a
 full-chunk zero, and no paired interval is available. The broader sensitivity
-rows have mixed sign. mpmc's differentiators are bounded MPMC (iceoryx2 has no
-competing-consumer mode), the safe Rust API and C/C++/C# bindings, the
-verification story, and no broker, not raw speed.
+rows have mixed sign. mpmc's differentiators are bounded MPMC with competing
+consumers (iceoryx2 has no competing-consumer mode), the verification story,
+and no broker, not raw speed.
 
 ## Claims boundary
 

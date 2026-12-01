@@ -15,11 +15,13 @@ pooled. Four-stream component rows are excluded from the 1P1C table; aggregate
 rows are summarized separately with their makespan.
 
 Paired mpmc-vs-iceoryx2 statistics use matching 1P1C
-kind/track/geometry/window/prezero/rep cells. Physical ring slots are
-adapter-specific (mpmc uses max(2, nextpow2(window + 1)); iceoryx2 may reserve
-a different count) and are reported per adapter, never used to split a pair.
-Rows with different prezero modes are not paired. A bootstrap 95% confidence
-interval of the median delta is reported only with n >= 11 and a fixed seed.
+kind/track/geometry/window/prezero/rep cells with the same deterministic
+stream id. Physical ring slots are adapter-specific (mpmc uses
+max(2, nextpow2(window + 1)); iceoryx2 may reserve a different count) and are
+reported per adapter, never used to split a pair. Rows with different prezero
+modes or effective configurations are not pooled. Bootstrap 95% intervals of
+the paired delta and paired percentage are reported only with n >= 11 and a
+fixed seed.
 """
 
 from __future__ import annotations
@@ -46,6 +48,8 @@ VOLATILE_CONFIG_KEYS = {
     "ack",
     "subject",
     "ack_subject",
+    "service",
+    "ack_service",
     "client_id",
     "data_client_id",
     "ack_client_id",
@@ -90,6 +94,9 @@ AGGREGATE_FIELDS = [
     "track",
     "bytes",
     "per_stream_bytes",
+    "per_stream_chunks",
+    "per_stream_window",
+    "per_stream_slots",
     "chunk",
     "chunks",
     "window",
@@ -116,6 +123,7 @@ COMPONENT_FIELDS = [
     "slots",
     "prezero",
     "streams",
+    "stream_index",
     "reps",
     "fails",
     "median_ms",
@@ -145,6 +153,8 @@ PAIRED_FIELDS = [
     "median_delta_percent",
     "ci_low_ms",
     "ci_high_ms",
+    "ci_low_percent",
+    "ci_high_percent",
     "material",
     "reason",
 ]
@@ -207,6 +217,7 @@ def group_key(row: dict) -> tuple:
         bool(row.get("aggregate", False)),
         bool(row.get("component", False)),
         config_signature(row),
+        row.get("stream_index", 0),
     )
 
 
@@ -250,6 +261,7 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
         "prezero": key[7],
         "streams": key[8],
         "aggregate": key[9],
+        "stream_index": key[12],
         "reps": len(passes),
         "fails": fails,
         "median_ms": median_ns / 1e6 if median_ns else None,
@@ -424,6 +436,10 @@ def pair_rows(rows: list[dict]) -> list[dict]:
         if (bool(mpmc.get("prezero", False))
                 != bool(iceoryx.get("prezero", False))):
             continue
+        # A pair is only comparable when both adapters received the same
+        # deterministic payload stream.
+        if mpmc.get("stream_id") != iceoryx.get("stream_id"):
+            continue
         mpmc_ms = float(mpmc["completion_ns"]) / 1e6
         iceoryx_ms = float(iceoryx["completion_ns"]) / 1e6
         if mpmc_ms <= 0 or iceoryx_ms <= 0:
@@ -441,8 +457,11 @@ def pair_rows(rows: list[dict]) -> list[dict]:
                 "slots_iceoryx2": iceoryx.get("slots", 0),
                 "prezero_mpmc": bool(mpmc.get("prezero", False)),
                 "prezero_iceoryx2": bool(iceoryx.get("prezero", False)),
+                "config_mpmc": config_signature(mpmc),
+                "config_iceoryx2": config_signature(iceoryx),
                 "delta_ms": mpmc_ms - iceoryx_ms,
                 "ratio": mpmc_ms / iceoryx_ms,
+                "percent": (mpmc_ms - iceoryx_ms) / iceoryx_ms * 100.0,
                 "mpmc_ms": mpmc_ms,
                 "iceoryx_ms": iceoryx_ms,
             }
@@ -476,6 +495,8 @@ def paired_summary(pairs: list[dict]) -> list[dict]:
                 pair["chunk"],
                 pair["window"],
                 pair["prezero"],
+                pair["config_mpmc"],
+                pair["config_iceoryx2"],
             ),
             [],
         ).append(pair)
@@ -483,31 +504,30 @@ def paired_summary(pairs: list[dict]) -> list[dict]:
     for key, members in sorted(groups.items(), key=lambda item: str(item[0])):
         deltas = [member["delta_ms"] for member in members]
         ratios = [member["ratio"] for member in members]
+        percents = [member["percent"] for member in members]
         n = len(members)
         median_delta = median(deltas)
-        median_iceoryx = median([member["iceoryx_ms"] for member in members])
-        median_percent = (
-            (median_delta / median_iceoryx * 100.0)
-            if median_delta is not None and median_iceoryx
-            else None
-        )
-        interval = bootstrap_ci(deltas)
-        ci_low = interval[0] if interval else None
-        ci_high = interval[1] if interval else None
+        median_percent = median(percents)
+        delta_interval = bootstrap_ci(deltas)
+        percent_interval = bootstrap_ci(percents)
+        ci_low = delta_interval[0] if delta_interval else None
+        ci_high = delta_interval[1] if delta_interval else None
+        ci_low_percent = percent_interval[0] if percent_interval else None
+        ci_high_percent = percent_interval[1] if percent_interval else None
         material = "no"
         if n < 11:
             reason = "n<11: no bootstrap CI"
-        elif interval is None:
+        elif percent_interval is None:
             reason = "no bootstrap CI"
-        elif ci_low is not None and ci_high is not None and (
-            ci_low <= 0.0 <= ci_high
+        elif ci_low_percent is not None and ci_high_percent is not None and (
+            ci_low_percent <= 0.0 <= ci_high_percent
         ):
-            reason = "95% CI of the median delta includes zero"
+            reason = "95% CI of the paired percentage includes zero"
         elif median_percent is None or abs(median_percent) < 2.0:
-            reason = "median difference is below the 2% materiality threshold"
+            reason = "median paired percentage is below the 2% threshold"
         else:
             material = "yes"
-            reason = "median >=2% and 95% CI excludes zero"
+            reason = "median paired percentage >=2% and 95% CI excludes zero"
         prezero_mpmc = members[0]["prezero_mpmc"]
         prezero_iceoryx = members[0]["prezero_iceoryx2"]
         if any(member["prezero_mpmc"] != prezero_mpmc
@@ -543,6 +563,8 @@ def paired_summary(pairs: list[dict]) -> list[dict]:
                 "median_delta_percent": median_percent,
                 "ci_low_ms": ci_low,
                 "ci_high_ms": ci_high,
+                "ci_low_percent": ci_low_percent,
+                "ci_high_percent": ci_high_percent,
                 "material": material,
                 "reason": reason,
             }
@@ -690,7 +712,9 @@ def write_markdown(
             "Each row is four independent 1P1C streams started behind one "
             "barrier. `makespan_ms = max(finished_ns) - min(started_ns)`; "
             "`bytes` is four objects and `aggregate_gib_s` uses that "
-            "makespan. Component rows below are not a ranking.\n\n"
+            "makespan. `chunks`, `window`, and `slots` are per stream; "
+            "`per_stream_*` repeats them explicitly. Component rows below are "
+            "grouped by `stream_index` and are not a ranking.\n\n"
         )
         if aggregate:
             markdown_table(
@@ -710,8 +734,8 @@ def write_markdown(
                 handle,
                 [
                     "adapter", "kind", "track", "bytes", "chunk", "window",
-                    "slots", "streams", "reps", "fails", "median_ms", "gib_s",
-                    "config",
+                    "slots", "streams", "stream_index", "reps", "fails",
+                    "median_ms", "gib_s", "config",
                 ],
                 component,
             )
@@ -721,13 +745,14 @@ def write_markdown(
         handle.write(
             "Delta is `mpmc_ms - iceoryx2_ms` (negative means mpmc finished "
             "sooner); ratio is `mpmc_ms / iceoryx2_ms` (below 1 means mpmc "
-            "faster). Pairs match kind/track/bytes/chunk/window/prezero/rep; "
-            "physical ring slots are adapter-specific and are reported "
-            "separately, never used to split a comparable cell. A bootstrap "
-            "95% interval of the median delta is shown only with n >= 11 and "
-            "a fixed seed. `material` is `yes` only when the median differs "
-            "by at least 2% and the interval excludes zero; otherwise the row "
-            "is provisional, not material.\n\n"
+            "faster); percent is the per-pair relative effect. Pairs match "
+            "kind/track/bytes/chunk/window/prezero/rep and stream id; physical "
+            "ring slots are adapter-specific and are reported separately, "
+            "never used to split a comparable cell. Bootstrap 95% intervals "
+            "of the paired delta and paired percentage are shown only with "
+            "n >= 11 and a fixed seed. `material` is `yes` only when the "
+            "median paired percentage is at least 2% and its interval excludes "
+            "zero; otherwise the row is provisional, not material.\n\n"
         )
         if paired:
             markdown_table(
@@ -736,7 +761,8 @@ def write_markdown(
                     "kind", "track", "bytes", "chunk", "window",
                     "slots_mpmc", "slots_iceoryx2", "n", "median_delta_ms",
                     "median_ratio", "median_delta_percent", "ci_low_ms",
-                    "ci_high_ms", "material", "reason",
+                    "ci_high_ms", "ci_low_percent", "ci_high_percent",
+                    "material", "reason",
                 ],
                 paired,
             )
@@ -806,7 +832,11 @@ def summarizer_selftest() -> int:
                 "warmup": False,
                 "status": "pass",
                 "completion_ns": int(ms * 1e6),
-                "config": {"adapter_specific": adapter},
+                "config": {
+                    "adapter_specific": adapter,
+                    "service": f"service-{rep}",
+                    "ack_service": f"ack-service-{rep}",
+                },
             }
         )
 
@@ -834,7 +864,9 @@ def summarizer_selftest() -> int:
     if group["prezero_mpmc"] is not False:
         print("selftest: paired group mixed prezero modes", file=sys.stderr)
         return 1
-    if group["ci_low_ms"] is None or group["ci_high_ms"] is None:
+    if (group["ci_low_ms"] is None or group["ci_high_ms"] is None
+            or group["ci_low_percent"] is None
+            or group["ci_high_percent"] is None):
         print("selftest: n=12 did not produce a bootstrap CI", file=sys.stderr)
         return 1
     print(

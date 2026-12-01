@@ -12,10 +12,12 @@ are ordinary processes; there is no broker, daemon, socket, or helper thread.
   directly into a reserved slot.
 - Messages are delivered in publication order. A slow producer cannot block
   the queue head.
-- A crash can lose an in-flight message or strand all slots in a generation.
-  `remove` is the cleanup path; there is no online reclamation while a peer is
-  live. Under the peer contract a crash should not corrupt queue cells or leave
-  the queue unusable; that behavior is tested and audited, not proved.
+- A crash can lose an in-flight message or exhaust every slot in a generation,
+  making that generation unavailable. `remove` is the cleanup path; there is no
+  online reclamation while a peer is live. Exhaustion is an availability
+  failure, not a structural one: under the peer contract a crash should not
+  corrupt queue cells or metadata. That behavior is tested and audited, not
+  proved.
 
 ## Progress
 

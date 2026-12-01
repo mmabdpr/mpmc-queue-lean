@@ -406,7 +406,13 @@ def read_appended(path: Path, offset: int) -> list[dict]:
         try:
             rows.append(json.loads(line))
         except json.JSONDecodeError as error:
-            raise SystemExit(f"{path}: appended line {number}: {error}") from error
+            # A killed stream can leave a torn trailing line. Preserve the
+            # parsed rows, report the damage, and let plan reconciliation fail
+            # the cell instead of aborting the whole matrix.
+            print(
+                f"warning: {path}: appended line {number}: {error}",
+                file=sys.stderr,
+            )
     return rows
 
 
@@ -548,7 +554,7 @@ def terminate_group(processes: list[subprocess.Popen]) -> None:
                 os.killpg(process.pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
                 pass
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         if all(process.poll() is not None for process in processes):
             break
@@ -623,6 +629,7 @@ def aggregate_row(
     rows: list[dict],
     warmup: bool,
     failure: str,
+    go_ns: int = 0,
 ) -> dict:
     chunks = (bytes_ + chunk - 1) // chunk
     window = credit_window(chunks)
@@ -645,6 +652,7 @@ def aggregate_row(
     finished = 0
     makespan = 0
     barrier_wait = 0
+    start_skew = 0
     if pass_:
         starts = [int(row.get("started_ns", 0)) for row in rows]
         finishes = [int(row.get("finished_ns", 0)) for row in rows]
@@ -658,6 +666,7 @@ def aggregate_row(
             started = min(starts)
             finished = max(finishes)
             makespan = finished - started
+            start_skew = max(starts) - min(starts)
             barrier_wait = max(
                 int(row.get("barrier_wait_ns", 0)) for row in rows
             )
@@ -672,6 +681,10 @@ def aggregate_row(
         "prezero": prezero,
         "bytes": aggregate_bytes,
         "per_stream_bytes": bytes_,
+        "per_stream_chunks": chunks,
+        "per_stream_window": window,
+        "per_stream_slots": slots,
+        "geometry_scope": "chunks/window/slots are per stream; bytes is total",
         "chunk": chunk,
         "chunks": chunks,
         "window": window,
@@ -684,6 +697,8 @@ def aggregate_row(
         "completion_ns": makespan,
         "started_ns": started,
         "finished_ns": finished,
+        "barrier_go_ns": go_ns,
+        "start_skew_ns": start_skew,
         "barrier_wait_ns": barrier_wait,
         "gib_s": (
             aggregate_bytes / (makespan * 1e-9 * (1 << 30))
@@ -755,6 +770,7 @@ def run_four_stream_attempt(
         if path.exists():
             path.unlink()
     failure = ""
+    go_ns = 0
     try:
         for index in range(4):
             artifact_dir = attempt_dir / f"stream{index}"
@@ -813,7 +829,13 @@ def run_four_stream_attempt(
                 break
             time.sleep(0.005)
         if not exited and not failure:
-            barrier_set(mapping, BARRIER_OFF_GO, 1)
+            # Abort wins over go; the harness also checks abort before go.
+            if barrier_value(mapping, BARRIER_OFF_ABORT, "<Q") != 0:
+                failure = "a stream aborted before the start barrier"
+            else:
+                barrier_set(mapping, BARRIER_OFF_GO, 1)
+                go_ns = time.monotonic_ns()
+        if not failure and not exited:
             deadline = time.monotonic() + (deadline_ms / 1000.0) + 60.0
             while True:
                 failed_streams = [
@@ -876,7 +898,59 @@ def run_four_stream_attempt(
             )
         else:
             row = appended[0]
-            reported_warmup = bool(row.get("warmup"))
+            expected_seed = stream_seed(seed_base, index)
+            expected_chunks = (bytes_ + chunk_bytes - 1) // chunk_bytes
+            raw_problems = []
+            if row.get("stream_index") not in (None, index):
+                raw_problems.append(
+                    f"stream_index={row.get('stream_index')} expected {index}"
+                )
+            if row.get("stream_count") not in (None, 4):
+                raw_problems.append(
+                    f"stream_count={row.get('stream_count')} expected 4"
+                )
+            if (row.get("stream_id") not in (None, seed_hex(expected_seed))):
+                raw_problems.append(
+                    f"stream_id={row.get('stream_id')} expected "
+                    f"{seed_hex(expected_seed)}"
+                )
+            for field, expected in (
+                ("bytes", bytes_),
+                ("chunk", chunk_bytes),
+                ("chunks", expected_chunks),
+                ("kind", kind),
+                ("track", track),
+            ):
+                if row.get(field) not in (None, expected):
+                    raw_problems.append(
+                        f"{field}={row.get(field)} expected {expected}"
+                    )
+            if bool(row.get("warmup")) != warmup:
+                raw_problems.append(
+                    f"warmup={bool(row.get('warmup'))} expected {warmup}"
+                )
+            allowed_status = ("pass", "warmup") if warmup else ("pass",)
+            if row.get("status") not in allowed_status:
+                raw_problems.append(
+                    f"status={row.get('status')} expected {allowed_status}"
+                )
+            try:
+                started_ns = int(row.get("started_ns", 0))
+                finished_ns = int(row.get("finished_ns", 0))
+                barrier_wait_ns = int(row.get("barrier_wait_ns", 0))
+            except (TypeError, ValueError):
+                raw_problems.append("non-integer timing fields")
+            else:
+                if started_ns <= 0 or finished_ns <= started_ns:
+                    raw_problems.append("invalid started/finished timestamps")
+                if barrier_wait_ns < 0:
+                    raw_problems.append("negative barrier_wait_ns")
+            if raw_problems:
+                failure = failure or (
+                    f"stream {index} row contract: " + "; ".join(raw_problems)
+                )
+                row["status"] = "fail"
+                row["error"] = "; ".join(raw_problems)
             row["aggregate"] = False
             row["component"] = True
             row["streams"] = 4
@@ -885,22 +959,6 @@ def run_four_stream_attempt(
             row["rep"] = rep
             row["warmup"] = warmup
             row["label"] = f"{label}-s{index}"
-            if row.get("stream_index") not in (None, index):
-                failure = failure or (
-                    f"stream {index} reported stream_index "
-                    f"{row.get('stream_index')}"
-                )
-            if row.get("stream_count") not in (None, 4):
-                failure = failure or (
-                    f"stream {index} reported stream_count "
-                    f"{row.get('stream_count')}"
-                )
-            if warmup:
-                row["status"] = (
-                    "pass" if row.get("status") in ("pass", "warmup") else "fail"
-                )
-            elif reported_warmup:
-                failure = failure or f"stream {index} wrote a warmup row"
         rows.append(row)
     if not failure:
         failures = [
@@ -924,6 +982,7 @@ def run_four_stream_attempt(
         rows,
         warmup,
         failure,
+        go_ns,
     )
     print(
         f"    aggregate={aggregate['status']} "
@@ -1032,7 +1091,9 @@ def main() -> int:
         help="override the harness binary (advanced/testing)",
     )
     parser.add_argument("--cleanup-sidecars", action="store_true",
-                        help="run tools/clean_shm_sidecars.py --apply afterwards")
+                        help="run a sidecar dry-run audit afterwards; pass "
+                             "explicit --key values to clean_shm_sidecars.py "
+                             "for removal")
     parser.add_argument("--out", type=Path, default=Path(".bench/large-compare"))
     args = parser.parse_args()
 
@@ -1259,6 +1320,15 @@ def main() -> int:
                             if planned is not None:
                                 planned["status"] = "pass" if passed else "fail"
 
+    # Capture broker memory and limits after the matrix as well as before it.
+    # A single pre-run sample cannot show the peak reached by a run.
+    env["broker_after"] = {
+        "redis": redis_environment(args.redis_socket),
+        "nats": nats_environment(args.nats_host, args.nats_port),
+    }
+    (out_dir / "env.json").write_text(
+        json.dumps(env, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     write_plan(plan_path, plan)
     summary_csv = out_dir / "summary.csv"
     summary_md = out_dir / "summary.md"
@@ -1285,7 +1355,6 @@ def main() -> int:
         cleanup_command = [
             sys.executable,
             str(Path(__file__).resolve().parent / "clean_shm_sidecars.py"),
-            "--apply",
         ]
         append_command(commands, cleanup_command)
         cleanup_log = out_dir / "logs" / "cleanup-sidecars.log"

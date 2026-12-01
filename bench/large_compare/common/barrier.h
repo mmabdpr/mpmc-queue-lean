@@ -11,7 +11,7 @@
  *   offset 8  u32 version = 1
  *   offset 12 u32 count
  *   offset 16 u64 ready_mask (one atomic bit per stream)
- *   offset 24 u64 go (0 = waiting, 1 = released)
+ *   offset 24 u64 go (0 = waiting, 1 = released, 2 = aborted)
  *   offset 32 u64 abort (0 = running, 1 = give up)
  *   offset 40..63 reserved
  *
@@ -181,17 +181,20 @@ public:
   }
 
   bool go() const {
-    return valid() && __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0;
+    return valid() &&
+           __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1);
   }
 
   bool aborted() const {
     return valid() &&
-           __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) != 0;
+           (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(2) ||
+            __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) != 0);
   }
 
   void abort() {
     if (valid()) {
       __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
+      __atomic_store_n(&header_->go, UINT64_C(2), __ATOMIC_RELEASE);
     }
   }
 
@@ -209,12 +212,13 @@ public:
     }
     std::uint64_t spins = 0;
     for (;;) {
-      if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) != 0) {
-        return true;
-      }
-      if (__atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) != 0) {
+      if (__atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) != 0 ||
+          __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(2)) {
         error = "aborted by a peer stream";
         return false;
+      }
+      if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1)) {
+        return true;
       }
       if ((spins++ & 0xffu) == 0) {
         if (now_ns() > deadline_ns) {
@@ -376,7 +380,8 @@ public:
   }
 
   void release_go() {
-    if (valid()) {
+    if (valid() &&
+        __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) == 0) {
       __atomic_store_n(&header_->go, UINT64_C(1), __ATOMIC_RELEASE);
     }
   }
@@ -384,6 +389,7 @@ public:
   void abort() {
     if (valid()) {
       __atomic_store_n(&header_->abort, UINT64_C(1), __ATOMIC_RELEASE);
+      __atomic_store_n(&header_->go, UINT64_C(2), __ATOMIC_RELEASE);
     }
   }
 

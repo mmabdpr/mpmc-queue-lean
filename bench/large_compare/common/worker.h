@@ -187,10 +187,12 @@ inline bool run_producer_stream(transport &channel, control_region &control,
         if (measured) {
           result.acked = acked;
         }
+        /* Match the Rust worker: any validated chunk renews the deadline,
+         * whether the poll was blocking or non-blocking. */
+        deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
         if (!blocking) {
           continue;
         }
-        deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
         return true;
       }
       if (!blocking) {

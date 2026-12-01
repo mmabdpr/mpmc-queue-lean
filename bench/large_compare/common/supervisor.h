@@ -462,7 +462,9 @@ public:
       return false;
     }
     if (pid == 0) {
-      (void)::setpgid(0, 0);
+      /* Stay in the supervisor's process group so a runner or terminal
+       * termination reaches the workers too. The supervisor still kills each
+       * child explicitly during normal cleanup. */
       if (spawn_worker_subcommand) {
         ::execl(self_path.c_str(), self_path.c_str(), "worker", "--config",
                 config_paths[index].c_str(), static_cast<char *>(nullptr));
@@ -473,7 +475,6 @@ public:
       ::_exit(127);
     }
     pids[index] = pid;
-    (void)::setpgid(pid, pid);
     return true;
   }
 
@@ -810,8 +811,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
     return false;
   }
 
-  const usage server_before =
-      config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
+  usage server_before;
 
   if (barrier.valid()) {
     const std::uint64_t barrier_ready_ns = now_ns();
@@ -830,7 +830,6 @@ inline bool run_once(const run_config &config, const geometry &geo,
           if ((barrier_polls++ & 0xffu) != 0) {
             return true;
           }
-          ::usleep(100);
           if (g_supervisor_interrupted != 0) {
             poll_error = "interrupted";
             return false;
@@ -866,9 +865,15 @@ inline bool run_once(const run_config &config, const geometry &geo,
     out.started_ns = started_ns;
     out.barrier_wait_ns =
         started_ns >= barrier_ready_ns ? started_ns - barrier_ready_ns : 0;
+    /* Sample the broker after go, so one stream's warmup or barrier wait is
+     * not charged to another stream's measured interval. */
+    server_before =
+        config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
     state.control.release_start(started_ns);
     barrier_guard.release();
   } else {
+    server_before =
+        config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
     state.control.release_start(now_ns());
   }
 
@@ -1131,6 +1136,11 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
       config.stream_count > kBarrierMaxStreams ||
       config.stream_index >= config.stream_count) {
     error = "invalid stream index/count (need 0 <= index < count <= 64)";
+    return false;
+  }
+  if (!config.barrier_file.empty() &&
+      config.warmup_reps + config.reps > 1) {
+    error = "external barrier is single-use; run one measured row per process";
     return false;
   }
   std::uint64_t window =
