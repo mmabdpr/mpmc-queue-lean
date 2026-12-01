@@ -79,6 +79,11 @@ none of the twelve object/transport cells is material.
 | Transport | 1 GiB | 1 MiB | 12.16 | 12.33 | +1.68 | [0.72, 2.17] | no (below 2%) |
 | Transport | 1 GiB | 4 MiB | 12.26 | 12.36 | +1.50 | [-2.04, 2.00] | no |
 
+Run-to-run variation is visible: the 256 MiB/1 MiB iceoryx2 Transport median
+was 11.25 GiB/s in the 5-rep core table and 12.52 GiB/s in the 11-rep paired
+run. Use the paired table for mpmc/ice materiality; the four-adapter table is a
+descriptive snapshot.
+
 The largest paired object difference is about 1.6%; the largest Transport
 difference is about 1.7%. The data support neither a material mpmc lead nor
 equivalence; they rule out only a difference larger than the stated criterion.

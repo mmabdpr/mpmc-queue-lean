@@ -54,8 +54,11 @@ harness is in
 comparative runner is separate from `tools/bench_large_objects.sh`: Linux CI
 builds it and runs the mpmc smokes, while macOS CI also tests the Rust iceoryx2
 adapter and runs a two-process odd-tail smoke. Redis and NATS are not built or
-run in normal CI, and there is no scheduled all-adapter job. The runner supports
-single-stream and synchronized four-stream (`--streams 4`) modes, writes its
+run in normal CI, and there is no scheduled all-adapter job. The latest clean
+macOS 1P1C and paired results are in
+[`bench/large_compare/README.md#latest-clean-macos-run`](../../bench/large_compare/README.md#latest-clean-macos-run);
+they are a development-host pilot, not a pinned-Linux publication. The runner
+supports single-stream and synchronized four-stream (`--streams 4`) modes, writes its
 plan, summary, and paired deltas under
 `.bench/large-compare/<UTC timestamp>-<pid>/`, and exits nonzero when any row
 fails or is skipped or the plan is unreconciled.
