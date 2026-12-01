@@ -126,6 +126,17 @@ def seed_hex(value: int) -> str:
     return f"0x{value:016x}"
 
 
+def parse_stream_id(value: object) -> int | None:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError:
+            return None
+    return None
+
+
 def command_output(command: list[str], timeout: float = 10.0) -> str | None:
     try:
         result = subprocess.run(
@@ -917,9 +928,11 @@ def run_four_stream_attempt(
                 raw_problems.append(
                     f"stream_count={row.get('stream_count')} expected 4"
                 )
-            if (row.get("stream_id") not in (None, seed_hex(expected_seed))):
+            raw_stream_id = row.get("stream_id")
+            if (raw_stream_id is not None
+                    and parse_stream_id(raw_stream_id) != expected_seed):
                 raw_problems.append(
-                    f"stream_id={row.get('stream_id')} expected "
+                    f"stream_id={raw_stream_id} expected "
                     f"{seed_hex(expected_seed)}"
                 )
             for field, expected in (

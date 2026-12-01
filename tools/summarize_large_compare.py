@@ -191,6 +191,17 @@ def fmt(value: object, digits: int = 3) -> str:
     return str(value)
 
 
+def parse_stream_id(value: object) -> int | None:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError:
+            return None
+    return None
+
+
 def config_signature(row: dict) -> str:
     config = row.get("config")
     if not isinstance(config, dict):
@@ -437,8 +448,13 @@ def pair_rows(rows: list[dict]) -> list[dict]:
                 != bool(iceoryx.get("prezero", False))):
             continue
         # A pair is only comparable when both adapters received the same
-        # deterministic payload stream.
-        if mpmc.get("stream_id") != iceoryx.get("stream_id"):
+        # deterministic payload stream. Compare numerically: C++ and Rust may
+        # emit the same id with different zero padding.
+        mpmc_stream = parse_stream_id(mpmc.get("stream_id"))
+        iceoryx_stream = parse_stream_id(iceoryx.get("stream_id"))
+        if mpmc_stream is None or iceoryx_stream is None:
+            continue
+        if mpmc_stream != iceoryx_stream:
             continue
         mpmc_ms = float(mpmc["completion_ns"]) / 1e6
         iceoryx_ms = float(iceoryx["completion_ns"]) / 1e6
@@ -829,6 +845,7 @@ def summarizer_selftest() -> int:
                 "slots": slots,
                 "prezero": prezero,
                 "rep": rep,
+                "stream_id": f"0x{0x1000 + rep:016x}",
                 "warmup": False,
                 "status": "pass",
                 "completion_ns": int(ms * 1e6),
