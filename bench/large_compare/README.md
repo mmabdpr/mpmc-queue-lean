@@ -1,0 +1,298 @@
+# Large-object comparison benchmark
+
+Design for comparing a streamed large object across `mpmc_shm`, iceoryx2,
+Redis, and NATS. This is a separate harness from the small-message
+comparators. It does not change the channel ABI or claim that one transport
+is universally faster.
+
+## What is compared
+
+A logical object is split into fixed-size chunks. A producer sends every
+chunk; a consumer validates the chunks, updates a cumulative hash, and
+signals completion only after the final required chunk. The object is never
+materialized.
+
+Two tracks use the same chunk envelope and admission window:
+
+| Track | Payload validation | Purpose |
+|---|---|---|
+| Transport | Header and chunk geometry only; checksum omitted | Isolate the transport and framing cost |
+| Object | Full payload check plus cumulative checksum | Headline end-to-end result |
+
+Both tracks write every payload byte on the producer and read/touch every
+payload byte on the consumer. The Transport track uses the same v1 header
+with a zero checksum and geometry checks; the Object track enables the
+cumulative checksum and payload validation. The difference is validation
+under that configuration, not an isolated checksum cost. The unordered
+competing pilot uses a separately labeled per-chunk-checksum protocol.
+
+Each adapter receives and sends the same bytes. The shared pieces live in
+`bench/large_compare/common`:
+
+- 64-byte little-endian header: `u64` stream id, total bytes and offset;
+  `u32` chunk index and count; object kind, final flag, cumulative word-wise
+  hash. All size arithmetic is checked before allocation or send.
+- Chunk credits, returned across processes, and the shared completion bitmap.
+- Consumer completion bitmap and optional discard sink.
+- Timing, histogram, CPU, RSS, and JSONL code.
+
+The header is the same application format used by
+[`examples/large_object/README.md`](../../examples/large_object/README.md).
+It is not part of the `mpmc_shm` ABI.
+
+## Matrix
+
+### Headline: one object, one producer, one consumer
+
+| Object | Chunk sizes | Implementations |
+|---|---:|---|
+| 64 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
+| 256 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
+| 1 GiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
+
+The default publication table is 1P1C. Every row uses the same logical object
+size, chunk size, in-flight byte budget, and validation mode. The headline
+body is the 32-byte record kind; the `u64` array is a sensitivity/correctness
+row, not a second full matrix.
+
+### Chunk-size sensitivity
+
+| Object | Chunk | Scope |
+|---|---:|---|
+| 256 MiB | 8 MiB | mpmc, iceoryx2, Redis; NATS only with `max_payload >= 8 MiB + 64`, labeled tuned |
+| 256 MiB | 16 MiB | mpmc, iceoryx2, Redis; NATS only with a raised, labeled limit |
+
+Do not present a tuned NATS or Redis row as the default configuration.
+NATS' configured `max_payload` is 8 MiB in the existing runner. A framed chunk
+must satisfy `chunk + 64 <= max_payload`; 4 MiB chunks fit, 8 MiB and 16 MiB
+chunks require an explicitly raised limit and a labeled tuned row.
+
+### Four independent streams
+
+| Object per stream | Chunk | Implementations |
+|---|---:|---|
+| 64 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
+| 256 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
+| 1 GiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
+
+This is four independent 1P1C streams, one per pair, aggregating four objects.
+It measures scaling of dedicated channels/services/queues, not competing
+consumption. iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC.
+
+A separate 4P4C competing-consumer pilot is limited to mpmc, Redis, and NATS.
+It uses one object per stream, four producers with disjoint offset ranges,
+per-chunk checksums, and a completeness bitmap. It does not use a cumulative
+ordered hash or an object-sized reassembly buffer. The shared credit pool and
+completion bitmap live in shared memory; the credit pool is not broker
+memory. Do not compare that row with iceoryx2.
+
+### 4 GiB and 8 GiB
+
+| Object | Chunk | Topology | Scope |
+|---|---:|---|---|
+| 4 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; all four require resource preflight and the same chunk window |
+| 8 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; all four require resource preflight and the same chunk window |
+
+These are manual stress rows, not a different algorithmic matrix. One ordered
+stream per pair streams into a validation-only consumer or a preallocated,
+pre-touched chunk-sized scratch buffer. Do not allocate an object-sized
+buffer. Do not add 4P4C or every chunk-size cross product at these sizes.
+Redis and NATS are included only when their list/pending memory is bounded by
+the same chunk window and the preflight proves the configured broker can hold
+the window without eviction. A skipped run is recorded with a reason; it is
+not silently omitted. Three measured repetitions; never drop a failed run.
+The wire index/count are 32-bit, so an 8 GiB object at 1 MiB chunks is 8192
+chunks. Add one 4 GiB + 32-byte tail pilot at 4 MiB chunks as a correctness
+case, not a headline row. Cap wall time per row and stop with a failed result
+on timeout.
+
+## Fairness rules
+
+- **Same object and chunk bytes.** The producer generates the same pattern
+  for every implementation; the consumer validates it.
+- **Same in-flight budget.** Use a chunk-count window, not a byte count:
+  `W = min(8, max(2, chunk_count / 4))`, identical for every implementation
+  at a given object/chunk size. At 1 GiB/4 MiB, W=8; at 64 MiB/4 MiB, W=4.
+  For the four-stream rows the window is per stream and the aggregate is 4W.
+  `mpmc_shm` uses `nextpow2(W + 1)` slots as its physical ring; the credit
+  count remains W. Record both. For NATS, set `max_pending` above
+  `W * (chunk + 64)`; for Redis, size `maxmemory` above the window and record
+  the actual memory. Acquire credits before reserve/stage/send and return
+  them only after validation and release.
+- **Separate transport families.** mpmc and iceoryx2 are shared-memory
+  transports; Redis and NATS are loopback broker/socket transports. Never
+  merge them into one ranking.
+- **Same process model.** One producer process and one consumer process per
+  stream. Start timing only after both are ready. Exclude process startup,
+  connection setup, and scratch allocation. The producer payload fill is
+  reported separately; it is not hidden inside a send-call label.
+- **Record server cost.** Redis/NATS broker CPU and RSS are part of the
+  result, not hidden from the client measurement. Fix and record socket
+  buffers, NATS pending limits, Redis `maxmemory`, and server versions.
+- **No silent drops.** iceoryx2 history/overflow off; NATS slow-consumer
+  failures reported; Redis list bounded; every run must end with all required
+  chunks validated exactly once.
+- **No object allocation.** A consumer may validate and discard, or write to a
+  preallocated pre-touched destination at `offset`. Reassembly is out of scope.
+- **No cross-machine comparison.** Record CPU, OS, compiler, affinity,
+  governor, page-cache policy, and broker versions. Published claims require
+  pinned Linux hardware; the macOS development host is a pilot only.
+- **No hidden user-space copies.** Redis and NATS adapters must use
+  scatter/gather sends and preallocated receive buffers, not per-message
+  `std::string` construction. The unavoidable kernel socket copy is counted;
+  any additional adapter copy is either removed or reported as a separate
+  client-copy row.
+
+## Credit return
+
+A producer acquires one credit per chunk before reserving or staging it. The
+consumer returns the credit after validating the chunk and releasing its
+transport buffer. The return path is part of the measured result.
+
+- **Shared memory:** a small reverse channel per stream; one ack per chunk or
+  a batched ack every 4 chunks.
+- **Redis:** a reverse list or `INCR` after validation; the ack command and
+  response are counted.
+- **NATS:** a reverse subject ack after validation; the ack message is counted.
+- **4P4C competing pilot:** a shared-memory credit counter plus completeness
+  bitmap, updated after validation. The counter is not stored in the broker.
+
+The same ack granularity is used for every implementation. If only one side
+can batch, use the same batch size for all. A run that cannot return credits
+within its deadline fails; it does not silently run unbounded.
+
+## Adapters
+
+All adapters implement a small interface: `open`, `try_send`, `try_recv`,
+`release`, `close`, and `limits`. They share the frame encoder, decoder,
+checksum, credit accounting, and result schema.
+
+### mpmc_shm
+
+- Dedicated channel per object/stream; 1P1C.
+- Slot size = chunk + 64-byte header; slots = nextpow2(W + 1), with W as the
+  chunk credit count. The physical ring may exceed the credit window.
+- Zero-copy reserve/write/publish and receive/validate/release.
+- Copy-send is a separate row, not mixed into the zero-copy headline.
+
+### iceoryx2 0.10.1
+
+- Loan/write/send and receive/validate/release.
+- Set `initial_max_slice_len = chunk + 64`, publisher outstanding loans
+  >= W + 1, `subscriber_max_buffer_size` >= W, and at least one borrowed
+  sample; history 0 and safe overflow off. Treat any drop/overflow as a
+  failed run. Preflight a frame through the service and require exactly one
+  recipient on each data send.
+- Use a static service/pool sized for buffer slots, borrowed samples, and
+  publisher loans per 1P1C service, plus metadata. Check backing-store and
+  cgroup headroom for all four services before four-stream runs.
+- Use a blocking/retry-on-full strategy and distinguish capacity exhaustion
+  from configuration failure.
+- 1P1C only. Four independent services are labeled partitioned, not MPMC.
+
+### Redis 7.4.5
+
+- Unix socket, `LPUSH`/`RPOP` or `BRPOP`, pipelined with scatter/gather sends
+  and a preallocated receive buffer.
+- Set `maxmemory >= 3 * window_bytes` and `maxmemory-policy noeviction`;
+  keep `client-query-buffer-limit` above pipelined bytes; disable save and
+  appendonly; fix `SO_SNDBUF`/`SO_RCVBUF`; record `used_memory_peak`.
+- Redis is single-threaded and broker-bound; label it as a brokered socket
+  baseline. Record broker CPU and RSS.
+
+### NATS 2.15.3
+
+- Core NATS over loopback TCP; one subscriber for 1P1C; queue group only for
+  the competing pilot. Use scatter/gather sends and a bounded line/read buffer;
+  no per-message `std::string`.
+- Confirm the subscription before timing; wait for a flush/ready handshake.
+- Enforce `chunk + 64 <= max_payload`. With the current 8 MiB cap, use at most
+  4 MiB chunks; 8/16 MiB rows require a raised, labeled `max_payload`.
+- Set `max_pending` above admitted data plus framing headroom, not just
+  `W * (chunk + 64)`. Service publisher `PING` and `-ERR` messages during long
+  runs; treat any slow-consumer disconnect or drop as a failed run. Record
+  server CPU/RSS and the advertised payload/pending limits.
+
+## Metrics
+
+Per run, emit raw JSONL plus a summary:
+
+- Object completion wall time and body GiB/s.
+- Steady-state chunk GiB/s from consumer completions, excluding first/last
+  window; report `N/A` when fewer than two interior windows remain.
+- Per-chunk reserve-to-publish and receive-to-validate latency with explicit
+  per-adapter boundaries. Reserve is not the same operation across systems. Use a
+  bounded histogram; report p99 only with at least 1,000 samples, otherwise
+  report max.
+- Credit-stall count and time, send-call time, validation time, checksum time.
+- Producer and consumer CPU user/system time; CPU-seconds per GiB.
+- Peak RSS for each client and each broker; report them separately.
+- Failure count and reason; a failed run is never replaced or silently
+  retried.
+- Configuration: object size, chunk size, header bytes, window, slots,
+  socket buffers, effective NATS payload/pending limits, Redis maxmemory and
+  RSS, iceoryx2 pool/buffer sizes, CPU affinity, and first-touch policy.
+- Per-row `pass`/`fail`/`skip` with a reason and unique run id. Preserve raw
+  rows and logs for failures.
+
+Warmup: one separate completed transfer, discarded; do not discard the first
+10% of a measured object because that changes the completion-time metric.
+Measure from a common monotonic ready barrier through the last consumer's
+validation and release. Report four-stream makespan separately from
+per-object completion.
+Measured repetitions: 5 for 64 MiB–1 GiB, 3 for 4/8 GiB; interleave systems
+to reduce drift. Report the median, min, and max of per-run wall time, then
+derive GiB/s from those times. Do not average per-run GiB/s. A bootstrap 95%
+interval of the median may be reported only with at least 11 measured runs;
+otherwise label the result provisional.
+
+## Artifacts and CI
+
+`bench/large_compare` produces:
+
+```text
+<UTC timestamp>/
+  env.json
+  manifest.txt
+  commands.txt
+  results.jsonl
+  summary.csv
+  summary.md
+  logs/
+  histograms/
+```
+
+CI builds the harness and runs the two-process mpmc smoke; iceoryx2 is
+optional only when its cached build is available. Redis and NATS are skipped
+unless their pinned servers are present. A scheduled/opt-in job builds all
+adapters so skips cannot hide regressions. CI runs only correctness smokes:
+an exact 64 MiB object and a 64 MiB + 32-byte object with a short final chunk,
+both tracks, 1P1C, and two repetitions. It verifies checksums, exit codes, JSON schema, deadlines,
+and cleanup. It must not gate on throughput. Missing comparators are recorded
+as skipped, never as an empty or zero result. Results and `.bench/` artifacts
+are gitignored and never committed.
+
+## Claims boundary
+
+- No universal "faster than Redis/NATS/iceoryx2" claim. Results are for the
+  stated host, versions, chunk size, window, and topology.
+- Shared-memory rows and brokered socket rows are separate families.
+- iceoryx2 has no competing-consumer result.
+- 4/8 GiB results are reported only for configurations actually run.
+- This harness does not test durability, remote networking, authentication,
+  crash recovery, or exactly-once delivery.
+
+## Implementation order
+
+1. Define the credit/ack protocol, supervisor/readiness/deadline/cleanup,
+   zero-copy socket I/O, shared frame/checksum, histogram, and result schema;
+   add a golden-wire test with an offset above 4 GiB.
+2. Add the mpmc adapter and exact/odd-tail 64 MiB correctness smokes in normal
+   CI.
+3. Add the iceoryx2 adapter with the pool/buffer sizing and readiness
+   preflight above.
+4. Add Redis and NATS adapters with scatter/gather I/O, bounded windows, and
+   server RSS/CPU.
+5. Add the orchestrator, matrix runner, summary, and manifest.
+6. Run a pilot; verify variance, credit-return behavior, and resource limits
+   before publishing any comparison.

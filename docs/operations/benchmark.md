@@ -45,7 +45,9 @@ allocation. The benchmark reports GiB/s, per-chunk end-to-end latency
 transport plus verification, not a serializer comparison. `--verify none`
 still generates and validates the header, but omits the cumulative wire hash
 and payload check. See [`bench/shm/large_object_bench.cpp`](../../bench/shm/large_object_bench.cpp)
-and the [wire format](../../examples/large_object/README.md). The reported
+and the [wire format](../../examples/large_object/README.md). The comparative
+harness design is in
+[`bench/large_compare/README.md`](../../bench/large_compare/README.md). The reported
 ring is `slots` times the slot stride plus queue headers and guards, not the
 logical object size. `peak_rss` is the process high-water mark across warmup
 and repetitions and includes touched shared-memory pages. Latency is sampled

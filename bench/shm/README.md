@@ -74,7 +74,8 @@ LARGE=1 tools/bench_large_objects.sh
 `--verify full` checks every payload byte; `--verify checksum` checks the
 cumulative hash; `--verify none` omits both the hash and payload check. The
 4/8 GiB rows are opt-in because they move real data; ordinary CI uses 64 MiB
-examples only.
+examples only. The separate comparative design is in
+[`bench/large_compare/README.md`](../large_compare/README.md).
 
 Timing starts after the consumer is ready and excludes copy scratch
 allocation. `peak_rss` is the process high-water mark across warmup and repetitions and
