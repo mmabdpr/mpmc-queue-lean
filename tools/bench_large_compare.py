@@ -159,8 +159,10 @@ def main() -> int:
     parser.add_argument("--large", action="store_true",
                         help="add 4 GiB and 8 GiB rows at 4 MiB chunks")
     parser.add_argument("--redis-socket", default=os.environ.get("REDIS_SOCKET", ""))
+    parser.add_argument("--redis-pid", type=int, default=int(os.environ.get("REDIS_PID", "0")))
     parser.add_argument("--nats-host", default=os.environ.get("NATS_HOST", "127.0.0.1"))
     parser.add_argument("--nats-port", type=int, default=int(os.environ.get("NATS_PORT", "0")))
+    parser.add_argument("--nats-pid", type=int, default=int(os.environ.get("NATS_PID", "0")))
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--out", type=Path, default=Path(".bench/large-compare"))
     args = parser.parse_args()
@@ -260,11 +262,15 @@ def main() -> int:
                             extra = [f"--iceoryx-binary={iceoryx_binary}"]
                         elif adapter == "redis":
                             extra = [f"--redis-socket={args.redis_socket}"]
+                            if args.redis_pid:
+                                extra.append(f"--server-pid={args.redis_pid}")
                         elif adapter == "nats":
                             extra = [
                                 f"--nats-host={args.nats_host}",
                                 f"--nats-port={args.nats_port}",
                             ]
+                            if args.nats_pid:
+                                extra.append(f"--server-pid={args.nats_pid}")
                         else:
                             extra = []
                         code = run_row(

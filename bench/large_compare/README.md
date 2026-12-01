@@ -315,13 +315,55 @@ and cleanup. It must not gate on throughput. Missing comparators are recorded
 as skipped, never as an empty or zero result. Results and `.bench/` artifacts
 are gitignored and never committed.
 
+## Pilot (provisional)
+
+The first pilot ran on macOS 27.2.1 (Mac15,10, Apple M3 Max), Clang, Redis
+7.4.5 over a Unix socket with `maxmemory 1gb`/`noeviction`, NATS 2.15.3 with
+`max_payload 16 MiB` (`32 MiB` for the tuned 16 MiB row) and `max_pending
+256 MiB`, and iceoryx2 0.10.1. There is no hard affinity or governor control on
+this host. These are development-host pilot numbers, not a published claim.
+
+`document`, object track, 4 MiB chunks, median of 5 runs (1 GiB: 3 runs):
+
+| Adapter | 64 MiB | 256 MiB | 1 GiB | 4 GiB* | 8 GiB* |
+|---|---:|---:|---:|---:|---:|
+| mpmc | 3.47 | 3.63 | 3.66 | 3.66 | 3.65 |
+| iceoryx2 | 3.70 | 3.89 | 3.94 | 3.92 | 3.93 |
+| NATS | 2.18 | 2.29 | 2.35 | 2.36 | 2.34 |
+| Redis | 0.054 | 0.054 | 0.054 | 0.053 | 0.054 |
+
+`*` 4/8 GiB rows are one manual repetition each, not a headline median. All
+rows completed with bounded client RSS (mpmc about 69 MiB, iceoryx2 about
+36 MiB, Redis/NATS about 9 MiB); no object-sized allocation was made.
+
+Transport track, same 4 MiB chunks: mpmc 8.6 GiB/s, iceoryx2 9.4-9.6 GiB/s,
+NATS 3.0-3.2 GiB/s, Redis 0.054 GiB/s. Redis is broker/round-trip bound in this
+configuration; its object and transport rows are nearly identical.
+
+Four independent 1P1C streams, 64 MiB each at 4 MiB chunks, one repetition:
+mpmc 11.2 GiB/s, iceoryx2 13.6 GiB/s, NATS 2.7 GiB/s, Redis 0.26 GiB/s
+aggregate (makespan). This is dedicated-stream scaling, not competing
+consumption. The 4P4C competing pilot is not implemented yet.
+
+Chunk sensitivity, 256 MiB object, 8/16 MiB chunks: mpmc 3.68/3.61 GiB/s,
+iceoryx2 3.99/3.88 GiB/s, Redis 0.052/0.053 GiB/s. NATS 8 MiB chunks reached
+2.07 GiB/s; the 16 MiB NATS row reached 1.99 GiB/s only with the labeled
+32 MiB `max_payload` configuration. A 16 MiB chunk does not fit the default
+16 MiB limit.
+
+Server cost for the 64 MiB/4 MiB object row: Redis 57.8 ms CPU and 27.3 MiB
+RSS; NATS 1.8 ms CPU and 31.7 MiB RSS. Server CPU/RSS are reported separately
+from client CPU/RSS.
+
 ## Claims boundary
 
 - No universal "faster than Redis/NATS/iceoryx2" claim. Results are for the
   stated host, versions, chunk size, window, and topology.
 - Shared-memory rows and brokered socket rows are separate families.
-- iceoryx2 has no competing-consumer result.
-- 4/8 GiB results are reported only for configurations actually run.
+- iceoryx2 has no competing-consumer result; the 4P4C pilot is not
+  implemented yet.
+- 4/8 GiB results are reported only for configurations actually run. The pilot
+  used one repetition each and is provisional.
 - This harness does not test durability, remote networking, authentication,
   crash recovery, or exactly-once delivery.
 
