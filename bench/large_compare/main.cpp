@@ -194,6 +194,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
     } else if (take_value(argc, argv, i, value, "--iceoryx-ack-service",
                           error)) {
       config.iceoryx_ack_service = value;
+    } else if (take_value(argc, argv, i, value, "--iceoryx-binary", error)) {
+      config.iceoryx_binary = value;
     } else if (take_value(argc, argv, i, value, "--server-pid", error)) {
       bool ok = false;
       const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
@@ -268,6 +270,8 @@ int main(int argc, char **argv) {
     }
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
+    std::signal(SIGHUP, on_signal);
+    std::signal(SIGQUIT, on_signal);
     if (!large_compare::run_supervisor(config, error)) {
       std::fprintf(stderr, "large_compare run: %s\n", error.c_str());
       return 1;

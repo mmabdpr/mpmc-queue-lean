@@ -7,10 +7,11 @@ one transport is universally faster.
 
 ## Status
 
-Stage 1 is implemented on `dev/large-compare-impl`: the shared frame,
-document payload, control region, supervisor, mpmc adapter, golden selftest,
-and the exact/odd-tail/one-chunk/three-chunk smokes. Redis, NATS, iceoryx2,
-the matrix runner, and published comparative results are not implemented yet.
+Stages 1-5 are implemented on `dev/large-compare-impl`: the shared frame,
+document payload, control region, supervisor, mpmc/iceoryx2/Redis/NATS
+adapters, golden selftest, the exact/odd-tail/boundary/one-chunk/three-chunk
+smokes, and the matrix runner plus summary. The 4/8 GiB pilot and published
+comparative results are not run yet.
 
 ## What is compared
 
@@ -39,9 +40,10 @@ Each adapter receives and sends the same bytes. The shared pieces live in
 - 64-byte little-endian header: `u64` stream id, total bytes and offset;
   `u32` chunk index and count; object kind, final flag, cumulative word-wise
   hash. All size arithmetic is checked before allocation or send.
-- Chunk credits, returned across processes, and the shared completion bitmap.
-- Consumer completion bitmap and optional discard sink.
-- Timing, histogram, CPU, RSS, and JSONL code.
+- Chunk credits, returned across processes, and a completion bitmap reserved
+  for the 4P4C competing pilot.
+- Timing, histogram, CPU, RSS, and JSONL code. The ordered 1P1C path uses a
+  W-entry published-timestamp ring, not a per-chunk array.
 
 The header is the same application format used by
 [`examples/large_object/README.md`](../../examples/large_object/README.md).
@@ -177,6 +179,25 @@ The same ack granularity is used for every implementation. If only one side
 can batch, use the same batch size for all. A run that cannot return credits
 within its deadline fails; it does not silently run unbounded.
 
+## Running the matrix
+
+```sh
+cargo build --release --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+python3 tools/bench_large_compare.py \
+  --adapters mpmc,iceoryx2,redis,nats \
+  --redis-socket /tmp/redis.sock --nats-port 4222 \
+  --sizes 64M,256M,1G --chunks 1M,4M \
+  --kinds document --tracks object,transport --reps 5 --warmup 1
+```
+
+`--large` adds 4 GiB and 8 GiB rows. The runner creates a UTC artifact
+directory with `env.json`, `manifest.txt`, `commands.txt`, `results.jsonl`,
+`summary.csv`, `summary.md`, `logs/`, `histograms/`, and per-run config/stats
+files. Redis and NATS endpoints are external; the runner records skips when an
+endpoint is absent. Redis must use `maxmemory-policy noeviction` with
+`maxmemory` above the window. NATS must advertise `max_payload >= chunk + 64`
+and `max_pending` above the admitted window. iceoryx2 is built by the runner.
+
 ## Adapters
 
 All adapters implement a small interface: `open`, `try_send`, `try_recv`,
@@ -253,11 +274,15 @@ Per run, emit raw JSONL plus a summary:
 - Per-row `pass`/`fail`/`skip` with a reason and unique run id. Preserve raw
   rows and logs for failures.
 
-Warmup: one separate completed transfer, discarded; do not discard the first
-10% of a measured object because that changes the completion-time metric.
-Measure from a common monotonic ready barrier through the last consumer's
-validation and release. Report four-stream makespan separately from
-per-object completion.
+Warmup: each worker first runs a small endpoint pre-touch transfer of
+`2 * slots` chunks on the same endpoint. It is setup, not a result row. A
+separate `--warmup N` full-object row may also run; failed warmups fail the
+command. Do not discard the first 10% of a measured object because that changes
+the completion-time metric. Measure from the supervisor's common monotonic
+ready barrier through the consumer's final validation and release; report the
+final ack drain separately. Report four-stream makespan separately from
+per-object completion. When a histogram has fewer than 1,000 observations, the
+p99 field is the maximum; use the explicit `*_max_ns` fields.
 Measured repetitions: 5 for 64 MiB–1 GiB, 3 for 4/8 GiB; interleave systems
 to reduce drift. Report the median, min, and max of per-run wall time, then
 derive GiB/s from those times. Do not average per-run GiB/s. A bootstrap 95%

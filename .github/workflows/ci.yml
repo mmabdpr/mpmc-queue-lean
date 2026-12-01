@@ -89,6 +89,13 @@ jobs:
       - name: Documentation contract
         run: python3 tools/check_docs.py
 
+      - name: Document golden reference
+        run: |
+          python3 tools/document_reference.py > "$RUNNER_TEMP/document.txt"
+          grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' \
+            "$RUNNER_TEMP/document.txt"
+          grep -q 'chunked-wire: 0x327cc9a6152af18d' "$RUNNER_TEMP/document.txt"
+
   verify_cbmc:
     name: Source verification (CBMC)
     runs-on: ubuntu-24.04

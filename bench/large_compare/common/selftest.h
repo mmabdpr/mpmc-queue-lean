@@ -208,6 +208,12 @@ inline bool document_selftest(std::string &error) {
       {"document record max", UINT64_C(0xfedcba9876543210), UINT64_MAX, 0,
        kDocumentBytes, false, 0, UINT64_C(0xda7340c5aadba83e),
        UINT64_C(0xc66565a442d3e0b9)},
+      {"document max fields", UINT64_C(0x0123456789abcdef), 709274, 0,
+       kDocumentBytes, false, 0, UINT64_C(0x3be445ba19afb131),
+       UINT64_C(0xe25c346dbe725914)},
+      {"document stream wrap", UINT64_C(0xfffffffffffffffd), 0, 0,
+       kDocumentBytes, false, 0, UINT64_C(0x75d2e9b08f46a51a),
+       UINT64_C(0x5a9c44e24e0b2c10)},
       {"document slice mid", UINT64_C(0x0123456789abcdef), 1, 1000, 1000,
        false, 0, UINT64_C(0x203f89aae0dee51e),
        UINT64_C(0x83db7b5e7b26f431)},
@@ -255,10 +261,44 @@ inline bool document_selftest(std::string &error) {
     aggregate_wire = hash_update(aggregate_wire, data, test.length);
     aggregate_byte = hash_byte(aggregate_byte, data, test.length);
   }
-  if (!expect_equal(aggregate_wire, UINT64_C(0x5fb70735a88c55a4),
+  if (!expect_equal(aggregate_wire, UINT64_C(0x34f3b4e52e57f20b),
                     "document golden wire aggregate", error) ||
-      !expect_equal(aggregate_byte, UINT64_C(0xbf2b2e076be4525b),
+      !expect_equal(aggregate_byte, UINT64_C(0x238fb2d77ea8c547),
                     "document golden byte aggregate", error)) {
+    return false;
+  }
+
+  /* The wire hash groups words per frame and carries the seed. This vector is
+   * independent of the producer/consumer implementation. */
+  document_fill(UINT64_C(0x0123456789abcdef), 0, record);
+  std::uint64_t chunked = hash_update(kHashOffset, record, 13);
+  chunked = hash_update(chunked, record + 13, kDocumentBytes - 13);
+  if (!expect_equal(chunked, UINT64_C(0x327cc9a6152af18d),
+                    "chunked wire hash", error)) {
+    return false;
+  }
+
+  /* The range validator must reject a byte on either side of a document
+   * boundary in the high-offset slice. */
+  std::uint8_t a[5000];
+  document_fill_range(UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), a,
+                      5000);
+  if (!expect(document_check_range(UINT64_C(0x0123456789abcdef),
+                                   UINT64_C(4294996091), a, 5000),
+              "high-offset document check", error)) {
+    return false;
+  }
+  a[3972] ^= 1;
+  if (!expect(!document_check_range(UINT64_C(0x0123456789abcdef),
+                                    UINT64_C(4294996091), a, 5000),
+              "corruption before boundary accepted", error)) {
+    return false;
+  }
+  a[3972] ^= 1;
+  a[3973] ^= 1;
+  if (!expect(!document_check_range(UINT64_C(0x0123456789abcdef),
+                                    UINT64_C(4294996091), a, 5000),
+              "corruption after boundary accepted", error)) {
     return false;
   }
 
@@ -274,7 +314,6 @@ inline bool document_selftest(std::string &error) {
   }
 
   /* The range helper must agree with a full-record slice at every boundary. */
-  std::uint8_t a[5000];
   std::uint8_t b[5000];
   document_fill_range(UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), a,
                       5000);

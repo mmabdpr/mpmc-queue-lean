@@ -63,6 +63,7 @@ struct run_config {
   std::string nats_ack_subject;
   std::string iceoryx_service;
   std::string iceoryx_ack_service;
+  std::string iceoryx_binary;
 
   pid_t server_pid = 0;
 };
@@ -124,6 +125,7 @@ struct row {
   std::string error;
   std::uint64_t completion_ns = 0;
   std::uint64_t producer_ns = 0;
+  std::uint64_t ack_drain_ns = 0;
   std::uint64_t consumer_ns = 0;
   double gib_s = 0.0;
   std::uint64_t producer_cpu_ns = 0;
@@ -132,14 +134,19 @@ struct row {
   std::uint64_t consumer_rss_bytes = 0;
   std::uint64_t fill_p50_ns = 0;
   std::uint64_t fill_p99_ns = 0;
+  std::uint64_t fill_max_ns = 0;
   std::uint64_t hash_p50_ns = 0;
   std::uint64_t hash_p99_ns = 0;
   std::uint64_t send_p50_ns = 0;
   std::uint64_t send_p99_ns = 0;
+  std::uint64_t send_max_ns = 0;
   std::uint64_t validate_p50_ns = 0;
   std::uint64_t validate_p99_ns = 0;
+  std::uint64_t validate_max_ns = 0;
   std::uint64_t latency_p50_ns = 0;
   std::uint64_t latency_p99_ns = 0;
+  std::uint64_t latency_max_ns = 0;
+  std::uint64_t latency_retained = 0;
   std::uint64_t validated_latency_p50_ns = 0;
   std::uint64_t validated_latency_p99_ns = 0;
   std::uint64_t latency_samples = 0;
@@ -169,6 +176,7 @@ inline std::string row_json(const row &value) {
       << ",\"completion_ns\":" << value.completion_ns
       << ",\"producer_ns\":" << value.producer_ns
       << ",\"consumer_ns\":" << value.consumer_ns
+      << ",\"ack_drain_ns\":" << value.ack_drain_ns
       << ",\"gib_s\":" << format_double(value.gib_s, 6)
       << ",\"producer_cpu_ns\":" << value.producer_cpu_ns
       << ",\"consumer_cpu_ns\":" << value.consumer_cpu_ns
@@ -176,14 +184,19 @@ inline std::string row_json(const row &value) {
       << ",\"consumer_rss_bytes\":" << value.consumer_rss_bytes
       << ",\"fill_p50_ns\":" << value.fill_p50_ns
       << ",\"fill_p99_ns\":" << value.fill_p99_ns
+      << ",\"fill_max_ns\":" << value.fill_max_ns
       << ",\"hash_p50_ns\":" << value.hash_p50_ns
       << ",\"hash_p99_ns\":" << value.hash_p99_ns
       << ",\"send_p50_ns\":" << value.send_p50_ns
       << ",\"send_p99_ns\":" << value.send_p99_ns
+      << ",\"send_max_ns\":" << value.send_max_ns
       << ",\"validate_p50_ns\":" << value.validate_p50_ns
       << ",\"validate_p99_ns\":" << value.validate_p99_ns
+      << ",\"validate_max_ns\":" << value.validate_max_ns
       << ",\"latency_p50_ns\":" << value.latency_p50_ns
       << ",\"latency_p99_ns\":" << value.latency_p99_ns
+      << ",\"latency_max_ns\":" << value.latency_max_ns
+      << ",\"latency_retained\":" << value.latency_retained
       << ",\"validated_latency_p50_ns\":" << value.validated_latency_p50_ns
       << ",\"validated_latency_p99_ns\":" << value.validated_latency_p99_ns
       << ",\"latency_samples\":" << value.latency_samples
@@ -197,10 +210,24 @@ inline std::string row_json(const row &value) {
 
 inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
                            std::uint64_t window, std::string &error) {
-  const std::uint64_t data_bytes =
-      slots * (geo.chunk_bytes + kHeaderBytes);
+  (void)window;
+  /* The library adds alignment, queue metadata, and guards. Page-align each
+   * slot and reserve one metadata page per slot plus a fixed headroom. */
+  const std::uint64_t slot =
+      (geo.chunk_bytes + kHeaderBytes + 4095) & ~UINT64_C(4095);
+  if (slots == 0 || slot > UINT64_MAX / slots) {
+    error = "invalid mpmc slot geometry";
+    return false;
+  }
+  const std::uint64_t data_bytes = slots * slot;
+  const std::uint64_t metadata = slots * 4096;
   const std::uint64_t ack_bytes = 64 * 8;
-  const std::uint64_t required = data_bytes + ack_bytes + (UINT64_C(4) << 20);
+  if (data_bytes > UINT64_MAX - metadata - ack_bytes - (UINT64_C(16) << 20)) {
+    error = "mpmc mapping size overflow";
+    return false;
+  }
+  const std::uint64_t required =
+      data_bytes + metadata + ack_bytes + (UINT64_C(16) << 20);
   if (required > (UINT64_C(60) << 30)) {
     error = "mpmc mapping exceeds the default 64 GiB cap";
     return false;
@@ -259,6 +286,9 @@ public:
 
   std::string stats_paths[2];
   std::string config_paths[2];
+  std::string wait_error_;
+  std::string spawn_path;
+  bool spawn_worker_subcommand = true;
   std::unique_ptr<transport> keepalive;
 
   bool hold_mpmc(const worker_config &config, std::string &error) {
@@ -280,8 +310,13 @@ public:
     }
     if (pid == 0) {
       (void)::setpgid(0, 0);
-      ::execl(self_path.c_str(), self_path.c_str(), "worker", "--config",
-              config_paths[index].c_str(), static_cast<char *>(nullptr));
+      if (spawn_worker_subcommand) {
+        ::execl(self_path.c_str(), self_path.c_str(), "worker", "--config",
+                config_paths[index].c_str(), static_cast<char *>(nullptr));
+      } else {
+        ::execl(self_path.c_str(), self_path.c_str(), "--config",
+                config_paths[index].c_str(), static_cast<char *>(nullptr));
+      }
       ::_exit(127);
     }
     pids[index] = pid;
@@ -294,13 +329,18 @@ public:
       return true;
     }
     struct rusage info;
-    const pid_t result = ::wait4(pids[index], &status[index], WNOHANG, &info);
+    pid_t result;
+    do {
+      result = ::wait4(pids[index], &status[index], WNOHANG, &info);
+    } while (result < 0 && errno == EINTR);
     if (result == pids[index]) {
       usage[index] = info;
       reaped[index] = true;
       return true;
     }
     if (result < 0 && errno == ECHILD) {
+      /* Already reaped elsewhere: do not treat a missing status as success. */
+      status[index] = -1;
       reaped[index] = true;
       return true;
     }
@@ -325,8 +365,15 @@ public:
     for (int i = 0; i < 2; ++i) {
       if (pids[i] > 0 && !reaped[i]) {
         struct rusage info;
-        (void)::wait4(pids[i], &status[i], 0, &info);
-        usage[i] = info;
+        pid_t result;
+        do {
+          result = ::wait4(pids[i], &status[i], 0, &info);
+        } while (result < 0 && errno == EINTR);
+        if (result < 0 && errno != ECHILD) {
+          wait_error_ = std::string("wait4 failed: ") + std::strerror(errno);
+        } else {
+          usage[i] = info;
+        }
         reaped[i] = true;
       }
     }
@@ -340,6 +387,11 @@ public:
     keepalive.reset();
     const bool ok = cleanup_adapter(base, cleanup_error);
     control.close(true);
+    if (!wait_error_.empty()) {
+      cleanup_error = wait_error_;
+      cleaned_ = true;
+      return false;
+    }
     cleaned_ = true;
     return ok;
   }
@@ -375,11 +427,14 @@ inline bool run_once(const run_config &config, const geometry &geo,
                 static_cast<unsigned long long>(out.stream_id));
   out.run_id = run_id;
 
+  const std::uint64_t nonce =
+      now_ns() ^ (static_cast<std::uint64_t>(::getpid()) << 32) ^
+      (sequence * kValuePrime);
   const std::string data_name =
       "lc-" + std::to_string(static_cast<long>(::getpid())) + "-" +
-      std::to_string(sequence);
+      std::to_string(nonce);
   const std::string ack_name = data_name + "-ack";
-  const std::string control_name = control_unique_name(sequence);
+  const std::string control_name = control_unique_name(nonce);
 
   attempt state;
   state.base.adapter = config.adapter;
@@ -416,12 +471,22 @@ inline bool run_once(const run_config &config, const geometry &geo,
   state.base.track = config.track;
   state.base.deadline_ms = config.deadline_ms;
 
-  const std::uint64_t warmup_chunks =
-      std::min<std::uint64_t>(geo.chunk_count,
-                              std::max<std::uint64_t>(2, 2 * slots));
+  /* Pre-touch every physical slot and wrap the ring once. This is endpoint
+   * setup, separate from any full warmup repetition row. */
+  const std::uint64_t warmup_chunks = std::max<std::uint64_t>(2, 2 * slots);
   state.base.warmup_bytes = warmup_chunks * geo.chunk_bytes;
   state.base.warmup_stream_id =
       make_stream_id(sequence, rep, true) ^ UINT64_C(0x5bd1e9955bd1e995);
+
+  state.spawn_path =
+      config.adapter == "iceoryx2" ? config.iceoryx_binary : config.self_path;
+  state.spawn_worker_subcommand = config.adapter != "iceoryx2";
+  if (state.spawn_path.empty() ||
+      ::access(state.spawn_path.c_str(), X_OK) != 0) {
+    out.error = "adapter worker binary is missing or not executable: " +
+                state.spawn_path;
+    return false;
+  }
 
   if (!config.artifact_dir.empty()) {
     std::error_code ignored;
@@ -464,15 +529,17 @@ inline bool run_once(const run_config &config, const geometry &geo,
   const usage server_before =
       config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
 
-  if (!state.spawn(config.self_path, 0, error) ||
-      !state.spawn(config.self_path, 1, error)) {
+  /* Retain the mpmc generation before forking either worker. The children
+   * exec immediately; the parent's handles keep the generation alive even if
+   * one worker dies during setup. */
+  if (!state.hold_mpmc(state.base, error)) {
     out.error = error;
     (void)state.finish(out.cleanup_error);
     return false;
   }
-  if (!state.hold_mpmc(state.base, error)) {
+  if (!state.spawn(state.spawn_path, 0, error) ||
+      !state.spawn(state.spawn_path, 1, error)) {
     out.error = error;
-    state.control.request_abort();
     (void)state.finish(out.cleanup_error);
     return false;
   }
@@ -487,6 +554,14 @@ inline bool run_once(const run_config &config, const geometry &geo,
     }
     if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
       error = "waitpid failed";
+      break;
+    }
+    if (state.control.has_error(true)) {
+      error = state.control.error_text(true);
+      break;
+    }
+    if (state.control.has_error(false)) {
+      error = state.control.error_text(false);
       break;
     }
     if (state.exited(0) || state.exited(1)) {
@@ -523,6 +598,22 @@ inline bool run_once(const run_config &config, const geometry &geo,
       error = "waitpid failed";
       break;
     }
+    if (state.control.has_error(true)) {
+      error = state.control.error_text(true);
+      break;
+    }
+    if (state.control.has_error(false)) {
+      error = state.control.error_text(false);
+      break;
+    }
+    if (state.exited(0) && !state.exit_ok(0)) {
+      error = "consumer exited with a failure status";
+      break;
+    }
+    if (state.exited(1) && !state.exit_ok(1)) {
+      error = "producer exited with a failure status";
+      break;
+    }
     if (state.exited(0) && state.exited(1)) {
       both_exited = true;
       break;
@@ -548,6 +639,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
     return false;
   }
 
+  const std::uint64_t barrier_start = state.control.start_ns();
   const std::uint64_t producer_start = state.control.worker_start_ns(true);
   const std::uint64_t consumer_start = state.control.worker_start_ns(false);
   const std::uint64_t producer_done = state.control.done_ns(true);
@@ -559,10 +651,10 @@ inline bool run_once(const run_config &config, const geometry &geo,
   const std::string consumer_text =
       consumer_error ? state.control.error_text(false) : std::string();
 
-  if (!state.exit_ok(0) || !state.exit_ok(1)) {
-    out.error = "worker exited with a failure status";
-  } else if (producer_error || consumer_error) {
+  if (producer_error || consumer_error) {
     out.error = producer_error ? producer_text : consumer_text;
+  } else if (!state.exit_ok(0) || !state.exit_ok(1)) {
+    out.error = "worker exited with a failure status";
   } else if (state.control.load(kCtlCompletedChunks, __ATOMIC_ACQUIRE) !=
              geo.chunk_count) {
     out.error = "consumer did not complete every chunk";
@@ -572,8 +664,9 @@ inline bool run_once(const run_config &config, const geometry &geo,
   } else if (state.control.load(kCtlProducerAcks, __ATOMIC_ACQUIRE) !=
              geo.chunk_count) {
     out.error = "producer did not drain every ack";
-  } else if (producer_start == 0 || producer_done < producer_start ||
-             consumer_done < producer_start) {
+  } else if (barrier_start == 0 || producer_start == 0 ||
+             producer_done < producer_start ||
+             consumer_done < barrier_start) {
     out.error = "timestamps are missing or out of order";
   }
 
@@ -586,34 +679,54 @@ inline bool run_once(const run_config &config, const geometry &geo,
   out.consumer_ns = consumer_done >= consumer_start
                         ? consumer_done - consumer_start
                         : 0;
-  out.completion_ns = consumer_done - producer_start;
+  out.completion_ns = consumer_done - barrier_start;
+  out.ack_drain_ns = producer_done > consumer_done
+                         ? producer_done - consumer_done
+                         : 0;
   out.gib_s = gib_per_second(geo.total_bytes, out.completion_ns);
 
   const stat_summary producer_stats = read_stat_summary(state.stats_paths[1]);
   const stat_summary consumer_stats = read_stat_summary(state.stats_paths[0]);
+  if (!producer_stats.present || !consumer_stats.present) {
+    out.error = "worker stats are missing";
+  }
   if (producer_stats.present) {
     out.producer_cpu_ns = producer_stats.number("cpu_ns");
     out.producer_rss_bytes = producer_stats.number("rss_bytes");
     out.fill_p50_ns = producer_stats.number("fill_p50_ns");
     out.fill_p99_ns = producer_stats.number("fill_p99_ns");
+    out.fill_max_ns = producer_stats.number("fill_max_ns");
     out.hash_p50_ns = producer_stats.number("hash_p50_ns");
     out.hash_p99_ns = producer_stats.number("hash_p99_ns");
     out.send_p50_ns = producer_stats.number("send_p50_ns");
     out.send_p99_ns = producer_stats.number("send_p99_ns");
+    out.send_max_ns = producer_stats.number("send_max_ns");
   }
   if (consumer_stats.present) {
     out.consumer_cpu_ns = consumer_stats.number("cpu_ns");
     out.consumer_rss_bytes = consumer_stats.number("rss_bytes");
     out.validate_p50_ns = consumer_stats.number("validate_p50_ns");
     out.validate_p99_ns = consumer_stats.number("validate_p99_ns");
+    out.validate_max_ns = consumer_stats.number("validate_max_ns");
     out.latency_p50_ns = consumer_stats.number("latency_p50_ns");
     out.latency_p99_ns = consumer_stats.number("latency_p99_ns");
+    out.latency_max_ns = consumer_stats.number("latency_max_ns");
     out.validated_latency_p50_ns =
         consumer_stats.number("validated_latency_p50_ns");
     out.validated_latency_p99_ns =
         consumer_stats.number("validated_latency_p99_ns");
     out.latency_samples = consumer_stats.number("latency_samples");
+    out.latency_retained = consumer_stats.number("latency_retained");
     out.missing_timestamps = consumer_stats.number("missing_timestamps");
+  }
+  if (!warmup &&
+      (out.missing_timestamps != 0 ||
+       out.latency_samples != geo.chunk_count)) {
+    out.error = "per-chunk timestamps are incomplete";
+  }
+  if (!out.error.empty()) {
+    (void)state.finish(out.cleanup_error);
+    return false;
   }
 
   const bool cleanup_ok = state.finish(out.cleanup_error);
@@ -625,18 +738,36 @@ inline bool run_once(const run_config &config, const geometry &geo,
   return true;
 }
 
-inline void write_jsonl(const std::string &path, const std::string &line) {
+inline bool write_jsonl(const std::string &path, const std::string &line,
+                        std::string &error) {
   if (path.empty()) {
-    std::fputs(line.c_str(), stdout);
-    return;
+    if (std::fputs(line.c_str(), stdout) < 0 || std::fflush(stdout) != 0) {
+      error = "could not write result to stdout";
+      return false;
+    }
+    return true;
   }
   std::ofstream out(path, std::ios::app);
-  if (out) {
-    out << line;
+  if (!out) {
+    error = "could not open the JSONL result file";
+    return false;
   }
+  out << line;
+  out.flush();
+  if (!out) {
+    error = "could not write the JSONL result";
+    return false;
+  }
+  out.close();
+  if (!out) {
+    error = "could not close the JSONL result";
+    return false;
+  }
+  return true;
 }
 
 inline bool run_supervisor(const run_config &input, std::string &error) {
+  std::signal(SIGCHLD, SIG_DFL);
   run_config config = input;
   if (config.artifact_dir.empty()) {
     std::error_code ignored;
@@ -682,6 +813,10 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
   bool any_failure = false;
 
   for (std::uint32_t rep = 0; rep < config.warmup_reps + config.reps; ++rep) {
+    if (g_supervisor_interrupted != 0) {
+      error = "interrupted";
+      return false;
+    }
     const bool warmup = rep < config.warmup_reps;
     const std::uint32_t measured_rep =
         warmup ? rep : rep - config.warmup_reps;
@@ -692,16 +827,20 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
     if (!ok && result.error.empty()) {
       result.error = row_error;
     }
-    if (!warmup) {
-      if (ok) {
-        ++measured_passes;
-        measured_times.push_back(result.completion_ns);
-      } else {
-        any_failure = true;
-      }
+    if (!ok) {
+      any_failure = true;
+    } else if (!warmup) {
+      ++measured_passes;
+      measured_times.push_back(result.completion_ns);
     }
     const std::string line = row_json(result);
-    write_jsonl(config.jsonl_path, line);
+    if (!write_jsonl(config.jsonl_path, line, error)) {
+      return false;
+    }
+    if (g_supervisor_interrupted != 0) {
+      error = "interrupted";
+      return false;
+    }
     if (!ok) {
       error = result.error.empty() ? "run failed" : result.error;
     }

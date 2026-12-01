@@ -28,7 +28,7 @@ inline constexpr std::uint16_t kFlagLast = 1;
 inline constexpr std::uint64_t kHashOffset = UINT64_C(0xcbf29ce484222325);
 inline constexpr std::uint64_t kHashPrime = UINT64_C(0x100000001b3);
 inline constexpr std::uint64_t kValuePrime = UINT64_C(0x9e3779b97f4a7c15);
-inline constexpr std::uint64_t kMaxChunkBytes = UINT64_C(1) << 30;
+inline constexpr std::uint64_t kMaxChunkBytes = (UINT64_C(1) << 30) - kHeaderBytes;
 inline constexpr std::uint64_t kMaxChunkCount = UINT64_C(1) << 24;
 
 struct frame_header {

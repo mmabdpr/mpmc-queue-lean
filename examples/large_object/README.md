@@ -46,8 +46,11 @@ for each 8-byte little-endian word: h = (h ^ word) * 0x100000001b3
 for remaining bytes:                h = (h ^ byte) * 0x100000001b3
 ```
 
-The receiver updates the same value across chunks in publication order. This
-is an integrity check, not authentication.
+The receiver updates the same value across chunks in publication order. Each
+chunk is hashed as 8-byte little-endian words followed by any remaining bytes;
+the accumulator is carried into the next chunk. The result therefore depends on
+the chunk boundaries by design, and both endpoints must use the same chunk
+capacity. This is an integrity check, not authentication.
 
 ## Payloads
 
@@ -125,11 +128,14 @@ repeat endpoints or contain loops.
 
 The C, C++, Rust, and C# examples run a built-in conformance check before
 parsing arguments. It generates the full records at `stream_id`
-`0x0123456789abcdef` and `0xfedcba9876543210`, covers record indices
-`0, 1, 2, 2^32+3, 2^64-1`, the unaligned slices, a 13-byte tail, and a 5000-byte
-slice at global offset `4294996091`. The aggregate wire hash must be
-`0x5fb70735a88c55a4` and the byte hash must be `0xbf2b2e076be4525b`; a mismatch
-is a startup failure, not a skipped test.
+`0x0123456789abcdef`, `0xfedcba9876543210`, and `0xfffffffffffffffd`, covers
+record indices `0, 1, 2, 709274, 2^32+3, 2^64-1`, the unaligned slices, a
+13-byte tail, and a 5000-byte slice at global offset `4294996091`. Record
+709274 simultaneously maximizes the string, map, tree, and graph cardinalities;
+the `0xfffffffffffffffd` stream makes `stream_id + k` wrap in the map. The
+aggregate wire hash must be `0x34f3b4e52e57f20b` and the byte hash must be
+`0x238fb2d77ea8c547`. A two-frame hash of 13 bytes then 4083 bytes must be
+`0x327cc9a6152af18d`. A mismatch is a startup failure, not a skipped test.
 
 ## Deployment notes
 

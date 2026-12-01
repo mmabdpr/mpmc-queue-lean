@@ -249,7 +249,7 @@ internal static class Program
         }
         for (int i = 0; i < 960; i++)
         {
-            output[3136 + i] = (byte)unchecked(0x5a + record * 31 + (ulong)i * 17);
+            output[3136 + i] = unchecked((byte)(0x5a + record * 31 + (ulong)i * 17));
         }
     }
 
@@ -307,6 +307,8 @@ internal static class Program
             (0x0123456789abcdef, 2, 0, DocumentBytes, 0, false),
             (0x0123456789abcdef, (1UL << 32) + 3, 0, DocumentBytes, 0, false),
             (0xfedcba9876543210, ulong.MaxValue, 0, DocumentBytes, 0, false),
+            (0x0123456789abcdef, 709274, 0, DocumentBytes, 0, false),
+            (0xfffffffffffffffd, 0, 0, DocumentBytes, 0, false),
             (0x0123456789abcdef, 1, 1000, 1000, 0, false),
             (0x0123456789abcdef, 2, 0, 32, 0, false),
             (0xfedcba9876543210, 3, 0, 13, 0, false),
@@ -332,7 +334,23 @@ internal static class Program
             wire = Runner.HashUpdate(wire, data);
             byteHash = HashByte(byteHash, data);
         }
-        return wire == 0x5fb70735a88c55a4 && byteHash == 0xbf2b2e076be4525b;
+        byte[] first = new byte[DocumentBytes];
+        DocumentFill(first, 0x0123456789abcdef, 0);
+        ulong chunked = Runner.HashUpdate(HashOffset, first.AsSpan(0, 13));
+        chunked = Runner.HashUpdate(chunked, first.AsSpan(13));
+        byte[] range = new byte[1000];
+        DocumentFillRange(range, 4096 + 1000, 0x0123456789abcdef);
+        if (chunked != 0x327cc9a6152af18d ||
+            !DocumentCheckRange(range, 4096 + 1000, 0x0123456789abcdef))
+        {
+            return false;
+        }
+        range[0] ^= 1;
+        if (DocumentCheckRange(range, 4096 + 1000, 0x0123456789abcdef))
+        {
+            return false;
+        }
+        return wire == 0x34f3b4e52e57f20b && byteHash == 0x238fb2d77ea8c547;
     }
 
     private sealed class WriteState

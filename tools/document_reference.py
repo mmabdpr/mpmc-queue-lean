@@ -135,6 +135,8 @@ def _slices() -> list[tuple[str, int, int, int, int, int]]:
         ("record2", 0x0123456789ABCDEF, 2, 0, DOC_BYTES, 1),
         ("record-2^32+3", 0x0123456789ABCDEF, (1 << 32) + 3, 0, DOC_BYTES, 1),
         ("record-max", 0xFEDCBA9876543210, MASK64, 0, DOC_BYTES, 1),
+        ("record-max-fields", 0x0123456789ABCDEF, 709274, 0, DOC_BYTES, 1),
+        ("stream-wrap", 0xFFFFFFFFFFFFFFFD, 0, 0, DOC_BYTES, 1),
         ("slice-mid", 0x0123456789ABCDEF, 1, 1000, 2000, 0),
         ("slice-tail", 0x0123456789ABCDEF, 2, 0, 32, 0),
         ("slice-tail-13", 0xFEDCBA9876543210, 3, 0, 13, 0),
@@ -144,6 +146,12 @@ def _slices() -> list[tuple[str, int, int, int, int, int]]:
 def cross_4g_slice() -> tuple[str, int, int, int, int, int]:
     record = (1 << 32) // DOC_BYTES + 7
     return ("slice-4g-cross", 0x0123456789ABCDEF, record, 123, 5123, 0)
+
+
+def chunked_hash_golden() -> int:
+    record = document(0x0123456789ABCDEF, 0)
+    value = hash_wire(record[:13])
+    return hash_wire(record[13:], value)
 
 
 def golden() -> tuple[int, int]:
@@ -178,6 +186,7 @@ def main() -> None:
     )
     wire, byte = golden()
     print(f"aggregate: wire=0x{wire:016x} byte=0x{byte:016x}")
+    print(f"chunked-wire: 0x{chunked_hash_golden():016x}")
     print("record0 prefix:", document(0x0123456789ABCDEF, 0)[:32].hex())
 
 

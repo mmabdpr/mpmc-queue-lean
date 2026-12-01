@@ -250,6 +250,8 @@ bool document_conformance() {
       {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0,
        kDocumentBytes, 0, false},
       {UINT64_C(0xfedcba9876543210), UINT64_MAX, 0, kDocumentBytes, 0, false},
+      {UINT64_C(0x0123456789abcdef), 709274, 0, kDocumentBytes, 0, false},
+      {UINT64_C(0xfffffffffffffffd), 0, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 1, 1000, 1000, 0, false},
       {UINT64_C(0x0123456789abcdef), 2, 0, 32, 0, false},
       {UINT64_C(0xfedcba9876543210), 3, 0, 13, 0, false},
@@ -271,8 +273,15 @@ bool document_conformance() {
     wire = hash_update(wire, data, test.len);
     byte = hash_byte(byte, data, test.len);
   }
-  return wire == UINT64_C(0x5fb70735a88c55a4) &&
-         byte == UINT64_C(0xbf2b2e076be4525b);
+  std::uint8_t first[kDocumentBytes];
+  document_fill(UINT64_C(0x0123456789abcdef), 0, first);
+  std::uint64_t chunked = hash_update(kHashOffset, first, 13);
+  chunked = hash_update(chunked, first + 13, kDocumentBytes - 13);
+  if (chunked != UINT64_C(0x327cc9a6152af18d)) {
+    return false;
+  }
+  return wire == UINT64_C(0x34f3b4e52e57f20b) &&
+         byte == UINT64_C(0x238fb2d77ea8c547);
 }
 
 void write_header(std::uint8_t *p, const run &state, std::uint64_t offset,

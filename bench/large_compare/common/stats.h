@@ -153,22 +153,39 @@ inline usage pid_usage(pid_t pid) {
 struct histogram {
   std::vector<std::uint64_t> samples;
   std::uint64_t max_samples = 4000000;
+  std::uint64_t observed = 0;
+  std::uint64_t maximum = 0;
+  std::uint64_t rng = UINT64_C(0x9e3779b97f4a7c15);
 
   void add(std::uint64_t value) {
+    ++observed;
+    if (value > maximum) {
+      maximum = value;
+    }
     if (samples.size() < max_samples) {
       samples.push_back(value);
+      return;
+    }
+    /* Deterministic reservoir sample so a capped histogram stays unbiased. */
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    if (rng % observed < max_samples) {
+      samples[static_cast<std::size_t>(rng % max_samples)] = value;
     }
   }
 
-  void clear() { samples.clear(); }
-
-  bool empty() const { return samples.empty(); }
-  std::size_t count() const { return samples.size(); }
-
-  std::uint64_t max() const {
-    return samples.empty() ? 0 : *std::max_element(samples.begin(),
-                                                   samples.end());
+  void clear() {
+    samples.clear();
+    observed = 0;
+    maximum = 0;
   }
+
+  bool empty() const { return observed == 0; }
+  std::size_t count() const { return static_cast<std::size_t>(observed); }
+  std::size_t retained() const { return samples.size(); }
+
+  std::uint64_t max() const { return maximum; }
 
   std::uint64_t percentile(double p) const {
     if (samples.empty()) {
@@ -188,9 +205,9 @@ struct histogram {
     return sorted[index];
   }
 
-  /* p99 is only meaningful with at least 1,000 samples; otherwise max. */
+  /* p99 is only meaningful with at least 1,000 observations; otherwise max. */
   std::uint64_t reported_p99() const {
-    return samples.size() >= 1000 ? percentile(0.99) : max();
+    return observed >= 1000 ? percentile(0.99) : max();
   }
 };
 

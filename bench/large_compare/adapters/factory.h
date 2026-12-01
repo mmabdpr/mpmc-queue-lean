@@ -9,6 +9,8 @@
 #define LARGE_COMPARE_ADAPTERS_FACTORY_H
 
 #include "adapters/mpmc.h"
+#include "adapters/nats.h"
+#include "adapters/redis.h"
 #include "common/worker_config.h"
 #include "transport.h"
 
@@ -28,6 +30,23 @@ inline std::unique_ptr<transport> make_transport(const worker_config &config,
     options.open_deadline_ms = config.deadline_ms;
     return std::make_unique<mpmc_transport>(options);
   }
+  if (config.adapter == "redis") {
+    redis_transport::options options;
+    options.socket_path = config.redis_socket;
+    options.data_key = config.redis_data_key;
+    options.ack_key = config.redis_ack_key;
+    options.chunk = config.chunk;
+    return std::make_unique<redis_transport>(options);
+  }
+  if (config.adapter == "nats") {
+    nats_transport::options options;
+    options.host = config.nats_host;
+    options.port = config.nats_port;
+    options.subject = config.nats_subject;
+    options.ack_subject = config.nats_ack_subject;
+    options.chunk = config.chunk;
+    return std::make_unique<nats_transport>(options);
+  }
   error = "adapter is not implemented in this build: " + config.adapter;
   return nullptr;
 }
@@ -46,8 +65,14 @@ inline bool cleanup_adapter(const worker_config &config, std::string &error) {
     }
     return true;
   }
-  /* Redis/NATS keys and iceoryx2 services are cleaned by their adapters in
-   * later stages. */
+  if (config.adapter == "redis") {
+    /* The producer clears both lists before the run. The supervisor has no
+     * Redis client, so it records cleanup as adapter-owned. */
+    return true;
+  }
+  if (config.adapter == "nats" || config.adapter == "iceoryx2") {
+    return true;
+  }
   return true;
 }
 

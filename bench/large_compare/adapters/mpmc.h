@@ -42,7 +42,9 @@ public:
   bool consumer_open(std::string &error) override { return open_common(error); }
 
   int send(frame_header &header, std::uint64_t payload_len,
-           const fill_fn &fill, std::string &error) override {
+           const fill_fn &fill, std::uint64_t deadline_ns,
+           std::string &error) override {
+    (void)deadline_ns;
     if (!data_) {
       error = "mpmc data channel is not open";
       return -1;
@@ -75,7 +77,9 @@ public:
     }
   }
 
-  int receive(chunk_view &view, std::string &error) override {
+  int receive(chunk_view &view, std::uint64_t deadline_ns,
+              std::string &error) override {
+    (void)deadline_ns;
     if (!data_) {
       error = "mpmc data channel is not open";
       return -1;
@@ -111,7 +115,9 @@ public:
     return 1;
   }
 
-  int send_ack(std::uint64_t bytes, std::string &error) override {
+  int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
+               std::string &error) override {
+    (void)deadline_ns;
     if (!ack_) {
       error = "mpmc ack channel is not open";
       return -1;
@@ -129,7 +135,9 @@ public:
     return -1;
   }
 
-  int poll_ack(std::uint64_t &bytes, std::string &error) override {
+  int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
+               std::string &error) override {
+    (void)deadline_ns;
     if (!ack_) {
       error = "mpmc ack channel is not open";
       return -1;
@@ -148,6 +156,12 @@ public:
       return -1;
     }
     bytes = get_u64(message.data());
+    const mpmc::shm::status released = message.release();
+    if (released != mpmc::shm::status::ok) {
+      error = std::string("mpmc ack release: ") +
+              mpmc::shm::strerror(released);
+      return -1;
+    }
     return 1;
   }
 

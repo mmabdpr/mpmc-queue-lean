@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <ctime>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -53,6 +54,9 @@ enum control_word : std::size_t {
   kCtlConsumerStartNs = 34,
   kCtlWindow = 35,
   kCtlTouchSink = 36,
+  kCtlSupervisorPid = 37,
+  kCtlProducerEndpoint = 38,
+  kCtlConsumerEndpoint = 39,
   kCtlFixedWords = 64
 };
 
@@ -93,9 +97,9 @@ inline void control_store(std::uint64_t *p, std::uint64_t value, int order) {
 
 inline std::string control_unique_name(std::uint64_t sequence) {
   char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "/lcc-%lx-%llx",
+  std::snprintf(buffer, sizeof(buffer), "/lcc-%lx-%x",
                 static_cast<unsigned long>(::getpid()),
-                static_cast<unsigned long long>(sequence));
+                static_cast<unsigned>(sequence));
   return std::string(buffer);
 }
 
@@ -131,7 +135,16 @@ public:
       return false;
     }
     bool ok = true;
-    if (::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
+#if defined(__linux__)
+    /* Back the tiny control mapping so a full /dev/shm cannot SIGBUS later. */
+    const int allocated = ::posix_fallocate(fd, 0, static_cast<off_t>(bytes));
+    if (allocated != 0 && allocated != EOPNOTSUPP && allocated != ENOSYS) {
+      error = std::string("posix_fallocate failed: ") +
+              std::strerror(allocated);
+      ok = false;
+    }
+#endif
+    if (ok && ::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
       error = std::string("ftruncate failed: ") + std::strerror(errno);
       ok = false;
     }
@@ -161,6 +174,8 @@ public:
     control_store(word(kCtlVersion), kControlVersion, __ATOMIC_RELAXED);
     control_store(word(kCtlChunkCount), chunk_count, __ATOMIC_RELAXED);
     control_store(word(kCtlWindow), window, __ATOMIC_RELAXED);
+    control_store(word(kCtlSupervisorPid),
+                  static_cast<std::uint64_t>(::getpid()), __ATOMIC_RELAXED);
     control_store(word(kCtlSizeWords), words, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     return true;
@@ -239,6 +254,9 @@ public:
   const std::string &name() const { return name_; }
   std::uint64_t chunk_count() const { return chunk_count_; }
   std::uint64_t window() const { return window_; }
+  std::uint64_t supervisor_pid() const {
+    return load(kCtlSupervisorPid, __ATOMIC_ACQUIRE);
+  }
 
   std::uint64_t *word(std::size_t index) {
     return base_ == nullptr ? nullptr : base_ + index;
@@ -270,6 +288,37 @@ public:
   }
   const std::uint64_t *published_slot(std::uint64_t index) const {
     return published() + (index % window_);
+  }
+
+  void mark_endpoint_ready(bool producer) {
+    store(producer ? kCtlProducerEndpoint : kCtlConsumerEndpoint, 1,
+          __ATOMIC_RELEASE);
+  }
+
+  bool endpoint_ready(bool producer) const {
+    return load(producer ? kCtlProducerEndpoint : kCtlConsumerEndpoint,
+                __ATOMIC_ACQUIRE) != 0;
+  }
+
+  bool wait_endpoint_ready(bool producer, std::uint64_t deadline_ns,
+                           std::string &error) const {
+    while (!endpoint_ready(producer)) {
+      if (load(kCtlAbort, __ATOMIC_ACQUIRE) != 0) {
+        error = "supervisor requested abort";
+        return false;
+      }
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      const std::uint64_t now =
+          static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
+          static_cast<std::uint64_t>(ts.tv_nsec);
+      if (now > deadline_ns) {
+        error = "peer endpoint did not become ready";
+        return false;
+      }
+      spin_pause();
+    }
+    return true;
   }
 
   void mark_ready(bool producer) {

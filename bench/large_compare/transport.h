@@ -45,18 +45,22 @@ public:
    * The adapter encodes the header after `fill` returns.
    */
   virtual int send(frame_header &header, std::uint64_t payload_len,
-                   const fill_fn &fill, std::string &error) = 0;
+                   const fill_fn &fill, std::uint64_t deadline_ns,
+                   std::string &error) = 0;
 
   /* 1 = received, 0 = empty, -1 = fatal. The view is valid until release. */
-  virtual int receive(chunk_view &view, std::string &error) = 0;
+  virtual int receive(chunk_view &view, std::uint64_t deadline_ns,
+                      std::string &error) = 0;
   /* 1 = released, -1 = fatal. A release failure is a failed run. */
   virtual int release(chunk_view &view, std::string &error) = 0;
 
   /* Consumer -> producer credit return. 1 = queued, 0 = retry, -1 = fatal. */
-  virtual int send_ack(std::uint64_t bytes, std::string &error) = 0;
+  virtual int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
+                       std::string &error) = 0;
 
   /* Producer poll. 1 = one ack, 0 = none, -1 = fatal. */
-  virtual int poll_ack(std::uint64_t &bytes, std::string &error) = 0;
+  virtual int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
+                       std::string &error) = 0;
 
   virtual void close() = 0;
 

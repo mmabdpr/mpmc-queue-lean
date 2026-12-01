@@ -33,6 +33,7 @@ cc_test(
     copts = COPTS + ["-O3"],
     linkopts = LINKOPTS,
     size = "small",
+    timeout = "moderate",
     deps = [":large_compare_lib"],
 )
 
@@ -53,6 +54,7 @@ cc_test(
     copts = COPTS + ["-O3"],
     linkopts = LINKOPTS,
     size = "small",
+    timeout = "moderate",
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
 )
@@ -74,6 +76,7 @@ cc_test(
     copts = COPTS + ["-O3"],
     linkopts = LINKOPTS,
     size = "small",
+    timeout = "moderate",
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
 )
@@ -95,6 +98,7 @@ cc_test(
     copts = COPTS + ["-O3"],
     linkopts = LINKOPTS,
     size = "small",
+    timeout = "moderate",
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
 )
@@ -116,6 +120,7 @@ cc_test(
     copts = COPTS + ["-O3"],
     linkopts = LINKOPTS,
     size = "small",
+    timeout = "moderate",
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
 )
@@ -137,6 +142,29 @@ cc_test(
     copts = COPTS + ["-O3"],
     linkopts = LINKOPTS,
     size = "small",
+    timeout = "moderate",
+    tags = ["no-sandbox"],
+    deps = [":large_compare_lib"],
+)
+
+cc_test(
+    name = "large_compare_mpmc_boundary_smoke",
+    srcs = ["main.cpp"],
+    args = [
+        "run",
+        "--adapter=mpmc",
+        "--bytes=3000019",
+        "--chunk=1000003",
+        "--kind=document",
+        "--track=object",
+        "--reps=1",
+        "--warmup=0",
+        "--deadline-ms=60000",
+    ],
+    copts = COPTS + ["-O3"],
+    linkopts = LINKOPTS,
+    size = "small",
+    timeout = "moderate",
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
 )

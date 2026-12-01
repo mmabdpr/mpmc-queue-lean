@@ -50,11 +50,19 @@ inline bool worker_alive(control_region &control, std::uint64_t deadline_ns,
     error = "supervisor requested abort";
     return false;
   }
+  /* The clock and parent check are syscalls; check them periodically rather
+   * than on every shared-memory spin. Abort is still checked every time. */
+  static thread_local std::uint64_t checks = 0;
+  if ((checks++ & 0xffu) != 0) {
+    return true;
+  }
   if (now_ns() > deadline_ns) {
     error = "worker deadline exceeded";
     return false;
   }
-  if (::getppid() == 1) {
+  const std::uint64_t expected = control.supervisor_pid();
+  const std::uint64_t parent = static_cast<std::uint64_t>(::getppid());
+  if ((expected != 0 && parent != expected) || (expected == 0 && parent == 1)) {
     error = "supervisor exited";
     return false;
   }
@@ -86,13 +94,20 @@ inline bool run_producer_stream(transport &channel, control_region &control,
   const auto poll_acks = [&](bool blocking) -> bool {
     for (;;) {
       std::uint64_t count = 0;
-      const int rc = channel.poll_ack(count, error);
+      const int rc = channel.poll_ack(count, deadline, error);
       if (rc < 0) {
         return false;
       }
       if (rc == 1) {
+        if (count == 0) {
+          error = "zero ack count";
+          return false;
+        }
         if (count <= acked) {
-          /* A duplicate is harmless; the cumulative count is idempotent. */
+          /* A duplicate is harmless, but it must not bypass liveness. */
+          if (!worker_alive(control, deadline, error)) {
+            return false;
+          }
           continue;
         }
         if (count > sent) {
@@ -164,7 +179,7 @@ inline bool run_producer_stream(transport &channel, control_region &control,
     };
 
     const std::uint64_t send_started = now_ns();
-    const int rc = channel.send(header, payload_len, fill, error);
+    const int rc = channel.send(header, payload_len, fill, deadline, error);
     const std::uint64_t send_elapsed = now_ns() - send_started;
     if (rc < 0) {
       return false;
@@ -224,7 +239,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
   while (received < geo.chunk_count) {
     chunk_view view;
     const std::uint64_t receive_started = now_ns();
-    const int rc = channel.receive(view, error);
+    const int rc = channel.receive(view, deadline, error);
     const std::uint64_t receive_elapsed = now_ns() - receive_started;
     if (rc < 0) {
       return false;
@@ -243,9 +258,14 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
     }
     frame_header header;
     if (!decode_header(view.data, header) ||
+        view.size != kHeaderBytes + header.payload_bytes ||
         !validate_header(header, geo, stream_id) ||
         header.chunk_index != received) {
-      error = "invalid chunk header";
+      error = "invalid chunk header or frame size";
+      return false;
+    }
+    if (config.track == "transport" && header.checksum != 0) {
+      error = "transport chunk carries a nonzero checksum";
       return false;
     }
 
@@ -288,10 +308,15 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
     if (channel.release(view, error) < 0) {
       return false;
     }
+    if (measured && received + 1 == geo.chunk_count) {
+      /* Object completion is the final validation and release, before the
+       * credit return. Ack drain is measured separately. */
+      result.done_ns = now_ns();
+    }
 
     /* One cumulative ack per validated and released chunk. */
     for (;;) {
-      const int ack_rc = channel.send_ack(received + 1, error);
+      const int ack_rc = channel.send_ack(received + 1, deadline, error);
       if (ack_rc < 0) {
         return false;
       }
@@ -355,7 +380,8 @@ inline bool write_worker_stats(const std::string &path,
     out << name << "_p50_ns=" << values.percentile(0.50) << '\n'
         << name << "_p99_ns=" << values.reported_p99() << '\n'
         << name << "_max_ns=" << values.max() << '\n'
-        << name << "_samples=" << values.count() << '\n';
+        << name << "_samples=" << values.count() << '\n'
+        << name << "_retained=" << values.retained() << '\n';
   };
   write_summary("fill", result.fill_ns);
   write_summary("hash", result.hash_ns);
@@ -364,11 +390,16 @@ inline bool write_worker_stats(const std::string &path,
   write_summary("validate", result.validate_ns);
   write_summary("latency", result.latency_ns);
   write_summary("validated_latency", result.validated_latency_ns);
+  out.flush();
   if (!out) {
     error = "could not write worker stats";
     return false;
   }
   out.close();
+  if (!out) {
+    error = "could not close worker stats";
+    return false;
+  }
 
   std::ofstream samples(path + ".samples");
   if (!samples) {
@@ -384,6 +415,16 @@ inline bool write_worker_stats(const std::string &path,
       !write_histogram(samples, "validated_latency_ns",
                        result.validated_latency_ns)) {
     error = "could not write worker samples";
+    return false;
+  }
+  samples.flush();
+  if (!samples) {
+    error = "could not flush worker samples";
+    return false;
+  }
+  samples.close();
+  if (!samples) {
+    error = "could not close worker samples";
     return false;
   }
   return true;
@@ -423,6 +464,15 @@ inline int run_worker(const worker_config &config, std::string &error) {
 
   const std::uint64_t deadline =
       now_ns() + config.deadline_ms * UINT64_C(1000000);
+
+  /* The peer's transport endpoint must exist before either side warms up.
+   * Redis clears its lists and NATS confirms its subscription here. */
+  control.mark_endpoint_ready(config.producer);
+  if (!control.wait_endpoint_ready(!config.producer, deadline, error)) {
+    control.set_error(config.producer, error);
+    (void)channel->close();
+    return 1;
+  }
 
   /* Warmup uses the same endpoint and a separate stream. */
   if (config.warmup_bytes != 0) {
@@ -464,7 +514,9 @@ inline int run_worker(const worker_config &config, std::string &error) {
                                 config.stream_id, true, result, error)
           : run_consumer_stream(*channel, control, config, geo,
                                 config.stream_id, true, result, error);
-  result.done_ns = now_ns();
+  if (result.done_ns == 0) {
+    result.done_ns = now_ns();
+  }
   const usage usage_end = self_usage();
   result.cpu_ns = usage_end.cpu_ns > usage_start.cpu_ns
                       ? usage_end.cpu_ns - usage_start.cpu_ns

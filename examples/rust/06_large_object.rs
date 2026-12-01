@@ -143,7 +143,9 @@ fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES as usize]
         put_u64(&mut out[1600 + (e * 24) as usize + 16..], weight);
     }
     for i in 0..960u64 {
-        out[3136 + i as usize] = (0x5a + record.wrapping_mul(31) + i.wrapping_mul(17)) as u8;
+        out[3136 + i as usize] = (0x5au64
+            .wrapping_add(record.wrapping_mul(31))
+            .wrapping_add(i.wrapping_mul(17))) as u8;
     }
 }
 
@@ -179,7 +181,7 @@ fn document_check_range(stream_id: u64, offset: u64, data: &[u8]) -> bool {
 }
 
 fn document_conformance() -> bool {
-    let cases: [(u64, u64, usize, usize, u64, bool); 9] = [
+    let cases: [(u64, u64, usize, usize, u64, bool); 11] = [
         (0x0123_4567_89ab_cdef, 0, 0, DOC_BYTES as usize, 0, false),
         (0x0123_4567_89ab_cdef, 1, 0, DOC_BYTES as usize, 0, false),
         (0x0123_4567_89ab_cdef, 2, 0, DOC_BYTES as usize, 0, false),
@@ -199,6 +201,15 @@ fn document_conformance() -> bool {
             0,
             false,
         ),
+        (
+            0x0123_4567_89ab_cdef,
+            709_274,
+            0,
+            DOC_BYTES as usize,
+            0,
+            false,
+        ),
+        (0xffff_ffff_ffff_fffd, 0, 0, DOC_BYTES as usize, 0, false),
         (0x0123_4567_89ab_cdef, 1, 1000, 1000, 0, false),
         (0x0123_4567_89ab_cdef, 2, 0, 32, 0, false),
         (0xfedc_ba98_7654_3210, 3, 0, 13, 0, false),
@@ -219,7 +230,22 @@ fn document_conformance() -> bool {
         wire = hash_update(wire, data);
         byte = hash_byte(byte, data);
     }
-    wire == 0x5fb7_0735_a88c_55a4 && byte == 0xbf2b_2e07_6be4_525b
+    let mut first = [0u8; DOC_BYTES as usize];
+    document_fill(0x0123_4567_89ab_cdef, 0, &mut first);
+    let mut chunked = hash_update(HASH_OFFSET, &first[..13]);
+    chunked = hash_update(chunked, &first[13..]);
+    let mut range = [0u8; 1000];
+    document_fill_range(0x0123_4567_89ab_cdef, 4096 + 1000, &mut range);
+    if chunked != 0x327c_c9a6_152a_f18d
+        || !document_check_range(0x0123_4567_89ab_cdef, 4096 + 1000, &range)
+    {
+        return false;
+    }
+    range[0] ^= 1;
+    if document_check_range(0x0123_4567_89ab_cdef, 4096 + 1000, &range) {
+        return false;
+    }
+    wire == 0x34f3_b4e5_2e57_f20b && byte == 0x238f_b2d7_7ea8_c547
 }
 
 fn write_header(
