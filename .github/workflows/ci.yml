@@ -37,10 +37,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install elan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl --fail --location --silent --show-error \
-            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz \
-            -o "$RUNNER_TEMP/elan.tar.gz"
+          gh release download v4.4.0 --repo leanprover/elan \
+            --pattern elan-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$RUNNER_TEMP/elan.tar.gz" --clobber
           echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  $RUNNER_TEMP/elan.tar.gz" \
             | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
@@ -97,10 +99,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install CBMC 6.11.0
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl --fail --location --silent --show-error \
-            https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb \
-            -o "$RUNNER_TEMP/cbmc.deb"
+          gh release download cbmc-6.11.0 --repo diffblue/cbmc \
+            --pattern ubuntu-24.04-cbmc-6.11.0-Linux.deb \
+            --output "$RUNNER_TEMP/cbmc.deb" --clobber
           echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" \
             | sha256sum -c -
           sudo apt-get install -y "$RUNNER_TEMP/cbmc.deb"
