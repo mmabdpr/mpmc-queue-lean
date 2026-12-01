@@ -17,13 +17,73 @@ correction (wide payload stores, direct document writes, matched spin waits,
 and a matched loan-zero control) invalidated the first pilot's mpmc/Redis/NATS
 rows.
 
-The corrected mpmc-versus-iceoryx2 tables below are historical adapter
-measurements. They establish neither a raw-throughput lead nor equivalence. No
-clean four-stream or full four-adapter matrix result is archived yet, so this
-page reports only historical 1P1C measurements. Earlier 4x1P1C numbers came
-from independent `large_compare run` invocations with independent start
-barriers and are not a synchronized makespan. The 4P4C competing pilot is
-deferred and outside this matrix.
+The latest clean 1P1C and paired tables are in
+[Latest clean macOS run](#latest-clean-macos-run). The corrected pilot below is
+historical adapter evidence and establishes neither a raw-throughput lead nor
+equivalence. The synchronized four-stream and 4/8 GiB rows are reported only
+after their clean run; earlier 4x1P1C numbers came from independent
+`large_compare run` invocations with independent start barriers and are not a
+makespan. The 4P4C competing pilot is deferred and outside this matrix.
+
+## Latest clean macOS run
+
+The clean 1P1C matrix used commit `b3f604c` (harness) with the fixed summarizer
+and 11-repetition paired run at `ad9af96`. Host: macOS 27.2.1, Mac15,10, Apple
+M3 Max, Clang; Redis 7.4.5 on a Unix socket (`maxmemory` 1 GiB, `noeviction`);
+NATS 2.15.3 on loopback (`max_payload` 16 MiB, `max_pending` 256 MiB configured);
+iceoryx2 0.10.1. No CPU affinity or governor control. The `document` body,
+`--prezero`, one warmup, and 5 measured repetitions for the four-adapter table.
+These are macOS pilot numbers, not a pinned-Linux publication.
+
+Object track, GiB/s (median completion time; full payload validation):
+
+| Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
+|---|---:|---:|---:|---:|---:|
+| 64 MiB | 1 MiB | 3.87 | 3.86 | 0.051 | 2.18 |
+| 64 MiB | 4 MiB | 3.66 | 3.68 | 0.051 | 2.21 |
+| 256 MiB | 1 MiB | 3.91 | 3.96 | 0.053 | 2.30 |
+| 256 MiB | 4 MiB | 3.90 | 3.88 | 0.052 | 2.63 |
+| 1 GiB | 1 MiB | 3.95 | 3.98 | 0.053 | 2.34 |
+| 1 GiB | 4 MiB | 3.89 | 3.90 | 0.052 | 2.65 |
+
+Transport track, GiB/s (header/geometry plus payload write and touch; not a
+queue-only measurement):
+
+| Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
+|---|---:|---:|---:|---:|---:|
+| 64 MiB | 1 MiB | 12.18 | 12.38 | 0.056 | 2.88 |
+| 64 MiB | 4 MiB | 11.96 | 12.21 | 0.052 | 2.89 |
+| 256 MiB | 1 MiB | 11.86 | 11.25 | 0.054 | 3.05 |
+| 256 MiB | 4 MiB | 11.93 | 12.26 | 0.053 | 3.19 |
+| 1 GiB | 1 MiB | 11.90 | 12.35 | 0.055 | 3.11 |
+| 1 GiB | 4 MiB | 12.25 | 12.13 | 0.053 | 3.15 |
+
+The paired 11-repetition mpmc-versus-iceoryx2 run uses the same deterministic
+stream id per repetition. `delta %` is the median of the per-pair relative
+effects; a negative value means mpmc finished sooner. The 95% interval is a
+bootstrap of those paired percentages. Under the stated 2% materiality rule,
+none of the twelve object/transport cells is material.
+
+| Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
+|---|---|---:|---:|---:|---:|---:|---|
+| Object | 64 MiB | 1 MiB | 4.14 | 4.10 | -0.67 | [-1.66, 0.47] | no |
+| Object | 64 MiB | 4 MiB | 3.89 | 3.99 | +1.58 | [1.16, 5.02] | no (below 2%) |
+| Object | 256 MiB | 1 MiB | 4.09 | 4.13 | +1.20 | [-0.39, 2.68] | no |
+| Object | 256 MiB | 4 MiB | 4.03 | 4.00 | -1.02 | [-1.61, 0.11] | no |
+| Object | 1 GiB | 1 MiB | 4.03 | 4.05 | +0.13 | [-0.29, 0.78] | no |
+| Object | 1 GiB | 4 MiB | 3.95 | 3.97 | +0.30 | [0.14, 0.41] | no (below 2%) |
+| Transport | 64 MiB | 1 MiB | 12.57 | 12.66 | +0.67 | [-0.69, 4.07] | no |
+| Transport | 64 MiB | 4 MiB | 12.59 | 12.45 | +0.46 | [-3.14, 1.45] | no |
+| Transport | 256 MiB | 1 MiB | 12.30 | 12.52 | +1.04 | [0.62, 2.26] | no (below 2%) |
+| Transport | 256 MiB | 4 MiB | 12.28 | 12.40 | -0.15 | [-6.04, 2.60] | no |
+| Transport | 1 GiB | 1 MiB | 12.16 | 12.33 | +1.68 | [0.72, 2.17] | no (below 2%) |
+| Transport | 1 GiB | 4 MiB | 12.26 | 12.36 | +1.50 | [-2.04, 2.00] | no |
+
+The largest paired object difference is about 1.6%; the largest Transport
+difference is about 1.7%. The data support neither a material mpmc lead nor
+equivalence; they rule out only a difference larger than the stated criterion.
+Redis and NATS are brokered socket baselines and are not ranked with the
+shared-memory transports.
 
 ## What is compared
 
@@ -469,13 +529,13 @@ pilot's, but matching an extra payload write does not by itself establish equal
 cost, and these measurements do not identify how much of any remaining
 difference is the queue.
 
-## Corrected pilot (historical adapter measurements; provisional)
+## Earlier corrected pilot (historical; superseded by the clean run)
 
 Host: macOS 27.2.1, Mac15,10, Apple M3 Max, Clang, iceoryx2 0.10.1, no hard
 affinity or governor control. `document` kind unless noted, median of 11
 interleaved measured runs (4/8 GiB: 3); the headline uses the matched-zero
-control. These are historical adapter medians, not a clean paired or
-counterbalanced run. Provisional; not a published claim.
+control. These earlier medians are kept for history; the clean paired run
+above supersedes them. They are not a published claim.
 
 ### Matched-zero control
 
