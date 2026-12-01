@@ -155,8 +155,11 @@ and rethrows. The copy-out overload requires a destination of at least
 
 Each session holds at most one token, accepts one operation at a time, and
 exposes payloads only through `scoped` spans. A publish, cancel, or release
-consumes the token once. A conflicting operation throws
-`InvalidOperationException`; after `Dispose` it throws `ObjectDisposedException`.
+consumes the token once. `ReceiveSession.Release()` returns a
+`ShmReceiveResult`; a recycle failure is reported in `Cleanup` and
+`CleanupStatus`, and the token is consumed either way. A conflicting operation
+throws `InvalidOperationException`; after `Dispose` it throws
+`ObjectDisposedException`.
 
 ## Lifetime and concurrency
 
@@ -215,9 +218,9 @@ across a replaced anchor. Callers that wait spin or back off around
 
 ## Examples
 
-Five examples under `examples/csharp/`: `01_job_queue`, `02_worker_pool`,
-`03_ping_pong`, `04_zero_copy`, and `05_backpressure`. Run one with
-`bazel test -c opt //examples/csharp:04_zero_copy`. Examples 03–05 use system
+Six examples under `examples/csharp/`: `01_job_queue`, `02_worker_pool`,
+`03_ping_pong`, `04_zero_copy`, `05_backpressure`, and `06_large_object`. Run one with
+`bazel test -c opt //examples/csharp:04_zero_copy`. Examples 03–06 use system
 shared memory and are `no-sandbox`.
 
 ## Verification boundary

@@ -87,7 +87,18 @@ jobs:
           test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
 
       - name: Documentation contract
-        run: python3 tools/check_docs.py
+        run: |
+          python3 tools/check_docs.py
+          python3 -m py_compile tools/bench_large_compare.py \
+            tools/summarize_large_compare.py tools/clean_shm_sidecars.py
+          python3 tools/summarize_large_compare.py --selftest
+
+      - name: Document golden reference
+        run: |
+          python3 tools/document_reference.py > "$RUNNER_TEMP/document.txt"
+          grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' \
+            "$RUNNER_TEMP/document.txt"
+          grep -q 'chunked-wire: 0x327cc9a6152af18d' "$RUNNER_TEMP/document.txt"
 
   verify_cbmc:
     name: Source verification (CBMC)
@@ -163,7 +174,95 @@ jobs:
           bazel test -c opt ${{ matrix.config }} \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //bench:large_object_bench_smoke \
+            //bench:large_object_bench_copy_smoke \
+            //bench/large_compare/... \
             --test_output=errors
+
+      - name: Comparative runner four-stream smoke
+        if: matrix.os == 'ubuntu-24.04' && matrix.cc == 'gcc-13'
+        run: |
+          bazel build -c opt //bench/large_compare:large_compare
+          python3 tools/bench_large_compare.py --no-build \
+            --harness="$PWD/bazel-bin/bench/large_compare/large_compare" \
+            --out="$RUNNER_TEMP/large-compare-four" \
+            --adapters=mpmc --sizes=1M --chunks=1M --streams=4 \
+            --kinds=document --tracks=object --reps=1 --warmup=1 \
+            --prezero --deadline-ms=60000 --barrier-timeout-s=30
+
+      - name: Runner rejects malformed rows and cancellation
+        run: |
+          fake="$RUNNER_TEMP/fake-invalid.py"
+          cat > "$fake" <<'PY'
+          #!/usr/bin/env python3
+          import json, sys
+          args = dict(a.split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
+          row = {
+              "schema": "large_compare/1",
+              "label": args.get("--label", "invalid"),
+              "adapter": "mpmc", "kind": "document", "track": "object",
+              "bytes": 8388608, "chunk": 1048576, "chunks": 8,
+              "window": 2, "slots": 4, "prezero": True, "rep": 0,
+              "warmup": False, "stream_count": 1, "stream_index": 0,
+              "status": "pass", "stream_id": args["--stream-id"],
+              "completion_ns": 1000000, "error": "",
+          }
+          with open(args["--jsonl"], "a", encoding="utf-8") as handle:
+              handle.write(json.dumps(row) + "\n")
+              handle.write("{bad-json\n")
+          PY
+          chmod +x "$fake"
+          set +e
+          python3 tools/bench_large_compare.py --no-build --harness="$fake" \
+            --out="$RUNNER_TEMP/lc-invalid" --adapters=mpmc --sizes=8M \
+            --chunks=1M --kinds=document --tracks=object --reps=1 \
+            --warmup=0 --prezero --streams=1 --deadline-ms=10000
+          invalid_rc=$?
+          set -e
+          test "$invalid_rc" -ne 0
+          results=("$RUNNER_TEMP"/lc-invalid/*/results.jsonl)
+          test "${#results[@]}" -eq 1
+          result="${results[0]}"
+          test "$(grep -c '"status": "fail"' "$result")" -eq 1
+          test "$(wc -l < "$result")" -eq 1
+          ! grep -q '"status": "pass"' "$result"
+          rejected_files=("$RUNNER_TEMP"/lc-invalid/*/runs/*/rejected.jsonl)
+          test "${#rejected_files[@]}" -eq 1
+          grep -q '{bad-json' "${rejected_files[0]}"
+
+          sleep_harness="$RUNNER_TEMP/fake-sleep.py"
+          cat > "$sleep_harness" <<'PY'
+          #!/usr/bin/env python3
+          import time
+          time.sleep(30)
+          PY
+          chmod +x "$sleep_harness"
+          set +e
+          python3 tools/bench_large_compare.py --no-build --harness="$sleep_harness" \
+            --out="$RUNNER_TEMP/lc-cancel" --adapters=mpmc --sizes=8M \
+            --chunks=1M --kinds=document --tracks=object --reps=1 \
+            --warmup=0 --streams=1 --deadline-ms=60000 >/dev/null 2>&1 &
+          runner=$!
+          for attempt in $(seq 1 100); do
+            if pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
+              break
+            fi
+            sleep 0.05
+          done
+          if ! pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
+            echo "cancellation sleeper never started" >&2
+            kill "$runner" 2>/dev/null || true
+            exit 1
+          fi
+          cancel_start=$(date +%s)
+          kill -INT "$runner"
+          wait "$runner"
+          cancel_rc=$?
+          cancel_elapsed=$(( $(date +%s) - cancel_start ))
+          set -e
+          test "$cancel_rc" -eq 130
+          test "$cancel_elapsed" -lt 5
+          ! pgrep -f 'fake[-]sleep\.py run' >/dev/null
 
       - name: Public header warnings
         run: |
@@ -312,6 +411,18 @@ jobs:
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
           cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
 
+      - name: Comparative iceoryx2 adapter
+        if: matrix.name == 'Linux x86_64 stable'
+        run: |
+          cargo build --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+          cargo test --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+          cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- --check
+          cargo clippy --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- -D warnings
+
       - name: Staged crate
         if: matrix.name == 'Linux arm64 stable'
         run: tools/package_rust.sh
@@ -412,3 +523,166 @@ jobs:
             --test_env=ASAN_OPTIONS --test_env=UBSAN_OPTIONS --test_env=TSAN_OPTIONS \
             //bindings/c/... //bindings/cpp/... \
             --test_output=errors
+  broker_smoke:
+    name: Comparative broker smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/install-bazelisk
+
+      - name: Install brokers
+        run: |
+          if ! command -v redis-server >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y redis-server
+          fi
+          redis-server --version
+          curl -fsSL -o "$RUNNER_TEMP/nats.tar.gz" \
+            https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz
+          echo "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797  $RUNNER_TEMP/nats.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/nats"
+          tar -xzf "$RUNNER_TEMP/nats.tar.gz" -C "$RUNNER_TEMP/nats" --strip-components=1
+          "$RUNNER_TEMP/nats/nats-server" --version
+
+      - name: Start brokers
+        run: |
+          mkdir -p "$RUNNER_TEMP/lc-brokers"
+          cat > "$RUNNER_TEMP/lc-brokers/redis.conf" <<'EOF'
+          port 0
+          unixsocket redis.sock
+          unixsocketperm 600
+          dir .
+          save ""
+          appendonly no
+          maxmemory 268435456
+          maxmemory-policy noeviction
+          EOF
+          cd "$RUNNER_TEMP/lc-brokers"
+          redis-server redis.conf > redis.log 2>&1 &
+          echo $! > redis.pid
+          for attempt in $(seq 1 100); do
+            test -S "$RUNNER_TEMP/lc-brokers/redis.sock" && break
+            if ! kill -0 "$(cat "$RUNNER_TEMP/lc-brokers/redis.pid")" 2>/dev/null; then
+              echo "Redis exited during startup" >&2
+              cat "$RUNNER_TEMP/lc-brokers/redis.log" >&2
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [ ! -S "$RUNNER_TEMP/lc-brokers/redis.sock" ]; then
+            echo "Redis did not create its socket" >&2
+            cat "$RUNNER_TEMP/lc-brokers/redis.log" >&2
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/lc-brokers/nats.conf" <<'EOF'
+          port: 4622
+          http: 8222
+          max_payload: 8388608
+          max_pending: 268435456
+          EOF
+          "$RUNNER_TEMP/nats/nats-server" \
+            -c "$RUNNER_TEMP/lc-brokers/nats.conf" \
+            > "$RUNNER_TEMP/lc-brokers/nats.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/lc-brokers/nats.pid"
+          python3 - <<'PY'
+          import socket, time
+          for _ in range(100):
+              try:
+                  with socket.create_connection(("127.0.0.1", 4622), 0.2):
+                      break
+              except OSError:
+                  time.sleep(0.1)
+          else:
+              raise SystemExit("NATS did not start")
+          PY
+
+      - name: Build and run broker smoke
+        run: |
+          bazel build -c opt //bench/large_compare:large_compare
+          python3 tools/bench_large_compare.py --no-build \
+            --harness="$PWD/bazel-bin/bench/large_compare/large_compare" \
+            --out="$RUNNER_TEMP/lc-brokers/positive" \
+            --adapters=mpmc,redis,nats --sizes=8388640 --chunks=1M \
+            --kinds=document --tracks=object --reps=1 --warmup=1 --prezero \
+            --streams=1 --deadline-ms=60000 \
+            --redis-socket="$RUNNER_TEMP/lc-brokers/redis.sock" \
+            --redis-pid="$(cat "$RUNNER_TEMP/lc-brokers/redis.pid")" \
+            --nats-host=127.0.0.1 --nats-port=4622 \
+            --nats-pid="$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")"
+
+      - name: Broker disconnect must fail the row
+        run: |
+          baseline=$(curl -fsS http://127.0.0.1:8222/varz | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))')
+          measured_threshold=$((baseline + 64))
+          set +e
+          python3 tools/bench_large_compare.py --no-build \
+            --harness="$PWD/bazel-bin/bench/large_compare/large_compare" \
+            --out="$RUNNER_TEMP/lc-brokers/disconnect" \
+            --adapters=nats --sizes=8G --chunks=4M \
+            --kinds=document --tracks=object --reps=1 --warmup=0 \
+            --streams=1 --deadline-ms=10000 \
+            --nats-host=127.0.0.1 --nats-port=4622 \
+            --nats-pid="$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")" \
+            > "$RUNNER_TEMP/lc-brokers/disconnect.log" 2>&1 &
+          runner=$!
+          for attempt in $(seq 1 100); do
+            if pgrep -f 'large_[c]ompare worker --config' >/dev/null; then
+              break
+            fi
+            sleep 0.05
+          done
+          for attempt in $(seq 1 100); do
+            current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
+              python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))' 2>/dev/null || echo 0)
+            if [ "$current" -gt "$measured_threshold" ]; then
+              break
+            fi
+            sleep 0.05
+          done
+          current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))' 2>/dev/null || echo 0)
+          if [ "$current" -le "$measured_threshold" ]; then
+            echo "measured NATS traffic never started" >&2
+            kill "$runner" 2>/dev/null || true
+            exit 1
+          fi
+          disconnect_start=$(date +%s)
+          if ! kill "$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")" 2>/dev/null; then
+            echo "NATS was already gone before the transfer was interrupted" >&2
+            kill "$runner" 2>/dev/null || true
+            exit 1
+          fi
+          wait "$runner"
+          rc=$?
+          disconnect_elapsed=$(( $(date +%s) - disconnect_start ))
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "NATS disconnect was silently accepted" >&2
+            exit 1
+          fi
+          test "$disconnect_elapsed" -lt 8
+          row=$(grep -m1 '"status": "fail"' "$RUNNER_TEMP"/lc-brokers/disconnect/*/results.jsonl)
+          if echo "$row" | grep -Eq 'did not send INFO|handshake|malformed NATS INFO'; then
+            echo "NATS failed during handshake, not during transfer" >&2
+            exit 1
+          fi
+          if ! echo "$row" | grep -Eqi 'PUB write failed|terminal|not open|protocol|message body timed out|connection reset|connection closed|socket poll failed|broken pipe|timed out'; then
+            echo "NATS failure is not a post-start disconnect: $row" >&2
+            exit 1
+          fi
+
+      - name: Stop brokers
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/lc-brokers/nats.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")" 2>/dev/null || true
+          fi
+          if [ -S "$RUNNER_TEMP/lc-brokers/redis.sock" ]; then
+            redis-cli -s "$RUNNER_TEMP/lc-brokers/redis.sock" shutdown nosave || true
+          fi
+          if [ -f "$RUNNER_TEMP/lc-brokers/redis.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/lc-brokers/redis.pid")" 2>/dev/null || true
+          fi

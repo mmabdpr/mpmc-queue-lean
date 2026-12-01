@@ -53,7 +53,7 @@ alias; use `mpmc_header_only` for the old behavior.
 | `bindings/cpp/` | C++ shared-memory wrapper and tests |
 | `bindings/rust/` | Cargo crate and Rust tests |
 | `bindings/csharp/` | .NET package, tests, and package fixtures |
-| `examples/` | Five scenarios per language |
+| `examples/` | Six scenarios per language |
 | `docs/` | Concepts, binding reference, operations, design |
 | `Mpmc/` | Lean proof and code generator |
 | `verification/cbmc/` | CBMC harnesses |

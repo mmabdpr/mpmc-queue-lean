@@ -54,6 +54,7 @@ jobs:
           bazel test -c opt \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //bench/large_compare/... \
             --test_output=errors
 
       - name: Public header warnings
@@ -164,6 +165,28 @@ jobs:
           rustup component add rustfmt clippy
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
           cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+
+      - name: Comparative adapter tests
+        run: |
+          cargo test --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+          cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- --check
+          cargo clippy --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- -D warnings
+
+      - name: Comparative odd-tail smoke
+        run: |
+          bazel build -c opt //bench/large_compare:large_compare
+          cargo build --release --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
+          bazel-bin/bench/large_compare/large_compare run \
+            --adapter=iceoryx2 \
+            --iceoryx-binary="$PWD/bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2" \
+            --bytes=1048577 --chunk=1048576 --kind=document \
+            --track=object --reps=1 --warmup=0 --deadline-ms=60000 \
+            --label=ci-iceoryx2-odd-tail
 
       - name: Staged crate
         run: tools/package_rust.sh

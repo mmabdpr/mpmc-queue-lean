@@ -28,6 +28,51 @@ latency/throughput matrix. The protocol and fairness rules are in
 iceoryx2 comparators are built when their local dependencies are available;
 they are not part of the proof or test surface.
 
+## Large-object streaming
+
+```sh
+tools/bench_large_objects.sh
+LARGE=1 tools/bench_large_objects.sh
+```
+
+The default matrix covers 64 MiB, 256 MiB, and 1 GiB with 1 MiB, 4 MiB, and
+16 MiB chunks and a two-slot ring. `LARGE=1` adds 4 GiB and 8 GiB rows. The
+default payload is `document`: a fixed-layout synthetic record with a string,
+map, tree, and graph. It is payload-bound, so `KIND=records` is the
+smaller-record sensitivity row; it is still fully validated. The transfer is
+generated and verified incrementally; the channel mapping is the ring plus
+alignment and queue metadata, not the logical object size.
+Timing starts after the consumer is ready and excludes copy scratch
+allocation. The benchmark reports GiB/s, per-chunk end-to-end latency
+(including fill, backpressure, and verification), and peak RSS. It measures generation plus
+transport plus verification, not a serializer comparison. `--verify none`
+still generates and validates the header, but omits the cumulative wire hash
+and payload check. See [`bench/shm/large_object_bench.cpp`](../../bench/shm/large_object_bench.cpp)
+and the [wire format](../../examples/large_object/README.md). The comparative
+harness is in
+[`bench/large_compare/README.md`](../../bench/large_compare/README.md). The
+comparative runner is separate from `tools/bench_large_objects.sh`: Linux CI
+builds it and runs the mpmc smokes plus a four-stream mpmc cell through the
+Python runner, while macOS CI also tests the Rust iceoryx2 adapter and runs a
+two-process odd-tail smoke. A separate Linux CI job starts Redis and pinned
+NATS 2.15.3, runs a small mpmc/Redis/NATS smoke with a short tail, and requires
+a forced NATS disconnect to produce a failed row. It does not publish
+throughput and does not run the full four-adapter matrix. The latest clean
+macOS 1P1C and paired results are in
+[`bench/large_compare/README.md#latest-clean-macos-run`](../../bench/large_compare/README.md#latest-clean-macos-run);
+they are a development-host pilot, not a pinned-Linux publication. The runner
+supports single-stream and synchronized four-stream (`--streams 4`) modes, writes its
+plan, summary, and paired deltas under
+`.bench/large-compare/<UTC timestamp>-<pid>/`, and exits nonzero when any row
+fails or is skipped or the plan is unreconciled.
+
+The reported ring is `slots` times the slot stride plus queue headers and
+guards, not the logical object size. `peak_rss` is the process high-water mark
+across warmup and repetitions and includes touched shared-memory pages. Latency
+is sampled from at most the first 100,000 chunks per repetition; when the
+object has more than 4096 chunks and `slots` is at least 4096, latency sampling
+is omitted.
+
 ## C# lease cost
 
 ```sh

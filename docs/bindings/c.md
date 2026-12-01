@@ -290,8 +290,9 @@ channel is reclaimed.
 
 ## Examples
 
-Five runnable C examples are in `examples/c/`; each is a Bazel test. Start with
-`01_job_queue` for the queue and `03_ping_pong` for two-process shared memory.
+Six runnable C examples are in `examples/c/`; each is a Bazel test. Start with
+`01_job_queue` for the queue, `03_ping_pong` for two-process shared memory, and
+`06_large_object` for a streamed 4/8 GiB object.
 See the
 [examples overview](https://github.com/mmabdpr/mpmc-queue-lean/blob/main/examples/README.md).
 

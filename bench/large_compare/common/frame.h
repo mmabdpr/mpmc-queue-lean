@@ -1,0 +1,299 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
+ *
+ * Shared chunk envelope for the large-object comparison harness.
+ *
+ * The wire format is the same 64-byte application header used by
+ * examples/large_object/README.md. It is not part of the mpmc_shm ABI.
+ */
+
+#ifndef LARGE_COMPARE_COMMON_FRAME_H
+#define LARGE_COMPARE_COMMON_FRAME_H
+
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <string>
+
+namespace large_compare {
+
+inline constexpr std::uint64_t kHeaderBytes = 64;
+inline constexpr std::uint64_t kFrameMagic = UINT64_C(0x4d504d434c415247);
+inline constexpr std::uint32_t kFrameVersion = 1;
+inline constexpr std::uint16_t kKindArray = 1;
+inline constexpr std::uint16_t kKindRecords = 2;
+inline constexpr std::uint16_t kKindDocument = 3;
+inline constexpr std::uint16_t kFlagLast = 1;
+inline constexpr std::uint64_t kHashOffset = UINT64_C(0xcbf29ce484222325);
+inline constexpr std::uint64_t kHashPrime = UINT64_C(0x100000001b3);
+inline constexpr std::uint64_t kValuePrime = UINT64_C(0x9e3779b97f4a7c15);
+inline constexpr std::uint64_t kMaxChunkBytes = (UINT64_C(1) << 30) - kHeaderBytes;
+inline constexpr std::uint64_t kMaxChunkCount = UINT64_C(1) << 24;
+
+struct frame_header {
+  std::uint64_t stream_id = 0;
+  std::uint64_t total_bytes = 0;
+  std::uint64_t offset = 0;
+  std::uint64_t checksum = 0;
+  std::uint32_t payload_bytes = 0;
+  std::uint32_t chunk_index = 0;
+  std::uint32_t chunk_count = 0;
+  std::uint16_t kind = kKindDocument;
+  std::uint16_t flags = 0;
+};
+
+struct geometry {
+  std::uint64_t total_bytes = 0;
+  std::uint64_t chunk_bytes = 0;
+  std::uint64_t chunk_count = 0;
+  std::uint16_t kind = kKindDocument;
+};
+
+/*
+ * The wire format is little-endian. On the supported little-endian hosts the
+ * compiler lowers these to single loads/stores; the byte-wise fallback keeps
+ * the header portable. Payload buffers are not required to be aligned.
+ */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+inline void put_u32(std::uint8_t *p, std::uint32_t value) {
+  std::memcpy(p, &value, sizeof(value));
+}
+
+inline void put_u64(std::uint8_t *p, std::uint64_t value) {
+  std::memcpy(p, &value, sizeof(value));
+}
+
+inline std::uint32_t get_u32(const std::uint8_t *p) {
+  std::uint32_t value = 0;
+  std::memcpy(&value, p, sizeof(value));
+  return value;
+}
+
+inline std::uint64_t get_u64(const std::uint8_t *p) {
+  std::uint64_t value = 0;
+  std::memcpy(&value, p, sizeof(value));
+  return value;
+}
+#else
+inline void put_u32(std::uint8_t *p, std::uint32_t value) {
+  p[0] = static_cast<std::uint8_t>(value);
+  p[1] = static_cast<std::uint8_t>(value >> 8);
+  p[2] = static_cast<std::uint8_t>(value >> 16);
+  p[3] = static_cast<std::uint8_t>(value >> 24);
+}
+
+inline void put_u64(std::uint8_t *p, std::uint64_t value) {
+  put_u32(p, static_cast<std::uint32_t>(value));
+  put_u32(p + 4, static_cast<std::uint32_t>(value >> 32));
+}
+
+inline std::uint32_t get_u32(const std::uint8_t *p) {
+  return static_cast<std::uint32_t>(p[0]) |
+         (static_cast<std::uint32_t>(p[1]) << 8) |
+         (static_cast<std::uint32_t>(p[2]) << 16) |
+         (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+inline std::uint64_t get_u64(const std::uint8_t *p) {
+  return static_cast<std::uint64_t>(get_u32(p)) |
+         (static_cast<std::uint64_t>(get_u32(p + 4)) << 32);
+}
+#endif
+
+inline std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
+                                 std::uint64_t len) {
+  std::uint64_t i = 0;
+  for (; i + 8 <= len; i += 8) {
+    hash = (hash ^ get_u64(data + i)) * kHashPrime;
+  }
+  for (; i < len; ++i) {
+    hash = (hash ^ data[i]) * kHashPrime;
+  }
+  return hash;
+}
+
+inline std::uint64_t next_pow2(std::uint64_t value) {
+  if (value <= 1) {
+    return 1;
+  }
+  --value;
+  value |= value >> 1;
+  value |= value >> 2;
+  value |= value >> 4;
+  value |= value >> 8;
+  value |= value >> 16;
+  value |= value >> 32;
+  return value + 1;
+}
+
+inline std::uint64_t chunk_payload(std::uint64_t total, std::uint64_t chunk,
+                                   std::uint64_t index) {
+  const std::uint64_t offset = index * chunk;
+  if (offset >= total) {
+    return 0;
+  }
+  const std::uint64_t remaining = total - offset;
+  return remaining < chunk ? remaining : chunk;
+}
+
+inline const char *kind_name(std::uint16_t kind) {
+  switch (kind) {
+  case kKindArray:
+    return "array";
+  case kKindRecords:
+    return "records";
+  case kKindDocument:
+    return "document";
+  default:
+    return "unknown";
+  }
+}
+
+inline bool parse_kind(const std::string &text, std::uint16_t &kind) {
+  if (text == "array") {
+    kind = kKindArray;
+    return true;
+  }
+  if (text == "records") {
+    kind = kKindRecords;
+    return true;
+  }
+  if (text == "document") {
+    kind = kKindDocument;
+    return true;
+  }
+  return false;
+}
+
+inline std::uint64_t kind_width(std::uint16_t kind) {
+  switch (kind) {
+  case kKindArray:
+    return 8;
+  case kKindRecords:
+    return 32;
+  case kKindDocument:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+inline bool make_geometry(std::uint64_t total_bytes, std::uint64_t chunk_bytes,
+                          std::uint16_t kind, geometry &out,
+                          std::string &error) {
+  if (kind_width(kind) == 0) {
+    error = "unknown payload kind";
+    return false;
+  }
+  if (total_bytes == 0) {
+    error = "object size must be positive";
+    return false;
+  }
+  if (chunk_bytes < kHeaderBytes + kind_width(kind) ||
+      chunk_bytes > kMaxChunkBytes) {
+    error = "chunk size is outside the supported range";
+    return false;
+  }
+  const std::uint64_t width = kind_width(kind);
+  if (width > 1 &&
+      (total_bytes % width != 0 || chunk_bytes % width != 0)) {
+    error = "object and chunk sizes must be multiples of the payload width";
+    return false;
+  }
+  const std::uint64_t count =
+      total_bytes / chunk_bytes + (total_bytes % chunk_bytes != 0);
+  if (count == 0 || count > kMaxChunkCount) {
+    error = "object needs too many chunks";
+    return false;
+  }
+  out.total_bytes = total_bytes;
+  out.chunk_bytes = chunk_bytes;
+  out.chunk_count = count;
+  out.kind = kind;
+  return true;
+}
+
+inline std::uint64_t credit_window(std::uint64_t chunk_count) {
+  std::uint64_t window = chunk_count / 4;
+  if (window < 2) {
+    window = 2;
+  }
+  if (window > 8) {
+    window = 8;
+  }
+  if (window > chunk_count) {
+    window = chunk_count;
+  }
+  return window;
+}
+
+inline void encode_header(std::uint8_t *p, const frame_header &header) {
+  std::memset(p, 0, kHeaderBytes);
+  put_u64(p + 0, kFrameMagic);
+  put_u32(p + 8, kFrameVersion);
+  put_u32(p + 12, static_cast<std::uint32_t>(kHeaderBytes));
+  put_u64(p + 16, header.stream_id);
+  put_u64(p + 24, header.total_bytes);
+  put_u64(p + 32, header.offset);
+  put_u32(p + 40, header.payload_bytes);
+  put_u32(p + 44, header.chunk_index);
+  put_u32(p + 48, header.chunk_count);
+  p[52] = static_cast<std::uint8_t>(header.kind);
+  p[53] = 0;
+  p[54] = static_cast<std::uint8_t>(header.flags);
+  p[55] = 0;
+  put_u64(p + 56, header.checksum);
+}
+
+inline bool decode_header(const std::uint8_t *p, frame_header &header) {
+  if (get_u64(p) != kFrameMagic || get_u32(p + 8) != kFrameVersion ||
+      get_u32(p + 12) != kHeaderBytes || p[53] != 0 || p[55] != 0 ||
+      (p[54] & ~static_cast<std::uint8_t>(kFlagLast)) != 0) {
+    return false;
+  }
+  header.stream_id = get_u64(p + 16);
+  header.total_bytes = get_u64(p + 24);
+  header.offset = get_u64(p + 32);
+  header.payload_bytes = get_u32(p + 40);
+  header.chunk_index = get_u32(p + 44);
+  header.chunk_count = get_u32(p + 48);
+  header.kind = static_cast<std::uint16_t>(p[52]);
+  header.flags = p[54];
+  header.checksum = get_u64(p + 56);
+  return true;
+}
+
+/*
+ * Validate every geometry field against the out-of-band descriptor. The
+ * header does not carry the chunk capacity, so it must be supplied.
+ */
+inline bool validate_header(const frame_header &header, const geometry &geo,
+                            std::uint64_t stream_id) {
+  if (header.stream_id != stream_id ||
+      header.total_bytes != geo.total_bytes ||
+      header.chunk_count != geo.chunk_count || header.kind != geo.kind) {
+    return false;
+  }
+  if (header.chunk_index >= geo.chunk_count) {
+    return false;
+  }
+  const std::uint64_t offset =
+      static_cast<std::uint64_t>(header.chunk_index) * geo.chunk_bytes;
+  if (header.offset != offset || offset >= geo.total_bytes) {
+    return false;
+  }
+  const std::uint64_t expected =
+      chunk_payload(geo.total_bytes, geo.chunk_bytes, header.chunk_index);
+  if (header.payload_bytes != expected) {
+    return false;
+  }
+  const bool last = header.chunk_index + 1 == geo.chunk_count;
+  const bool flag = (header.flags & kFlagLast) != 0;
+  return flag == last &&
+         (header.flags & ~static_cast<std::uint16_t>(kFlagLast)) == 0;
+}
+
+} // namespace large_compare
+
+#endif /* LARGE_COMPARE_COMMON_FRAME_H */
