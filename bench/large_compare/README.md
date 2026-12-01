@@ -67,61 +67,66 @@ The paired 11-repetition mpmc-versus-iceoryx2 run uses the same deterministic
 stream id per repetition. `delta %` is the median of the per-pair relative
 effects; a negative value means mpmc finished sooner. The 95% interval is a
 bootstrap of those paired percentages. Under the stated 2% materiality rule,
-none of the twelve object/transport cells is material.
+one of the twelve object/transport cells is material: 1 GiB/4 MiB Transport,
+where mpmc finished 2.47% sooner; the other eleven are not material.
 
 | Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
 |---|---|---:|---:|---:|---:|---:|---|
-| Object | 64 MiB | 1 MiB | 4.14 | 4.10 | -0.67 | [-1.66, 0.47] | no |
-| Object | 64 MiB | 4 MiB | 3.89 | 3.99 | +1.58 | [1.16, 5.02] | no (below 2%) |
-| Object | 256 MiB | 1 MiB | 4.09 | 4.13 | +1.20 | [-0.39, 2.68] | no |
-| Object | 256 MiB | 4 MiB | 4.03 | 4.00 | -1.02 | [-1.61, 0.11] | no |
-| Object | 1 GiB | 1 MiB | 4.03 | 4.05 | +0.13 | [-0.29, 0.78] | no |
-| Object | 1 GiB | 4 MiB | 3.95 | 3.97 | +0.30 | [0.14, 0.41] | no (below 2%) |
-| Transport | 64 MiB | 1 MiB | 12.57 | 12.66 | +0.67 | [-0.69, 4.07] | no |
-| Transport | 64 MiB | 4 MiB | 12.59 | 12.45 | +0.46 | [-3.14, 1.45] | no |
-| Transport | 256 MiB | 1 MiB | 12.30 | 12.52 | +1.04 | [0.62, 2.26] | no (below 2%) |
-| Transport | 256 MiB | 4 MiB | 12.28 | 12.40 | -0.15 | [-6.04, 2.60] | no |
-| Transport | 1 GiB | 1 MiB | 12.16 | 12.33 | +1.68 | [0.72, 2.17] | no (below 2%) |
-| Transport | 1 GiB | 4 MiB | 12.26 | 12.36 | +1.50 | [-2.04, 2.00] | no |
+| Object | 64 MiB | 1 MiB | 3.885 | 3.866 | +0.01 | [-0.99, 0.73] | no |
+| Object | 64 MiB | 4 MiB | 3.683 | 3.716 | +0.94 | [0.24, 2.94] | no (below 2%) |
+| Object | 256 MiB | 1 MiB | 3.934 | 3.877 | -0.63 | [-2.02, -0.46] | no (below 2%) |
+| Object | 256 MiB | 4 MiB | 3.862 | 3.836 | -0.67 | [-1.34, 0.26] | no |
+| Object | 1 GiB | 1 MiB | 3.923 | 3.950 | +0.99 | [-0.02, 1.71] | no |
+| Object | 1 GiB | 4 MiB | 3.889 | 3.895 | -0.10 | [-0.59, 0.71] | no |
+| Transport | 64 MiB | 1 MiB | 12.084 | 11.848 | -2.10 | [-8.32, 2.90] | no |
+| Transport | 64 MiB | 4 MiB | 11.784 | 11.950 | +0.35 | [-2.44, 3.58] | no |
+| Transport | 256 MiB | 1 MiB | 11.725 | 11.757 | -0.38 | [-1.70, 1.87] | no |
+| Transport | 256 MiB | 4 MiB | 12.009 | 11.756 | -1.53 | [-5.44, 1.68] | no |
+| Transport | 1 GiB | 1 MiB | 11.619 | 11.829 | +0.32 | [-1.35, 3.49] | no |
+| Transport | 1 GiB | 4 MiB | 12.097 | 11.756 | -2.47 | [-4.40, -1.61] | yes |
 
 Run-to-run variation is visible: the 256 MiB/1 MiB iceoryx2 Transport median
 was 11.25 GiB/s in the 5-rep core table and 12.52 GiB/s in the 11-rep paired
 run. Use the paired table for mpmc/ice materiality; the four-adapter table is a
 descriptive snapshot.
 
-The largest paired object difference is about 1.6%; the largest Transport
-difference is about 1.7%. No cell shows a material difference under the stated
-2% rule, but the intervals are wide: Transport intervals extend to about ±6%,
-so differences larger than 2% are not excluded. The data establish neither a
-material mpmc lead nor equivalence. Redis and NATS are brokered socket
-baselines and are not ranked with the shared-memory transports.
+The largest object median difference is 0.99%; the material 1 GiB/4 MiB
+Transport row is -2.47%. The intervals are wide: Transport intervals extend to
+about ±8%, so differences larger than 2% are not excluded elsewhere. The data
+show one material Transport cell, not a consistent mpmc lead and not
+equivalence. Redis and NATS are brokered socket baselines and are not ranked
+with the shared-memory transports.
 
 ### As-written adapter configuration
 
 The same 11-repetition paired design without `--prezero` measures the adapters
 as written. The iceoryx2 adapter zeroes the full loan before filling it; the
 mpmc adapter writes the payload directly and pays no extra zero pass. All six
-Transport rows favor mpmc materially under the stated 2% rule; all six Object
-rows are not material. A negative delta means mpmc finished sooner.
+Transport rows favor mpmc materially under the stated 2% rule; the 64 MiB/1 MiB
+Object row is also material, and the other five Object rows are not. A negative
+delta means mpmc finished sooner.
 
 | Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
 |---|---|---:|---:|---:|---:|---:|---|
-| Transport | 64 MiB | 1 MiB | 12.606 | 11.744 | -8.19 | [-20.31, -0.98] | yes |
-| Transport | 64 MiB | 4 MiB | 12.386 | 11.689 | -6.85 | [-10.49, -1.62] | yes |
-| Transport | 256 MiB | 1 MiB | 12.384 | 11.620 | -5.65 | [-7.78, -0.65] | yes |
-| Transport | 256 MiB | 4 MiB | 12.195 | 11.396 | -7.69 | [-9.65, -2.89] | yes |
-| Transport | 1 GiB | 1 MiB | 12.206 | 11.499 | -6.16 | [-7.48, -3.99] | yes |
-| Transport | 1 GiB | 4 MiB | 12.377 | 11.408 | -7.83 | [-10.87, -5.29] | yes |
+| Object | 64 MiB | 1 MiB | 3.865 | 3.820 | -2.30 | [-2.94, -1.19] | yes |
+| Object | 64 MiB | 4 MiB | 3.704 | 3.716 | +0.77 | [-1.13, 3.28] | no |
+| Object | 256 MiB | 1 MiB | 3.911 | 3.903 | -0.60 | [-1.18, 0.25] | no |
+| Object | 256 MiB | 4 MiB | 3.857 | 3.802 | -1.63 | [-2.06, -0.24] | no (below 2%) |
+| Object | 1 GiB | 1 MiB | 3.915 | 3.940 | +0.43 | [-0.23, 1.33] | no |
+| Object | 1 GiB | 4 MiB | 3.868 | 3.874 | -0.25 | [-0.45, 0.49] | no |
+| Transport | 64 MiB | 1 MiB | 13.021 | 12.171 | -6.77 | [-12.39, -4.70] | yes |
+| Transport | 64 MiB | 4 MiB | 12.662 | 11.996 | -5.09 | [-10.49, -4.08] | yes |
+| Transport | 256 MiB | 1 MiB | 12.366 | 11.588 | -6.29 | [-9.74, -4.67] | yes |
+| Transport | 256 MiB | 4 MiB | 12.506 | 11.792 | -6.25 | [-8.84, -2.36] | yes |
+| Transport | 1 GiB | 1 MiB | 12.330 | 11.725 | -3.54 | [-6.73, -1.50] | yes |
+| Transport | 1 GiB | 4 MiB | 12.448 | 11.649 | -7.30 | [-9.09, -5.49] | yes |
 
-Object medians in the same run are 3.68-3.95 GiB/s for mpmc and 3.69-3.93 for
-iceoryx2. The only object median beyond 2% is 64 MiB/1 MiB at -3.20%, whose
-paired interval is [-3.92, 1.90]%; the other medians are below 2% or their
-intervals include zero, so none is material under the rule. The as-written
-Transport advantage is a real end-to-end adapter result on this host, but it is
-consistent with the extra iceoryx2 loan zero plus two different payload
-generators; those contributions were not isolated. It is not evidence that the
-mpmc queue is faster, and the iceoryx2 side could remove the zero with a sound
-uninitialized-loan path.
+As written, mpmc is materially ahead on all six Transport rows by 3.5-7.3%,
+and on the 64 MiB/1 MiB Object row by 2.30%; the other Object rows are not
+material. The Transport advantage is consistent with the extra iceoryx2 loan
+zero plus two different payload generators; those contributions were not
+isolated. It is not evidence that the mpmc queue alone is faster, and the
+iceoryx2 side could remove the zero with a sound uninitialized-loan path.
 
 ### Four independent 1P1C streams
 
@@ -158,8 +163,8 @@ mpmc and iceoryx2. The whole object is never allocated.
 
 | Object | mpmc obj / tr | iceoryx2 obj / tr | Redis obj | NATS obj |
 |---|---:|---:|---:|---:|
-| 4 GiB | 3.873 / 12.016 | 3.886 / 12.157 | 0.052 | 2.607 |
-| 8 GiB | 3.886 / 12.060 | 3.894 / 11.707 | 0.052 | 2.616 |
+| 4 GiB | 3.873 / 11.339 | 3.886 / 10.671 | 0.052 | 2.607 |
+| 8 GiB | 3.886 / 11.343 | 3.894 / 10.953 | 0.052 | 2.616 |
 
 GiB/s from median completion time. Object rows are tied within 0.7%; transport
 is also within about 3%, with iceoryx2 ahead at 4 GiB and mpmc ahead at 8 GiB,
@@ -178,8 +183,8 @@ results, not a ranking.
 
 | Chunk | mpmc | iceoryx2 | Redis | NATS |
 |---:|---:|---:|---:|---:|
-| 8 MiB | 3.807 / 11.825 | 3.808 / 11.996 | 0.052 / 0.052 | 2.327 / 2.738 |
-| 16 MiB | 3.686 / 11.965 | 3.731 / 12.151 | 0.052 / 0.052 | 2.213 / 2.675 |
+| 8 MiB | 3.587 / 11.438 | 3.595 / 11.483 | 0.067 / 0.065 | 2.115 / 2.392 |
+| 16 MiB | 3.439 / 11.071 | 3.448 / 11.344 | 0.069 / 0.070 | 2.003 / 2.394 |
 
 The 8 MiB NATS row used the 16 MiB `max_payload` server; the 16 MiB row used
 the separately started 32 MiB server, so it is a labeled tuned configuration,
@@ -198,18 +203,18 @@ dirty tree. The digest is the first 16 hex digits of SHA-256 over `summary.md`.
 
 | Run | `git_head` | dirty | summary digest |
 |---|---|---|---|
-| `clean-core` | `b3f604c397` | false | `5e6704292fbeb147` |
-| `paired11` | `ad9af96696` | false | `e91811f913f61d9c` |
-| `as-written11` | `34cdd02b13` | false | `84853cd0737def20` |
+| `paired-final` | `c0271e1ed8` | false | `a9bb6c4b218b4508` |
+| `as-written-final` | `c0271e1ed8` | false | `3f608ec5b93de5d6` |
 | `four-stream3` | `34cdd02b13` | false | `20889f653c282c28` |
 | `large-objects` | `34cdd02b13` | false | `d82bd8bcfaa8cddc` |
 
-`clean-core` used the harness from `b3f604c`; `paired11` used `ad9af96`;
-`as-written11`, `four-stream3`, and `large-objects` used a prebuilt `b3f604c`
-harness with the runner from `34cdd02`. Later commits in this branch add the
-barrier/runner validation described below; they do not change the timed worker
-loop except for the deadline-renewal fix already noted. These are still macOS
-pilot results, and a pinned-Linux run is required before publication.
+`clean-core` used the harness from `b3f604c`; `four-stream3` and
+`large-objects` used a prebuilt `b3f604c` harness with the runner from
+`34cdd02`. `paired-final` and `as-written-final` used the final `c0271e1`
+harness and runner. Later commits add the barrier/runner validation described
+below; they do not change the timed worker loop except for the deadline-renewal
+fix already noted. These are still macOS pilot results, and a pinned-Linux run
+is required before publication.
 
 ## What is compared
 
@@ -702,8 +707,8 @@ raw-throughput lead.
 ### As-written adapter rows (historical)
 
 The clean as-written 11-repetition run above supersedes this older 2-4% estimate.
-It found a material 5.6-8.2% Transport advantage and no material Object
-difference. The iceoryx2 adapter zeroes a full loan while the mpmc fill writes
+It found a material 3.5-7.3% Transport advantage and one material Object
+cell. The iceoryx2 adapter zeroes a full loan while the mpmc fill writes
 every payload byte directly; a sound uninitialized-loan path on the iceoryx2
 side could remove that extra write, so this is not evidence that the mpmc queue
 is faster.
@@ -730,10 +735,11 @@ and outside this matrix.
 
 **What this supports.** The first pilot's 5-10% iceoryx2 lead did not survive
 the harness corrections. Under matched initialization the 11-repetition paired
-run finds no material Object or Transport difference; the as-written adapter
-run finds a material mpmc Transport advantage of 5.6-8.2%, which is the extra
-iceoryx2 loan zero and two different payload generators, not a queue-only
-effect. The as-written Object rows remain tied. The synchronized four-stream
+run finds one material Transport cell (1 GiB/4 MiB, -2.47%) and no material
+Object difference; the as-written adapter run finds a material mpmc Transport
+advantage of 3.5-7.3% and one material Object cell (64 MiB/1 MiB, -2.30%),
+consistent with the extra iceoryx2 loan zero and two different payload
+generators, not a queue-only effect. The synchronized four-stream
 run ties on Object and mostly favors mpmc on Transport, with three-repetition
 medians and no interval. The differentiators remain the bounded MPMC interface
 (iceoryx2 0.10.1 has no competing-consumer mode; this harness does not exercise
@@ -743,15 +749,16 @@ about contended MPMC performance.
 ## Claims boundary
 
 - No universal "faster than Redis/NATS/iceoryx2" claim. Under matched
-  initialization the 11-repetition paired run finds no material Object or
-  Transport difference on this host. The as-written adapter run finds a
-  material mpmc Transport advantage of 5.6-8.2%; the difference is the full
-  iceoryx2 loan zero plus generator differences, so it is not queue-only.
-  Object rows are tied as written. The four-stream medians favor mpmc on
-  Transport in five of six rows and tie on Object, with only three repetitions.
-  A pinned-Linux, paired, counterbalanced rerun with confidence intervals is
-  required before any material queue claim. A material difference requires a
-  paired median of at least 2% and an interval excluding zero.
+  initialization the 11-repetition paired run finds one material Transport cell
+  (1 GiB/4 MiB, -2.47%) and no material Object difference on this host. The
+  as-written adapter run finds a material mpmc Transport advantage of 3.5-7.3%
+  and one material Object cell (64 MiB/1 MiB, -2.30%); the Transport difference
+  is consistent with the full iceoryx2 loan zero plus generator differences, so
+  it is not queue-only. The four-stream medians favor mpmc on Transport in five
+  of six rows and tie on Object, with only three repetitions. A pinned-Linux,
+  paired, counterbalanced rerun with confidence intervals is required before
+  any material queue claim. A material difference requires a paired median of
+  at least 2% and an interval excluding zero.
 - Shared-memory rows and brokered socket rows are separate families.
 - iceoryx2 has no competing-consumer result; the 4P4C pilot is deferred and
   outside this matrix.
