@@ -152,7 +152,7 @@ run_result run_once(const options &opts, bool warmup) {
 
 } /* namespace */
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   options opts;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
@@ -168,8 +168,8 @@ int main(int argc, char **argv) {
       char *end = nullptr;
       const unsigned long long parsed = std::strtoull(value.c_str(), &end, 10);
       if (end == value.c_str() || *end != '\0') {
-        std::fprintf(stderr, "kernel_bench: bad value for %s\n",
-                     argument.c_str());
+        (void)std::fprintf(stderr, "kernel_bench: bad value for %s\n",
+                           argument.c_str());
         /* `_Exit` keeps the fatal path free of `exit`'s process-global
          * cleanup; stderr is unbuffered. */
         std::_Exit(2);
@@ -201,14 +201,14 @@ int main(int argc, char **argv) {
                   "--pin 0|1 --json FILE --label NAME]\n");
       return 0;
     } else {
-      std::fprintf(stderr, "kernel_bench: unknown argument %s\n",
-                   argument.c_str());
+      (void)std::fprintf(stderr, "kernel_bench: unknown argument %s\n",
+                         argument.c_str());
       return 2;
     }
   }
   if (opts.producers == 0 || opts.consumers == 0) {
-    std::fprintf(stderr,
-                 "kernel_bench: need at least one producer and consumer\n");
+    (void)std::fprintf(
+        stderr, "kernel_bench: need at least one producer and consumer\n");
     return 2;
   }
 
@@ -254,43 +254,46 @@ int main(int argc, char **argv) {
   if (!opts.json.empty()) {
     FILE *file = std::fopen(opts.json.c_str(), "wb");
     if (file == nullptr) {
-      std::fprintf(stderr, "kernel_bench: cannot write %s: %s\n",
-                   opts.json.c_str(), mpmc_bench::error_text(errno).c_str());
+      (void)std::fprintf(stderr, "kernel_bench: cannot write %s: %s\n",
+                         opts.json.c_str(),
+                         mpmc_bench::error_text(errno).c_str());
       return 1;
     } else {
-      std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
-      std::fprintf(file, "  \"implementation\": \"mpmc-kernel-inprocess\",\n");
-      std::fprintf(file, "  \"label\": \"%s\",\n",
-                   mpmc_bench::json_escape(opts.label).c_str());
-      std::fprintf(file, "  \"mode\": \"kernel-throughput\",\n");
-      std::fprintf(file, "  \"producers\": %u, \"consumers\": %u,\n",
-                   opts.producers, opts.consumers);
-      std::fprintf(file, "  \"slots\": %llu,\n",
-                   static_cast<unsigned long long>(opts.slots));
+      (void)std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+      (void)std::fprintf(file,
+                         "  \"implementation\": \"mpmc-kernel-inprocess\",\n");
+      (void)std::fprintf(file, "  \"label\": \"%s\",\n",
+                         mpmc_bench::json_escape(opts.label).c_str());
+      (void)std::fprintf(file, "  \"mode\": \"kernel-throughput\",\n");
+      (void)std::fprintf(file, "  \"producers\": %u, \"consumers\": %u,\n",
+                         opts.producers, opts.consumers);
+      (void)std::fprintf(file, "  \"slots\": %llu,\n",
+                         static_cast<unsigned long long>(opts.slots));
       const unsigned long long message_count = static_cast<unsigned long long>(
           opts.messages_per_producer * opts.producers);
-      std::fprintf(file, "  \"messages\": %llu,\n", message_count);
-      std::fprintf(file, "  \"pinned\": %s,\n", opts.pin ? "true" : "false");
-      std::fprintf(
+      (void)std::fprintf(file, "  \"messages\": %llu,\n", message_count);
+      (void)std::fprintf(file, "  \"pinned\": %s,\n",
+                         opts.pin ? "true" : "false");
+      (void)std::fprintf(
           file, "  \"host\": \"%s\",\n",
           mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
-      std::fprintf(file, "  \"timer_quantum_ns\": %.3f,\n",
-                   mpmc_bench::estimate_timer_quantum_ns());
-      std::fprintf(file, "  \"runs\": [\n");
+      (void)std::fprintf(file, "  \"timer_quantum_ns\": %.3f,\n",
+                         mpmc_bench::estimate_timer_quantum_ns());
+      (void)std::fprintf(file, "  \"runs\": [\n");
       for (std::size_t i = 0; i < runs.size(); ++i) {
         const run_result &run = runs[i];
         const double rate =
             run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
                               : 0.0;
-        std::fprintf(file,
-                     "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
-                     "\"seconds\": %.9g, \"msg_per_s\": %.9g}%s\n",
-                     i, run.warmup ? "true" : "false",
-                     run.ok ? "true" : "false", run.seconds, rate,
-                     i + 1 == runs.size() ? "" : ",");
+        (void)std::fprintf(file,
+                           "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
+                           "\"seconds\": %.9g, \"msg_per_s\": %.9g}%s\n",
+                           i, run.warmup ? "true" : "false",
+                           run.ok ? "true" : "false", run.seconds, rate,
+                           i + 1 == runs.size() ? "" : ",");
       }
-      std::fprintf(file, "  ],\n");
-      std::fprintf(
+      (void)std::fprintf(file, "  ],\n");
+      (void)std::fprintf(
           file,
           "  \"summary\": {\"msg_per_s_median\": %.9g, "
           "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
@@ -308,7 +311,7 @@ int main(int argc, char **argv) {
             }
             return failed;
           }());
-      std::fprintf(file, "}\n");
+      (void)std::fprintf(file, "}\n");
       int artifact_error = 0;
       if (std::ferror(file) != 0) {
         artifact_error = errno != 0 ? errno : EIO;
@@ -317,12 +320,19 @@ int main(int argc, char **argv) {
         artifact_error = errno != 0 ? errno : EIO;
       }
       if (artifact_error != 0) {
-        std::fprintf(stderr, "kernel_bench: failed to write %s: %s\n",
-                     opts.json.c_str(),
-                     mpmc_bench::error_text(artifact_error).c_str());
+        (void)std::fprintf(stderr, "kernel_bench: failed to write %s: %s\n",
+                           opts.json.c_str(),
+                           mpmc_bench::error_text(artifact_error).c_str());
         return 1;
       }
     }
   }
   return failures == 0 ? 0 : 1;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "kernel_bench: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "kernel_bench: uncaught unknown exception\n");
+  return 1;
 }

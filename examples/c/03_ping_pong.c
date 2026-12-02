@@ -159,12 +159,13 @@ static int send_message(mpmc_shm *channel, const wire_message *message,
       return 0;
     }
     if (status != MPMC_SHM_NO_BUFFER) {
-      fprintf(stderr, "%s: send failed: %s\n", role, mpmc_shm_strerror(status));
+      (void)fprintf(stderr, "%s: send failed: %s\n", role,
+                    mpmc_shm_strerror(status));
       return -1;
     }
     sleep_ms(1); /* full: one message is in flight, so this is transient */
   }
-  fprintf(stderr, "%s: send timed out waiting for free capacity\n", role);
+  (void)fprintf(stderr, "%s: send timed out waiting for free capacity\n", role);
   return -1;
 }
 
@@ -182,37 +183,37 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
     if (status == MPMC_SHM_OK) {
       int valid = 1;
       if (message.len != (uint64_t)sizeof(*out)) {
-        fprintf(stderr, "%s: bad message length %" PRIu64 "\n", role,
-                message.len);
+        (void)fprintf(stderr, "%s: bad message length %" PRIu64 "\n", role,
+                      message.len);
         valid = 0;
       } else {
         memcpy(out, message.data, sizeof(*out));
       }
       status = mpmc_shm_release(channel, &message);
       if (status != MPMC_SHM_OK) {
-        fprintf(stderr, "%s: release failed: %s\n", role,
-                mpmc_shm_strerror(status));
+        (void)fprintf(stderr, "%s: release failed: %s\n", role,
+                      mpmc_shm_strerror(status));
         return -1;
       }
       if (!valid) {
         return -1;
       }
       if (out->kind != kind || out->round != round) {
-        fprintf(stderr, "%s: unexpected message kind %u round %u\n", role,
-                out->kind, out->round);
+        (void)fprintf(stderr, "%s: unexpected message kind %u round %u\n", role,
+                      out->kind, out->round);
         return -1;
       }
       return 0;
     }
 
     if (status != MPMC_SHM_EMPTY) {
-      fprintf(stderr, "%s: receive failed: %s\n", role,
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr, "%s: receive failed: %s\n", role,
+                    mpmc_shm_strerror(status));
       return -1;
     }
     if (now_ms() >= deadline || ++attempts > 10000u) {
-      fprintf(stderr, "%s: timed out waiting for %s round %u\n", role,
-              kind == KIND_PING ? "ping" : "pong", round);
+      (void)fprintf(stderr, "%s: timed out waiting for %s round %u\n", role,
+                    kind == KIND_PING ? "ping" : "pong", round);
       return -1;
     }
     sleep_ms(1);
@@ -224,14 +225,14 @@ static int child_run(const char *request_name, const char *reply_name,
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *requests = mpmc_shm_connect(request_name, config, &error);
   if (requests == NULL) {
-    fprintf(stderr, "pingpong child: connect %s failed: %s\n", request_name,
-            mpmc_shm_strerror(error));
+    (void)fprintf(stderr, "pingpong child: connect %s failed: %s\n",
+                  request_name, mpmc_shm_strerror(error));
     return 2;
   }
   mpmc_shm *replies = mpmc_shm_connect(reply_name, config, &error);
   if (replies == NULL) {
-    fprintf(stderr, "pingpong child: connect %s failed: %s\n", reply_name,
-            mpmc_shm_strerror(error));
+    (void)fprintf(stderr, "pingpong child: connect %s failed: %s\n", reply_name,
+                  mpmc_shm_strerror(error));
     mpmc_shm_close(requests);
     return 2;
   }
@@ -246,8 +247,8 @@ static int child_run(const char *request_name, const char *reply_name,
       break;
     }
     if (!check_text(&ping, "ping")) {
-      fprintf(stderr, "pingpong child: corrupted ping text in round %u\n",
-              round);
+      (void)fprintf(stderr, "pingpong child: corrupted ping text in round %u\n",
+                    round);
       rc = 3;
       break;
     }
@@ -273,7 +274,8 @@ int main(void) {
   char reply_name[128];
   if (make_names(request_name, sizeof(request_name), reply_name,
                  sizeof(reply_name)) != 0) {
-    fprintf(stderr, "03_ping_pong: could not build unique channel names\n");
+    (void)fprintf(stderr,
+                  "03_ping_pong: could not build unique channel names\n");
     return 1;
   }
 
@@ -281,16 +283,16 @@ int main(void) {
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *requests = mpmc_shm_connect(request_name, &config, &error);
   if (requests == NULL) {
-    fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", request_name,
-            mpmc_shm_strerror(error));
+    (void)fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", request_name,
+                  mpmc_shm_strerror(error));
     (void)mpmc_shm_remove(request_name, NULL);
     (void)mpmc_shm_remove(reply_name, NULL);
     return 1;
   }
   mpmc_shm *replies = mpmc_shm_connect(reply_name, &config, &error);
   if (replies == NULL) {
-    fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", reply_name,
-            mpmc_shm_strerror(error));
+    (void)fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", reply_name,
+                  mpmc_shm_strerror(error));
     mpmc_shm_close(requests);
     (void)mpmc_shm_remove(request_name, NULL);
     (void)mpmc_shm_remove(reply_name, NULL);
@@ -300,8 +302,8 @@ int main(void) {
   pid_t pid = fork();
   if (pid < 0) {
     char error_buffer[128];
-    fprintf(stderr, "03_ping_pong: fork failed: %s\n",
-            error_text(errno, error_buffer, sizeof(error_buffer)));
+    (void)fprintf(stderr, "03_ping_pong: fork failed: %s\n",
+                  error_text(errno, error_buffer, sizeof(error_buffer)));
     mpmc_shm_close(replies);
     mpmc_shm_close(requests);
     (void)mpmc_shm_remove(request_name, NULL);
@@ -338,14 +340,14 @@ int main(void) {
       break;
     }
     if (!check_text(&pong, "pong")) {
-      fprintf(stderr, "pingpong parent: corrupted pong text in round %u\n",
-              round);
+      (void)fprintf(
+          stderr, "pingpong parent: corrupted pong text in round %u\n", round);
       rc = 1;
       break;
     }
     if (pong.sequence != ping.sequence + 1) {
-      fprintf(stderr, "pingpong parent: sequence mismatch in round %u\n",
-              round);
+      (void)fprintf(stderr, "pingpong parent: sequence mismatch in round %u\n",
+                    round);
       rc = 1;
       break;
     }
@@ -358,12 +360,12 @@ int main(void) {
   } while (waited < 0 && errno == EINTR);
   if (waited != pid) {
     char error_buffer[128];
-    fprintf(stderr, "03_ping_pong: waitpid failed: %s\n",
-            error_text(errno, error_buffer, sizeof(error_buffer)));
+    (void)fprintf(stderr, "03_ping_pong: waitpid failed: %s\n",
+                  error_text(errno, error_buffer, sizeof(error_buffer)));
     rc = 1;
   } else if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
-    fprintf(stderr, "pingpong parent: child exited with status %d\n",
-            WIFEXITED(child_status) ? WEXITSTATUS(child_status) : -1);
+    (void)fprintf(stderr, "pingpong parent: child exited with status %d\n",
+                  WIFEXITED(child_status) ? WEXITSTATUS(child_status) : -1);
     rc = 1;
   }
 

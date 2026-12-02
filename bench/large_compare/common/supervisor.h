@@ -395,10 +395,10 @@ inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
 
 inline std::uint64_t make_stream_id(std::uint64_t sequence, std::uint32_t rep,
                                     bool warmup) {
-  std::uint64_t value = (static_cast<std::uint64_t>(::getpid()) << 32) ^
-                        (sequence * kValuePrime) ^
-                        (static_cast<std::uint64_t>(rep) + 1) ^
-                        (warmup ? UINT64_C(0xa5a5a5a5a5a5a5a5) : 0);
+  const std::uint64_t value = (static_cast<std::uint64_t>(::getpid()) << 32) ^
+                              (sequence * kValuePrime) ^
+                              (static_cast<std::uint64_t>(rep) + 1) ^
+                              (warmup ? UINT64_C(0xa5a5a5a5a5a5a5a5) : 0);
   return value == 0 ? 1 : value;
 }
 
@@ -411,8 +411,12 @@ public:
   attempt() = default;
   ~attempt() {
     if (!cleaned_) {
-      std::string ignored;
-      (void)finish(ignored);
+      try {
+        std::string ignored;
+        (void)finish(ignored);
+      } catch (...) {
+        return; /* destructors must not throw; cleanup is best-effort */
+      }
     }
   }
 
@@ -653,13 +657,13 @@ inline bool run_once(const run_config &config, const geometry &geo,
     out.stream_id = make_stream_id(sequence, rep, warmup);
   }
   char run_id[192];
-  std::snprintf(run_id, sizeof(run_id), "%s-%s-%s-%llu-%llu-r%u-%s-%llx",
-                config.label.empty() ? "run" : config.label.c_str(),
-                config.adapter.c_str(), kind_name(geo.kind),
-                static_cast<unsigned long long>(geo.total_bytes),
-                static_cast<unsigned long long>(geo.chunk_bytes), rep,
-                warmup ? "warmup" : "measured",
-                static_cast<unsigned long long>(out.stream_id));
+  (void)std::snprintf(run_id, sizeof(run_id), "%s-%s-%s-%llu-%llu-r%u-%s-%llx",
+                      config.label.empty() ? "run" : config.label.c_str(),
+                      config.adapter.c_str(), kind_name(geo.kind),
+                      static_cast<unsigned long long>(geo.total_bytes),
+                      static_cast<unsigned long long>(geo.chunk_bytes), rep,
+                      warmup ? "warmup" : "measured",
+                      static_cast<unsigned long long>(out.stream_id));
   out.run_id = run_id;
 
   const std::uint64_t nonce = now_ns() ^
@@ -1131,7 +1135,7 @@ inline bool write_jsonl(const std::string &path, const std::string &line,
 }
 
 inline bool run_supervisor(const run_config &input, std::string &error) {
-  std::signal(SIGCHLD, SIG_DFL);
+  (void)std::signal(SIGCHLD, SIG_DFL);
   run_config config = input;
   if (config.artifact_dir.empty()) {
     std::error_code ignored;
@@ -1139,16 +1143,16 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
         std::filesystem::temp_directory_path(ignored);
     if (!ignored) {
       char name[256];
-      std::snprintf(name, sizeof(name), "large_compare-%ld-%llu",
-                    static_cast<long>(::getpid()),
-                    static_cast<unsigned long long>(now_ns()));
+      (void)std::snprintf(name, sizeof(name), "large_compare-%ld-%llu",
+                          static_cast<long>(::getpid()),
+                          static_cast<unsigned long long>(now_ns()));
       config.artifact_dir = (base / name).string();
       std::filesystem::create_directories(config.artifact_dir, ignored);
     }
   }
   if (!config.artifact_dir.empty()) {
-    std::fprintf(stderr, "large_compare: artifacts=%s\n",
-                 config.artifact_dir.c_str());
+    (void)std::fprintf(stderr, "large_compare: artifacts=%s\n",
+                       config.artifact_dir.c_str());
   }
   geometry geo;
   if (!make_geometry(config.bytes, config.chunk, config.kind, geo, error)) {
@@ -1167,9 +1171,9 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
     error = "external barrier is single-use; run one measured row per process";
     return false;
   }
-  std::uint64_t window = config.window_override != 0
-                             ? config.window_override
-                             : credit_window(geo.chunk_count);
+  const std::uint64_t window = config.window_override != 0
+                                   ? config.window_override
+                                   : credit_window(geo.chunk_count);
   if (window == 0 || window > 64 || window > geo.chunk_count) {
     error = "invalid credit window";
     return false;

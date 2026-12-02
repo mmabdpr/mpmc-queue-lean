@@ -284,11 +284,11 @@ int main(void) {
   int after = count_open_fds();
   CHECK(after == before);
   if (after != before) {
-    fprintf(stderr, "fd count changed: %d -> %d\n", before, after);
+    (void)fprintf(stderr, "fd count changed: %d -> %d\n", before, after);
   }
 
   if (failures != 0) {
-    fprintf(stderr, "%d shm lifecycle stress failure(s)\n", failures);
+    (void)fprintf(stderr, "%d shm lifecycle stress failure(s)\n", failures);
     return 1;
   }
   printf("shm_lifecycle_stress: ok (%d iterations x %d attachers)\n",

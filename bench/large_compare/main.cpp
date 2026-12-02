@@ -66,7 +66,7 @@ void on_signal(int signal_number) {
 }
 
 void usage() {
-  std::fputs(
+  (void)std::fputs(
       "usage: large_compare selftest\n"
       "       large_compare worker --config PATH\n"
       "       large_compare barrier-smoke\n"
@@ -382,8 +382,8 @@ int barrier_child_main(const std::string &path, std::uint32_t count,
 }
 
 void barrier_failure(const char *case_name, const std::string &error) {
-  std::fprintf(stderr, "large_compare barrier-smoke: %s: %s\n", case_name,
-               error.c_str());
+  (void)std::fprintf(stderr, "large_compare barrier-smoke: %s: %s\n", case_name,
+                     error.c_str());
 }
 
 bool barrier_happy_case() {
@@ -702,7 +702,8 @@ bool run_stream_smoke(const std::string &self_path) {
   large_compare::barrier_admin admin;
   std::string error;
   if (!admin.create(barrier_path, streams, error)) {
-    std::fprintf(stderr, "large_compare stream-smoke: %s\n", error.c_str());
+    (void)std::fprintf(stderr, "large_compare stream-smoke: %s\n",
+                       error.c_str());
     return false;
   }
 
@@ -731,8 +732,8 @@ bool run_stream_smoke(const std::string &self_path) {
       ::_exit(large_compare::run_supervisor(config, child_error) ? 0 : 1);
     }
     if (pid < 0) {
-      std::fprintf(stderr, "large_compare stream-smoke: fork: %s\n",
-                   large_compare::error_text(errno).c_str());
+      (void)std::fprintf(stderr, "large_compare stream-smoke: fork: %s\n",
+                         large_compare::error_text(errno).c_str());
       admin.abort();
       return false;
     }
@@ -748,7 +749,8 @@ bool run_stream_smoke(const std::string &self_path) {
   } else {
     admin.abort();
     ok = false;
-    std::fprintf(stderr, "large_compare stream-smoke: %s\n", error.c_str());
+    (void)std::fprintf(stderr, "large_compare stream-smoke: %s\n",
+                       error.c_str());
   }
   admin.close();
   for (std::uint32_t index = 0; index < streams; ++index) {
@@ -756,15 +758,15 @@ bool run_stream_smoke(const std::string &self_path) {
     if (!wait_for_child(pids[index], status) || !WIFEXITED(status) ||
         WEXITSTATUS(status) != 0) {
       ok = false;
-      std::fprintf(stderr, "large_compare stream-smoke: stream %u failed\n",
-                   index);
+      (void)std::fprintf(
+          stderr, "large_compare stream-smoke: stream %u failed\n", index);
     }
   }
   std::filesystem::remove(barrier_path, ignored);
 
   char expected_id[32];
-  std::snprintf(expected_id, sizeof(expected_id), "0x%llx",
-                static_cast<unsigned long long>(seed));
+  (void)std::snprintf(expected_id, sizeof(expected_id), "0x%llx",
+                      static_cast<unsigned long long>(seed));
   for (std::uint32_t index = 0; index < streams; ++index) {
     const std::string row_path =
         root + "/row-" + std::to_string(index) + ".jsonl";
@@ -778,9 +780,9 @@ bool run_stream_smoke(const std::string &self_path) {
     }
     if (lines.size() != 1) {
       ok = false;
-      std::fprintf(stderr,
-                   "large_compare stream-smoke: stream %u wrote %zu rows\n",
-                   index, lines.size());
+      (void)std::fprintf(
+          stderr, "large_compare stream-smoke: stream %u wrote %zu rows\n",
+          index, lines.size());
       continue;
     }
     const std::string &row = lines.front();
@@ -808,9 +810,9 @@ bool run_stream_smoke(const std::string &self_path) {
         first_touch != "warmup-fill-2x-ring-slots" || slots != 2 ||
         pool_slots != 2) {
       ok = false;
-      std::fprintf(stderr,
-                   "large_compare stream-smoke: stream %u row mismatch\n",
-                   index);
+      (void)std::fprintf(stderr,
+                         "large_compare stream-smoke: stream %u row mismatch\n",
+                         index);
     }
   }
   std::filesystem::remove_all(root, ignored);
@@ -819,13 +821,13 @@ bool run_stream_smoke(const std::string &self_path) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   sigset_t empty_mask;
   sigemptyset(&empty_mask);
   /* `pthread_sigmask` is the thread-safe form of `sigprocmask`; this runs on
    * the main thread before any worker is created. */
   (void)::pthread_sigmask(SIG_SETMASK, &empty_mask, nullptr);
-  std::signal(SIGPIPE, SIG_IGN);
+  (void)std::signal(SIGPIPE, SIG_IGN);
   if (argc < 2) {
     usage();
     return 2;
@@ -834,7 +836,7 @@ int main(int argc, char **argv) {
   if (command == "selftest") {
     std::string error;
     if (!large_compare::selftest_detail::run_selftest(error)) {
-      std::fprintf(stderr, "large_compare selftest: %s\n", error.c_str());
+      (void)std::fprintf(stderr, "large_compare selftest: %s\n", error.c_str());
       return 1;
     }
     std::printf("large_compare selftest: ok\n");
@@ -842,7 +844,7 @@ int main(int argc, char **argv) {
   }
   if (command == "barrier-smoke") {
     if (!run_barrier_smoke()) {
-      std::fprintf(stderr, "large_compare barrier-smoke: failed\n");
+      (void)std::fprintf(stderr, "large_compare barrier-smoke: failed\n");
       return 1;
     }
     std::printf("large_compare barrier-smoke: ok\n");
@@ -850,7 +852,7 @@ int main(int argc, char **argv) {
   }
   if (command == "stream-smoke") {
     if (!run_stream_smoke(executable_path(argv[0]))) {
-      std::fprintf(stderr, "large_compare stream-smoke: failed\n");
+      (void)std::fprintf(stderr, "large_compare stream-smoke: failed\n");
       return 1;
     }
     std::printf("large_compare stream-smoke: ok\n");
@@ -868,33 +870,34 @@ int main(int argc, char **argv) {
         const unsigned long value = std::strtoul(argv[++i], &end, 10);
         if (end == argv[i] || *end != '\0' || value == 0 ||
             value > UINT32_MAX) {
-          std::fprintf(stderr, "large_compare barrier: invalid --count\n");
+          (void)std::fprintf(stderr,
+                             "large_compare barrier: invalid --count\n");
           return 2;
         }
         count = static_cast<std::uint32_t>(value);
       } else if (std::strcmp(argv[i], "--op") == 0 && i + 1 < argc) {
         op = argv[++i];
       } else {
-        std::fprintf(stderr, "large_compare barrier: unknown argument %s\n",
-                     argv[i]);
+        (void)std::fprintf(
+            stderr, "large_compare barrier: unknown argument %s\n", argv[i]);
         return 2;
       }
     }
     if (path.empty() || count == 0 || (op != "go" && op != "abort")) {
-      std::fprintf(stderr, "large_compare barrier: --file, --count, and "
-                           "--op go|abort are required\n");
+      (void)std::fprintf(stderr, "large_compare barrier: --file, --count, and "
+                                 "--op go|abort are required\n");
       return 2;
     }
     large_compare::external_barrier barrier;
     std::string error;
     if (!barrier.open(path, count, error, op == "abort")) {
-      std::fprintf(stderr, "large_compare barrier: %s\n", error.c_str());
+      (void)std::fprintf(stderr, "large_compare barrier: %s\n", error.c_str());
       return 1;
     }
     if (op == "go" && !barrier.release_go()) {
-      std::fprintf(stderr,
-                   "large_compare barrier: release refused: aborted or not "
-                   "all streams are ready\n");
+      (void)std::fprintf(
+          stderr, "large_compare barrier: release refused: aborted or not "
+                  "all streams are ready\n");
       return 1;
     }
     if (op == "go") {
@@ -906,9 +909,9 @@ int main(int argc, char **argv) {
       barrier.abort();
       if (barrier.go_value() != UINT64_C(2) &&
           barrier.go_value() != UINT64_C(1)) {
-        std::fprintf(stderr,
-                     "large_compare barrier: abort did not reach a terminal "
-                     "state\n");
+        (void)std::fprintf(
+            stderr, "large_compare barrier: abort did not reach a terminal "
+                    "state\n");
         return 1;
       }
     }
@@ -920,24 +923,25 @@ int main(int argc, char **argv) {
       if (std::strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
         config_path = argv[++i];
       } else {
-        std::fprintf(stderr, "large_compare worker: unknown argument %s\n",
-                     argv[i]);
+        (void)std::fprintf(
+            stderr, "large_compare worker: unknown argument %s\n", argv[i]);
         return 2;
       }
     }
     if (config_path.empty()) {
-      std::fprintf(stderr, "large_compare worker: --config is required\n");
+      (void)std::fprintf(stderr,
+                         "large_compare worker: --config is required\n");
       return 2;
     }
     large_compare::worker_config config;
     std::string error;
     if (!large_compare::read_worker_config(config_path, config, error)) {
-      std::fprintf(stderr, "large_compare worker: %s\n", error.c_str());
+      (void)std::fprintf(stderr, "large_compare worker: %s\n", error.c_str());
       return 1;
     }
     const int result = large_compare::run_worker(config, error);
     if (result != 0) {
-      std::fprintf(stderr, "large_compare worker: %s\n", error.c_str());
+      (void)std::fprintf(stderr, "large_compare worker: %s\n", error.c_str());
     }
     return result;
   }
@@ -950,19 +954,26 @@ int main(int argc, char **argv) {
       if (help) {
         return 0;
       }
-      std::fprintf(stderr, "large_compare run: %s\n", error.c_str());
+      (void)std::fprintf(stderr, "large_compare run: %s\n", error.c_str());
       return 2;
     }
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
-    std::signal(SIGHUP, on_signal);
-    std::signal(SIGQUIT, on_signal);
+    (void)std::signal(SIGINT, on_signal);
+    (void)std::signal(SIGTERM, on_signal);
+    (void)std::signal(SIGHUP, on_signal);
+    (void)std::signal(SIGQUIT, on_signal);
     if (!large_compare::run_supervisor(config, error)) {
-      std::fprintf(stderr, "large_compare run: %s\n", error.c_str());
+      (void)std::fprintf(stderr, "large_compare run: %s\n", error.c_str());
       return 1;
     }
     return 0;
   }
   usage();
   return 2;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "large_compare: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "large_compare: uncaught unknown exception\n");
+  return 1;
 }

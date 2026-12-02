@@ -29,14 +29,19 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define CAPACITY UINT64_C(1024)
 #define EXTRA_ROUNDS 4u
 
 #define FAIL(...)                                                              \
   do {                                                                         \
-    fprintf(stderr, "01_job_queue: " __VA_ARGS__);                             \
-    fputc('\n', stderr);                                                       \
+    if (fprintf(stderr, "01_job_queue: " __VA_ARGS__) < 0) {                   \
+      abort();                                                                 \
+    }                                                                          \
+    if (fputc('\n', stderr) == EOF) {                                          \
+      abort();                                                                 \
+    }                                                                          \
     mpmc_destroy(queue);                                                       \
     return 1;                                                                  \
   } while (0)
@@ -44,10 +49,10 @@
 int main(void) {
   mpmc_queue *queue = mpmc_create(CAPACITY);
   if (queue == NULL) {
-    fprintf(stderr,
-            "01_job_queue: mpmc_create(%" PRIu64
-            ") failed (invalid capacity or out of memory)\n",
-            CAPACITY);
+    (void)fprintf(stderr,
+                  "01_job_queue: mpmc_create(%" PRIu64
+                  ") failed (invalid capacity or out of memory)\n",
+                  CAPACITY);
     return 1;
   }
 

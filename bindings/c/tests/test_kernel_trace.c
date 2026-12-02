@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
   const char *path = argc > 1 ? argv[1] : "bindings/c/tests/kernel_trace.txt";
   FILE *file = fopen(path, "r");
   if (file == NULL) {
-    fprintf(stderr, "trace: cannot open %s\n", path);
+    (void)fprintf(stderr, "trace: cannot open %s\n", path);
     return 1;
   }
 
@@ -75,35 +75,35 @@ int main(int argc, char **argv) {
   char line[256];
   if (fgets(line, sizeof(line), file) == NULL ||
       !parse_trace_number(line, "capacity", &capacity)) {
-    fprintf(stderr, "trace: missing capacity\n");
-    fclose(file);
+    (void)fprintf(stderr, "trace: missing capacity\n");
+    (void)fclose(file);
     return 1;
   }
   if (fgets(line, sizeof(line), file) == NULL ||
       !parse_trace_number(line, "limit", &limit)) {
-    fprintf(stderr, "trace: missing limit\n");
-    fclose(file);
+    (void)fprintf(stderr, "trace: missing limit\n");
+    (void)fclose(file);
     return 1;
   }
   /* calloc(limit + 1, ...) must not wrap and the element count must fit a
    * size_t on the host. */
   if (limit > SIZE_MAX / sizeof(uint64_t) - 1) {
-    fprintf(stderr, "trace: limit %" PRIu64 " is too large\n", limit);
-    fclose(file);
+    (void)fprintf(stderr, "trace: limit %" PRIu64 " is too large\n", limit);
+    (void)fclose(file);
     return 1;
   }
 
   mpmc_queue *q = mpmc_new(capacity, limit);
   CHECK(q != NULL);
   if (q == NULL) {
-    fclose(file);
+    (void)fclose(file);
     return 1;
   }
 
   uint64_t *values = (uint64_t *)calloc((size_t)limit + 1, sizeof(uint64_t));
   if (values == NULL) {
-    fprintf(stderr, "trace: allocation failed\n");
-    fclose(file);
+    (void)fprintf(stderr, "trace: allocation failed\n");
+    (void)fclose(file);
     mpmc_destroy(q);
     return 1;
   }
@@ -169,19 +169,20 @@ int main(int argc, char **argv) {
         ++R;
       }
     } else {
-      fprintf(stderr, "trace: bad line '%s'\n", line);
+      (void)fprintf(stderr, "trace: bad line '%s'\n", line);
       ++failures;
     }
     CHECK(mpmc_size_approx_internal(q) == W - R);
   }
 
-  fclose(file);
+  (void)fclose(file);
   free(values);
   mpmc_destroy(q);
 
   if (failures != 0) {
-    fprintf(stderr, "kernel trace: %d failure(s) over %" PRIu64 " operations\n",
-            failures, operations);
+    (void)fprintf(stderr,
+                  "kernel trace: %d failure(s) over %" PRIu64 " operations\n",
+                  failures, operations);
     return 1;
   }
   printf("kernel trace: ok (%" PRIu64 " operations)\n", operations);

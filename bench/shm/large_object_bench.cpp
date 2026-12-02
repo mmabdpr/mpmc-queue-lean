@@ -90,7 +90,7 @@ struct run {
 };
 
 void fail(run &state, std::string message) {
-  std::lock_guard<std::mutex> lock(state.error_mutex);
+  const std::lock_guard<std::mutex> lock(state.error_mutex);
   if (!state.failed.exchange(true)) {
     state.error = std::move(message);
   }
@@ -533,9 +533,9 @@ struct channel_guard {
       const auto status = mpmc::shm::channel::remove(name);
       if (status != mpmc::shm::status::ok &&
           status != mpmc::shm::status::not_found) {
-        std::fprintf(stderr,
-                     "large_object_bench: remove failed for channel %s\n",
-                     name.c_str());
+        (void)std::fprintf(stderr,
+                           "large_object_bench: remove failed for channel %s\n",
+                           name.c_str());
       }
     }
   }
@@ -561,9 +561,9 @@ result run_once(const options &opts, std::uint64_t sequence) {
        << 32) ^
       static_cast<std::uint64_t>(sequence + 1) * UINT64_C(0x9e3779b97f4a7c15);
   char name[MPMC_SHM_NAME_MAX + 1];
-  std::snprintf(name, sizeof(name), "mpmc-large-bench-%ld-%" PRIx64,
-                static_cast<long>(::getpid()), stream_id);
-  std::fprintf(stderr, "large_object_bench: channel=%s\n", name);
+  (void)std::snprintf(name, sizeof(name), "mpmc-large-bench-%ld-%" PRIx64,
+                      static_cast<long>(::getpid()), stream_id);
+  (void)std::fprintf(stderr, "large_object_bench: channel=%s\n", name);
   mpmc::shm::channel channel = mpmc::shm::channel::connect(
       name, {opts.slots, slot_size, mpmc::shm::peers::same_uid});
   channel_guard guard{name};
@@ -616,7 +616,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
   const double elapsed = mpmc_bench::now_seconds() - started;
 
   if (state.failed.load()) {
-    std::lock_guard<std::mutex> lock(state.error_mutex);
+    const std::lock_guard<std::mutex> lock(state.error_mutex);
     throw std::runtime_error(state.error.empty() ? "worker failed"
                                                  : state.error);
   }
@@ -651,7 +651,7 @@ std::uint64_t parse_size(const char *text) {
   }
   char *end = nullptr;
   errno = 0;
-  unsigned long long value = std::strtoull(text, &end, 10);
+  const unsigned long long value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || value == 0) {
     throw std::runtime_error("invalid size");
   }
@@ -677,12 +677,12 @@ std::uint64_t parse_size(const char *text) {
 }
 
 void usage() {
-  std::fprintf(stderr,
-               "usage: large_object_bench [--bytes N] [--chunk N] [--slots N] "
-               "[--reps N] [--warmup N]\n"
-               "         [--api zero|copy] [--verify checksum|full|none] "
-               "[--kind array|records|document] [--json FILE]\n"
-               "  defaults: 256M 4M 2 3 1 zero checksum records\n");
+  (void)std::fprintf(
+      stderr, "usage: large_object_bench [--bytes N] [--chunk N] [--slots N] "
+              "[--reps N] [--warmup N]\n"
+              "         [--api zero|copy] [--verify checksum|full|none] "
+              "[--kind array|records|document] [--json FILE]\n"
+              "  defaults: 256M 4M 2 3 1 zero checksum records\n");
 }
 
 std::uint64_t peak_rss_bytes() {
@@ -708,9 +708,10 @@ double percentile(const std::vector<std::uint64_t> &values, double p) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   if (!document_conformance()) {
-    std::fprintf(stderr, "large_object_bench: document conformance failed\n");
+    (void)std::fprintf(stderr,
+                       "large_object_bench: document conformance failed\n");
     return 1;
   }
   options opts;
@@ -816,13 +817,16 @@ int main(int argc, char **argv) {
     char p95[32];
     char p99[32];
     if (all_latency.empty()) {
-      std::snprintf(p50, sizeof(p50), "N/A");
-      std::snprintf(p95, sizeof(p95), "N/A");
-      std::snprintf(p99, sizeof(p99), "N/A");
+      (void)std::snprintf(p50, sizeof(p50), "N/A");
+      (void)std::snprintf(p95, sizeof(p95), "N/A");
+      (void)std::snprintf(p99, sizeof(p99), "N/A");
     } else {
-      std::snprintf(p50, sizeof(p50), "%.0f", percentile(all_latency, 0.50));
-      std::snprintf(p95, sizeof(p95), "%.0f", percentile(all_latency, 0.95));
-      std::snprintf(p99, sizeof(p99), "%.0f", percentile(all_latency, 0.99));
+      (void)std::snprintf(p50, sizeof(p50), "%.0f",
+                          percentile(all_latency, 0.50));
+      (void)std::snprintf(p95, sizeof(p95), "%.0f",
+                          percentile(all_latency, 0.95));
+      (void)std::snprintf(p99, sizeof(p99), "%.0f",
+                          percentile(all_latency, 0.99));
     }
     std::printf("large_object_bench: bytes=%" PRIu64 " chunk=%" PRIu64
                 " slots=%" PRIu64 " api=%s verify=%s kind=%s median=%.3f GiB/s "
@@ -887,7 +891,15 @@ int main(int argc, char **argv) {
     }
     return 0;
   } catch (const std::exception &error) {
-    std::fprintf(stderr, "large_object_bench: %s\n", error.what());
+    (void)std::fprintf(stderr, "large_object_bench: %s\n", error.what());
     return 1;
   }
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "large_object_bench: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr,
+                     "large_object_bench: uncaught unknown exception\n");
+  return 1;
 }

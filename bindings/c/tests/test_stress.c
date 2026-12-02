@@ -69,28 +69,28 @@ static void *consumer_main(void *opaque) {
     uint64_t value = 0;
     if (mpmc_pop(arg->q, &value)) {
       if (value >= arg->total) {
-        fprintf(stderr, "consumer: value out of range\n");
+        (void)fprintf(stderr, "consumer: value out of range\n");
         abort();
       }
       if (arg->payload[value] != (value ^ UINT64_C(0x9e3779b97f4a7c15))) {
-        fprintf(stderr, "consumer: payload publication violation\n");
+        (void)fprintf(stderr, "consumer: payload publication violation\n");
         abort();
       }
       {
         const uint64_t producer = value / arg->per_producer;
         if (producer >= arg->producers || (arg->last[producer] != UINT64_MAX &&
                                            value <= arg->last[producer])) {
-          fprintf(stderr, "consumer: per-producer order violation\n");
+          (void)fprintf(stderr, "consumer: per-producer order violation\n");
           abort();
         }
         arg->last[producer] = value;
       }
       if (arg->producers == 1 && arg->consumers == 1) {
         if (value != arg->expected) {
-          fprintf(stderr,
-                  "consumer: FIFO violation: got %" PRIu64 ", expected %" PRIu64
-                  "\n",
-                  value, arg->expected);
+          (void)fprintf(stderr,
+                        "consumer: FIFO violation: got %" PRIu64
+                        ", expected %" PRIu64 "\n",
+                        value, arg->expected);
           abort();
         }
         ++arg->expected;
@@ -123,12 +123,12 @@ int main(int argc, char **argv) {
   const uint64_t capacity = argc > 4 ? strtoull(argv[4], NULL, 10) : 1024;
 
   if (producers == 0 || consumers == 0 || per_producer == 0) {
-    fprintf(stderr,
-            "stress: producers, consumers, and work must be positive\n");
+    (void)fprintf(stderr,
+                  "stress: producers, consumers, and work must be positive\n");
     return 1;
   }
   if (producers > UINT64_MAX / per_producer) {
-    fprintf(stderr, "stress: work size overflows\n");
+    (void)fprintf(stderr, "stress: work size overflows\n");
     return 1;
   }
   if (producers > SIZE_MAX / sizeof(pthread_t) ||
@@ -136,25 +136,25 @@ int main(int argc, char **argv) {
       producers > SIZE_MAX / sizeof(producer_arg) ||
       consumers > SIZE_MAX / sizeof(consumer_arg) ||
       (consumers != 0 && producers > SIZE_MAX / consumers / sizeof(uint64_t))) {
-    fprintf(stderr, "stress: thread count too large\n");
+    (void)fprintf(stderr, "stress: thread count too large\n");
     return 1;
   }
   const uint64_t total = producers * per_producer;
   if (total > (UINT64_C(1) << 32)) {
-    fprintf(stderr, "stress: total too large\n");
+    (void)fprintf(stderr, "stress: total too large\n");
     return 1;
   }
 
   mpmc_queue *q = mpmc_create(capacity);
   if (q == NULL) {
-    fprintf(stderr, "stress: create failed\n");
+    (void)fprintf(stderr, "stress: create failed\n");
     return 1;
   }
 
   _Atomic uint32_t *counts =
       (_Atomic uint32_t *)calloc((size_t)total, sizeof(*counts));
   if (counts == NULL) {
-    fprintf(stderr, "stress: allocation failed\n");
+    (void)fprintf(stderr, "stress: allocation failed\n");
     mpmc_destroy(q);
     return 1;
   }
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
   _Atomic uint64_t consumed = 0;
   uint64_t *payload = (uint64_t *)calloc((size_t)total, sizeof(uint64_t));
   if (payload == NULL) {
-    fprintf(stderr, "stress: payload allocation failed\n");
+    (void)fprintf(stderr, "stress: payload allocation failed\n");
     free(counts);
     mpmc_destroy(q);
     return 1;
@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
   // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedAlloc): overflow checked
   uint64_t *last = (uint64_t *)malloc(last_count * sizeof(uint64_t));
   if (last == NULL) {
-    fprintf(stderr, "stress: last-value allocation failed\n");
+    (void)fprintf(stderr, "stress: last-value allocation failed\n");
     free(payload);
     free(counts);
     mpmc_destroy(q);
@@ -189,9 +189,9 @@ int main(int argc, char **argv) {
       // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedAlloc): bounded above
       (consumer_arg *)calloc((size_t)consumers, sizeof(consumer_arg));
   if (prod == NULL || cons == NULL || pargs == NULL || cargs == NULL) {
-    fprintf(stderr, "stress: thread allocation failed\n");
-    free(prod);
-    free(cons);
+    (void)fprintf(stderr, "stress: thread allocation failed\n");
+    free((void *)prod);
+    free((void *)cons);
     free(pargs);
     free(cargs);
     free(counts);
@@ -207,7 +207,7 @@ int main(int argc, char **argv) {
     pargs[p].per_producer = per_producer;
     pargs[p].payload = payload;
     if (pthread_create(&prod[p], NULL, producer_main, &pargs[p]) != 0) {
-      fprintf(stderr, "stress: pthread_create failed\n");
+      (void)fprintf(stderr, "stress: pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started producers are still running. */
       _Exit(1);
@@ -225,7 +225,7 @@ int main(int argc, char **argv) {
     cargs[c].payload = payload;
     cargs[c].last = last + (size_t)(c * producers);
     if (pthread_create(&cons[c], NULL, consumer_main, &cargs[c]) != 0) {
-      fprintf(stderr, "stress: pthread_create failed\n");
+      (void)fprintf(stderr, "stress: pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started threads are still running. */
       _Exit(1);
@@ -261,8 +261,8 @@ int main(int argc, char **argv) {
 
   free(pargs);
   free(cargs);
-  free(prod);
-  free(cons);
+  free((void *)prod);
+  free((void *)cons);
   free(counts);
   free(payload);
   free(last);

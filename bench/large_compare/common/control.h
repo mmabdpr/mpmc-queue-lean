@@ -98,9 +98,9 @@ inline void control_store(std::uint64_t *p, std::uint64_t value, int order) {
 
 inline std::string control_unique_name(std::uint64_t sequence) {
   char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "/lcc-%lx-%x",
-                static_cast<unsigned long>(::getpid()),
-                static_cast<unsigned>(sequence));
+  (void)std::snprintf(buffer, sizeof(buffer), "/lcc-%lx-%x",
+                      static_cast<unsigned long>(::getpid()),
+                      static_cast<unsigned>(sequence));
   return std::string(buffer);
 }
 

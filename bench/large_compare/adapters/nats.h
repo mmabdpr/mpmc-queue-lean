@@ -250,7 +250,7 @@ inline bool parse_msg_line(const std::string &line, const std::string &subject,
     error = "NATS MSG does not match the subscription";
     return false;
   }
-  for (char c : field_length) {
+  for (const char c : field_length) {
     if (c < '0' || c > '9') {
       error = "malformed NATS MSG length";
       return false;

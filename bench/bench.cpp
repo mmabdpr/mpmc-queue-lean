@@ -32,7 +32,7 @@ inline void spin_pause() {
 
 } // namespace
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   const std::uint64_t producers =
       argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1;
   const std::uint64_t consumers =
@@ -43,20 +43,21 @@ int main(int argc, char **argv) {
       argc > 4 ? std::strtoull(argv[4], nullptr, 10) : 4096;
 
   if (producers == 0 || consumers == 0 || per_producer == 0) {
-    std::fprintf(stderr, "producers, consumers, and work must be positive\n");
+    (void)std::fprintf(stderr,
+                       "producers, consumers, and work must be positive\n");
     return 1;
   }
   if (producers > UINT64_MAX / per_producer) {
-    std::fprintf(stderr, "work size overflows\n");
+    (void)std::fprintf(stderr, "work size overflows\n");
     return 1;
   }
   if (producers > UINT64_MAX - consumers) {
-    std::fprintf(stderr, "thread count overflows\n");
+    (void)std::fprintf(stderr, "thread count overflows\n");
     return 1;
   }
   if (producers + consumers >
       std::numeric_limits<std::size_t>::max() / sizeof(std::thread)) {
-    std::fprintf(stderr, "thread count too large\n");
+    (void)std::fprintf(stderr, "thread count too large\n");
     return 1;
   }
 
@@ -64,7 +65,7 @@ int main(int argc, char **argv) {
   try {
     queue = std::make_unique<mpmc::queue>(capacity);
   } catch (const std::exception &error) {
-    std::fprintf(stderr, "create failed: %s\n", error.what());
+    (void)std::fprintf(stderr, "create failed: %s\n", error.what());
     return 1;
   }
 
@@ -131,9 +132,9 @@ int main(int argc, char **argv) {
   const std::uint64_t expected =
       (total % 2 == 0) ? (total / 2) * (total - 1) : total * ((total - 1) / 2);
   if (observed != expected) {
-    std::fprintf(stderr,
-                 "value check failed: got %" PRIu64 ", expected %" PRIu64 "\n",
-                 observed, expected);
+    (void)std::fprintf(
+        stderr, "value check failed: got %" PRIu64 ", expected %" PRIu64 "\n",
+        observed, expected);
     return 1;
   }
 
@@ -147,4 +148,10 @@ int main(int argc, char **argv) {
               seconds * 1e9 / static_cast<double>(total));
 
   return 0;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "bench: uncaught exception: %s\n", e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "bench: uncaught unknown exception\n");
+  return 1;
 }

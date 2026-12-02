@@ -100,8 +100,8 @@ static int send_value(mpmc_shm *channel, uint64_t value) {
   mpmc_shm_status status =
       mpmc_shm_send(channel, &message, (uint64_t)sizeof(message));
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "05_backpressure: send %" PRIu64 ": %s\n", value,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "05_backpressure: send %" PRIu64 ": %s\n", value,
+                  mpmc_shm_strerror(status));
     return -1;
   }
   return 0;
@@ -112,8 +112,8 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
   memset(&message, 0, sizeof(message));
   mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "05_backpressure: receive %" PRIu64 ": %s\n", expected,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "05_backpressure: receive %" PRIu64 ": %s\n",
+                  expected, mpmc_shm_strerror(status));
     return -1;
   }
 
@@ -121,17 +121,17 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
   memset(&received, 0, sizeof(received));
   int rc = 0;
   if (message.len != (uint64_t)sizeof(received)) {
-    fprintf(stderr,
-            "05_backpressure: receive %" PRIu64 " has length %" PRIu64 "\n",
-            expected, message.len);
+    (void)fprintf(
+        stderr, "05_backpressure: receive %" PRIu64 " has length %" PRIu64 "\n",
+        expected, message.len);
     rc = -1;
   } else {
     memcpy(&received, message.data, sizeof(received));
   }
   status = mpmc_shm_release(channel, &message);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "05_backpressure: release %" PRIu64 ": %s\n", expected,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "05_backpressure: release %" PRIu64 ": %s\n",
+                  expected, mpmc_shm_strerror(status));
     return -1;
   }
   if (rc != 0) {
@@ -139,8 +139,9 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
   }
   if (received.sequence != expected ||
       received.stamp != expected * UINT64_C(1000)) {
-    fprintf(stderr, "05_backpressure: expected %" PRIu64 ", got %" PRIu64 "\n",
-            expected, received.sequence);
+    (void)fprintf(stderr,
+                  "05_backpressure: expected %" PRIu64 ", got %" PRIu64 "\n",
+                  expected, received.sequence);
     return -1;
   }
   return 0;
@@ -172,7 +173,8 @@ static mpmc_shm_status send_with_deadline(mpmc_shm *channel, uint64_t value,
 int main(void) {
   char name[128];
   if (make_name(name, sizeof(name)) != 0) {
-    fprintf(stderr, "05_backpressure: could not build a unique channel name\n");
+    (void)fprintf(stderr,
+                  "05_backpressure: could not build a unique channel name\n");
     return 1;
   }
 
@@ -180,8 +182,8 @@ int main(void) {
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &config, &error);
   if (channel == NULL) {
-    fprintf(stderr, "05_backpressure: connect %s failed: %s\n", name,
-            mpmc_shm_strerror(error));
+    (void)fprintf(stderr, "05_backpressure: connect %s failed: %s\n", name,
+                  mpmc_shm_strerror(error));
     (void)mpmc_shm_remove(name, NULL);
     return 1;
   }
@@ -202,10 +204,10 @@ int main(void) {
     mpmc_shm_status status =
         mpmc_shm_send(channel, &rejected, (uint64_t)sizeof(rejected));
     if (status != MPMC_SHM_NO_BUFFER) {
-      fprintf(stderr,
-              "05_backpressure: full-channel send returned %s, "
-              "expected MPMC_SHM_NO_BUFFER\n",
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr,
+                    "05_backpressure: full-channel send returned %s, "
+                    "expected MPMC_SHM_NO_BUFFER\n",
+                    mpmc_shm_strerror(status));
       rc = 1;
       goto done;
     }
@@ -218,8 +220,9 @@ int main(void) {
     mpmc_shm_status status =
         mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
     if (status != MPMC_SHM_NO_BUFFER) {
-      fprintf(stderr, "05_backpressure: full-channel reserve returned %s\n",
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr,
+                    "05_backpressure: full-channel reserve returned %s\n",
+                    mpmc_shm_strerror(status));
       if (status == MPMC_SHM_OK) {
         (void)mpmc_shm_cancel(channel, &ticket);
       }
@@ -259,10 +262,10 @@ int main(void) {
   {
     mpmc_shm_status status = send_with_deadline(channel, 1000, RETRY_MS);
     if (status != MPMC_SHM_TIMEOUT) {
-      fprintf(stderr,
-              "05_backpressure: retry loop returned %s, "
-              "expected the helper's timeout\n",
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr,
+                    "05_backpressure: retry loop returned %s, "
+                    "expected the helper's timeout\n",
+                    mpmc_shm_strerror(status));
       rc = 1;
       goto done;
     }
@@ -290,8 +293,8 @@ int main(void) {
   {
     mpmc_shm_status status = mpmc_shm_remove(name, &error);
     if (status != MPMC_SHM_OK) {
-      fprintf(stderr, "05_backpressure: remove while live: %s\n",
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr, "05_backpressure: remove while live: %s\n",
+                    mpmc_shm_strerror(status));
       rc = 1;
       goto done;
     }
@@ -300,8 +303,8 @@ int main(void) {
     late.stamp = 109;
     status = mpmc_shm_send(channel, &late, (uint64_t)sizeof(late));
     if (status != MPMC_SHM_REMOVED) {
-      fprintf(stderr, "05_backpressure: send after remove: %s\n",
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr, "05_backpressure: send after remove: %s\n",
+                    mpmc_shm_strerror(status));
       rc = 1;
       goto done;
     }
@@ -314,8 +317,8 @@ int main(void) {
     mpmc_shm_status status =
         mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
     if (status != MPMC_SHM_REMOVED) {
-      fprintf(stderr, "05_backpressure: reserve after remove: %s\n",
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr, "05_backpressure: reserve after remove: %s\n",
+                    mpmc_shm_strerror(status));
       if (status == MPMC_SHM_OK) {
         (void)mpmc_shm_cancel(channel, &ticket);
       }
@@ -328,8 +331,8 @@ int main(void) {
     memset(&message, 0, sizeof(message));
     mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
     if (status != MPMC_SHM_REMOVED) {
-      fprintf(stderr, "05_backpressure: receive after remove: %s\n",
-              mpmc_shm_strerror(status));
+      (void)fprintf(stderr, "05_backpressure: receive after remove: %s\n",
+                    mpmc_shm_strerror(status));
       if (status == MPMC_SHM_OK) {
         (void)mpmc_shm_release(channel, &message);
       }
@@ -343,8 +346,8 @@ done:
   {
     mpmc_shm_status cleanup = mpmc_shm_remove(name, NULL);
     if (rc == 0 && cleanup != MPMC_SHM_NOT_FOUND) {
-      fprintf(stderr, "05_backpressure: cleanup remove returned %s\n",
-              mpmc_shm_strerror(cleanup));
+      (void)fprintf(stderr, "05_backpressure: cleanup remove returned %s\n",
+                    mpmc_shm_strerror(cleanup));
       rc = 1;
     }
   }

@@ -54,7 +54,7 @@ inline std::string error_text(int error) {
   return std::string(text);
 #else
   if (strerror_r(error, buffer, sizeof(buffer)) != 0) {
-    std::snprintf(buffer, sizeof(buffer), "error %d", error);
+    (void)std::snprintf(buffer, sizeof(buffer), "error %d", error);
   }
   return std::string(buffer);
 #endif
@@ -248,7 +248,7 @@ struct histogram {
 inline std::string json_escape(const std::string &value) {
   std::string out;
   out.reserve(value.size() + 8);
-  for (char c : value) {
+  for (const char c : value) {
     switch (c) {
     case '"':
       out += "\\\"";
@@ -268,8 +268,9 @@ inline std::string json_escape(const std::string &value) {
     default:
       if (static_cast<unsigned char>(c) < 0x20) {
         char buffer[8];
-        std::snprintf(buffer, sizeof(buffer), "\\u%04x",
-                      static_cast<unsigned>(static_cast<unsigned char>(c)));
+        (void)std::snprintf(
+            buffer, sizeof(buffer), "\\u%04x",
+            static_cast<unsigned>(static_cast<unsigned char>(c)));
         out += buffer;
       } else {
         out += c;
@@ -281,7 +282,7 @@ inline std::string json_escape(const std::string &value) {
 
 inline std::string format_double(double value, int precision = 6) {
   char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "%.*f", precision, value);
+  (void)std::snprintf(buffer, sizeof(buffer), "%.*f", precision, value);
   return std::string(buffer);
 }
 
@@ -371,7 +372,7 @@ inline std::uint64_t parse_size_arg(const char *text, bool &ok) {
   }
   char *end = nullptr;
   errno = 0;
-  unsigned long long value = std::strtoull(text, &end, 10);
+  const unsigned long long value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || value == 0) {
     return 0;
   }

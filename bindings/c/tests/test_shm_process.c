@@ -93,7 +93,8 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
   if (ch == NULL) {
-    fprintf(stderr, "child: connect failed: %s\n", mpmc_shm_strerror(err));
+    (void)fprintf(stderr, "child: connect failed: %s\n",
+                  mpmc_shm_strerror(err));
     return 1;
   }
   uint8_t ready = 1;
@@ -113,13 +114,13 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         break;
       }
       if (status != MPMC_SHM_EMPTY) {
-        fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
-                mpmc_shm_strerror(status));
+        (void)fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
+                      mpmc_shm_strerror(status));
         mpmc_shm_close(ch);
         return 1;
       }
       if (++spins > 5000000u) {
-        fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
+        (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
         mpmc_shm_close(ch);
         return 1;
       }
@@ -127,7 +128,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     }
     if (msg.len != sizeof(test_message) ||
         !check_message((const test_message *)msg.data, i)) {
-      fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
+      (void)fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
       mpmc_shm_release(ch, &msg);
       mpmc_shm_close(ch);
       return 1;
@@ -159,8 +160,8 @@ static int parent_produce(mpmc_shm *ch) {
         break;
       }
       if (status != MPMC_SHM_NO_BUFFER) {
-        fprintf(stderr, "parent: send %" PRIu64 " failed: %s\n", i,
-                mpmc_shm_strerror(status));
+        (void)fprintf(stderr, "parent: send %" PRIu64 " failed: %s\n", i,
+                      mpmc_shm_strerror(status));
         return 1;
       }
       sched_yield();
@@ -176,7 +177,8 @@ int main(void) {
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   if (parent == NULL) {
-    fprintf(stderr, "parent: connect failed: %s\n", mpmc_shm_strerror(err));
+    (void)fprintf(stderr, "parent: connect failed: %s\n",
+                  mpmc_shm_strerror(err));
     return 1;
   }
   void *inherited_buffer = NULL;
@@ -232,7 +234,7 @@ int main(void) {
   CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_NOT_FOUND);
 
   if (failures != 0) {
-    fprintf(stderr, "%d shm process failure(s)\n", failures);
+    (void)fprintf(stderr, "%d shm process failure(s)\n", failures);
     return 1;
   }
   puts("shm_process: ok");

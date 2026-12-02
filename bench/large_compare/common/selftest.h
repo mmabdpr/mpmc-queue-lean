@@ -40,9 +40,10 @@ inline bool expect_equal(std::uint64_t actual, std::uint64_t expected,
     return true;
   }
   char buffer[160];
-  std::snprintf(buffer, sizeof(buffer), "%s: got 0x%016llx, expected 0x%016llx",
-                what, static_cast<unsigned long long>(actual),
-                static_cast<unsigned long long>(expected));
+  (void)std::snprintf(buffer, sizeof(buffer),
+                      "%s: got 0x%016llx, expected 0x%016llx", what,
+                      static_cast<unsigned long long>(actual),
+                      static_cast<unsigned long long>(expected));
   error = buffer;
   return false;
 }
@@ -256,7 +257,7 @@ inline bool document_selftest(std::string &error) {
       return false;
     }
     char label[128];
-    std::snprintf(label, sizeof(label), "%s (byte hash)", test.name);
+    (void)std::snprintf(label, sizeof(label), "%s (byte hash)", test.name);
     if (!expect_equal(byte, test.byte_hash, label, error)) {
       return false;
     }
@@ -356,8 +357,8 @@ inline bool payload_selftest(std::string &error) {
     return false;
   }
   /* Exercise nonzero base offsets and every 8-byte tail remainder. */
-  for (std::uint64_t offset : {UINT64_C(8), UINT64_C(16), UINT64_C(24)}) {
-    for (std::uint64_t length :
+  for (const std::uint64_t offset : {UINT64_C(8), UINT64_C(16), UINT64_C(24)}) {
+    for (const std::uint64_t length :
          {UINT64_C(32), UINT64_C(40), UINT64_C(48), UINT64_C(56)}) {
       std::uint8_t tail[64];
       if (!expect(fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), offset,
@@ -368,7 +369,7 @@ inline bool payload_selftest(std::string &error) {
                   "array offset check", error)) {
         return false;
       }
-      for (std::uint64_t position :
+      for (const std::uint64_t position :
            {UINT64_C(0), (length / 2) & ~UINT64_C(7), length - 8}) {
         tail[position] ^= 1;
         if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef),

@@ -30,18 +30,18 @@ int main(void) {
   /* Header-created storage, library operations, library destruction. */
   mpmc_queue *q = mpmc_create(8);
   if (q == NULL) {
-    fputs("mixed_abi: header create failed\n", stderr);
+    (void)fputs("mixed_abi: header create failed\n", stderr);
     return 1;
   }
   if (!mixed_lib_push(q, 41)) {
-    fputs("mixed_abi: library push on header handle failed\n", stderr);
+    (void)fputs("mixed_abi: library push on header handle failed\n", stderr);
     mixed_lib_destroy(q);
     return 2;
   }
   {
     uint64_t value = 0;
     if (!mixed_lib_pop(q, &value) || value != 41) {
-      fputs("mixed_abi: library pop on header handle failed\n", stderr);
+      (void)fputs("mixed_abi: library pop on header handle failed\n", stderr);
       mixed_lib_destroy(q);
       return 3;
     }
@@ -51,11 +51,12 @@ int main(void) {
   /* Library-created storage, header-only operations, library destruction. */
   q = mixed_lib_create(8);
   if (q == NULL) {
-    fputs("mixed_abi: library create failed\n", stderr);
+    (void)fputs("mixed_abi: library create failed\n", stderr);
     return 4;
   }
   if (mixed_inline_roundtrip(q, 100, 4) != 0) {
-    fputs("mixed_abi: header operation on library handle failed\n", stderr);
+    (void)fputs("mixed_abi: header operation on library handle failed\n",
+                stderr);
     mixed_lib_destroy(q);
     return 5;
   }

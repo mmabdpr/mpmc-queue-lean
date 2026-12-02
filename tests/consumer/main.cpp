@@ -17,21 +17,28 @@
 static_assert(std::is_nothrow_move_constructible<mpmc::shm::channel>::value,
               "mpmc/shm.hpp must expose a nothrow-movable channel");
 
-int main() {
+int main() try {
   mpmc::queue q(8);
   for (std::uint64_t i = 0; i < 8; ++i) {
     if (!q.push(i)) {
-      std::fputs("consumer-cpp: push failed\n", stderr);
+      (void)std::fputs("consumer-cpp: push failed\n", stderr);
       return 1;
     }
   }
   for (std::uint64_t i = 0; i < 8; ++i) {
     std::uint64_t value = 0;
     if (!q.pop(value) || value != i) {
-      std::fputs("consumer-cpp: pop mismatch\n", stderr);
+      (void)std::fputs("consumer-cpp: pop mismatch\n", stderr);
       return 2;
     }
   }
   std::puts("consumer-cpp: ok");
   return 0;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "consumer-cpp: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "consumer-cpp: uncaught unknown exception\n");
+  return 1;
 }

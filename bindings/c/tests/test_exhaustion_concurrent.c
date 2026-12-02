@@ -64,14 +64,14 @@ int main(void) {
    * stopping condition is the horizon. */
   mpmc_queue *q = mpmc_new(256, LIMIT);
   if (q == NULL) {
-    fputs("exhaustion: create failed\n", stderr);
+    (void)fputs("exhaustion: create failed\n", stderr);
     return 1;
   }
   const uint64_t total_attempts = (uint64_t)THREADS * PER_THREAD;
   _Atomic uint32_t *counts =
       (_Atomic uint32_t *)calloc((size_t)total_attempts, sizeof(*counts));
   if (counts == NULL) {
-    fputs("exhaustion: allocation failed\n", stderr);
+    (void)fputs("exhaustion: allocation failed\n", stderr);
     mpmc_destroy(q);
     return 1;
   }
@@ -84,7 +84,7 @@ int main(void) {
     args[i].successes = &successes;
     args[i].base = i * PER_THREAD;
     if (pthread_create(&threads[i], NULL, push_main, &args[i]) != 0) {
-      fputs("exhaustion: pthread_create failed\n", stderr);
+      (void)fputs("exhaustion: pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started pushers are still running. */
       _Exit(1);
@@ -97,8 +97,8 @@ int main(void) {
   const uint64_t published =
       atomic_load_explicit(&successes, memory_order_acquire);
   if (published != LIMIT) {
-    fprintf(stderr, "exhaustion: published %llu, expected %d\n",
-            (unsigned long long)published, LIMIT);
+    (void)fprintf(stderr, "exhaustion: published %llu, expected %d\n",
+                  (unsigned long long)published, LIMIT);
     free(counts);
     mpmc_destroy(q);
     return 1;
@@ -112,7 +112,7 @@ int main(void) {
     }
     if (value >= total_attempts ||
         atomic_load_explicit(counts + value, memory_order_relaxed) != 1) {
-      fprintf(stderr, "exhaustion: bad drained value\n");
+      (void)fprintf(stderr, "exhaustion: bad drained value\n");
       free(counts);
       mpmc_destroy(q);
       return 1;

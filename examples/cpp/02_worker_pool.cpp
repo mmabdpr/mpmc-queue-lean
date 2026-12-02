@@ -46,7 +46,7 @@ std::atomic<int> errors{0};
 
 void note_error(const char *what) {
   if (errors.fetch_add(1, std::memory_order_relaxed) == 0) {
-    std::fprintf(stderr, "02_worker_pool: %s\n", what);
+    (void)std::fprintf(stderr, "02_worker_pool: %s\n", what);
   }
 }
 
@@ -114,8 +114,9 @@ int main() {
               note_error("consumer received an out-of-range job id");
               continue;
             }
-            unsigned char prior = seen[static_cast<std::size_t>(job)].fetch_add(
-                1, std::memory_order_relaxed);
+            const unsigned char prior =
+                seen[static_cast<std::size_t>(job)].fetch_add(
+                    1, std::memory_order_relaxed);
             if (prior != 0) {
               note_error("consumer received a duplicate job id");
             }
@@ -171,32 +172,34 @@ int main() {
 
     int failures = 0;
     if (missing != 0) {
-      std::fprintf(stderr, "02_worker_pool: %llu job(s) were never delivered\n",
-                   static_cast<unsigned long long>(missing));
+      (void)std::fprintf(stderr,
+                         "02_worker_pool: %llu job(s) were never delivered\n",
+                         static_cast<unsigned long long>(missing));
       ++failures;
     }
     if (duplicated != 0) {
-      std::fprintf(stderr, "02_worker_pool: %llu job(s) were delivered twice\n",
-                   static_cast<unsigned long long>(duplicated));
+      (void)std::fprintf(stderr,
+                         "02_worker_pool: %llu job(s) were delivered twice\n",
+                         static_cast<unsigned long long>(duplicated));
       ++failures;
     }
     if (consumed.load(std::memory_order_relaxed) != kTotalJobs) {
-      std::fprintf(stderr,
-                   "02_worker_pool: consumers counted %llu of %llu jobs\n",
-                   static_cast<unsigned long long>(
-                       consumed.load(std::memory_order_relaxed)),
-                   static_cast<unsigned long long>(kTotalJobs));
+      (void)std::fprintf(
+          stderr, "02_worker_pool: consumers counted %llu of %llu jobs\n",
+          static_cast<unsigned long long>(
+              consumed.load(std::memory_order_relaxed)),
+          static_cast<unsigned long long>(kTotalJobs));
       ++failures;
     }
     if (errors.load(std::memory_order_relaxed) != 0) {
       ++failures;
     }
     if (failures != 0) {
-      std::fprintf(stderr, "02_worker_pool: %d failure(s)\n", failures);
+      (void)std::fprintf(stderr, "02_worker_pool: %d failure(s)\n", failures);
       return 1;
     }
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "02_worker_pool: %s\n", e.what());
+    (void)std::fprintf(stderr, "02_worker_pool: %s\n", e.what());
     return 1;
   }
 

@@ -11,6 +11,7 @@
 #define MPMC_TEST_UTIL_H
 
 #include <stdio.h>
+#include <stdlib.h>
 
 /*
  * Shared assertion helper for the C tests. Each translation unit gets its own
@@ -18,10 +19,18 @@
  */
 static int failures = 0;
 
+/* A failed diagnostic write would hide the failure itself; stop instead. */
+static inline void mpmc_test_require_write(int result) {
+  if (result < 0) {
+    abort();
+  }
+}
+
 #define CHECK(cond)                                                            \
   do {                                                                         \
     if (!(cond)) {                                                             \
-      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);          \
+      mpmc_test_require_write(                                                 \
+          fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond));     \
       ++failures;                                                              \
     }                                                                          \
   } while (0)

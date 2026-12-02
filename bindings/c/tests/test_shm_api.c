@@ -587,7 +587,7 @@ int main(void) {
   test_config_mismatch();
   test_two_handles_and_remove_drain();
   if (failures != 0) {
-    fprintf(stderr, "%d shm API failure(s)\n", failures);
+    (void)fprintf(stderr, "%d shm API failure(s)\n", failures);
     return 1;
   }
   puts("shm_api: ok");

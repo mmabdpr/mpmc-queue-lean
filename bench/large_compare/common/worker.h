@@ -412,7 +412,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
 inline bool write_histogram(std::ofstream &out, const char *name,
                             const histogram &values) {
   out << '[' << name << "]\n";
-  for (std::uint64_t value : values.samples) {
+  for (const std::uint64_t value : values.samples) {
     out << value << '\n';
   }
   return static_cast<bool>(out);

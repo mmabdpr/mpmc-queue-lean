@@ -74,17 +74,19 @@ The test-only anchor seam compiled into
 thread exists.
 
 Production translation units use the root `.clang-tidy`; the C public headers
-inherit it through `bindings/c/src/`. The header-only C++ public wrappers
-`bindings/cpp/include/mpmc/shm.hpp` and `bindings/cpp/include/mpmc/shm_fluent.hpp`
-are analyzed as explicit root-profile header translation units by
-`tools/clang_tidy.py`, not through the child profile. Test, benchmark, example,
-and installed-consumer translation units use
+inherit it through `bindings/c/src/`. The header-only public surfaces are also
+analyzed directly as explicit root-profile translation units by
+`tools/clang_tidy.py`: `bindings/c/include/mpmc.h` as a C11 header and as a
+C++17 header, plus `bindings/cpp/include/mpmc/shm.hpp` and
+`bindings/cpp/include/mpmc/shm_fluent.hpp` as C++ header units. On x86-64
+(`x86_64`/`amd64`) those profiles and the installed consumers that include the
+header-only implementation carry `-mcx16`; arm64 hosts do not receive the flag.
+Test, benchmark, example, and installed-consumer translation units use
 `tools/quality/clang-tidy-tests.yaml`, which sets `InheritParentConfig: true`
-so it starts from the root profile and relaxes only the deliberate fixture and
-CLI patterns. `tools/clang_tidy.py` selects the child profile for
-`bindings/c/tests/`, `bindings/cpp/tests/`, `bench/`, `examples/`, and
-`tests/consumer/`; every clang-tidy invocation receives an absolute
-`--config-file=<path>`.
+and adds no check disables, so the child profile is the root profile.
+`tools/clang_tidy.py` selects the child profile for `bindings/c/tests/`,
+`bindings/cpp/tests/`, `bench/`, `examples/`, and `tests/consumer/`; every
+clang-tidy invocation receives an absolute `--config-file=<path>`.
 
 The production root profile's named exclusions are:
 
@@ -120,25 +122,27 @@ The production root profile's named exclusions are:
     `portability-no-assembler` later): inline asm implements the atomic
     backends and spin loops.
 
-The child profile additionally disables:
+The child profile inherits the root profile unchanged; it does not disable a
+check or a check family. Findings that belong to fixtures and CLI entry points
+are handled at the reporting line:
 
-- `bugprone-exception-escape`: CLI and benchmark entry points intentionally
-  let allocation failure terminate.
-- `bugprone-multi-level-implicit-pointer-conversion`: C fixtures pass
-  `pthread_t` and typed pointers to `free()`; C defines the conversion.
-- `bugprone-unchecked-optional-access`: fixture `CHECK` records failure
-  without aborting before optional access.
-- `cert-dcl50-cpp`: benchmark diagnostics use a printf-style variadic helper.
-- `cert-err33-c`: harnesses intentionally ignore `snprintf` and diagnostic I/O
-  returns.
-- `cert-err34-c`: fixed benchmark and trace grammars use checked `sscanf`.
-- `misc-const-correctness`: mechanical `const` insertion would churn the C
-  fixtures.
-- `misc-unused-parameters`: callbacks and test seams must keep their fixed
-  signatures.
-- `misc-use-*` (`misc-use-anonymous-namespace` on LLVM 18,
-  `misc-use-internal-linkage` later): test and ABI helpers keep external
-  linkage where a caller needs them.
+- The C and C++ test harnesses route diagnostic writes through a checked
+  helper that aborts when the write fails; `CHECK` then increments the failure
+  count and aborts, so a failed prerequisite leaves later optional access
+  unreachable.
+- The benchmark printf-style `die` helpers carry a line-local
+  `cert-dcl50-cpp` NOLINT because they intentionally mirror `printf`.
+- C fixtures cast `pthread_t` containers explicitly when passing them to
+  `free`; that is the explicit conversion
+  `bugprone-multi-level-implicit-pointer-conversion` asks for.
+- Fixed-grammar result files are parsed with `strtol`/`strtoul`/`strtod` and
+  end-pointer plus range checks instead of `sscanf`.
+- Direct diagnostic or artifact I/O calls that intentionally discard their
+  result use an explicit `(void)` cast, the CERT ERR33-C acknowledgement.
+- Generated kernel IR: `Mpmc/Codegen.lean` wraps the generated text in a
+  narrow `NOLINTBEGIN`/`NOLINTEND` for the style checks that machine-written
+  `static` helpers and cell copies trip. The directives are emitted outside the
+  digested kernel text, so the kernel digest and shm ABI hash are unchanged.
 
 The child profile does not disable thread-safety checks. The shm lifecycle
 stress test reads its iteration count from the environment before forking its
@@ -153,9 +157,11 @@ Newer clang-tidy releases also register the taint checks
 (`clang-analyzer-optin.taint.TaintedAlloc` and `TaintedDiv`) and
 `bugprone-unchecked-string-to-number-conversion`; those names do not exist on
 the pinned LLVM 18, so neither config lists them. The argv-driven fixture
-allocations, benchmark report divisions, and fixed-grammar `sscanf` calls
-carry line-local `NOLINT` annotations with the bounds or field-count evidence
-instead. The newer `misc-use-internal-linkage` warning on the exported
+allocations and benchmark report divisions carry line-local `NOLINT`
+annotations with the bounds evidence instead. The fixed-grammar result parser
+converts with `strto*` and end-pointer plus range checks, so the newer
+conversion check has nothing to report. The newer
+`misc-use-internal-linkage` warning on the exported
 `bindings/c/src/mpmc.c` declarations is a false positive and is suppressed
 with a local block.
 
@@ -212,13 +218,16 @@ those preprocessor paths are not checked. It also does not analyze
 and child configs are validated with the selected clang-tidy binary in CI; the
 profile is pinned to LLVM/clang-tidy 18, and a pin bump may introduce new
 checks that need review.
-`bindings/cpp` is header-only: its public headers are analyzed directly as
-explicit root-profile header translation units (`-x c++-header`) instead of
-only through child-profile test, benchmark, and example translation units. The
-C public headers are analyzed through the production C translation units under
-the root profile. `tools/clang_tidy.py` covers Bazel compile actions plus
-explicit profiles for the installed consumers, the standalone comparison
-benchmarks, the architecture-gated C test, and the public C++ headers. CBMC
+`bindings/c` and `bindings/cpp` are header-only at the public surface:
+`bindings/c/include/mpmc.h` and the C++ wrappers are analyzed directly as
+explicit root-profile translation units instead of only through test,
+benchmark, and example translation units. `mpmc.h` is parsed as a C11 header
+and again as a C++17 header; `shm.hpp` is parsed as C++17 and `shm_fluent.hpp`
+as C++20. The header-only profiles and the installed consumers that include
+them pass `-mcx16` on x86-64 and omit it on arm64. The script covers Bazel
+compile actions plus explicit profiles for the installed consumers, the
+standalone comparison benchmarks, the architecture-gated C test, and those
+public headers. CBMC
 harnesses are checked by `tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's
 nondeterministic input model. The historical `bench/compare.cpp` requires an
 external reference checkout and is explicitly excluded. The C/C++ build matrix
@@ -279,6 +288,11 @@ channel, ABI, or proof.
 - `.markdownlint-cli2.jsonc` sets `default: true` and disables only MD013
   (line length), MD033 (inline HTML), MD041 (first-line heading), and MD060
   (table column style).
+- `Mpmc/Codegen.lean` emits one narrow `NOLINTBEGIN`/`NOLINTEND` block around
+  the generated kernel text for
+  `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`, and
+  `misc-const-correctness`. The directives live outside the digested text, so
+  the kernel digest and shm ABI hash are unchanged.
 - C# keeps only the `NoWarn` entries that the recommended SDK profile cannot
   satisfy without changing the public API or a test fixture.
 

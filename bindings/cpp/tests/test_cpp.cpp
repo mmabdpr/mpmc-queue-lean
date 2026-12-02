@@ -11,20 +11,36 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
-static int failures = 0;
+namespace {
 
+int failures = 0;
+
+/* A failed diagnostic write would hide the failure itself; stop instead. */
+void require_write(int result) {
+  if (result < 0) {
+    std::abort();
+  }
+}
+
+} // namespace
+
+/* Report and stop: a failed check invalidates every later prerequisite, and
+ * `std::abort()` makes that path visibly non-continuing to static analysis. */
 #define CHECK(cond)                                                            \
   do {                                                                         \
     if (!(cond)) {                                                             \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      require_write(std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,         \
+                                 __LINE__, #cond));                            \
       ++failures;                                                              \
+      std::abort();                                                            \
     }                                                                          \
   } while (0)
 
-int main() {
+int main() try {
   mpmc::queue q(4);
 
   for (std::uint64_t i = 0; i < 4; ++i) {
@@ -78,16 +94,20 @@ int main() {
 
   bool invalid_threw = false;
   try {
-    mpmc::queue invalid(3);
+    const mpmc::queue invalid(3);
   } catch (const std::invalid_argument &) {
     invalid_threw = true;
   }
   CHECK(invalid_threw);
 
   if (failures != 0) {
-    std::fprintf(stderr, "%d failure(s)\n", failures);
+    require_write(std::fprintf(stderr, "%d failure(s)\n", failures));
     return 1;
   }
   std::puts("cpp: ok");
   return 0;
+} catch (const std::exception &e) {
+  require_write(
+      std::fprintf(stderr, "cpp: unexpected exception: %s\n", e.what()));
+  return 1;
 }

@@ -176,17 +176,18 @@ public:
 
   std::string config_json() const override {
     char buffer[512];
-    std::snprintf(buffer, sizeof(buffer),
-                  "{\"data\":\"%s\",\"ack\":\"%s\",\"slots\":%llu,"
-                  "\"slot_size\":%llu,\"subscriber_slots\":0,"
-                  "\"pool_slots\":%llu,\"initial_slice_bytes\":0,"
-                  "\"first_touch\":\"%s\",\"page_coverage\":\"not_asserted\"}",
-                  json_escape(opts_.data_name).c_str(),
-                  json_escape(opts_.ack_name).c_str(),
-                  static_cast<unsigned long long>(opts_.slots),
-                  static_cast<unsigned long long>(opts_.slot_size),
-                  static_cast<unsigned long long>(opts_.slots),
-                  json_escape(opts_.first_touch).c_str());
+    (void)std::snprintf(
+        buffer, sizeof(buffer),
+        "{\"data\":\"%s\",\"ack\":\"%s\",\"slots\":%llu,"
+        "\"slot_size\":%llu,\"subscriber_slots\":0,"
+        "\"pool_slots\":%llu,\"initial_slice_bytes\":0,"
+        "\"first_touch\":\"%s\",\"page_coverage\":\"not_asserted\"}",
+        json_escape(opts_.data_name).c_str(),
+        json_escape(opts_.ack_name).c_str(),
+        static_cast<unsigned long long>(opts_.slots),
+        static_cast<unsigned long long>(opts_.slot_size),
+        static_cast<unsigned long long>(opts_.slots),
+        json_escape(opts_.first_touch).c_str());
     return std::string(buffer);
   }
 

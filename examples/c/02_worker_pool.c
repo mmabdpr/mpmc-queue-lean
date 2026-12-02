@@ -140,13 +140,13 @@ int main(void) {
 
   shared.queue = mpmc_create(CAPACITY);
   if (shared.queue == NULL) {
-    fprintf(stderr, "02_worker_pool: mpmc_create(%" PRIu64 ") failed\n",
-            CAPACITY);
+    (void)fprintf(stderr, "02_worker_pool: mpmc_create(%" PRIu64 ") failed\n",
+                  CAPACITY);
     return 1;
   }
   shared.seen = calloc((size_t)TOTAL_ITEMS, sizeof(*shared.seen));
   if (shared.seen == NULL) {
-    fprintf(stderr, "02_worker_pool: out of memory for the seen table\n");
+    (void)fprintf(stderr, "02_worker_pool: out of memory for the seen table\n");
     mpmc_destroy(shared.queue);
     return 1;
   }
@@ -170,8 +170,8 @@ int main(void) {
         pthread_create(&consumers[i], NULL, consumer_main, &consumer_args[i]);
     if (err != 0) {
       char error[128];
-      fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n", i,
-              error_text(err, error, sizeof(error)));
+      (void)fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n",
+                    i, error_text(err, error, sizeof(error)));
       rc = 1;
       break;
     }
@@ -185,8 +185,9 @@ int main(void) {
           pthread_create(&producers[i], NULL, producer_main, &producer_args[i]);
       if (err != 0) {
         char error[128];
-        fprintf(stderr, "02_worker_pool: producer %u: pthread_create: %s\n", i,
-                error_text(err, error, sizeof(error)));
+        (void)fprintf(stderr,
+                      "02_worker_pool: producer %u: pthread_create: %s\n", i,
+                      error_text(err, error, sizeof(error)));
         rc = 1;
         break;
       }
@@ -213,19 +214,21 @@ int main(void) {
       }
     }
     if (missing != 0 || duplicated != 0) {
-      fprintf(stderr,
-              "02_worker_pool: %" PRIu64 " missing, %" PRIu64
-              " duplicated job ID(s)\n",
-              missing, duplicated);
+      (void)fprintf(stderr,
+                    "02_worker_pool: %" PRIu64 " missing, %" PRIu64
+                    " duplicated job ID(s)\n",
+                    missing, duplicated);
       rc = 1;
     }
     if (atomic_load_explicit(&shared.invalid, memory_order_relaxed)) {
-      fprintf(stderr, "02_worker_pool: consumer saw an out-of-range job ID\n");
+      (void)fprintf(stderr,
+                    "02_worker_pool: consumer saw an out-of-range job ID\n");
       rc = 1;
     }
     if (atomic_load_explicit(&shared.remaining, memory_order_relaxed) != 0) {
-      fprintf(stderr, "02_worker_pool: %u job(s) never claimed\n",
-              atomic_load_explicit(&shared.remaining, memory_order_relaxed));
+      (void)fprintf(
+          stderr, "02_worker_pool: %u job(s) never claimed\n",
+          atomic_load_explicit(&shared.remaining, memory_order_relaxed));
       rc = 1;
     }
     uint64_t delivered = 0;
@@ -233,10 +236,10 @@ int main(void) {
       delivered += shared.consumed[i];
     }
     if (delivered != TOTAL_ITEMS) {
-      fprintf(stderr,
-              "02_worker_pool: consumers recorded %" PRIu64
-              " jobs, expected %" PRIu64 "\n",
-              delivered, (uint64_t)TOTAL_ITEMS);
+      (void)fprintf(stderr,
+                    "02_worker_pool: consumers recorded %" PRIu64
+                    " jobs, expected %" PRIu64 "\n",
+                    delivered, (uint64_t)TOTAL_ITEMS);
       rc = 1;
     }
   }

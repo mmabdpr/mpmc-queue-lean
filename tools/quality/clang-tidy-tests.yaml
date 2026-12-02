@@ -1,30 +1,14 @@
 ---
 # Child profile for test, benchmark, example, and installed-consumer sources.
-# It inherits the repository-root `.clang-tidy`, so production checks stay
-# enabled except for the deliberate fixture and CLI patterns below.  Keep this
-# list scoped to diagnostics that those sources intentionally produce.
+# It inherits the repository-root `.clang-tidy` unchanged, so every production
+# check stays enabled here as well; this file only declares the inheritance and
+# documents the policy.  Findings that are specific to fixtures, harnesses, and
+# CLI entry points are silenced at the reporting line with a reasoned
+# `NOLINTNEXTLINE`/`NOLINT`, never by disabling a check or a check family in
+# this profile.
 InheritParentConfig: true
-Checks:
-  # Test fixtures and harnesses: CHECK records a failure without aborting, C
-  # fixtures rely on the C definition of pointer conversions, and callbacks
-  # must keep their fixed signatures.  The harnesses also ignore `snprintf`
-  # and diagnostic I/O returns while still validating their inputs.  Fixed
-  # trace/benchmark grammars use checked `sscanf`, and argv-driven inputs are
-  # range-checked before use.
-  - "-bugprone-exception-escape"
-  - "-bugprone-multi-level-implicit-pointer-conversion"
-  - "-bugprone-unchecked-optional-access"
-  - "-cert-dcl50-cpp"
-  - "-cert-err33-c"
-  - "-cert-err34-c"
-  - "-misc-const-correctness"
-  - "-misc-unused-parameters"
-  # `misc-use-anonymous-namespace` on LLVM 18; renamed
-  # `misc-use-internal-linkage` later.  Test and ABI helpers keep external
-  # linkage where a caller needs them.
-  - "-misc-use-*"
 
-  # Thread-safety checks stay enabled for child sources.  A fixture may
-  # silence one setup-time environment or private-directory access with a
-  # line-local `NOLINTNEXTLINE(concurrency-mt-unsafe)` only when no worker
-  # thread or process can perform that access concurrently.
+# Thread-safety checks stay enabled for child sources.  A fixture may silence
+# one setup-time environment or private-directory access with a line-local
+# `NOLINTNEXTLINE(concurrency-mt-unsafe)` only when no worker thread or process
+# can perform that access concurrently.

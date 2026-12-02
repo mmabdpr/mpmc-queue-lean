@@ -401,7 +401,8 @@ public:
       if (!make_room(error)) {
         return -1;
       }
-      ssize_t got = ::read(fd_, buffer_.data() + end_, buffer_.size() - end_);
+      const ssize_t got =
+          ::read(fd_, buffer_.data() + end_, buffer_.size() - end_);
       if (got > 0) {
         end_ += static_cast<std::size_t>(got);
         continue;

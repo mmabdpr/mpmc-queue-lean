@@ -257,21 +257,22 @@ static int document_conformance(void) {
   if (chunked != UINT64_C(0x327cc9a6152af18d) ||
       !document_check_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
                             sizeof(range))) {
-    fprintf(stderr, "document range or chunked-hash conformance failed\n");
+    (void)fprintf(stderr,
+                  "document range or chunked-hash conformance failed\n");
     return 0;
   }
   range[0] ^= 1;
   if (document_check_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
                            sizeof(range))) {
-    fprintf(stderr, "document corruption was accepted\n");
+    (void)fprintf(stderr, "document corruption was accepted\n");
     return 0;
   }
   if (wire != UINT64_C(0x34f3b4e52e57f20b) ||
       byte != UINT64_C(0x238fb2d77ea8c547)) {
-    fprintf(stderr,
-            "document conformance failed: wire=%016" PRIx64 " byte=%016" PRIx64
-            "\n",
-            wire, byte);
+    (void)fprintf(stderr,
+                  "document conformance failed: wire=%016" PRIx64
+                  " byte=%016" PRIx64 "\n",
+                  wire, byte);
     return 0;
   }
   return 1;
@@ -551,10 +552,11 @@ static const char *kind_name(unsigned kind) {
 }
 
 static void usage(FILE *out) {
-  fprintf(out, "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
-               "[--kind array|records|document]\n"
-               "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
-               "  suffixes: K, M, G (powers of 1024)\n");
+  (void)fprintf(out,
+                "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
+                "[--kind array|records|document]\n"
+                "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
+                "  suffixes: K, M, G (powers of 1024)\n");
 }
 
 int main(int argc, char **argv) {
@@ -571,23 +573,23 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--bytes") == 0 && i + 1 < argc) {
       if (!parse_size(argv[++i], &r.total)) {
-        fprintf(stderr, "invalid --bytes\n");
+        (void)fprintf(stderr, "invalid --bytes\n");
         return 2;
       }
     } else if (strcmp(argv[i], "--chunk") == 0 && i + 1 < argc) {
       if (!parse_size(argv[++i], &r.chunk)) {
-        fprintf(stderr, "invalid --chunk\n");
+        (void)fprintf(stderr, "invalid --chunk\n");
         return 2;
       }
     } else if (strcmp(argv[i], "--slots") == 0 && i + 1 < argc) {
       char *end = NULL;
       if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
-        fprintf(stderr, "invalid --slots\n");
+        (void)fprintf(stderr, "invalid --slots\n");
         return 2;
       }
       slots = strtoull(argv[++i], &end, 10);
       if (end == argv[i] || *end != '\0') {
-        fprintf(stderr, "invalid --slots\n");
+        (void)fprintf(stderr, "invalid --slots\n");
         return 2;
       }
     } else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) {
@@ -598,7 +600,7 @@ int main(int argc, char **argv) {
       } else if (strcmp(argv[i], "document") == 0) {
         r.kind = KIND_DOCUMENT;
       } else {
-        fprintf(stderr, "invalid --kind\n");
+        (void)fprintf(stderr, "invalid --kind\n");
         return 2;
       }
     } else if (strcmp(argv[i], "--help") == 0) {
@@ -615,18 +617,18 @@ int main(int argc, char **argv) {
   if ((width > 1 && (r.total % width != 0 || r.chunk % width != 0)) ||
       r.chunk == 0 || r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
       slots < 2 || slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {
-    fprintf(stderr, "invalid geometry or object width\n");
+    (void)fprintf(stderr, "invalid geometry or object width\n");
     return 2;
   }
   r.chunk_count = r.total / r.chunk + (r.total % r.chunk != 0);
   if (r.chunk_count == 0 || r.chunk_count > UINT32_MAX) {
-    fprintf(stderr, "object needs too many chunks\n");
+    (void)fprintf(stderr, "object needs too many chunks\n");
     return 2;
   }
   uint64_t slot_size = r.chunk + HEADER_BYTES;
   if (slot_size > MPMC_SHM_MAX_SLOT_SIZE ||
       slots > MPMC_SHM_MAX_BYTES / slot_size) {
-    fprintf(stderr, "channel geometry exceeds the mapping limit\n");
+    (void)fprintf(stderr, "channel geometry exceeds the mapping limit\n");
     return 2;
   }
 
@@ -643,17 +645,17 @@ int main(int argc, char **argv) {
       .slots = slots,
       .slot_size = slot_size,
   };
-  fprintf(stderr, "06_large_object: channel=%s\n", name);
+  (void)fprintf(stderr, "06_large_object: channel=%s\n", name);
   mpmc_shm_status status = MPMC_SHM_INVALID;
   r.channel = mpmc_shm_connect(name, &config, &status);
   if (r.channel == NULL) {
-    fprintf(stderr, "connect failed: %s\n", mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "connect failed: %s\n", mpmc_shm_strerror(status));
     return 1;
   }
 
   pthread_t consumer;
   if (pthread_create(&consumer, NULL, consumer_main, &r) != 0) {
-    fprintf(stderr, "could not create consumer thread\n");
+    (void)fprintf(stderr, "could not create consumer thread\n");
     mpmc_shm_close(r.channel);
     (void)mpmc_shm_remove(name, NULL);
     return 1;
@@ -661,8 +663,8 @@ int main(int argc, char **argv) {
   int failed = producer(&r);
   pthread_join(consumer, NULL);
   if (failed || atomic_load(&r.failed)) {
-    fprintf(stderr, "06_large_object failed: %s\n",
-            r.error[0] != '\0' ? r.error : "producer failed");
+    (void)fprintf(stderr, "06_large_object failed: %s\n",
+                  r.error[0] != '\0' ? r.error : "producer failed");
     mpmc_shm_close(r.channel);
     (void)mpmc_shm_remove(name, NULL);
     return 1;
@@ -675,8 +677,8 @@ int main(int argc, char **argv) {
   mpmc_shm_close(r.channel);
   status = mpmc_shm_remove(name, NULL);
   if (status != MPMC_SHM_OK && status != MPMC_SHM_NOT_FOUND) {
-    fprintf(stderr, "warning: remove %s returned %s\n", name,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "warning: remove %s returned %s\n", name,
+                  mpmc_shm_strerror(status));
   }
   return 0;
 }

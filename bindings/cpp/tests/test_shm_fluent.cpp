@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <compare>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -164,14 +165,27 @@ static_assert(noexcept(std::declval<fluent::borrow_ref &&>().pin()));
 /* Test helpers                                                              */
 /* ------------------------------------------------------------------------- */
 
+namespace {
+
 static int failures = 0;
 static int name_counter = 0;
 
+/* A failed diagnostic write would hide the failure itself; stop instead. */
+static void require_write(int result) {
+  if (result < 0) {
+    std::abort();
+  }
+}
+
+/* Report and stop: a failed check invalidates every later prerequisite, and
+ * `std::abort()` makes that path visibly non-continuing to static analysis. */
 #define CHECK(cond)                                                            \
   do {                                                                         \
     if (!(cond)) {                                                             \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      require_write(std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,         \
+                                 __LINE__, #cond));                            \
       ++failures;                                                              \
+      std::abort();                                                            \
     }                                                                          \
   } while (0)
 
@@ -181,18 +195,23 @@ static int name_counter = 0;
     if (status_ != (expected)) {                                               \
       const std::string status_text = shm::strerror(status_);                  \
       const std::string expected_text = shm::strerror(expected);               \
-      std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",     \
-                   __FILE__, __LINE__, #expr, static_cast<int>(status_),       \
-                   status_text.c_str(), static_cast<int>(expected),            \
-                   expected_text.c_str());                                     \
+      require_write(std::fprintf(                                              \
+          stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n", __FILE__,    \
+          __LINE__, #expr, static_cast<int>(status_), status_text.c_str(),     \
+          static_cast<int>(expected), expected_text.c_str()));                 \
       ++failures;                                                              \
+      std::abort();                                                            \
     }                                                                          \
   } while (0)
 
 static std::string make_name(const char *tag) {
   char buffer[160];
-  std::snprintf(buffer, sizeof(buffer), "shm-fluent-%ld-%d-%s", (long)getpid(),
-                ++name_counter, tag);
+  const int written =
+      std::snprintf(buffer, sizeof(buffer), "shm-fluent-%ld-%d-%s",
+                    (long)getpid(), ++name_counter, tag);
+  if (written < 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
+    std::abort();
+  }
   return std::string(buffer);
 }
 
@@ -256,18 +275,21 @@ static std::uint32_t crc32_ref(std::span<const std::byte> bytes) {
 template <typename F> static void expect_error(shm::status expected, F &&fn) {
   try {
     fn();
-    std::fprintf(stderr, "FAIL: expected error %d (%s), none thrown\n",
-                 static_cast<int>(expected), shm::strerror(expected));
+    require_write(
+        std::fprintf(stderr, "FAIL: expected error %d (%s), none thrown\n",
+                     static_cast<int>(expected), shm::strerror(expected)));
     ++failures;
   } catch (const shm::error &e) {
     if (e.code() != expected) {
-      std::fprintf(stderr, "FAIL: error code %d (%s), expected %d (%s)\n",
-                   static_cast<int>(e.code()), e.what(),
-                   static_cast<int>(expected), shm::strerror(expected));
+      require_write(
+          std::fprintf(stderr, "FAIL: error code %d (%s), expected %d (%s)\n",
+                       static_cast<int>(e.code()), e.what(),
+                       static_cast<int>(expected), shm::strerror(expected)));
       ++failures;
     }
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "FAIL: wrong exception type: %s\n", e.what());
+    require_write(
+        std::fprintf(stderr, "FAIL: wrong exception type: %s\n", e.what()));
     ++failures;
   }
 }
@@ -276,7 +298,8 @@ template <typename F> static void run_test(const char *name, F &&fn) {
   try {
     fn();
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "FAIL %s: unexpected exception: %s\n", name, e.what());
+    require_write(std::fprintf(stderr, "FAIL %s: unexpected exception: %s\n",
+                               name, e.what()));
     ++failures;
   }
 }
@@ -292,7 +315,7 @@ static void check_counts(const fluent::drain_result &result) {
 /* ------------------------------------------------------------------------- */
 
 static void test_invalid_channel_and_connection() {
-  fluent::channel invalid;
+  const fluent::channel invalid;
   CHECK(!invalid.valid());
   CHECK(invalid.capacity() == 0);
   CHECK(invalid.slot_size() == 0);
@@ -336,7 +359,7 @@ static void test_invalid_channel_and_connection() {
                                    make_config(4, MPMC_SHM_MAX_SLOT_SIZE + 1));
   });
 
-  fluent::channel ch = fluent::channel::connect(name, config);
+  const fluent::channel ch = fluent::channel::connect(name, config);
   CHECK(ch.valid());
   CHECK(ch.capacity() == 4);
   CHECK(ch.slot_size() == 64);
@@ -344,7 +367,7 @@ static void test_invalid_channel_and_connection() {
 
   /* A raw C++17 handle attaches to the same named channel. */
   {
-    shm::channel raw = shm::channel::connect(name, config);
+    const shm::channel raw = shm::channel::connect(name, config);
     CHECK(ch.generation() == raw.generation());
     CHECK(ch.capacity() == raw.capacity());
     CHECK(ch.slot_size() == raw.slot_size());
@@ -360,7 +383,7 @@ static void test_invalid_channel_and_connection() {
   CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
                shm::status::invalid);
 
-  fluent::channel moved(std::move(attached));
+  const fluent::channel moved(std::move(attached));
   // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!attached.valid());
   CHECK(attached.capacity() == 0);
@@ -397,7 +420,8 @@ static void test_filters_take_and_builtins() {
   const std::string name = make_name("filters");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 64));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 64));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 64));
 
     send_text(producer, "aa");
     send_text(producer, "");
@@ -479,7 +503,8 @@ static void test_empty_and_binary_payloads() {
   const std::string name = make_name("binary");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 64));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 64));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 64));
 
     const std::array<std::byte, 5> binary = {std::byte{0x00}, std::byte{0xff},
                                              std::byte{0x10}, std::byte{0x00},
@@ -559,7 +584,8 @@ static void test_empty_rejected_by_first_byte() {
   const std::string name = make_name("empty-filter");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
 
     send_text(producer, "");
     send_text(producer, "x");
@@ -587,7 +613,8 @@ static void test_length_range_and_prefix_lifetime() {
   const std::string name = make_name("lengths");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 32));
 
     send_text(producer, "a");
     send_text(producer, "ab");
@@ -654,7 +681,8 @@ static void test_attempt_budget_and_take_zero() {
   const std::string name = make_name("budget");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 16));
 
     for (int i = 0; i < 5; ++i) {
       const std::string text = "m" + std::to_string(i);
@@ -712,7 +740,8 @@ static void test_try_default_bound() {
   const std::string name = make_name("try-bound");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
 
     for (int i = 0; i < 4; ++i) {
       send_text(producer, "x");
@@ -734,7 +763,8 @@ static void test_blocking_budget() {
   const std::string name = make_name("blocking-budget");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 16));
 
     for (int i = 0; i < 5; ++i) {
       send_text(producer, "b");
@@ -756,7 +786,8 @@ static void test_stop() {
   {
     const std::string name = make_name("stop-flag");
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
     send_text(producer, "a");
     send_text(producer, "b");
     send_text(producer, "c");
@@ -781,7 +812,8 @@ static void test_stop() {
   {
     const std::string name = make_name("stop-predicate");
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
     send_text(producer, "a");
     send_text(producer, "b");
 
@@ -807,7 +839,8 @@ static void test_stop() {
   {
     const std::string name = make_name("stop-action");
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
     send_text(producer, "a");
     send_text(producer, "b");
 
@@ -823,7 +856,8 @@ static void test_stop() {
   {
     const std::string name = make_name("stop-before");
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
     send_text(producer, "a");
 
     fluent::stop_source stop;
@@ -855,7 +889,8 @@ static void test_disposition_ack_and_stop() {
   const std::string name = make_name("disposition-flow");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 32));
 
     send_text(producer, "a");
     send_text(producer, "b");
@@ -920,7 +955,8 @@ static void test_disposition_requeue_order() {
   const std::string name = make_name("disposition-requeue");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 32));
 
     send_text(producer, "A");
     send_text(producer, "B");
@@ -991,7 +1027,8 @@ static void test_disposition_take_requeue_and_timeout() {
   const std::string name = make_name("disposition-timeout");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 32));
 
     /* A requeue stops the terminal but still satisfies take(1) by match. */
     send_text(producer, "take");
@@ -1273,7 +1310,8 @@ static void test_disposition_exception_cleanup() {
   const std::string name = make_name("disposition-throw");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
 
     send_text(producer, "x");
     send_text(producer, "y");
@@ -1317,7 +1355,8 @@ static void test_disposition_invalid_enum_cleanup() {
   const std::string name = make_name("disposition-invalid");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
 
     send_text(producer, "bad");
     send_text(producer, "next");
@@ -1356,7 +1395,8 @@ static void test_disposition_requeue_failure_after_fork() {
   const std::string name = make_name("disposition-fork-fail");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
     send_text(producer, "fork-fail");
 
     pid_t pid = -1;
@@ -1448,13 +1488,14 @@ static void test_generation_fenced_remove_and_backend() {
   const std::string name = make_name("generation");
   fluent::nonce old_generation;
   {
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
     old_generation = ch.generation();
     CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
                  shm::status::ok);
   }
   {
-    fluent::channel replacement =
+    const fluent::channel replacement =
         fluent::channel::connect(name, make_config(4, 32));
     const fluent::nonce new_generation = replacement.generation();
     CHECK(new_generation != old_generation);
@@ -1481,7 +1522,8 @@ static void test_callback_exception_releases() {
   const std::string name = make_name("throw");
   {
     shm::channel producer = shm::channel::connect(name, make_config(2, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(2, 16));
 
     send_text(producer, "a");
     send_text(producer, "b");
@@ -1521,7 +1563,7 @@ static void test_callback_exception_releases() {
     try {
       (void)ch.consume().take(1).for_each_borrowed(
           [&](fluent::borrow_ref &borrow) -> fluent::flow {
-            std::optional<fluent::pinned_borrow> pinned =
+            const std::optional<fluent::pinned_borrow> pinned =
                 std::move(borrow).pin();
             CHECK(pinned.has_value());
             throw std::runtime_error("after pin");
@@ -1554,7 +1596,8 @@ static void test_for_each_byte_reentrant_pin() {
   const std::string name = make_name("visit-pin");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
     send_text(producer, "abc");
 
     std::uint64_t visited = 0;
@@ -1594,7 +1637,8 @@ static void test_for_each_byte_visitor_throw() {
   const std::string name = make_name("visit-throw");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
     send_text(producer, "throw");
 
     bool caught = false;
@@ -1635,7 +1679,8 @@ static void test_pin_retain_release() {
   const std::string name = make_name("pin");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
     CHECK(ch.outstanding() == 0);
 
     send_text(producer, "pin");
@@ -1743,7 +1788,8 @@ static void test_pin_move_assignment_and_destructor() {
   const std::string name = make_name("pin-move");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
 
     send_text(producer, "one");
     send_text(producer, "two");
@@ -1810,7 +1856,8 @@ static void test_pinned_cross_thread_release() {
   const std::string name = make_name("pin-thread");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
 
     send_text(producer, "thread-1");
     send_text(producer, "thread-2");
@@ -1866,7 +1913,8 @@ static void test_pinned_outlives_channel() {
   std::optional<fluent::pinned_borrow> survivor;
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
     send_text(producer, "outlive");
 
     const fluent::drain_result result =
@@ -1893,7 +1941,8 @@ static void test_recipe_outlives_channel() {
   std::optional<fluent::recipe> lazy;
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 32));
     send_text(producer, "lazy");
     lazy = ch.consume().take(1);
     CHECK(lazy->valid());
@@ -1964,6 +2013,7 @@ static void test_compare() {
           return fluent::flow::next;
         });
     CHECK(pinned_result.transfers == 1);
+    CHECK(pinned.has_value());
     send_text(producer_b, "pin-compare");
     const fluent::drain_result compare_result =
         b.consume().take(1).for_each_borrowed([&](fluent::borrow_ref &borrow) {
@@ -1985,7 +2035,8 @@ static void test_removed() {
   const std::string name = make_name("removed");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
     send_text(producer, "kept");
 
     CHECK_STATUS(shm::channel::remove(name), shm::status::ok);
@@ -2056,7 +2107,7 @@ static void test_forked_fails_closed() {
     {
       /* The destructor of an inherited, forked pinned handle must not
        * abort or recycle across the fork. */
-      std::optional<fluent::pinned_borrow> local = std::move(also_held);
+      const std::optional<fluent::pinned_borrow> local = std::move(also_held);
       (void)local;
     }
     const fluent::drain_result child_result =
@@ -2103,7 +2154,8 @@ static void test_recipe_snapshot_survives_reset() {
   const std::string name = make_name("snapshot");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(4, 16));
     send_text(producer, "one");
 
     std::optional<fluent::recipe> recipe = ch.consume().take(1);
@@ -2133,8 +2185,10 @@ static void test_recipe_rebind_does_not_change_handle() {
   {
     shm::channel producer_a = shm::channel::connect(name_a, make_config(2, 16));
     shm::channel producer_b = shm::channel::connect(name_b, make_config(2, 16));
-    fluent::channel a = fluent::channel::connect(name_a, make_config(2, 16));
-    fluent::channel b = fluent::channel::connect(name_b, make_config(2, 16));
+    const fluent::channel a =
+        fluent::channel::connect(name_a, make_config(2, 16));
+    const fluent::channel b =
+        fluent::channel::connect(name_b, make_config(2, 16));
     send_text(producer_a, "a");
     send_text(producer_b, "b");
 
@@ -2163,7 +2217,8 @@ static void test_filter_conjunction_and_conflicts() {
   const std::string name = make_name("conjunction");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(8, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(8, 16));
     send_text(producer, "a");
     send_text(producer, "ab");
     send_text(producer, "abc");
@@ -2233,8 +2288,10 @@ static void test_filter_conjunction_and_conflicts() {
 static void test_stop_token_wakes_blocking_terminal() {
   const std::string name = make_name("stop-wake");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(2, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
+    const shm::channel producer =
+        shm::channel::connect(name, make_config(2, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(2, 16));
     (void)producer;
 
     fluent::stop_source stop;
@@ -2259,7 +2316,8 @@ static void test_typed_loads() {
   const std::string name = make_name("loads");
   {
     shm::channel producer = shm::channel::connect(name, make_config(2, 16));
-    fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
+    const fluent::channel ch =
+        fluent::channel::connect(name, make_config(2, 16));
     const std::array<std::byte, 4> bytes = {std::byte{0x01}, std::byte{0x02},
                                             std::byte{0x03}, std::byte{0x04}};
     send_bytes(producer, bytes);
@@ -2288,6 +2346,8 @@ static void test_typed_loads() {
   }
   cleanup(name);
 }
+
+} // namespace
 
 /* ------------------------------------------------------------------------- */
 
@@ -2341,7 +2401,7 @@ int main() {
   run_test("removed", test_removed);
 
   if (failures != 0) {
-    std::fprintf(stderr, "%d fluent C++ failure(s)\n", failures);
+    require_write(std::fprintf(stderr, "%d fluent C++ failure(s)\n", failures));
     return 1;
   }
   std::puts("shm_fluent_cpp: ok");

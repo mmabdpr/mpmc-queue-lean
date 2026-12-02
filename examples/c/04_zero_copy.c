@@ -129,14 +129,15 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: reserve frame %" PRIu64 ": %s\n", sequence,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: reserve frame %" PRIu64 ": %s\n",
+                  sequence, mpmc_shm_strerror(status));
     return -1;
   }
   if (buffer == NULL ||
       capacity < (uint64_t)sizeof(frame_header) + FRAME_PAYLOAD) {
     (void)mpmc_shm_cancel(channel, &ticket);
-    fprintf(stderr, "04_zero_copy: reserved slot is too small for a frame\n");
+    (void)fprintf(stderr,
+                  "04_zero_copy: reserved slot is too small for a frame\n");
     return -1;
   }
 
@@ -149,8 +150,8 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   status = mpmc_shm_publish(channel, &ticket,
                             (uint64_t)sizeof(header) + FRAME_PAYLOAD);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: publish frame %" PRIu64 ": %s\n", sequence,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: publish frame %" PRIu64 ": %s\n",
+                  sequence, mpmc_shm_strerror(status));
     return -1;
   }
   return 0;
@@ -160,51 +161,53 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
 static int validate_in_place(const mpmc_shm_message *message,
                              uint64_t sequence) {
   if (message->len < (uint64_t)sizeof(frame_header)) {
-    fprintf(stderr,
-            "04_zero_copy: frame %" PRIu64
-            " is shorter than its header (%" PRIu64 " bytes)\n",
-            sequence, message->len);
+    (void)fprintf(stderr,
+                  "04_zero_copy: frame %" PRIu64
+                  " is shorter than its header (%" PRIu64 " bytes)\n",
+                  sequence, message->len);
     return -1;
   }
 
   frame_header header;
   memcpy(&header, message->data, sizeof(header));
   if (header.magic != FRAME_MAGIC) {
-    fprintf(stderr, "04_zero_copy: frame %" PRIu64 " has bad magic\n",
-            sequence);
+    (void)fprintf(stderr, "04_zero_copy: frame %" PRIu64 " has bad magic\n",
+                  sequence);
     return -1;
   }
   if (header.version != FRAME_VERSION || header.width != FRAME_WIDTH ||
       header.height != FRAME_HEIGHT) {
-    fprintf(stderr, "04_zero_copy: frame %" PRIu64 " has bad geometry\n",
-            sequence);
+    (void)fprintf(stderr, "04_zero_copy: frame %" PRIu64 " has bad geometry\n",
+                  sequence);
     return -1;
   }
   if (header.payload_len != FRAME_PAYLOAD ||
       message->len != (uint64_t)sizeof(header) + header.payload_len) {
-    fprintf(stderr,
-            "04_zero_copy: frame %" PRIu64 " has inconsistent lengths\n",
-            sequence);
+    (void)fprintf(stderr,
+                  "04_zero_copy: frame %" PRIu64 " has inconsistent lengths\n",
+                  sequence);
     return -1;
   }
   if (header.sequence != sequence) {
-    fprintf(stderr,
-            "04_zero_copy: expected frame %" PRIu64 ", got %" PRIu64 "\n",
-            sequence, header.sequence);
+    (void)fprintf(stderr,
+                  "04_zero_copy: expected frame %" PRIu64 ", got %" PRIu64 "\n",
+                  sequence, header.sequence);
     return -1;
   }
 
   const uint8_t *payload = message->data + sizeof(header);
   if (fnv1a(payload, FRAME_PAYLOAD) != header.checksum) {
-    fprintf(stderr, "04_zero_copy: frame %" PRIu64 " failed its checksum\n",
-            sequence);
+    (void)fprintf(stderr,
+                  "04_zero_copy: frame %" PRIu64 " failed its checksum\n",
+                  sequence);
     return -1;
   }
   for (size_t i = 0; i < FRAME_PAYLOAD; i += 29) {
     if (payload[i] != pixel_value(header.sequence, i)) {
-      fprintf(stderr,
-              "04_zero_copy: frame %" PRIu64 " has a corrupted pixel at %zu\n",
-              sequence, i);
+      (void)fprintf(stderr,
+                    "04_zero_copy: frame %" PRIu64
+                    " has a corrupted pixel at %zu\n",
+                    sequence, i);
       return -1;
     }
   }
@@ -216,16 +219,16 @@ static int consume_in_place(mpmc_shm *channel, uint64_t sequence) {
   memset(&message, 0, sizeof(message));
   mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: receive frame %" PRIu64 ": %s\n", sequence,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: receive frame %" PRIu64 ": %s\n",
+                  sequence, mpmc_shm_strerror(status));
     return -1;
   }
 
   int rc = validate_in_place(&message, sequence);
   status = mpmc_shm_release(channel, &message);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: release frame %" PRIu64 ": %s\n", sequence,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: release frame %" PRIu64 ": %s\n",
+                  sequence, mpmc_shm_strerror(status));
     return -1;
   }
   return rc;
@@ -243,8 +246,8 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
 
   mpmc_shm_status status = mpmc_shm_send(channel, outgoing, sizeof(outgoing));
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: copy send frame %" PRIu64 ": %s\n", sequence,
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: copy send frame %" PRIu64 ": %s\n",
+                  sequence, mpmc_shm_strerror(status));
     return -1;
   }
 
@@ -252,31 +255,31 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
   memset(&message, 0, sizeof(message));
   status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: copy receive frame %" PRIu64 ": %s\n",
-            sequence, mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: copy receive frame %" PRIu64 ": %s\n",
+                  sequence, mpmc_shm_strerror(status));
     return -1;
   }
 
   uint8_t received[sizeof(outgoing)];
   int rc = 0;
   if (message.len != (uint64_t)sizeof(received)) {
-    fprintf(stderr, "04_zero_copy: copy receive length %" PRIu64 "\n",
-            message.len);
+    (void)fprintf(stderr, "04_zero_copy: copy receive length %" PRIu64 "\n",
+                  message.len);
     rc = -1;
   } else {
     memcpy(received, message.data, sizeof(received));
   }
   status = mpmc_shm_release(channel, &message);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: copy release frame %" PRIu64 ": %s\n",
-            sequence, mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: copy release frame %" PRIu64 ": %s\n",
+                  sequence, mpmc_shm_strerror(status));
     return -1;
   }
   if (rc == 0 && memcmp(outgoing, received, sizeof(outgoing)) != 0) {
-    fprintf(stderr,
-            "04_zero_copy: copy-out frame %" PRIu64
-            " differs from the sent frame\n",
-            sequence);
+    (void)fprintf(stderr,
+                  "04_zero_copy: copy-out frame %" PRIu64
+                  " differs from the sent frame\n",
+                  sequence);
     rc = -1;
   }
   return rc;
@@ -292,15 +295,15 @@ static int cancel_reservation(mpmc_shm *channel) {
   mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: cancel-path reserve: %s\n",
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: cancel-path reserve: %s\n",
+                  mpmc_shm_strerror(status));
     return -1;
   }
   memset(buffer, 0xee, 8); /* a partially written, unusable frame */
   status = mpmc_shm_cancel(channel, &ticket);
   if (status != MPMC_SHM_OK) {
-    fprintf(stderr, "04_zero_copy: cancel-path cancel: %s\n",
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: cancel-path cancel: %s\n",
+                  mpmc_shm_strerror(status));
     return -1;
   }
 
@@ -308,8 +311,8 @@ static int cancel_reservation(mpmc_shm *channel) {
   memset(&message, 0, sizeof(message));
   status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_EMPTY) {
-    fprintf(stderr, "04_zero_copy: cancelled slot was delivered (%s)\n",
-            mpmc_shm_strerror(status));
+    (void)fprintf(stderr, "04_zero_copy: cancelled slot was delivered (%s)\n",
+                  mpmc_shm_strerror(status));
     if (status == MPMC_SHM_OK) {
       (void)mpmc_shm_release(channel, &message);
     }
@@ -321,7 +324,8 @@ static int cancel_reservation(mpmc_shm *channel) {
 int main(void) {
   char name[128];
   if (make_name(name, sizeof(name)) != 0) {
-    fprintf(stderr, "04_zero_copy: could not build a unique channel name\n");
+    (void)fprintf(stderr,
+                  "04_zero_copy: could not build a unique channel name\n");
     return 1;
   }
 
@@ -329,8 +333,8 @@ int main(void) {
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &config, &error);
   if (channel == NULL) {
-    fprintf(stderr, "04_zero_copy: connect %s failed: %s\n", name,
-            mpmc_shm_strerror(error));
+    (void)fprintf(stderr, "04_zero_copy: connect %s failed: %s\n", name,
+                  mpmc_shm_strerror(error));
     (void)mpmc_shm_remove(name, NULL);
     return 1;
   }
@@ -373,7 +377,7 @@ int main(void) {
     mpmc_shm_message message;
     memset(&message, 0, sizeof(message));
     if (mpmc_shm_try_recv(channel, &message) != MPMC_SHM_EMPTY) {
-      fprintf(stderr, "04_zero_copy: channel not empty at shutdown\n");
+      (void)fprintf(stderr, "04_zero_copy: channel not empty at shutdown\n");
       rc = 1;
     }
   }

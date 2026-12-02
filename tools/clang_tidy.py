@@ -4,9 +4,9 @@
 Bazel's own action arguments are used, so target-local defines, include paths,
 language standards, and architecture flags match the real build.  Production
 sources use the strict root `.clang-tidy`; test, benchmark, example, and
-installed-consumer sources use a child profile that inherits it and relaxes the
-checks those sources deliberately trip.  The tool never writes a repository
-compile database and ignores generated/external translation units.
+installed-consumer sources use a child profile that inherits it unchanged, so
+they are held to the same checks.  The tool never writes a repository compile
+database and ignores generated/external translation units.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -44,63 +45,130 @@ CONFIG_DIAGNOSTICS = (
     "config-file",
 )
 
+
+def host_cx16_flags() -> tuple[str, ...]:
+    """Return the CX16 target flag on x86-64 hosts, and nothing elsewhere.
+
+    The header-only public C surface lowers its 16-byte atomics to
+    `cmpxchg16b`, which the x86-64 baseline does not imply.  arm64 has
+    single-copy atomics in its baseline and rejects `-mcx16`.
+    """
+    return ("-mcx16",) if platform.machine().lower() in ("x86_64", "amd64") else ()
+
+
+CX16_FLAGS = host_cx16_flags()
+
 # Files that are not Bazel compile actions but are part of the first-party
 # tree.  The flags mirror the consumer/harness build documented in the file or
-# in `tools/verify_cbmc.sh`.
-EXPLICIT_PROFILES: dict[str, tuple[str, ...]] = {
+# in `tools/verify_cbmc.sh`.  A source may appear more than once when it is
+# analyzed under more than one language profile.
+EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # arm64-only Bazel target: the x86 static-analysis runner still parses the
     # C source with the test seam enabled so the file is not silently skipped.
-    "bindings/c/tests/test_lse_gate.c": (
-        "-std=c11",
-        "-DMPMC_TEST_LSE_UNAVAILABLE=1",
-        "-Ibindings/c/include",
+    (
+        "bindings/c/tests/test_lse_gate.c",
+        (
+            "-std=c11",
+            "-DMPMC_TEST_LSE_UNAVAILABLE=1",
+            "-Ibindings/c/include",
+        ),
+    ),
+    # The public C header is also a standalone header-only TU: every installed
+    # consumer can include it without a Bazel compile action, and the C++17
+    # wrapper half only exists when it is parsed as C++.  Analyze it once as C
+    # and once as C++ under the root production profile.
+    (
+        "bindings/c/include/mpmc.h",
+        (
+            "-x",
+            "c-header",
+            "-std=c11",
+            "-Ibindings/c/include",
+            *CX16_FLAGS,
+        ),
+    ),
+    (
+        "bindings/c/include/mpmc.h",
+        (
+            "-x",
+            "c++-header",
+            "-std=c++17",
+            "-Ibindings/c/include",
+            *CX16_FLAGS,
+        ),
     ),
     # Header-only public C++ wrappers: no Bazel compile action carries them, so
     # analyze each through an explicit header translation unit under the root
     # production profile.
-    "bindings/cpp/include/mpmc/shm.hpp": (
-        "-x",
-        "c++-header",
-        "-std=c++17",
-        "-Ibindings/c/include",
-        "-Ibindings/cpp/include",
+    (
+        "bindings/cpp/include/mpmc/shm.hpp",
+        (
+            "-x",
+            "c++-header",
+            "-std=c++17",
+            "-Ibindings/c/include",
+            "-Ibindings/cpp/include",
+        ),
     ),
-    "bindings/cpp/include/mpmc/shm_fluent.hpp": (
-        "-x",
-        "c++-header",
-        "-std=c++20",
-        "-Ibindings/c/include",
-        "-Ibindings/cpp/include",
+    (
+        "bindings/cpp/include/mpmc/shm_fluent.hpp",
+        (
+            "-x",
+            "c++-header",
+            "-std=c++20",
+            "-Ibindings/c/include",
+            "-Ibindings/cpp/include",
+        ),
     ),
-    "bench/comparators/nats_bench.cpp": (
-        "-std=c++17",
-        "-Ibindings/c/include",
-        "-Ibench/shm",
+    (
+        "bench/comparators/nats_bench.cpp",
+        (
+            "-std=c++17",
+            "-Ibindings/c/include",
+            "-Ibench/shm",
+        ),
     ),
-    "bench/comparators/resp_bench.cpp": (
-        "-std=c++17",
-        "-Ibindings/c/include",
-        "-Ibench/shm",
+    (
+        "bench/comparators/resp_bench.cpp",
+        (
+            "-std=c++17",
+            "-Ibindings/c/include",
+            "-Ibench/shm",
+        ),
     ),
-    "bench/shm/fluent_bench.cpp": (
-        "-std=c++20",
-        "-Ibindings/c/include",
-        "-Ibindings/cpp/include",
-        "-Ibench/shm",
+    (
+        "bench/shm/fluent_bench.cpp",
+        (
+            "-std=c++20",
+            "-Ibindings/c/include",
+            "-Ibindings/cpp/include",
+            "-Ibench/shm",
+        ),
     ),
-    "tests/consumer/main.c": ("-std=c11", "-Ibindings/c/include"),
-    "tests/consumer/main_ffi.c": ("-std=c11", "-Ibindings/c/include"),
-    "tests/consumer/main.cpp": (
-        "-std=c++17",
-        "-Ibindings/c/include",
-        "-Ibindings/cpp/include",
+    # Installed consumers include the header-only public C and C++ surfaces, so
+    # they need the CX16 target on x86-64.  The FFI consumer declares its own
+    # ABI and includes no mpmc header.
+    ("tests/consumer/main.c", ("-std=c11", "-Ibindings/c/include", *CX16_FLAGS)),
+    ("tests/consumer/main_ffi.c", ("-std=c11", "-Ibindings/c/include")),
+    (
+        "tests/consumer/main.cpp",
+        (
+            "-std=c++17",
+            "-Ibindings/c/include",
+            "-Ibindings/cpp/include",
+            *CX16_FLAGS,
+        ),
     ),
-    "tests/consumer/main_fluent.cpp": (
-        "-std=c++20",
-        "-Ibindings/c/include",
-        "-Ibindings/cpp/include",
+    (
+        "tests/consumer/main_fluent.cpp",
+        (
+            "-std=c++20",
+            "-Ibindings/c/include",
+            "-Ibindings/cpp/include",
+            *CX16_FLAGS,
+        ),
     ),
-}
+)
 
 # CBMC harnesses deliberately use nondeterministic/uninitialized inputs and
 # CBMC builtins.  Their gate is tools/verify_cbmc.sh, which models those
@@ -229,10 +297,11 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
         key = (normalized, tuple(flags))
         units[key] = TranslationUnit(normalized, tuple(flags))
 
-    for source, profile in EXPLICIT_PROFILES.items():
+    bazel_sources = {unit.source for unit in units.values()}
+    for source, profile in EXPLICIT_PROFILES:
         if not (ROOT / source).is_file():
             raise SystemExit(f"clang-tidy: missing explicit source {source}")
-        if any(unit.source == source for unit in units.values()):
+        if source in bazel_sources:
             # A native Bazel action already exists for this architecture.
             continue
         units[(source, profile)] = TranslationUnit(source, profile)

@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 
 namespace {
@@ -32,12 +33,19 @@ constexpr std::uint64_t kFirstJob = 1000;
 
 int failures = 0;
 
+/* A failed diagnostic write would hide the failure itself; stop instead. */
+void require_write(int result) {
+  if (result < 0) {
+    std::abort();
+  }
+}
+
 #define CHECK(cond)                                                            \
   do {                                                                         \
     if (!(cond)) {                                                             \
       if (failures < 10) {                                                     \
-        std::fprintf(stderr, "01_job_queue: FAIL %s:%d: %s\n", __FILE__,       \
-                     __LINE__, #cond);                                         \
+        require_write(std::fprintf(stderr, "01_job_queue: FAIL %s:%d: %s\n",   \
+                                   __FILE__, __LINE__, #cond));                \
       }                                                                        \
       ++failures;                                                              \
     }                                                                          \
@@ -56,7 +64,7 @@ int main() {
       if (!pushed) {
         const unsigned long long job_id =
             static_cast<unsigned long long>(kFirstJob + i);
-        std::fprintf(
+        (void)std::fprintf(
             stderr, "01_job_queue: push rejected before capacity at job %llu\n",
             job_id);
         return 1;
@@ -73,8 +81,9 @@ int main() {
       CHECK(popped);
       CHECK(job == kFirstJob + i);
       if (!popped) {
-        std::fprintf(stderr, "01_job_queue: pop failed at position %llu\n",
-                     static_cast<unsigned long long>(i));
+        (void)std::fprintf(stderr,
+                           "01_job_queue: pop failed at position %llu\n",
+                           static_cast<unsigned long long>(i));
         return 1;
       }
     }
@@ -89,11 +98,11 @@ int main() {
     CHECK(job == kFirstJob + kCapacity);
 
     if (failures != 0) {
-      std::fprintf(stderr, "01_job_queue: %d failure(s)\n", failures);
+      (void)std::fprintf(stderr, "01_job_queue: %d failure(s)\n", failures);
       return 1;
     }
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "01_job_queue: %s\n", e.what());
+    (void)std::fprintf(stderr, "01_job_queue: %s\n", e.what());
     return 1;
   }
 

@@ -88,8 +88,9 @@ std::uint32_t frame_checksum(const frame_header &header,
                              const std::uint8_t *payload) {
   frame_header canonical = header;
   canonical.checksum = 0;
-  std::uint32_t hash = fnv1a(reinterpret_cast<const std::uint8_t *>(&canonical),
-                             sizeof(canonical), kFnvOffset);
+  const std::uint32_t hash =
+      fnv1a(reinterpret_cast<const std::uint8_t *>(&canonical),
+            sizeof(canonical), kFnvOffset);
   return fnv1a(payload, header.payload_bytes, hash);
 }
 
@@ -117,43 +118,46 @@ bool validate_contents(const frame_header &header, const std::uint8_t *payload,
       static_cast<std::uint64_t>(width) * height;
   if (header.magic != kFrameMagic || header.version != kFrameVersion ||
       header.kind != kFrameKind) {
-    std::fprintf(stderr, "04_zero_copy: %s has a bad frame header\n", label);
+    (void)std::fprintf(stderr, "04_zero_copy: %s has a bad frame header\n",
+                       label);
     return false;
   }
   if (header.frame_id != frame_id || header.width != width ||
       header.height != height) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s geometry mismatch (id=%u %ux%u, expected "
-                 "id=%u %ux%u)\n",
-                 label, static_cast<unsigned>(header.frame_id),
-                 static_cast<unsigned>(header.width),
-                 static_cast<unsigned>(header.height),
-                 static_cast<unsigned>(frame_id), static_cast<unsigned>(width),
-                 static_cast<unsigned>(height));
+    (void)std::fprintf(
+        stderr,
+        "04_zero_copy: %s geometry mismatch (id=%u %ux%u, expected "
+        "id=%u %ux%u)\n",
+        label, static_cast<unsigned>(header.frame_id),
+        static_cast<unsigned>(header.width),
+        static_cast<unsigned>(header.height), static_cast<unsigned>(frame_id),
+        static_cast<unsigned>(width), static_cast<unsigned>(height));
     return false;
   }
   if (header.payload_bytes != expected_bytes || available != expected_bytes) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s length mismatch (header=%u available=%llu, "
-                 "expected=%llu)\n",
-                 label, static_cast<unsigned>(header.payload_bytes),
-                 static_cast<unsigned long long>(available),
-                 static_cast<unsigned long long>(expected_bytes));
+    (void)std::fprintf(
+        stderr,
+        "04_zero_copy: %s length mismatch (header=%u available=%llu, "
+        "expected=%llu)\n",
+        label, static_cast<unsigned>(header.payload_bytes),
+        static_cast<unsigned long long>(available),
+        static_cast<unsigned long long>(expected_bytes));
     return false;
   }
   const std::uint32_t expected_checksum = frame_checksum(header, payload);
   if (header.checksum != expected_checksum) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s checksum mismatch (0x%08x, expected "
-                 "0x%08x)\n",
-                 label, static_cast<unsigned>(header.checksum),
-                 static_cast<unsigned>(expected_checksum));
+    (void)std::fprintf(stderr,
+                       "04_zero_copy: %s checksum mismatch (0x%08x, expected "
+                       "0x%08x)\n",
+                       label, static_cast<unsigned>(header.checksum),
+                       static_cast<unsigned>(expected_checksum));
     return false;
   }
   for (std::size_t i = 0; i < expected_bytes; ++i) {
     if (payload[i] != payload_byte(frame_id, i)) {
-      std::fprintf(stderr, "04_zero_copy: %s payload mismatch at byte %llu\n",
-                   label, static_cast<unsigned long long>(i));
+      (void)std::fprintf(stderr,
+                         "04_zero_copy: %s payload mismatch at byte %llu\n",
+                         label, static_cast<unsigned long long>(i));
       return false;
     }
   }
@@ -164,9 +168,9 @@ bool validate_message(const mpmc::shm::message &message, std::uint32_t frame_id,
                       std::uint32_t width, std::uint32_t height,
                       const char *label) {
   if (message.size() < sizeof(frame_header)) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s is %llu bytes, shorter than the header\n",
-                 label, static_cast<unsigned long long>(message.size()));
+    (void)std::fprintf(
+        stderr, "04_zero_copy: %s is %llu bytes, shorter than the header\n",
+        label, static_cast<unsigned long long>(message.size()));
     return false;
   }
   frame_header header{};
@@ -198,8 +202,8 @@ bool send_reserved(mpmc::shm::channel &channel, std::uint32_t frame_id,
         return static_cast<std::uint64_t>(total);
       });
   if (status != mpmc::shm::status::ok) {
-    std::fprintf(stderr, "04_zero_copy: %s send_with failed: %s\n", label,
-                 mpmc::shm::strerror(status));
+    (void)std::fprintf(stderr, "04_zero_copy: %s send_with failed: %s\n", label,
+                       mpmc::shm::strerror(status));
     return false;
   }
   return true;
@@ -220,8 +224,8 @@ bool send_copy(mpmc::shm::channel &channel, std::uint32_t frame_id,
 
   const mpmc::shm::status status = channel.try_send(frame.data(), frame.size());
   if (status != mpmc::shm::status::ok) {
-    std::fprintf(stderr, "04_zero_copy: %s try_send failed: %s\n", label,
-                 mpmc::shm::strerror(status));
+    (void)std::fprintf(stderr, "04_zero_copy: %s try_send failed: %s\n", label,
+                       mpmc::shm::strerror(status));
     return false;
   }
   return true;
@@ -231,8 +235,8 @@ bool receive(mpmc::shm::channel &channel, mpmc::shm::message &message,
              const char *label) {
   const mpmc::shm::status status = channel.try_recv(message);
   if (status != mpmc::shm::status::ok) {
-    std::fprintf(stderr, "04_zero_copy: %s receive failed: %s\n", label,
-                 mpmc::shm::strerror(status));
+    (void)std::fprintf(stderr, "04_zero_copy: %s receive failed: %s\n", label,
+                       mpmc::shm::strerror(status));
     return false;
   }
   return true;
@@ -259,12 +263,12 @@ struct name_guard {
 
 } // namespace
 
-int main() {
+int main() try {
   std::string name;
   try {
     name = make_name();
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "04_zero_copy: %s\n", e.what());
+    (void)std::fprintf(stderr, "04_zero_copy: %s\n", e.what());
     return 1;
   }
 
@@ -298,15 +302,16 @@ int main() {
           return 1;
         }
         if (message.size() < sizeof(frame_header)) {
-          std::fprintf(stderr,
-                       "04_zero_copy: frame 2 is shorter than the header\n");
+          (void)std::fprintf(
+              stderr, "04_zero_copy: frame 2 is shorter than the header\n");
           return 1;
         }
         frame_header header{};
         std::memcpy(&header, message.data(), sizeof(header));
         if (header.payload_bytes != 64u * 24u ||
             message.size() != sizeof(header) + header.payload_bytes) {
-          std::fprintf(stderr, "04_zero_copy: frame 2 has an invalid length\n");
+          (void)std::fprintf(stderr,
+                             "04_zero_copy: frame 2 has an invalid length\n");
           return 1;
         }
         std::vector<std::uint8_t> copied(header.payload_bytes);
@@ -333,8 +338,9 @@ int main() {
       mpmc::shm::message none;
       const mpmc::shm::status status = channel.try_recv(none);
       if (status != mpmc::shm::status::empty) {
-        std::fprintf(stderr, "04_zero_copy: channel should be empty, got %s\n",
-                     mpmc::shm::strerror(status));
+        (void)std::fprintf(stderr,
+                           "04_zero_copy: channel should be empty, got %s\n",
+                           mpmc::shm::strerror(status));
         return 1;
       }
     } // Channel closes here.
@@ -342,16 +348,23 @@ int main() {
     const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
-      std::fprintf(stderr, "04_zero_copy: remove failed: %s\n",
-                   mpmc::shm::strerror(removed));
+      (void)std::fprintf(stderr, "04_zero_copy: remove failed: %s\n",
+                         mpmc::shm::strerror(removed));
       return 1;
     }
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "04_zero_copy: %s\n", e.what());
+    (void)std::fprintf(stderr, "04_zero_copy: %s\n", e.what());
     return 1;
   }
 
   std::puts("04_zero_copy: ok (reserve/publish, in-place and copy-out "
             "receive, copy-in send)");
   return 0;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "04_zero_copy: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "04_zero_copy: uncaught unknown exception\n");
+  return 1;
 }

@@ -46,7 +46,7 @@ int main(void) {
   }
 
   if (queue != NULL || channel != NULL || status != MPMC_SHM_UNSUPPORTED) {
-    fprintf(stderr, "LSE-unavailable seam did not fail closed\n");
+    (void)fprintf(stderr, "LSE-unavailable seam did not fail closed\n");
     return 1;
   }
   return 0;

@@ -59,7 +59,7 @@ struct run {
 };
 
 void fail(run &state, std::string message) {
-  std::lock_guard<std::mutex> lock(state.error_mutex);
+  const std::lock_guard<std::mutex> lock(state.error_mutex);
   if (!state.failed.exchange(true)) {
     state.error = std::move(message);
   }
@@ -469,7 +469,7 @@ std::uint64_t parse_size(const char *text) {
   }
   char *end = nullptr;
   errno = 0;
-  unsigned long long value = std::strtoull(text, &end, 10);
+  const unsigned long long value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || value == 0) {
     throw std::runtime_error("invalid size");
   }
@@ -495,18 +495,19 @@ std::uint64_t parse_size(const char *text) {
 }
 
 void usage(std::FILE *out) {
-  std::fprintf(out,
-               "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
-               "[--kind array|records|document]\n"
-               "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
-               "  suffixes: K, M, G (powers of 1024)\n");
+  (void)std::fprintf(
+      out, "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
+           "[--kind array|records|document]\n"
+           "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
+           "  suffixes: K, M, G (powers of 1024)\n");
 }
 
 } // namespace
 
 int main(int argc, char **argv) {
   if (!document_conformance()) {
-    std::fprintf(stderr, "06_large_object: document conformance failed\n");
+    (void)std::fprintf(stderr,
+                       "06_large_object: document conformance failed\n");
     return 1;
   }
   run state;
@@ -577,10 +578,10 @@ int main(int argc, char **argv) {
         static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
     char name[MPMC_SHM_NAME_MAX + 1];
-    std::snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64,
-                  static_cast<long>(::getpid()), state.stream_id);
+    (void)std::snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64,
+                        static_cast<long>(::getpid()), state.stream_id);
 
-    std::fprintf(stderr, "06_large_object: channel=%s\n", name);
+    (void)std::fprintf(stderr, "06_large_object: channel=%s\n", name);
     mpmc::shm::channel channel = mpmc::shm::channel::connect(
         name, {slots, slot_size, mpmc::shm::peers::same_uid});
     channel_name = name;
@@ -594,14 +595,14 @@ int main(int argc, char **argv) {
       consumer.join();
       std::string message;
       {
-        std::lock_guard<std::mutex> lock(state.error_mutex);
+        const std::lock_guard<std::mutex> lock(state.error_mutex);
         message = state.error.empty() ? error.what() : state.error;
       }
       throw std::runtime_error(message);
     }
     consumer.join();
     if (state.failed.load()) {
-      std::lock_guard<std::mutex> lock(state.error_mutex);
+      const std::lock_guard<std::mutex> lock(state.error_mutex);
       throw std::runtime_error(state.error.empty() ? "consumer failed"
                                                    : state.error);
     }
@@ -616,14 +617,14 @@ int main(int argc, char **argv) {
     const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
-      std::fprintf(stderr, "warning: remove %s failed\n", name);
+      (void)std::fprintf(stderr, "warning: remove %s failed\n", name);
     }
     return 0;
   } catch (const std::exception &error) {
     if (!channel_name.empty()) {
       (void)mpmc::shm::channel::remove(channel_name);
     }
-    std::fprintf(stderr, "06_large_object failed: %s\n", error.what());
+    (void)std::fprintf(stderr, "06_large_object failed: %s\n", error.what());
     return 1;
   }
 }

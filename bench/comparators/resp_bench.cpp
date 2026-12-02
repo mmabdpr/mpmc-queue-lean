@@ -83,16 +83,17 @@ struct options {
   std::string server_version;
 };
 
+// NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style diagnostic helper
 [[noreturn]] void die(const char *format, ...) {
   va_list args;
   va_start(args, format);
-  std::fprintf(stderr, "resp_bench: ");
-  std::vfprintf(stderr, format, args);
-  std::fprintf(stderr, "\n");
+  (void)std::fprintf(stderr, "resp_bench: ");
+  (void)std::vfprintf(stderr, format, args);
+  (void)std::fprintf(stderr, "\n");
   va_end(args);
   /* `_Exit` skips stdio teardown; flush the buffered header and diagnostic. */
-  std::fflush(stdout);
-  std::fflush(stderr);
+  (void)std::fflush(stdout);
+  (void)std::fflush(stderr);
   /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio state
    * while the orchestrator's forked workers may still be running. */
   std::_Exit(2);
@@ -193,22 +194,22 @@ public:
   bool connect_unix(const std::string &path) {
     fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd_ < 0) {
-      std::fprintf(stderr, "resp_bench: socket: %s\n",
-                   mpmc_bench::error_text(errno).c_str());
+      (void)std::fprintf(stderr, "resp_bench: socket: %s\n",
+                         mpmc_bench::error_text(errno).c_str());
       return false;
     }
     sockaddr_un address;
     std::memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     if (path.size() >= sizeof(address.sun_path)) {
-      std::fprintf(stderr, "resp_bench: socket path too long\n");
+      (void)std::fprintf(stderr, "resp_bench: socket path too long\n");
       return false;
     }
     std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
     if (::connect(fd_, reinterpret_cast<sockaddr *>(&address),
                   sizeof(address)) != 0) {
-      std::fprintf(stderr, "resp_bench: connect(%s): %s\n", path.c_str(),
-                   mpmc_bench::error_text(errno).c_str());
+      (void)std::fprintf(stderr, "resp_bench: connect(%s): %s\n", path.c_str(),
+                         mpmc_bench::error_text(errno).c_str());
       return false;
     }
     int buffer = 4 * 1024 * 1024;
@@ -673,7 +674,7 @@ int worker_producer(const options &opts) {
     const u64 batch = std::min<u64>(opts.batch, opts.count - sent);
     std::string out;
     if (!producer_buffer_fits(batch, opts.payload)) {
-      std::fprintf(stderr, "resp_bench: batch buffer overflows size_t\n");
+      (void)std::fprintf(stderr, "resp_bench: batch buffer overflows size_t\n");
       return 2;
     }
     out.reserve(static_cast<std::size_t>(batch) *
@@ -699,7 +700,7 @@ int worker_producer(const options &opts) {
       char kind = 0;
       long long integer = 0;
       if (!connection.read_reply(&kind, &integer, nullptr) || kind == '-') {
-        std::fprintf(stderr, "resp_bench: LPUSH failed\n");
+        (void)std::fprintf(stderr, "resp_bench: LPUSH failed\n");
         return 5;
       }
     }
@@ -751,13 +752,13 @@ int worker_consumer(const options &opts) {
   u64 total = 0;
   if (!checked_mul(static_cast<u64>(opts.producers), opts.per_producer,
                    &total)) {
-    std::fprintf(stderr, "resp_bench: message count overflows u64\n");
+    (void)std::fprintf(stderr, "resp_bench: message count overflows u64\n");
     return 2;
   }
   const u64 total_bits = opts.payload == 0 ? 0 : total;
   std::size_t bitmap_bytes = 0;
   if (!bitmap_bytes_for(total_bits, &bitmap_bytes)) {
-    std::fprintf(stderr, "resp_bench: bitmap size overflows\n");
+    (void)std::fprintf(stderr, "resp_bench: bitmap size overflows\n");
     return 2;
   }
   std::vector<std::uint8_t> bitmap(bitmap_bytes, 0);
@@ -867,12 +868,12 @@ int worker_consumer(const options &opts) {
     header.duplicates = duplicates;
     header.errors = errors;
     header.end_time = end_time;
-    std::fwrite(&header, sizeof(header), 1, file);
-    std::fwrite(counts.data(), sizeof(u64), counts.size(), file);
+    (void)std::fwrite(&header, sizeof(header), 1, file);
+    (void)std::fwrite(counts.data(), sizeof(u64), counts.size(), file);
     if (!bitmap.empty()) {
-      std::fwrite(bitmap.data(), 1, bitmap.size(), file);
+      (void)std::fwrite(bitmap.data(), 1, bitmap.size(), file);
     }
-    std::fclose(file);
+    (void)std::fclose(file);
   }
   return (errors == 0 && duplicates == 0) ? 0 : 7;
 }
@@ -938,7 +939,7 @@ child_handle spawn_worker(const std::string &self,
   }
   std::vector<char *> argv;
   argv.reserve(arguments.size() + 1);
-  for (std::string &argument : arguments) {
+  for (const std::string &argument : arguments) {
     argv.push_back(const_cast<char *>(argument.c_str()));
   }
   argv.push_back(nullptr);
@@ -1033,7 +1034,7 @@ bool wait_children(std::vector<child_handle> *children, int timeout_ms,
     }
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
-  for (child_handle &child : *children) {
+  for (const child_handle &child : *children) {
     if (child.ready_fd >= 0) {
       close(child.ready_fd);
     }
@@ -1074,8 +1075,8 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
     char path[1024];
-    std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin", opts.work_dir.c_str(),
-                  rep, c);
+    (void)std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin",
+                        opts.work_dir.c_str(), rep, c);
     FILE *file = std::fopen(path, "rb");
     if (file == nullptr) {
       result.ok = false;
@@ -1085,7 +1086,7 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
     consumer_file_header header;
     if (std::fread(&header, sizeof(header), 1, file) != 1 ||
         std::ferror(file) != 0 || header.magic != kConsumerFileMagic) {
-      std::fclose(file);
+      (void)std::fclose(file);
       result.ok = false;
       result.error = "bad consumer header";
       break;
@@ -1096,7 +1097,7 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
             ? 0
             : std::fread(counts.data(), sizeof(u64), counts.size(), file);
     if (count_items != counts.size() || std::ferror(file) != 0) {
-      std::fclose(file);
+      (void)std::fclose(file);
       result.ok = false;
       result.error = "truncated counts";
       break;
@@ -1107,7 +1108,7 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
        * carries this fixed-size bitmap. */
       // NOLINTNEXTLINE(clang-analyzer-unix.Stream): fixed record layout.
       if (std::fread(local.data(), 1, local.size(), file) != local.size()) {
-        std::fclose(file);
+        (void)std::fclose(file);
         result.ok = false;
         result.error = "truncated bitmap";
         break;
@@ -1116,7 +1117,7 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
         combined[i] |= local[i];
       }
     }
-    std::fclose(file);
+    (void)std::fclose(file);
     result.count += header.count;
     result.duplicates += header.duplicates;
     result.errors += header.errors;
@@ -1224,8 +1225,8 @@ run_result run_once(const std::string &self, const options &opts,
     const u64 quota =
         total / opts.consumers + (c < total % opts.consumers ? 1 : 0);
     char bitmap[1024];
-    std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
-                  opts.work_dir.c_str(), rep, c);
+    (void)std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
+                        opts.work_dir.c_str(), rep, c);
     children.push_back(spawn_worker(
         self,
         {"--role=consumer", "--socket=" + opts.socket_path,
@@ -1238,7 +1239,7 @@ run_result run_once(const std::string &self, const options &opts,
   }
 
   bool all_ready = true;
-  for (child_handle &child : children) {
+  for (const child_handle &child : children) {
     std::uint8_t byte = 0;
     if (!read_byte_with_timeout(child.ready_fd, &byte, 60000) || byte != 1) {
       all_ready = false;
@@ -1248,7 +1249,7 @@ run_result run_once(const std::string &self, const options &opts,
   const double start = mpmc_bench::now_seconds();
   if (all_ready) {
     const std::uint8_t go = 1;
-    for (child_handle &child : children) {
+    for (const child_handle &child : children) {
       if (!mpmc_bench::write_all(child.start_fd, &go, 1)) {
         all_ready = false;
       }
@@ -1426,7 +1427,7 @@ int run_orchestrator(const options &input) {
   for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
     const bool warmup = rep < opts.warmup;
     const std::uint32_t measured_rep = warmup ? 0 : rep - opts.warmup;
-    run_result result = run_once(self, opts, measured_rep, warmup);
+    const run_result result = run_once(self, opts, measured_rep, warmup);
     runs.push_back(result);
     const double rate =
         result.seconds > 0.0
@@ -1437,7 +1438,7 @@ int run_orchestrator(const options &input) {
                 result.seconds, rate / 1e6,
                 rate * static_cast<double>(opts.payload) / 1073741824.0,
                 result.error.c_str());
-    std::fflush(stdout);
+    (void)std::fflush(stdout);
     if (!warmup) {
       if (result.ok) {
         rates.push_back(rate);
@@ -1460,41 +1461,41 @@ int run_orchestrator(const options &input) {
   if (!opts.json.empty()) {
     FILE *file = std::fopen(opts.json.c_str(), "wb");
     if (file != nullptr) {
-      std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
-      std::fprintf(file, "  \"implementation\": \"redis\",\n");
-      std::fprintf(file, "  \"server_version\": \"%s\",\n",
-                   mpmc_bench::json_escape(opts.server_version).c_str());
-      std::fprintf(file, "  \"mode\": \"throughput\",\n");
-      std::fprintf(file, "  \"producers\": %u, \"consumers\": %u,\n",
-                   opts.producers, opts.consumers);
-      std::fprintf(file, "  \"payload_bytes\": %llu,\n",
-                   static_cast<unsigned long long>(opts.payload));
-      std::fprintf(file, "  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
-      std::fprintf(file, "  \"window\": %llu,\n",
-                   static_cast<unsigned long long>(opts.window));
-      std::fprintf(file, "  \"batch\": %llu,\n",
-                   static_cast<unsigned long long>(opts.batch));
-      std::fprintf(file, "  \"verify\": \"%s\",\n", opts.verify.c_str());
-      std::fprintf(
+      (void)std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+      (void)std::fprintf(file, "  \"implementation\": \"redis\",\n");
+      (void)std::fprintf(file, "  \"server_version\": \"%s\",\n",
+                         mpmc_bench::json_escape(opts.server_version).c_str());
+      (void)std::fprintf(file, "  \"mode\": \"throughput\",\n");
+      (void)std::fprintf(file, "  \"producers\": %u, \"consumers\": %u,\n",
+                         opts.producers, opts.consumers);
+      (void)std::fprintf(file, "  \"payload_bytes\": %llu,\n",
+                         static_cast<unsigned long long>(opts.payload));
+      (void)std::fprintf(file, "  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
+      (void)std::fprintf(file, "  \"window\": %llu,\n",
+                         static_cast<unsigned long long>(opts.window));
+      (void)std::fprintf(file, "  \"batch\": %llu,\n",
+                         static_cast<unsigned long long>(opts.batch));
+      (void)std::fprintf(file, "  \"verify\": \"%s\",\n", opts.verify.c_str());
+      (void)std::fprintf(
           file, "  \"host\": \"%s\",\n",
           mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
-      std::fprintf(file, "  \"runs\": [\n");
+      (void)std::fprintf(file, "  \"runs\": [\n");
       for (std::size_t i = 0; i < runs.size(); ++i) {
         const run_result &run = runs[i];
         const double rate =
             run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
                               : 0.0;
-        std::fprintf(file,
-                     "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
-                     "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
-                     "\"%s\"}%s\n",
-                     i, run.warmup ? "true" : "false",
-                     run.ok ? "true" : "false", run.seconds, rate,
-                     mpmc_bench::json_escape(run.error).c_str(),
-                     i + 1 == runs.size() ? "" : ",");
+        (void)std::fprintf(file,
+                           "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
+                           "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
+                           "\"%s\"}%s\n",
+                           i, run.warmup ? "true" : "false",
+                           run.ok ? "true" : "false", run.seconds, rate,
+                           mpmc_bench::json_escape(run.error).c_str(),
+                           i + 1 == runs.size() ? "" : ",");
       }
-      std::fprintf(file, "  ],\n");
-      std::fprintf(
+      (void)std::fprintf(file, "  ],\n");
+      (void)std::fprintf(
           file,
           "  \"summary\": {\"msg_per_s_median\": %.9g, "
           "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
@@ -1511,8 +1512,8 @@ int run_orchestrator(const options &input) {
             }
             return failed;
           }());
-      std::fprintf(file, "}\n");
-      std::fclose(file);
+      (void)std::fprintf(file, "}\n");
+      (void)std::fclose(file);
     }
   }
   return failures == 0 ? 0 : 1;
@@ -1520,7 +1521,7 @@ int run_orchestrator(const options &input) {
 
 } /* namespace */
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   /* Run the parser checks before option parsing so the mode needs no
    * socket, no Redis server, and no benchmark arguments. */
   for (int i = 1; i < argc; ++i) {
@@ -1545,4 +1546,10 @@ int main(int argc, char **argv) {
   }
   die("unknown worker role %s", opts.worker.c_str());
   return 2;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "resp_bench: uncaught exception: %s\n", e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "resp_bench: uncaught unknown exception\n");
+  return 1;
 }

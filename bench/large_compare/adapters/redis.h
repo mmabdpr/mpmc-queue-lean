@@ -429,8 +429,8 @@ public:
 private:
   static std::string format_timeout(int milliseconds) {
     char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%.3f",
-                  static_cast<double>(milliseconds) / 1000.0);
+    (void)std::snprintf(buffer, sizeof(buffer), "%.3f",
+                        static_cast<double>(milliseconds) / 1000.0);
     return std::string(buffer);
   }
 

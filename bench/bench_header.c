@@ -84,15 +84,15 @@ int main(int argc, char **argv) {
   const uint64_t capacity = argc > 4 ? strtoull(argv[4], NULL, 10) : 4096;
 
   if (producers == 0 || consumers == 0 || per_producer == 0) {
-    fprintf(stderr, "producers, consumers, and work must be positive\n");
+    (void)fprintf(stderr, "producers, consumers, and work must be positive\n");
     return 1;
   }
   if (producers > UINT64_MAX / per_producer) {
-    fprintf(stderr, "work size overflows\n");
+    (void)fprintf(stderr, "work size overflows\n");
     return 1;
   }
   if (producers > UINT64_MAX - consumers) {
-    fprintf(stderr, "thread count overflows\n");
+    (void)fprintf(stderr, "thread count overflows\n");
     return 1;
   }
   const uint64_t thread_count = producers + consumers;
@@ -100,13 +100,13 @@ int main(int argc, char **argv) {
       // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
       thread_count > SIZE_MAX / sizeof(pthread_t) ||
       thread_count > SIZE_MAX / sizeof(worker)) {
-    fprintf(stderr, "thread count too large\n");
+    (void)fprintf(stderr, "thread count too large\n");
     return 1;
   }
 
   mpmc_queue *q = mpmc_create(capacity);
   if (q == NULL) {
-    fprintf(stderr, "create failed\n");
+    (void)fprintf(stderr, "create failed\n");
     return 1;
   }
 
@@ -120,8 +120,8 @@ int main(int argc, char **argv) {
       (pthread_t *)calloc((size_t)thread_count, sizeof(pthread_t));
   worker *args = (worker *)calloc((size_t)thread_count, sizeof(worker));
   if (threads == NULL || args == NULL) {
-    fprintf(stderr, "allocation failed\n");
-    free(threads);
+    (void)fprintf(stderr, "allocation failed\n");
+    free((void *)threads);
     free(args);
     mpmc_destroy(q);
     return 1;
@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
     args[n].start = &start;
     args[n].is_producer = 1;
     if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
-      fprintf(stderr, "pthread_create failed\n");
+      (void)fprintf(stderr, "pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
       _Exit(1);
@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
     args[n].start = &start;
     args[n].is_producer = 0;
     if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
-      fprintf(stderr, "pthread_create failed\n");
+      (void)fprintf(stderr, "pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
       _Exit(1);
@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
          // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedDiv)
          seconds * 1e9 / (double)total);
 
-  free(threads);
+  free((void *)threads);
   free(args);
   mpmc_destroy(q);
   return 0;

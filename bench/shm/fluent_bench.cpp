@@ -49,8 +49,8 @@ struct measurement {
 std::string make_name(const char *tag) {
   static int counter = 0;
   char buffer[160];
-  std::snprintf(buffer, sizeof(buffer), "shm-fluent-bench-%ld-%d-%s",
-                static_cast<long>(getpid()), ++counter, tag);
+  (void)std::snprintf(buffer, sizeof(buffer), "shm-fluent-bench-%ld-%d-%s",
+                      static_cast<long>(getpid()), ++counter, tag);
   return std::string(buffer);
 }
 
@@ -253,7 +253,7 @@ bool run_size(std::uint64_t size, std::uint64_t reps) {
       print(fluent_hash(fluent_consumer, size, 1));
     }
   } catch (const std::exception &error) {
-    std::fprintf(stderr, "size %" PRIu64 ": %s\n", size, error.what());
+    (void)std::fprintf(stderr, "size %" PRIu64 ": %s\n", size, error.what());
     (void)fluent::channel::remove(name);
     return false;
   }
@@ -263,7 +263,7 @@ bool run_size(std::uint64_t size, std::uint64_t reps) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   std::uint64_t reps = 8;
   if (argc > 1) {
     reps = std::max<std::uint64_t>(1, std::strtoull(argv[1], nullptr, 10));
@@ -276,4 +276,11 @@ int main(int argc, char **argv) {
     }
   }
   return 0;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "fluent_bench: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "fluent_bench: uncaught unknown exception\n");
+  return 1;
 }

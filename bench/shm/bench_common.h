@@ -62,7 +62,7 @@ inline std::string error_text(int error) {
   return std::string(text);
 #else
   if (strerror_r(error, buffer, sizeof(buffer)) != 0) {
-    std::snprintf(buffer, sizeof(buffer), "error %d", error);
+    (void)std::snprintf(buffer, sizeof(buffer), "error %d", error);
   }
   return std::string(buffer);
 #endif
@@ -358,7 +358,7 @@ inline bool read_all(int fd, void *data, std::size_t length) {
 inline std::string json_escape(const std::string &value) {
   std::string out;
   out.reserve(value.size() + 8);
-  for (char c : value) {
+  for (const char c : value) {
     switch (c) {
     case '"':
       out += "\\\"";

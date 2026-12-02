@@ -17,7 +17,7 @@
 
 #include <unistd.h>
 
-int main() {
+int main() try {
   namespace fluent = mpmc::shm::fluent;
   const std::string name =
       "mpmc-consumer-fluent-" + std::to_string(static_cast<long>(getpid()));
@@ -30,7 +30,7 @@ int main() {
   const std::byte payload[] = {std::byte{0x00}, std::byte{0xff},
                                std::byte{0x01}, std::byte{0x02}};
   if (producer.try_send(payload, sizeof(payload)) != mpmc::shm::status::ok) {
-    std::fputs("consumer-fluent: send failed\n", stderr);
+    (void)std::fputs("consumer-fluent: send failed\n", stderr);
     return 1;
   }
 
@@ -46,12 +46,12 @@ int main() {
       });
   if (!result.ok() || result.receives != 1 || result.releases != 1 || !seen ||
       channel.outstanding() != 0) {
-    std::fputs("consumer-fluent: terminal failed\n", stderr);
+    (void)std::fputs("consumer-fluent: terminal failed\n", stderr);
     return 2;
   }
 
   if (producer.try_send("x", 1) != mpmc::shm::status::ok) {
-    std::fputs("consumer-fluent: second send failed\n", stderr);
+    (void)std::fputs("consumer-fluent: second send failed\n", stderr);
     return 3;
   }
   const auto second = channel.consume().take(1).try_for_each_borrowed(
@@ -60,14 +60,21 @@ int main() {
       });
   if (second.status != fluent::drain_status::completed ||
       second.releases != 1) {
-    std::fputs("consumer-fluent: reuse failed\n", stderr);
+    (void)std::fputs("consumer-fluent: reuse failed\n", stderr);
     return 4;
   }
 
   if (fluent::channel::remove(name) != mpmc::shm::status::ok) {
-    std::fputs("consumer-fluent: remove failed\n", stderr);
+    (void)std::fputs("consumer-fluent: remove failed\n", stderr);
     return 5;
   }
   std::puts("consumer-fluent: ok");
   return 0;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "consumer-fluent: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "consumer-fluent: uncaught unknown exception\n");
+  return 1;
 }

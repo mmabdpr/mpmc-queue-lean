@@ -876,7 +876,7 @@ int main(void) {
   test_allocation_rollback();
   test_abi_gate();
   if (failures != 0) {
-    fprintf(stderr, "%d shm core failure(s)\n", failures);
+    (void)fprintf(stderr, "%d shm core failure(s)\n", failures);
     return 1;
   }
   puts("shm_core: ok");

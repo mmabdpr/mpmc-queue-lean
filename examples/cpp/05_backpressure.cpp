@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
@@ -49,12 +50,20 @@ static_assert(sizeof(event) <= kSlotSize, "event must fit one slot");
 
 int failures = 0;
 
+/* A failed diagnostic write would hide the failure itself; stop instead. */
+void require_write(int result) {
+  if (result < 0) {
+    std::abort();
+  }
+}
+
 #define CHECK(cond)                                                            \
   do {                                                                         \
     if (!(cond)) {                                                             \
       if (failures < 10) {                                                     \
-        std::fprintf(stderr, "05_backpressure: FAIL %s:%d: %s\n", __FILE__,    \
-                     __LINE__, #cond);                                         \
+        require_write(std::fprintf(stderr,                                     \
+                                   "05_backpressure: FAIL %s:%d: %s\n",        \
+                                   __FILE__, __LINE__, #cond));                \
       }                                                                        \
       ++failures;                                                              \
     }                                                                          \
@@ -77,7 +86,7 @@ event make_event(std::uint32_t sequence) {
 
 bool matches(const event &value, std::uint32_t sequence) {
   if (value.sequence != sequence || value.tag != kTag) {
-    std::fprintf(
+    (void)std::fprintf(
         stderr, "05_backpressure: event %u has header sequence=%u tag=0x%08x\n",
         static_cast<unsigned>(sequence), static_cast<unsigned>(value.sequence),
         static_cast<unsigned>(value.tag));
@@ -85,7 +94,7 @@ bool matches(const event &value, std::uint32_t sequence) {
   }
   for (std::size_t i = 0; i < sizeof(value.payload); ++i) {
     if (value.payload[i] != payload_byte(sequence, i)) {
-      std::fprintf(
+      (void)std::fprintf(
           stderr, "05_backpressure: event %u payload mismatch at byte %llu\n",
           static_cast<unsigned>(sequence), static_cast<unsigned long long>(i));
       return false;
@@ -115,12 +124,12 @@ struct name_guard {
 
 } // namespace
 
-int main() {
+int main() try {
   std::string name;
   try {
     name = make_name();
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "05_backpressure: %s\n", e.what());
+    (void)std::fprintf(stderr, "05_backpressure: %s\n", e.what());
     return 1;
   }
 
@@ -137,9 +146,9 @@ int main() {
         const mpmc::shm::status status =
             channel.try_send(&value, sizeof(value));
         if (status != mpmc::shm::status::ok) {
-          std::fprintf(stderr, "05_backpressure: fill send %u failed: %s\n",
-                       static_cast<unsigned>(sequence),
-                       mpmc::shm::strerror(status));
+          (void)std::fprintf(
+              stderr, "05_backpressure: fill send %u failed: %s\n",
+              static_cast<unsigned>(sequence), mpmc::shm::strerror(status));
           return 1;
         }
       }
@@ -150,10 +159,11 @@ int main() {
           channel.try_send(&overflow, sizeof(overflow));
       CHECK(overflow_status == mpmc::shm::status::no_buffer);
       if (overflow_status != mpmc::shm::status::no_buffer) {
-        std::fprintf(stderr,
-                     "05_backpressure: full try_send returned %s, expected "
-                     "no_buffer\n",
-                     mpmc::shm::strerror(overflow_status));
+        (void)std::fprintf(
+            stderr,
+            "05_backpressure: full try_send returned %s, expected "
+            "no_buffer\n",
+            mpmc::shm::strerror(overflow_status));
       }
 
       // send_with must reject before running the callback; no reservation is
@@ -199,16 +209,23 @@ int main() {
     const mpmc::shm::status leftover = mpmc::shm::channel::remove(name);
     CHECK(leftover == mpmc::shm::status::not_found);
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "05_backpressure: %s\n", e.what());
+    (void)std::fprintf(stderr, "05_backpressure: %s\n", e.what());
     return 1;
   }
 
   if (failures != 0) {
-    std::fprintf(stderr, "05_backpressure: %d failure(s)\n", failures);
+    (void)std::fprintf(stderr, "05_backpressure: %d failure(s)\n", failures);
     return 1;
   }
 
   std::puts("05_backpressure: ok (full rejection, ordered drain, retired "
             "channel removed)");
   return 0;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "05_backpressure: uncaught exception: %s\n",
+                     e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "05_backpressure: uncaught unknown exception\n");
+  return 1;
 }

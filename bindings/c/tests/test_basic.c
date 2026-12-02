@@ -255,7 +255,7 @@ int main(void) {
   test_exhaustion();
   test_invalid();
   if (failures != 0) {
-    fprintf(stderr, "%d failure(s)\n", failures);
+    (void)fprintf(stderr, "%d failure(s)\n", failures);
     return 1;
   }
   puts("basic: ok");

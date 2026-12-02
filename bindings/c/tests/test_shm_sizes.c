@@ -69,7 +69,8 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
   if (ch == NULL) {
-    fprintf(stderr, "child: connect failed: %s\n", mpmc_shm_strerror(err));
+    (void)fprintf(stderr, "child: connect failed: %s\n",
+                  mpmc_shm_strerror(err));
     return 1;
   }
   uint8_t ready = 1;
@@ -89,13 +90,13 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         break;
       }
       if (status != MPMC_SHM_EMPTY) {
-        fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
-                mpmc_shm_strerror(status));
+        (void)fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
+                      mpmc_shm_strerror(status));
         mpmc_shm_close(ch);
         return 1;
       }
       if (++spins > 50000000ul) {
-        fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
+        (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
         mpmc_shm_close(ch);
         return 1;
       }
@@ -103,12 +104,12 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     }
     if (msg.len != cfg->slot_size ||
         !check_payload(msg.data, cfg->slot_size, i)) {
-      fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
+      (void)fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
       mpmc_shm_close(ch);
       return 1;
     }
     if (mpmc_shm_release(ch, &msg) != MPMC_SHM_OK) {
-      fprintf(stderr, "child: release %" PRIu64 " failed\n", i);
+      (void)fprintf(stderr, "child: release %" PRIu64 " failed\n", i);
       mpmc_shm_close(ch);
       return 1;
     }
@@ -118,7 +119,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
     if (mpmc_shm_try_recv(ch, &msg) != MPMC_SHM_EMPTY) {
-      fprintf(stderr, "child: unexpected extra message\n");
+      (void)fprintf(stderr, "child: unexpected extra message\n");
       mpmc_shm_close(ch);
       return 1;
     }
@@ -137,8 +138,8 @@ static int parent_produce(mpmc_shm *ch, uint8_t *buffer, uint64_t slot_size,
         break;
       }
       if (status != MPMC_SHM_NO_BUFFER) {
-        fprintf(stderr, "parent: send %" PRIu64 " failed: %s\n", i,
-                mpmc_shm_strerror(status));
+        (void)fprintf(stderr, "parent: send %" PRIu64 " failed: %s\n", i,
+                      mpmc_shm_strerror(status));
         return 1;
       }
       sched_yield();
@@ -157,8 +158,8 @@ static void run_case(const size_case *test) {
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   CHECK(parent != NULL);
   if (parent == NULL) {
-    fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n", test->slot_size,
-            mpmc_shm_strerror(err));
+    (void)fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n",
+                  test->slot_size, mpmc_shm_strerror(err));
     return;
   }
   uint8_t *buffer = (uint8_t *)malloc((size_t)test->slot_size);
@@ -222,7 +223,7 @@ int main(void) {
     run_case(&cases[i]);
   }
   if (failures != 0) {
-    fprintf(stderr, "%d shm size failure(s)\n", failures);
+    (void)fprintf(stderr, "%d shm size failure(s)\n", failures);
     return 1;
   }
   puts("shm_sizes: ok");

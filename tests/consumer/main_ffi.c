@@ -24,12 +24,12 @@ extern bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 int main(void) {
   mpmc_queue *q = mpmc_create(8);
   if (q == NULL) {
-    fputs("consumer-ffi: create failed\n", stderr);
+    (void)fputs("consumer-ffi: create failed\n", stderr);
     return 1;
   }
   for (uint64_t i = 0; i < 8; ++i) {
     if (!mpmc_push(q, i)) {
-      fputs("consumer-ffi: push failed\n", stderr);
+      (void)fputs("consumer-ffi: push failed\n", stderr);
       mpmc_destroy(q);
       return 2;
     }
@@ -37,7 +37,7 @@ int main(void) {
   for (uint64_t i = 0; i < 8; ++i) {
     uint64_t value = 0;
     if (!mpmc_pop(q, &value) || value != i) {
-      fputs("consumer-ffi: pop mismatch\n", stderr);
+      (void)fputs("consumer-ffi: pop mismatch\n", stderr);
       mpmc_destroy(q);
       return 3;
     }
