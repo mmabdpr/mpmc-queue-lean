@@ -8,8 +8,20 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+  - package-ecosystem: github-actions
+    directory: /.github/actions/install-bazelisk
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /bindings/rust
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: cargo
+    directory: /examples/rust
     schedule:
       interval: weekly
     cooldown:
@@ -22,6 +34,12 @@ updates:
       default-days: 7
   - package-ecosystem: cargo
     directory: /bench/large_compare/iceoryx2
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: npm
+    directory: /tools/quality
     schedule:
       interval: weekly
     cooldown:

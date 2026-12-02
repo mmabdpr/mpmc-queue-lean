@@ -41,7 +41,7 @@ architecture-specific changes through that lane or a matching host.
 | Actions | actionlint, zizmor | Workflows and composite actions; offline |
 | YAML | yamllint | Syntax, duplicate keys, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
-| Markdown | markdownlint-cli2 | Structural rules only |
+| Markdown | markdownlint-cli2 | Default rules with four style exclusions |
 | Links | Lychee | Offline, tracked Markdown |
 | Text | typos | Repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
@@ -157,9 +157,15 @@ their native Bazel actions. The x86_64 lane still parses the arm64-only
 `bindings/c/tests/test_lse_gate.c` through the explicit
 `MPMC_TEST_LSE_UNAVAILABLE` profile.
 
-Compiler, architecture, and macOS-only branches remain covered by the
-existing C/C++ matrix; clang-tidy does not prove concurrency or memory-ordering
-properties. `tools/clang_tidy.py` covers Bazel compile actions plus explicit
+Compiler and architecture branches remain covered by the existing C/C++
+matrix; clang-tidy does not prove concurrency or memory-ordering properties.
+clang-tidy analyzes only the default Bazel configuration: it does not build
+`-c opt`/`NDEBUG`, the strict-warning define, or sanitizer configurations, so
+those preprocessor paths are not checked. It also does not analyze
+`__APPLE__`-only branches; the macOS CI lane compiles and tests them. The
+profile is validated against LLVM/clang-tidy 18 in CI; a pin bump may introduce
+new checks that need review.
+`tools/clang_tidy.py` covers Bazel compile actions plus explicit
 profiles for the installed consumers and comparison benchmarks. CBMC harnesses
 are checked by `tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's
 nondeterministic input model. The historical `bench/compare.cpp` requires an
@@ -193,8 +199,11 @@ These checks are deliberately not quality gates:
 - REUSE or per-file licence-header linting.
 - Commit-message linting.
 - Online external-link checking; Lychee runs offline against tracked Markdown.
-- Lean formatting and Markdown formatting; Markdown linting is structural and
-  does not reformat prose.
+- clang-tidy over non-default Bazel configurations (`-c opt`/`NDEBUG`,
+  strict-warning, and sanitizer builds) and `__APPLE__`-only branches; the
+  macOS CI lane compiles and tests those branches.
+- Lean formatting and Markdown formatting; Markdown linting checks structure
+  and does not reformat prose.
 
 ## Documented exceptions
 
@@ -212,8 +221,8 @@ channel, ABI, or proof.
   `RUNNER_TEMP`.
 - `editorconfig-checker` disables its indentation-size rule; the language
   formatters own indentation.
-- Markdown linting is an explicit structural allowlist; prose reflow and table
-  alignment are not required.
+- Markdown linting enables all rules except line length, inline HTML,
+  first-line heading, and table column style.
 - C# keeps only the `NoWarn` entries that the recommended SDK profile cannot
   satisfy without changing the public API or a test fixture.
 

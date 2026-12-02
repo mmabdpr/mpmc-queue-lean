@@ -648,7 +648,7 @@ Lean proves properties of the executable model in `Mpmc/`.
 | CBMC: `mpmc_queue_bytes` and `mpmc_shm_compute_layout` | Checks the arithmetic over the full 64-bit input domain, subject to CBMC's C semantics and solver. |
 | CBMC: production public-name validator `mpmc_shm_validate_name` | Checks the full public-name length domain. |
 | CBMC: `mpmc_init_in_place` and one generated-kernel FIFO schedule | Checks capacity 2 within explicit unwind bounds. `MPMC_CBMC` models the platform probe and atomic hooks as SC contracts; it does not verify the shipped atomics. |
-| Weak-memory verifier | No result for the printed kernel's 16-byte CAS: GenMC 0.20 does not model the pair operation as mixed-size accesses. |
+| Weak-memory verifier | No result for the printed kernel's 16-byte CAS: GenMC 0.20 incorrectly models the pair operation as mixed-size accesses. |
 
 The source-level checks trust CBMC's C semantics and solver. POSIX lifecycle, compiler/assembler, CPU memory model, and CLR
 are outside that boundary.

@@ -171,7 +171,7 @@ and NATS are broker baselines: Redis is about 0.26-0.28 GiB/s and NATS about
 2.4-3.0 GiB/s. Four independent streams exercise aggregate scaling, not
 competing consumers; the 4P4C pilot remains separate and is not implemented.
 
-### 4 GiB and 8 GiB
+### 4 GiB and 8 GiB results
 
 Manual stress rows, 4 MiB chunks, 1P1C, `--prezero`, 3 measured repetitions and
 no warmup. Both tracks tested all four adapters. The whole object is never

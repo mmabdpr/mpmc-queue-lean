@@ -1,18 +1,13 @@
 {
-  // Structural Markdown checks only.  Prose reflow, table alignment, HTML bans,
-  // and line-length policy are deliberately left to the docs review.
+  // Enable every rule and exclude only deliberate style choices: line length
+  // (MD013), inline HTML (MD033), first-line heading (MD041), and table column
+  // style (MD060) are left to the docs review rather than machine-checked.
   "config": {
-    "default": false,
-    "MD001": true,
-    "MD022": true,
-    "MD031": true,
-    "MD032": true,
-    "MD040": true,
-    "MD047": true,
-    "MD052": true,
-    "MD053": true,
-    "MD056": true,
-    "MD058": true
+    "default": true,
+    "MD013": false,
+    "MD033": false,
+    "MD041": false,
+    "MD060": false
   },
   "globs": ["**/*.md"],
   "ignores": [

@@ -550,11 +550,12 @@ int worker_ping(const options &opts) {
           opts.payload == 0 ||
           (producer == 1 && received_sequence == base_sequence + i);
       if (result != recv_result::ok || !header_ok) {
-        std::fprintf(
-            stderr, "shm_bench: ack mismatch at %llu (got %llu)\n",
-            // NOLINTNEXTLINE(bugprone-misplaced-widening-cast): %llu format
-            static_cast<unsigned long long>(base_sequence + i),
-            static_cast<unsigned long long>(received_sequence));
+        const unsigned long long expected =
+            static_cast<unsigned long long>(base_sequence + i);
+        const unsigned long long got =
+            static_cast<unsigned long long>(received_sequence);
+        std::fprintf(stderr, "shm_bench: ack mismatch at %llu (got %llu)\n",
+                     expected, got);
         failed = true;
         break;
       }

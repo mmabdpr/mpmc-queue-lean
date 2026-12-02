@@ -54,10 +54,11 @@ int main() {
       const bool pushed = jobs.push(kFirstJob + i);
       CHECK(pushed);
       if (!pushed) {
+        const unsigned long long job_id =
+            static_cast<unsigned long long>(kFirstJob + i);
         std::fprintf(
             stderr, "01_job_queue: push rejected before capacity at job %llu\n",
-            // NOLINTNEXTLINE(bugprone-misplaced-widening-cast): %llu format
-            static_cast<unsigned long long>(kFirstJob + i));
+            job_id);
         return 1;
       }
     }

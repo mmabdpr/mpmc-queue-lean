@@ -15,7 +15,7 @@ shared-memory protocol, its proofs, and its trusted computing base remain the on
 
 ## Goals and non-goals
 
-**Goals**
+### Goals
 
 - Safe, idiomatic C# (`Span<byte>`, `scoped` callbacks, `Try` methods, `IDisposable`, `SafeHandle`,
   nullable references, source-generated `LibraryImport`): callers never write `unsafe`, use
@@ -26,7 +26,7 @@ shared-memory protocol, its proofs, and its trusted computing base remain the on
 - Correct concurrent disposal and use-after-dispose behavior.
 - Native assets built from the repository's own Bazel target; no copied kernel sources.
 
-**Non-goals**
+### Non-goals
 
 - Replacing the Lean proof, proving the C# runtime, P/Invoke marshalling, or the native
   shared-memory protocol, or providing a managed replacement for the C queue or protocol.

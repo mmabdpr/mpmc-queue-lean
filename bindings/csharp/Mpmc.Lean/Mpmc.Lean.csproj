@@ -23,11 +23,6 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>mpmc;queue;lockfree;shared-memory;ipc</PackageTags>
     <PackageReleaseNotes>Initial C# binding for the mpmc-lean queue and shared-memory channel.</PackageReleaseNotes>
-    <!-- IL3000: Assembly.Location is only a best-effort fallback for locating
-         the native asset next to the managed assembly. It is empty in
-         single-file/AOT publishes, and the code treats an empty value by
-         skipping that fallback, so the warning is a false positive here. -->
-    <NoWarn>$(NoWarn);IL3000</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
