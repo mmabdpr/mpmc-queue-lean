@@ -93,12 +93,21 @@ public sealed class ShmChannel : IDisposable
         if (disposed)
         {
             _handle.ReleaseRef();
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
         }
     }
 
-    private void ThrowIfDisposed() =>
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+    [SuppressMessage(
+        "Design",
+        "CA1513:Use ObjectDisposedException throw helper",
+        Justification = "The public API contract requires ObjectName to be the short type name; ThrowIf(condition, this) reports the full type name.")]
+    private void ThrowIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(ShmChannel));
+        }
+    }
 
     internal void ReleaseRef() => _handle.ReleaseRef();
 

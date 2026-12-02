@@ -113,7 +113,11 @@ public sealed class QueueTests
         var queue = new MpmcQueue(2);
         queue.Dispose();
         queue.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
-        Assert.Throws<ObjectDisposedException>(() => queue.TryPop(out _));
+        ObjectDisposedException? pushFailure =
+            Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
+        Assert.AreEqual("MpmcQueue", pushFailure?.ObjectName);
+        ObjectDisposedException? popFailure =
+            Assert.Throws<ObjectDisposedException>(() => queue.TryPop(out _));
+        Assert.AreEqual("MpmcQueue", popFailure?.ObjectName);
     }
 }

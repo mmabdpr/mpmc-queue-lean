@@ -7,6 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
+using System.Diagnostics.CodeAnalysis;
 using Mpmc.Lean.Interop;
 
 namespace Mpmc.Lean;
@@ -551,10 +552,17 @@ public sealed class ReservationSession : IDisposable
         Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1513:Use ObjectDisposedException throw helper",
+        Justification = "The public API contract requires ObjectName to be the short type name; ThrowIf(condition, this) reports the full type name.")]
     private void ThrowForState()
     {
         int state = SessionWord.State(Volatile.Read(ref _word));
-        ObjectDisposedException.ThrowIf(state == SessionWord.Disposed, this);
+        if (state == SessionWord.Disposed)
+        {
+            throw new ObjectDisposedException(nameof(ReservationSession));
+        }
         throw new InvalidOperationException($"reservation session is in state {state}");
     }
 
@@ -946,10 +954,17 @@ public sealed class ReceiveSession : IDisposable
         Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1513:Use ObjectDisposedException throw helper",
+        Justification = "The public API contract requires ObjectName to be the short type name; ThrowIf(condition, this) reports the full type name.")]
     private void ThrowForState()
     {
         int state = SessionWord.State(Volatile.Read(ref _word));
-        ObjectDisposedException.ThrowIf(state == SessionWord.Disposed, this);
+        if (state == SessionWord.Disposed)
+        {
+            throw new ObjectDisposedException(nameof(ReceiveSession));
+        }
         throw new InvalidOperationException($"receive session is in state {state}");
     }
 

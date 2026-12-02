@@ -7,6 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Win32.SafeHandles;
 
 namespace Mpmc.Lean.Interop;
@@ -21,13 +22,20 @@ internal sealed class QueueHandle : SafeHandleZeroOrMinusOneIsInvalid
 
     internal nint Raw => handle;
 
+    [SuppressMessage(
+        "Design",
+        "CA1513:Use ObjectDisposedException throw helper",
+        Justification = "The internal lease contract keeps the historical 'mpmc handle' payload instead of the handle type name.")]
     internal void AddRef()
     {
         // Throws ObjectDisposedException once Dispose has started; on success
         // the CLR defers ReleaseHandle until the matching ReleaseRef.
         bool success = false;
         DangerousAddRef(ref success);
-        ObjectDisposedException.ThrowIf(!success, this);
+        if (!success)
+        {
+            throw new ObjectDisposedException("mpmc handle");
+        }
     }
 
     internal void ReleaseRef() => DangerousRelease();
@@ -49,13 +57,20 @@ internal sealed class ShmHandle : SafeHandleZeroOrMinusOneIsInvalid
 
     internal nint Raw => handle;
 
+    [SuppressMessage(
+        "Design",
+        "CA1513:Use ObjectDisposedException throw helper",
+        Justification = "The internal lease contract keeps the historical 'mpmc handle' payload instead of the handle type name.")]
     internal void AddRef()
     {
         // Throws ObjectDisposedException once Dispose has started; on success
         // the CLR defers ReleaseHandle until the matching ReleaseRef.
         bool success = false;
         DangerousAddRef(ref success);
-        ObjectDisposedException.ThrowIf(!success, this);
+        if (!success)
+        {
+            throw new ObjectDisposedException("mpmc handle");
+        }
     }
 
     internal void ReleaseRef() => DangerousRelease();

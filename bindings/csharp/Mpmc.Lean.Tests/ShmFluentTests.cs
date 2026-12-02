@@ -501,8 +501,9 @@ public sealed class ShmFluentTests
         Assert.True(timedOut.IsOk);
         Assert.False(called);
 
-        Assert.Throws<ArgumentOutOfRangeException>(
+        ArgumentOutOfRangeException? timeoutFailure = Assert.Throws<ArgumentOutOfRangeException>(
             () => channel.Consume().WithTimeout(TimeSpan.FromMilliseconds(-1)));
+        Assert.IsNull(timeoutFailure?.ActualValue);
         Assert.Throws<ArgumentOutOfRangeException>(
             () => channel.Consume().Take(1).WithTimeout(TimeSpan.FromTicks(-1)));
 

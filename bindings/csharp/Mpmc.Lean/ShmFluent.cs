@@ -9,6 +9,7 @@
 
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Mpmc.Lean;
@@ -289,9 +290,16 @@ public ref struct ShmConsume
     /// Adds a cooperative timeout measured from the start of the terminal,
     /// not from recipe construction. Negative values are rejected.
     /// </summary>
+    [SuppressMessage(
+        "Design",
+        "CA1512:Use ArgumentOutOfRangeException throw helper",
+        Justification = "The public API contract requires ActualValue to stay null; ThrowIfLessThan populates it with the rejected timeout.")]
     public ShmConsume WithTimeout(TimeSpan timeout)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+        if (timeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout));
+        }
         var next = this;
         next._timeout = timeout;
         return next;

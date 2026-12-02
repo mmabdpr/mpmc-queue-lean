@@ -853,7 +853,9 @@ public sealed class ShmTests
         {
             Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
         }
-        Assert.Throws<ObjectDisposedException>(() => channel.TrySend(payload));
+        ObjectDisposedException? sendFailure =
+            Assert.Throws<ObjectDisposedException>(() => channel.TrySend(payload));
+        Assert.AreEqual("ShmChannel", sendFailure?.ObjectName);
         Assert.Throws<ObjectDisposedException>(() => channel.TryReceive(destination, out _));
     }
 
@@ -867,6 +869,24 @@ public sealed class ShmTests
         Assert.Throws<ObjectDisposedException>(() => reservation.TryReserve());
         using var receiver = channel.CreateReceiveSession();
         Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
+    }
+
+    [Test]
+    public void DisposedSessionsReportTheirPublicTypeName()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options());
+        using var reservation = channel.CreateReservationSession();
+        reservation.Dispose();
+        ObjectDisposedException? reserveFailure =
+            Assert.Throws<ObjectDisposedException>(() => reservation.TryReserve());
+        Assert.AreEqual("ReservationSession", reserveFailure?.ObjectName);
+
+        using var receiver = channel.CreateReceiveSession();
+        receiver.Dispose();
+        ObjectDisposedException? receiveFailure =
+            Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
+        Assert.AreEqual("ReceiveSession", receiveFailure?.ObjectName);
     }
 
     [Test]
