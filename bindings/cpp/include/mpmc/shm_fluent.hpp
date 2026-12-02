@@ -920,6 +920,22 @@ inline status pinned_borrow::release() noexcept {
 
 namespace detail {
 
+/* True when adding a non-negative tick delta to a counted clock time would
+ * leave the representable range.  A non-positive signed time cannot overflow
+ * toward the maximum and is left to the normal addition.  This is the
+ * saturation decision used by timeout(); it is a pure helper so the boundary
+ * cases can be tested without waiting on the clock. */
+template <typename Rep>
+constexpr bool clock_addition_overflows(Rep now_count, Rep max_count,
+                                        Rep delta) noexcept {
+  if constexpr (std::is_signed_v<Rep>) {
+    if (now_count <= 0) {
+      return false;
+    }
+  }
+  return delta > max_count - now_count;
+}
+
 /* Immutable execution plan copied or moved out of a recipe before any user
  * code runs.  A callback can destroy or reassign the recipe; this plan and its
  * state owner stay valid for the whole terminal. */
@@ -1056,13 +1072,20 @@ struct plan {
         static_cast<unsigned_rep>(deadline_count) -
         static_cast<unsigned_rep>(now_count);
     const long double requested_ticks = to_clock_ticks(pause);
-    if (requested_ticks <= 0.0L) {
+    if (std::isnan(requested_ticks) || requested_ticks <= 0.0L) {
       return clock_duration::zero();
     }
-    const unsigned_rep requested = static_cast<unsigned_rep>(
-        std::ceil(requested_ticks));
-    return clock_duration(static_cast<rep>(
-        remaining < requested ? remaining : requested));
+    const unsigned_rep max_rep =
+        static_cast<unsigned_rep>(std::numeric_limits<rep>::max());
+    const bool saturate = !std::isfinite(requested_ticks) ||
+                          requested_ticks >=
+                              static_cast<long double>(max_rep);
+    const unsigned_rep requested =
+        saturate ? max_rep
+                 : static_cast<unsigned_rep>(std::ceil(requested_ticks));
+    const unsigned_rep chosen = remaining < requested ? remaining : requested;
+    return clock_duration(
+        static_cast<rep>(chosen < max_rep ? chosen : max_rep));
   }
 
   bool release_message(mpmc_shm_message &raw, drain_result &result) noexcept {
@@ -1729,14 +1752,8 @@ public:
       return deadline(clock_time::max());
     }
     const rep delta = static_cast<rep>(rounded);
-    if constexpr (std::is_signed_v<rep>) {
-      if (now_count > 0 && delta > max_count - now_count) {
-        return deadline(clock_time::max());
-      }
-    } else {
-      if (delta > max_count - now_count) {
-        return deadline(clock_time::max());
-      }
+    if (detail::clock_addition_overflows(now_count, max_count, delta)) {
+      return deadline(clock_time::max());
     }
     return deadline(now + clock_duration(delta));
   }

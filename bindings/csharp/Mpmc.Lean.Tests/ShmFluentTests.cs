@@ -636,7 +636,13 @@ public sealed class ShmFluentTests
                 .TryForEachDisposition(
                     static (ShmBorrow _) => ShmDisposition.Ack))!;
 
+        /* The failure is fully materialized; restore the production horizon
+         * before assertions so a failed assert cannot leave the shared queue
+         * limits at zero. */
+        channel.TestRestoreLimits();
+
         Assert.AreEqual(ShmStatus.Exhausted, failure.Status);
+        Assert.AreEqual(ShmStatus.Exhausted, failure.CleanupStatus);
         Assert.AreEqual(1, failure.Receives);
         Assert.AreEqual(0, failure.Matches);
         Assert.AreEqual(0, failure.Releases);

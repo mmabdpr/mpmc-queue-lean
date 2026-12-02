@@ -38,9 +38,9 @@ keep-if conditions, counts matches, and releases the slot before returning.
 The transport does not copy a payload. The disposition terminals may instead
 requeue the same token as a new tail publication event; this is a cooperative
 retry, not crash recovery or exactly-once. Cooperative deadlines and
-generation-fenced retirement are additive. The C++ surface has no public
-payload-pointer accessor and is
-contract-based; C# and Rust enforce callback-scoped non-escape in safe code.
+generation-fenced retirement are additive. The C++ fluent surface has no
+public payload-pointer accessor and is contract-based; C# and Rust enforce
+callback-scoped non-escape in safe code.
 C retains the trusted token API. See [the fluent
 design](../design/fluent-api.md) and [cooperative
 disposition](../design/disposition.md).

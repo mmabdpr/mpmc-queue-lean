@@ -1193,6 +1193,28 @@ static void test_disposition_take_requeue_and_timeout() {
   cleanup(name);
 }
 
+static void test_timeout_deadline_saturation_arithmetic() {
+  using rep = std::chrono::steady_clock::duration::rep;
+  constexpr rep max = std::numeric_limits<rep>::max();
+  constexpr rep now = 2048;
+
+  /* Exactly reaching the maximum is representable; one tick more saturates. */
+  CHECK(!fluent::detail::clock_addition_overflows(now, max, max - now));
+  CHECK(fluent::detail::clock_addition_overflows(now, max, max - now + 1));
+  CHECK(fluent::detail::clock_addition_overflows(now, max, max));
+
+  /* 2^63 - 1024 is the tick count just below the positive INT64 boundary
+   * when long double is double.  Adding a nonzero `now` to it must not wrap
+   * the time point. */
+  CHECK(fluent::detail::clock_addition_overflows(now, max, max - 1023));
+
+  /* A non-positive signed time cannot overflow toward the maximum. */
+  CHECK(!fluent::detail::clock_addition_overflows(rep{0}, max, max));
+  if constexpr (std::is_signed_v<rep>) {
+    CHECK(!fluent::detail::clock_addition_overflows(-rep{1}, max, max));
+  }
+}
+
 static void test_disposition_exception_cleanup() {
   const std::string name = make_name("disposition-throw");
   {
@@ -2235,6 +2257,8 @@ int main() {
   run_test("disposition_requeue_order", test_disposition_requeue_order);
   run_test("disposition_take_requeue_and_timeout",
            test_disposition_take_requeue_and_timeout);
+  run_test("timeout_deadline_saturation_arithmetic",
+           test_timeout_deadline_saturation_arithmetic);
   run_test("disposition_exception_cleanup",
            test_disposition_exception_cleanup);
   run_test("disposition_invalid_enum_cleanup",
