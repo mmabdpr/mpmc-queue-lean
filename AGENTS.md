@@ -36,8 +36,8 @@ squashed before integration.
 - Do not move, delete, or rewrite a published release tag.
 - Do not force-push a shared branch unless the repository owner explicitly
   approves a history correction.
-- A release is tagged only after the exact `main` commit has passed CI and the
-  release checks. Do not tag a development branch.
+- A release is tagged only after the exact `main` commit has passed `CI`,
+  `macOS CI`, `Quality`, and `CodeQL`. Do not tag a development branch.
 - Keep `main` linear and small. One integrated change should normally appear
   as one commit.
 

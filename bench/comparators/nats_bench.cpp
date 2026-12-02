@@ -925,7 +925,8 @@ options parse(int argc, char **argv, bool *orchestrator) {
       std::printf("usage: nats_bench --port N [--producers N] [--consumers N] "
                   "[--payload N] [--count N] [--window N] [--batch N] "
                   "[--reps N] [--json FILE]\n");
-      return opts;
+      /* Help is a terminal action: do not let `main` start a benchmark. */
+      std::exit(0);
     } else {
       die("unknown argument %s", argument.c_str());
     }

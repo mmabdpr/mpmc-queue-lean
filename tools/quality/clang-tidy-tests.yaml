@@ -22,7 +22,9 @@ Checks:
   # linkage where a caller needs them.
   - "-misc-use-*"
 
-  # CLI and benchmark diagnostics: argv-driven inputs are range-checked before
-  # use, fixed trace/benchmark grammars are parsed with checked `sscanf`, and
-  # `getenv` runs once in single-threaded setup before any worker exists.
+  # Single-threaded child-profile fixtures: the profile covers all test,
+  # benchmark, example, and installed-consumer sources, which have no worker
+  # threads and run `getenv` once as test setup.  The same sources range-check
+  # argv-driven inputs before use and parse fixed trace/benchmark grammars with
+  # checked `sscanf`.
   - "-concurrency-mt-unsafe"

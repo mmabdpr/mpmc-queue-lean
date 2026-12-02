@@ -280,7 +280,10 @@ public:
           length > kMaxProtocolBulkBytes) {
         return false;
       }
-      if (length < 0) {
+      if (length < -1) {
+        return false; /* RESP defines only $-1 as a nil bulk string. */
+      }
+      if (length == -1) {
         return true; /* nil */
       }
       if (bulk != nullptr) {
