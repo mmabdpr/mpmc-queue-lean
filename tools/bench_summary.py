@@ -13,7 +13,6 @@ import csv
 import glob
 import json
 import os
-import statistics
 import sys
 
 DELTA = 0.10  # declared in bench/shm/PROTOCOL.md

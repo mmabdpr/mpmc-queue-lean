@@ -366,11 +366,11 @@ def _headers_archive(commit: str, output: Path, prefix: str) -> None:
         for source in ("bindings/c/include", "bindings/cpp/include"):
             _extract_git(commit, source, staging)
             source_root = staging / source
-            for path in source_root.rglob("*"):
-                if path.is_file():
-                    target = include / path.relative_to(source_root)
+            for source_file in source_root.rglob("*"):
+                if source_file.is_file():
+                    target = include / source_file.relative_to(source_root)
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, target)
+                    shutil.copy2(source_file, target)
             shutil.rmtree(staging / "bindings")
         for path in HEADER_PATHS:
             _extract_git(commit, path, staging)

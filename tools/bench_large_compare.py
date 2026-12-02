@@ -39,8 +39,8 @@ import platform
 import re
 import shlex
 import signal
-import stat
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -48,6 +48,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import BinaryIO, TextIO
 
 SIZES = ["64M", "256M", "1G"]
 LARGE_SIZES = ["4G", "8G"]
@@ -406,8 +407,9 @@ def build_iceoryx2(out_dir: Path, no_build: bool = False) -> tuple[Path | None, 
     manifest = "bench/large_compare/iceoryx2/Cargo.toml"
     command = ["cargo", "build", "--release", "--locked", "--manifest-path", manifest]
     binary = Path("bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
+    record: dict[str, object]
     if no_build:
-        record: dict[str, object] = {
+        record = {
             "command": "none (--no-build)",
             "returncode": None,
             "status": "prebuilt" if binary.exists() else "prebuilt binary missing",
@@ -416,7 +418,7 @@ def build_iceoryx2(out_dir: Path, no_build: bool = False) -> tuple[Path | None, 
             return None, record
         record["binary_sha256"] = file_digest(binary)
         return binary.resolve(), record
-    record: dict[str, object] = {
+    record = {
         "command": shlex.join(command),
         "returncode": None,
         "status": "not built",
@@ -646,7 +648,7 @@ def run_row(
         f"--chunk={chunk_bytes}",
         f"--kind={kind}",
         f"--track={track}",
-        f"--reps=1",
+        "--reps=1",
         f"--warmup={warmup}",
         f"--deadline-ms={deadline_ms}",
         f"--jsonl={attempt_jsonl}",
@@ -764,7 +766,7 @@ def run_row(
     return passed
 
 
-def barrier_create(path: Path, count: int) -> tuple[mmap.mmap, object]:
+def barrier_create(path: Path, count: int) -> tuple[mmap.mmap, BinaryIO]:
     """Create a barrier file exclusively; a later join must never reuse it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -825,8 +827,8 @@ def barrier_command(harness: Path, path: Path, count: int, op: str) -> int | Non
 
 def spawn_tracked(
     command: list[str],
-    stdout: object,
-    stderr: object,
+    stdout: TextIO,
+    stderr: TextIO,
     processes: list[subprocess.Popen],
 ) -> subprocess.Popen:
     """Spawn without allowing a signal to leave an unregistered child."""
@@ -1097,7 +1099,7 @@ def run_four_stream_attempt(
     barrier_path = attempt_dir / "barrier.bin"
     mapping, handle = barrier_create(barrier_path, 4)
     processors: list[subprocess.Popen] = []
-    logs: list[object] = []
+    logs: list[TextIO] = []
     jsonls = [attempt_dir / f"stream{index}.jsonl" for index in range(4)]
     for path in jsonls:
         if path.exists():
@@ -1162,7 +1164,10 @@ def run_four_stream_attempt(
                 failure = "a stream aborted before the start barrier"
             else:
                 try:
-                    go_ns = barrier_command(harness, barrier_path, 4, "go")
+                    released_ns = barrier_command(harness, barrier_path, 4, "go")
+                    if released_ns is None:
+                        raise RuntimeError("barrier go did not report a timestamp")
+                    go_ns = released_ns
                     released = True
                 except (OSError, RuntimeError) as error:
                     failure = f"start barrier release failed: {error}"
@@ -1206,9 +1211,9 @@ def run_four_stream_attempt(
                     pass
         finally:
             terminate_group(processors)
-            for log in logs:
+            for log_handle in logs:
                 try:
-                    log.close()
+                    log_handle.close()
                 except OSError:
                     pass
             mapping.close()
@@ -1422,11 +1427,11 @@ def acquire_runner_lock() -> int:
         )
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as error:
         os.close(fd)
         raise SystemExit(
             "another large_compare runner is active; benchmark rows must be serialized"
-        )
+        ) from error
     return fd
 
 
@@ -1496,9 +1501,9 @@ def main() -> int:
     kinds = parse_list(args.kinds)
     tracks = parse_list(args.tracks)
     if args.large:
-        for extra in LARGE_SIZES:
-            if extra not in sizes:
-                sizes.append(extra)
+        for large_size in LARGE_SIZES:
+            if large_size not in sizes:
+                sizes.append(large_size)
         if args.deadline_ms == 120_000:
             args.deadline_ms = 600_000
     for size in sizes:
@@ -1804,4 +1809,5 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except KeyboardInterrupt as error:
         print(f"large_compare runner interrupted: {error}", file=sys.stderr)
-        raise SystemExit(130)
+        # The interrupt is already reported; do not chain a second traceback.
+        raise SystemExit(130) from None

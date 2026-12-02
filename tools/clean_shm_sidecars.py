@@ -35,14 +35,26 @@ import ctypes
 import errno
 import fcntl
 import os
-import platform
 import pwd
 import re
 import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypedDict
 
 KEY_RE = re.compile(r"^m[0-9a-f]+$")
+
+# shm_open(name, flags, mode) from the C library.
+ShmOpen = Callable[[bytes, int, int], int]
+
+
+class SidecarStatus(TypedDict):
+    key: str
+    live: Path
+    lock: Path
+    outcome: str
+    error: str
 
 
 def default_anchor_dir() -> Path:
@@ -62,7 +74,7 @@ def default_anchor_dir() -> Path:
     )
 
 
-def load_shm_open():
+def load_shm_open() -> ShmOpen | None:
     """Return ctypes shm_open, or None if the C library has no symbol."""
     candidates = [None, "librt.so.1", "librt.so", "rt"]
     for candidate in candidates:
@@ -80,7 +92,7 @@ def load_shm_open():
     return None
 
 
-def shm_object_status(shm_open, key: str) -> tuple[str, str]:
+def shm_object_status(shm_open: ShmOpen | None, key: str) -> tuple[str, str]:
     """Return (state, detail); state is 'exists', 'absent', or 'error'."""
     if shm_open is None:
         return "error", "shm_open is not available in the C library"
@@ -135,10 +147,10 @@ def lock_sidecar(path: Path) -> tuple[int | None, str]:
         return None, f"lock {path}: {error}"
 
 
-def inspect_pair(anchor: Path, key: str, shm_open) -> dict:
+def inspect_pair(anchor: Path, key: str, shm_open: ShmOpen) -> SidecarStatus:
     live = anchor / f"{key}.live"
     lock = anchor / f"{key}.lock"
-    result = {
+    result: SidecarStatus = {
         "key": key,
         "live": live,
         "lock": lock,

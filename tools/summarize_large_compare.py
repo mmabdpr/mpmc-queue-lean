@@ -34,6 +34,7 @@ import random
 import statistics
 import sys
 from pathlib import Path
+from typing import TextIO
 
 GIB = 1 << 30
 BOOTSTRAP_SEED = 0x4C434F4D50
@@ -268,6 +269,17 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
     producer_rss = median_or_none([row.get("producer_rss_bytes", 0) for row in passes])
     consumer_rss = median_or_none([row.get("consumer_rss_bytes", 0) for row in passes])
     server_rss = median_or_none([row.get("server_rss_bytes", 0) for row in passes])
+    start_skew_ns = median_or_none([row.get("start_skew_ns", 0) for row in passes])
+    release_to_start_ns = median_or_none(
+        [
+            max(
+                0,
+                int(row.get("started_ns", 0)) - int(row.get("barrier_go_ns", 0)),
+            )
+            for row in passes
+            if row.get("started_ns") and row.get("barrier_go_ns")
+        ]
+    )
     row = {
         "adapter": key[0],
         "family": first.get("family", ""),
@@ -307,43 +319,14 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
         "server_rss_end_mib": (
             server_rss / (1 << 20) if server_rss is not None else None
         ),
-        "start_skew_ms": (
-            median_or_none([row.get("start_skew_ns", 0) for row in passes]) / 1e6
-            if median_or_none([row.get("start_skew_ns", 0) for row in passes])
-            is not None
-            else None
-        ),
+        "start_skew_ms": (start_skew_ns / 1e6 if start_skew_ns is not None else None),
         "max_start_skew_ms": (
             max((row.get("start_skew_ns", 0) for row in passes), default=0) / 1e6
             if passes
             else None
         ),
         "release_to_start_ms": (
-            median_or_none(
-                [
-                    max(
-                        0,
-                        int(row.get("started_ns", 0))
-                        - int(row.get("barrier_go_ns", 0)),
-                    )
-                    for row in passes
-                    if row.get("started_ns") and row.get("barrier_go_ns")
-                ]
-            )
-            / 1e6
-            if median_or_none(
-                [
-                    max(
-                        0,
-                        int(row.get("started_ns", 0))
-                        - int(row.get("barrier_go_ns", 0)),
-                    )
-                    for row in passes
-                    if row.get("started_ns") and row.get("barrier_go_ns")
-                ]
-            )
-            is not None
-            else None
+            release_to_start_ns / 1e6 if release_to_start_ns is not None else None
         ),
         "payload_bound": "N/A",
         "config": key[11],
@@ -674,7 +657,7 @@ FOUR_WARMUP_XOR = 0x5BD1E9955BD1E995
 
 def _int_field(row: dict, field: str) -> int | None:
     value = row.get(field)
-    if isinstance(value, bool):
+    if value is None or isinstance(value, bool):
         return None
     try:
         return int(value)
@@ -873,7 +856,14 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             if any(value is None or value <= 0 for value in starts + finishes):
                 errors.append(f"{label}: component timestamps are invalid")
                 continue
-            if any(finish <= start for start, finish in zip(starts, finishes)):
+            # The check above rejects None, so these filters drop nothing; they
+            # give the comparisons and arithmetic a precise non-optional type.
+            start_values = [value for value in starts if value is not None]
+            finish_values = [value for value in finishes if value is not None]
+            if any(
+                finish <= start
+                for start, finish in zip(start_values, finish_values, strict=True)
+            ):
                 errors.append(f"{label}: component finish is not after start")
                 continue
             for index, component in enumerate(group):
@@ -882,17 +872,15 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                     errors.append(
                         f"{label}: stream {index} completion_ns is not positive"
                     )
-                elif duration != _int_field(component, "finished_ns") - _int_field(
-                    component, "started_ns"
-                ):
+                elif duration != finish_values[index] - start_values[index]:
                     errors.append(
                         f"{label}: stream {index} completion_ns is not "
                         "finished_ns-started_ns"
                     )
-            started = min(starts)
-            finished = max(finishes)
+            started = min(start_values)
+            finished = max(finish_values)
             completion = finished - started
-            skew = max(starts) - min(starts)
+            skew = max(start_values) - min(start_values)
             reported_skew = _int_field(aggregate, "start_skew_ns")
             if reported_skew is not None and reported_skew != skew:
                 errors.append(f"{label}: aggregate start_skew_ns is inconsistent")
@@ -958,6 +946,9 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
         if int(row.get("streams", 1) or 1) != 1:
             row_bytes = row.get("per_stream_bytes", row_bytes)
         row_chunk = row.get("chunk")
+        if row_bytes is None or row_chunk is None:
+            invalid.append((plan, row))
+            continue
         try:
             window = expected_window(int(row_bytes), int(row_chunk))
         except (TypeError, ValueError):
@@ -998,7 +989,7 @@ def write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
             writer.writerow({field: fmt(row.get(field)) for field in fieldnames})
 
 
-def markdown_table(handle, columns: list[str], rows: list[dict]) -> None:
+def markdown_table(handle: TextIO, columns: list[str], rows: list[dict]) -> None:
     handle.write("| " + " | ".join(columns) + " |\n")
     handle.write("|" + "---|" * len(columns) + "\n")
     for row in rows:
