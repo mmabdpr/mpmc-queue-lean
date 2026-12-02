@@ -37,8 +37,9 @@ between its own CAS and enqueue. A reclaimer can die too. A paused process is
 indistinguishable from a dead one asynchronously and may resume with a valid
 borrow; reclaiming its slot lets it resume against different bytes. Neither an
 OS-level residency pin nor the C++ `pin()` retention handle makes reclamation
-safe: both preserve the bytes, but the paused owner remains indistinguishable
-from a dead one. Copy-out would violate the no-copy requirement. A later
+safe: residency only prevents eviction, and `pin()` only retains a loan for a
+live owner; neither establishes ownership or distinguishes a paused owner from
+a dead one. Copy-out would violate the no-copy requirement. A later
 opt-in fault-tolerant mode would need an ownership transition at the queue
 linearization point (or a helpable operation
 record), non-reused owner incarnations, an OS death predicate, and a recovery
