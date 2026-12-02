@@ -25,9 +25,6 @@
 
 import Mpmc.View
 
-set_option linter.unusedVariables false
-set_option linter.unusedSimpArgs false
-
 namespace Mpmc
 
 /-- A concrete cell: a 64-bit marker and a 64-bit payload word. -/
@@ -135,14 +132,14 @@ theorem slotPos_succ_self {R C : Nat} (hC : 0 < C) :
     simp
 
 theorem slotPos_push {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
-    (hw : s.w = s.W) (hocc : s.W - s.R < C) (hC : 0 < C) :
+    (_hw : s.w = s.W) (hocc : s.W - s.R < C) (hC : 0 < C) :
     slotPos s.R (s.W % C) C = s.W := by
   apply (slotPos_unique hC (Nat.mod_lt _ hC)
     (R := s.R) (j := s.W % C) (p := s.W) ?_ ?_ rfl).symm
   · exact h.hR_le_W
   · omega
 
-theorem slotPos_push_full {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
+theorem slotPos_push_full {C limit : Nat} {s : AbsState V} (_h : Inv C limit s)
     (hfull : s.W - s.R = C) (hC : 0 < C) :
     slotPos s.R (s.W % C) C = s.W - C := by
   apply (slotPos_unique hC (Nat.mod_lt _ hC)
@@ -171,8 +168,8 @@ theorem viewCell_push_self {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
   rw [hpos]
   simp
 
-theorem viewCell_push_other {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
-    (hw : s.w = s.W) (hocc : s.W - s.R < C) (hC : 0 < C) (v : V)
+theorem viewCell_push_other {C limit : Nat} {s : AbsState V} (_h : Inv C limit s)
+    (_hw : s.w = s.W) (_hocc : s.W - s.R < C) (_hC : 0 < C) (v : V)
     {j : Nat} (hjC : j < C) (hj : j ≠ s.W % C) :
     viewCell z C (pushState s v) j = viewCell z C s j := by
   have hpos : slotPos s.R j C ≠ s.W := by
@@ -185,7 +182,7 @@ theorem viewCell_push_other {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
   · have hp' : slotPos s.R j C < s.W + 1 := by omega
     simp [hp, hp', hpos]
   · have hp' : ¬ slotPos s.R j C < s.W + 1 := by omega
-    simp [hp, hp', hpos]
+    simp [hp, hp']
 
 theorem viewCell_pop_self {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
     (hC : 0 < C) :
@@ -197,7 +194,7 @@ theorem viewCell_pop_self {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
   have hnot : ¬ s.R + C < s.W := by omega
   simp [hnot]
 
-theorem viewCell_pop_other {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
+theorem viewCell_pop_other {C limit : Nat} {s : AbsState V} (_h : Inv C limit s)
     (hC : 0 < C) {j : Nat} (hjC : j < C) (hj : j ≠ s.R % C) :
     viewCell z C (popState s) j = viewCell z C s j := by
   have hmod := slotPos_mod (R := s.R) (j := j) (C := C) hjC
@@ -246,7 +243,7 @@ theorem helpW_cell {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
 
 /-- At a lagging read hint the slot is either the empty or the full cell
 for `r+C`. -/
-theorem helpR_cell {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
+theorem helpR_cell {C limit : Nat} {s : AbsState V} (_h : Inv C limit s)
     (hR : s.R = s.r + 1) (hC : 0 < C) :
     viewCell z C s (s.r % C) = fullCell (s.r + C) ((s.val (s.r + C)).getD z) ∨
     viewCell z C s (s.r % C) = emptyCell z (s.r + C) := by
@@ -358,19 +355,19 @@ theorem pop_ref {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
     · simp [Mem.setCell, hj, hm.2.2 j hjC]
       exact (viewCell_pop_other h hC hjC hj).symm
 
-theorem helpW_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+theorem helpW_ref {C : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
     Ref z C { s with w := s.w + 1 } { m with w := s.w + 1 } := by
   refine ⟨?_, ?_, ?_⟩
-  · simp [hm.1]
+  · simp
   · simp [hm.2.1]
   · intro j hjC
     simpa [viewCell] using hm.2.2 j hjC
 
-theorem helpR_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+theorem helpR_ref {C : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
     Ref z C { s with r := s.r + 1 } { m with r := s.r + 1 } := by
   refine ⟨?_, ?_, ?_⟩
   · simp [hm.1]
-  · simp [hm.2.1]
+  · simp
   · intro j hjC
     simpa [viewCell] using hm.2.2 j hjC
 

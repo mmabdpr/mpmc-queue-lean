@@ -39,11 +39,6 @@ namespace Mpmc
 open Mpmc.Kernel
 
 set_option maxHeartbeats 1000000
-set_option linter.unusedVariables false
-set_option linter.unusedSimpArgs false
-set_option linter.unusedSectionVars false
-set_option linter.deprecated false
-set_option linter.unnecessarySimpa false
 
 /-! ## `UInt64` arithmetic helpers
 
@@ -755,7 +750,7 @@ theorem push_local_step {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {l
       ⟨rfl, rfl⟩, ?_, hs, Or.inr ⟨rfl, rfl⟩⟩
     refine PushInv.load h m (m / 2) rfl hintEq hintLe hlim slotEq ?_ ?_ ?_ rfl hq63 hfull
     · show st'.regs rMarker = UInt64.ofNat m
-      simp only [st', upd_self]
+      simp only [st']
       exact (UInt64.ofNat_toNat (x := (sh.cells (h % C)).marker)).symm
     · show m < 2 ^ 64
       exact UInt64.toNat_lt _
@@ -1360,7 +1355,7 @@ theorem pop_local_step {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {lo
       ⟨rfl, rfl⟩, ?_, hs, Or.inr ⟨rfl, rfl⟩⟩
     refine PopInv.load h m (m / 2) rfl hintEq hintLe hlim slotEq ?_ ?_ ?_ rfl hq63 ?_
     · show st'.regs rMarker = UInt64.ofNat m
-      simp only [st', st0, regs1, regs2, upd_self]
+      simp only [st', st0, regs1, regs2]
       exact (UInt64.ofNat_toNat (x := (sh.cells (h % C)).marker)).symm
     · show m < 2 ^ 64
       exact UInt64.toNat_lt _
@@ -2039,7 +2034,7 @@ theorem gstep_sim {n C limit k : Nat} {kind : Fin n → Kind} {s : AbsState UInt
             · subst hj
               simpa [ThreadInv, hk, newloc, updLocal] using hinv'
             · have hji : ¬ (j = i) := hj
-              simp only [updLocal, if_neg hji]
+              simp only [updLocal, ite_eq_right hji]
               exact ThreadInv.mono (hg.hlocal j) hmono.1 hmono.2.1 hmono.2.2
         · rw [hg']
           exact hev
@@ -2062,9 +2057,9 @@ theorem gstep_sim {n C limit k : Nat} {kind : Fin n → Kind} {s : AbsState UInt
             rw [hg']
             by_cases hj : j = i
             · subst hj
-              simpa [ThreadInv, hk, newloc, updLocal] using hinv'
+              simp [ThreadInv, hk, newloc, updLocal]
             · have hji : ¬ (j = i) := hj
-              simp only [updLocal, if_neg hji]
+              simp only [updLocal, ite_eq_right hji]
               exact ThreadInv.mono (hg.hlocal j) hmono.1 hmono.2.1 hmono.2.2
         · rw [hg']
           exact hev
@@ -2087,18 +2082,18 @@ theorem gstep_sim {n C limit k : Nat} {kind : Fin n → Kind} {s : AbsState UInt
             rw [hg']
             by_cases hj : j = i
             · subst hj
-              simpa [ThreadInv, hk, newloc, updLocal] using hinv'
+              simp [ThreadInv, hk, newloc, updLocal]
             · have hji : ¬ (j = i) := hj
-              simp only [updLocal, if_neg hji]
+              simp only [updLocal, ite_eq_right hji]
               exact ThreadInv.mono (hg.hlocal j) hmono.1 hmono.2.1 hmono.2.2
         · rw [hg']
           exact hev
     | returned v =>
       have hs := hstep
-      simp only [GStep, hk, hp] at hs
+      simp only [GStep, hp] at hs
     | trapped =>
       have hs := hstep
-      simp only [GStep, hk, hp] at hs
+      simp only [GStep, hp] at hs
   | pop =>
     cases hp : (g.locals i).phase with
     | running pc oi =>
@@ -2128,7 +2123,7 @@ theorem gstep_sim {n C limit k : Nat} {kind : Fin n → Kind} {s : AbsState UInt
             · subst hj
               simpa [ThreadInv, hk, newloc, updLocal] using hinv'
             · have hji : ¬ (j = i) := hj
-              simp only [updLocal, if_neg hji]
+              simp only [updLocal, ite_eq_right hji]
               exact ThreadInv.mono (hg.hlocal j) hmono.1 hmono.2.1 hmono.2.2
         · rw [hg']
           exact hev
@@ -2151,9 +2146,9 @@ theorem gstep_sim {n C limit k : Nat} {kind : Fin n → Kind} {s : AbsState UInt
             rw [hg']
             by_cases hj : j = i
             · subst hj
-              simpa [ThreadInv, hk, newloc, updLocal] using hinv'
+              simp [ThreadInv, hk, newloc, updLocal]
             · have hji : ¬ (j = i) := hj
-              simp only [updLocal, if_neg hji]
+              simp only [updLocal, ite_eq_right hji]
               exact ThreadInv.mono (hg.hlocal j) hmono.1 hmono.2.1 hmono.2.2
         · rw [hg']
           exact hev
@@ -2176,18 +2171,18 @@ theorem gstep_sim {n C limit k : Nat} {kind : Fin n → Kind} {s : AbsState UInt
             rw [hg']
             by_cases hj : j = i
             · subst hj
-              simpa [ThreadInv, hk, newloc, updLocal] using hinv'
+              simp [ThreadInv, hk, newloc, updLocal]
             · have hji : ¬ (j = i) := hj
-              simp only [updLocal, if_neg hji]
+              simp only [updLocal, ite_eq_right hji]
               exact ThreadInv.mono (hg.hlocal j) hmono.1 hmono.2.1 hmono.2.2
         · rw [hg']
           exact hev
     | returned v =>
       have hs := hstep
-      simp only [GStep, hk, hp] at hs
+      simp only [GStep, hp] at hs
     | trapped =>
       have hs := hstep
-      simp only [GStep, hk, hp] at hs
+      simp only [GStep, hp] at hs
 
 /-! ## The retry fallback blocks are unreachable
 
