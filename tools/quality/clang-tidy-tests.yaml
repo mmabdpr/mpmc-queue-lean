@@ -1,0 +1,28 @@
+---
+# Child profile for test, benchmark, example, and installed-consumer sources.
+# It inherits the repository-root `.clang-tidy`, so production checks stay
+# enabled except for the deliberate fixture and CLI patterns below.  Keep this
+# list scoped to diagnostics that those sources intentionally produce.
+InheritParentConfig: true
+Checks:
+  # Test fixtures and harnesses: CHECK records a failure without aborting, C
+  # fixtures rely on the C definition of pointer conversions, and callbacks
+  # must keep their fixed signatures.  The harnesses also ignore `snprintf`
+  # and diagnostic I/O returns while still validating their inputs.
+  - "-bugprone-exception-escape"
+  - "-bugprone-multi-level-implicit-pointer-conversion"
+  - "-bugprone-unchecked-optional-access"
+  - "-cert-dcl50-cpp"
+  - "-cert-err33-c"
+  - "-cert-err34-c"
+  - "-misc-const-correctness"
+  - "-misc-unused-parameters"
+  # `misc-use-anonymous-namespace` on LLVM 18; renamed
+  # `misc-use-internal-linkage` later.  Test and ABI helpers keep external
+  # linkage where a caller needs them.
+  - "-misc-use-*"
+
+  # CLI and benchmark diagnostics: argv-driven inputs are range-checked before
+  # use, fixed trace/benchmark grammars are parsed with checked `sscanf`, and
+  # `getenv` runs once in single-threaded setup before any worker exists.
+  - "-concurrency-mt-unsafe"

@@ -117,8 +117,10 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedAlloc): overflow checked
   uint64_t *payload = (uint64_t *)calloc((size_t)total, sizeof(uint64_t));
   _Atomic uint32_t *counts =
+      // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedAlloc): bounded above
       (_Atomic uint32_t *)calloc((size_t)total, sizeof(*counts));
   pthread_t *workers = (pthread_t *)calloc((size_t)threads, sizeof(pthread_t));
   worker_arg *args = (worker_arg *)calloc((size_t)threads, sizeof(worker_arg));

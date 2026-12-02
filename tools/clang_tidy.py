@@ -2,9 +2,11 @@
 """Run clang-tidy on every first-party Bazel C/C++ compile action.
 
 Bazel's own action arguments are used, so target-local defines, include paths,
-language standards, and architecture flags match the real build.  The tool
-never writes a repository compile database and ignores generated/external
-translation units.
+language standards, and architecture flags match the real build.  Production
+sources use the strict root `.clang-tidy`; test, benchmark, example, and
+installed-consumer sources use a child profile that inherits it and relaxes the
+checks those sources deliberately trip.  The tool never writes a repository
+compile database and ignores generated/external translation units.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+ROOT_CONFIG = ROOT / ".clang-tidy"
+CHILD_CONFIG = ROOT / "tools/quality/clang-tidy-tests.yaml"
 PREFIXES = (
     "bindings/",
     "examples/",
@@ -26,7 +30,19 @@ PREFIXES = (
     "verification/",
     "tests/consumer/",
 )
+CHILD_PREFIXES = (
+    "bindings/c/tests/",
+    "bindings/cpp/tests/",
+    "bench/",
+    "examples/",
+    "tests/consumer/",
+)
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
+CONFIG_DIAGNOSTICS = (
+    "unknown check",
+    "invalid configuration",
+    "config-file",
+)
 
 # Files that are not Bazel compile actions but are part of the first-party
 # tree.  The flags mirror the consumer/harness build documented in the file or
@@ -87,6 +103,39 @@ EXCLUDED = {
 class TranslationUnit:
     source: str
     flags: tuple[str, ...]
+
+
+def config_for(source: str) -> Path:
+    """Return the profile config for a first-party source path."""
+    return CHILD_CONFIG if source.startswith(CHILD_PREFIXES) else ROOT_CONFIG
+
+
+def relative(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def verify_config(tidy: str, config: Path) -> None:
+    """Validate one config with the selected clang-tidy binary.
+
+    The child config inherits the root profile, and clang-tidy resolves that
+    inheritance from the analyzed path, so run from the repository root.  Any
+    warning, error, or nonzero status is a configuration failure.
+    """
+    result = subprocess.run(
+        [tidy, "--verify-config", f"--config-file={config}"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = (result.stdout + result.stderr).strip()
+    if result.returncode != 0 or result.stderr.strip():
+        raise SystemExit(
+            f"clang-tidy: invalid configuration {relative(config)}:\n{output}"
+        )
 
 
 def run_bazel(arguments: list[str]) -> str:
@@ -171,13 +220,13 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
             continue
         units[(source, profile)] = TranslationUnit(source, profile)
 
-    tracked = subprocess.run(
-        ["git", "ls-files", "*.c", "*.cpp", "*.cc", "*.cxx"],
+    tracked_result = subprocess.run(
+        ["git", "ls-files", "-z", "--", "*.c", "*.cpp", "*.cc", "*.cxx"],
         cwd=ROOT,
         check=True,
         capture_output=True,
-        text=True,
-    ).stdout.split()
+    )
+    tracked = [entry.decode() for entry in tracked_result.stdout.split(b"\0") if entry]
     # Archive extraction on some hosts creates AppleDouble sidecars (`._name`)
     # that are not tracked source.  Ignore them in the coverage audit.
     tracked = [source for source in tracked if not Path(source).name.startswith("._")]
@@ -257,14 +306,25 @@ def run_tidy(
     tidy: str, execution_root: Path, unit: TranslationUnit
 ) -> tuple[TranslationUnit, int, str]:
     result = subprocess.run(
-        [tidy, unit.source, "--", *localize_flags(unit.flags, execution_root)],
+        [
+            tidy,
+            f"--config-file={config_for(unit.source)}",
+            unit.source,
+            "--",
+            *localize_flags(unit.flags, execution_root),
+        ],
         cwd=ROOT,
         check=False,
         capture_output=True,
         text=True,
     )
     output = result.stdout + result.stderr
-    return unit, result.returncode, output
+    returncode = result.returncode
+    # A successful TU may still print suppressed-diagnostic statistics.  Any
+    # configuration diagnostic, however, must fail rather than be discarded.
+    if returncode == 0 and any(marker in output for marker in CONFIG_DIAGNOSTICS):
+        returncode = 1
+    return unit, returncode, output
 
 
 def main() -> int:
@@ -281,6 +341,10 @@ def main() -> int:
         help="clang-tidy binary",
     )
     args = parser.parse_args()
+
+    for config in (ROOT_CONFIG, CHILD_CONFIG):
+        verify_config(args.tidy, config)
+        print(f"clang-tidy: configuration {relative(config)} is valid")
 
     execution_root = Path(run_bazel(["info", "execution_root"]).strip())
     units = compile_actions(execution_root)

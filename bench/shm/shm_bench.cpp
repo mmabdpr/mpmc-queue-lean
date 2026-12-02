@@ -1202,6 +1202,8 @@ run_result run_latency_once(const std::string &self, const options &opts,
       u64 batches = 0;
       std::vector<double> samples;
       char line[512];
+      /* The grammar is fixed and every conversion checks its field count. */
+      // NOLINTBEGIN(bugprone-unchecked-string-to-number-conversion)
       while (std::fgets(line, sizeof(line), file) != nullptr) {
         if (std::sscanf(line, "ok %d", &ok) == 1) {
           continue;
@@ -1224,6 +1226,7 @@ run_result run_latency_once(const std::string &self, const options &opts,
           samples.push_back(sample);
         }
       }
+      // NOLINTEND(bugprone-unchecked-string-to-number-conversion)
       std::fclose(file);
       if (ok != 1 || batch == 0 || batches == 0 ||
           batch > UINT64_MAX / batches) {

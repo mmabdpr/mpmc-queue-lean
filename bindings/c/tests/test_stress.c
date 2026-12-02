@@ -168,6 +168,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   const size_t last_count = (size_t)(consumers * producers);
+  // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedAlloc): overflow checked
   uint64_t *last = (uint64_t *)malloc(last_count * sizeof(uint64_t));
   if (last == NULL) {
     fprintf(stderr, "stress: last-value allocation failed\n");
@@ -182,8 +183,10 @@ int main(int argc, char **argv) {
   pthread_t *prod = (pthread_t *)calloc((size_t)producers, sizeof(pthread_t));
   pthread_t *cons = (pthread_t *)calloc((size_t)consumers, sizeof(pthread_t));
   producer_arg *pargs =
+      // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedAlloc): bounded above
       (producer_arg *)calloc((size_t)producers, sizeof(producer_arg));
   consumer_arg *cargs =
+      // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedAlloc): bounded above
       (consumer_arg *)calloc((size_t)consumers, sizeof(consumer_arg));
   if (prod == NULL || cons == NULL || pargs == NULL || cargs == NULL) {
     fprintf(stderr, "stress: thread allocation failed\n");

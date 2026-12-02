@@ -15,14 +15,16 @@ python3 tools/clang_tidy.py
 
 `install_tools.sh` installs the pinned tools into `.quality-tools/` and verifies
 each release download against its SHA-256. It requires Node 22 or newer for the
-Markdown toolchain. `quality.sh` checks shell, Actions, YAML, Starlark,
-Markdown, text, Python, TOML, CMake, JSON, and MSBuild XML.
+Markdown toolchain and recognizes Linux x86_64 and macOS arm64 hosts only; on
+other hosts, provide the same pinned tools yourself. `quality.sh` checks shell,
+Actions, YAML, Starlark, Markdown, text, Python, TOML, CMake, JSON, and MSBuild
+XML.
 
 ## Prerequisites
 
 | Check | Requirement |
 |---|---|
-| Source/config | Node 22 or newer (CI tracks the Node 24 major); Python 3 with `venv` |
+| Source/config | Node 22 or newer (CI tracks the Node 24 major); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`) |
 | C/C++ format | `clang-format` 18.1.8 |
 | C/C++ analysis | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
 | C/C++ host toolchain | `gcc` and `g++` remain installed for Bazel host tools; Clang is the selected compiler |
@@ -41,7 +43,7 @@ architecture-specific changes through that lane or a matching host.
 | Actions | actionlint, zizmor | Workflows and composite actions; offline |
 | YAML | yamllint | Syntax, duplicate keys, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
-| Markdown | markdownlint-cli2 | Default rules with four style exclusions |
+| Markdown | markdownlint-cli2 | `default: true` with MD013, MD033, MD041, and MD060 disabled |
 | Links | Lychee | Offline, tracked Markdown |
 | Text | typos | Repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
@@ -50,73 +52,92 @@ architecture-specific changes through that lane or a matching host.
 | CMake | gersemi | Safe formatting check |
 | JSON/XML | `tools/check_config.py` | Strict JSON, TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
-| C/C++ analysis | clang-tidy | Full analyzer/bugprone/cert/concurrency/misc/performance/portability families with named exclusions |
+| C/C++ analysis | clang-tidy | Production root profile; test/benchmark/example/consumer child profile inherits it |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
 
-The clang-tidy profile enables `clang-diagnostic` and every check in the
+The clang-tidy root profile enables `clang-diagnostic` and every check in the
 `clang-analyzer`, `bugprone`, `cert`, `concurrency`, `misc`, `performance`, and
 `portability` families. `readability-*` is not enabled: a broad trial was not
 clean enough to adopt. `WarningsAsErrors` is `*`, and the header filter covers
 first-party headers.
 
-The profile's named exclusions are:
+Production translation units use the root `.clang-tidy`; the C public headers
+inherit it through `bindings/c/src/`. Test, benchmark, example, and
+installed-consumer translation units use
+`tools/quality/clang-tidy-tests.yaml`, which sets `InheritParentConfig: true`
+so it starts from the root profile and relaxes only the deliberate fixture and
+CLI patterns. `tools/clang_tidy.py` selects the child profile for
+`bindings/c/tests/`, `bindings/cpp/tests/`, `bench/`, `examples/`, and
+`tests/consumer/`; every clang-tidy invocation receives an absolute
+`--config-file=<path>`.
+
+The production root profile's named exclusions are:
 
 - `clang-analyzer`
   - `clang-analyzer-deadcode.DeadStores`: generated kernel IR keeps final
     fixed-register stores for trace symmetry.
   - `clang-analyzer-optin.performance.Padding`: shared-memory and JSON layout
     follow ABI/wire stability, not density.
-  - `clang-analyzer-optin.taint.TaintedAlloc` and
-    `clang-analyzer-optin.taint.TaintedDiv`: argv-driven test and benchmark
-    inputs are range-checked; the taint model misses the guards.
   - `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`:
     C11 Annex-K `_s` variants do not exist on Linux or macOS.
 - `bugprone`
   - `bugprone-easily-swappable-parameters`: adjacent same-typed parameters are
     the C ABI's shape.
-  - `bugprone-exception-escape`: CLI and benchmark entry points intentionally
-    let allocation failure terminate.
-  - `bugprone-multi-level-implicit-pointer-conversion`: C fixtures pass
-    `pthread_t` and typed pointers to `free()`; C defines the conversion.
   - `bugprone-reserved-identifier`: POSIX and Darwin feature-test macros must
     be defined before libc headers.
-  - `bugprone-signed-bitwise`: deliberate two's-complement mask and shift
-    style on bounded kernel values.
-  - `bugprone-unchecked-optional-access`: fixture `CHECK` records failure
-    without aborting before optional access.
-  - `bugprone-unchecked-string-to-number-conversion`: checked `sscanf` on
-    fixed benchmark and trace grammars.
+  - `*signed-bitwise` (`hicpp-signed-bitwise` on LLVM 18,
+    `bugprone-signed-bitwise` later): C integer promotion makes bounded
+    `uint64_t` shift counts, file-mode masks, and flag ORs appear signed; the
+    kernel and ABI values are fixed-width and range-checked.
 - `cert`
-  - `cert-dcl37-c` and `cert-dcl51-cpp`: POSIX and Darwin feature-test macros
-    must be defined before libc headers.
-  - `cert-dcl50-cpp`: benchmark diagnostics use a printf-style variadic
-    helper.
-  - `cert-err33-c`: harnesses intentionally ignore `snprintf` and diagnostic
-    I/O returns.
-  - `cert-err34-c`: the same checked `sscanf` grammars as
-    `bugprone-unchecked-string-to-number-conversion`.
-- `concurrency`
-  - `concurrency-mt-unsafe`: `getenv` runs once in single-threaded test setup
-    before any worker exists.
+  - `cert-dcl37-c` and `cert-dcl51-cpp`: aliases for the same feature-test
+    macro exception as `bugprone-reserved-identifier`.
 - `misc`
-  - `misc-const-correctness`: mechanical `const` insertion would churn hundreds
-    of C fixtures.
-  - `misc-include-cleaner`: include policy is tracked by the Bazel graph, not
-    this profile.
+  - `misc-include-cleaner`: include policy is tracked by the Bazel graph; the
+    check's SDK and libc model reports false positives on these headers.
   - `misc-non-private-member-variables-in-classes`: diagnostic, options, and
     plan structs are intentionally public aggregates.
-  - `misc-unused-parameters`: callbacks and test seams must keep their fixed
-    signatures.
-  - `misc-use-anonymous-namespace` and `misc-use-internal-linkage`: test and
-    ABI helpers keep external linkage where a caller needs them.
 - `performance`
   - `performance-enum-size`: public enum widths are part of the compiled C++
     ABI.
 - `portability`
-  - `portability-no-assembler`: inline asm implements the atomic backends and
-    spin loops.
+  - `*no-assembler` (`hicpp-no-assembler` on LLVM 18,
+    `portability-no-assembler` later): inline asm implements the atomic
+    backends and spin loops.
+
+The child profile additionally disables:
+
+- `bugprone-exception-escape`: CLI and benchmark entry points intentionally
+  let allocation failure terminate.
+- `bugprone-multi-level-implicit-pointer-conversion`: C fixtures pass
+  `pthread_t` and typed pointers to `free()`; C defines the conversion.
+- `bugprone-unchecked-optional-access`: fixture `CHECK` records failure
+  without aborting before optional access.
+- `cert-dcl50-cpp`: benchmark diagnostics use a printf-style variadic helper.
+- `cert-err33-c`: harnesses intentionally ignore `snprintf` and diagnostic I/O
+  returns.
+- `cert-err34-c`: fixed benchmark and trace grammars use checked `sscanf`.
+- `concurrency-mt-unsafe`: `getenv` runs once in single-threaded test setup
+  before any worker exists.
+- `misc-const-correctness`: mechanical `const` insertion would churn the C
+  fixtures.
+- `misc-unused-parameters`: callbacks and test seams must keep their fixed
+  signatures.
+- `misc-use-*` (`misc-use-anonymous-namespace` on LLVM 18,
+  `misc-use-internal-linkage` later): test and ABI helpers keep external
+  linkage where a caller needs them.
+
+Newer clang-tidy releases also register the taint checks
+(`clang-analyzer-optin.taint.TaintedAlloc` and `TaintedDiv`) and
+`bugprone-unchecked-string-to-number-conversion`; those names do not exist on
+the pinned LLVM 18, so neither config lists them. The argv-driven fixture
+allocations, benchmark report divisions, and fixed-grammar `sscanf` calls
+carry line-local `NOLINT` annotations with the bounds or field-count evidence
+instead. The newer `misc-use-internal-linkage` warning on the exported
+`bindings/c/src/mpmc.c` declarations is a false positive and is suppressed
+with a local block.
 
 The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
@@ -126,10 +147,12 @@ The Rust job runs `cargo fmt` and Clippy for `bindings/rust`, the
 `examples/rust` manifest, and both comparator crates:
 `bench/comparators/iceoryx2` (standalone comparator) and
 `bench/large_compare/iceoryx2` (large-object comparator adapter). The binding
-crate and the comparator crates also run Cargo tests; the examples run as
-Bazel tests. The comparator crates pin `iceoryx2` 0.10.1, which requires Rust
-1.89, so their commands run on the stable lane only. The examples manifest
-declares 1.74 and Bazel builds it with the pinned 1.74 toolchain.
+crate and the large-object comparator crate run Cargo tests; the examples run
+as Bazel tests. The standalone comparator is built and linted but has no
+runtime tests, and its macOS QoS placement path is not compiled on Linux. The
+comparator crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so their
+commands run on the stable lane only. The examples manifest declares 1.74 and
+Bazel builds it with the pinned 1.74 toolchain.
 
 ```sh
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
@@ -144,7 +167,9 @@ cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
 
 The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
 `bench/csharp/Mpmc.Lean.Benchmarks.csproj`, so the existing C# build and
-`dotnet format` commands cover the benchmark project.
+`dotnet format` commands cover the benchmark project. The `examples/csharp`
+targets are Bazel-only and are not part of that solution, so the SDK analyzer
+and formatting pass does not cover them.
 
 ## Coverage
 
@@ -162,12 +187,17 @@ matrix; clang-tidy does not prove concurrency or memory-ordering properties.
 clang-tidy analyzes only the default Bazel configuration: it does not build
 `-c opt`/`NDEBUG`, the strict-warning define, or sanitizer configurations, so
 those preprocessor paths are not checked. It also does not analyze
-`__APPLE__`-only branches; the macOS CI lane compiles and tests them. The
-profile is validated against LLVM/clang-tidy 18 in CI; a pin bump may introduce
-new checks that need review.
-`tools/clang_tidy.py` covers Bazel compile actions plus explicit
-profiles for the installed consumers and comparison benchmarks. CBMC harnesses
-are checked by `tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's
+`__APPLE__`-only branches; the macOS CI lane compiles and tests them. The root
+and child configs are validated with the selected clang-tidy binary in CI; the
+profile is pinned to LLVM/clang-tidy 18, and a pin bump may introduce new
+checks that need review.
+`bindings/cpp` is header-only, so its public headers have no production
+translation unit; clang-tidy sees them through the C++ test, benchmark,
+example, and consumer translation units, which use the child profile. The C
+public headers are analyzed through the production C translation units under
+the root profile. `tools/clang_tidy.py` covers Bazel compile actions plus
+explicit profiles for the installed consumers and comparison benchmarks. CBMC
+harnesses are checked by `tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's
 nondeterministic input model. The historical `bench/compare.cpp` requires an
 external reference checkout and is explicitly excluded. The C/C++ build matrix
 in `ci.yml` passes `--define=mpmc_strict_warnings=1`, so repository builds
@@ -182,7 +212,8 @@ editorconfig-checker. Python tools (gersemi, mypy, Ruff, yamllint) and
 `clang-format` are pinned to exact versions, but pip's transitive dependencies
 are resolved at install time and are not hashed. Markdown tooling uses a
 committed `package-lock.json` and `npm ci`. Bazelisk 1.31.0 and Bazel 9.3.3 are
-pinned exactly.
+pinned exactly; the Bazelisk action installs Bazelisk with `setup-go` `1.27.x`,
+so the Go toolchain itself is a moving compatibility band rather than a hash.
 
 Compatibility lanes intentionally follow a moving major or feature band: Node
 24 in Actions, the Ubuntu 24.04 apt patch revisions of `clang-18`,
@@ -195,7 +226,9 @@ upstream releases and are not reproducible tool hashes.
 
 These checks are deliberately not quality gates:
 
-- Dependency advisories: `cargo audit`/`cargo deny` and NuGet audit.
+- Dependency advisories: `cargo audit`/`cargo deny`. NuGet audit is not a
+  separate gate; it is whatever the SDK does during `dotnet restore`, which
+  this repository does not pin or configure.
 - REUSE or per-file licence-header linting.
 - Commit-message linting.
 - Online external-link checking; Lychee runs offline against tracked Markdown.
@@ -221,8 +254,9 @@ channel, ABI, or proof.
   `RUNNER_TEMP`.
 - `editorconfig-checker` disables its indentation-size rule; the language
   formatters own indentation.
-- Markdown linting enables all rules except line length, inline HTML,
-  first-line heading, and table column style.
+- `.markdownlint-cli2.jsonc` sets `default: true` and disables only MD013
+  (line length), MD033 (inline HTML), MD041 (first-line heading), and MD060
+  (table column style).
 - C# keeps only the `NoWarn` entries that the recommended SDK profile cannot
   satisfy without changing the public API or a test fixture.
 

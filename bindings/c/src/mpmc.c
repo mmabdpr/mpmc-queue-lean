@@ -24,10 +24,12 @@
 /* `mpmc.h` declares these only when MPMC_LINKED is set; this translation unit
  * is also compiled into the shared objects without that define, so repeat the
  * public declarations here.  The definitions below must match them. */
+// NOLINTBEGIN(misc-use-internal-linkage): exported C ABI entry points
 mpmc_queue *mpmc_create(uint64_t capacity);
 void mpmc_destroy(mpmc_queue *q);
 bool mpmc_push(mpmc_queue *q, uint64_t value);
 bool mpmc_pop(mpmc_queue *q, uint64_t *value);
+// NOLINTEND(misc-use-internal-linkage)
 
 mpmc_queue *mpmc_create(uint64_t capacity) {
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY ||
