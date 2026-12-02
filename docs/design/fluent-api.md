@@ -36,7 +36,8 @@ the existing channel; it does not replace or reimplement the kernel.
    may allocate; they are not per message. A blocking terminal
    may sleep or yield while the queue is empty; that is a wait, not a
    data-path lock.
-3. C++ and C# expose callback-scoped pointer-free façades: their supported
+3. C++ and C# expose callback-scoped façades with no public payload-pointer
+   accessor: their supported
    surfaces have no accessor that returns a payload pointer, span, iterator, or
    element reference. Rust deliberately exposes a callback-scoped `&[u8]`
    under a higher-ranked lifetime bound, which is the language's safe slice

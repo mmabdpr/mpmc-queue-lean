@@ -1118,6 +1118,15 @@ static void test_disposition_take_requeue_and_timeout() {
                 });
     CHECK(huge_wait.status == fluent::drain_status::empty);
 
+    const fluent::drain_result max_wait =
+        ch.consume()
+            .timeout(std::chrono::steady_clock::duration::max())
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  return fluent::disposition::ack;
+                });
+    CHECK(max_wait.status == fluent::drain_status::empty);
+
     /* A period whose integer ratio to the clock period is not representable
      * still has a representable tick count and must compile. */
     using wide_period = std::chrono::duration<
@@ -1182,6 +1191,28 @@ static void test_disposition_take_requeue_and_timeout() {
     check_counts(blocking);
   }
   cleanup(name);
+}
+
+static void test_timeout_deadline_saturation_arithmetic() {
+  using rep = std::chrono::steady_clock::duration::rep;
+  constexpr rep max = std::numeric_limits<rep>::max();
+  constexpr rep now = 2048;
+
+  /* Exactly reaching the maximum is representable; one tick more saturates. */
+  CHECK(!fluent::detail::clock_addition_overflows(now, max, max - now));
+  CHECK(fluent::detail::clock_addition_overflows(now, max, max - now + 1));
+  CHECK(fluent::detail::clock_addition_overflows(now, max, max));
+
+  /* 2^63 - 1024 is the tick count just below the positive INT64 boundary
+   * when long double is double.  Adding a nonzero `now` to it must not wrap
+   * the time point. */
+  CHECK(fluent::detail::clock_addition_overflows(now, max, max - 1023));
+
+  /* A non-positive signed time cannot overflow toward the maximum. */
+  CHECK(!fluent::detail::clock_addition_overflows(rep{0}, max, max));
+  if constexpr (std::is_signed_v<rep>) {
+    CHECK(!fluent::detail::clock_addition_overflows(-rep{1}, max, max));
+  }
 }
 
 static void test_disposition_exception_cleanup() {
@@ -2226,6 +2257,8 @@ int main() {
   run_test("disposition_requeue_order", test_disposition_requeue_order);
   run_test("disposition_take_requeue_and_timeout",
            test_disposition_take_requeue_and_timeout);
+  run_test("timeout_deadline_saturation_arithmetic",
+           test_timeout_deadline_saturation_arithmetic);
   run_test("disposition_exception_cleanup",
            test_disposition_exception_cleanup);
   run_test("disposition_invalid_enum_cleanup",

@@ -203,7 +203,7 @@ public sealed class ShmException : Exception
     public bool ActionInvoked { get; internal set; }
 
     /// <summary>
-    /// The disposition attempted when a fluent declaration terminal failed
+    /// The disposition attempted when a fluent disposition terminal failed
     /// after invoking its action, or <c>null</c> before that point.
     /// </summary>
     public ShmDisposition? Disposition { get; internal set; }

@@ -15,7 +15,8 @@
 #endif
 
 /*
- * C++20 fluent, pointer-free consumer façade over the C shared-memory channel.
+ * C++20 fluent consumer façade with no public payload-pointer accessor over the
+ * C shared-memory channel.
  *
  *   namespace fluent = mpmc::shm::fluent;
  *   auto ch = fluent::channel::connect(
@@ -919,6 +920,22 @@ inline status pinned_borrow::release() noexcept {
 
 namespace detail {
 
+/* True when adding a non-negative tick delta to a counted clock time would
+ * leave the representable range.  A non-positive signed time cannot overflow
+ * toward the maximum and is left to the normal addition.  This is the
+ * saturation decision used by timeout(); it is a pure helper so the boundary
+ * cases can be tested without waiting on the clock. */
+template <typename Rep>
+constexpr bool clock_addition_overflows(Rep now_count, Rep max_count,
+                                        Rep delta) noexcept {
+  if constexpr (std::is_signed_v<Rep>) {
+    if (now_count <= 0) {
+      return false;
+    }
+  }
+  return delta > max_count - now_count;
+}
+
 /* Immutable execution plan copied or moved out of a recipe before any user
  * code runs.  A callback can destroy or reassign the recipe; this plan and its
  * state owner stay valid for the whole terminal. */
@@ -1043,22 +1060,32 @@ struct plan {
     if (!deadline.has_value()) {
       return std::chrono::duration_cast<clock_duration>(pause);
     }
+    using rep = typename clock_duration::rep;
+    using unsigned_rep = std::make_unsigned_t<rep>;
     const clock_time now = std::chrono::steady_clock::now();
-    const long double now_ticks = static_cast<long double>(
-        now.time_since_epoch().count());
-    const long double deadline_ticks = static_cast<long double>(
-        deadline->time_since_epoch().count());
-    const long double remaining = deadline_ticks - now_ticks;
-    if (remaining <= 0.0L) {
+    const rep now_count = now.time_since_epoch().count();
+    const rep deadline_count = deadline->time_since_epoch().count();
+    if (deadline_count <= now_count) {
       return clock_duration::zero();
     }
-    const long double requested = to_clock_ticks(pause);
-    const long double chosen = remaining < requested ? remaining : requested;
-    if (chosen <= 0.0L) {
+    const unsigned_rep remaining =
+        static_cast<unsigned_rep>(deadline_count) -
+        static_cast<unsigned_rep>(now_count);
+    const long double requested_ticks = to_clock_ticks(pause);
+    if (std::isnan(requested_ticks) || requested_ticks <= 0.0L) {
       return clock_duration::zero();
     }
+    const unsigned_rep max_rep =
+        static_cast<unsigned_rep>(std::numeric_limits<rep>::max());
+    const bool saturate = !std::isfinite(requested_ticks) ||
+                          requested_ticks >=
+                              static_cast<long double>(max_rep);
+    const unsigned_rep requested =
+        saturate ? max_rep
+                 : static_cast<unsigned_rep>(std::ceil(requested_ticks));
+    const unsigned_rep chosen = remaining < requested ? remaining : requested;
     return clock_duration(
-        static_cast<typename clock_duration::rep>(std::ceil(chosen)));
+        static_cast<rep>(chosen < max_rep ? chosen : max_rep));
   }
 
   bool release_message(mpmc_shm_message &raw, drain_result &result) noexcept {
@@ -1709,25 +1736,26 @@ public:
       std::chrono::duration<Rep, Period> wait) const {
     using clock_duration = std::chrono::steady_clock::duration;
     using clock_time = std::chrono::steady_clock::time_point;
+    using rep = typename clock_duration::rep;
     const clock_time now = std::chrono::steady_clock::now();
     const long double ticks = detail::plan::to_clock_ticks(wait);
     if (std::isnan(ticks) || ticks <= 0.0L) {
       return deadline(now);
     }
-    const long double max_ticks =
-        static_cast<long double>(
-            clock_time::max().time_since_epoch().count()) -
-        static_cast<long double>(now.time_since_epoch().count());
-    if (!std::isfinite(ticks) || ticks >= max_ticks) {
+    if (!std::isfinite(ticks)) {
       return deadline(clock_time::max());
     }
+    const rep now_count = now.time_since_epoch().count();
+    const rep max_count = clock_time::max().time_since_epoch().count();
     const long double rounded = std::ceil(ticks);
-    if (rounded >= max_ticks) {
+    if (rounded >= static_cast<long double>(max_count)) {
       return deadline(clock_time::max());
     }
-    return deadline(now + clock_duration(
-                              static_cast<typename clock_duration::rep>(
-                                  rounded)));
+    const rep delta = static_cast<rep>(rounded);
+    if (detail::clock_addition_overflows(now_count, max_count, delta)) {
+      return deadline(clock_time::max());
+    }
+    return deadline(now + clock_duration(delta));
   }
 
   /* A by-value stop token owns its shared state; it cannot dangle. */

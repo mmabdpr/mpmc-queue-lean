@@ -78,6 +78,8 @@ public sealed class ShmChannel : IDisposable
 
 #if MPMC_CSHARP_TESTING
     internal void TestExhaustDataQueue() => NativeMethods.ShmTestExhaustDataQueue(_handle.Raw);
+
+    internal void TestRestoreLimits() => NativeMethods.ShmTestRestoreLimits(_handle.Raw);
 #endif
 
     internal void AcquireLease()
