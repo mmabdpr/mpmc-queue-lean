@@ -35,7 +35,7 @@ csharp_library(
     out = "Mpmc.Lean",
     target_frameworks = ["net11.0"],
     treat_warnings_as_errors = True,
-    version = "0.1.1",
+    version = "0.2.0",
 )
 
 # The test assembly needs the internal seams.  It has the same assembly name

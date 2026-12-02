@@ -41,6 +41,8 @@ public sealed class ShmChannel : IDisposable
     /// <summary>Failed native recycles observed by this handle.</summary>
     public long RecycleFailures => Interlocked.Read(ref _recycleFailures);
 
+    internal void NoteRecycleFailure() => Interlocked.Increment(ref _recycleFailures);
+
     /// <summary>Fixed slot count.</summary>
     public int Capacity { get; }
 

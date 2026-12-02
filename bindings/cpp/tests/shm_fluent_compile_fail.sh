@@ -99,7 +99,7 @@ void probe(mpmc::shm::fluent::borrow_ref &b) {
   (void)payload;
 }
 EOF
-expect_fail span "no viable conversion|no matching constructor|no known conversion|cannot convert"
+expect_fail span "no viable conversion|no matching constructor|no known conversion|cannot convert|conversion from.*requested"
 
 cat >"${tmp}/begin.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"

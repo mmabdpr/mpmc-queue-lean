@@ -34,8 +34,12 @@ reads each message in place through a callback-scoped `&[u8]`; rejected
 messages are released, `take` counts matches, and `attempt_budget` bounds
 scans.
 
-```rust
+```rust,no_run
 use std::ops::ControlFlow;
+# use mpmc_lean::shm::{Channel, Config, Peers};
+# let config = Config::new(8, 1024)?.trust_peers(Peers::SameUid);
+# let channel = Channel::connect("rust-readme", config)?;
+# fn consume(_: &[u8]) {}
 
 let outcome = channel
     .consume()
@@ -45,6 +49,7 @@ let outcome = channel
         consume(bytes);
         ControlFlow::<()>::Continue(())
     })?;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 See `docs/design/fluent-api.md` for the lifetime bound and residual limits.

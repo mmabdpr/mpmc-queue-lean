@@ -161,7 +161,7 @@ consumes the token once. `ReceiveSession.Release()` returns a
 throws `InvalidOperationException`; after `Dispose` it throws
 `ObjectDisposedException`.
 
-## Fluent consumers
+### Fluent consumers
 
 `ShmChannel.Consume()` returns a `ref struct` recipe. `ShmBorrow` is a
 callback-scoped `ref struct` with a private payload span; it exposes
@@ -184,10 +184,13 @@ var result = channel.Consume()
 `WithCancellation` are checked between attempts. `TryForEach` is non-blocking;
 `ForEach` blocks with yield/backoff. A release/cleanup failure throws
 `ShmException`; normal outcomes are `Completed`, `Stopped`, `AttemptBudget`,
-`Empty`, `Removed`, and `Canceled`. `ShmChannel.RecycleFailures` counts native
-recycle failures, including a failure observed while a callback exception
-unwinds. A cleanup exception can follow callback side effects; do not assume a
-retry is safe. Safe C# cannot return, capture, box, or
+`Empty`, `Removed`, and `Canceled`. `ShmException` from a fluent drain carries
+the attempt/receive/match/release counters and, when applicable, the receive
+status, cleanup outcome, cleanup status, and whether the action had already
+run. `ShmChannel.RecycleFailures` counts native recycle failures observed by
+that handle, including session cleanup and a failure observed while a callback
+exception unwinds. A cleanup exception can follow callback side effects; do
+not assume a retry is safe. Safe C# cannot return, capture, box, or
 await a `ShmBorrow`; `unsafe`, `Unsafe`, `MemoryMarshal`, reflection, and
 `InternalsVisibleTo` are outside the claim. See
 [the fluent design](../design/fluent-api.md).

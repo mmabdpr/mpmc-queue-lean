@@ -183,7 +183,7 @@ The callback must not close, move, move-assign, or destroy the channel. The
 reservation stays bound to the original handle. The buffer is valid only during
 the callback; do not retain it.
 
-## Fluent consumers (C++20)
+### Fluent consumers (C++20)
 
 `mpmc/shm_fluent.hpp` is an additive C++20 consumer façade. It is a separate
 header and Bazel target (`//bindings/cpp:mpmc_cpp_fluent`); the installed CMake
@@ -207,7 +207,9 @@ auto result = ch.consume()
 ```
 
 `borrow_ref` never returns a payload pointer, span, iterator, or element
-reference. It provides bounds-checked scalar access, FNV-1a hash, IEEE CRC-32,
+reference. A `borrow_ref` is confined to its callback thread: concurrent use of
+one borrow from multiple threads is unsupported. It provides bounds-checked
+scalar access, FNV-1a hash, IEEE CRC-32,
 `find`/`starts_with`/`compare`, and checked fixed-width loads. `keep_if_*`
 conditions are destructive: rejected messages are released for every consumer.
 `take` counts matches; `attempt_budget` bounds scans. `pin()` transfers the

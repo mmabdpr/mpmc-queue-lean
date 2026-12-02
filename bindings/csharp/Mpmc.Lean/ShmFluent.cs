@@ -162,6 +162,8 @@ public readonly ref struct ShmBorrow
         return _payload.Slice(offset, width);
     }
 
+    internal static void WarmUp() => _ = CrcTable;
+
     private static uint[] BuildCrcTable()
     {
         var table = new uint[256];
@@ -258,6 +260,7 @@ public ref struct ShmConsume
                 "the consume recipe has no channel; use ShmChannel.Consume()");
         }
         ArgumentNullException.ThrowIfNull(action);
+        ShmBorrow.WarmUp();
         if (take == 0)
         {
             return new ShmDrainResult(
@@ -334,9 +337,15 @@ public ref struct ShmConsume
                 }
                 throw received.Status switch
                 {
-                    ShmReceiveStatus.Corrupt => new ShmException(ShmStatus.Corrupt),
-                    ShmReceiveStatus.Forked => new ShmException(ShmStatus.Forked),
-                    ShmReceiveStatus.Exhausted => new ShmException(ShmStatus.Exhausted),
+                    ShmReceiveStatus.Corrupt => Fault(
+                        new ShmException(ShmStatus.Corrupt),
+                        received.Status, attempts, receives, matches, releases),
+                    ShmReceiveStatus.Forked => Fault(
+                        new ShmException(ShmStatus.Forked),
+                        received.Status, attempts, receives, matches, releases),
+                    ShmReceiveStatus.Exhausted => Fault(
+                        new ShmException(ShmStatus.Exhausted),
+                        received.Status, attempts, receives, matches, releases),
                     _ => new InvalidOperationException(
                         $"unexpected receive status {received.Status}"),
                 };
@@ -345,10 +354,16 @@ public ref struct ShmConsume
             receives++;
             if (received.Cleanup != ShmCleanupOutcome.Succeeded)
             {
-                throw new ShmException(
-                    received.CleanupStatus == ShmStatus.Ok
-                        ? ShmStatus.Corrupt
-                        : received.CleanupStatus);
+                ShmException failure = Fault(
+                    new ShmException(
+                        received.CleanupStatus == ShmStatus.Ok
+                            ? ShmStatus.Corrupt
+                            : received.CleanupStatus),
+                    received.Status, attempts, receives, matches, releases);
+                failure.Cleanup = received.Cleanup;
+                failure.CleanupStatus = received.CleanupStatus;
+                failure.ActionInvoked = !state.Filtered;
+                throw failure;
             }
             releases++;
             if (state.Filtered)
@@ -367,6 +382,22 @@ public ref struct ShmConsume
             backoffMilliseconds = 1;
         }
 
+    }
+
+    private static ShmException Fault(
+        ShmException failure,
+        ShmReceiveStatus receiveStatus,
+        long attempts,
+        long receives,
+        long matches,
+        long releases)
+    {
+        failure.Attempts = attempts;
+        failure.Receives = receives;
+        failure.Matches = matches;
+        failure.Releases = releases;
+        failure.ReceiveStatus = receiveStatus;
+        return failure;
     }
 
     private static ShmDrainResult Finish(

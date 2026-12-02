@@ -157,4 +157,28 @@ public sealed class ShmException : Exception
 
     /// <summary>The same status as its native integer value.</summary>
     public int NativeStatusCode => (int)Status;
+
+    /// <summary>Receive attempts made before a fluent drain failed.</summary>
+    public long Attempts { get; internal set; }
+
+    /// <summary>Messages acquired before a fluent drain failed.</summary>
+    public long Receives { get; internal set; }
+
+    /// <summary>Post-filter matches reached before a fluent drain failed.</summary>
+    public long Matches { get; internal set; }
+
+    /// <summary>Message tokens released successfully before the failure.</summary>
+    public long Releases { get; internal set; }
+
+    /// <summary>The receive status that stopped the drain, when applicable.</summary>
+    public ShmReceiveStatus? ReceiveStatus { get; internal set; }
+
+    /// <summary>The cleanup outcome for the token associated with the failure.</summary>
+    public ShmCleanupOutcome? Cleanup { get; internal set; }
+
+    /// <summary>The native status of the failed cleanup call, when applicable.</summary>
+    public ShmStatus? CleanupStatus { get; internal set; }
+
+    /// <summary>True when the user action had already returned before the failure.</summary>
+    public bool ActionInvoked { get; internal set; }
 }

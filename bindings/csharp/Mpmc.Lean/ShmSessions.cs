@@ -354,6 +354,10 @@ public sealed class ReservationSession : IDisposable
                 _channel.ReleaseRef();
             }
             _hasToken = false;
+            if (status != (int)ShmStatus.Ok)
+            {
+                _channel.NoteRecycleFailure();
+            }
 #if MPMC_CSHARP_TESTING
             SessionTestHooks.Reached("cancel-complete");
 #endif
@@ -505,7 +509,10 @@ public sealed class ReservationSession : IDisposable
         }
         try
         {
-            _ = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
+            if (NativeMethods.ShmCancel(_channel.Raw, ref _ticket) != (int)ShmStatus.Ok)
+            {
+                _channel.NoteRecycleFailure();
+            }
         }
         finally
         {
@@ -523,7 +530,10 @@ public sealed class ReservationSession : IDisposable
             return;
         }
         _hasToken = false;
-        _ = NativeMethods.ShmCancel(_channel.Raw, ref _ticket);
+        if (NativeMethods.ShmCancel(_channel.Raw, ref _ticket) != (int)ShmStatus.Ok)
+        {
+            _channel.NoteRecycleFailure();
+        }
     }
 
     private void FinishDisposition(int expected)
@@ -636,7 +646,10 @@ public sealed class ReceiveSession : IDisposable
                 if (_message.Data == 0 || _message.Len > (ulong)_channel.SlotSize ||
                     _message.Len > int.MaxValue)
                 {
-                    _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
+                    if (NativeMethods.ShmRelease(_channel.Raw, ref _message) != (int)ShmStatus.Ok)
+                    {
+                        _channel.NoteRecycleFailure();
+                    }
                     FinishWithoutToken();
                     return ShmReceiveStatus.Corrupt;
                 }
@@ -743,6 +756,10 @@ public sealed class ReceiveSession : IDisposable
                 _channel.ReleaseRef();
             }
             _hasToken = false;
+            if (status != (int)ShmStatus.Ok)
+            {
+                _channel.NoteRecycleFailure();
+            }
 #if MPMC_CSHARP_TESTING
             SessionTestHooks.Reached("release-complete");
 #endif
@@ -891,7 +908,10 @@ public sealed class ReceiveSession : IDisposable
         }
         try
         {
-            _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
+            if (NativeMethods.ShmRelease(_channel.Raw, ref _message) != (int)ShmStatus.Ok)
+            {
+                _channel.NoteRecycleFailure();
+            }
         }
         finally
         {
@@ -908,7 +928,10 @@ public sealed class ReceiveSession : IDisposable
             return;
         }
         _hasToken = false;
-        _ = NativeMethods.ShmRelease(_channel.Raw, ref _message);
+        if (NativeMethods.ShmRelease(_channel.Raw, ref _message) != (int)ShmStatus.Ok)
+        {
+            _channel.NoteRecycleFailure();
+        }
     }
 
     private void FinishDisposition()

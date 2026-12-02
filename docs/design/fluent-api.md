@@ -34,9 +34,14 @@ the existing channel; it does not replace or reimplement the kernel.
    may allocate; they are not per message. A blocking terminal
    may sleep or yield while the queue is empty; that is a wait, not a
    data-path lock.
-3. Each supported API has no accessor that returns a payload pointer, span,
-   iterator, or element reference. C++ and C# expose a callback-scoped façade;
-   Rust exposes a callback-scoped `&[u8]` under a higher-ranked lifetime bound.
+3. C++ and C# expose callback-scoped pointer-free façades: their supported
+   surfaces have no accessor that returns a payload pointer, span, iterator, or
+   element reference. Rust deliberately exposes a callback-scoped `&[u8]`
+   under a higher-ranked lifetime bound, which is the language's safe slice
+   type; safe code can call `as_ptr()` to obtain a raw address, but dereferencing
+   it requires `unsafe`. Rust's anti-escape claim is about the borrow, not
+   about the existence of a raw pointer. C is excluded from the safe fluent
+   surface.
 4. Empty payloads are delivered. `0` is a valid message length.
 5. A keep-if condition is destructive: a rejected message is released and is
    unavailable to every consumer.
@@ -146,7 +151,11 @@ return `std::byte` by value. `at` checks bounds and throws
 reads throw `std::logic_error`. `for_each_byte` passes each byte by value and
 `pin()` fails for the dynamic extent of the visit, so a visitor cannot recycle
 the slot underneath the loop. A visitor parameter declared as `const std::byte&`
-binds to a temporary; do not retain its address. A read already in a forked child may observe
+binds to a temporary; do not retain its address. A `borrow_ref` is confined to
+its callback thread: concurrent use of one `borrow_ref` from multiple threads
+is not supported, even if the callers join before the action returns. The
+visit guard is intentionally a plain flag; the callback contract supplies the
+required external serialization. A read already in a forked child may observe
 inherited, reused, or torn bytes; a callback must not fork.
 Typed loads use a checked fixed-size `memcpy` and never form an unaligned typed
 pointer.
@@ -268,10 +277,12 @@ single-process 1P1C, three repetitions), the raw byte loop had a median of
 about 18.6 GiB/s and `borrow_ref::for_each_byte` about 18.0 GiB/s; the FNV
 built-in was about 0.91 GiB/s versus 0.90 GiB/s for the same FNV loop over the
 raw span. A per-byte `borrow_ref::operator[]` loop is scalar and measured
-about 1.1 GiB/s; it is bounds-checked and cannot be vectorized through a
-per-byte `std::byte` prvalue. Tight scans should use
-`for_each_byte`, a built-in, or typed loads. These are pilot numbers, not a CI
-performance gate; the benchmark target is opt-in (`//bench:shm_fluent_bench`).
+about 1.1 GiB/s; it is bounds-checked, and the compiler did not vectorize that
+indexed loop in the pilot. The proxy is not inherently unvectorizable, but the
+pilot provides no evidence that a scalar indexed loop matches a raw span.
+Tight scans should use `for_each_byte`, a built-in, or typed loads. These are
+pilot numbers, not a CI performance gate; the benchmark target is opt-in
+(`//bench:shm_fluent_bench`).
 
 ## C# 15 / .NET 11
 
@@ -464,19 +475,27 @@ availability failure, not memory corruption.
    `bit_cast`/copy/move/construction/early destruction/lvalue pin/`stop_flag`;
    a positive control records the known reference-escape limitation. C# scoped
    `ShmBorrow` return/capture; Rust `compile_fail` slice-retention doctest.
-3. Fault/lifetime tests: receive/release/callback throw, pin transfer and move,
-   recipe reset/rebind inside a callback, stop token, cancellation, removal,
-   fork, cross-thread pin, retention, and channel destruction.
+3. Fault/lifetime tests, completed subset: callback throw with successful
+   cleanup, pin transfer and move, recipe reset/rebind inside a callback, stop
+   token, cancellation, removal, fork, cross-thread pin, retention, and
+   channel destruction. Native release-fault injection is not implemented:
+   no test seam exposes `INVALID`/`FORKED`/`EXHAUSTED` release failures from
+   the existing C ABI. The failure policy is enforced in code, not demonstrated
+   by a fault-injected test.
 4. Conformance: empty/binary, FIFO, odd tails, size boundaries,
    filter/stop/take/budget, retirement, and backpressure in each language.
 5. Allocation and lock audit (manual code inspection, not an automated gate):
    no per-message hidden allocation or data-path lock calls; C# uses one native
    handle lease per message and no per-message managed allocation in the
-   terminal with static delegates.
-6. Performance: C++ `borrow_ref` indexed/built-ins/typed loads vs raw span;
-   Rust `Consume` vs raw `Message`; C# `ShmBorrow` vs the legacy span callback;
-   small-message throughput, tail latency, contention, scans, and built-ins.
-   Thresholds are recorded with the run.
+   terminal with static delegates. First-use initialization (for example the
+   C# CRC table) is warmed in terminal setup before the first receive; it may
+   allocate or take runtime locks there, not per message.
+6. Performance, completed subset: the C++ `fluent_bench` pilot compares
+   `borrow_ref` indexed/built-ins/typed loads against a raw span. Rust
+   `Consume` vs raw `Message`, C# `ShmBorrow` vs the legacy span callback,
+   small-message throughput, tail latency, contention, and multi-thread scans
+   are planned and not yet recorded in a cross-language matrix. Thresholds are
+   recorded with each run and are not CI gates.
 7. Existing Lean/axiom and CBMC checks rerun. No new kernel algorithm is added,
    so no new kernel proof is required; a wrapper model is optional and must not
    be described as a binding proof.
