@@ -84,7 +84,7 @@ is explicit and outside the transport guarantee.
 | Terminal | Releases every slot it still owns before returning or exposing an owned result. Callback stop, callback error, cleanup failure, and failed requeue are distinguished. |
 | Deadline | Checked at attempt boundaries. Precedence: satisfied `Take`, cancellation/stop, deadline, attempt budget. Never preempts an in-flight receive, callback, or disposition. |
 | `Empty` | An observation, not end-of-stream. A blocking terminal backs off; a `try_` terminal returns. |
-| `Removed` | An observation, not a global snapshot. A final drain needs producer quiescence. |
+| `Removed` | An observation, not a global snapshot. A final drain needs publisher and requeuer quiescence. |
 | `Corrupt`, `Forked`, `Exhausted` | Terminal faults for that run. The token is not retried. |
 | Cancellation | Checked between acquisitions and in backoff, never inside a callback. |
 | Multiple consumers | Independent cursors compete. No broadcast, fairness promise, or cross-consumer ordering. |

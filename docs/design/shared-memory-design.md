@@ -278,7 +278,7 @@ On receive, `Removed` means **two observations**: a pop returned empty, then
 retirement was observed. The receiver makes one more pop: deliver if it
 succeeds, return `Removed` if it is empty, otherwise propagate the error.
 This is not a joint snapshot or a terminal result; final drain requires
-producer quiescence.
+publisher and requeuer quiescence.
 
 | Handoff | Ordering |
 |---|---|

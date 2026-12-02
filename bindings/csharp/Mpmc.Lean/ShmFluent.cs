@@ -614,7 +614,10 @@ public ref struct ShmConsume
                     AsReceiveResult(received), attempts, receives, matches, releases,
                     requeues);
                 failure.ActionInvoked = !messageState.Filtered;
-                failure.Disposition = received.Disposition;
+                if (!messageState.Filtered)
+                {
+                    failure.Disposition = received.Disposition;
+                }
                 throw failure;
             }
 

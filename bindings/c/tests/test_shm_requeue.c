@@ -197,6 +197,15 @@ static void test_generation_fenced_remove(void) {
   send_text(replacement, "alive");
   receive_text(replacement, "alive");
 
+  /* A matching but ABI-incompatible object fails closed and remains named. */
+  const uint32_t saved_abi = mpmc_shm_kernel_abi();
+  mpmc_shm_test_set_kernel_abi(replacement, saved_abi ^ UINT32_C(1));
+  CHECK_STATUS(mpmc_shm_remove_if_generation(name, new_generation, &err),
+               MPMC_SHM_VERSION_MISMATCH);
+  mpmc_shm_test_set_kernel_abi(replacement, saved_abi);
+  send_text(replacement, "still-alive");
+  receive_text(replacement, "still-alive");
+
   CHECK_STATUS(mpmc_shm_remove_if_generation(name, new_generation, &err),
                MPMC_SHM_OK);
   mpmc_shm_close(replacement);

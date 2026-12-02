@@ -94,7 +94,7 @@ binding pages.
 
 After `remove`, new sends return `REMOVED`. Receives drain queued messages; a
 receive may still see a reservation admitted before removal. `REMOVED` is not a
-joint snapshot and not terminal. A final drain requires producer quiescence.
+joint snapshot and not terminal. A final drain requires publisher and requeuer quiescence.
 
 After a multithreaded `fork`, the child must `exec` or `_exit`. A single-threaded
 child may close the inherited handle and connect again.

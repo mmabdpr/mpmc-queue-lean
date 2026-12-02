@@ -580,6 +580,36 @@ public sealed class ShmFluentTests
     }
 
     [Test]
+    public void RequeueFailurePreservesSnapshotAndDoesNotRelease()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend("first"u8).IsPublished);
+        Assert.True(channel.TrySend("second"u8).IsPublished);
+
+        ShmException failure = Assert.Throws<ShmException>(
+            () => channel.Consume().Take(4).TryForEachDisposition(
+                channel,
+                static (ShmChannel owner, scoped ShmBorrow _) =>
+                {
+                    owner.TestExhaustDataQueue();
+                    return ShmDisposition.Requeue;
+                }))!;
+
+        Assert.AreEqual(ShmStatus.Exhausted, failure.Status);
+        Assert.AreEqual(1, failure.Attempts);
+        Assert.AreEqual(1, failure.Receives);
+        Assert.AreEqual(1, failure.Matches);
+        Assert.AreEqual(0, failure.Releases);
+        Assert.AreEqual(0, failure.Requeues);
+        Assert.AreEqual(ShmCleanupOutcome.Failed, failure.Cleanup);
+        Assert.AreEqual(ShmStatus.Exhausted, failure.CleanupStatus);
+        Assert.AreEqual(ShmDisposition.Requeue, failure.Disposition);
+        Assert.True(failure.ActionInvoked);
+        Assert.AreEqual(1, channel.RecycleFailures);
+    }
+
+    [Test]
     public void DispositionCallbackExceptionReleasesOnce()
     {
         using var scope = TestEnvironment.NewChannelScope(out string name);

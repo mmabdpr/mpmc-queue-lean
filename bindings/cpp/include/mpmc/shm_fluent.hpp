@@ -1022,20 +1022,43 @@ struct plan {
   }
 
   using clock_duration = std::chrono::steady_clock::duration;
+  using clock_time = std::chrono::steady_clock::time_point;
+
+  /* Scale a duration to clock ticks without forming a ratio_divide in the
+   * integer duration type.  A caller may legitimately use a period whose
+   * conversion ratio is not representable by std::intmax_t even when the
+   * resulting tick count is small. */
+  template <typename Rep, typename Period>
+  static long double to_clock_ticks(
+      std::chrono::duration<Rep, Period> value) noexcept {
+    return static_cast<long double>(value.count()) *
+           static_cast<long double>(Period::num) *
+           static_cast<long double>(clock_duration::period::den) /
+           (static_cast<long double>(Period::den) *
+            static_cast<long double>(clock_duration::period::num));
+  }
 
   template <typename Duration>
   clock_duration cap_to_deadline(Duration pause) const noexcept {
-    const clock_duration requested =
-        std::chrono::duration_cast<clock_duration>(pause);
     if (!deadline.has_value()) {
-      return requested;
+      return std::chrono::duration_cast<clock_duration>(pause);
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= *deadline) {
+    const clock_time now = std::chrono::steady_clock::now();
+    const long double now_ticks = static_cast<long double>(
+        now.time_since_epoch().count());
+    const long double deadline_ticks = static_cast<long double>(
+        deadline->time_since_epoch().count());
+    const long double remaining = deadline_ticks - now_ticks;
+    if (remaining <= 0.0L) {
       return clock_duration::zero();
     }
-    const clock_duration remaining = *deadline - now;
-    return remaining < requested ? remaining : requested;
+    const long double requested = to_clock_ticks(pause);
+    const long double chosen = remaining < requested ? remaining : requested;
+    if (chosen <= 0.0L) {
+      return clock_duration::zero();
+    }
+    return clock_duration(
+        static_cast<typename clock_duration::rep>(std::ceil(chosen)));
   }
 
   bool release_message(mpmc_shm_message &raw, drain_result &result) noexcept {
@@ -1686,18 +1709,15 @@ public:
       std::chrono::duration<Rep, Period> wait) const {
     using clock_duration = std::chrono::steady_clock::duration;
     using clock_time = std::chrono::steady_clock::time_point;
-    const auto now = std::chrono::steady_clock::now();
-    const long double ticks =
-        std::chrono::duration<long double, typename clock_duration::period>(
-            wait)
-            .count();
+    const clock_time now = std::chrono::steady_clock::now();
+    const long double ticks = detail::plan::to_clock_ticks(wait);
     if (std::isnan(ticks) || ticks <= 0.0L) {
       return deadline(now);
     }
     const long double max_ticks =
-        std::chrono::duration<long double, typename clock_duration::period>(
-            clock_time::max() - now)
-            .count();
+        static_cast<long double>(
+            clock_time::max().time_since_epoch().count()) -
+        static_cast<long double>(now.time_since_epoch().count());
     if (!std::isfinite(ticks) || ticks >= max_ticks) {
       return deadline(clock_time::max());
     }

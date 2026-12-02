@@ -253,7 +253,7 @@ After retirement, `send` and `try_reserve` return `REMOVED` at entry. A
 reservation admitted before retirement may still publish. `try_recv` drains
 queued messages, then returns `REMOVED` after an empty pop, observed
 retirement, and one more empty pop. `REMOVED` is not a joint snapshot and is
-not terminal; a final drain requires producer quiescence.
+not terminal; a final drain requires publisher and requeuer quiescence.
 
 **Recover.** `mpmc_shm_recover` handles a creator that died after writing its
 object-bound witness but before committing the ownership prefix. It requires:

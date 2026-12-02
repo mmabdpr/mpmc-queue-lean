@@ -552,7 +552,7 @@ impl Channel {
     /// With no live handle, this also unlinks the object. Otherwise sends and
     /// reservations return [`TrySendError::Removed`]; existing reservations
     /// may still publish, and receives drain queued messages first. Removing
-    /// a missing name is success. A final drain needs producer quiescence.
+    /// a missing name is success. A final drain needs publisher and requeuer quiescence.
     ///
     /// # Errors
     ///

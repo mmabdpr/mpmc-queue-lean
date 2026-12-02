@@ -1118,6 +1118,18 @@ static void test_disposition_take_requeue_and_timeout() {
                 });
     CHECK(huge_wait.status == fluent::drain_status::empty);
 
+    /* A period whose integer ratio to the clock period is not representable
+     * still has a representable tick count and must compile. */
+    using wide_period = std::chrono::duration<
+        double, std::ratio<std::numeric_limits<std::intmax_t>::max()>>;
+    const fluent::drain_result wide_wait =
+        ch.consume().timeout(wide_period{1e-18})
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  return fluent::disposition::ack;
+                });
+    CHECK(wide_wait.status == fluent::drain_status::empty);
+
     /* Existing borrow terminals honor a deadline too. */
     send_text(producer, "borrowed");
     const fluent::drain_result borrowed_expired =

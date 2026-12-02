@@ -119,6 +119,11 @@ internal static partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_atomic_backend_class")]
     internal static partial int ShmAtomicBackendClass();
 
+#if MPMC_CSHARP_TESTING
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_test_exhaust_data_queue")]
+    internal static partial void ShmTestExhaustDataQueue(nint channel);
+#endif
+
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_strerror")]
     internal static partial nint ShmStrError(int status);
 
