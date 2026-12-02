@@ -32,15 +32,15 @@ constexpr std::uint64_t kFirstJob = 1000;
 
 int failures = 0;
 
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      if (failures < 10) {                                                   \
-        std::fprintf(stderr, "01_job_queue: FAIL %s:%d: %s\n", __FILE__,     \
-                     __LINE__, #cond);                                       \
-      }                                                                      \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      if (failures < 10) {                                                     \
+        std::fprintf(stderr, "01_job_queue: FAIL %s:%d: %s\n", __FILE__,       \
+                     __LINE__, #cond);                                         \
+      }                                                                        \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
 } // namespace
@@ -54,9 +54,9 @@ int main() {
       const bool pushed = jobs.push(kFirstJob + i);
       CHECK(pushed);
       if (!pushed) {
-        std::fprintf(stderr,
-                     "01_job_queue: push rejected before capacity at job %llu\n",
-                     static_cast<unsigned long long>(kFirstJob + i));
+        std::fprintf(
+            stderr, "01_job_queue: push rejected before capacity at job %llu\n",
+            static_cast<unsigned long long>(kFirstJob + i));
         return 1;
       }
     }
@@ -71,8 +71,7 @@ int main() {
       CHECK(popped);
       CHECK(job == kFirstJob + i);
       if (!popped) {
-        std::fprintf(stderr,
-                     "01_job_queue: pop failed at position %llu\n",
+        std::fprintf(stderr, "01_job_queue: pop failed at position %llu\n",
                      static_cast<unsigned long long>(i));
         return 1;
       }

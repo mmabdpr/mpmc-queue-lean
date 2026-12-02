@@ -12,10 +12,21 @@ pack_root="${MPMC_CSHARP_PACK_ROOT:-$root/build-csharp/package}"
 out_dir="${MPMC_CSHARP_PACK_OUT:-$root/build-csharp/packages}"
 
 case "$(uname -s):$(uname -m)" in
-  Darwin:arm64) rid="osx-arm64"; lib="libmpmc.dylib" ;;
-  Linux:x86_64|Linux:amd64) rid="linux-x64"; lib="libmpmc.so" ;;
-  Linux:aarch64|Linux:arm64) rid="linux-arm64"; lib="libmpmc.so" ;;
-  *) echo "unsupported host for package build: $(uname -s)/$(uname -m)" >&2; exit 2 ;;
+  Darwin:arm64)
+    rid="osx-arm64"
+    lib="libmpmc.dylib"
+    ;;
+  Linux:x86_64 | Linux:amd64)
+    rid="linux-x64"
+    lib="libmpmc.so"
+    ;;
+  Linux:aarch64 | Linux:arm64)
+    rid="linux-arm64"
+    lib="libmpmc.so"
+    ;;
+  *)
+    echo "unsupported host for package build: $(uname -s)/$(uname -m)" >&2; exit 2
+    ;;
 esac
 
 bazel_args=()
@@ -28,13 +39,13 @@ if [[ "$rid" == "linux-arm64" ]]; then
   for ((i = 0; i < ${#scan_args[@]}; ++i)); do
     arg="${scan_args[$i]}"
     case "$arg" in
-      --config=arm64-lse|--config=arm64-baseline|--copt=-march=armv8*)
+      --config=arm64-lse | --config=arm64-baseline | --copt=-march=armv8*)
         arm64_backend_selected=1
         ;;
-      --config|--copt)
+      --config | --copt)
         next="${scan_args[$((i + 1))]:-}"
         case "$arg:$next" in
-          --config:arm64-lse|--config:arm64-baseline|--copt:-march=armv8*)
+          --config:arm64-lse | --config:arm64-baseline | --copt:-march=armv8*)
             arm64_backend_selected=1
             ;;
         esac
@@ -58,7 +69,7 @@ bazel build -c opt ${bazel_args[@]+"${bazel_args[@]}"} //bindings/c:mpmc_shared 
 native=""
 while IFS= read -r file; do
   case "$file" in
-    */libmpmc_shared.so|*/libmpmc_shared.dylib) native="$root/$file" ;;
+    */libmpmc_shared.so | */libmpmc_shared.dylib) native="$root/$file" ;;
   esac
 done < <(bazel cquery -c opt ${bazel_args[@]+"${bazel_args[@]}"} --output=files //bindings/c:mpmc_shared)
 

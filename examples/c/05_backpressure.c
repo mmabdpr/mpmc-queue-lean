@@ -72,8 +72,8 @@ static int make_name(char *out, size_t capacity) {
   if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
     return -1;
   }
-  const uint64_t nonce = (uint64_t)ts.tv_sec * UINT64_C(1000000000) +
-                         (uint64_t)ts.tv_nsec;
+  const uint64_t nonce =
+      (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
   int written = snprintf(out, capacity, "mpmc-backpressure-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
   if (written < 0 || (size_t)written >= capacity ||
@@ -121,8 +121,8 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
   memset(&received, 0, sizeof(received));
   int rc = 0;
   if (message.len != (uint64_t)sizeof(received)) {
-    fprintf(stderr, "05_backpressure: receive %" PRIu64
-                    " has length %" PRIu64 "\n",
+    fprintf(stderr,
+            "05_backpressure: receive %" PRIu64 " has length %" PRIu64 "\n",
             expected, message.len);
     rc = -1;
   } else {
@@ -139,8 +139,7 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
   }
   if (received.sequence != expected ||
       received.stamp != expected * UINT64_C(1000)) {
-    fprintf(stderr, "05_backpressure: expected %" PRIu64 ", got %" PRIu64
-                    "\n",
+    fprintf(stderr, "05_backpressure: expected %" PRIu64 ", got %" PRIu64 "\n",
             expected, received.sequence);
     return -1;
   }
@@ -203,8 +202,9 @@ int main(void) {
     mpmc_shm_status status =
         mpmc_shm_send(channel, &rejected, (uint64_t)sizeof(rejected));
     if (status != MPMC_SHM_NO_BUFFER) {
-      fprintf(stderr, "05_backpressure: full-channel send returned %s, "
-                      "expected MPMC_SHM_NO_BUFFER\n",
+      fprintf(stderr,
+              "05_backpressure: full-channel send returned %s, "
+              "expected MPMC_SHM_NO_BUFFER\n",
               mpmc_shm_strerror(status));
       rc = 1;
       goto done;
@@ -259,8 +259,9 @@ int main(void) {
   {
     mpmc_shm_status status = send_with_deadline(channel, 1000, RETRY_MS);
     if (status != MPMC_SHM_TIMEOUT) {
-      fprintf(stderr, "05_backpressure: retry loop returned %s, "
-                      "expected the helper's timeout\n",
+      fprintf(stderr,
+              "05_backpressure: retry loop returned %s, "
+              "expected the helper's timeout\n",
               mpmc_shm_strerror(status));
       rc = 1;
       goto done;

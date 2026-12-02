@@ -1,0 +1,27 @@
+{
+  // Structural Markdown checks only.  Prose reflow, table alignment, HTML bans,
+  // and line-length policy are deliberately left to the docs review.
+  "config": {
+    "default": false,
+    "MD001": true,
+    "MD022": true,
+    "MD031": true,
+    "MD032": true,
+    "MD040": true,
+    "MD047": true,
+    "MD052": true,
+    "MD053": true,
+    "MD056": true,
+    "MD058": true
+  },
+  "globs": ["**/*.md"],
+  "ignores": [
+    ".bench/**",
+    ".csharp-anchor/**",
+    ".lake/**",
+    "bazel-*",
+    "build*/**",
+    "stage*/**",
+    "target/**"
+  ]
+}

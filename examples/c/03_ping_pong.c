@@ -86,8 +86,8 @@ static int make_names(char *request, size_t request_capacity, char *reply,
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
     return -1;
   }
-  const uint64_t nonce = (uint64_t)ts.tv_sec * UINT64_C(1000000000) +
-                         (uint64_t)ts.tv_nsec;
+  const uint64_t nonce =
+      (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
   char base[96];
   int written = snprintf(base, sizeof(base), "mpmc-pingpong-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
@@ -141,8 +141,7 @@ static int send_message(mpmc_shm *channel, const wire_message *message,
       return 0;
     }
     if (status != MPMC_SHM_NO_BUFFER) {
-      fprintf(stderr, "%s: send failed: %s\n", role,
-              mpmc_shm_strerror(status));
+      fprintf(stderr, "%s: send failed: %s\n", role, mpmc_shm_strerror(status));
       return -1;
     }
     sleep_ms(1); /* full: one message is in flight, so this is transient */
@@ -223,8 +222,8 @@ static int child_run(const char *request_name, const char *reply_name,
   for (uint32_t round = 0; round < ROUNDS && rc == 0; ++round) {
     wire_message ping;
     memset(&ping, 0, sizeof(ping));
-    if (receive_message(requests, KIND_PING, round, &ping,
-                        "pingpong child") != 0) {
+    if (receive_message(requests, KIND_PING, round, &ping, "pingpong child") !=
+        0) {
       rc = 3;
       break;
     }
@@ -262,8 +261,7 @@ int main(void) {
 
   mpmc_shm_config config = make_config();
   mpmc_shm_status error = MPMC_SHM_OK;
-  mpmc_shm *requests =
-      mpmc_shm_connect(request_name, &config, &error);
+  mpmc_shm *requests = mpmc_shm_connect(request_name, &config, &error);
   if (requests == NULL) {
     fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", request_name,
             mpmc_shm_strerror(error));
@@ -314,8 +312,8 @@ int main(void) {
 
     wire_message pong;
     memset(&pong, 0, sizeof(pong));
-    if (receive_message(replies, KIND_PONG, round, &pong,
-                        "pingpong parent") != 0) {
+    if (receive_message(replies, KIND_PONG, round, &pong, "pingpong parent") !=
+        0) {
       rc = 1;
       break;
     }

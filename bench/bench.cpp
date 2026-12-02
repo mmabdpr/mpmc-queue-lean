@@ -30,11 +30,13 @@ inline void spin_pause() {
 #endif
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char **argv) {
-  const std::uint64_t producers = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1;
-  const std::uint64_t consumers = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1;
+  const std::uint64_t producers =
+      argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1;
+  const std::uint64_t consumers =
+      argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1;
   const std::uint64_t per_producer =
       argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 5000000;
   const std::uint64_t capacity =
@@ -73,7 +75,8 @@ int main(int argc, char **argv) {
   std::atomic<bool> start{false};
   std::atomic<std::uint64_t> ready{0};
   std::vector<std::thread> threads;
-  std::vector<std::uint64_t> consumer_sums(static_cast<std::size_t>(consumers), 0);
+  std::vector<std::uint64_t> consumer_sums(static_cast<std::size_t>(consumers),
+                                           0);
   threads.reserve(static_cast<std::size_t>(producers + consumers));
 
   for (std::uint64_t p = 0; p < producers; ++p) {
@@ -126,10 +129,10 @@ int main(int argc, char **argv) {
     observed += sum;
   }
   const std::uint64_t expected =
-      (total % 2 == 0) ? (total / 2) * (total - 1)
-                       : total * ((total - 1) / 2);
+      (total % 2 == 0) ? (total / 2) * (total - 1) : total * ((total - 1) / 2);
   if (observed != expected) {
-    std::fprintf(stderr, "value check failed: got %" PRIu64 ", expected %" PRIu64 "\n",
+    std::fprintf(stderr,
+                 "value check failed: got %" PRIu64 ", expected %" PRIu64 "\n",
                  observed, expected);
     return 1;
   }

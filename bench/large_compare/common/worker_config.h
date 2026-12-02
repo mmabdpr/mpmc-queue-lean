@@ -55,8 +55,8 @@ struct worker_config {
   std::string stats_path;
 };
 
-inline std::map<std::string, std::string> worker_config_map(
-    const worker_config &config) {
+inline std::map<std::string, std::string>
+worker_config_map(const worker_config &config) {
   std::map<std::string, std::string> fields;
   fields["adapter"] = config.adapter;
   fields["role"] = config.producer ? "producer" : "consumer";
@@ -156,7 +156,8 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
   if (!get("adapter", config.adapter) || !get("role", role) ||
       !get("run_id", config.run_id) ||
       !get("control_name", config.control_name) ||
-      !get("data_name", config.data_name) || !get("ack_name", config.ack_name) ||
+      !get("data_name", config.data_name) ||
+      !get("ack_name", config.ack_name) ||
       !get("redis_socket", config.redis_socket) ||
       !get("redis_data_key", config.redis_data_key) ||
       !get("redis_ack_key", config.redis_ack_key) ||
@@ -170,9 +171,8 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
       !get_u64("window", config.window) || !get_u64("slots", config.slots) ||
       !get_u64("warmup_bytes", config.warmup_bytes) ||
       !get_u64("warmup_stream_id", config.warmup_stream_id) ||
-      !get_u64("deadline_ms", config.deadline_ms) ||
-      !get("kind", kind_text) || !get("track", config.track) ||
-      !get("stats_path", config.stats_path)) {
+      !get_u64("deadline_ms", config.deadline_ms) || !get("kind", kind_text) ||
+      !get("track", config.track) || !get("stats_path", config.stats_path)) {
     return false;
   }
   std::uint64_t prezero = 0;

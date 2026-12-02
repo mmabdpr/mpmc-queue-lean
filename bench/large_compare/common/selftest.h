@@ -66,8 +66,8 @@ inline bool frame_selftest(std::string &error) {
               "geometry for 64 MiB + 32", error)) {
     return false;
   }
-  if (!expect(geo.chunk_count == 17,
-              "64 MiB + 32 / 4 MiB must be 17 chunks", error)) {
+  if (!expect(geo.chunk_count == 17, "64 MiB + 32 / 4 MiB must be 17 chunks",
+              error)) {
     return false;
   }
 
@@ -97,8 +97,8 @@ inline bool frame_selftest(std::string &error) {
   }
 
   geometry big;
-  if (!expect(make_geometry(UINT64_C(8) << 30, UINT64_C(4) << 20,
-                            kKindDocument, big, error),
+  if (!expect(make_geometry(UINT64_C(8) << 30, UINT64_C(4) << 20, kKindDocument,
+                            big, error),
               "geometry for 8 GiB", error)) {
     return false;
   }
@@ -107,16 +107,16 @@ inline bool frame_selftest(std::string &error) {
   above_four.total_bytes = big.total_bytes;
   above_four.chunk_index = 1025;
   above_four.chunk_count = static_cast<std::uint32_t>(big.chunk_count);
-  above_four.offset = static_cast<std::uint64_t>(above_four.chunk_index) *
-                      big.chunk_bytes;
+  above_four.offset =
+      static_cast<std::uint64_t>(above_four.chunk_index) * big.chunk_bytes;
   above_four.payload_bytes = static_cast<std::uint32_t>(big.chunk_bytes);
   above_four.kind = kKindDocument;
   encode_header(encoded, above_four);
   if (!expect(decode_header(encoded, decoded), "decode >4 GiB offset", error) ||
       !expect(validate_header(decoded, big, above_four.stream_id),
               "validate >4 GiB offset", error) ||
-      !expect_equal(decoded.offset, above_four.offset,
-                    ">4 GiB offset value", error) ||
+      !expect_equal(decoded.offset, above_four.offset, ">4 GiB offset value",
+                    error) ||
       !expect(decoded.offset > (UINT64_C(4) << 30), "offset is not above 4 GiB",
               error)) {
     return false;
@@ -198,15 +198,12 @@ inline bool frame_selftest(std::string &error) {
 
 inline bool document_selftest(std::string &error) {
   const golden_case cases[] = {
-      {"document record 0", UINT64_C(0x0123456789abcdef), 0, 0,
-       kDocumentBytes, false, 0, UINT64_C(0x9a39af7f92a81e54),
-       UINT64_C(0x41faa8b118934aed)},
-      {"document record 1", UINT64_C(0x0123456789abcdef), 1, 0,
-       kDocumentBytes, false, 0, UINT64_C(0x9d98a4ea55577dfa),
-       UINT64_C(0x5a8973b3c96410bd)},
-      {"document record 2", UINT64_C(0x0123456789abcdef), 2, 0,
-       kDocumentBytes, false, 0, UINT64_C(0xd90acf88f908237e),
-       UINT64_C(0x46d510c3db9dd5f4)},
+      {"document record 0", UINT64_C(0x0123456789abcdef), 0, 0, kDocumentBytes,
+       false, 0, UINT64_C(0x9a39af7f92a81e54), UINT64_C(0x41faa8b118934aed)},
+      {"document record 1", UINT64_C(0x0123456789abcdef), 1, 0, kDocumentBytes,
+       false, 0, UINT64_C(0x9d98a4ea55577dfa), UINT64_C(0x5a8973b3c96410bd)},
+      {"document record 2", UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes,
+       false, 0, UINT64_C(0xd90acf88f908237e), UINT64_C(0x46d510c3db9dd5f4)},
       {"document record 2^32+3", UINT64_C(0x0123456789abcdef),
        (UINT64_C(1) << 32) + 3, 0, kDocumentBytes, false, 0,
        UINT64_C(0xa91721e54031d2ed), UINT64_C(0xf08d327666355f81)},
@@ -219,15 +216,12 @@ inline bool document_selftest(std::string &error) {
       {"document stream wrap", UINT64_C(0xfffffffffffffffd), 0, 0,
        kDocumentBytes, false, 0, UINT64_C(0x75d2e9b08f46a51a),
        UINT64_C(0x5a9c44e24e0b2c10)},
-      {"document slice mid", UINT64_C(0x0123456789abcdef), 1, 1000, 1000,
-       false, 0, UINT64_C(0x203f89aae0dee51e),
-       UINT64_C(0x83db7b5e7b26f431)},
-      {"document slice tail 32", UINT64_C(0x0123456789abcdef), 2, 0, 32,
-       false, 0, UINT64_C(0xe2ef18116a836109),
-       UINT64_C(0x75cb3371f008a3d1)},
-      {"document slice tail 13", UINT64_C(0xfedcba9876543210), 3, 0, 13,
-       false, 0, UINT64_C(0x101a3a9effe96151),
-       UINT64_C(0x2ace7cb85d11a1cd)},
+      {"document slice mid", UINT64_C(0x0123456789abcdef), 1, 1000, 1000, false,
+       0, UINT64_C(0x203f89aae0dee51e), UINT64_C(0x83db7b5e7b26f431)},
+      {"document slice tail 32", UINT64_C(0x0123456789abcdef), 2, 0, 32, false,
+       0, UINT64_C(0xe2ef18116a836109), UINT64_C(0x75cb3371f008a3d1)},
+      {"document slice tail 13", UINT64_C(0xfedcba9876543210), 3, 0, 13, false,
+       0, UINT64_C(0x101a3a9effe96151), UINT64_C(0x2ace7cb85d11a1cd)},
       {"document slice above 4 GiB", UINT64_C(0x0123456789abcdef), 0, 0, 5000,
        true, UINT64_C(4294996091), UINT64_C(0xe98c1482609d6797),
        UINT64_C(0x43acc846913f5802)},
@@ -238,8 +232,7 @@ inline bool document_selftest(std::string &error) {
   std::uint64_t aggregate_wire = kHashOffset;
   std::uint64_t aggregate_byte = UINT64_C(0x84222325cbf29ce4);
   for (const golden_case &test : cases) {
-    if (!expect(test.length <= kDocumentBytes ||
-                    test.use_global_offset,
+    if (!expect(test.length <= kDocumentBytes || test.use_global_offset,
                 "golden case is too long", error)) {
       return false;
     }
@@ -282,8 +275,8 @@ inline bool document_selftest(std::string &error) {
   document_fill(UINT64_C(0x0123456789abcdef), 0, record);
   std::uint64_t chunked = hash_update(kHashOffset, record, 13);
   chunked = hash_update(chunked, record + 13, kDocumentBytes - 13);
-  if (!expect_equal(chunked, UINT64_C(0x327cc9a6152af18d),
-                    "chunked wire hash", error)) {
+  if (!expect_equal(chunked, UINT64_C(0x327cc9a6152af18d), "chunked wire hash",
+                    error)) {
     return false;
   }
 
@@ -313,10 +306,9 @@ inline bool document_selftest(std::string &error) {
 
   document_fill(UINT64_C(0x0123456789abcdef), 0, record);
   const std::uint8_t prefix[32] = {
-      0x4d, 0x50, 0x4d, 0x43, 0x44, 0x4f, 0x43, 0x31,
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01,
-      0x00, 0x10, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00};
+      0x4d, 0x50, 0x4d, 0x43, 0x44, 0x4f, 0x43, 0x31, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45,
+      0x23, 0x01, 0x00, 0x10, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00};
   if (!expect(std::memcmp(record, prefix, sizeof(prefix)) == 0,
               "document prefix mismatch", error)) {
     return false;
@@ -352,9 +344,9 @@ inline bool payload_selftest(std::string &error) {
       !expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
                              60),
               "array misaligned check accepted", error) ||
-      !expect(!fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
-                            60),
-              "array misaligned fill accepted", error)) {
+      !expect(
+          !fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array, 60),
+          "array misaligned fill accepted", error)) {
     return false;
   }
   array[0] ^= 1;
@@ -365,20 +357,19 @@ inline bool payload_selftest(std::string &error) {
   }
   /* Exercise nonzero base offsets and every 8-byte tail remainder. */
   for (std::uint64_t offset : {UINT64_C(8), UINT64_C(16), UINT64_C(24)}) {
-    for (std::uint64_t length : {UINT64_C(32), UINT64_C(40), UINT64_C(48),
-                                 UINT64_C(56)}) {
+    for (std::uint64_t length :
+         {UINT64_C(32), UINT64_C(40), UINT64_C(48), UINT64_C(56)}) {
       std::uint8_t tail[64];
-      if (!expect(fill_payload(kKindArray, UINT64_C(0x0123456789abcdef),
-                               offset, tail, length),
+      if (!expect(fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), offset,
+                               tail, length),
                   "array offset fill", error) ||
           !expect(check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
                                 offset, tail, length),
                   "array offset check", error)) {
         return false;
       }
-      for (std::uint64_t position : {UINT64_C(0),
-                                     (length / 2) & ~UINT64_C(7),
-                                     length - 8}) {
+      for (std::uint64_t position :
+           {UINT64_C(0), (length / 2) & ~UINT64_C(7), length - 8}) {
         tail[position] ^= 1;
         if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
                                    offset, tail, length),
@@ -517,8 +508,7 @@ inline bool socket_available_selftest(std::string &error) {
     const int result = reader.read_line_available(line, 64, error);
     const std::uint64_t elapsed = now_ns() - started;
     if (!expect(result == 0,
-                "available read on an empty socket did not return 0",
-                error) ||
+                "available read on an empty socket did not return 0", error) ||
         !expect(elapsed < UINT64_C(500000000),
                 "available read blocked on an empty socket", error)) {
       return false;
@@ -592,30 +582,30 @@ inline bool nats_ack_selftest(std::string &error) {
     std::uint64_t bytes = 0;
     std::string local;
     const std::uint64_t started = now_ns();
-    const int empty = nats_detail::poll_ack(
-        reader_fd, reader, "ack", "1", state, bytes,
-        now_ns() + UINT64_C(2000000000), local);
+    const int empty =
+        nats_detail::poll_ack(reader_fd, reader, "ack", "1", state, bytes,
+                              now_ns() + UINT64_C(2000000000), local);
     if (!expect(empty == 0, "empty NATS ack poll did not return 0", error) ||
         !expect(now_ns() - started < UINT64_C(500000000),
                 "empty NATS ack poll blocked", error)) {
       return false;
     }
     if (!write_text(pair.fds[1], "MSG ack 1 ", error) ||
-        !expect(nats_detail::poll_ack(
-                    reader_fd, reader, "ack", "1", state, bytes,
-                    now_ns() + UINT64_C(2000000000), local) == 0,
+        !expect(nats_detail::poll_ack(reader_fd, reader, "ack", "1", state,
+                                      bytes, now_ns() + UINT64_C(2000000000),
+                                      local) == 0,
                 "partial NATS ack line completed early", error) ||
         !write_text(pair.fds[1], "8\r\nAB", error) ||
-        !expect(nats_detail::poll_ack(
-                    reader_fd, reader, "ack", "1", state, bytes,
-                    now_ns() + UINT64_C(2000000000), local) == 0,
+        !expect(nats_detail::poll_ack(reader_fd, reader, "ack", "1", state,
+                                      bytes, now_ns() + UINT64_C(2000000000),
+                                      local) == 0,
                 "partial NATS ack body completed early", error) ||
         !write_text(pair.fds[1], "CDEFGH\r\n", error)) {
       return false;
     }
-    const int complete = nats_detail::poll_ack(
-        reader_fd, reader, "ack", "1", state, bytes,
-        now_ns() + UINT64_C(2000000000), local);
+    const int complete =
+        nats_detail::poll_ack(reader_fd, reader, "ack", "1", state, bytes,
+                              now_ns() + UINT64_C(2000000000), local);
     const std::uint64_t expected =
         get_u64(reinterpret_cast<const std::uint8_t *>("ABCDEFGH"));
     if (!expect(complete == 1, "split NATS ack did not complete", error) ||
@@ -635,25 +625,24 @@ inline bool nats_ack_selftest(std::string &error) {
     std::uint64_t bytes = 0;
     std::string local;
     if (!write_text(pair.fds[1], "PING\r\n", error) ||
-        !expect(nats_detail::poll_ack(
-                    reader_fd, reader, "ack", "1", state, bytes,
-                    now_ns() + UINT64_C(2000000000), local) == 0,
+        !expect(nats_detail::poll_ack(reader_fd, reader, "ack", "1", state,
+                                      bytes, now_ns() + UINT64_C(2000000000),
+                                      local) == 0,
                 "NATS PING was misparsed as an ack", error)) {
       return false;
     }
     std::uint8_t pong[6];
     if (!expect(peer.read_exact(pong, sizeof(pong),
-                                now_ns() + UINT64_C(2000000000),
-                                local) == 1,
+                                now_ns() + UINT64_C(2000000000), local) == 1,
                 "NATS PONG was not written", error) ||
         !expect(std::memcmp(pong, "PONG\r\n", sizeof(pong)) == 0,
                 "NATS PONG mismatch", error)) {
       return false;
     }
     if (!write_text(pair.fds[1], "MSG ack 1 8\r\nABCDEFGH\r\n", error) ||
-        !expect(nats_detail::poll_ack(
-                    reader_fd, reader, "ack", "1", state, bytes,
-                    now_ns() + UINT64_C(2000000000), local) == 1,
+        !expect(nats_detail::poll_ack(reader_fd, reader, "ack", "1", state,
+                                      bytes, now_ns() + UINT64_C(2000000000),
+                                      local) == 1,
                 "NATS ack after PING was not parsed", error)) {
       return false;
     }
@@ -669,9 +658,9 @@ inline bool nats_ack_selftest(std::string &error) {
     std::uint64_t bytes = 0;
     std::string local;
     if (!write_text(pair.fds[1], "MSG ack 1 7\r\n1234567\r\n", error) ||
-        !expect(nats_detail::poll_ack(
-                    reader_fd, reader, "ack", "1", state, bytes,
-                    now_ns() + UINT64_C(2000000000), local) == -1,
+        !expect(nats_detail::poll_ack(reader_fd, reader, "ack", "1", state,
+                                      bytes, now_ns() + UINT64_C(2000000000),
+                                      local) == -1,
                 "wrong-size NATS ack was accepted", error)) {
       return false;
     }
@@ -687,9 +676,9 @@ inline bool nats_ack_selftest(std::string &error) {
     std::uint64_t bytes = 0;
     std::string local;
     if (!write_text(pair.fds[1], "-ERR 'Slow Consumer'\r\n", error) ||
-        !expect(nats_detail::poll_ack(
-                    reader_fd, reader, "ack", "1", state, bytes,
-                    now_ns() + UINT64_C(2000000000), local) == -1,
+        !expect(nats_detail::poll_ack(reader_fd, reader, "ack", "1", state,
+                                      bytes, now_ns() + UINT64_C(2000000000),
+                                      local) == -1,
                 "NATS -ERR was not fatal", error) ||
         !expect(local.find("Slow Consumer") != std::string::npos,
                 "NATS -ERR text was lost", error)) {
@@ -723,22 +712,21 @@ inline bool nats_info_selftest(std::string &error) {
   }
   nats_detail::info_fields partial;
   if (!expect(nats_detail::parse_info_line("INFO {\"version\":\"2.15.3\"}",
-                                            partial, local),
+                                           partial, local),
               "partial NATS INFO was rejected", error) ||
       !expect(!partial.has_max_payload,
               "partial NATS INFO invented a payload limit", error)) {
     return false;
   }
   nats_detail::info_fields malformed;
-  if (!expect(!nats_detail::parse_info_line(
-                  "INFO {\"max_payload\":\"big\"}", malformed, local),
+  if (!expect(!nats_detail::parse_info_line("INFO {\"max_payload\":\"big\"}",
+                                            malformed, local),
               "string max_payload was accepted", error)) {
     return false;
   }
   nats_detail::info_fields quoted;
   if (!expect(nats_detail::parse_info_line(
-                  "INFO {\"note\":\"\\\"max_payload\\\":1\"}", quoted,
-                  local),
+                  "INFO {\"note\":\"\\\"max_payload\\\":1\"}", quoted, local),
               "INFO with a quoted key was rejected", error) ||
       !expect(!quoted.has_max_payload,
               "a quoted key was mistaken for max_payload", error)) {
@@ -788,9 +776,9 @@ inline bool redis_reply_selftest(std::string &error) {
     std::uint8_t frame[16];
     long long length = 0;
     std::string local;
-    if (!expect(redis_detail::read_brpop_reply(
-                    reader, frame, sizeof(frame),
-                    now_ns() + UINT64_C(2000000000), length, local) == 0,
+    if (!expect(redis_detail::read_brpop_reply(reader, frame, sizeof(frame),
+                                               now_ns() + UINT64_C(2000000000),
+                                               length, local) == 0,
                 "Redis nil BRPOP reply was not reported as empty", error)) {
       return false;
     }
@@ -887,9 +875,9 @@ inline bool redis_reply_selftest(std::string &error) {
     std::uint8_t frame[16];
     long long length = 0;
     std::string local;
-    if (!expect(redis_detail::read_brpop_reply(
-                    reader, frame, sizeof(frame),
-                    now_ns() + UINT64_C(2000000000), length, local) == -1,
+    if (!expect(redis_detail::read_brpop_reply(reader, frame, sizeof(frame),
+                                               now_ns() + UINT64_C(2000000000),
+                                               length, local) == -1,
                 "malformed Redis array was accepted", error)) {
       return false;
     }

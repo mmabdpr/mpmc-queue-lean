@@ -140,9 +140,8 @@ inline int read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
     error = "invalid Redis array key element";
     return -1;
   }
-  const int key_body =
-      read_bulk_body(reader, key, sizeof(key), key_header.value, deadline_ns,
-                     error);
+  const int key_body = read_bulk_body(reader, key, sizeof(key),
+                                      key_header.value, deadline_ns, error);
   if (key_body == 0) {
     return -2;
   }
@@ -163,9 +162,8 @@ inline int read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
     error = "invalid Redis array value element";
     return -1;
   }
-  const int value_body =
-      read_bulk_body(reader, frame, capacity, value_header.value, deadline_ns,
-                     error);
+  const int value_body = read_bulk_body(reader, frame, capacity,
+                                        value_header.value, deadline_ns, error);
   if (value_body == 0) {
     return -2;
   }
@@ -196,8 +194,8 @@ inline int read_ack_reply(socket_reader &reader, std::uint8_t out[8],
     error = "Redis ack has the wrong size";
     return -1;
   }
-  const int body = read_bulk_body(reader, out, 8, header.value, deadline_ns,
-                                  error);
+  const int body =
+      read_bulk_body(reader, out, 8, header.value, deadline_ns, error);
   if (body == 0) {
     return -2;
   }
@@ -238,8 +236,8 @@ public:
       return false;
     }
     const std::uint64_t deadline = now_ns() + UINT64_C(5000000000);
-    const std::string command = "*3\r\n$3\r\nDEL\r\n" +
-                                bulk(opts_.data_key) + bulk(opts_.ack_key);
+    const std::string command =
+        "*3\r\n$3\r\nDEL\r\n" + bulk(opts_.data_key) + bulk(opts_.ack_key);
     if (!command_integer(data_, data_reader_, command, deadline, error)) {
       set_terminal(error);
       return false;
@@ -251,9 +249,8 @@ public:
     return open_connections(error);
   }
 
-  int send(frame_header &header, std::uint64_t payload_len,
-           const fill_fn &fill, std::uint64_t deadline_ns,
-           std::string &error) override {
+  int send(frame_header &header, std::uint64_t payload_len, const fill_fn &fill,
+           std::uint64_t deadline_ns, std::string &error) override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -264,8 +261,7 @@ public:
     fill(frame_.data() + kHeaderBytes, payload_len);
     encode_header(frame_.data(), header);
     const std::uint64_t framed = kHeaderBytes + payload_len;
-    const std::string prefix = "*3\r\n$5\r\nLPUSH\r\n" +
-                               bulk(opts_.data_key) +
+    const std::string prefix = "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.data_key) +
                                "$" + std::to_string(framed) + "\r\n";
     struct iovec vectors[3];
     vectors[0].iov_base = const_cast<char *>(prefix.data());
@@ -299,9 +295,8 @@ public:
       return -1;
     }
     if (!data_pending_) {
-      const std::string command = "*3\r\n$5\r\nBRPOP\r\n" +
-                                  bulk(opts_.data_key) +
-                                  bulk(block_timeout_);
+      const std::string command =
+          "*3\r\n$5\r\nBRPOP\r\n" + bulk(opts_.data_key) + bulk(block_timeout_);
       if (!write_all(data_.get(), command.data(), command.size(), deadline_ns,
                      error)) {
         set_terminal("Redis BRPOP command write failed");
@@ -314,9 +309,8 @@ public:
         data_reader_, frame_.data(), frame_.size(), deadline_ns, value_length,
         error);
     if (result == -2) {
-      set_terminal(
-          "Redis BRPOP reply was incomplete before the deadline; the "
-          "outstanding destructive command is terminal");
+      set_terminal("Redis BRPOP reply was incomplete before the deadline; the "
+                   "outstanding destructive command is terminal");
       return -1;
     }
     data_pending_ = false;
@@ -350,8 +344,8 @@ public:
     }
     std::uint8_t count[8];
     put_u64(count, bytes);
-    const std::string prefix = "*3\r\n$5\r\nLPUSH\r\n" +
-                               bulk(opts_.ack_key) + "$8\r\n";
+    const std::string prefix =
+        "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.ack_key) + "$8\r\n";
     struct iovec vectors[3];
     vectors[0].iov_base = const_cast<char *>(prefix.data());
     vectors[0].iov_len = prefix.size();
@@ -381,8 +375,7 @@ public:
       return -1;
     }
     if (!ack_pending_) {
-      const std::string command = "*2\r\n$4\r\nRPOP\r\n" +
-                                  bulk(opts_.ack_key);
+      const std::string command = "*2\r\n$4\r\nRPOP\r\n" + bulk(opts_.ack_key);
       if (!write_all(ack_.get(), command.data(), command.size(), deadline_ns,
                      error)) {
         set_terminal("Redis ack RPOP command write failed");
@@ -391,8 +384,8 @@ public:
       ack_pending_ = true;
     }
     std::uint8_t payload[8];
-    const int result = redis_detail::read_ack_reply(
-        ack_reader_, payload, deadline_ns, error);
+    const int result =
+        redis_detail::read_ack_reply(ack_reader_, payload, deadline_ns, error);
     if (result == -2) {
       set_terminal(
           "Redis ack RPOP reply was incomplete before the deadline; the "
@@ -424,7 +417,8 @@ public:
            ",\"data_mode\":\"brpop\",\"block_timeout_ms\":" +
            std::to_string(opts_.block_timeout_ms) +
            ",\"ack_mode\":\"rpop\""
-           ",\"pipeline_depth\":" + std::to_string(opts_.pipeline_depth) +
+           ",\"pipeline_depth\":" +
+           std::to_string(opts_.pipeline_depth) +
            ",\"data_sndbuf\":" + std::to_string(data_tuning_.sndbuf) +
            ",\"data_rcvbuf\":" + std::to_string(data_tuning_.rcvbuf) +
            ",\"ack_sndbuf\":" + std::to_string(ack_tuning_.sndbuf) +
@@ -488,8 +482,8 @@ private:
   static bool expect_integer(socket_reader &reader, std::uint64_t deadline_ns,
                              std::string &error) {
     redis_detail::reply_header header;
-    const int result = redis_detail::read_header(reader, deadline_ns, header,
-                                                 error);
+    const int result =
+        redis_detail::read_header(reader, deadline_ns, header, error);
     if (result != 1) {
       if (result == 0) {
         error = "Redis integer reply timed out";

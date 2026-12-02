@@ -15,8 +15,7 @@
 
 namespace large_compare {
 
-inline std::uint64_t array_value(std::uint64_t stream_id,
-                                 std::uint64_t index) {
+inline std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
   return stream_id ^ (index * kValuePrime);
 }
 
@@ -77,19 +76,16 @@ inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
     std::uint64_t diff = 0;
     for (; i + 32 <= len; i += 32) {
       const std::uint64_t index = base + i / 8;
-      diff |= get_u64(data + i + 0) ^
-              (stream_id ^ (index * kValuePrime));
-      diff |= get_u64(data + i + 8) ^
-              (stream_id ^ ((index + 1) * kValuePrime));
-      diff |= get_u64(data + i + 16) ^
-              (stream_id ^ ((index + 2) * kValuePrime));
-      diff |= get_u64(data + i + 24) ^
-              (stream_id ^ ((index + 3) * kValuePrime));
+      diff |= get_u64(data + i + 0) ^ (stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data + i + 8) ^ (stream_id ^ ((index + 1) * kValuePrime));
+      diff |=
+          get_u64(data + i + 16) ^ (stream_id ^ ((index + 2) * kValuePrime));
+      diff |=
+          get_u64(data + i + 24) ^ (stream_id ^ ((index + 3) * kValuePrime));
     }
     for (; i < len; i += 8) {
       const std::uint64_t index = base + i / 8;
-      diff |= get_u64(data + i) ^
-              (stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data + i) ^ (stream_id ^ (index * kValuePrime));
     }
     return diff == 0;
   }
@@ -104,8 +100,7 @@ inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
       std::uint64_t check = 0;
       record_value(stream_id, (offset + i) / 32, &key, &value, &tag, &check);
       if (get_u64(data + i + 0) != key || get_u64(data + i + 8) != value ||
-          get_u64(data + i + 16) != tag ||
-          get_u64(data + i + 24) != check) {
+          get_u64(data + i + 16) != tag || get_u64(data + i + 24) != check) {
         return false;
       }
     }

@@ -116,13 +116,13 @@ inline const char *strerror(status code) noexcept {
 
 /* Thrown by channel::connect; carries the C status. */
 class error : public std::runtime_error {
- public:
+public:
   explicit error(status code)
       : std::runtime_error(mpmc_shm_strerror(to_c_status(code))), code_(code) {}
 
   status code() const noexcept { return code_; }
 
- private:
+private:
   status code_;
 };
 
@@ -218,7 +218,7 @@ inline bool copy_name(std::string_view name, char *out,
  * is not usable after fork.
  */
 class message {
- public:
+public:
   message() noexcept = default;
 
   ~message() { reset(); }
@@ -298,7 +298,7 @@ class message {
     return result;
   }
 
- private:
+private:
   friend class channel;
 
   void adopt(const mpmc_shm_message &raw, detail::live_count *live) noexcept {
@@ -323,7 +323,7 @@ class message {
  * status and do not throw.  See the lifetime rules above.
  */
 class channel {
- public:
+public:
   static channel connect(std::string_view name, config cfg) {
     char c_name[MPMC_SHM_NAME_MAX + 1];
     if (!detail::copy_name(name, c_name, sizeof(c_name))) {
@@ -416,9 +416,7 @@ class channel {
   }
 
   /* Informational getters; zero for a moved-from channel. */
-  std::uint64_t capacity() const noexcept {
-    return mpmc_shm_capacity(handle_);
-  }
+  std::uint64_t capacity() const noexcept { return mpmc_shm_capacity(handle_); }
 
   std::uint64_t slot_size() const noexcept {
     return mpmc_shm_slot_size(handle_);
@@ -508,7 +506,7 @@ class channel {
     return received;
   }
 
- private:
+private:
   channel(mpmc_shm *handle, detail::live_count *live) noexcept
       : handle_(handle), live_(live) {}
 

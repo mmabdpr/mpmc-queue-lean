@@ -20,34 +20,34 @@ rust_test(
     name = "unit_tests",
     crate = ":mpmc_lean",
     edition = "2021",
+    link_deps = ["//bindings/c:mpmc"],
     # The wrong-owner disposition unit test connects a real shared-memory
     # channel, which the Bazel sandbox denies.
     tags = ["no-sandbox"],
-    link_deps = ["//bindings/c:mpmc"],
 )
 
 rust_test(
     name = "rust_api",
     srcs = ["tests/rust_api.rs"],
     edition = "2021",
-    deps = [":mpmc_lean"],
     link_deps = ["//bindings/c:mpmc"],
+    deps = [":mpmc_lean"],
 )
 
 rust_test(
     name = "shm_rust",
     srcs = ["tests/shm_rust.rs"],
     edition = "2021",
+    link_deps = ["//bindings/c:mpmc"],
     tags = ["no-sandbox"],
     deps = [":mpmc_lean"],
-    link_deps = ["//bindings/c:mpmc"],
 )
 
 rust_test(
     name = "shm_fluent_rust",
     srcs = ["tests/shm_fluent.rs"],
     edition = "2021",
+    link_deps = ["//bindings/c:mpmc"],
     tags = ["no-sandbox"],
     deps = [":mpmc_lean"],
-    link_deps = ["//bindings/c:mpmc"],
 )

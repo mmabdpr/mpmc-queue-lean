@@ -42,41 +42,54 @@ cc_binary(
 
 cc_test(
     name = "large_object_bench_smoke",
+    size = "small",
     srcs = [
         "shm/bench_common.h",
         "shm/large_object_bench.cpp",
     ],
     args = [
-        "--bytes", "8M",
-        "--chunk", "1M",
-        "--slots", "2",
-        "--reps", "1",
-        "--warmup", "0",
-        "--verify", "full",
+        "--bytes",
+        "8M",
+        "--chunk",
+        "1M",
+        "--slots",
+        "2",
+        "--reps",
+        "1",
+        "--warmup",
+        "0",
+        "--verify",
+        "full",
     ],
     copts = COPTS + ["-O3"],
-    size = "small",
     tags = ["no-sandbox"],
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
 
 cc_test(
     name = "large_object_bench_copy_smoke",
+    size = "small",
     srcs = [
         "shm/bench_common.h",
         "shm/large_object_bench.cpp",
     ],
     args = [
-        "--bytes", "8388640",
-        "--chunk", "1M",
-        "--slots", "2",
-        "--reps", "1",
-        "--warmup", "0",
-        "--api", "copy",
-        "--verify", "full",
+        "--bytes",
+        "8388640",
+        "--chunk",
+        "1M",
+        "--slots",
+        "2",
+        "--reps",
+        "1",
+        "--warmup",
+        "0",
+        "--api",
+        "copy",
+        "--verify",
+        "full",
     ],
     copts = COPTS + ["-O3"],
-    size = "small",
     tags = ["no-sandbox"],
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
@@ -87,7 +100,10 @@ cc_binary(
         "shm/bench_common.h",
         "shm/fluent_bench.cpp",
     ],
-    copts = COPTS + ["-O3", "-std=c++20"],
+    copts = COPTS + [
+        "-O3",
+        "-std=c++20",
+    ],
     tags = ["manual"],
     deps = ["//bindings/cpp:mpmc_cpp_fluent"],
 )
@@ -104,18 +120,28 @@ cc_binary(
 
 cc_test(
     name = "bench_smoke",
-    srcs = ["bench.cpp"],
-    args = ["1", "1", "1000", "4"],
-    copts = COPTS + ["-O3"],
     size = "small",
+    srcs = ["bench.cpp"],
+    args = [
+        "1",
+        "1",
+        "1000",
+        "4",
+    ],
+    copts = COPTS + ["-O3"],
     deps = ["//bindings/c:mpmc"],
 )
 
 cc_test(
     name = "bench_header_smoke",
-    srcs = ["bench_header.c"],
-    args = ["1", "1", "1000", "4"],
-    copts = COPTS + ["-O3"],
     size = "small",
+    srcs = ["bench_header.c"],
+    args = [
+        "1",
+        "1",
+        "1000",
+        "4",
+    ],
+    copts = COPTS + ["-O3"],
     deps = ["//bindings/c:mpmc_header_only"],
 )

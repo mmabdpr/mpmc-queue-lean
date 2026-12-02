@@ -7,24 +7,24 @@ package(default_visibility = ["//visibility:public"])
 
 cc_library(
     name = "hooks",
+    testonly = True,
     hdrs = ["shm_test_hooks.h"],
     includes = ["."],
-    testonly = True,
     deps = ["//bindings/c:mpmc_header_only"],
 )
 
 cc_library(
     name = "util",
+    testonly = True,
     hdrs = ["test_util.h"],
     includes = ["."],
-    testonly = True,
 )
 
 cc_library(
     name = "shm_util",
+    testonly = True,
     hdrs = ["test_shm_util.h"],
     includes = ["."],
-    testonly = True,
     deps = [
         ":util",
         "//bindings/c:mpmc_header_only",

@@ -72,16 +72,14 @@ static void *consumer_main(void *opaque) {
         fprintf(stderr, "consumer: value out of range\n");
         abort();
       }
-      if (arg->payload[value] !=
-          (value ^ UINT64_C(0x9e3779b97f4a7c15))) {
+      if (arg->payload[value] != (value ^ UINT64_C(0x9e3779b97f4a7c15))) {
         fprintf(stderr, "consumer: payload publication violation\n");
         abort();
       }
       {
         const uint64_t producer = value / arg->per_producer;
-        if (producer >= arg->producers ||
-            (arg->last[producer] != UINT64_MAX &&
-             value <= arg->last[producer])) {
+        if (producer >= arg->producers || (arg->last[producer] != UINT64_MAX &&
+                                           value <= arg->last[producer])) {
           fprintf(stderr, "consumer: per-producer order violation\n");
           abort();
         }
@@ -89,8 +87,9 @@ static void *consumer_main(void *opaque) {
       }
       if (arg->producers == 1 && arg->consumers == 1) {
         if (value != arg->expected) {
-          fprintf(stderr, "consumer: FIFO violation: got %" PRIu64
-                          ", expected %" PRIu64 "\n",
+          fprintf(stderr,
+                  "consumer: FIFO violation: got %" PRIu64 ", expected %" PRIu64
+                  "\n",
                   value, arg->expected);
           abort();
         }
@@ -124,7 +123,8 @@ int main(int argc, char **argv) {
   const uint64_t capacity = argc > 4 ? strtoull(argv[4], NULL, 10) : 1024;
 
   if (producers == 0 || consumers == 0 || per_producer == 0) {
-    fprintf(stderr, "stress: producers, consumers, and work must be positive\n");
+    fprintf(stderr,
+            "stress: producers, consumers, and work must be positive\n");
     return 1;
   }
   if (producers > UINT64_MAX / per_producer) {
@@ -135,8 +135,7 @@ int main(int argc, char **argv) {
       consumers > SIZE_MAX / sizeof(pthread_t) ||
       producers > SIZE_MAX / sizeof(producer_arg) ||
       consumers > SIZE_MAX / sizeof(consumer_arg) ||
-      (consumers != 0 &&
-       producers > SIZE_MAX / consumers / sizeof(uint64_t))) {
+      (consumers != 0 && producers > SIZE_MAX / consumers / sizeof(uint64_t))) {
     fprintf(stderr, "stress: thread count too large\n");
     return 1;
   }
@@ -161,8 +160,7 @@ int main(int argc, char **argv) {
   }
 
   _Atomic uint64_t consumed = 0;
-  uint64_t *payload =
-      (uint64_t *)calloc((size_t)total, sizeof(uint64_t));
+  uint64_t *payload = (uint64_t *)calloc((size_t)total, sizeof(uint64_t));
   if (payload == NULL) {
     fprintf(stderr, "stress: payload allocation failed\n");
     free(counts);
@@ -249,9 +247,8 @@ int main(int argc, char **argv) {
   }
 
   const double rate = (double)total / elapsed / 1e6;
-  printf("stress: %" PRIu64 "P/%" PRIu64 "C, %" PRIu64
-         " values, cap %" PRIu64 ", %.3f s, %.1f Mops/s, missing %" PRIu64
-         ", duplicate %" PRIu64 "\n",
+  printf("stress: %" PRIu64 "P/%" PRIu64 "C, %" PRIu64 " values, cap %" PRIu64
+         ", %.3f s, %.1f Mops/s, missing %" PRIu64 ", duplicate %" PRIu64 "\n",
          producers, consumers, total, capacity, elapsed, rate, missing,
          duplicates);
 

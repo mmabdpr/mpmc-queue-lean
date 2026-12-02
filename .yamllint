@@ -1,0 +1,13 @@
+---
+extends: default
+
+rules:
+  # GitHub Actions files do not require a YAML document marker, and the `on:`
+  # key is a workflow trigger rather than a boolean.
+  document-start: disable
+  truthy:
+    check-keys: false
+  # SHA-pinned action comments and long shell commands exceed a fixed margin.
+  line-length: disable
+  comments:
+    min-spaces-from-content: 1

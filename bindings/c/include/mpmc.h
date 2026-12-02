@@ -130,10 +130,9 @@ static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
 namespace mpmc {
 
 class queue {
- public:
+public:
   explicit queue(std::uint64_t capacity)
-      : q_(mpmc_create(capacity)),
-        capacity_(q_ != nullptr ? q_->capacity : 0),
+      : q_(mpmc_create(capacity)), capacity_(q_ != nullptr ? q_->capacity : 0),
         mask_(q_ != nullptr ? q_->mask : 0),
         limit_(q_ != nullptr ? q_->limit : 0) {
     if (q_ == nullptr) {
@@ -152,9 +151,7 @@ class queue {
   queue &operator=(const queue &) = delete;
 
   queue(queue &&other) noexcept
-      : q_(other.q_),
-        capacity_(other.capacity_),
-        mask_(other.mask_),
+      : q_(other.q_), capacity_(other.capacity_), mask_(other.mask_),
         limit_(other.limit_) {
     other.q_ = nullptr;
     other.capacity_ = 0;
@@ -207,7 +204,7 @@ class queue {
 #endif
   }
 
- private:
+private:
   mpmc_queue *q_;
   std::uint64_t capacity_;
   std::uint64_t mask_;

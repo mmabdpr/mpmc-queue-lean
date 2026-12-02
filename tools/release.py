@@ -24,9 +24,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STABLE_TAG = re.compile(
-    r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
-)
+STABLE_TAG = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 HEADER_PATHS = (
     "LICENSE",
     "NOTICE",
@@ -53,9 +51,7 @@ def _run(command: list[str]) -> str:
         stderr=subprocess.PIPE,
     )
     if completed.returncode != 0:
-        message = (completed.stderr or "").strip() or (
-            completed.stdout or ""
-        ).strip()
+        message = (completed.stderr or "").strip() or (completed.stdout or "").strip()
         raise ReleaseError(message or "command failed")
     return completed.stdout
 
@@ -67,9 +63,7 @@ def _git(*arguments: str) -> str:
 def _tag_version(tag: str) -> str:
     match = STABLE_TAG.fullmatch(tag)
     if match is None:
-        raise ReleaseError(
-            "tag must have the form vMAJOR.MINOR.PATCH"
-        )
+        raise ReleaseError("tag must have the form vMAJOR.MINOR.PATCH")
     return ".".join(match.groups())
 
 
@@ -100,9 +94,7 @@ def _require_on_main(commit: str) -> None:
         text=True,
     )
     if completed.returncode == 1:
-        raise ReleaseError(
-            f"tag commit {commit} is not reachable from origin/main"
-        )
+        raise ReleaseError(f"tag commit {commit} is not reachable from origin/main")
     if completed.returncode != 0:
         detail = completed.stderr.strip() or (
             "fetch origin/main before validating the release"
@@ -124,9 +116,7 @@ def _module_version(module: str) -> str:
         re.MULTILINE,
     )
     if len(matches) != 1:
-        raise ReleaseError(
-            "MODULE.bazel module() must contain exactly one version"
-        )
+        raise ReleaseError("MODULE.bazel module() must contain exactly one version")
     return matches[0]
 
 
@@ -137,9 +127,7 @@ def _lake_version(lakefile: str) -> str:
         re.MULTILINE,
     )
     if len(matches) != 1:
-        raise ReleaseError(
-            'lakefile.toml must contain exactly one version = "X.Y.Z"'
-        )
+        raise ReleaseError('lakefile.toml must contain exactly one version = "X.Y.Z"')
     return matches[0]
 
 
@@ -182,8 +170,7 @@ def _bazel_c_version(build: str) -> str:
     )
     if len(matches) != 1:
         raise ReleaseError(
-            "bindings/c/BUILD.bazel must contain exactly one "
-            "-current_version,X.Y.Z"
+            "bindings/c/BUILD.bazel must contain exactly one -current_version,X.Y.Z"
         )
     return matches[0]
 
@@ -236,17 +223,13 @@ def validate_tag(tag: str) -> tuple[str, str]:
         raise ReleaseError(
             f"bindings/rust/Cargo.toml version is {cargo_version}, expected {version}"
         )
-    csharp_project = _commit_file(
-        commit, "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj"
-    )
+    csharp_project = _commit_file(commit, "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj")
     csharp_version = _csharp_version(csharp_project)
     if csharp_version != version:
         raise ReleaseError(
             f"C# package version is {csharp_version}, expected {version}"
         )
-    c_build_version = _bazel_c_version(
-        _commit_file(commit, "bindings/c/BUILD.bazel")
-    )
+    c_build_version = _bazel_c_version(_commit_file(commit, "bindings/c/BUILD.bazel"))
     if c_build_version != version:
         raise ReleaseError(
             f"bindings/c/BUILD.bazel -current_version is "
@@ -267,9 +250,7 @@ def validate_tag(tag: str) -> tuple[str, str]:
 
 def release_notes(tag: str) -> str:
     version, commit = validate_tag(tag)
-    body = _changelog_section(
-        _commit_file(commit, "CHANGELOG.md"), version
-    )
+    body = _changelog_section(_commit_file(commit, "CHANGELOG.md"), version)
     has_cargo = True
     rust_clause = "the safe Rust crate, " if has_cargo else ""
     rust_requirements = (
@@ -393,6 +374,7 @@ def _headers_archive(commit: str, output: Path, prefix: str) -> None:
             shutil.rmtree(staging / "bindings")
         for path in HEADER_PATHS:
             _extract_git(commit, path, staging)
+
         def normalize(info: tarfile.TarInfo) -> tarfile.TarInfo:
             info.uid = 0
             info.gid = 0
@@ -459,14 +441,10 @@ def check_publication_checkout(tag: str) -> None:
     try:
         _commit_file(commit, "bindings/rust/Cargo.toml")
     except ReleaseError as error:
-        raise ReleaseError(
-            f"tag {tag} has no bindings/rust/Cargo.toml"
-        ) from error
+        raise ReleaseError(f"tag {tag} has no bindings/rust/Cargo.toml") from error
     head = _git("rev-parse", "HEAD")
     if head != commit:
-        raise ReleaseError(
-            f"HEAD is {head}, expected tagged commit {commit}"
-        )
+        raise ReleaseError(f"HEAD is {head}, expected tagged commit {commit}")
     if _git("status", "--porcelain"):
         raise ReleaseError(
             "working tree is not clean; commit or discard changes before publishing"
@@ -488,9 +466,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument("tag")
 
-    notes = subparsers.add_parser(
-        "notes", help="write release notes for a tag"
-    )
+    notes = subparsers.add_parser("notes", help="write release notes for a tag")
     notes.add_argument("tag")
     notes.add_argument("output")
 

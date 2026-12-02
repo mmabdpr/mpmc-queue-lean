@@ -1,0 +1,24 @@
+---
+# Focused C/C++ analysis profile.  Broad bugprone/performance/modernize groups
+# are intentionally excluded: this repository contains deliberate low-level
+# atomics, casts, layout, and ownership choices that those groups misread.
+Checks: >
+  -*,
+  clang-diagnostic-*,
+  clang-analyzer-core.*,
+  clang-analyzer-unix.Malloc,
+  clang-analyzer-unix.MismatchedDeallocator,
+  clang-analyzer-unix.cstring.BadSizeArg,
+  clang-analyzer-cplusplus.NewDelete,
+  clang-analyzer-cplusplus.NewDeleteLeaks,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memset-usage,
+  bugprone-macro-repeated-side-effects,
+  bugprone-suspicious-semicolon,
+  bugprone-dangling-handle,
+  bugprone-use-after-move,
+  performance-for-range-copy,
+  performance-unnecessary-copy-initialization
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'
+FormatStyle: file

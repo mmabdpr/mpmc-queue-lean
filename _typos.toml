@@ -1,0 +1,3 @@
+[default.extend-identifiers]
+# Hypothesis name used throughout the Lean kernel proofs.
+hge = "hge"

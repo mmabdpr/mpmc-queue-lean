@@ -37,8 +37,8 @@ int main(void) {
   mpmc_shm_status status = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect("lse-gate-test", &config, &status);
 
-  printf("queue=%p channel=%p status=%d (%s)\n", (void *)queue,
-         (void *)channel, (int)status, mpmc_shm_strerror(status));
+  printf("queue=%p channel=%p status=%d (%s)\n", (void *)queue, (void *)channel,
+         (int)status, mpmc_shm_strerror(status));
 
   mpmc_destroy(queue);
   if (channel != NULL) {

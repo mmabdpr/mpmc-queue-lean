@@ -163,8 +163,7 @@ static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
   for (uint64_t e = 0; e < graph_edges; ++e) {
     put_u64(out + 1600 + e * 24, (record + e * 7) & mask);
     put_u64(out + 1600 + e * 24 + 8, (record + e * 13 + 1) & mask);
-    put_u64(out + 1600 + e * 24 + 16,
-            stream_id ^ (record * VALUE_PRIME) ^ e);
+    put_u64(out + 1600 + e * 24 + 16, stream_id ^ (record * VALUE_PRIME) ^ e);
   }
   for (uint64_t i = 0; i < 960; ++i) {
     out[3136 + i] = (uint8_t)(0x5a + record * 31 + i * 17);
@@ -179,8 +178,8 @@ static void document_fill_range(uint64_t stream_id, uint64_t offset,
     uint64_t global = offset + done;
     uint64_t record = global / DOC_BYTES;
     size_t within = (size_t)(global % DOC_BYTES);
-    size_t take = len - done < DOC_BYTES - within ? len - done
-                                                  : DOC_BYTES - within;
+    size_t take =
+        len - done < DOC_BYTES - within ? len - done : DOC_BYTES - within;
     document_fill(stream_id, record, scratch);
     memcpy(out + done, scratch + within, take);
     done += take;
@@ -195,8 +194,8 @@ static int document_check_range(uint64_t stream_id, uint64_t offset,
     uint64_t global = offset + done;
     uint64_t record = global / DOC_BYTES;
     size_t within = (size_t)(global % DOC_BYTES);
-    size_t take = len - done < DOC_BYTES - within ? len - done
-                                                  : DOC_BYTES - within;
+    size_t take =
+        len - done < DOC_BYTES - within ? len - done : DOC_BYTES - within;
     document_fill(stream_id, record, scratch);
     if (memcmp(scratch + within, data + done, take) != 0) {
       return 0;
@@ -267,8 +266,8 @@ static int document_conformance(void) {
   if (wire != UINT64_C(0x34f3b4e52e57f20b) ||
       byte != UINT64_C(0x238fb2d77ea8c547)) {
     fprintf(stderr,
-            "document conformance failed: wire=%016" PRIx64
-            " byte=%016" PRIx64 "\n",
+            "document conformance failed: wire=%016" PRIx64 " byte=%016" PRIx64
+            "\n",
             wire, byte);
     return 0;
   }
@@ -320,11 +319,10 @@ static int read_header(const uint8_t *p, const run *r, uint64_t *offset,
   if ((p[54] & ~FLAG_LAST) != 0) {
     return 0;
   }
-  if (*index >= r->chunk_count ||
-      *offset != (uint64_t)*index * r->chunk ||
+  if (*index >= r->chunk_count || *offset != (uint64_t)*index * r->chunk ||
       *offset >= r->total || *payload > r->chunk ||
-      *payload != (r->total - *offset < r->chunk ? r->total - *offset
-                                                 : r->chunk)) {
+      *payload !=
+          (r->total - *offset < r->chunk ? r->total - *offset : r->chunk)) {
     return 0;
   }
   return *last == (*index + 1 == r->chunk_count);
@@ -376,8 +374,7 @@ static int check_payload(const run *r, const uint8_t *data, uint64_t offset,
     for (; i + 32 <= len; i += 32) {
       uint64_t index = (offset + i) / 32u;
       uint64_t value = index * VALUE_PRIME;
-      if (get_u64(data + i + 0) != index ||
-          get_u64(data + i + 8) != value ||
+      if (get_u64(data + i + 0) != index || get_u64(data + i + 8) != value ||
           get_u64(data + i + 16) != r->stream_id ||
           get_u64(data + i + 24) != (index ^ value)) {
         return 0;
@@ -422,8 +419,8 @@ static void *consumer_main(void *argument) {
       uint64_t checksum = 0;
       if (read_header(message.data, r, &offset, &payload, &index, &last,
                       &checksum) &&
-          message.len == HEADER_BYTES + payload &&
-          payload <= SIZE_MAX && (uint64_t)index == received) {
+          message.len == HEADER_BYTES + payload && payload <= SIZE_MAX &&
+          (uint64_t)index == received) {
         hash = hash_update(hash, message.data + HEADER_BYTES, (size_t)payload);
         valid = hash == checksum &&
                 check_payload(r, message.data + HEADER_BYTES, offset,
@@ -455,8 +452,8 @@ static int producer(run *r) {
       return 1;
     }
     uint64_t offset = index * r->chunk;
-    uint64_t payload = r->total - offset < r->chunk ? r->total - offset
-                                                    : r->chunk;
+    uint64_t payload =
+        r->total - offset < r->chunk ? r->total - offset : r->chunk;
 
     void *buffer = NULL;
     uint64_t capacity = 0;
@@ -519,8 +516,8 @@ static int parse_size(const char *text, uint64_t *out) {
     return 0;
   }
   uint64_t multiplier = 1;
-  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' ||
-      *end == 'g' || *end == 'G') {
+  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
+      *end == 'G') {
     multiplier = *end == 'g' || *end == 'G'
                      ? UINT64_C(1) << 30
                      : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
@@ -551,11 +548,10 @@ static const char *kind_name(unsigned kind) {
 }
 
 static void usage(FILE *out) {
-  fprintf(out,
-          "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
-          "[--kind array|records|document]\n"
-          "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
-          "  suffixes: K, M, G (powers of 1024)\n");
+  fprintf(out, "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
+               "[--kind array|records|document]\n"
+               "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
+               "  suffixes: K, M, G (powers of 1024)\n");
 }
 
 int main(int argc, char **argv) {
@@ -614,10 +610,8 @@ int main(int argc, char **argv) {
   const uint64_t width =
       r.kind == KIND_ARRAY ? 8u : (r.kind == KIND_RECORDS ? 32u : 1u);
   if ((width > 1 && (r.total % width != 0 || r.chunk % width != 0)) ||
-      r.chunk == 0 ||
-      r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
-      slots < 2 || slots > MPMC_SHM_MAX_SLOTS ||
-      (slots & (slots - 1)) != 0) {
+      r.chunk == 0 || r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
+      slots < 2 || slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {
     fprintf(stderr, "invalid geometry or object width\n");
     return 2;
   }
@@ -635,8 +629,8 @@ int main(int argc, char **argv) {
 
   struct timespec now;
   (void)clock_gettime(CLOCK_REALTIME, &now);
-  r.stream_id = ((uint64_t)(uint32_t)getpid() << 32) ^
-                (uint64_t)now.tv_sec ^ ((uint64_t)now.tv_nsec << 17);
+  r.stream_id = ((uint64_t)(uint32_t)getpid() << 32) ^ (uint64_t)now.tv_sec ^
+                ((uint64_t)now.tv_nsec << 17);
   char name[MPMC_SHM_NAME_MAX + 1];
   (void)snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64, (long)getpid(),
                  r.stream_id);

@@ -1,0 +1,23 @@
+[tool.ruff]
+# Ubuntu 24.04 CI provides Python 3.12; do not rely on a newer runner default.
+target-version = "py312"
+line-length = 88
+extend-exclude = [".bench", ".lake", "bazel-*", "build-*", "stage*", "target"]
+
+[tool.ruff.lint]
+# Stable, high-signal rules only.  CLI tools intentionally print, so T20 and
+# subjective complexity/magic-value rules are not enabled.
+select = ["E4", "E7", "E9", "F", "I", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+files = ["tools"]
+python_version = "3.12"
+check_untyped_defs = true
+disallow_incomplete_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+strict_equality = true

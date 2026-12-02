@@ -66,10 +66,9 @@ std::string make_name() {
   char buffer[MPMC_SHM_NAME_MAX];
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const int written =
-      std::snprintf(buffer, sizeof(buffer), "ex03-pingpong-%ld-%llx",
-                    static_cast<long>(getpid()),
-                    static_cast<unsigned long long>(stamp));
+  const int written = std::snprintf(
+      buffer, sizeof(buffer), "ex03-pingpong-%ld-%llx",
+      static_cast<long>(getpid()), static_cast<unsigned long long>(stamp));
   if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
     throw std::runtime_error("generated channel name is too long");
   }
@@ -95,8 +94,7 @@ wire_message make_message(std::uint32_t kind, std::uint64_t sequence,
 
 bool send_message(mpmc::shm::channel &channel, const wire_message &message,
                   const char *side) {
-  const mpmc::shm::status status =
-      channel.try_send(&message, sizeof(message));
+  const mpmc::shm::status status = channel.try_send(&message, sizeof(message));
   if (status != mpmc::shm::status::ok) {
     std::fprintf(stderr, "03_ping_pong: %s send failed: %s\n", side,
                  mpmc::shm::strerror(status));
@@ -118,8 +116,7 @@ bool receive_message(mpmc::shm::channel &channel, wire_message &message,
         std::fprintf(stderr,
                      "03_ping_pong: %s received a %llu-byte message, expected "
                      "%llu\n",
-                     side,
-                     static_cast<unsigned long long>(received.size()),
+                     side, static_cast<unsigned long long>(received.size()),
                      static_cast<unsigned long long>(sizeof(message)));
         return false;
       }
@@ -188,8 +185,8 @@ bool parent_exchange(mpmc::shm::channel &to_child,
   return true;
 }
 
-bool child_exchange(mpmc::shm::channel &to_child,
-                    mpmc::shm::channel &to_parent, pid_t parent) {
+bool child_exchange(mpmc::shm::channel &to_child, mpmc::shm::channel &to_parent,
+                    pid_t parent) {
   const std::uint64_t self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
     wire_message ping{};
@@ -319,8 +316,7 @@ int main() {
   }
 
   for (const std::string &channel_name : {to_child, to_parent}) {
-    const mpmc::shm::status removed =
-        mpmc::shm::channel::remove(channel_name);
+    const mpmc::shm::status removed = mpmc::shm::channel::remove(channel_name);
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
       std::fprintf(stderr, "03_ping_pong: remove(%s) failed: %s\n",

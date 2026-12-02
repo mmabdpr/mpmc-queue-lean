@@ -29,8 +29,8 @@ fi
 if [[ -z "${MPMC_EXPECT_ATOMIC_ABI:-}" ]]; then
   case "$(uname -s):$(uname -m)" in
     Darwin:arm64) MPMC_EXPECT_ATOMIC_ABI=4 ;;
-    Linux:x86_64|Linux:amd64) MPMC_EXPECT_ATOMIC_ABI=2 ;;
-    Linux:aarch64|Linux:arm64)
+    Linux:x86_64 | Linux:amd64) MPMC_EXPECT_ATOMIC_ABI=2 ;;
+    Linux:aarch64 | Linux:arm64)
       if [[ "$arch_flags" == *"armv8.1"* ]]; then
         MPMC_EXPECT_ATOMIC_ABI=4
       else

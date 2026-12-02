@@ -42,9 +42,8 @@ public:
   bool producer_open(std::string &error) override { return open_common(error); }
   bool consumer_open(std::string &error) override { return open_common(error); }
 
-  int send(frame_header &header, std::uint64_t payload_len,
-           const fill_fn &fill, std::uint64_t deadline_ns,
-           std::string &error) override {
+  int send(frame_header &header, std::uint64_t payload_len, const fill_fn &fill,
+           std::uint64_t deadline_ns, std::string &error) override {
     (void)deadline_ns;
     if (!data_) {
       error = "mpmc data channel is not open";
@@ -159,8 +158,7 @@ public:
     bytes = get_u64(message.data());
     const mpmc::shm::status released = message.release();
     if (released != mpmc::shm::status::ok) {
-      error = std::string("mpmc ack release: ") +
-              mpmc::shm::strerror(released);
+      error = std::string("mpmc ack release: ") + mpmc::shm::strerror(released);
       return -1;
     }
     return 1;
@@ -198,9 +196,8 @@ public:
 
 private:
   bool connect_retry(const std::string &name, const mpmc::shm::config &config,
-                     std::unique_ptr<mpmc::shm::channel> &out,
-                     const char *what, std::string &error,
-                     std::uint64_t deadline) {
+                     std::unique_ptr<mpmc::shm::channel> &out, const char *what,
+                     std::string &error, std::uint64_t deadline) {
     for (;;) {
       try {
         out = std::make_unique<mpmc::shm::channel>(
@@ -227,8 +224,8 @@ private:
   bool open_common(std::string &error) {
     const std::uint64_t deadline =
         now_ns() + opts_.open_deadline_ms * UINT64_C(1000000);
-    const mpmc::shm::config data_config{
-        opts_.slots, opts_.slot_size, mpmc::shm::peers::same_uid};
+    const mpmc::shm::config data_config{opts_.slots, opts_.slot_size,
+                                        mpmc::shm::peers::same_uid};
     const mpmc::shm::config ack_config{64, 8, mpmc::shm::peers::same_uid};
     if (!connect_retry(opts_.data_name, data_config, data_, "data", error,
                        deadline)) {

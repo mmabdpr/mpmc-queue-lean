@@ -67,8 +67,7 @@ inline std::uint64_t control_bitmap_words(std::uint64_t chunk_count) {
   return (chunk_count + 63) / 64;
 }
 
-inline bool control_size_words(std::uint64_t chunk_count,
-                               std::uint64_t window,
+inline bool control_size_words(std::uint64_t chunk_count, std::uint64_t window,
                                std::uint64_t &words) {
   if (chunk_count == 0 || chunk_count > (UINT64_C(1) << 24)) {
     return false;
@@ -139,8 +138,8 @@ public:
     /* Back the tiny control mapping so a full /dev/shm cannot SIGBUS later. */
     const int allocated = ::posix_fallocate(fd, 0, static_cast<off_t>(bytes));
     if (allocated != 0 && allocated != EOPNOTSUPP && allocated != ENOSYS) {
-      error = std::string("posix_fallocate failed: ") +
-              std::strerror(allocated);
+      error =
+          std::string("posix_fallocate failed: ") + std::strerror(allocated);
       ok = false;
     }
 #endif
@@ -340,9 +339,7 @@ public:
   }
 
   bool started() const { return load(kCtlStart, __ATOMIC_ACQUIRE) != 0; }
-  std::uint64_t start_ns() const {
-    return load(kCtlStartNs, __ATOMIC_ACQUIRE);
-  }
+  std::uint64_t start_ns() const { return load(kCtlStartNs, __ATOMIC_ACQUIRE); }
 
   /* The producer records its own observation time; that is the timed origin. */
   void mark_worker_start(bool producer, std::uint64_t start_ns) {

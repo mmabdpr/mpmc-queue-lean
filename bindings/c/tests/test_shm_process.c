@@ -205,8 +205,8 @@ int main(void) {
   }
   if (pid == 0) {
     close(ready_pipe[0]);
-    int rc = child_consume(parent, name, &cfg, ready_pipe[1],
-                           &inherited_ticket);
+    int rc =
+        child_consume(parent, name, &cfg, ready_pipe[1], &inherited_ticket);
     close(ready_pipe[1]);
     _exit(rc);
   }

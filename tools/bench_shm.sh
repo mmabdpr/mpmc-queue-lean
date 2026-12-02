@@ -45,7 +45,7 @@ NATS_DIR="$DEPS/nats-server-$NATS_VERSION-darwin-arm64"
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) NATS_ARCH="darwin-arm64" ;;
   Darwin-x86_64) NATS_ARCH="darwin-amd64" ;;
-  Linux-aarch64|Linux-arm64) NATS_ARCH="linux-arm64" ;;
+  Linux-aarch64 | Linux-arm64) NATS_ARCH="linux-arm64" ;;
   Linux-x86_64) NATS_ARCH="linux-amd64" ;;
   *) NATS_ARCH="" ;;
 esac
@@ -78,7 +78,7 @@ cleanup() {
   # Remove any channel left behind by an interrupted run.  This only touches
   # objects created by this runner's pid-scoped names.
   if [[ -x "$BUILD/shm_bench" ]]; then
-    ( cd "$WORK" && "$BUILD/shm_bench" --help >/dev/null 2>&1 ) || true
+    (cd "$WORK" && "$BUILD/shm_bench" --help >/dev/null 2>&1) || true
   fi
 }
 trap cleanup EXIT INT TERM
@@ -133,7 +133,7 @@ capture_manifest() {
     echo "reps=$REPS"
     echo "warmup=$WARMUP"
     echo "pilot_reps=$PILOT_REPS"
-  } > "$OUT/manifest.txt"
+  } >"$OUT/manifest.txt"
   cp "$OUT/manifest.txt" "$OUT/manifest.env"
 }
 
@@ -145,9 +145,9 @@ run_cmd() {
     printf 'cd %q &&' "$workdir"
     printf ' %q' "$@"
     printf '\n'
-  } >> "$OUT/commands.txt"
+  } >>"$OUT/commands.txt"
   log "running: $name"
-  ( cd "$workdir" && "$@" ) > "$LOGS/$name.log" 2>&1 || {
+  (cd "$workdir" && "$@") >"$LOGS/$name.log" 2>&1 || {
     local rc=$?
     log "FAILED ($rc): $name (see logs/$name.log)"
     return $rc
@@ -192,12 +192,12 @@ ensure_redis() {
   [[ "$SKIP_REDIS" == 1 ]] && return 0
   if [[ ! -x "$REDIS_DIR/src/redis-server" ]]; then
     log "fetching Redis $REDIS_VERSION under .bench/deps"
-    ( cd "$DEPS" && \
+    (cd "$DEPS" &&
       curl -sSL "https://download.redis.io/releases/redis-$REDIS_VERSION.tar.gz" \
-        -o "redis-$REDIS_VERSION.tar.gz" && \
-      tar xzf "redis-$REDIS_VERSION.tar.gz" && \
-      cd "redis-$REDIS_VERSION" && make -j8 BUILD_TLS=no ) \
-      > "$LOGS/build-redis.log" 2>&1
+        -o "redis-$REDIS_VERSION.tar.gz" &&
+      tar xzf "redis-$REDIS_VERSION.tar.gz" &&
+      cd "redis-$REDIS_VERSION" && make -j8 BUILD_TLS=no) \
+      >"$LOGS/build-redis.log" 2>&1
   fi
   [[ -x "$REDIS_DIR/src/redis-server" && -x "$REDIS_DIR/src/redis-cli" ]]
 }
@@ -210,11 +210,11 @@ ensure_nats() {
       return 1
     fi
     log "fetching nats-server $NATS_VERSION under .bench/deps"
-    ( cd "$DEPS" && \
+    (cd "$DEPS" &&
       curl -sSL "https://github.com/nats-io/nats-server/releases/download/$NATS_VERSION/nats-server-$NATS_VERSION-$NATS_ARCH.tar.gz" \
-        -o "nats-server-$NATS_VERSION-$NATS_ARCH.tar.gz" && \
-      tar xzf "nats-server-$NATS_VERSION-$NATS_ARCH.tar.gz" ) \
-      > "$LOGS/build-nats.log" 2>&1
+        -o "nats-server-$NATS_VERSION-$NATS_ARCH.tar.gz" &&
+      tar xzf "nats-server-$NATS_VERSION-$NATS_ARCH.tar.gz") \
+      >"$LOGS/build-nats.log" 2>&1
   fi
   [[ -x "$NATS_DIR/nats-server" ]]
 }
@@ -257,16 +257,16 @@ start_nats() {
   local port="${NATS_PORT:-$(choose_port)}"
   NATS_PORT="$port"
   local config="$SOCKETS/nats.conf"
-  cat > "$config" <<EOF
+  cat >"$config" <<EOF
 host: 127.0.0.1
 port: $port
 max_payload: 8388608
 max_pending: 268435456
 EOF
   "$NATS_DIR/nats-server" -c "$config" \
-    > "$LOGS/nats-server.log" 2>&1 &
+    >"$LOGS/nats-server.log" 2>&1 &
   NATS_PID=$!
-  echo "$NATS_PID" > "$SOCKETS/nats.pid"
+  echo "$NATS_PID" >"$SOCKETS/nats.pid"
   for _ in $(seq 1 100); do
     if python3 - "$port" <<'PY' 2>/dev/null
 import socket, sys
@@ -321,16 +321,16 @@ run_iox2_throughput() {
   local i failed=0
   # One discarded warmup run, matching the mpmc harness's warmup runs.
   if ! run_cmd "iox2-thr-1p1c-${payload}B-warmup" "$DEPS/iox2-run" \
-      "$BUILD/iox2_bench" --mode throughput --payload "$payload" \
-      --count "$count" --buffer "$buffer" \
-      --service "ioxb${payload}xwarmx$$"; then
+    "$BUILD/iox2_bench" --mode throughput --payload "$payload" \
+    --count "$count" --buffer "$buffer" \
+    --service "ioxb${payload}xwarmx$$"; then
     failed=$((failed + 1))
   fi
   for i in $(seq 1 "$reps"); do
     if ! run_cmd "iox2-thr-1p1c-${payload}B-r${i}" "$DEPS/iox2-run" \
-        "$BUILD/iox2_bench" --mode throughput --payload "$payload" \
-        --count "$count" --buffer "$buffer" \
-        --service "ioxb${payload}x${i}x$$"; then
+      "$BUILD/iox2_bench" --mode throughput --payload "$payload" \
+      --count "$count" --buffer "$buffer" \
+      --service "ioxb${payload}x${i}x$$"; then
       failed=$((failed + 1))
     fi
   done
@@ -377,9 +377,9 @@ run_iox2_latency() {
   local i failed=0
   for i in $(seq 1 "$reps"); do
     if ! run_cmd "iox2-lat-1p1c-${payload}B-r${i}" "$DEPS/iox2-run" \
-        "$BUILD/iox2_bench" --mode latency --payload "$payload" --batch 1 \
-        --batches "$batches" --warmup-batches 100 --buffer "$buffer" \
-        --service "ioxl${payload}x${i}x$$" --ack-service "ioxa${payload}x${i}x$$"; then
+      "$BUILD/iox2_bench" --mode latency --payload "$payload" --batch 1 \
+      --batches "$batches" --warmup-batches 100 --buffer "$buffer" \
+      --service "ioxl${payload}x${i}x$$" --ack-service "ioxa${payload}x${i}x$$"; then
       failed=$((failed + 1))
     fi
   done
@@ -442,8 +442,8 @@ run_nats() {
 
 main() {
   capture_manifest
-  : > "$OUT/commands.txt"
-  : > "$OUT/run.log"
+  : >"$OUT/commands.txt"
+  : >"$OUT/run.log"
 
   build_all
   ensure_redis && start_redis || true
@@ -509,7 +509,7 @@ main() {
     run_nats 4 4 1048576 1000 8 64 "$PILOT_REPS" || true
   fi
 
-  python3 "$ROOT/tools/bench_summary.py" "$OUT" > "$OUT/summary.md" || true
+  python3 "$ROOT/tools/bench_summary.py" "$OUT" >"$OUT/summary.md" || true
   log "results in $OUT"
   log "summary: $OUT/summary.md"
 }

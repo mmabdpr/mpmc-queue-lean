@@ -99,8 +99,8 @@ static void test_corrupt_descriptor(void) {
   }
 
   /* A valid slot id with an over-large length. */
-  CHECK(mpmc_shm_test_inject_descriptor(
-            ch, (UINT64_C(1000) << 24) | UINT64_C(0)) == 0);
+  CHECK(mpmc_shm_test_inject_descriptor(ch, (UINT64_C(1000) << 24) |
+                                                UINT64_C(0)) == 0);
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
@@ -109,8 +109,8 @@ static void test_corrupt_descriptor(void) {
     CHECK(msg.data == NULL);
   }
   /* A length that is fine but a slot id outside the 24-bit capacity. */
-  CHECK(mpmc_shm_test_inject_descriptor(
-            ch, (UINT64_C(0) << 24) | UINT64_C(0xFFFFFF)) == 0);
+  CHECK(mpmc_shm_test_inject_descriptor(ch, (UINT64_C(0) << 24) |
+                                                UINT64_C(0xFFFFFF)) == 0);
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
@@ -275,8 +275,7 @@ static void test_crash_reclaim_and_remove(void) {
   char remove_name[64];
   mpmc_test_name(reclaim_name, sizeof(reclaim_name), "shm-core",
                  "crash-reclaim");
-  mpmc_test_name(remove_name, sizeof(remove_name), "shm-core",
-                 "crash-remove");
+  mpmc_test_name(remove_name, sizeof(remove_name), "shm-core", "crash-remove");
   mpmc_shm_config cfg = mpmc_test_config(4, 16);
 
   for (unsigned phase = 0; phase < 2; ++phase) {
@@ -385,9 +384,8 @@ static void test_live_record_replacement(void) {
 
 static int prepare_sidecars(const char *name, const mpmc_shm_config *cfg,
                             char *internal, size_t internal_cap, char *dir,
-                            size_t dir_cap, char *lock_path,
-                            size_t lock_cap, char *live_path,
-                            size_t live_cap) {
+                            size_t dir_cap, char *lock_path, size_t lock_cap,
+                            char *live_path, size_t live_cap) {
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
   if (ch == NULL) {
@@ -395,12 +393,11 @@ static int prepare_sidecars(const char *name, const mpmc_shm_config *cfg,
   }
   char lock_name[64];
   char live_name[64];
-  int ok =
-      mpmc_shm_test_internal_name(name, internal, internal_cap) ==
-          MPMC_SHM_OK &&
-      mpmc_shm_test_sidecar_paths(ch, dir, dir_cap, lock_name,
-                                  sizeof(lock_name), live_name,
-                                  sizeof(live_name)) == MPMC_SHM_OK;
+  int ok = mpmc_shm_test_internal_name(name, internal, internal_cap) ==
+               MPMC_SHM_OK &&
+           mpmc_shm_test_sidecar_paths(ch, dir, dir_cap, lock_name,
+                                       sizeof(lock_name), live_name,
+                                       sizeof(live_name)) == MPMC_SHM_OK;
   if (ok) {
     (void)snprintf(lock_path, lock_cap, "%s/%s", dir, lock_name);
     (void)snprintf(live_path, live_cap, "%s/%s", dir, live_name);
@@ -708,8 +705,7 @@ static void test_excl_eexist_hook(void) {
   CHECK(fd >= 0);
   if (fd >= 0) {
     CHECK(ftruncate(fd, 8192) == 0);
-    void *foreign = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-                         0);
+    void *foreign = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(foreign != MAP_FAILED);
     if (foreign != MAP_FAILED) {
       memcpy(foreign, "FOREIGN", 7);
@@ -836,14 +832,11 @@ static void test_layout_golden(void) {
       {2, 1, 128, 67840, 70528, 640, 640, 71168},
       {4096, 64, 128, 591872, 1118592, 524672, 524672, 1643264},
       {4096, 4096, 4096, 16844800, 17371520, 524672, 524672, 17896192},
-      {256, 1048576, 1048576, 268503040, 268538240, 33152, 33152,
-       268571392},
-      {UINT64_C(16777216), 1, 128, UINT64_C(2147551232),
-       UINT64_C(4295037312), UINT64_C(2147484032),
-       UINT64_C(2147484032), UINT64_C(6442521344)},
-      {2, UINT64_C(1073741824), UINT64_C(1073741824),
-       UINT64_C(2147551232), UINT64_C(2147553920), 640, 640,
-       UINT64_C(2147554560)},
+      {256, 1048576, 1048576, 268503040, 268538240, 33152, 33152, 268571392},
+      {UINT64_C(16777216), 1, 128, UINT64_C(2147551232), UINT64_C(4295037312),
+       UINT64_C(2147484032), UINT64_C(2147484032), UINT64_C(6442521344)},
+      {2, UINT64_C(1073741824), UINT64_C(1073741824), UINT64_C(2147551232),
+       UINT64_C(2147553920), 640, 640, UINT64_C(2147554560)},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     mpmc_shm_test_layout layout;

@@ -42,9 +42,9 @@ static void *push_main(void *opaque) {
   while (i < PER_THREAD) {
     const uint64_t value = arg->base + i;
     uint64_t sequence = 0;
-    const uint64_t status = mpmc_kernel_push(
-        arg->q, arg->q->capacity, arg->q->mask, arg->q->limit, value,
-        &sequence);
+    const uint64_t status =
+        mpmc_kernel_push(arg->q, arg->q->capacity, arg->q->mask, arg->q->limit,
+                         value, &sequence);
     if (status == MPMC_KERNEL_EXHAUSTED) {
       return NULL;
     }

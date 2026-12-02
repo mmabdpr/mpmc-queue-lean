@@ -83,12 +83,12 @@ inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
                                 socket_tuning &out) {
   out.sndbuf_requested = sndbuf;
   out.rcvbuf_requested = rcvbuf;
-  if (sndbuf > 0 && ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf,
-                                 sizeof(sndbuf)) != 0) {
+  if (sndbuf > 0 &&
+      ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) != 0) {
     out.error = std::string("SO_SNDBUF: ") + std::strerror(errno);
   }
-  if (rcvbuf > 0 && ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf,
-                                 sizeof(rcvbuf)) != 0) {
+  if (rcvbuf > 0 &&
+      ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) != 0) {
     if (!out.error.empty()) {
       out.error += "; ";
     }
@@ -109,8 +109,7 @@ inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
 }
 
 /* TCP_NODELAY is a correctness/latency requirement for the NATS control path. */
-inline bool enable_tcp_nodelay(int fd, socket_tuning &out,
-                               std::string &error) {
+inline bool enable_tcp_nodelay(int fd, socket_tuning &out, std::string &error) {
   int one = 1;
   if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
     error = std::string("setsockopt TCP_NODELAY: ") + std::strerror(errno);
@@ -265,9 +264,8 @@ inline int connect_unix(const std::string &path, std::string &error) {
     return -1;
   }
   std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-  const int result =
-      ::connect(fd, reinterpret_cast<struct sockaddr *>(&address),
-                sizeof(address));
+  const int result = ::connect(
+      fd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address));
   if (result != 0) {
     if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
       error = "connect " + path + ": " + std::strerror(errno);
@@ -282,8 +280,7 @@ inline int connect_unix(const std::string &path, std::string &error) {
   return fd;
 }
 
-inline int connect_tcp(const std::string &host, int port,
-                       std::string &error) {
+inline int connect_tcp(const std::string &host, int port, std::string &error) {
   struct addrinfo hints;
   std::memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -353,16 +350,15 @@ public:
     std::size_t done = 0;
     while (done < length) {
       if (begin_ < end_) {
-        const std::size_t take =
-            std::min(length - done, end_ - begin_);
+        const std::size_t take = std::min(length - done, end_ - begin_);
         std::memcpy(destination + done, buffer_.data() + begin_, take);
         begin_ += take;
         done += take;
         continue;
       }
       ssize_t got = 0;
-      const int result = read_some(destination + done, length - done,
-                                   deadline_ns, got, error);
+      const int result =
+          read_some(destination + done, length - done, deadline_ns, got, error);
       if (result != 1) {
         return result;
       }
@@ -515,9 +511,8 @@ private:
       return -1;
     }
     ssize_t got = 0;
-    const int result =
-        read_some(buffer_.data() + end_, buffer_.size() - end_, deadline_ns,
-                  got, error);
+    const int result = read_some(buffer_.data() + end_, buffer_.size() - end_,
+                                 deadline_ns, got, error);
     if (result != 1) {
       return result;
     }

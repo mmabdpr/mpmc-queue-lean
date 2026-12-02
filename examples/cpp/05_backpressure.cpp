@@ -49,15 +49,15 @@ static_assert(sizeof(event) <= kSlotSize, "event must fit one slot");
 
 int failures = 0;
 
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      if (failures < 10) {                                                   \
-        std::fprintf(stderr, "05_backpressure: FAIL %s:%d: %s\n", __FILE__,  \
-                     __LINE__, #cond);                                       \
-      }                                                                      \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      if (failures < 10) {                                                     \
+        std::fprintf(stderr, "05_backpressure: FAIL %s:%d: %s\n", __FILE__,    \
+                     __LINE__, #cond);                                         \
+      }                                                                        \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
 std::uint8_t payload_byte(std::uint32_t sequence, std::size_t offset) {
@@ -76,19 +76,17 @@ event make_event(std::uint32_t sequence) {
 
 bool matches(const event &value, std::uint32_t sequence) {
   if (value.sequence != sequence || value.tag != kTag) {
-    std::fprintf(stderr,
-                 "05_backpressure: event %u has header sequence=%u tag=0x%08x\n",
-                 static_cast<unsigned>(sequence),
-                 static_cast<unsigned>(value.sequence),
-                 static_cast<unsigned>(value.tag));
+    std::fprintf(
+        stderr, "05_backpressure: event %u has header sequence=%u tag=0x%08x\n",
+        static_cast<unsigned>(sequence), static_cast<unsigned>(value.sequence),
+        static_cast<unsigned>(value.tag));
     return false;
   }
   for (std::size_t i = 0; i < sizeof(value.payload); ++i) {
     if (value.payload[i] != payload_byte(sequence, i)) {
-      std::fprintf(stderr,
-                   "05_backpressure: event %u payload mismatch at byte %llu\n",
-                   static_cast<unsigned>(sequence),
-                   static_cast<unsigned long long>(i));
+      std::fprintf(
+          stderr, "05_backpressure: event %u payload mismatch at byte %llu\n",
+          static_cast<unsigned>(sequence), static_cast<unsigned long long>(i));
       return false;
     }
   }
@@ -99,10 +97,9 @@ std::string make_name() {
   char buffer[MPMC_SHM_NAME_MAX];
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const int written =
-      std::snprintf(buffer, sizeof(buffer), "ex05-backpressure-%ld-%llx",
-                    static_cast<long>(getpid()),
-                    static_cast<unsigned long long>(stamp));
+  const int written = std::snprintf(
+      buffer, sizeof(buffer), "ex05-backpressure-%ld-%llx",
+      static_cast<long>(getpid()), static_cast<unsigned long long>(stamp));
   if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
     throw std::runtime_error("generated channel name is too long");
   }
@@ -127,13 +124,11 @@ int main() {
   }
 
   name_guard guard{name};
-  const mpmc::shm::config config{kSlots, kSlotSize,
-                                 mpmc::shm::peers::same_uid};
+  const mpmc::shm::config config{kSlots, kSlotSize, mpmc::shm::peers::same_uid};
 
   try {
     {
-      mpmc::shm::channel channel =
-          mpmc::shm::channel::connect(name, config);
+      mpmc::shm::channel channel = mpmc::shm::channel::connect(name, config);
 
       // Fill every slot.
       for (std::uint32_t sequence = 0; sequence < kSlots; ++sequence) {
@@ -141,8 +136,7 @@ int main() {
         const mpmc::shm::status status =
             channel.try_send(&value, sizeof(value));
         if (status != mpmc::shm::status::ok) {
-          std::fprintf(stderr,
-                       "05_backpressure: fill send %u failed: %s\n",
+          std::fprintf(stderr, "05_backpressure: fill send %u failed: %s\n",
                        static_cast<unsigned>(sequence),
                        mpmc::shm::strerror(status));
           return 1;
@@ -194,8 +188,7 @@ int main() {
       // Retire the name while the handle is still open.  A send after
       // removal is rejected non-blockingly, and the last close finishes the
       // unlink.
-      const mpmc::shm::status removed =
-          mpmc::shm::channel::remove(name);
+      const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
       CHECK(removed == mpmc::shm::status::ok);
       const mpmc::shm::status late_status =
           channel.try_send(&overflow, sizeof(overflow));

@@ -16,12 +16,12 @@
 
 static int failures = 0;
 
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
 int main() {
@@ -60,12 +60,12 @@ int main() {
     mpmc::queue b(4);
     CHECK(a.push(11));
     CHECK(b.push(22));
-    a = std::move(b);  // destroys a's nonempty queue, takes b's
+    a = std::move(b); // destroys a's nonempty queue, takes b's
     std::uint64_t out = 0;
     CHECK(a.pop(out));
     CHECK(out == 22);
-    CHECK(!b.push(33));  // moved-from
-    a = std::move(a);    // self-move must leave a usable
+    CHECK(!b.push(33)); // moved-from
+    a = std::move(a);   // self-move must leave a usable
     CHECK(a.push(44));
     CHECK(a.pop(out));
     CHECK(out == 44);

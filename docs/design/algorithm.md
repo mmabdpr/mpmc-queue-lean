@@ -17,7 +17,7 @@ not a theorem.
 
 ## Layout
 
-```
+```text
 offset 0     magic, version, cell size, capacity, mask, limit, ...
 offset 128   write_index   (atomic uint64, own 128-byte line)
 offset 256   read_index    (atomic uint64, own 128-byte line)
@@ -42,7 +42,7 @@ can never see a marker for position `p` with a payload from another position.
 
 A marker is:
 
-```
+```text
 marker = 2 * position + ready     ready in {0, 1}
 ```
 
@@ -62,7 +62,7 @@ ghost counters in the proof; the implementation stores only the two hints.
 
 For slot `j`:
 
-```
+```text
 slotPos(R, j, C) = the unique p in [R, R+C) with p % C = j
                  = j + ceil((R - j) / C) * C
 ```
@@ -87,7 +87,7 @@ Consequences:
 
 ## Push
 
-```
+```text
 loop:
   w = load(write_index, acquire)
   if w >= limit: return EXHAUSTED
@@ -125,7 +125,7 @@ another producer advanced it. Hints are monotone.
 
 ## Pop
 
-```
+```text
 loop:
   r = load(read_index, acquire)
   if r >= limit: return EXHAUSTED

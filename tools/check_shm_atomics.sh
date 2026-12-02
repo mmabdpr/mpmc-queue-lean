@@ -32,10 +32,10 @@ ARCH=$(uname -m)
 CFLAGS="-std=c11 -O2 -I$ROOT/bindings/c/include $EXTRA_CFLAGS"
 
 case "$ARCH" in
-  x86_64|amd64)
+  x86_64 | amd64)
     CFLAGS="$CFLAGS -mcx16"
     ;;
-  arm64|aarch64)
+  arm64 | aarch64)
     ;;
   *)
     echo "skip: unsupported host architecture '$ARCH'" >&2
@@ -50,13 +50,13 @@ if ! command -v nm >/dev/null 2>&1; then
   exit 77
 fi
 UNDEFINED="$TMP/undefined.txt"
-if ! nm -u "$TMP/mpmc_shm.o" > "$UNDEFINED" 2>"$TMP/nm.err"; then
+if ! nm -u "$TMP/mpmc_shm.o" >"$UNDEFINED" 2>"$TMP/nm.err"; then
   echo "audit: nm failed to inspect mpmc_shm.o" >&2
   cat "$TMP/nm.err" >&2
   exit 1
 fi
 if grep -E '(__atomic|__sync|__libatomic|__aarch64_cas|__aarch64_ld)' \
-    "$UNDEFINED" >/dev/null 2>&1; then
+  "$UNDEFINED" >/dev/null 2>&1; then
   echo "audit: outlined atomic helper referenced:" >&2
   grep -E '(__atomic|__sync|__libatomic|__aarch64_cas|__aarch64_ld)' \
     "$UNDEFINED" >&2
@@ -65,18 +65,18 @@ fi
 
 DIS="$TMP/disassembly.txt"
 if command -v otool >/dev/null 2>&1; then
-  otool -tvV "$TMP/mpmc_shm.o" > "$DIS"
+  otool -tvV "$TMP/mpmc_shm.o" >"$DIS"
 elif command -v llvm-objdump >/dev/null 2>&1; then
-  llvm-objdump -d --no-show-raw-insn "$TMP/mpmc_shm.o" > "$DIS"
+  llvm-objdump -d --no-show-raw-insn "$TMP/mpmc_shm.o" >"$DIS"
 elif command -v objdump >/dev/null 2>&1; then
-  objdump -d "$TMP/mpmc_shm.o" > "$DIS"
+  objdump -d "$TMP/mpmc_shm.o" >"$DIS"
 else
   echo "skip: no otool/objdump/llvm-objdump available" >&2
   exit 77
 fi
 
 case "$ARCH" in
-  x86_64|amd64)
+  x86_64 | amd64)
     if ! grep -qi 'lock[[:space:]]*cmpxchg16b' "$DIS"; then
       echo "audit: x86-64 cmpxchg16b sequence is missing" >&2
       exit 1
@@ -88,9 +88,9 @@ case "$ARCH" in
     echo "audit: found inline cmpxchg16b and cmpxchg"
     grep -i 'cmpxchg16b' "$DIS" | head -3
     ;;
-  arm64|aarch64)
+  arm64 | aarch64)
     if "$CC" $CFLAGS -dM -E -x c /dev/null 2>/dev/null |
-        grep -q '__ARM_FEATURE_ATOMICS'; then
+      grep -q '__ARM_FEATURE_ATOMICS'; then
       if ! grep -q 'caspal' "$DIS"; then
         echo "audit: LSE build is missing the caspal sequence" >&2
         exit 1

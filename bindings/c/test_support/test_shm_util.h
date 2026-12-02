@@ -19,15 +19,15 @@
 #include <string.h>
 #include <unistd.h>
 
-#define CHECK_STATUS(expr, expected)                                         \
-  do {                                                                       \
-    mpmc_shm_status status_ = (expr);                                        \
-    if (status_ != (expected)) {                                             \
-      fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d\n", __FILE__,  \
-              __LINE__, #expr, (int)status_, mpmc_shm_strerror(status_),     \
-              (int)(expected));                                              \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK_STATUS(expr, expected)                                           \
+  do {                                                                         \
+    mpmc_shm_status status_ = (expr);                                          \
+    if (status_ != (expected)) {                                               \
+      fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d\n", __FILE__,     \
+              __LINE__, #expr, (int)status_, mpmc_shm_strerror(status_),       \
+              (int)(expected));                                                \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
 static inline mpmc_shm_config mpmc_test_config(uint64_t slots,

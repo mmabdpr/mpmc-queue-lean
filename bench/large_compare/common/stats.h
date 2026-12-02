@@ -357,8 +357,8 @@ inline std::uint64_t parse_size_arg(const char *text, bool &ok) {
     return 0;
   }
   std::uint64_t multiplier = 1;
-  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' ||
-      *end == 'g' || *end == 'G') {
+  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
+      *end == 'G') {
     multiplier = *end == 'g' || *end == 'G'
                      ? UINT64_C(1) << 30
                      : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20

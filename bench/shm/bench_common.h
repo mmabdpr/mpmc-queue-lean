@@ -110,9 +110,8 @@ inline const std::vector<std::uint8_t> &pattern_for(std::uint64_t len) {
   static thread_local std::uint64_t cached_len = 0;
   static thread_local std::vector<std::uint8_t> cached;
   if (cached_len != len) {
-    const std::uint64_t body = len > sizeof(message_header)
-                                   ? len - sizeof(message_header)
-                                   : 0;
+    const std::uint64_t body =
+        len > sizeof(message_header) ? len - sizeof(message_header) : 0;
     cached.resize(static_cast<std::size_t>(body));
     for (std::uint64_t i = 0; i < body; ++i) {
       cached[static_cast<std::size_t>(i)] =

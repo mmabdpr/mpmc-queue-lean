@@ -67,7 +67,7 @@ path.write_text(text)
 PY
 
 cd "$work/crate"
-cargo package --list --locked > "$work/package-list.txt"
+cargo package --list --locked >"$work/package-list.txt"
 cargo test --all-targets --locked
 cargo test --release --all-targets --locked
 cargo package --locked

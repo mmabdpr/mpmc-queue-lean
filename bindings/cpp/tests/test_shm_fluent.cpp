@@ -113,22 +113,20 @@ static_assert(!std::is_move_assignable_v<fluent::disposition_borrow>);
 static_assert(!std::is_default_constructible_v<fluent::disposition_borrow>);
 static_assert(!std::is_destructible_v<fluent::disposition_borrow>);
 static_assert(
-    !std::is_convertible_v<fluent::disposition_borrow &,
-                           fluent::borrow_ref &>);
-static_assert(
-    !std::is_convertible_v<fluent::disposition_borrow &,
-                           fluent::pinned_borrow>);
+    !std::is_convertible_v<fluent::disposition_borrow &, fluent::borrow_ref &>);
+static_assert(!std::is_convertible_v<fluent::disposition_borrow &,
+                                     fluent::pinned_borrow>);
 static_assert(!std::is_constructible_v<fluent::pinned_borrow,
                                        fluent::disposition_borrow &>);
-static_assert(std::is_same_v<
-              decltype(std::declval<const fluent::disposition_borrow &>()
-                           .at(0)),
-              std::byte>);
+static_assert(
+    std::is_same_v<
+        decltype(std::declval<const fluent::disposition_borrow &>().at(0)),
+        std::byte>);
 static_assert(std::is_same_v<
               decltype(std::declval<const fluent::disposition_borrow &>()[0]),
               std::byte>);
-static_assert(noexcept(
-    std::declval<const fluent::disposition_borrow &>().size()));
+static_assert(
+    noexcept(std::declval<const fluent::disposition_borrow &>().size()));
 
 static_assert(!std::is_copy_constructible_v<fluent::borrow_ref>);
 static_assert(!std::is_copy_assignable_v<fluent::borrow_ref>);
@@ -149,15 +147,15 @@ static_assert(!std::is_copy_constructible_v<fluent::channel>);
 static_assert(!std::is_copy_assignable_v<fluent::channel>);
 static_assert(std::is_nothrow_destructible_v<fluent::channel>);
 
-static_assert(std::is_same_v<decltype(std::declval<const fluent::borrow_ref &>()
-                                          .at(0)),
-                             std::byte>);
+static_assert(
+    std::is_same_v<decltype(std::declval<const fluent::borrow_ref &>().at(0)),
+                   std::byte>);
 static_assert(
     std::is_same_v<decltype(std::declval<const fluent::borrow_ref &>()[0]),
                    std::byte>);
-static_assert(std::is_same_v<
-              decltype(std::declval<fluent::borrow_ref &&>().pin()),
-              std::optional<fluent::pinned_borrow>>);
+static_assert(
+    std::is_same_v<decltype(std::declval<fluent::borrow_ref &&>().pin()),
+                   std::optional<fluent::pinned_borrow>>);
 static_assert(noexcept(std::declval<const fluent::borrow_ref &>().size()));
 static_assert(!std::is_destructible_v<fluent::borrow_ref>);
 static_assert(noexcept(std::declval<fluent::borrow_ref &&>().pin()));
@@ -169,30 +167,30 @@ static_assert(noexcept(std::declval<fluent::borrow_ref &&>().pin()));
 static int failures = 0;
 static int name_counter = 0;
 
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
-#define CHECK_STATUS(expr, expected)                                          \
-  do {                                                                        \
-    const shm::status status_ = (expr);                                       \
-    if (status_ != (expected)) {                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",    \
-                   __FILE__, __LINE__, #expr, static_cast<int>(status_),      \
-                   shm::strerror(status_), static_cast<int>(expected),        \
-                   shm::strerror(expected));                                  \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK_STATUS(expr, expected)                                           \
+  do {                                                                         \
+    const shm::status status_ = (expr);                                        \
+    if (status_ != (expected)) {                                               \
+      std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",     \
+                   __FILE__, __LINE__, #expr, static_cast<int>(status_),       \
+                   shm::strerror(status_), static_cast<int>(expected),         \
+                   shm::strerror(expected));                                   \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
 static std::string make_name(const char *tag) {
   char buffer[160];
-  std::snprintf(buffer, sizeof(buffer), "shm-fluent-%ld-%d-%s",
-                (long)getpid(), ++name_counter, tag);
+  std::snprintf(buffer, sizeof(buffer), "shm-fluent-%ld-%d-%s", (long)getpid(),
+                ++name_counter, tag);
   return std::string(buffer);
 }
 
@@ -283,9 +281,8 @@ template <typename F> static void run_test(const char *name, F &&fn) {
 
 /* Every normal terminal return preserves the ownership accounting. */
 static void check_counts(const fluent::drain_result &result) {
-  CHECK(result.receives ==
-        result.releases + result.requeues + result.transfers +
-            result.cleanup_failures);
+  CHECK(result.receives == result.releases + result.requeues +
+                               result.transfers + result.cleanup_failures);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -300,10 +297,8 @@ static void test_invalid_channel_and_connection() {
   CHECK(invalid.generation() == shm::nonce{});
   CHECK(invalid.outstanding() == 0);
 
-  const auto invalid_result =
-      invalid.consume().try_for_each_borrowed([](fluent::borrow_ref &) {
-        return fluent::flow::next;
-      });
+  const auto invalid_result = invalid.consume().try_for_each_borrowed(
+      [](fluent::borrow_ref &) { return fluent::flow::next; });
   CHECK(invalid_result.status == fluent::drain_status::invalid);
   CHECK(invalid_result.attempts == 0);
 
@@ -335,8 +330,8 @@ static void test_invalid_channel_and_connection() {
     (void)fluent::channel::connect(name, make_config(4, 0));
   });
   expect_error(shm::status::invalid_config, [&] {
-    (void)fluent::channel::connect(
-        name, make_config(4, MPMC_SHM_MAX_SLOT_SIZE + 1));
+    (void)fluent::channel::connect(name,
+                                   make_config(4, MPMC_SHM_MAX_SLOT_SIZE + 1));
   });
 
   fluent::channel ch = fluent::channel::connect(name, config);
@@ -385,10 +380,8 @@ static void test_invalid_channel_and_connection() {
 
   {
     /* Moved-from channels fail closed through consume(). */
-    const auto moved_result =
-        attached.consume().try_for_each_borrowed([](fluent::borrow_ref &) {
-          return fluent::flow::next;
-        });
+    const auto moved_result = attached.consume().try_for_each_borrowed(
+        [](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(moved_result.status == fluent::drain_status::invalid);
   }
 }
@@ -425,15 +418,12 @@ static void test_filters_take_and_builtins() {
               CHECK(borrow.at(0) == std::byte{0x62});
               CHECK(borrow[0] == std::byte{0x62});
               CHECK(borrow.find(std::byte{0x62}) == 0);
-              CHECK(borrow.find(std::byte{0x7a}) ==
-                    fluent::borrow_ref::npos);
+              CHECK(borrow.find(std::byte{0x7a}) == fluent::borrow_ref::npos);
               CHECK(borrow.starts_with(std::span<const std::byte>(prefix)));
-              CHECK(borrow.hash() ==
-                    fnv1a(std::span<const std::byte>(
-                        bytes_of(text_of(borrow)))));
-              CHECK(borrow.crc32() ==
-                    crc32_ref(std::span<const std::byte>(
-                        bytes_of(text_of(borrow)))));
+              CHECK(borrow.hash() == fnv1a(std::span<const std::byte>(
+                                         bytes_of(text_of(borrow)))));
+              CHECK(borrow.crc32() == crc32_ref(std::span<const std::byte>(
+                                          bytes_of(text_of(borrow)))));
               std::uint64_t visited = 0;
               borrow.for_each_byte([&](std::byte value) {
                 visited += std::to_integer<std::uint64_t>(value);
@@ -472,10 +462,8 @@ static void test_filters_take_and_builtins() {
     CHECK(tail.releases == 1);
     CHECK(last == "ccccc");
 
-    const fluent::drain_result empty =
-        ch.consume().try_for_each_borrowed([&](fluent::borrow_ref &) {
-          return fluent::flow::next;
-        });
+    const fluent::drain_result empty = ch.consume().try_for_each_borrowed(
+        [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(empty.status == fluent::drain_status::empty);
     CHECK(empty.attempts == 1);
     CHECK(empty.receives == 0);
@@ -490,73 +478,69 @@ static void test_empty_and_binary_payloads() {
     shm::channel producer = shm::channel::connect(name, make_config(8, 64));
     fluent::channel ch = fluent::channel::connect(name, make_config(8, 64));
 
-    const std::array<std::byte, 5> binary = {
-        std::byte{0x00}, std::byte{0xff}, std::byte{0x10},
-        std::byte{0x00}, std::byte{0x7f}};
+    const std::array<std::byte, 5> binary = {std::byte{0x00}, std::byte{0xff},
+                                             std::byte{0x10}, std::byte{0x00},
+                                             std::byte{0x7f}};
     send_bytes(producer, binary);
     send_bytes(producer, {});
 
     std::uint64_t binary_index = 0;
     const fluent::drain_result result =
-        ch.consume().take(2).for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              if (binary_index == 0) {
-                CHECK(borrow.size() == binary.size());
-                CHECK(borrow.at(0) == binary[0]);
-                CHECK(borrow.at(1) == binary[1]);
-                CHECK(borrow.at(4) == binary[4]);
-                CHECK(borrow.find(std::byte{0x00}) == 0);
-                CHECK(borrow.find(std::byte{0x7f}) == 4);
-                CHECK(borrow.find(std::byte{0x7e}) ==
-                      fluent::borrow_ref::npos);
-                CHECK(borrow.starts_with(std::span<const std::byte>(binary)));
-                const std::array<std::byte, 2> prefix = {std::byte{0x00},
-                                                         std::byte{0xff}};
-                CHECK(borrow.starts_with(std::span<const std::byte>(prefix)));
-                const std::array<std::byte, 2> wrong = {std::byte{0x00},
-                                                        std::byte{0xfe}};
-                CHECK(!borrow.starts_with(std::span<const std::byte>(wrong)));
-                CHECK(borrow.hash() ==
-                      fnv1a(std::span<const std::byte>(binary)));
-                CHECK(borrow.crc32() ==
-                      crc32_ref(std::span<const std::byte>(binary)));
+        ch.consume().take(2).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          if (binary_index == 0) {
+            CHECK(borrow.size() == binary.size());
+            CHECK(borrow.at(0) == binary[0]);
+            CHECK(borrow.at(1) == binary[1]);
+            CHECK(borrow.at(4) == binary[4]);
+            CHECK(borrow.find(std::byte{0x00}) == 0);
+            CHECK(borrow.find(std::byte{0x7f}) == 4);
+            CHECK(borrow.find(std::byte{0x7e}) == fluent::borrow_ref::npos);
+            CHECK(borrow.starts_with(std::span<const std::byte>(binary)));
+            const std::array<std::byte, 2> prefix = {std::byte{0x00},
+                                                     std::byte{0xff}};
+            CHECK(borrow.starts_with(std::span<const std::byte>(prefix)));
+            const std::array<std::byte, 2> wrong = {std::byte{0x00},
+                                                    std::byte{0xfe}};
+            CHECK(!borrow.starts_with(std::span<const std::byte>(wrong)));
+            CHECK(borrow.hash() == fnv1a(std::span<const std::byte>(binary)));
+            CHECK(borrow.crc32() ==
+                  crc32_ref(std::span<const std::byte>(binary)));
 
-                bool at_threw = false;
-                try {
-                  (void)borrow.at(borrow.size());
-                } catch (const std::out_of_range &) {
-                  at_threw = true;
-                }
-                CHECK(at_threw);
+            bool at_threw = false;
+            try {
+              (void)borrow.at(borrow.size());
+            } catch (const std::out_of_range &) {
+              at_threw = true;
+            }
+            CHECK(at_threw);
 
-                bool index_threw = false;
-                try {
-                  (void)borrow[borrow.size()];
-                } catch (const std::out_of_range &) {
-                  index_threw = true;
-                }
-                CHECK(index_threw);
-              } else {
-                CHECK(borrow.size() == 0);
-                CHECK(borrow.hash() == fnv1a(std::span<const std::byte>{}));
-                CHECK(borrow.crc32() == 0);
-                CHECK(borrow.starts_with(std::span<const std::byte>{}));
-                const std::array<std::byte, 1> one = {std::byte{0x00}};
-                CHECK(!borrow.starts_with(std::span<const std::byte>(one)));
-                CHECK(borrow.find(std::byte{0x00}) ==
-                      fluent::borrow_ref::npos);
+            bool index_threw = false;
+            try {
+              (void)borrow[borrow.size()];
+            } catch (const std::out_of_range &) {
+              index_threw = true;
+            }
+            CHECK(index_threw);
+          } else {
+            CHECK(borrow.size() == 0);
+            CHECK(borrow.hash() == fnv1a(std::span<const std::byte>{}));
+            CHECK(borrow.crc32() == 0);
+            CHECK(borrow.starts_with(std::span<const std::byte>{}));
+            const std::array<std::byte, 1> one = {std::byte{0x00}};
+            CHECK(!borrow.starts_with(std::span<const std::byte>(one)));
+            CHECK(borrow.find(std::byte{0x00}) == fluent::borrow_ref::npos);
 
-                bool empty_at_threw = false;
-                try {
-                  (void)borrow.at(0);
-                } catch (const std::out_of_range &) {
-                  empty_at_threw = true;
-                }
-                CHECK(empty_at_threw);
-              }
-              ++binary_index;
-              return fluent::flow::next;
-            });
+            bool empty_at_threw = false;
+            try {
+              (void)borrow.at(0);
+            } catch (const std::out_of_range &) {
+              empty_at_threw = true;
+            }
+            CHECK(empty_at_threw);
+          }
+          ++binary_index;
+          return fluent::flow::next;
+        });
 
     CHECK(result.status == fluent::drain_status::completed);
     CHECK(result.attempts == 2);
@@ -617,10 +601,8 @@ static void test_length_range_and_prefix_lifetime() {
 
     std::vector<std::string> seen;
     const fluent::drain_result result =
-        ch.consume()
-            .keep_if_length_range(2, 3)
-            .take(2)
-            .for_each_borrowed([&](fluent::borrow_ref &borrow) {
+        ch.consume().keep_if_length_range(2, 3).take(2).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
               seen.push_back(text_of(borrow));
               return fluent::flow::next;
             });
@@ -641,11 +623,10 @@ static void test_length_range_and_prefix_lifetime() {
     }
     std::string last;
     const fluent::drain_result tail =
-        recipe.take(1).try_for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              last = text_of(borrow);
-              return fluent::flow::next;
-            });
+        recipe.take(1).try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          last = text_of(borrow);
+          return fluent::flow::next;
+        });
     CHECK(tail.status == fluent::drain_status::completed);
     CHECK(tail.matches == 1);
     CHECK(last == "abcd");
@@ -655,9 +636,8 @@ static void test_length_range_and_prefix_lifetime() {
         ch.consume()
             .keep_if_prefix(std::span<const std::byte>{})
             .keep_if_contains(std::span<const std::byte>{})
-            .try_for_each_borrowed([&](fluent::borrow_ref &) {
-              return fluent::flow::next;
-            });
+            .try_for_each_borrowed(
+                [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(empty_filter.status == fluent::drain_status::empty);
   }
   cleanup(name);
@@ -680,10 +660,8 @@ static void test_attempt_budget_and_take_zero() {
 
     std::uint64_t matches = 0;
     const fluent::drain_result budgeted =
-        ch.consume()
-            .attempt_budget(2)
-            .take(10)
-            .try_for_each_borrowed([&](fluent::borrow_ref &) {
+        ch.consume().attempt_budget(2).take(10).try_for_each_borrowed(
+            [&](fluent::borrow_ref &) {
               ++matches;
               return fluent::flow::next;
             });
@@ -696,21 +674,16 @@ static void test_attempt_budget_and_take_zero() {
     CHECK(matches == 2);
 
     const fluent::drain_result zero =
-        ch.consume()
-            .attempt_budget(0)
-            .take(10)
-            .try_for_each_borrowed([&](fluent::borrow_ref &) {
-              return fluent::flow::next;
-            });
+        ch.consume().attempt_budget(0).take(10).try_for_each_borrowed(
+            [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(zero.status == fluent::drain_status::attempt_budget);
     CHECK(zero.attempts == 0);
     CHECK(zero.receives == 0);
     CHECK(zero.matches == 0);
 
     const fluent::drain_result take_zero =
-        ch.consume().take(0).for_each_borrowed([&](fluent::borrow_ref &) {
-          return fluent::flow::next;
-        });
+        ch.consume().take(0).for_each_borrowed(
+            [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(take_zero.status == fluent::drain_status::completed);
     CHECK(take_zero.take_satisfied);
     CHECK(take_zero.attempts == 0);
@@ -718,12 +691,10 @@ static void test_attempt_budget_and_take_zero() {
 
     std::uint64_t drained = 0;
     const fluent::drain_result tail =
-        ch.consume()
-            .take(10)
-            .try_for_each_borrowed([&](fluent::borrow_ref &) {
-              ++drained;
-              return fluent::flow::next;
-            });
+        ch.consume().take(10).try_for_each_borrowed([&](fluent::borrow_ref &) {
+          ++drained;
+          return fluent::flow::next;
+        });
     CHECK(tail.status == fluent::drain_status::empty);
     CHECK(tail.attempts == 4);
     CHECK(tail.receives == 3);
@@ -746,9 +717,7 @@ static void test_try_default_bound() {
 
     const fluent::drain_result result =
         ch.consume().take(10).try_for_each_borrowed(
-            [&](fluent::borrow_ref &) {
-              return fluent::flow::next;
-            });
+            [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(result.status == fluent::drain_status::empty);
     CHECK(result.attempts == 5);
     CHECK(result.receives == 4);
@@ -769,12 +738,8 @@ static void test_blocking_budget() {
     }
 
     const fluent::drain_result result =
-        ch.consume()
-            .attempt_budget(3)
-            .take(10)
-            .for_each_borrowed([&](fluent::borrow_ref &) {
-              return fluent::flow::next;
-            });
+        ch.consume().attempt_budget(3).take(10).for_each_borrowed(
+            [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(result.status == fluent::drain_status::attempt_budget);
     CHECK(result.attempts == 3);
     CHECK(result.receives == 3);
@@ -843,9 +808,8 @@ static void test_stop() {
     send_text(producer, "a");
     send_text(producer, "b");
 
-    const fluent::drain_result result =
-        ch.consume().take(10).for_each_borrowed(
-            [&](fluent::borrow_ref &) { return fluent::flow::stop; });
+    const fluent::drain_result result = ch.consume().take(10).for_each_borrowed(
+        [&](fluent::borrow_ref &) { return fluent::flow::stop; });
     CHECK(result.status == fluent::drain_status::stopped);
     CHECK(result.attempts == 1);
     CHECK(result.matches == 1);
@@ -865,19 +829,18 @@ static void test_stop() {
         ch.consume()
             .stop_token(stop.get_token())
             .take(10)
-            .for_each_borrowed([&](fluent::borrow_ref &) {
-              return fluent::flow::next;
-            });
+            .for_each_borrowed(
+                [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(result.status == fluent::drain_status::stopped);
     CHECK(result.attempts == 0);
     cleanup(name);
   }
 }
 
-static_assert(
-    noexcept(fluent::channel::remove_if_generation(
-        std::declval<std::string_view>(), std::declval<fluent::nonce>())),
-    "remove_if_generation must not throw");
+static_assert(noexcept(fluent::channel::remove_if_generation(
+                  std::declval<std::string_view>(),
+                  std::declval<fluent::nonce>())),
+              "remove_if_generation must not throw");
 static_assert(noexcept(fluent::atomic_backend_class()),
               "backend observation must not throw");
 
@@ -1043,12 +1006,13 @@ static void test_disposition_take_requeue_and_timeout() {
 
     /* timeout(0) times out before a receive. */
     const fluent::drain_result expired =
-        ch.consume().timeout(std::chrono::milliseconds(0)).take(10)
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  CHECK(false);
-                  return fluent::disposition::ack;
-                });
+        ch.consume()
+            .timeout(std::chrono::milliseconds(0))
+            .take(10)
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              CHECK(false);
+              return fluent::disposition::ack;
+            });
     CHECK(expired.status == fluent::drain_status::timed_out);
     CHECK(expired.ok());
     CHECK(expired.attempts == 0);
@@ -1058,11 +1022,12 @@ static void test_disposition_take_requeue_and_timeout() {
 
     /* take(0) is checked before the deadline. */
     const fluent::drain_result take_zero =
-        ch.consume().take(0).timeout(std::chrono::milliseconds(0))
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  return fluent::disposition::ack;
-                });
+        ch.consume()
+            .take(0)
+            .timeout(std::chrono::milliseconds(0))
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
     CHECK(take_zero.status == fluent::drain_status::completed);
     CHECK(take_zero.take_satisfied);
     CHECK(take_zero.attempts == 0);
@@ -1077,11 +1042,11 @@ static void test_disposition_take_requeue_and_timeout() {
             });
     CHECK(drained.status == fluent::drain_status::completed);
     const fluent::drain_result empty =
-        ch.consume().timeout(std::chrono::hours(1))
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  return fluent::disposition::ack;
-                });
+        ch.consume()
+            .timeout(std::chrono::hours(1))
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
     CHECK(empty.status == fluent::drain_status::empty);
     CHECK(empty.ok());
 
@@ -1091,11 +1056,10 @@ static void test_disposition_take_requeue_and_timeout() {
         ch.consume()
             .timeout(std::chrono::duration<double>(
                 std::numeric_limits<double>::quiet_NaN()))
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  CHECK(false);
-                  return fluent::disposition::ack;
-                });
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              CHECK(false);
+              return fluent::disposition::ack;
+            });
     CHECK(nan_wait.status == fluent::drain_status::timed_out);
     CHECK(nan_wait.attempts == 0);
 
@@ -1103,28 +1067,25 @@ static void test_disposition_take_requeue_and_timeout() {
         ch.consume()
             .timeout(std::chrono::duration<double>(
                 std::numeric_limits<double>::infinity()))
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  return fluent::disposition::ack;
-                });
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
     CHECK(infinite_wait.status == fluent::drain_status::empty);
 
     const fluent::drain_result huge_wait =
         ch.consume()
             .timeout(std::chrono::hours(std::numeric_limits<long long>::max()))
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  return fluent::disposition::ack;
-                });
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
     CHECK(huge_wait.status == fluent::drain_status::empty);
 
     const fluent::drain_result max_wait =
         ch.consume()
             .timeout(std::chrono::steady_clock::duration::max())
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  return fluent::disposition::ack;
-                });
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
     CHECK(max_wait.status == fluent::drain_status::empty);
 
     /* A period whose integer ratio to the clock period is not representable
@@ -1132,22 +1093,23 @@ static void test_disposition_take_requeue_and_timeout() {
     using wide_period = std::chrono::duration<
         double, std::ratio<std::numeric_limits<std::intmax_t>::max()>>;
     const fluent::drain_result wide_wait =
-        ch.consume().timeout(wide_period{1e-18})
-            .try_for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  return fluent::disposition::ack;
-                });
+        ch.consume()
+            .timeout(wide_period{1e-18})
+            .try_for_each_disposition([&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
     CHECK(wide_wait.status == fluent::drain_status::empty);
 
     /* Existing borrow terminals honor a deadline too. */
     send_text(producer, "borrowed");
     const fluent::drain_result borrowed_expired =
-        ch.consume().timeout(std::chrono::milliseconds(0)).take(10)
-            .try_for_each_borrowed(
-                [&](fluent::borrow_ref &) {
-                  CHECK(false);
-                  return fluent::flow::next;
-                });
+        ch.consume()
+            .timeout(std::chrono::milliseconds(0))
+            .take(10)
+            .try_for_each_borrowed([&](fluent::borrow_ref &) {
+              CHECK(false);
+              return fluent::flow::next;
+            });
     CHECK(borrowed_expired.status == fluent::drain_status::timed_out);
     CHECK(borrowed_expired.attempts == 0);
 
@@ -1161,8 +1123,8 @@ static void test_disposition_take_requeue_and_timeout() {
             [&](fluent::disposition_borrow &borrow) {
               ++callbacks;
               CHECK(text_of(borrow) == "borrowed");
-              std::this_thread::sleep_until(
-                  deadline + std::chrono::milliseconds(1));
+              std::this_thread::sleep_until(deadline +
+                                            std::chrono::milliseconds(1));
               return fluent::disposition::ack;
             });
     CHECK(after_work.status == fluent::drain_status::timed_out);
@@ -1177,12 +1139,13 @@ static void test_disposition_take_requeue_and_timeout() {
     /* A blocking empty wait wakes at the deadline. */
     std::uint64_t blocking_callbacks = 0;
     const fluent::drain_result blocking =
-        ch.consume().timeout(std::chrono::milliseconds(200)).take(10)
-            .for_each_disposition(
-                [&](fluent::disposition_borrow &) {
-                  ++blocking_callbacks;
-                  return fluent::disposition::ack;
-                });
+        ch.consume()
+            .timeout(std::chrono::milliseconds(200))
+            .take(10)
+            .for_each_disposition([&](fluent::disposition_borrow &) {
+              ++blocking_callbacks;
+              return fluent::disposition::ack;
+            });
     CHECK(blocking.status == fluent::drain_status::timed_out);
     CHECK(blocking.ok());
     CHECK(blocking.receives == 0);
@@ -1252,11 +1215,8 @@ static void test_disposition_exception_cleanup() {
     CHECK(seen == "yz");
     check_counts(result);
 
-    const fluent::drain_result none =
-        ch.consume().try_for_each_disposition(
-            [&](fluent::disposition_borrow &) {
-              return fluent::disposition::ack;
-            });
+    const fluent::drain_result none = ch.consume().try_for_each_disposition(
+        [&](fluent::disposition_borrow &) { return fluent::disposition::ack; });
     CHECK(none.status == fluent::drain_status::empty);
   }
   cleanup(name);
@@ -1322,11 +1282,10 @@ static void test_disposition_requeue_failure_after_fork() {
     if (pid == 0) {
       /* The inherited handle must not requeue.  The failed native requeue is
        * recorded as a cleanup failure, not retried as a release. */
-      const bool ok =
-          result.status == fluent::drain_status::cleanup_failure &&
-          result.requeue_status == shm::status::forked &&
-          result.cleanup_failures == 1 && result.requeues == 0 &&
-          result.receives == 1 && result.take_satisfied;
+      const bool ok = result.status == fluent::drain_status::cleanup_failure &&
+                      result.requeue_status == shm::status::forked &&
+                      result.cleanup_failures == 1 && result.requeues == 0 &&
+                      result.receives == 1 && result.take_satisfied;
       _exit(ok ? 0 : 1);
     }
 
@@ -1399,21 +1358,18 @@ static void test_generation_fenced_remove_and_backend() {
   {
     fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
     old_generation = ch.generation();
-    CHECK_STATUS(
-        fluent::channel::remove_if_generation(name, old_generation),
-        shm::status::ok);
+    CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
+                 shm::status::ok);
   }
   {
     fluent::channel replacement =
         fluent::channel::connect(name, make_config(4, 32));
     const fluent::nonce new_generation = replacement.generation();
     CHECK(new_generation != old_generation);
-    CHECK_STATUS(
-        fluent::channel::remove_if_generation(name, old_generation),
-        shm::status::mismatch);
-    CHECK_STATUS(
-        fluent::channel::remove_if_generation(name, new_generation),
-        shm::status::ok);
+    CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
+                 shm::status::mismatch);
+    CHECK_STATUS(fluent::channel::remove_if_generation(name, new_generation),
+                 shm::status::ok);
   }
   CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
                shm::status::not_found);
@@ -1455,10 +1411,8 @@ static void test_callback_exception_releases() {
 
     std::string seen;
     const fluent::drain_result result =
-        ch.consume()
-            .attempt_budget(10)
-            .take(10)
-            .try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+        ch.consume().attempt_budget(10).take(10).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
               seen += text_of(borrow);
               return fluent::flow::next;
             });
@@ -1597,46 +1551,44 @@ static void test_pin_retain_release() {
     std::optional<fluent::pinned_borrow> held;
     std::uint64_t matches = 0;
     const fluent::drain_result result =
-        ch.consume().take(1).for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              ++matches;
-              std::optional<fluent::pinned_borrow> pinned =
-                  std::move(borrow).pin();
-              CHECK(pinned.has_value());
-              if (pinned.has_value()) {
-                held = std::move(*pinned);
-              }
+        ch.consume().take(1).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          ++matches;
+          std::optional<fluent::pinned_borrow> pinned = std::move(borrow).pin();
+          CHECK(pinned.has_value());
+          if (pinned.has_value()) {
+            held = std::move(*pinned);
+          }
 
-              /* After the transfer the borrow is invalid and reads fail. */
-              CHECK(borrow.size() == 0);
-              bool hash_threw = false;
-              try {
-                (void)borrow.hash();
-              } catch (const std::logic_error &) {
-                hash_threw = true;
-              }
-              CHECK(hash_threw);
-              bool find_threw = false;
-              try {
-                (void)borrow.find(std::byte{0});
-              } catch (const std::logic_error &) {
-                find_threw = true;
-              }
-              CHECK(find_threw);
+          /* After the transfer the borrow is invalid and reads fail. */
+          CHECK(borrow.size() == 0);
+          bool hash_threw = false;
+          try {
+            (void)borrow.hash();
+          } catch (const std::logic_error &) {
+            hash_threw = true;
+          }
+          CHECK(hash_threw);
+          bool find_threw = false;
+          try {
+            (void)borrow.find(std::byte{0});
+          } catch (const std::logic_error &) {
+            find_threw = true;
+          }
+          CHECK(find_threw);
 
-              const std::optional<fluent::pinned_borrow> second =
-                  std::move(borrow).pin();
-              CHECK(!second.has_value());
+          const std::optional<fluent::pinned_borrow> second =
+              std::move(borrow).pin();
+          CHECK(!second.has_value());
 
-              bool threw = false;
-              try {
-                (void)borrow.at(0);
-              } catch (const std::logic_error &) {
-                threw = true;
-              }
-              CHECK(threw);
-              return fluent::flow::next;
-            });
+          bool threw = false;
+          try {
+            (void)borrow.at(0);
+          } catch (const std::logic_error &) {
+            threw = true;
+          }
+          CHECK(threw);
+          return fluent::flow::next;
+        });
 
     CHECK(result.status == fluent::drain_status::completed);
     CHECK(result.attempts == 1);
@@ -1651,8 +1603,7 @@ static void test_pin_retain_release() {
     CHECK(held->size() == 3);
     CHECK(held->at(0) == std::byte{0x70});
     CHECK((*held)[1] == std::byte{0x69});
-    CHECK(held->hash() ==
-          fnv1a(std::span<const std::byte>(bytes_of("pin"))));
+    CHECK(held->hash() == fnv1a(std::span<const std::byte>(bytes_of("pin"))));
     CHECK(held->crc32() ==
           crc32_ref(std::span<const std::byte>(bytes_of("pin"))));
     /* Moving the pinned handle does not change the retained count. */
@@ -1706,19 +1657,17 @@ static void test_pin_move_assignment_and_destructor() {
     std::optional<fluent::pinned_borrow> second;
     int index = 0;
     const fluent::drain_result result =
-        ch.consume().take(2).for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              std::optional<fluent::pinned_borrow> pinned =
-                  std::move(borrow).pin();
-              CHECK(pinned.has_value());
-              if (index == 0) {
-                first = std::move(*pinned);
-              } else {
-                second = std::move(*pinned);
-              }
-              ++index;
-              return fluent::flow::next;
-            });
+        ch.consume().take(2).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          std::optional<fluent::pinned_borrow> pinned = std::move(borrow).pin();
+          CHECK(pinned.has_value());
+          if (index == 0) {
+            first = std::move(*pinned);
+          } else {
+            second = std::move(*pinned);
+          }
+          ++index;
+          return fluent::flow::next;
+        });
     CHECK(result.status == fluent::drain_status::completed);
     CHECK(result.transfers == 2);
     CHECK(result.releases == 0);
@@ -1768,33 +1717,30 @@ static void test_pinned_cross_thread_release() {
     std::optional<fluent::pinned_borrow> also_held;
     int index = 0;
     const fluent::drain_result result =
-        ch.consume().take(2).for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              std::optional<fluent::pinned_borrow> pinned =
-                  std::move(borrow).pin();
-              CHECK(pinned.has_value());
-              if (index == 0) {
-                held = std::move(*pinned);
-              } else {
-                also_held = std::move(*pinned);
-              }
-              ++index;
-              return fluent::flow::next;
-            });
+        ch.consume().take(2).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          std::optional<fluent::pinned_borrow> pinned = std::move(borrow).pin();
+          CHECK(pinned.has_value());
+          if (index == 0) {
+            held = std::move(*pinned);
+          } else {
+            also_held = std::move(*pinned);
+          }
+          ++index;
+          return fluent::flow::next;
+        });
     CHECK(result.transfers == 2);
     CHECK(held.has_value());
     CHECK(also_held.has_value());
     CHECK(ch.outstanding() == 2);
 
     shm::status released = shm::status::invalid;
-    std::thread worker(
-        [first = std::move(*held), second = std::move(*also_held),
-         &released]() mutable {
-          /* Explicit cross-thread release. */
-          released = first.release();
-          /* Cross-thread destruction of a still-valid pinned handle. */
-          (void)second;
-        });
+    std::thread worker([first = std::move(*held),
+                        second = std::move(*also_held), &released]() mutable {
+      /* Explicit cross-thread release. */
+      released = first.release();
+      /* Cross-thread destruction of a still-valid pinned handle. */
+      (void)second;
+    });
     worker.join();
 
     CHECK_STATUS(released, shm::status::ok);
@@ -1815,11 +1761,10 @@ static void test_pinned_outlives_channel() {
     send_text(producer, "outlive");
 
     const fluent::drain_result result =
-        ch.consume().take(1).for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              survivor = std::move(borrow).pin();
-              return fluent::flow::next;
-            });
+        ch.consume().take(1).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          survivor = std::move(borrow).pin();
+          return fluent::flow::next;
+        });
     CHECK(result.transfers == 1);
     CHECK(survivor.has_value());
     CHECK(survivor->valid());
@@ -1866,10 +1811,8 @@ static void test_compare() {
   const std::string name_a = make_name("compare-a");
   const std::string name_b = make_name("compare-b");
   {
-    shm::channel producer_a =
-        shm::channel::connect(name_a, make_config(8, 16));
-    shm::channel producer_b =
-        shm::channel::connect(name_b, make_config(8, 16));
+    shm::channel producer_a = shm::channel::connect(name_a, make_config(8, 16));
+    shm::channel producer_b = shm::channel::connect(name_b, make_config(8, 16));
     fluent::channel a = fluent::channel::connect(name_a, make_config(8, 16));
     fluent::channel b = fluent::channel::connect(name_b, make_config(8, 16));
 
@@ -1877,26 +1820,25 @@ static void test_compare() {
                                   int expected_sign) {
       send_text(producer_a, left);
       send_text(producer_b, right);
-      const fluent::drain_result outer =
-          a.consume().take(1).for_each_borrowed(
-              [&](fluent::borrow_ref &left_borrow) {
-                const fluent::drain_result inner =
-                    b.consume().take(1).for_each_borrowed(
-                        [&](fluent::borrow_ref &right_borrow) {
-                          const std::strong_ordering order =
-                              left_borrow.compare(right_borrow);
-                          if (expected_sign < 0) {
-                            CHECK(order == std::strong_ordering::less);
-                          } else if (expected_sign > 0) {
-                            CHECK(order == std::strong_ordering::greater);
-                          } else {
-                            CHECK(order == std::strong_ordering::equal);
-                          }
-                          return fluent::flow::next;
-                        });
-                CHECK(inner.status == fluent::drain_status::completed);
-                return fluent::flow::next;
-              });
+      const fluent::drain_result outer = a.consume().take(1).for_each_borrowed(
+          [&](fluent::borrow_ref &left_borrow) {
+            const fluent::drain_result inner =
+                b.consume().take(1).for_each_borrowed(
+                    [&](fluent::borrow_ref &right_borrow) {
+                      const std::strong_ordering order =
+                          left_borrow.compare(right_borrow);
+                      if (expected_sign < 0) {
+                        CHECK(order == std::strong_ordering::less);
+                      } else if (expected_sign > 0) {
+                        CHECK(order == std::strong_ordering::greater);
+                      } else {
+                        CHECK(order == std::strong_ordering::equal);
+                      }
+                      return fluent::flow::next;
+                    });
+            CHECK(inner.status == fluent::drain_status::completed);
+            return fluent::flow::next;
+          });
       CHECK(outer.status == fluent::drain_status::completed);
     };
 
@@ -1908,19 +1850,17 @@ static void test_compare() {
     send_text(producer_a, "pin-compare");
     std::optional<fluent::pinned_borrow> pinned;
     const fluent::drain_result pinned_result =
-        a.consume().take(1).for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              pinned = std::move(borrow).pin();
-              return fluent::flow::next;
-            });
+        a.consume().take(1).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          pinned = std::move(borrow).pin();
+          return fluent::flow::next;
+        });
     CHECK(pinned_result.transfers == 1);
     send_text(producer_b, "pin-compare");
     const fluent::drain_result compare_result =
-        b.consume().take(1).for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              CHECK(pinned->compare(borrow) == std::strong_ordering::equal);
-              return fluent::flow::next;
-            });
+        b.consume().take(1).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          CHECK(pinned->compare(borrow) == std::strong_ordering::equal);
+          return fluent::flow::next;
+        });
     CHECK(compare_result.status == fluent::drain_status::completed);
     CHECK_STATUS(pinned->release(), shm::status::ok);
   }
@@ -1944,11 +1884,10 @@ static void test_removed() {
 
     std::string seen;
     const fluent::drain_result result =
-        ch.consume().try_for_each_borrowed(
-            [&](fluent::borrow_ref &borrow) {
-              seen = text_of(borrow);
-              return fluent::flow::next;
-            });
+        ch.consume().try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          seen = text_of(borrow);
+          return fluent::flow::next;
+        });
     CHECK(result.status == fluent::drain_status::removed);
     CHECK(result.attempts == 2);
     CHECK(result.receives == 1);
@@ -1970,19 +1909,17 @@ static void test_forked_fails_closed() {
   std::optional<fluent::pinned_borrow> also_held;
   int index = 0;
   const fluent::drain_result result =
-      ch.consume().take(2).for_each_borrowed(
-          [&](fluent::borrow_ref &borrow) {
-            std::optional<fluent::pinned_borrow> pinned =
-                std::move(borrow).pin();
-            CHECK(pinned.has_value());
-            if (index == 0) {
-              held = std::move(*pinned);
-            } else {
-              also_held = std::move(*pinned);
-            }
-            ++index;
-            return fluent::flow::next;
-          });
+      ch.consume().take(2).for_each_borrowed([&](fluent::borrow_ref &borrow) {
+        std::optional<fluent::pinned_borrow> pinned = std::move(borrow).pin();
+        CHECK(pinned.has_value());
+        if (index == 0) {
+          held = std::move(*pinned);
+        } else {
+          also_held = std::move(*pinned);
+        }
+        ++index;
+        return fluent::flow::next;
+      });
   CHECK(result.transfers == 2);
   CHECK(result.releases == 0);
   CHECK(held.has_value());
@@ -2007,15 +1944,13 @@ static void test_forked_fails_closed() {
       (void)local;
     }
     const fluent::drain_result child_result =
-        ch.consume().try_for_each_borrowed([](fluent::borrow_ref &) {
-          return fluent::flow::next;
-        });
+        ch.consume().try_for_each_borrowed(
+            [](fluent::borrow_ref &) { return fluent::flow::next; });
     const shm::status try_status =
         fluent::channel::try_connect(name, make_config(4, 16), ch);
     /* A single-threaded child may close the inherited handle and reconnect;
      * try_connect replaces a forked `out` on success. */
-    const bool epoch_changed =
-        epoch != nullptr && *epoch == parent_epoch + 1;
+    const bool epoch_changed = epoch != nullptr && *epoch == parent_epoch + 1;
     const bool ok = released == shm::status::forked &&
                     child_result.status == fluent::drain_status::forked &&
                     try_status == shm::status::ok && ch.valid() &&
@@ -2080,10 +2015,8 @@ static void test_recipe_rebind_does_not_change_handle() {
   const std::string name_a = make_name("rebind-a");
   const std::string name_b = make_name("rebind-b");
   {
-    shm::channel producer_a =
-        shm::channel::connect(name_a, make_config(2, 16));
-    shm::channel producer_b =
-        shm::channel::connect(name_b, make_config(2, 16));
+    shm::channel producer_a = shm::channel::connect(name_a, make_config(2, 16));
+    shm::channel producer_b = shm::channel::connect(name_b, make_config(2, 16));
     fluent::channel a = fluent::channel::connect(name_a, make_config(2, 16));
     fluent::channel b = fluent::channel::connect(name_b, make_config(2, 16));
     send_text(producer_a, "a");
@@ -2211,8 +2144,8 @@ static void test_typed_loads() {
   {
     shm::channel producer = shm::channel::connect(name, make_config(2, 16));
     fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
-    const std::array<std::byte, 4> bytes = {
-        std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0x04}};
+    const std::array<std::byte, 4> bytes = {std::byte{0x01}, std::byte{0x02},
+                                            std::byte{0x03}, std::byte{0x04}};
     send_bytes(producer, bytes);
 
     const fluent::drain_result result =
@@ -2229,8 +2162,9 @@ static void test_typed_loads() {
               }
               CHECK(threw);
               std::uint64_t visited = 0;
-              borrow.for_each_byte(
-                  [&](std::byte value) { visited += std::to_integer<std::uint64_t>(value); });
+              borrow.for_each_byte([&](std::byte value) {
+                visited += std::to_integer<std::uint64_t>(value);
+              });
               CHECK(visited == 10);
               return fluent::flow::next;
             });
@@ -2259,8 +2193,7 @@ int main() {
            test_disposition_take_requeue_and_timeout);
   run_test("timeout_deadline_saturation_arithmetic",
            test_timeout_deadline_saturation_arithmetic);
-  run_test("disposition_exception_cleanup",
-           test_disposition_exception_cleanup);
+  run_test("disposition_exception_cleanup", test_disposition_exception_cleanup);
   run_test("disposition_invalid_enum_cleanup",
            test_disposition_invalid_enum_cleanup);
   run_test("disposition_requeue_failure_after_fork",

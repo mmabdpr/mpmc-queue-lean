@@ -72,7 +72,8 @@ double median(std::vector<double> values) {
 run_result run_once(const options &opts, bool warmup) {
   run_result result;
   result.warmup = warmup;
-  const u64 total = static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  const u64 total =
+      static_cast<u64>(opts.producers) * opts.messages_per_producer;
   result.messages = total;
 
   mpmc::queue queue(opts.slots);
@@ -102,8 +103,8 @@ run_result run_once(const options &opts, bool warmup) {
     const u64 quota =
         total / opts.consumers + (c < total % opts.consumers ? 1 : 0);
     threads.emplace_back([&, c, quota] {
-      mpmc_bench::apply_placement(
-          opts.pin, static_cast<int>(opts.producers + c));
+      mpmc_bench::apply_placement(opts.pin,
+                                  static_cast<int>(opts.producers + c));
       ready.fetch_add(1, std::memory_order_release);
       while (!start.load(std::memory_order_acquire)) {
         mpmc_bench::spin_pause();
@@ -139,8 +140,7 @@ run_result run_once(const options &opts, bool warmup) {
     observed_count += counts[c];
   }
   const u64 expected =
-      (total % 2 == 0) ? (total / 2) * (total - 1)
-                       : total * ((total - 1) / 2);
+      (total % 2 == 0) ? (total / 2) * (total - 1) : total * ((total - 1) / 2);
   if (observed != expected || observed_count != total) {
     result.error = "value check failed";
   } else {
@@ -177,7 +177,8 @@ int main(int argc, char **argv) {
       opts.producers = static_cast<std::uint32_t>(number());
     } else if (argument == "--consumers") {
       opts.consumers = static_cast<std::uint32_t>(number());
-    } else if (argument == "--messages-per-producer" || argument == "--messages") {
+    } else if (argument == "--messages-per-producer" ||
+               argument == "--messages") {
       opts.messages_per_producer = number();
     } else if (argument == "--reps") {
       opts.reps = static_cast<std::uint32_t>(number());
@@ -203,7 +204,8 @@ int main(int argc, char **argv) {
     }
   }
   if (opts.producers == 0 || opts.consumers == 0) {
-    std::fprintf(stderr, "kernel_bench: need at least one producer and consumer\n");
+    std::fprintf(stderr,
+                 "kernel_bench: need at least one producer and consumer\n");
     return 2;
   }
 
@@ -223,10 +225,11 @@ int main(int argc, char **argv) {
         result.seconds > 0.0
             ? static_cast<double>(result.messages) / result.seconds
             : 0.0;
-    std::printf("run %u%s: %s %.6f s  %.2f M transfer/s  %.1f ns/transfer%s%s\n",
-                rep, warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-                result.seconds, rate / 1e6, rate > 0.0 ? 1e9 / rate : 0.0,
-                result.error.empty() ? "" : "  ", result.error.c_str());
+    std::printf(
+        "run %u%s: %s %.6f s  %.2f M transfer/s  %.1f ns/transfer%s%s\n", rep,
+        warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL", result.seconds,
+        rate / 1e6, rate > 0.0 ? 1e9 / rate : 0.0,
+        result.error.empty() ? "" : "  ", result.error.c_str());
     if (!warmup) {
       if (result.ok) {
         rates.push_back(rate);
@@ -237,16 +240,13 @@ int main(int argc, char **argv) {
   }
 
   const double med = median(rates);
-  std::printf("summary %uP/%uC: median %.2f M transfer/s (min %.2f, max "
-              "%.2f), %.1f ns, failed %zu/%u\n",
-              opts.producers, opts.consumers, med / 1e6,
-              rates.empty() ? 0.0
-                            : *std::min_element(rates.begin(), rates.end()) /
-                                  1e6,
-              rates.empty() ? 0.0
-                            : *std::max_element(rates.begin(), rates.end()) /
-                                  1e6,
-              med > 0.0 ? 1e9 / med : 0.0, failures, opts.reps);
+  std::printf(
+      "summary %uP/%uC: median %.2f M transfer/s (min %.2f, max "
+      "%.2f), %.1f ns, failed %zu/%u\n",
+      opts.producers, opts.consumers, med / 1e6,
+      rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()) / 1e6,
+      rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()) / 1e6,
+      med > 0.0 ? 1e9 / med : 0.0, failures, opts.reps);
 
   if (!opts.json.empty()) {
     FILE *file = std::fopen(opts.json.c_str(), "wb");
@@ -264,9 +264,9 @@ int main(int argc, char **argv) {
                    static_cast<unsigned long long>(opts.messages_per_producer *
                                                    opts.producers));
       std::fprintf(file, "  \"pinned\": %s,\n", opts.pin ? "true" : "false");
-      std::fprintf(file, "  \"host\": \"%s\",\n",
-                   mpmc_bench::json_escape(mpmc_bench::host_description())
-                       .c_str());
+      std::fprintf(
+          file, "  \"host\": \"%s\",\n",
+          mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
       std::fprintf(file, "  \"timer_quantum_ns\": %.3f,\n",
                    mpmc_bench::estimate_timer_quantum_ns());
       std::fprintf(file, "  \"runs\": [\n");
@@ -283,28 +283,24 @@ int main(int argc, char **argv) {
                      i + 1 == runs.size() ? "" : ",");
       }
       std::fprintf(file, "  ],\n");
-      std::fprintf(file,
-                   "  \"summary\": {\"msg_per_s_median\": %.9g, "
-                   "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
-                   "\"ns_per_transfer_median\": %.9g, "
-                   "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
-                   med,
-                   rates.empty()
-                       ? 0.0
-                       : *std::min_element(rates.begin(), rates.end()),
-                   rates.empty()
-                       ? 0.0
-                       : *std::max_element(rates.begin(), rates.end()),
-                   med > 0.0 ? 1e9 / med : 0.0, rates.size(),
-                   [&runs]() {
-                     std::size_t failed = 0;
-                     for (const run_result &run : runs) {
-                       if (!run.warmup && !run.ok) {
-                         ++failed;
-                       }
-                     }
-                     return failed;
-                   }());
+      std::fprintf(
+          file,
+          "  \"summary\": {\"msg_per_s_median\": %.9g, "
+          "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+          "\"ns_per_transfer_median\": %.9g, "
+          "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+          med,
+          rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()),
+          rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()),
+          med > 0.0 ? 1e9 / med : 0.0, rates.size(), [&runs]() {
+            std::size_t failed = 0;
+            for (const run_result &run : runs) {
+              if (!run.warmup && !run.ok) {
+                ++failed;
+              }
+            }
+            return failed;
+          }());
       std::fprintf(file, "}\n");
       std::fclose(file);
     }

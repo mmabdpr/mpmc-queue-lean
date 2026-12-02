@@ -104,15 +104,15 @@ public:
     }
     const int fd = ::open(path.c_str(), O_RDWR, 0);
     if (fd < 0) {
-      error = std::string("open external barrier failed: ") +
-              std::strerror(errno);
+      error =
+          std::string("open external barrier failed: ") + std::strerror(errno);
       return false;
     }
     struct stat info;
     bool ok = true;
     if (::fstat(fd, &info) != 0) {
-      error = std::string("stat external barrier failed: ") +
-              std::strerror(errno);
+      error =
+          std::string("stat external barrier failed: ") + std::strerror(errno);
       ok = false;
     } else if (info.st_size < static_cast<off_t>(kBarrierHeaderBytes)) {
       error = "external barrier file is too small";
@@ -215,9 +215,9 @@ public:
       return false;
     }
     std::uint64_t expected = 0;
-    return __atomic_compare_exchange_n(
-        &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
-        __ATOMIC_RELAXED);
+    return __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(1),
+                                       false, __ATOMIC_RELEASE,
+                                       __ATOMIC_RELAXED);
   }
 
   std::uint64_t go_value() const {
@@ -307,7 +307,8 @@ private:
  */
 class barrier_abort_guard {
 public:
-  explicit barrier_abort_guard(external_barrier &barrier) : barrier_(&barrier) {}
+  explicit barrier_abort_guard(external_barrier &barrier)
+      : barrier_(&barrier) {}
   ~barrier_abort_guard() {
     if (!released_) {
       barrier_->abort();
@@ -361,9 +362,8 @@ public:
     }
     void *base = nullptr;
     if (ok) {
-      base =
-          ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
-                fd, 0);
+      base = ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    fd, 0);
       if (base == MAP_FAILED) {
         error = std::string("mmap external barrier failed: ") +
                 std::strerror(errno);
@@ -436,9 +436,9 @@ public:
       return false;
     }
     std::uint64_t expected = 0;
-    return __atomic_compare_exchange_n(
-        &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
-        __ATOMIC_RELAXED);
+    return __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(1),
+                                       false, __ATOMIC_RELEASE,
+                                       __ATOMIC_RELAXED);
   }
 
   std::uint64_t go_value() const {

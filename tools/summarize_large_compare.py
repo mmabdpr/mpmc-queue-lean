@@ -221,9 +221,7 @@ def config_signature(row: dict) -> str:
     if not isinstance(config, dict):
         return ""
     stable = {
-        key: value
-        for key, value in config.items()
-        if key not in VOLATILE_CONFIG_KEYS
+        key: value for key, value in config.items() if key not in VOLATILE_CONFIG_KEYS
     }
     return json.dumps(stable, sort_keys=True, separators=(",", ":"))
 
@@ -261,22 +259,15 @@ def row_role(row: dict) -> str:
 def summarize_group(key: tuple, members: list[dict]) -> dict:
     passes = [row for row in members if row.get("status") == "pass"]
     fails = len(members) - len(passes)
-    times = [float(row["completion_ns"]) for row in passes
-             if row.get("completion_ns")]
+    times = [float(row["completion_ns"]) for row in passes if row.get("completion_ns")]
     median_ns = median(times)
     first = members[0] if members else {}
-    producer_cpu = median_or_none(
-        [row.get("producer_cpu_ns", 0) for row in passes])
-    consumer_cpu = median_or_none(
-        [row.get("consumer_cpu_ns", 0) for row in passes])
-    server_cpu = median_or_none(
-        [row.get("server_cpu_ns", 0) for row in passes])
-    producer_rss = median_or_none(
-        [row.get("producer_rss_bytes", 0) for row in passes])
-    consumer_rss = median_or_none(
-        [row.get("consumer_rss_bytes", 0) for row in passes])
-    server_rss = median_or_none(
-        [row.get("server_rss_bytes", 0) for row in passes])
+    producer_cpu = median_or_none([row.get("producer_cpu_ns", 0) for row in passes])
+    consumer_cpu = median_or_none([row.get("consumer_cpu_ns", 0) for row in passes])
+    server_cpu = median_or_none([row.get("server_cpu_ns", 0) for row in passes])
+    producer_rss = median_or_none([row.get("producer_rss_bytes", 0) for row in passes])
+    consumer_rss = median_or_none([row.get("consumer_rss_bytes", 0) for row in passes])
+    server_rss = median_or_none([row.get("server_rss_bytes", 0) for row in passes])
     row = {
         "adapter": key[0],
         "family": first.get("family", ""),
@@ -296,29 +287,17 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
         "median_ms": median_ns / 1e6 if median_ns else None,
         "min_ms": min(times) / 1e6 if times else None,
         "max_ms": max(times) / 1e6 if times else None,
-        "gib_s": (
-            key[3] / (median_ns * 1e-9 * GIB)
-            if median_ns and key[3]
-            else None
-        ),
-        "fill_p50_ns": median_or_none(
-            [row.get("fill_p50_ns", 0) for row in passes]
-        ),
+        "gib_s": (key[3] / (median_ns * 1e-9 * GIB) if median_ns and key[3] else None),
+        "fill_p50_ns": median_or_none([row.get("fill_p50_ns", 0) for row in passes]),
         "validate_p50_ns": median_or_none(
             [row.get("validate_p50_ns", 0) for row in passes]
         ),
         "latency_p50_ns": median_or_none(
             [row.get("latency_p50_ns", 0) for row in passes]
         ),
-        "producer_cpu_ms": (
-            producer_cpu / 1e6 if producer_cpu is not None else None
-        ),
-        "consumer_cpu_ms": (
-            consumer_cpu / 1e6 if consumer_cpu is not None else None
-        ),
-        "server_cpu_ms": (
-            server_cpu / 1e6 if server_cpu is not None else None
-        ),
+        "producer_cpu_ms": (producer_cpu / 1e6 if producer_cpu is not None else None),
+        "consumer_cpu_ms": (consumer_cpu / 1e6 if consumer_cpu is not None else None),
+        "server_cpu_ms": (server_cpu / 1e6 if server_cpu is not None else None),
         "producer_rss_peak_mib": (
             producer_rss / (1 << 20) if producer_rss is not None else None
         ),
@@ -329,28 +308,42 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
             server_rss / (1 << 20) if server_rss is not None else None
         ),
         "start_skew_ms": (
-            median_or_none([row.get("start_skew_ns", 0) for row in passes])
-            / 1e6
+            median_or_none([row.get("start_skew_ns", 0) for row in passes]) / 1e6
             if median_or_none([row.get("start_skew_ns", 0) for row in passes])
-            is not None else None
+            is not None
+            else None
         ),
         "max_start_skew_ms": (
-            max((row.get("start_skew_ns", 0) for row in passes), default=0)
-            / 1e6 if passes else None
+            max((row.get("start_skew_ns", 0) for row in passes), default=0) / 1e6
+            if passes
+            else None
         ),
         "release_to_start_ms": (
-            median_or_none([
-                max(0, int(row.get("started_ns", 0))
-                    - int(row.get("barrier_go_ns", 0)))
-                for row in passes
-                if row.get("started_ns") and row.get("barrier_go_ns")
-            ]) / 1e6
-            if median_or_none([
-                max(0, int(row.get("started_ns", 0))
-                    - int(row.get("barrier_go_ns", 0)))
-                for row in passes
-                if row.get("started_ns") and row.get("barrier_go_ns")
-            ]) is not None else None
+            median_or_none(
+                [
+                    max(
+                        0,
+                        int(row.get("started_ns", 0))
+                        - int(row.get("barrier_go_ns", 0)),
+                    )
+                    for row in passes
+                    if row.get("started_ns") and row.get("barrier_go_ns")
+                ]
+            )
+            / 1e6
+            if median_or_none(
+                [
+                    max(
+                        0,
+                        int(row.get("started_ns", 0))
+                        - int(row.get("barrier_go_ns", 0)),
+                    )
+                    for row in passes
+                    if row.get("started_ns") and row.get("barrier_go_ns")
+                ]
+            )
+            is not None
+            else None
         ),
         "payload_bound": "N/A",
         "config": key[11],
@@ -360,9 +353,7 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
 
 def summarize(rows: list[dict]) -> tuple[dict, list[str]]:
     measured = [
-        row
-        for row in rows
-        if not row.get("warmup") and row.get("status") != "skip"
+        row for row in rows if not row.get("warmup") and row.get("status") != "skip"
     ]
     failures = [row for row in rows if row.get("status") == "fail"]
     skips = [row for row in rows if row.get("status") == "skip"]
@@ -388,8 +379,9 @@ def summarize(rows: list[dict]) -> tuple[dict, list[str]]:
             summary["makespan_ms"] = summary["median_ms"]
             summary["min_makespan_ms"] = summary["min_ms"]
             summary["max_makespan_ms"] = summary["max_ms"]
-            summary["per_stream_bytes"] = members[0].get("per_stream_bytes",
-                                                         key[3] // 4)
+            summary["per_stream_bytes"] = members[0].get(
+                "per_stream_bytes", key[3] // 4
+            )
             aggregate.append(summary)
         elif role == "component":
             component.append(summary)
@@ -486,8 +478,7 @@ def pair_rows(rows: list[dict]) -> list[dict]:
         # The key already carries prezero; this is a defensive check so a
         # future key change cannot silently mix the matched-zero control with
         # an unmatched run.
-        if (bool(mpmc.get("prezero", False))
-                != bool(iceoryx.get("prezero", False))):
+        if bool(mpmc.get("prezero", False)) != bool(iceoryx.get("prezero", False)):
             continue
         # A pair is only comparable when both adapters received the same
         # deterministic payload stream. Compare numerically: C++ and Rust may
@@ -577,8 +568,10 @@ def paired_summary(pairs: list[dict]) -> list[dict]:
             reason = "n<11: no bootstrap CI"
         elif percent_interval is None:
             reason = "no bootstrap CI"
-        elif ci_low_percent is not None and ci_high_percent is not None and (
-            ci_low_percent <= 0.0 <= ci_high_percent
+        elif (
+            ci_low_percent is not None
+            and ci_high_percent is not None
+            and (ci_low_percent <= 0.0 <= ci_high_percent)
         ):
             reason = "95% CI of the paired percentage includes zero"
         elif median_percent is None or abs(median_percent) < 2.0:
@@ -588,16 +581,20 @@ def paired_summary(pairs: list[dict]) -> list[dict]:
             reason = "median paired percentage >=2% and 95% CI excludes zero"
         prezero_mpmc = members[0]["prezero_mpmc"]
         prezero_iceoryx = members[0]["prezero_iceoryx2"]
-        if any(member["prezero_mpmc"] != prezero_mpmc
-               or member["prezero_iceoryx2"] != prezero_iceoryx
-               for member in members):
+        if any(
+            member["prezero_mpmc"] != prezero_mpmc
+            or member["prezero_iceoryx2"] != prezero_iceoryx
+            for member in members
+        ):
             prezero_mpmc = "mixed"
             prezero_iceoryx = "mixed"
         slots_mpmc = members[0]["slots_mpmc"]
         slots_iceoryx = members[0]["slots_iceoryx2"]
-        if any(member["slots_mpmc"] != slots_mpmc
-               or member["slots_iceoryx2"] != slots_iceoryx
-               for member in members):
+        if any(
+            member["slots_mpmc"] != slots_mpmc
+            or member["slots_iceoryx2"] != slots_iceoryx
+            for member in members
+        ):
             slots_mpmc = "mixed"
             slots_iceoryx = "mixed"
         output.append(
@@ -710,7 +707,7 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             continue
         if "streams" in row:
             value = row["streams"]
-            if (not isinstance(value, int) or isinstance(value, bool)):
+            if not isinstance(value, int) or isinstance(value, bool):
                 errors.append(
                     f"{row.get('label', '<unlabelled>')}: streams is not an integer"
                 )
@@ -738,14 +735,10 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             continue
         prefix = f"{label}-s"
         expected = [f"{prefix}{index}" for index in range(4)]
-        related = sorted(
-            key for key in components
-            if key.startswith(prefix)
-        )
+        related = sorted(key for key in components if key.startswith(prefix))
         if related != expected:
             errors.append(
-                f"{label}: aggregate components are {related}, "
-                f"expected {expected}"
+                f"{label}: aggregate components are {related}, expected {expected}"
             )
             continue
         group = []
@@ -788,8 +781,10 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                     f"{label}: stream {index} reports "
                     f"stream_index={component.get('stream_index')}"
                 )
-            if (component.get("aggregate") is not False
-                    or component.get("component") is not True):
+            if (
+                component.get("aggregate") is not False
+                or component.get("component") is not True
+            ):
                 errors.append(
                     f"{label}: stream {index} does not have the component role"
                 )
@@ -820,9 +815,12 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             c_start = _int_field(component, "started_ns")
             c_finish = _int_field(component, "finished_ns")
             c_completion = _int_field(component, "completion_ns")
-            if (c_start is not None and c_finish is not None
-                    and c_completion is not None
-                    and c_completion != c_finish - c_start):
+            if (
+                c_start is not None
+                and c_finish is not None
+                and c_completion is not None
+                and c_completion != c_finish - c_start
+            ):
                 errors.append(
                     f"{label}: stream {index} completion_ns is not "
                     "finished_ns-started_ns"
@@ -866,7 +864,9 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
         if aggregate.get("status") == "pass":
             allowed = ("pass", "warmup") if aggregate.get("warmup") else ("pass",)
             if any(component.get("status") not in allowed for component in group):
-                errors.append(f"{label}: a passing aggregate has a non-passing component")
+                errors.append(
+                    f"{label}: a passing aggregate has a non-passing component"
+                )
                 continue
             starts = [_int_field(component, "started_ns") for component in group]
             finishes = [_int_field(component, "finished_ns") for component in group]
@@ -882,7 +882,9 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                     errors.append(
                         f"{label}: stream {index} completion_ns is not positive"
                     )
-                elif duration != _int_field(component, "finished_ns") - _int_field(component, "started_ns"):
+                elif duration != _int_field(component, "finished_ns") - _int_field(
+                    component, "started_ns"
+                ):
                     errors.append(
                         f"{label}: stream {index} completion_ns is not "
                         "finished_ns-started_ns"
@@ -906,10 +908,12 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
                 continue
             gib = aggregate_bytes / (completion * 1e-9 * (1 << 30))
             reported = aggregate.get("gib_s")
-            if (not isinstance(reported, (int, float))
-                    or isinstance(reported, bool)
-                    or not math.isfinite(reported)
-                    or abs(reported - gib) > max(1e-9, gib * 1e-6)):
+            if (
+                not isinstance(reported, (int, float))
+                or isinstance(reported, bool)
+                or not math.isfinite(reported)
+                or abs(reported - gib) > max(1e-9, gib * 1e-6)
+            ):
                 errors.append(f"{label}: aggregate GiB/s does not match its makespan")
 
     for label in sorted(set(components) - used):
@@ -919,16 +923,14 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
 
 def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
     measured = [
-        row
-        for row in rows
-        if not row.get("warmup") and row.get("status") != "skip"
+        row for row in rows if not row.get("warmup") and row.get("status") != "skip"
     ]
     planned = {plan_key(row): row for row in plan_rows}
     if len(planned) != len(plan_rows):
         duplicate_plan = [
-            plan for plan in plan_rows
-            if sum(1 for other in plan_rows
-                   if plan_key(other) == plan_key(plan)) > 1
+            plan
+            for plan in plan_rows
+            if sum(1 for other in plan_rows if plan_key(other) == plan_key(plan)) > 1
         ]
     else:
         duplicate_plan = []
@@ -963,20 +965,18 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
             continue
         plan_window = plan.get("window")
         plan_prezero = bool(plan.get("prezero", False))
-        if (row.get("window") != window
-                or (plan_window is not None and plan_window != window)
-                or bool(row.get("prezero", False)) != plan_prezero):
+        if (
+            row.get("window") != window
+            or (plan_window is not None and plan_window != window)
+            or bool(row.get("prezero", False)) != plan_prezero
+        ):
             invalid.append((plan, row))
             continue
         expected = plan.get("status")
-        actual = (
-            "pass" if row.get("status") == "pass" else "fail"
-        )
+        actual = "pass" if row.get("status") == "pass" else "fail"
         if expected in ("pass", "fail") and expected != actual:
             mismatched.append((plan, actual))
-    unplanned = [
-        values[0] for key, values in seen.items() if key not in planned
-    ]
+    unplanned = [values[0] for key, values in seen.items() if key not in planned]
     skipped = [plan for plan in plan_rows if plan.get("status") == "skip"]
     return {
         "missing": missing,
@@ -992,8 +992,7 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
 
 def write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames,
-                                extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in rows:
             writer.writerow({field: fmt(row.get(field)) for field in fieldnames})
@@ -1040,9 +1039,21 @@ def write_markdown(
             markdown_table(
                 handle,
                 [
-                    "adapter", "kind", "track", "bytes", "chunk", "window",
-                    "slots", "prezero", "reps", "fails", "median_ms", "gib_s",
-                    "server_cpu_ms", "server_rss_end_mib", "payload_bound",
+                    "adapter",
+                    "kind",
+                    "track",
+                    "bytes",
+                    "chunk",
+                    "window",
+                    "slots",
+                    "prezero",
+                    "reps",
+                    "fails",
+                    "median_ms",
+                    "gib_s",
+                    "server_cpu_ms",
+                    "server_rss_end_mib",
+                    "payload_bound",
                     "config",
                 ],
                 single,
@@ -1062,11 +1073,24 @@ def write_markdown(
             markdown_table(
                 handle,
                 [
-                    "adapter", "kind", "track", "bytes", "chunk", "window",
-                    "slots", "prezero", "reps", "fails", "makespan_ms",
-                    "aggregate_gib_s", "start_skew_ms", "max_start_skew_ms",
-                    "release_to_start_ms", "server_cpu_ms",
-                    "server_rss_end_mib", "config",
+                    "adapter",
+                    "kind",
+                    "track",
+                    "bytes",
+                    "chunk",
+                    "window",
+                    "slots",
+                    "prezero",
+                    "reps",
+                    "fails",
+                    "makespan_ms",
+                    "aggregate_gib_s",
+                    "start_skew_ms",
+                    "max_start_skew_ms",
+                    "release_to_start_ms",
+                    "server_cpu_ms",
+                    "server_rss_end_mib",
+                    "config",
                 ],
                 aggregate,
             )
@@ -1077,9 +1101,20 @@ def write_markdown(
             markdown_table(
                 handle,
                 [
-                    "adapter", "kind", "track", "bytes", "chunk", "window",
-                    "slots", "streams", "stream_index", "reps", "fails",
-                    "median_ms", "gib_s", "config",
+                    "adapter",
+                    "kind",
+                    "track",
+                    "bytes",
+                    "chunk",
+                    "window",
+                    "slots",
+                    "streams",
+                    "stream_index",
+                    "reps",
+                    "fails",
+                    "median_ms",
+                    "gib_s",
+                    "config",
                 ],
                 component,
             )
@@ -1102,11 +1137,23 @@ def write_markdown(
             markdown_table(
                 handle,
                 [
-                    "kind", "track", "bytes", "chunk", "window",
-                    "slots_mpmc", "slots_iceoryx2", "n", "median_delta_ms",
-                    "median_ratio", "median_delta_percent", "ci_low_ms",
-                    "ci_high_ms", "ci_low_percent", "ci_high_percent",
-                    "material", "reason",
+                    "kind",
+                    "track",
+                    "bytes",
+                    "chunk",
+                    "window",
+                    "slots_mpmc",
+                    "slots_iceoryx2",
+                    "n",
+                    "median_delta_ms",
+                    "median_ratio",
+                    "median_delta_percent",
+                    "ci_low_ms",
+                    "ci_high_ms",
+                    "ci_low_percent",
+                    "ci_high_percent",
+                    "material",
+                    "reason",
                 ],
                 paired,
             )
@@ -1123,9 +1170,7 @@ def write_markdown(
                 f"{len(reconciliation['unplanned'])}.\n\n"
             )
             for plan in reconciliation["missing"]:
-                handle.write(
-                    f"- missing: {plan.get('cell_id', plan_key(plan))}\n"
-                )
+                handle.write(f"- missing: {plan.get('cell_id', plan_key(plan))}\n")
             for plan, actual in reconciliation["mismatched"]:
                 handle.write(
                     f"- plan/result mismatch: "
@@ -1158,8 +1203,9 @@ def summarizer_selftest() -> int:
     """
     rows: list[dict] = []
 
-    def add(adapter: str, slots: int, prezero: bool, rep: int, ms: float,
-            window: int = 2) -> None:
+    def add(
+        adapter: str, slots: int, prezero: bool, rep: int, ms: float, window: int = 2
+    ) -> None:
         rows.append(
             {
                 "adapter": adapter,
@@ -1202,39 +1248,56 @@ def summarizer_selftest() -> int:
         print(f"selftest: expected 12 pairs, got {len(pairs)}", file=sys.stderr)
         return 1
     if len(stats) != 1:
-        print(f"selftest: expected 1 paired group, got {len(stats)}",
-              file=sys.stderr)
+        print(f"selftest: expected 1 paired group, got {len(stats)}", file=sys.stderr)
         return 1
     group = stats[0]
-    if (group["n"] != 12 or group["slots_mpmc"] != 4
-            or group["slots_iceoryx2"] != 3):
+    if group["n"] != 12 or group["slots_mpmc"] != 4 or group["slots_iceoryx2"] != 3:
         print(f"selftest: wrong paired group: {group}", file=sys.stderr)
         return 1
     if group["prezero_mpmc"] is not False:
         print("selftest: paired group mixed prezero modes", file=sys.stderr)
         return 1
-    if (group["ci_low_ms"] is None or group["ci_high_ms"] is None
-            or group["ci_low_percent"] is None
-            or group["ci_high_percent"] is None):
+    if (
+        group["ci_low_ms"] is None
+        or group["ci_high_ms"] is None
+        or group["ci_low_percent"] is None
+        or group["ci_high_percent"] is None
+    ):
         print("selftest: n=12 did not produce a bootstrap CI", file=sys.stderr)
         return 1
 
     plan_row = {
-        "adapter": "mpmc", "kind": "document", "track": "object",
-        "bytes": 8388608, "chunk": 1048576, "window": 2, "prezero": False,
-        "rep": 0, "streams": 1, "status": "pass",
+        "adapter": "mpmc",
+        "kind": "document",
+        "track": "object",
+        "bytes": 8388608,
+        "chunk": 1048576,
+        "window": 2,
+        "prezero": False,
+        "rep": 0,
+        "streams": 1,
+        "status": "pass",
     }
     result_row = {
-        "adapter": "mpmc", "family": "shared-memory", "kind": "document",
-        "track": "object", "bytes": 8388608, "chunk": 1048576,
-        "window": 2, "prezero": False, "rep": 0, "streams": 1,
-        "aggregate": False, "component": False, "status": "pass",
-        "warmup": False, "completion_ns": 1000000,
+        "adapter": "mpmc",
+        "family": "shared-memory",
+        "kind": "document",
+        "track": "object",
+        "bytes": 8388608,
+        "chunk": 1048576,
+        "window": 2,
+        "prezero": False,
+        "rep": 0,
+        "streams": 1,
+        "aggregate": False,
+        "component": False,
+        "status": "pass",
+        "warmup": False,
+        "completion_ns": 1000000,
     }
     duplicate = reconcile_plan([result_row, result_row], [plan_row])
     if len(duplicate["duplicates"]) != 1:
-        print("selftest: duplicate measured result was accepted",
-              file=sys.stderr)
+        print("selftest: duplicate measured result was accepted", file=sys.stderr)
         return 1
     wrong_window = dict(result_row)
     wrong_window["window"] = 4
@@ -1302,13 +1365,18 @@ def summarizer_selftest() -> int:
         )
     valid_four = [aggregate_row] + component_rows
     if four_stream_errors(valid_four):
-        print(f"selftest: valid four-stream group rejected: {four_stream_errors(valid_four)}",
-              file=sys.stderr)
+        print(
+            f"selftest: valid four-stream group rejected: {four_stream_errors(valid_four)}",
+            file=sys.stderr,
+        )
         return 1
     for name, changed in (
         ("missing component", valid_four[:-1]),
         ("wrong aggregate bytes", [dict(aggregate_row, bytes=1)] + component_rows),
-        ("negative completion", [dict(aggregate_row, completion_ns=-1)] + component_rows),
+        (
+            "negative completion",
+            [dict(aggregate_row, completion_ns=-1)] + component_rows,
+        ),
         ("invalid seed", [dict(aggregate_row, stream_id="0x1")] + component_rows),
         ("invalid aggregate bytes", [dict(aggregate_row, bytes=None)] + component_rows),
         (
@@ -1345,8 +1413,11 @@ def main() -> int:
     parser.add_argument("--md", type=Path, default=None)
     parser.add_argument("--paired-csv", type=Path, default=None)
     parser.add_argument("--plan", type=Path, default=None)
-    parser.add_argument("--selftest", action="store_true",
-                        help="run the paired-cell regression check and exit")
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="run the paired-cell regression check and exit",
+    )
     args = parser.parse_args()
     if args.selftest:
         return summarizer_selftest()
@@ -1368,9 +1439,7 @@ def main() -> int:
         return 1
     summary, errors = summarize(rows)
     paired = paired_summary(pair_rows(rows))
-    reconciliation = (
-        reconcile_plan(rows, plan_rows) if plan_rows is not None else None
-    )
+    reconciliation = reconcile_plan(rows, plan_rows) if plan_rows is not None else None
     if reconciliation is not None:
         for plan in reconciliation["missing"]:
             errors.append(
@@ -1399,8 +1468,7 @@ def main() -> int:
             )
         if reconciliation["unplanned"]:
             errors.append(
-                f"{len(reconciliation['unplanned'])} measured row(s) have no "
-                "plan entry"
+                f"{len(reconciliation['unplanned'])} measured row(s) have no plan entry"
             )
         skipped_count = len(reconciliation["skipped"])
         if skipped_count:

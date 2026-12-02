@@ -40,8 +40,7 @@ constexpr std::uint64_t kProducerCount = 2;
 constexpr std::uint64_t kConsumerCount = 3;
 constexpr std::uint64_t kJobsPerProducer = 20000;
 constexpr std::uint64_t kTotalJobs = kProducerCount * kJobsPerProducer;
-constexpr std::uint64_t kShutdown =
-    std::numeric_limits<std::uint64_t>::max();
+constexpr std::uint64_t kShutdown = std::numeric_limits<std::uint64_t>::max();
 
 std::atomic<int> errors{0};
 
@@ -53,7 +52,7 @@ void note_error(const char *what) {
 
 // Joins every spawned thread on destruction, including during unwinding.
 class thread_group {
- public:
+public:
   thread_group() = default;
   thread_group(const thread_group &) = delete;
   thread_group &operator=(const thread_group &) = delete;
@@ -73,7 +72,7 @@ class thread_group {
     threads_.clear();
   }
 
- private:
+private:
   std::vector<std::thread> threads_;
 };
 
@@ -128,8 +127,7 @@ int main() {
       for (std::uint64_t producer = 0; producer < kProducerCount; ++producer) {
         producers.spawn([&jobs, &abort, producer]() {
           const std::uint64_t base = producer * kJobsPerProducer;
-          for (std::uint64_t offset = 0; offset < kJobsPerProducer;
-               ++offset) {
+          for (std::uint64_t offset = 0; offset < kJobsPerProducer; ++offset) {
             const std::uint64_t job = base + offset;
             for (;;) {
               if (jobs.push(job)) {

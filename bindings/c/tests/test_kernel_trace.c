@@ -134,8 +134,8 @@ int main(int argc, char **argv) {
   mpmc_destroy(q);
 
   if (failures != 0) {
-    fprintf(stderr, "kernel trace: %d failure(s) over %" PRIu64
-                    " operations\n", failures, operations);
+    fprintf(stderr, "kernel trace: %d failure(s) over %" PRIu64 " operations\n",
+            failures, operations);
     return 1;
   }
   printf("kernel trace: ok (%" PRIu64 " operations)\n", operations);

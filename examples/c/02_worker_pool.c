@@ -213,8 +213,9 @@ int main(void) {
       delivered += shared.consumed[i];
     }
     if (delivered != TOTAL_ITEMS) {
-      fprintf(stderr, "02_worker_pool: consumers recorded %" PRIu64
-                      " jobs, expected %" PRIu64 "\n",
+      fprintf(stderr,
+              "02_worker_pool: consumers recorded %" PRIu64
+              " jobs, expected %" PRIu64 "\n",
               delivered, (uint64_t)TOTAL_ITEMS);
       rc = 1;
     }

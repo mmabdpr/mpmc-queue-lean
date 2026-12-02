@@ -42,8 +42,7 @@ typedef struct {
 } worker_arg;
 
 static void validate(worker_arg *arg, uint64_t value) {
-  if (value >= arg->total ||
-      arg->payload[value] != (value ^ MIXED_MAGIC)) {
+  if (value >= arg->total || arg->payload[value] != (value ^ MIXED_MAGIC)) {
     fprintf(stderr, "mixed: payload publication violation\n");
     abort();
   }
@@ -164,8 +163,7 @@ int main(int argc, char **argv) {
     }
   }
   printf("mixed: %" PRIu64 " threads, %" PRIu64 " values, cap %" PRIu64
-         ", consumed %" PRIu64 ", missing %" PRIu64 ", duplicate %" PRIu64
-         "\n",
+         ", consumed %" PRIu64 ", missing %" PRIu64 ", duplicate %" PRIu64 "\n",
          threads, total, capacity, done, missing, duplicates);
 
   free(payload);

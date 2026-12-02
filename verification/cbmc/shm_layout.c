@@ -46,8 +46,8 @@ int main(void) {
   assert(out.dataq_off ==
          ((out.data_off + slots * out.slot_stride + 127u) / 128u) * 128u +
              2048u);
-  assert(out.dataq_bytes == (uint64_t)MPMC_HEADER_BYTES +
-                                  slots * (uint64_t)MPMC_SLOT_BYTES);
+  assert(out.dataq_bytes ==
+         (uint64_t)MPMC_HEADER_BYTES + slots * (uint64_t)MPMC_SLOT_BYTES);
   assert(out.freeq_bytes == out.dataq_bytes);
   assert(out.freeq_off > out.dataq_off + out.dataq_bytes);
   assert(out.freeq_off % 128u == 0);

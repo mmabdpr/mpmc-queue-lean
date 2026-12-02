@@ -223,8 +223,8 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
  * is held.
  */
 mpmc_shm_status mpmc_shm_remove_if_generation(const char *name,
-                                             mpmc_shm_nonce expected,
-                                             mpmc_shm_status *error);
+                                              mpmc_shm_nonce expected,
+                                              mpmc_shm_status *error);
 
 /*
  * Recover a creator that died after writing its recovery witness but before

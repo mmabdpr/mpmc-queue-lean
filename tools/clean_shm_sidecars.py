@@ -286,8 +286,7 @@ def main() -> int:
         counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
         if result["outcome"] in ("would-remove", "removed"):
             print(
-                f"{result['outcome']}: {result['live'].name} "
-                f"{result['lock'].name}",
+                f"{result['outcome']}: {result['live'].name} {result['lock'].name}",
                 flush=True,
             )
         if result["outcome"] in ("incomplete", "error"):

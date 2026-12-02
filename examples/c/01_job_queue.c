@@ -33,19 +33,20 @@
 #define CAPACITY UINT64_C(1024)
 #define EXTRA_ROUNDS 4u
 
-#define FAIL(...)                                                             \
-  do {                                                                        \
-    fprintf(stderr, "01_job_queue: " __VA_ARGS__);                            \
-    fputc('\n', stderr);                                                      \
-    mpmc_destroy(queue);                                                      \
-    return 1;                                                                 \
+#define FAIL(...)                                                              \
+  do {                                                                         \
+    fprintf(stderr, "01_job_queue: " __VA_ARGS__);                             \
+    fputc('\n', stderr);                                                       \
+    mpmc_destroy(queue);                                                       \
+    return 1;                                                                  \
   } while (0)
 
 int main(void) {
   mpmc_queue *queue = mpmc_create(CAPACITY);
   if (queue == NULL) {
-    fprintf(stderr, "01_job_queue: mpmc_create(%" PRIu64
-                    ") failed (invalid capacity or out of memory)\n",
+    fprintf(stderr,
+            "01_job_queue: mpmc_create(%" PRIu64
+            ") failed (invalid capacity or out of memory)\n",
             CAPACITY);
     return 1;
   }
@@ -97,8 +98,8 @@ int main(void) {
         FAIL("round %u: pop failed at index %" PRIu64, round, i);
       }
       if (value != base + i) {
-        FAIL("round %u: expected %" PRIu64 ", got %" PRIu64, round,
-             base + i, value);
+        FAIL("round %u: expected %" PRIu64 ", got %" PRIu64, round, base + i,
+             value);
       }
     }
     total += CAPACITY;

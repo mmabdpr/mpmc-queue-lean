@@ -84,10 +84,7 @@ def find_reference(records, record):
             and candidate["c"] == record["c"]
             and candidate["payload"] == record["payload"]
             and candidate["verify"] == record["verify"]
-            and (
-                record["mode"] != "latency"
-                or candidate["batch"] == record["batch"]
-            )
+            and (record["mode"] != "latency" or candidate["batch"] == record["batch"])
         ):
             return candidate
     return None
@@ -96,7 +93,9 @@ def find_reference(records, record):
 def verdict(reference, record):
     if record["impl"] in ("redis", "nats"):
         return "separate (broker; no verdict)"
-    if record.get("failed", 0) or (reference is not None and reference.get("failed", 0)):
+    if record.get("failed", 0) or (
+        reference is not None and reference.get("failed", 0)
+    ):
         return "failed pair (no verdict)"
     if reference is None or reference["metric"] <= 0 or record["metric"] <= 0:
         return "n/a"
@@ -140,7 +139,9 @@ def main():
         "**provisional**: the final gate requires the preregistered 30-pair "
         "block bootstrap with Holm adjustment.\n"
     )
-    print("| impl | mode | P/C | payload B | verify | median | min | max | GiB/s | ns | failed | verdict vs mpmc |")
+    print(
+        "| impl | mode | P/C | payload B | verify | median | min | max | GiB/s | ns | failed | verdict vs mpmc |"
+    )
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for record in records:
         reference = find_reference(records, record)
@@ -153,11 +154,7 @@ def main():
             metric_text = f"{metric:.1f} ns"
             min_text = f"{record['min']:.1f}"
             max_text = f"{record['max']:.1f}"
-        gib = (
-            f"{record['gib']:.2f}"
-            if record.get("gib") is not None
-            else "-"
-        )
+        gib = f"{record['gib']:.2f}" if record.get("gib") is not None else "-"
         ns = f"{record['ns']:.1f}" if record.get("ns") else "-"
         batch = (
             f" batch {record['batch']}"
@@ -172,15 +169,23 @@ def main():
         )
 
     print("\n## Notes\n")
-    print("- Redis/NATS are brokers with different delivery and persistence "
-          "semantics; their 4P4C rows are separate, not the 1P1C headline.")
-    print("- iceoryx2 is fan-out/SPSC at 1P1C and has no competing-consumer "
-          "4P4C mode, so no iceoryx2 4P4C row exists.")
-    print("- Descriptor-only rows are never credited with delivered bytes "
-          "(GiB/s is 0 by construction).  They are an ablation, not a win.")
-    print("- macOS `clock_gettime(CLOCK_MONOTONIC)` on this machine reports "
-          "1 us steps; serial latency is measured over a whole run, and "
-          "per-batch tails are quantized.")
+    print(
+        "- Redis/NATS are brokers with different delivery and persistence "
+        "semantics; their 4P4C rows are separate, not the 1P1C headline."
+    )
+    print(
+        "- iceoryx2 is fan-out/SPSC at 1P1C and has no competing-consumer "
+        "4P4C mode, so no iceoryx2 4P4C row exists."
+    )
+    print(
+        "- Descriptor-only rows are never credited with delivered bytes "
+        "(GiB/s is 0 by construction).  They are an ablation, not a win."
+    )
+    print(
+        "- macOS `clock_gettime(CLOCK_MONOTONIC)` on this machine reports "
+        "1 us steps; serial latency is measured over a whole run, and "
+        "per-batch tails are quantized."
+    )
 
     csv_path = os.path.join(results_dir, "summary.csv")
     with open(csv_path, "w", newline="") as handle:

@@ -63,8 +63,8 @@ static void test_validation(void) {
   {
     /* The documented maximum name is accepted. */
     char max_name[MPMC_SHM_NAME_MAX + 1];
-    int prefix = snprintf(max_name, sizeof(max_name), "shm-max-%ld-",
-                          (long)getpid());
+    int prefix =
+        snprintf(max_name, sizeof(max_name), "shm-max-%ld-", (long)getpid());
     CHECK(prefix > 0 && (size_t)prefix < sizeof(max_name));
     if (prefix > 0 && (size_t)prefix < sizeof(max_name)) {
       memset(max_name + prefix, 'x', sizeof(max_name) - 1 - (size_t)prefix);
@@ -107,8 +107,7 @@ static void test_validation(void) {
     CHECK(err == MPMC_SHM_INVALID_CONFIG);
   }
   {
-    static const uint64_t bad_slots[] = {0, 1, 3, 6,
-                                         (UINT64_C(1) << 25)};
+    static const uint64_t bad_slots[] = {0, 1, 3, 6, (UINT64_C(1) << 25)};
     for (size_t i = 0; i < sizeof(bad_slots) / sizeof(bad_slots[0]); ++i) {
       mpmc_shm_config bad = cfg;
       bad.slots = bad_slots[i];
@@ -380,8 +379,7 @@ static void test_invalid_tokens(void) {
   }
 
   CHECK_STATUS(mpmc_shm_send(NULL, "x", 1), MPMC_SHM_INVALID);
-  CHECK_STATUS(mpmc_shm_try_reserve(NULL, NULL, NULL, NULL),
-               MPMC_SHM_INVALID);
+  CHECK_STATUS(mpmc_shm_try_reserve(NULL, NULL, NULL, NULL), MPMC_SHM_INVALID);
   CHECK_STATUS(mpmc_shm_publish(NULL, NULL, 0), MPMC_SHM_INVALID);
   CHECK_STATUS(mpmc_shm_cancel(NULL, NULL), MPMC_SHM_INVALID);
   CHECK_STATUS(mpmc_shm_try_recv(NULL, NULL), MPMC_SHM_INVALID);
@@ -494,9 +492,9 @@ static void test_two_handles_and_remove_drain(void) {
   for (uint64_t i = 0; i < 3; ++i) {
     CHECK_STATUS(mpmc_shm_send(ch1, &i, sizeof(i)), MPMC_SHM_OK);
   }
-  CHECK_STATUS(mpmc_shm_try_reserve(ch1, &late_buffer, &late_capacity,
-                                    &late_ticket),
-               MPMC_SHM_OK);
+  CHECK_STATUS(
+      mpmc_shm_try_reserve(ch1, &late_buffer, &late_capacity, &late_ticket),
+      MPMC_SHM_OK);
   CHECK(late_buffer != NULL && late_capacity == 64);
   memcpy(late_buffer, "late", 4);
   CHECK_STATUS(mpmc_shm_remove(name, &err), MPMC_SHM_OK);

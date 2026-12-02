@@ -1,0 +1,8 @@
+---
+BasedOnStyle: LLVM
+IndentWidth: 2
+ColumnLimit: 80
+SortIncludes: Never
+SortUsingDeclarations: Never
+ReflowComments: false
+QualifierAlignment: Leave

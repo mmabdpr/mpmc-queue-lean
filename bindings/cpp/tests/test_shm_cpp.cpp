@@ -52,51 +52,48 @@ static_assert(noexcept(std::declval<mpmc::shm::message &>().release()),
               "checked release must not throw");
 static_assert(noexcept(std::declval<mpmc::shm::message &>().requeue()),
               "checked requeue must not throw");
-static_assert(
-    noexcept(mpmc::shm::channel::remove_if_generation(
-        std::declval<std::string_view>(), std::declval<mpmc::shm::nonce>())),
-    "remove_if_generation must not throw");
+static_assert(noexcept(mpmc::shm::channel::remove_if_generation(
+                  std::declval<std::string_view>(),
+                  std::declval<mpmc::shm::nonce>())),
+              "remove_if_generation must not throw");
 static_assert(noexcept(mpmc::shm::atomic_backend_class()),
               "backend observation must not throw");
 
 static_assert(noexcept(std::declval<mpmc::shm::channel &>().try_send(
                   std::declval<const void *>(), 0)),
               "try_send must not throw");
-static_assert(
-    noexcept(std::declval<mpmc::shm::channel &>().try_send(
-        std::declval<std::string_view>())),
-    "try_send(string_view) must not throw");
-static_assert(
-    noexcept(std::declval<mpmc::shm::channel &>().try_recv(
-        std::declval<mpmc::shm::message &>())),
-    "try_recv must not throw");
-static_assert(
-    noexcept(std::declval<mpmc::shm::channel &>().capacity()),
-    "capacity must not throw");
+static_assert(noexcept(std::declval<mpmc::shm::channel &>().try_send(
+                  std::declval<std::string_view>())),
+              "try_send(string_view) must not throw");
+static_assert(noexcept(std::declval<mpmc::shm::channel &>().try_recv(
+                  std::declval<mpmc::shm::message &>())),
+              "try_recv must not throw");
+static_assert(noexcept(std::declval<mpmc::shm::channel &>().capacity()),
+              "capacity must not throw");
 static_assert(noexcept(mpmc::shm::channel::remove(std::string_view{})),
               "remove must not throw");
 
 static int failures = 0;
 static int name_counter = 0;
 
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
-#define CHECK_STATUS(expr, expected)                                          \
-  do {                                                                        \
-    mpmc::shm::status status_ = (expr);                                       \
-    if (status_ != (expected)) {                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",    \
-                   __FILE__, __LINE__, #expr, static_cast<int>(status_),      \
-                   mpmc::shm::strerror(status_), static_cast<int>(expected),  \
-                   mpmc::shm::strerror(expected));                            \
-      ++failures;                                                            \
-    }                                                                        \
+#define CHECK_STATUS(expr, expected)                                           \
+  do {                                                                         \
+    mpmc::shm::status status_ = (expr);                                        \
+    if (status_ != (expected)) {                                               \
+      std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",     \
+                   __FILE__, __LINE__, #expr, static_cast<int>(status_),       \
+                   mpmc::shm::strerror(status_), static_cast<int>(expected),   \
+                   mpmc::shm::strerror(expected));                             \
+      ++failures;                                                              \
+    }                                                                          \
   } while (0)
 
 static std::string make_name(const char *tag) {
@@ -170,8 +167,7 @@ static void test_validation() {
 
   const std::string name = make_name("validation");
   expect_error(mpmc::shm::status::trust_not_declared, [&] {
-    (void)mpmc::shm::channel::connect(
-        name, {4, 64, mpmc::shm::peers::none});
+    (void)mpmc::shm::channel::connect(name, {4, 64, mpmc::shm::peers::none});
   });
   expect_error(mpmc::shm::status::invalid_config, [&] {
     (void)mpmc::shm::channel::connect(name, make_config(3, 64));
@@ -193,8 +189,7 @@ static void test_validation() {
   }
 
   CHECK_STATUS(mpmc::shm::channel::remove(name), mpmc::shm::status::not_found);
-  CHECK_STATUS(mpmc::shm::channel::remove(""),
-               mpmc::shm::status::invalid_name);
+  CHECK_STATUS(mpmc::shm::channel::remove(""), mpmc::shm::status::invalid_name);
   CHECK_STATUS(mpmc::shm::channel::remove("a/b"),
                mpmc::shm::status::invalid_name);
   CHECK_STATUS(mpmc::shm::channel::remove(make_name("missing")),
@@ -208,8 +203,7 @@ static void test_send_receive() {
     auto ch = mpmc::shm::channel::connect(name, make_config(4, 64));
 
     CHECK_STATUS(ch.try_send("hello", 5), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send(std::string_view("world")),
-                 mpmc::shm::status::ok);
+    CHECK_STATUS(ch.try_send(std::string_view("world")), mpmc::shm::status::ok);
     CHECK_STATUS(ch.try_send(nullptr, 0), mpmc::shm::status::ok);
 
     std::uint8_t too_large[65] = {};
@@ -265,14 +259,13 @@ static void test_send_with() {
     auto ch = mpmc::shm::channel::connect(name, make_config(2, 32));
 
     std::uint64_t seen_capacity = 0;
-    CHECK_STATUS(
-        ch.send_with([&](std::uint8_t *buffer, std::uint64_t capacity)
-                         -> std::uint64_t {
-          seen_capacity = capacity;
-          std::memcpy(buffer, "zero-copy", 9);
-          return 9;
-        }),
-        mpmc::shm::status::ok);
+    CHECK_STATUS(ch.send_with([&](std::uint8_t *buffer,
+                                  std::uint64_t capacity) -> std::uint64_t {
+      seen_capacity = capacity;
+      std::memcpy(buffer, "zero-copy", 9);
+      return 9;
+    }),
+                 mpmc::shm::status::ok);
     CHECK(seen_capacity == 32);
     {
       mpmc::shm::message msg;
@@ -280,8 +273,8 @@ static void test_send_with() {
       CHECK(std::string(msg.begin(), msg.end()) == "zero-copy");
     }
 
-    CHECK_STATUS(ch.send_with([](std::uint8_t *, std::uint64_t)
-                                  -> std::uint64_t { return 0; }),
+    CHECK_STATUS(ch.send_with([](std::uint8_t *,
+                                 std::uint64_t) -> std::uint64_t { return 0; }),
                  mpmc::shm::status::ok);
     {
       mpmc::shm::message msg;
@@ -306,9 +299,8 @@ static void test_send_with() {
 
     bool int_caught = false;
     try {
-      (void)ch.send_with([](std::uint8_t *, std::uint64_t) -> std::uint64_t {
-        throw 7;
-      });
+      (void)ch.send_with(
+          [](std::uint8_t *, std::uint64_t) -> std::uint64_t { throw 7; });
     } catch (int value) {
       int_caught = value == 7;
     }
@@ -324,12 +316,12 @@ static void test_send_with() {
     CHECK_STATUS(ch.try_send("c", 1), mpmc::shm::status::no_buffer);
 
     bool invoked = false;
-    CHECK_STATUS(ch.send_with([&](std::uint8_t *, std::uint64_t)
-                                  -> std::uint64_t {
-                   invoked = true;
-                   return 0;
-                 }),
-                 mpmc::shm::status::no_buffer);
+    CHECK_STATUS(
+        ch.send_with([&](std::uint8_t *, std::uint64_t) -> std::uint64_t {
+          invoked = true;
+          return 0;
+        }),
+        mpmc::shm::status::no_buffer);
     CHECK(!invoked);
 
     for (int i = 0; i < 2; ++i) {
@@ -339,8 +331,10 @@ static void test_send_with() {
 
     caught = false;
     try {
-      (void)ch.send_with([](std::uint8_t *, std::uint64_t capacity)
-                             -> std::uint64_t { return capacity + 1; });
+      (void)ch.send_with(
+          [](std::uint8_t *, std::uint64_t capacity) -> std::uint64_t {
+            return capacity + 1;
+          });
     } catch (const std::length_error &) {
       caught = true;
     }
@@ -483,42 +477,34 @@ static void test_generation_fenced_remove() {
     auto ch = mpmc::shm::channel::connect(name, make_config(4, 16));
     old_generation = ch.generation();
     CHECK(old_generation.lo != 0 || old_generation.hi != 0);
-    CHECK_STATUS(
-        mpmc::shm::channel::remove_if_generation(name, old_generation),
-        mpmc::shm::status::ok);
+    CHECK_STATUS(mpmc::shm::channel::remove_if_generation(name, old_generation),
+                 mpmc::shm::status::ok);
   }
   {
-    auto replacement =
-        mpmc::shm::channel::connect(name, make_config(4, 16));
+    auto replacement = mpmc::shm::channel::connect(name, make_config(4, 16));
     const mpmc::shm::nonce new_generation = replacement.generation();
     CHECK(new_generation != old_generation);
-    CHECK_STATUS(
-        mpmc::shm::channel::remove_if_generation(name, old_generation),
-        mpmc::shm::status::mismatch);
+    CHECK_STATUS(mpmc::shm::channel::remove_if_generation(name, old_generation),
+                 mpmc::shm::status::mismatch);
     CHECK_STATUS(replacement.try_send("alive", 5), mpmc::shm::status::ok);
     mpmc::shm::message alive;
     CHECK_STATUS(replacement.try_recv(alive), mpmc::shm::status::ok);
     CHECK(std::string(alive.begin(), alive.end()) == "alive");
-    CHECK_STATUS(
-        mpmc::shm::channel::remove_if_generation(name, new_generation),
-        mpmc::shm::status::ok);
+    CHECK_STATUS(mpmc::shm::channel::remove_if_generation(name, new_generation),
+                 mpmc::shm::status::ok);
   }
-  CHECK_STATUS(
-      mpmc::shm::channel::remove_if_generation(name, old_generation),
-      mpmc::shm::status::not_found);
-  CHECK_STATUS(
-      mpmc::shm::channel::remove_if_generation("", old_generation),
-      mpmc::shm::status::invalid_name);
-  CHECK_STATUS(
-      mpmc::shm::channel::remove_if_generation(make_name("missing"),
-                                               old_generation),
-      mpmc::shm::status::not_found);
+  CHECK_STATUS(mpmc::shm::channel::remove_if_generation(name, old_generation),
+               mpmc::shm::status::not_found);
+  CHECK_STATUS(mpmc::shm::channel::remove_if_generation("", old_generation),
+               mpmc::shm::status::invalid_name);
+  CHECK_STATUS(mpmc::shm::channel::remove_if_generation(make_name("missing"),
+                                                        old_generation),
+               mpmc::shm::status::not_found);
   cleanup(name);
 }
 
 static void test_atomic_backend() {
-  const mpmc::shm::atomic_backend backend =
-      mpmc::shm::atomic_backend_class();
+  const mpmc::shm::atomic_backend backend = mpmc::shm::atomic_backend_class();
   CHECK(backend != mpmc::shm::atomic_backend::unavailable);
   CHECK(static_cast<int>(backend) ==
         static_cast<int>(mpmc_shm_atomic_backend_class()));
@@ -616,8 +602,7 @@ static void test_two_handles_remove() {
     mpmc::shm::message none;
     CHECK_STATUS(b.try_recv(none), mpmc::shm::status::removed);
   }
-  CHECK_STATUS(mpmc::shm::channel::remove(name),
-               mpmc::shm::status::not_found);
+  CHECK_STATUS(mpmc::shm::channel::remove(name), mpmc::shm::status::not_found);
 }
 
 #if !defined(NDEBUG)

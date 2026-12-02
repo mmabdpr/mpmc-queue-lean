@@ -119,7 +119,7 @@ measurement fluent_scan(fluent::channel &consumer, std::uint64_t size,
 }
 
 measurement fluent_visit(fluent::channel &consumer, std::uint64_t size,
-                        std::uint64_t reps) {
+                         std::uint64_t reps) {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
@@ -232,24 +232,24 @@ bool run_size(std::uint64_t size, std::uint64_t reps) {
 
     for (std::uint64_t rep = 1; rep < reps; ++rep) {
       if (!fill(producer, size)) {
-      return false;
-    }
+        return false;
+      }
       print(raw_scan(raw, size, 1));
       if (!fill(producer, size)) {
-      return false;
-    }
+        return false;
+      }
       print(fluent_scan(fluent_consumer, size, 1));
       if (!fill(producer, size)) {
-      return false;
-    }
+        return false;
+      }
       print(fluent_visit(fluent_consumer, size, 1));
       if (!fill(producer, size)) {
-      return false;
-    }
+        return false;
+      }
       print(raw_hash(raw, size, 1));
       if (!fill(producer, size)) {
-      return false;
-    }
+        return false;
+      }
       print(fluent_hash(fluent_consumer, size, 1));
     }
   } catch (const std::exception &error) {
@@ -269,8 +269,8 @@ int main(int argc, char **argv) {
     reps = std::max<std::uint64_t>(1, std::strtoull(argv[1], nullptr, 10));
   }
   std::puts("mode,size,bytes,nanos,gib_s,checksum");
-  for (const std::uint64_t size : {UINT64_C(64), UINT64_C(4096),
-                                   UINT64_C(65536), UINT64_C(1048576)}) {
+  for (const std::uint64_t size :
+       {UINT64_C(64), UINT64_C(4096), UINT64_C(65536), UINT64_C(1048576)}) {
     if (!run_size(size, reps)) {
       return 1;
     }

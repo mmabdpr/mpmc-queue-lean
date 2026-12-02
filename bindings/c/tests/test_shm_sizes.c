@@ -157,8 +157,8 @@ static void run_case(const size_case *test) {
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   CHECK(parent != NULL);
   if (parent == NULL) {
-    fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n",
-            test->slot_size, mpmc_shm_strerror(err));
+    fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n", test->slot_size,
+            mpmc_shm_strerror(err));
     return;
   }
   uint8_t *buffer = (uint8_t *)malloc((size_t)test->slot_size);

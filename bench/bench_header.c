@@ -79,7 +79,8 @@ static double now_seconds(void) {
 int main(int argc, char **argv) {
   const uint64_t producers = argc > 1 ? strtoull(argv[1], NULL, 10) : 1;
   const uint64_t consumers = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
-  const uint64_t per_producer = argc > 3 ? strtoull(argv[3], NULL, 10) : 5000000;
+  const uint64_t per_producer =
+      argc > 3 ? strtoull(argv[3], NULL, 10) : 5000000;
   const uint64_t capacity = argc > 4 ? strtoull(argv[4], NULL, 10) : 4096;
 
   if (producers == 0 || consumers == 0 || per_producer == 0) {

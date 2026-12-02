@@ -29,13 +29,13 @@ for index in "${!cases[@]}"; do
   description="${descriptions[$index]}"
   log="${tmp}/${case}.log"
   if "${DOTNET:-dotnet}" build \
-      bindings/csharp/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj \
-      -c Debug \
-      -t:Rebuild \
-      -p:MpmcCSharpTesting=true \
-      -p:DefineConstants="MPMC_NEGATIVE_${case}" \
-      -p:OutputPath="${tmp}/${case}/bin/" \
-      -warnaserror >"$log" 2>&1; then
+    bindings/csharp/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj \
+    -c Debug \
+    -t:Rebuild \
+    -p:MpmcCSharpTesting=true \
+    -p:DefineConstants="MPMC_NEGATIVE_${case}" \
+    -p:OutputPath="${tmp}/${case}/bin/" \
+    -warnaserror >"$log" 2>&1; then
     echo "negative case ${case} unexpectedly compiled (${description})" >&2
     tail -40 "$log" >&2
     exit 1

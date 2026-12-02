@@ -105,8 +105,9 @@ def fnv1a64(text: str) -> int:
     return value
 
 
-def cell_seed(bytes_: int, chunk: int, kind: str, track: str, prezero: bool,
-              rep: int) -> int:
+def cell_seed(
+    bytes_: int, chunk: int, kind: str, track: str, prezero: bool, rep: int
+) -> int:
     """Adapter- and PID-independent seed for a paired cell."""
     key = f"large_compare|{bytes_}|{chunk}|{kind}|{track}|{int(prezero)}|{rep}"
     value = fnv1a64(key)
@@ -166,8 +167,9 @@ def parse_info_fields(text: str) -> dict[str, str]:
     return fields
 
 
-def redis_command(socket_path: str, command: bytes,
-                  timeout: float = 2.0) -> bytes | None:
+def redis_command(
+    socket_path: str, command: bytes, timeout: float = 2.0
+) -> bytes | None:
     if not socket_path:
         return None
     try:
@@ -198,8 +200,7 @@ def redis_environment(socket_path: str) -> dict:
         "maxmemory": "N/A",
         "maxmemory_policy": "N/A",
         "maxmemory_note": (
-            "operator-configured INFO value; not exercised or enforced by "
-            "this run"
+            "operator-configured INFO value; not exercised or enforced by this run"
         ),
     }
     if not socket_path:
@@ -213,8 +214,12 @@ def redis_environment(socket_path: str) -> dict:
     server_fields = parse_info_fields(server.decode("utf-8", "replace"))
     memory_fields = parse_info_fields(memory.decode("utf-8", "replace"))
     result["version"] = server_fields.get("redis_version", "N/A")
-    for key in ("used_memory_peak", "used_memory_peak_human",
-                "maxmemory", "maxmemory_policy"):
+    for key in (
+        "used_memory_peak",
+        "used_memory_peak_human",
+        "maxmemory",
+        "maxmemory_policy",
+    ):
         if key in memory_fields:
             result[key] = memory_fields[key]
     return result
@@ -277,8 +282,13 @@ def file_digest(path: Path) -> str:
         return "N/A"
 
 
-def environment(redis_socket: str, nats_host: str, nats_port: int,
-                harness: Path, iceoryx_build: dict) -> dict:
+def environment(
+    redis_socket: str,
+    nats_host: str,
+    nats_port: int,
+    harness: Path,
+    iceoryx_build: dict,
+) -> dict:
     git_head = command_output(["git", "rev-parse", "HEAD"])
     git_status_text: str | None = None
     git_status_ok = False
@@ -297,8 +307,9 @@ def environment(redis_socket: str, nats_host: str, nats_port: int,
         git_status_text = (probe.stdout or "").strip()
     cpu_model = "N/A"
     if sys.platform == "darwin":
-        cpu_model = (command_output(
-            ["sysctl", "-n", "machdep.cpu.brand_string"]) or "N/A")
+        cpu_model = (
+            command_output(["sysctl", "-n", "machdep.cpu.brand_string"]) or "N/A"
+        )
     elif os.path.exists("/proc/cpuinfo"):
         try:
             with open("/proc/cpuinfo", encoding="utf-8") as handle:
@@ -309,8 +320,7 @@ def environment(redis_socket: str, nats_host: str, nats_port: int,
         except OSError:
             pass
     governor = "N/A"
-    governor_path = Path(
-        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    governor_path = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
     try:
         if governor_path.exists():
             governor = governor_path.read_text(encoding="utf-8").strip()
@@ -343,9 +353,7 @@ def environment(redis_socket: str, nats_host: str, nats_port: int,
         "git_head": git_head or "N/A",
         "git_dirty": (bool(git_status_text) if git_status_ok else None),
         "git_status_query": "ok" if git_status_ok else "failed",
-        "git_status": (
-            git_status_text.splitlines() if git_status_text else []
-        ),
+        "git_status": (git_status_text.splitlines() if git_status_text else []),
         "build": {
             "cc": cc_version or "N/A",
             "cargo": command_output(["cargo", "--version"]) or "N/A",
@@ -381,8 +389,7 @@ def environment(redis_socket: str, nats_host: str, nats_port: int,
 
 def build_harness(out_dir: Path) -> Path:
     log_path = out_dir / "logs" / "build-harness.log"
-    command = ["bazel", "build", "-c", "opt",
-               "//bench/large_compare:large_compare"]
+    command = ["bazel", "build", "-c", "opt", "//bench/large_compare:large_compare"]
     with log_path.open("w", encoding="utf-8") as log:
         log.write("# " + shlex.join(command) + "\n")
         log.flush()
@@ -395,13 +402,10 @@ def build_harness(out_dir: Path) -> Path:
     return path.resolve()
 
 
-def build_iceoryx2(out_dir: Path,
-                   no_build: bool = False) -> tuple[Path | None, dict]:
+def build_iceoryx2(out_dir: Path, no_build: bool = False) -> tuple[Path | None, dict]:
     manifest = "bench/large_compare/iceoryx2/Cargo.toml"
-    command = ["cargo", "build", "--release", "--locked",
-               "--manifest-path", manifest]
-    binary = Path(
-        "bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
+    command = ["cargo", "build", "--release", "--locked", "--manifest-path", manifest]
+    binary = Path("bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
     if no_build:
         record: dict[str, object] = {
             "command": "none (--no-build)",
@@ -422,8 +426,7 @@ def build_iceoryx2(out_dir: Path,
         with log_path.open("w", encoding="utf-8") as log:
             log.write("# " + shlex.join(command) + "\n")
             log.flush()
-            result = subprocess.run(command, stdout=log, stderr=log,
-                                    check=False)
+            result = subprocess.run(command, stdout=log, stderr=log, check=False)
     except FileNotFoundError:
         record["status"] = "cargo not found"
         return None, record
@@ -535,7 +538,7 @@ def row_identity_problems(
         elif row[field] != expected:
             problems.append(f"{field}={row[field]} expected {expected}")
     slots = row.get("slots")
-    if (not isinstance(slots, int) or isinstance(slots, bool) or slots <= 0):
+    if not isinstance(slots, int) or isinstance(slots, bool) or slots <= 0:
         problems.append(f"slots={slots!r} is not a positive integer")
     raw_seed = row.get("stream_id")
     if "stream_id" not in row:
@@ -549,8 +552,17 @@ def row_identity_problems(
     return problems
 
 
-def base_row(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
-             rep: int, seed: int, label: str, error: str) -> dict:
+def base_row(
+    adapter: str,
+    kind: str,
+    track: str,
+    bytes_: int,
+    chunk: int,
+    rep: int,
+    seed: int,
+    label: str,
+    error: str,
+) -> dict:
     chunks = (bytes_ + chunk - 1) // chunk
     window = credit_window(chunks)
     return {
@@ -558,9 +570,9 @@ def base_row(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
         "run_id": f"no-row-{label}",
         "label": label,
         "adapter": adapter,
-        "family": ("shared-memory"
-                   if adapter in ("mpmc", "iceoryx2")
-                   else "brokered-socket"),
+        "family": (
+            "shared-memory" if adapter in ("mpmc", "iceoryx2") else "brokered-socket"
+        ),
         "kind": kind,
         "track": track,
         "prezero": False,
@@ -590,11 +602,11 @@ def append_validated_rows(path: Path, rows: list[dict]) -> None:
     try:
         with path.open("a", encoding="utf-8") as handle:
             for row in rows:
-                handle.write(
-                    json.dumps(row, sort_keys=True, allow_nan=False) + "\n"
-                )
+                handle.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
     except (OSError, ValueError) as error:
-        raise RuntimeError(f"could not append validated rows to {path}: {error}") from error
+        raise RuntimeError(
+            f"could not append validated rows to {path}: {error}"
+        ) from error
     finally:
         if old_mask is not None:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
@@ -673,15 +685,34 @@ def run_row(
     if len(measured) == 1:
         problems.extend(
             row_identity_problems(
-                measured[0], adapter, kind, track, bytes_, chunk_bytes, rep,
-                seed, prezero, 1, 0, warmup=False,
+                measured[0],
+                adapter,
+                kind,
+                track,
+                bytes_,
+                chunk_bytes,
+                rep,
+                seed,
+                prezero,
+                1,
+                0,
+                warmup=False,
             )
         )
     if len(warmups) == 1:
         problems.extend(
             row_identity_problems(
-                warmups[0], adapter, kind, track, bytes_, chunk_bytes, rep,
-                measured_or_warmup_seed(seed, 0, True), prezero, 1, 0,
+                warmups[0],
+                adapter,
+                kind,
+                track,
+                bytes_,
+                chunk_bytes,
+                rep,
+                measured_or_warmup_seed(seed, 0, True),
+                prezero,
+                1,
+                0,
                 warmup=True,
             )
         )
@@ -691,11 +722,12 @@ def run_row(
         if row.get("error"):
             problems.append(f"measured error is {row.get('error')!r}")
         completion = row.get("completion_ns")
-        if (not isinstance(completion, int) or isinstance(completion, bool)
-                or completion <= 0):
-            problems.append(
-                "measured completion_ns is not a positive integer"
-            )
+        if (
+            not isinstance(completion, int)
+            or isinstance(completion, bool)
+            or completion <= 0
+        ):
+            problems.append("measured completion_ns is not a positive integer")
     for row in warmups:
         if row.get("status") not in ("pass", "warmup"):
             problems.append(f"warmup status is {row.get('status')!r}")
@@ -709,8 +741,9 @@ def run_row(
                         handle.write(rejected)
             except OSError:
                 pass
-        row = base_row(adapter, kind, track, bytes_, chunk_bytes, rep, seed,
-                       label, reason)
+        row = base_row(
+            adapter, kind, track, bytes_, chunk_bytes, rep, seed, label, reason
+        )
         row["prezero"] = prezero
         row["streams"] = 1
         row["aggregate"] = False
@@ -789,6 +822,7 @@ def barrier_command(harness: Path, path: Path, count: int, op: str) -> int | Non
             raise RuntimeError("barrier go did not report a timestamp") from error
     return None
 
+
 def spawn_tracked(
     command: list[str],
     stdout: object,
@@ -802,6 +836,7 @@ def spawn_tracked(
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
     restore = None
     if old_mask is not None:
+
         def restore() -> None:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
@@ -964,9 +999,7 @@ def aggregate_row(
             finished = max(finishes)
             makespan = finished - started
             start_skew = max(starts) - min(starts)
-            barrier_wait = max(
-                int(row.get("barrier_wait_ns", 0)) for row in rows
-            )
+            barrier_wait = max(int(row.get("barrier_wait_ns", 0)) for row in rows)
     return {
         "schema": "large_compare/1",
         "run_id": f"{label}-aggregate",
@@ -997,10 +1030,7 @@ def aggregate_row(
         "barrier_go_ns": go_ns,
         "start_skew_ns": start_skew,
         "barrier_wait_ns": barrier_wait,
-        "gib_s": (
-            aggregate_bytes / (makespan * 1e-9 * (1 << 30))
-            if makespan else 0.0
-        ),
+        "gib_s": (aggregate_bytes / (makespan * 1e-9 * (1 << 30)) if makespan else 0.0),
         "streams": 4,
         "stream_count": 4,
         "aggregate": True,
@@ -1146,9 +1176,8 @@ def run_four_stream_attempt(
                     and process.returncode not in (0, None)
                 ]
                 if failed_streams:
-                    failure = (
-                        "stream process exited with "
-                        + ", ".join(str(code) for code in failed_streams)
+                    failure = "stream process exited with " + ", ".join(
+                        str(code) for code in failed_streams
                     )
                     break
                 if all(process.poll() is not None for process in processors):
@@ -1170,8 +1199,7 @@ def run_four_stream_attempt(
         failure = f"four-stream orchestration failed: {error}"
     finally:
         try:
-            if (not released
-                    and any(process.poll() is None for process in processors)):
+            if not released and any(process.poll() is None for process in processors):
                 try:
                     barrier_command(harness, barrier_path, 4, "abort")
                 except (OSError, RuntimeError, subprocess.SubprocessError):
@@ -1192,9 +1220,7 @@ def run_four_stream_attempt(
         reason = ""
         row: dict
         if len(appended) != 1:
-            reason = (
-                f"stream {index} wrote {len(appended)} rows; expected exactly one"
-            )
+            reason = f"stream {index} wrote {len(appended)} rows; expected exactly one"
             row = synthetic_component(
                 adapter,
                 kind,
@@ -1212,9 +1238,18 @@ def run_four_stream_attempt(
         else:
             row = appended[0]
             raw_problems = row_identity_problems(
-                row, adapter, kind, track, bytes_, chunk_bytes, rep,
-                measured_or_warmup_seed(seed_base, index, warmup), prezero, 4,
-                index, warmup,
+                row,
+                adapter,
+                kind,
+                track,
+                bytes_,
+                chunk_bytes,
+                rep,
+                measured_or_warmup_seed(seed_base, index, warmup),
+                prezero,
+                4,
+                index,
+                warmup,
             )
             if bool(row.get("warmup")) != warmup:
                 raw_problems.append(
@@ -1237,8 +1272,8 @@ def run_four_stream_attempt(
                 if barrier_wait_ns < 0:
                     raw_problems.append("negative barrier_wait_ns")
             if raw_problems:
-                reason = "stream " + str(index) + " row contract: " + "; ".join(
-                    raw_problems
+                reason = (
+                    "stream " + str(index) + " row contract: " + "; ".join(raw_problems)
                 )
                 row = synthetic_component(
                     adapter,
@@ -1303,15 +1338,23 @@ def append_jsonl(path: Path, rows: list[dict]) -> None:
     append_validated_rows(path, rows)
 
 
-def plan_key(adapter: str, kind: str, track: str, bytes_: int, chunk: int,
-             rep: int, streams: int) -> tuple:
+def plan_key(
+    adapter: str, kind: str, track: str, bytes_: int, chunk: int, rep: int, streams: int
+) -> tuple:
     return (adapter, kind, track, bytes_, chunk, rep, streams)
 
 
-def build_plan(adapters: list[str], sizes: list[str], chunks: list[str],
-               kinds: list[str], tracks: list[str], reps: int,
-               streams: int, prezero: bool,
-               skip_reasons: dict[str, str]) -> list[dict]:
+def build_plan(
+    adapters: list[str],
+    sizes: list[str],
+    chunks: list[str],
+    kinds: list[str],
+    tracks: list[str],
+    reps: int,
+    streams: int,
+    prezero: bool,
+    skip_reasons: dict[str, str],
+) -> list[dict]:
     plan = []
     for adapter in adapters:
         for size in sizes:
@@ -1374,7 +1417,9 @@ def acquire_runner_lock() -> int:
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
         os.close(fd)
-        raise SystemExit("the large_compare runner lock is not a regular file owned by this user")
+        raise SystemExit(
+            "the large_compare runner lock is not a regular file owned by this user"
+        )
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -1403,30 +1448,44 @@ def main() -> int:
     )
     parser.add_argument("--deadline-ms", type=int, default=120_000)
     parser.add_argument(
-        "--streams", type=int, choices=(1, 4), default=1,
+        "--streams",
+        type=int,
+        choices=(1, 4),
+        default=1,
         help="1 = interleaved single streams; 4 = synchronized four-stream rows",
     )
     parser.add_argument(
-        "--barrier-timeout-s", type=float, default=120.0,
+        "--barrier-timeout-s",
+        type=float,
+        default=120.0,
         help="deadline for all four streams to reach the ready barrier",
     )
-    parser.add_argument("--large", action="store_true",
-                        help="add 4 GiB and 8 GiB rows at 4 MiB chunks")
+    parser.add_argument(
+        "--large", action="store_true", help="add 4 GiB and 8 GiB rows at 4 MiB chunks"
+    )
     parser.add_argument("--redis-socket", default=os.environ.get("REDIS_SOCKET", ""))
-    parser.add_argument("--redis-pid", type=int,
-                        default=int(os.environ.get("REDIS_PID", "0")))
+    parser.add_argument(
+        "--redis-pid", type=int, default=int(os.environ.get("REDIS_PID", "0"))
+    )
     parser.add_argument("--nats-host", default=os.environ.get("NATS_HOST", "127.0.0.1"))
-    parser.add_argument("--nats-port", type=int,
-                        default=int(os.environ.get("NATS_PORT", "0")))
-    parser.add_argument("--nats-pid", type=int,
-                        default=int(os.environ.get("NATS_PID", "0")))
+    parser.add_argument(
+        "--nats-port", type=int, default=int(os.environ.get("NATS_PORT", "0"))
+    )
+    parser.add_argument(
+        "--nats-pid", type=int, default=int(os.environ.get("NATS_PID", "0"))
+    )
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument(
-        "--harness", type=Path, default=None,
+        "--harness",
+        type=Path,
+        default=None,
         help="override the harness binary (advanced/testing)",
     )
-    parser.add_argument("--cleanup-sidecars", action="store_true",
-                        help="run the audit-only sidecar inspection afterwards")
+    parser.add_argument(
+        "--cleanup-sidecars",
+        action="store_true",
+        help="run the audit-only sidecar inspection afterwards",
+    )
     parser.add_argument("--out", type=Path, default=Path(".bench/large-compare"))
     args = parser.parse_args()
     args.runner_lock = acquire_runner_lock()  # held until process exit
@@ -1477,8 +1536,9 @@ def main() -> int:
     iceoryx_build: dict = {"status": "not requested"}
     if "iceoryx2" in adapters:
         iceoryx_binary, iceoryx_build = build_iceoryx2(out_dir, args.no_build)
-    env = environment(args.redis_socket, args.nats_host, args.nats_port,
-                      harness, iceoryx_build)
+    env = environment(
+        args.redis_socket, args.nats_host, args.nats_port, harness, iceoryx_build
+    )
     (out_dir / "env.json").write_text(
         json.dumps(env, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -1510,7 +1570,8 @@ def main() -> int:
         reason = ""
         if adapter == "iceoryx2" and iceoryx_binary is None:
             reason = "could not build the Rust adapter: " + str(
-                iceoryx_build.get("status", "unknown"))
+                iceoryx_build.get("status", "unknown")
+            )
         elif adapter == "redis" and not args.redis_socket:
             reason = "no --redis-socket"
         elif adapter == "nats" and args.nats_port == 0:
@@ -1519,8 +1580,7 @@ def main() -> int:
             reason = "adapter is not available in this build"
         if reason:
             skip_reasons[adapter] = reason
-            row = base_row(adapter, "", "", 0, 1, 0, 0, f"skip-{adapter}",
-                           reason)
+            row = base_row(adapter, "", "", 0, 1, 0, 0, f"skip-{adapter}", reason)
             row["status"] = "skip"
             row["scope"] = "adapter"
             row["streams"] = args.streams
@@ -1529,14 +1589,29 @@ def main() -> int:
             append_jsonl(jsonl, [row])
             print(f"==> {adapter}: skipped ({reason})", flush=True)
 
-    available = [adapter for adapter in adapters
-                 if adapter not in skip_reasons]
-    plan = build_plan(adapters, sizes, chunks, kinds, tracks, args.reps,
-                      args.streams, args.prezero, skip_reasons)
+    available = [adapter for adapter in adapters if adapter not in skip_reasons]
+    plan = build_plan(
+        adapters,
+        sizes,
+        chunks,
+        kinds,
+        tracks,
+        args.reps,
+        args.streams,
+        args.prezero,
+        skip_reasons,
+    )
     write_plan(plan_path, plan)
     plan_index = {
-        plan_key(row["adapter"], row["kind"], row["track"], row["bytes"],
-                 row["chunk"], row["rep"], row["streams"]): row
+        plan_key(
+            row["adapter"],
+            row["kind"],
+            row["track"],
+            row["bytes"],
+            row["chunk"],
+            row["rep"],
+            row["streams"],
+        ): row
         for row in plan
     }
 
@@ -1551,9 +1626,7 @@ def main() -> int:
         for chunk in chunk_list:
             for kind in kinds:
                 for track in tracks:
-                    row_reps = (
-                        min(args.reps, 3) if size in LARGE_SIZES else args.reps
-                    )
+                    row_reps = min(args.reps, 3) if size in LARGE_SIZES else args.reps
                     for rep in range(row_reps):
                         order = (
                             list(available)
@@ -1578,12 +1651,22 @@ def main() -> int:
                                 extra = []
                             extra = extra + common_extra
                             seed = cell_seed(
-                                parse_size(size), parse_size(chunk), kind,
-                                track, args.prezero, rep,
+                                parse_size(size),
+                                parse_size(chunk),
+                                kind,
+                                track,
+                                args.prezero,
+                                rep,
                             )
-                            key = plan_key(adapter, kind, track,
-                                           parse_size(size), parse_size(chunk),
-                                           rep, args.streams)
+                            key = plan_key(
+                                adapter,
+                                kind,
+                                track,
+                                parse_size(size),
+                                parse_size(chunk),
+                                rep,
+                                args.streams,
+                            )
                             passed = False
                             if args.streams == 1:
                                 warmup = args.warmup if rep == 0 else 0
@@ -1670,8 +1753,7 @@ def main() -> int:
     summary = subprocess.run(
         [
             sys.executable,
-            str(Path(__file__).resolve().parent
-                / "summarize_large_compare.py"),
+            str(Path(__file__).resolve().parent / "summarize_large_compare.py"),
             str(jsonl),
             "--csv",
             str(summary_csv),
@@ -1695,8 +1777,9 @@ def main() -> int:
         with cleanup_log.open("w", encoding="utf-8") as log:
             log.write("# " + shlex.join(cleanup_command) + "\n")
             log.flush()
-            cleanup = subprocess.run(cleanup_command, stdout=log, stderr=log,
-                                     check=False)
+            cleanup = subprocess.run(
+                cleanup_command, stdout=log, stderr=log, check=False
+            )
         cleanup_ok = cleanup.returncode == 0
         print(
             f"sidecar cleanup: exit={cleanup.returncode} log={cleanup_log}",

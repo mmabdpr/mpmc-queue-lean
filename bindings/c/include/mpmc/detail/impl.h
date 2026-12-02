@@ -64,7 +64,8 @@ typedef enum mpmc_kernel_status {
 #if defined(__cplusplus)
 #define MPMC_ALIGNAS(n) alignas(n)
 #define MPMC_ALIGNOF(T) alignof(T)
-#define MPMC_ALIGNED_ALLOC(alignment, size) std::aligned_alloc((alignment), (size))
+#define MPMC_ALIGNED_ALLOC(alignment, size)                                    \
+  std::aligned_alloc((alignment), (size))
 #define MPMC_MEMSET(ptr, value, size) std::memset((ptr), (value), (size))
 #define MPMC_FREE(ptr) std::free(ptr)
 #else

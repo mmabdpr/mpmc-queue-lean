@@ -135,7 +135,7 @@ std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
 }
 
 std::uint64_t hash_byte(std::uint64_t hash, const std::uint8_t *data,
-                         std::size_t len) {
+                        std::size_t len) {
   for (std::size_t i = 0; i < len; ++i) {
     hash = (hash ^ data[i]) * kHashPrime;
   }
@@ -189,12 +189,10 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
   for (std::uint64_t e = 0; e < graph_edges; ++e) {
     put_u64(out + 1600 + e * 24, (record + e * 7) & mask);
     put_u64(out + 1600 + e * 24 + 8, (record + e * 13 + 1) & mask);
-    put_u64(out + 1600 + e * 24 + 16,
-            stream_id ^ (record * kValuePrime) ^ e);
+    put_u64(out + 1600 + e * 24 + 16, stream_id ^ (record * kValuePrime) ^ e);
   }
   for (std::uint64_t i = 0; i < 960; ++i) {
-    out[3136 + i] =
-        static_cast<std::uint8_t>(0x5a + record * 31 + i * 17);
+    out[3136 + i] = static_cast<std::uint8_t>(0x5a + record * 31 + i * 17);
   }
 }
 
@@ -206,8 +204,7 @@ void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
     const std::uint64_t global = offset + done;
     const std::uint64_t record = global / kDocumentBytes;
     const std::uint64_t within = global % kDocumentBytes;
-    const std::uint64_t take =
-        std::min(len - done, kDocumentBytes - within);
+    const std::uint64_t take = std::min(len - done, kDocumentBytes - within);
     document_fill(stream_id, record, scratch);
     std::memcpy(out + done, scratch + within, static_cast<std::size_t>(take));
     done += take;
@@ -222,8 +219,7 @@ bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
     const std::uint64_t global = offset + done;
     const std::uint64_t record = global / kDocumentBytes;
     const std::uint64_t within = global % kDocumentBytes;
-    const std::uint64_t take =
-        std::min(len - done, kDocumentBytes - within);
+    const std::uint64_t take = std::min(len - done, kDocumentBytes - within);
     document_fill(stream_id, record, scratch);
     if (std::memcmp(scratch + within, data + done,
                     static_cast<std::size_t>(take)) != 0) {
@@ -247,8 +243,8 @@ bool document_conformance() {
       {UINT64_C(0x0123456789abcdef), 0, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 1, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes, 0, false},
-      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0,
-       kDocumentBytes, 0, false},
+      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0, kDocumentBytes,
+       0, false},
       {UINT64_C(0xfedcba9876543210), UINT64_MAX, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 709274, 0, kDocumentBytes, 0, false},
       {UINT64_C(0xfffffffffffffffd), 0, 0, kDocumentBytes, 0, false},
@@ -307,9 +303,9 @@ bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
                  std::uint64_t &checksum) {
   if (get_u64(p) != kMagic || get_u32(p + 8) != kVersion ||
       get_u32(p + 12) != kHeaderBytes || get_u64(p + 16) != state.stream_id ||
-      get_u64(p + 24) != state.total ||
-      get_u32(p + 48) != state.chunk_count || p[52] != state.kind || p[53] != 0 ||
-      p[55] != 0 || (p[54] & ~kFlagLast) != 0) {
+      get_u64(p + 24) != state.total || get_u32(p + 48) != state.chunk_count ||
+      p[52] != state.kind || p[53] != 0 || p[55] != 0 ||
+      (p[54] & ~kFlagLast) != 0) {
     return false;
   }
   offset = get_u64(p + 32);
@@ -366,8 +362,7 @@ bool check_payload(const run &state, const std::uint8_t *data,
     for (std::size_t i = 0; i + 32 <= len; i += 32) {
       const std::uint64_t index = (offset + i) / 32;
       const std::uint64_t value = index * kValuePrime;
-      if (get_u64(data + i + 0) != index ||
-          get_u64(data + i + 8) != value ||
+      if (get_u64(data + i + 0) != index || get_u64(data + i + 8) != value ||
           get_u64(data + i + 16) != state.stream_id ||
           get_u64(data + i + 24) != (index ^ value)) {
         return false;
@@ -415,8 +410,7 @@ void consume(run &state) {
       std::uint64_t checksum = 0;
       if (!read_header(message.data(), state, offset, payload, index, last,
                        checksum) ||
-          message.size() != kHeaderBytes + payload ||
-          index != received) {
+          message.size() != kHeaderBytes + payload || index != received) {
         fail(state, "bad header");
         return;
       }
@@ -428,7 +422,8 @@ void consume(run &state) {
         }
       }
       if (state.verify_payload &&
-          !check_payload(state, message.data() + kHeaderBytes, offset, payload)) {
+          !check_payload(state, message.data() + kHeaderBytes, offset,
+                         payload)) {
         fail(state, "payload mismatch");
         return;
       }
@@ -464,11 +459,12 @@ void produce(run &state) {
         return;
       }
       const std::uint64_t offset = index * state.chunk;
-      const std::uint64_t payload =
-          state.total - offset < state.chunk ? state.total - offset : state.chunk;
+      const std::uint64_t payload = state.total - offset < state.chunk
+                                        ? state.total - offset
+                                        : state.chunk;
       const std::uint64_t started = now_ns();
-      state.published[index % state.ring_size].store(
-          started, std::memory_order_relaxed);
+      state.published[index % state.ring_size].store(started,
+                                                     std::memory_order_relaxed);
       std::uint64_t checksum = 0;
       if (!state.zero_copy) {
         fill_payload(state, state.copy_buffer.data() + kHeaderBytes, offset,
@@ -556,8 +552,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
   if (quotient > UINT32_MAX) {
     throw std::runtime_error("object needs too many chunks");
   }
-  const std::uint64_t chunk_count =
-      quotient + (opts.bytes % opts.chunk != 0);
+  const std::uint64_t chunk_count = quotient + (opts.bytes % opts.chunk != 0);
   if (chunk_count == 0 || chunk_count > UINT32_MAX) {
     throw std::runtime_error("object needs too many chunks");
   }
@@ -590,9 +585,8 @@ result run_once(const options &opts, std::uint64_t sequence) {
   for (std::uint64_t i = 0; i < state.ring_size; ++i) {
     state.published[i].store(0);
   }
-  state.latency_ns.reserve(
-      static_cast<std::size_t>(std::min<std::uint64_t>(chunk_count,
-                                                       kLatencySampleLimit)));
+  state.latency_ns.reserve(static_cast<std::size_t>(
+      std::min<std::uint64_t>(chunk_count, kLatencySampleLimit)));
   if (!state.zero_copy) {
     state.copy_buffer.resize(state.chunk + kHeaderBytes);
   }
@@ -623,7 +617,8 @@ result run_once(const options &opts, std::uint64_t sequence) {
 
   if (state.failed.load()) {
     std::lock_guard<std::mutex> lock(state.error_mutex);
-    throw std::runtime_error(state.error.empty() ? "worker failed" : state.error);
+    throw std::runtime_error(state.error.empty() ? "worker failed"
+                                                 : state.error);
   }
   const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
   if (removed != mpmc::shm::status::ok &&
@@ -661,8 +656,8 @@ std::uint64_t parse_size(const char *text) {
     throw std::runtime_error("invalid size");
   }
   std::uint64_t multiplier = 1;
-  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' ||
-      *end == 'g' || *end == 'G') {
+  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
+      *end == 'G') {
     multiplier = *end == 'g' || *end == 'G'
                      ? UINT64_C(1) << 30
                      : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
@@ -682,13 +677,12 @@ std::uint64_t parse_size(const char *text) {
 }
 
 void usage() {
-  std::fprintf(
-      stderr,
-      "usage: large_object_bench [--bytes N] [--chunk N] [--slots N] "
-      "[--reps N] [--warmup N]\n"
-      "         [--api zero|copy] [--verify checksum|full|none] "
-      "[--kind array|records|document] [--json FILE]\n"
-      "  defaults: 256M 4M 2 3 1 zero checksum records\n");
+  std::fprintf(stderr,
+               "usage: large_object_bench [--bytes N] [--chunk N] [--slots N] "
+               "[--reps N] [--warmup N]\n"
+               "         [--api zero|copy] [--verify checksum|full|none] "
+               "[--kind array|records|document] [--json FILE]\n"
+               "  defaults: 256M 4M 2 3 1 zero checksum records\n");
 }
 
 std::uint64_t peak_rss_bytes() {
@@ -707,8 +701,8 @@ double percentile(const std::vector<std::uint64_t> &values, double p) {
   if (values.empty()) {
     return 0;
   }
-  const std::size_t index = static_cast<std::size_t>(
-      p * static_cast<double>(values.size() - 1));
+  const std::size_t index =
+      static_cast<std::size_t>(p * static_cast<double>(values.size() - 1));
   return static_cast<double>(values[index]);
 }
 
@@ -774,11 +768,9 @@ int main(int argc, char **argv) {
     }
     const std::uint64_t width =
         opts.kind == kKindArray ? 8 : (opts.kind == kKindRecords ? 32 : 1);
-    if ((width > 1 &&
-         (opts.bytes % width != 0 || opts.chunk % width != 0)) ||
-        opts.chunk == 0 ||
-        opts.chunk > (UINT64_C(1) << 30) - kHeaderBytes || opts.slots < 2 ||
-        opts.slots > (UINT64_C(1) << 24) ||
+    if ((width > 1 && (opts.bytes % width != 0 || opts.chunk % width != 0)) ||
+        opts.chunk == 0 || opts.chunk > (UINT64_C(1) << 30) - kHeaderBytes ||
+        opts.slots < 2 || opts.slots > (UINT64_C(1) << 24) ||
         (opts.slots & (opts.slots - 1)) != 0 || opts.reps == 0) {
       throw std::runtime_error("invalid geometry or repetition count");
     }
@@ -789,8 +781,7 @@ int main(int argc, char **argv) {
     if (quotient > UINT32_MAX) {
       throw std::runtime_error("object needs too many chunks");
     }
-    const std::uint64_t chunk_count =
-        quotient + (opts.bytes % opts.chunk != 0);
+    const std::uint64_t chunk_count = quotient + (opts.bytes % opts.chunk != 0);
     if (chunk_count == 0 || chunk_count > UINT32_MAX) {
       throw std::runtime_error("object needs too many chunks");
     }
@@ -807,9 +798,8 @@ int main(int argc, char **argv) {
     std::vector<double> gib_per_s;
     std::vector<std::uint64_t> all_latency;
     for (const result &r : results) {
-      gib_per_s.push_back(
-          static_cast<double>(opts.bytes) / (static_cast<double>(1ull << 30) *
-                                             r.seconds));
+      gib_per_s.push_back(static_cast<double>(opts.bytes) /
+                          (static_cast<double>(1ull << 30) * r.seconds));
       all_latency.insert(all_latency.end(), r.latency_ns.begin(),
                          r.latency_ns.end());
     }
@@ -830,25 +820,21 @@ int main(int argc, char **argv) {
       std::snprintf(p95, sizeof(p95), "N/A");
       std::snprintf(p99, sizeof(p99), "N/A");
     } else {
-      std::snprintf(p50, sizeof(p50), "%.0f",
-                    percentile(all_latency, 0.50));
-      std::snprintf(p95, sizeof(p95), "%.0f",
-                    percentile(all_latency, 0.95));
-      std::snprintf(p99, sizeof(p99), "%.0f",
-                    percentile(all_latency, 0.99));
+      std::snprintf(p50, sizeof(p50), "%.0f", percentile(all_latency, 0.50));
+      std::snprintf(p95, sizeof(p95), "%.0f", percentile(all_latency, 0.95));
+      std::snprintf(p99, sizeof(p99), "%.0f", percentile(all_latency, 0.99));
     }
-    std::printf(
-        "large_object_bench: bytes=%" PRIu64 " chunk=%" PRIu64
-        " slots=%" PRIu64 " api=%s verify=%s kind=%s median=%.3f GiB/s "
-        "min=%.3f max=%.3f chunks=%" PRIu64 " peak_rss=%" PRIu64
-        " p50=%s p95=%s p99=%s ns\n",
-        opts.bytes, opts.chunk, opts.slots, opts.api.c_str(),
-        opts.verify.c_str(),
-        opts.kind == kKindArray
-            ? "array"
-            : (opts.kind == kKindRecords ? "records" : "document"),
-        median, sorted.front(), sorted.back(), chunk_count, peak, p50, p95,
-        p99);
+    std::printf("large_object_bench: bytes=%" PRIu64 " chunk=%" PRIu64
+                " slots=%" PRIu64 " api=%s verify=%s kind=%s median=%.3f GiB/s "
+                "min=%.3f max=%.3f chunks=%" PRIu64 " peak_rss=%" PRIu64
+                " p50=%s p95=%s p99=%s ns\n",
+                opts.bytes, opts.chunk, opts.slots, opts.api.c_str(),
+                opts.verify.c_str(),
+                opts.kind == kKindArray
+                    ? "array"
+                    : (opts.kind == kKindRecords ? "records" : "document"),
+                median, sorted.front(), sorted.back(), chunk_count, peak, p50,
+                p95, p99);
 
     if (!opts.json.empty()) {
       std::ofstream out(opts.json);

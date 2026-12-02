@@ -28,7 +28,8 @@ inline constexpr std::uint16_t kFlagLast = 1;
 inline constexpr std::uint64_t kHashOffset = UINT64_C(0xcbf29ce484222325);
 inline constexpr std::uint64_t kHashPrime = UINT64_C(0x100000001b3);
 inline constexpr std::uint64_t kValuePrime = UINT64_C(0x9e3779b97f4a7c15);
-inline constexpr std::uint64_t kMaxChunkBytes = (UINT64_C(1) << 30) - kHeaderBytes;
+inline constexpr std::uint64_t kMaxChunkBytes =
+    (UINT64_C(1) << 30) - kHeaderBytes;
 inline constexpr std::uint64_t kMaxChunkCount = UINT64_C(1) << 24;
 
 struct frame_header {
@@ -196,8 +197,7 @@ inline bool make_geometry(std::uint64_t total_bytes, std::uint64_t chunk_bytes,
     return false;
   }
   const std::uint64_t width = kind_width(kind);
-  if (width > 1 &&
-      (total_bytes % width != 0 || chunk_bytes % width != 0)) {
+  if (width > 1 && (total_bytes % width != 0 || chunk_bytes % width != 0)) {
     error = "object and chunk sizes must be multiples of the payload width";
     return false;
   }
@@ -270,8 +270,7 @@ inline bool decode_header(const std::uint8_t *p, frame_header &header) {
  */
 inline bool validate_header(const frame_header &header, const geometry &geo,
                             std::uint64_t stream_id) {
-  if (header.stream_id != stream_id ||
-      header.total_bytes != geo.total_bytes ||
+  if (header.stream_id != stream_id || header.total_bytes != geo.total_bytes ||
       header.chunk_count != geo.chunk_count || header.kind != geo.kind) {
     return false;
   }

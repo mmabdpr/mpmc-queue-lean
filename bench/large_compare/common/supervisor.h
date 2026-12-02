@@ -124,9 +124,9 @@ inline bool json_value_position(const std::string &json, const char *key,
   std::size_t at = json.find(needle);
   while (at != std::string::npos) {
     std::size_t before = at;
-    while (before > 0 && (json[before - 1] == ' ' || json[before - 1] == '\t' ||
-                          json[before - 1] == '\n' ||
-                          json[before - 1] == '\r')) {
+    while (before > 0 &&
+           (json[before - 1] == ' ' || json[before - 1] == '\t' ||
+            json[before - 1] == '\n' || json[before - 1] == '\r')) {
       --before;
     }
     const bool field_start =
@@ -172,8 +172,7 @@ inline std::uint64_t json_number_field(const std::string &json,
   return any ? value : 0;
 }
 
-inline std::string json_string_field(const std::string &json,
-                                     const char *key) {
+inline std::string json_string_field(const std::string &json, const char *key) {
   std::size_t position = 0;
   if (!json_value_position(json, key, position)) {
     return std::string();
@@ -282,17 +281,17 @@ struct row {
 inline std::string row_json(const row &value) {
   std::ostringstream out;
   out << "{\"schema\":\"large_compare/1\""
-      << ",\"run_id\":\"" << json_escape(value.run_id) << '"'
-      << ",\"label\":\"" << json_escape(value.label) << '"'
-      << ",\"adapter\":\"" << json_escape(value.adapter) << '"'
-      << ",\"family\":\"" << json_escape(value.family) << '"'
-      << ",\"track\":\"" << json_escape(value.track) << '"'
-      << ",\"kind\":\"" << json_escape(value.kind) << '"'
+      << ",\"run_id\":\"" << json_escape(value.run_id) << '"' << ",\"label\":\""
+      << json_escape(value.label) << '"' << ",\"adapter\":\""
+      << json_escape(value.adapter) << '"' << ",\"family\":\""
+      << json_escape(value.family) << '"' << ",\"track\":\""
+      << json_escape(value.track) << '"' << ",\"kind\":\""
+      << json_escape(value.kind) << '"'
       << ",\"prezero\":" << (value.prezero ? "true" : "false")
       << ",\"bytes\":" << value.bytes << ",\"chunk\":" << value.chunk
       << ",\"chunks\":" << value.chunks << ",\"window\":" << value.window
-      << ",\"slots\":" << value.slots << ",\"stream_id\":\"0x"
-      << std::hex << value.stream_id << std::dec << '"'
+      << ",\"slots\":" << value.slots << ",\"stream_id\":\"0x" << std::hex
+      << value.stream_id << std::dec << '"'
       << ",\"stream_index\":" << value.stream_index
       << ",\"stream_count\":" << value.stream_count
       << ",\"subscriber_slots\":" << value.subscriber_slots
@@ -300,10 +299,9 @@ inline std::string row_json(const row &value) {
       << ",\"initial_slice_bytes\":" << value.initial_slice_bytes
       << ",\"first_touch\":\"" << json_escape(value.first_touch) << '"'
       << ",\"rep\":" << value.rep
-      << ",\"warmup\":" << (value.warmup ? "true" : "false")
-      << ",\"status\":\"" << value.status << '"'
-      << ",\"error\":\"" << json_escape(value.error) << '"'
-      << ",\"started_ns\":" << value.started_ns
+      << ",\"warmup\":" << (value.warmup ? "true" : "false") << ",\"status\":\""
+      << value.status << '"' << ",\"error\":\"" << json_escape(value.error)
+      << '"' << ",\"started_ns\":" << value.started_ns
       << ",\"finished_ns\":" << value.finished_ns
       << ",\"barrier_wait_ns\":" << value.barrier_wait_ns
       << ",\"completion_ns\":" << value.completion_ns
@@ -345,9 +343,8 @@ inline std::string row_json(const row &value) {
       << ",\"missing_timestamps\":" << value.missing_timestamps
       << ",\"server_cpu_ns\":" << value.server_cpu_ns
       << ",\"server_rss_bytes\":" << value.server_rss_bytes
-      << ",\"config\":" << value.config
-      << ",\"cleanup_error\":\"" << json_escape(value.cleanup_error) << '"'
-      << "}\n";
+      << ",\"config\":" << value.config << ",\"cleanup_error\":\""
+      << json_escape(value.cleanup_error) << '"' << "}\n";
   return out.str();
 }
 
@@ -378,9 +375,8 @@ inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
 #if defined(__linux__)
   struct statvfs info;
   if (::statvfs("/dev/shm", &info) == 0) {
-    const std::uint64_t available =
-        static_cast<std::uint64_t>(info.f_bavail) *
-        static_cast<std::uint64_t>(info.f_frsize);
+    const std::uint64_t available = static_cast<std::uint64_t>(info.f_bavail) *
+                                    static_cast<std::uint64_t>(info.f_frsize);
     if (available < required) {
       char buffer[192];
       std::snprintf(buffer, sizeof(buffer),
@@ -399,17 +395,16 @@ inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
 
 inline std::uint64_t make_stream_id(std::uint64_t sequence, std::uint32_t rep,
                                     bool warmup) {
-  std::uint64_t value =
-      (static_cast<std::uint64_t>(::getpid()) << 32) ^
-      (sequence * kValuePrime) ^ (static_cast<std::uint64_t>(rep) + 1) ^
-      (warmup ? UINT64_C(0xa5a5a5a5a5a5a5a5) : 0);
+  std::uint64_t value = (static_cast<std::uint64_t>(::getpid()) << 32) ^
+                        (sequence * kValuePrime) ^
+                        (static_cast<std::uint64_t>(rep) + 1) ^
+                        (warmup ? UINT64_C(0xa5a5a5a5a5a5a5a5) : 0);
   return value == 0 ? 1 : value;
 }
 
 /* The paired-start seed uses this constant to derive the endpoint pre-touch
  * stream. An explicit --stream-id is never mixed with the PID. */
-inline constexpr std::uint64_t kStreamWarmupXor =
-    UINT64_C(0x5bd1e9955bd1e995);
+inline constexpr std::uint64_t kStreamWarmupXor = UINT64_C(0x5bd1e9955bd1e995);
 
 class attempt {
 public:
@@ -429,7 +424,7 @@ public:
   pid_t pids[2] = {-1, -1}; /* 0 = consumer, 1 = producer */
   bool reaped[2] = {false, false};
   int status[2] = {0, 0};
-  struct rusage usage[2] {};
+  struct rusage usage[2]{};
   bool cleaned_ = false;
 
   std::string stats_paths[2];
@@ -665,12 +660,12 @@ inline bool run_once(const run_config &config, const geometry &geo,
                 static_cast<unsigned long long>(out.stream_id));
   out.run_id = run_id;
 
-  const std::uint64_t nonce =
-      now_ns() ^ (static_cast<std::uint64_t>(::getpid()) << 32) ^
-      (sequence * kValuePrime);
-  const std::string data_name =
-      "lc-" + std::to_string(static_cast<long>(::getpid())) + "-" +
-      std::to_string(nonce);
+  const std::uint64_t nonce = now_ns() ^
+                              (static_cast<std::uint64_t>(::getpid()) << 32) ^
+                              (sequence * kValuePrime);
+  const std::string data_name = "lc-" +
+                                std::to_string(static_cast<long>(::getpid())) +
+                                "-" + std::to_string(nonce);
   const std::string ack_name = data_name + "-ack";
   const std::string control_name = control_unique_name(nonce);
 
@@ -688,14 +683,11 @@ inline bool run_once(const run_config &config, const geometry &geo,
    * runs isolated. */
   const auto isolated = [&](const std::string &prefix,
                             const std::string &fallback) {
-    return prefix.empty() ? fallback
-                          : prefix + "-" + std::to_string(nonce);
+    return prefix.empty() ? fallback : prefix + "-" + std::to_string(nonce);
   };
-  const std::string redis_data =
-      isolated(config.redis_data_key, data_name);
+  const std::string redis_data = isolated(config.redis_data_key, data_name);
   const std::string redis_ack = isolated(config.redis_ack_key, ack_name);
-  const std::string nats_subject =
-      isolated(config.nats_subject, data_name);
+  const std::string nats_subject = isolated(config.nats_subject, data_name);
   const std::string nats_ack_subject =
       isolated(config.nats_ack_subject, ack_name);
   const std::string iceoryx_service =
@@ -750,8 +742,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
 
   /* Cheap capacity preflight before any artifact or benchmark endpoint exists:
    * a failed preflight must not leave sidecar files behind. */
-  if (config.adapter == "mpmc" &&
-      !preflight_mpmc(geo, slots, window, error)) {
+  if (config.adapter == "mpmc" && !preflight_mpmc(geo, slots, window, error)) {
     out.error = error;
     (void)state.finish(out.cleanup_error);
     return false;
@@ -860,8 +851,8 @@ inline bool run_once(const run_config &config, const geometry &geo,
     const std::uint64_t barrier_deadline =
         now_ns() + config.deadline_ms * UINT64_C(1000000);
     std::uint64_t barrier_polls = 0;
-    const bool started = barrier.wait_go(
-        barrier_deadline, error, [&](std::string &poll_error) {
+    const bool started =
+        barrier.wait_go(barrier_deadline, error, [&](std::string &poll_error) {
           /* Sample the forked workers without spinning on waitpid. */
           if ((barrier_polls++ & 0xffu) != 0) {
             return true;
@@ -1000,8 +991,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
              geo.chunk_count) {
     out.error = "producer did not drain every ack";
   } else if (barrier_start == 0 || producer_start == 0 ||
-             producer_done < producer_start ||
-             consumer_done < barrier_start) {
+             producer_done < producer_start || consumer_done < barrier_start) {
     out.error = "timestamps are missing or out of order";
   }
 
@@ -1011,12 +1001,10 @@ inline bool run_once(const run_config &config, const geometry &geo,
   }
 
   out.producer_ns = producer_done - producer_start;
-  out.consumer_ns = consumer_done >= consumer_start
-                        ? consumer_done - consumer_start
-                        : 0;
-  out.ack_drain_ns = producer_done > consumer_done
-                         ? producer_done - consumer_done
-                         : 0;
+  out.consumer_ns =
+      consumer_done >= consumer_start ? consumer_done - consumer_start : 0;
+  out.ack_drain_ns =
+      producer_done > consumer_done ? producer_done - consumer_done : 0;
   out.gib_s = gib_per_second(geo.total_bytes, out.completion_ns);
 
   const stat_summary producer_stats = read_stat_summary(state.stats_paths[1]);
@@ -1094,8 +1082,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
     out.missing_timestamps = consumer_stats.number("missing_timestamps");
   }
   if (!warmup &&
-      (out.missing_timestamps != 0 ||
-       out.latency_samples != geo.chunk_count)) {
+      (out.missing_timestamps != 0 || out.latency_samples != geo.chunk_count)) {
     out.error = "per-chunk timestamps are incomplete";
   }
   if (!out.error.empty()) {
@@ -1105,7 +1092,8 @@ inline bool run_once(const run_config &config, const geometry &geo,
 
   const bool cleanup_ok = state.finish(out.cleanup_error);
   if (!cleanup_ok) {
-    out.error = out.cleanup_error.empty() ? "cleanup failed" : out.cleanup_error;
+    out.error =
+        out.cleanup_error.empty() ? "cleanup failed" : out.cleanup_error;
     return false;
   }
   out.status = warmup ? "warmup" : "pass";
@@ -1168,20 +1156,18 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
     error = "invalid track";
     return false;
   }
-  if (config.stream_count == 0 ||
-      config.stream_count > kBarrierMaxStreams ||
+  if (config.stream_count == 0 || config.stream_count > kBarrierMaxStreams ||
       config.stream_index >= config.stream_count) {
     error = "invalid stream index/count (need 0 <= index < count <= 64)";
     return false;
   }
-  if (!config.barrier_file.empty() &&
-      config.warmup_reps + config.reps > 1) {
+  if (!config.barrier_file.empty() && config.warmup_reps + config.reps > 1) {
     error = "external barrier is single-use; run one measured row per process";
     return false;
   }
-  std::uint64_t window =
-      config.window_override != 0 ? config.window_override
-                                  : credit_window(geo.chunk_count);
+  std::uint64_t window = config.window_override != 0
+                             ? config.window_override
+                             : credit_window(geo.chunk_count);
   if (window == 0 || window > 64 || window > geo.chunk_count) {
     error = "invalid credit window";
     return false;
@@ -1189,8 +1175,7 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
   const std::uint64_t slots =
       config.slots_override != 0
           ? config.slots_override
-          : std::max<std::uint64_t>(2,
-                                    next_pow2(window + 1));
+          : std::max<std::uint64_t>(2, next_pow2(window + 1));
 
   std::uint64_t sequence = 0;
   std::vector<std::uint64_t> measured_times;
@@ -1203,12 +1188,11 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
       return false;
     }
     const bool warmup = rep < config.warmup_reps;
-    const std::uint32_t measured_rep =
-        warmup ? rep : rep - config.warmup_reps;
+    const std::uint32_t measured_rep = warmup ? rep : rep - config.warmup_reps;
     row result;
     std::string row_error;
-    const bool ok = run_once(config, geo, window, slots, warmup,
-                             measured_rep, sequence++, result, row_error);
+    const bool ok = run_once(config, geo, window, slots, warmup, measured_rep,
+                             sequence++, result, row_error);
     if (!ok && result.error.empty()) {
       result.error = row_error;
     }

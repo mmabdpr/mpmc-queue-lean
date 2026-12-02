@@ -21,7 +21,9 @@ extern void mpmc_destroy(mpmc_queue *q);
 extern bool mpmc_push(mpmc_queue *q, uint64_t value);
 extern bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 
-mpmc_queue *mixed_lib_create(uint64_t capacity) { return mpmc_create(capacity); }
+mpmc_queue *mixed_lib_create(uint64_t capacity) {
+  return mpmc_create(capacity);
+}
 
 void mixed_lib_destroy(mpmc_queue *q) { mpmc_destroy(q); }
 

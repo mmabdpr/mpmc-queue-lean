@@ -47,7 +47,8 @@
 #define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 1)
 #elif defined(__aarch64__)
 #if defined(__GNUC__) && !defined(__clang__)
-#error "MPMC shared-memory atomics on aarch64 require Clang; GCC's outlined atomics and runtime LSE dispatch are rejected"
+#error                                                                         \
+    "MPMC shared-memory atomics on aarch64 require Clang; GCC's outlined atomics and runtime LSE dispatch are rejected"
 #endif
 #if defined(__ARM_FEATURE_ATOMICS)
 #define MPMC_ATOMIC_BACKEND_ARM64_LSE 1
@@ -110,8 +111,7 @@ static inline int mpmc_arm64_lse_available(void) {
 #elif defined(__APPLE__)
   int value = 0;
   size_t len = sizeof(value);
-  if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) !=
-      0) {
+  if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) != 0) {
     return 0;
   }
   return value != 0;
@@ -157,11 +157,10 @@ static inline int mpmc_cell_lock_free(void) {
    * predicate can fold to true for a target that has the instruction; this
    * runtime check rejects deployment on a CPU that lacks it. */
   unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) ||
-      (ecx & bit_CMPXCHG16B) == 0) {
+  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) || (ecx & bit_CMPXCHG16B) == 0) {
     return 0;
   }
-#if defined(__GNUC__) && !defined(__clang__) && \
+#if defined(__GNUC__) && !defined(__clang__) &&                                \
     defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
   /* GCC's libatomic predicate is conservative for 16-byte objects on
    * x86-64. With -mcx16 and the GNU libatomic used in CI, the 16-byte
@@ -203,7 +202,8 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
 }
 
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+                                     uint64_t dm, uint64_t dp, int ok,
+                                     int fail) {
   (void)ok;
   (void)fail;
   if (c->marker == em && c->payload == ep) {
@@ -241,11 +241,11 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
 }
 
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+                                     uint64_t dm, uint64_t dp, int ok,
+                                     int fail) {
   mpmc_cell expected = {em, ep};
   mpmc_cell desired = {dm, dp};
-  return __atomic_compare_exchange(c, &expected, &desired, 0, ok, fail) ? 1
-                                                                         : 0;
+  return __atomic_compare_exchange(c, &expected, &desired, 0, ok, fail) ? 1 : 0;
 }
 
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
@@ -293,7 +293,8 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
 }
 
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+                                     uint64_t dm, uint64_t dp, int ok,
+                                     int fail) {
   unsigned char success;
   uint64_t lo = em, hi = ep, desired_lo = dm, desired_hi = dp;
   __asm__ __volatile__("lock cmpxchg16b %1\n\t"
@@ -331,10 +332,7 @@ static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
-  __asm__ __volatile__("ldar %0, [%1]"
-                       : "=r"(value)
-                       : "r"(p)
-                       : "memory");
+  __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(p) : "memory");
   return value;
 }
 
@@ -364,21 +362,22 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
 }
 
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+                                     uint64_t dm, uint64_t dp, int ok,
+                                     int fail) {
   uint64_t success;
-  __asm__ __volatile__("mov x0, %[em]\n\t"
-                       "mov x1, %[ep]\n\t"
-                       "mov x2, %[dm]\n\t"
-                       "mov x3, %[dp]\n\t"
-                       "caspal x0, x1, x2, x3, [%[ptr]]\n\t"
-                       "cmp x0, %[em]\n\t"
-                       "ccmp x1, %[ep], #0, eq\n\t"
-                       "cset %w[success], eq\n\t"
-                       "dmb ish\n\t"
-                       : [success] "=r"(success)
-                       : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep),
-                         [dm] "r"(dm), [dp] "r"(dp)
-                       : "x0", "x1", "x2", "x3", "cc", "memory");
+  __asm__ __volatile__(
+      "mov x0, %[em]\n\t"
+      "mov x1, %[ep]\n\t"
+      "mov x2, %[dm]\n\t"
+      "mov x3, %[dp]\n\t"
+      "caspal x0, x1, x2, x3, [%[ptr]]\n\t"
+      "cmp x0, %[em]\n\t"
+      "ccmp x1, %[ep], #0, eq\n\t"
+      "cset %w[success], eq\n\t"
+      "dmb ish\n\t"
+      : [success] "=r"(success)
+      : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep), [dm] "r"(dm), [dp] "r"(dp)
+      : "x0", "x1", "x2", "x3", "cc", "memory");
   (void)ok;
   (void)fail;
   return success;
@@ -411,10 +410,7 @@ static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
-  __asm__ __volatile__("ldar %0, [%1]"
-                       : "=r"(value)
-                       : "r"(p)
-                       : "memory");
+  __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(p) : "memory");
   return value;
 }
 
@@ -444,34 +440,35 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
 }
 
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok, int fail) {
+                                     uint64_t dm, uint64_t dp, int ok,
+                                     int fail) {
   uint32_t success;
-  __asm__ __volatile__("1:\n\t"
-                       "ldaxp x0, x1, [%[ptr]]\n\t"
-                       "cmp x0, %[em]\n\t"
-                       "ccmp x1, %[ep], #0, eq\n\t"
-                       "b.ne 2f\n\t"
-                       "mov x2, %[dm]\n\t"
-                       "mov x3, %[dp]\n\t"
-                       "stlxp w4, x2, x3, [%[ptr]]\n\t"
-                       "cbnz w4, 1b\n\t"
-                       "mov %w[success], #1\n\t"
-                       "b 3f\n\t"
-                       "2:\n\t"
-                       /* Validate the observed mismatch by storing the
+  __asm__ __volatile__(
+      "1:\n\t"
+      "ldaxp x0, x1, [%[ptr]]\n\t"
+      "cmp x0, %[em]\n\t"
+      "ccmp x1, %[ep], #0, eq\n\t"
+      "b.ne 2f\n\t"
+      "mov x2, %[dm]\n\t"
+      "mov x3, %[dp]\n\t"
+      "stlxp w4, x2, x3, [%[ptr]]\n\t"
+      "cbnz w4, 1b\n\t"
+      "mov %w[success], #1\n\t"
+      "b 3f\n\t"
+      "2:\n\t"
+      /* Validate the observed mismatch by storing the
                         * observed pair back; retry if the reservation was
                         * lost in between. */
-                       "mov x2, x0\n\t"
-                       "mov x3, x1\n\t"
-                       "stlxp w4, x2, x3, [%[ptr]]\n\t"
-                       "cbnz w4, 1b\n\t"
-                       "mov %w[success], #0\n\t"
-                       "3:\n\t"
-                       "dmb ish\n\t"
-                       : [success] "=&r"(success)
-                       : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep),
-                         [dm] "r"(dm), [dp] "r"(dp)
-                       : "x0", "x1", "x2", "x3", "x4", "cc", "memory");
+      "mov x2, x0\n\t"
+      "mov x3, x1\n\t"
+      "stlxp w4, x2, x3, [%[ptr]]\n\t"
+      "cbnz w4, 1b\n\t"
+      "mov %w[success], #0\n\t"
+      "3:\n\t"
+      "dmb ish\n\t"
+      : [success] "=&r"(success)
+      : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep), [dm] "r"(dm), [dp] "r"(dp)
+      : "x0", "x1", "x2", "x3", "x4", "cc", "memory");
   (void)ok;
   (void)fail;
   return success;
@@ -484,22 +481,22 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
    * the successful store (or the failed clear), matching the hook contract. */
   uint64_t observed = 0;
   uint32_t success = 0;
-  __asm__ __volatile__("1:\n\t"
-                       "ldaxr %[observed], [%[ptr]]\n\t"
-                       "cmp %[observed], %[expected]\n\t"
-                       "b.ne 2f\n\t"
-                       "stlxr w3, %[desired], [%[ptr]]\n\t"
-                       "cbnz w3, 1b\n\t"
-                       "mov %w[success], #1\n\t"
-                       "b 3f\n\t"
-                       "2:\n\t"
-                       "clrex\n\t"
-                       "mov %w[success], #0\n\t"
-                       "3:\n\t"
-                       : [observed] "=&r"(observed), [success] "=&r"(success)
-                       : [ptr] "r"(p), [expected] "r"(expected),
-                         [desired] "r"(desired)
-                       : "x3", "cc", "memory");
+  __asm__ __volatile__(
+      "1:\n\t"
+      "ldaxr %[observed], [%[ptr]]\n\t"
+      "cmp %[observed], %[expected]\n\t"
+      "b.ne 2f\n\t"
+      "stlxr w3, %[desired], [%[ptr]]\n\t"
+      "cbnz w3, 1b\n\t"
+      "mov %w[success], #1\n\t"
+      "b 3f\n\t"
+      "2:\n\t"
+      "clrex\n\t"
+      "mov %w[success], #0\n\t"
+      "3:\n\t"
+      : [observed] "=&r"(observed), [success] "=&r"(success)
+      : [ptr] "r"(p), [expected] "r"(expected), [desired] "r"(desired)
+      : "x3", "cc", "memory");
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }

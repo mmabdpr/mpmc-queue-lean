@@ -91,10 +91,12 @@ double run_once(int producers, int consumers, u64 per_producer) {
   for (int p = 0; p < producers; ++p) {
     threads.emplace_back([&, p] {
       ready.fetch_add(1, std::memory_order_release);
-      while (!start.load(std::memory_order_acquire)) spin_pause();
+      while (!start.load(std::memory_order_acquire))
+        spin_pause();
       for (u64 i = 0; i < per_producer; ++i) {
         const u64 value = static_cast<u64>(p) * per_producer + i;
-        while (!q.push(value)) spin_pause();
+        while (!q.push(value))
+          spin_pause();
       }
     });
   }
@@ -102,10 +104,12 @@ double run_once(int producers, int consumers, u64 per_producer) {
     const u64 count = per_consumer + (c < static_cast<int>(remainder) ? 1 : 0);
     threads.emplace_back([&, count] {
       ready.fetch_add(1, std::memory_order_release);
-      while (!start.load(std::memory_order_acquire)) spin_pause();
+      while (!start.load(std::memory_order_acquire))
+        spin_pause();
       u64 value = 0;
       for (u64 i = 0; i < count; ++i) {
-        while (!q.pop(value)) spin_pause();
+        while (!q.pop(value))
+          spin_pause();
       }
     });
   }
@@ -116,7 +120,8 @@ double run_once(int producers, int consumers, u64 per_producer) {
   }
   const auto begin = clock_type::now();
   start.store(true, std::memory_order_release);
-  for (auto &t : threads) t.join();
+  for (auto &t : threads)
+    t.join();
   const auto end = clock_type::now();
   const double seconds = std::chrono::duration<double>(end - begin).count();
   return static_cast<double>(total) / seconds / 1e6;
@@ -152,14 +157,14 @@ void compare_pair(int producers, int consumers, u64 per_producer, int rounds,
   a_rate = a_rates[a_rates.size() / 2];
   b_rate = b_rates[b_rates.size() / 2];
   if (print_rounds) {
-    std::printf("  ours min/med/max %.1f / %.1f / %.1f\n",
-                a_rates.front(), a_rate, a_rates.back());
-    std::printf("  ref  min/med/max %.1f / %.1f / %.1f\n",
-                b_rates.front(), b_rate, b_rates.back());
+    std::printf("  ours min/med/max %.1f / %.1f / %.1f\n", a_rates.front(),
+                a_rate, a_rates.back());
+    std::printf("  ref  min/med/max %.1f / %.1f / %.1f\n", b_rates.front(),
+                b_rate, b_rates.back());
   }
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char **argv) {
   const int rounds = argc > 1 ? std::atoi(argv[1]) : 5;

@@ -154,7 +154,7 @@ static void test_helping(void) {
   if (q == NULL) {
     return;
   }
-  CHECK(mpmc_push(q, 10)); /* write_index = 1 */
+  CHECK(mpmc_push(q, 10));                                /* write_index = 1 */
   __atomic_store_n(&q->write_index, 0, __ATOMIC_RELAXED); /* stale hint */
   CHECK(mpmc_push(q, 11)); /* the helper advances 0 -> 1, then pushes at 1 */
   {

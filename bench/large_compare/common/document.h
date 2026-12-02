@@ -44,8 +44,9 @@ inline constexpr std::uint64_t kDocumentBlobBytes = 960;
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((always_inline))
 #endif
-inline void document_fill(std::uint64_t stream_id, std::uint64_t record_index,
-                          std::uint8_t *out) {
+inline void
+document_fill(std::uint64_t stream_id, std::uint64_t record_index,
+              std::uint8_t *out) {
   const std::uint64_t string_len = 32 + record_index % 193;
   const std::uint64_t map_count = 8 + record_index % 25;
   const std::uint64_t tree_nodes = UINT64_C(8) << (record_index % 3);
@@ -82,16 +83,14 @@ inline void document_fill(std::uint64_t stream_id, std::uint64_t record_index,
   }
 
   for (std::uint64_t k = 0; k < map_count; ++k) {
-    const std::uint64_t key =
-        (record_index * kValuePrime) ^ (k * kHashPrime);
+    const std::uint64_t key = (record_index * kValuePrime) ^ (k * kHashPrime);
     const std::uint64_t value = key ^ (stream_id + k);
     put_u64(out + kDocumentMapOffset + k * 16, key);
     put_u64(out + kDocumentMapOffset + k * 16 + 8, value);
   }
 
   for (std::uint64_t n = 0; n < tree_nodes; ++n) {
-    const std::uint64_t parent =
-        n == 0 ? UINT64_MAX : (n - 1) / 2;
+    const std::uint64_t parent = n == 0 ? UINT64_MAX : (n - 1) / 2;
     const std::uint64_t value = record_index * kValuePrime + n;
     std::uint64_t child_mask = 0;
     if (2 * n + 1 < tree_nodes) {
@@ -109,8 +108,7 @@ inline void document_fill(std::uint64_t stream_id, std::uint64_t record_index,
   for (std::uint64_t e = 0; e < graph_edges; ++e) {
     const std::uint64_t source = (record_index + e * 7) & mask;
     const std::uint64_t target = (record_index + e * 13 + 1) & mask;
-    const std::uint64_t weight =
-        stream_id ^ (record_index * kValuePrime) ^ e;
+    const std::uint64_t weight = stream_id ^ (record_index * kValuePrime) ^ e;
     put_u64(out + kDocumentGraphOffset + e * 24, source);
     put_u64(out + kDocumentGraphOffset + e * 24 + 8, target);
     put_u64(out + kDocumentGraphOffset + e * 24 + 16, weight);
@@ -134,14 +132,12 @@ inline void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
     const std::uint64_t global = offset + done;
     const std::uint64_t record_index = global / kDocumentBytes;
     const std::uint64_t within = global % kDocumentBytes;
-    const std::uint64_t take =
-        std::min(len - done, kDocumentBytes - within);
+    const std::uint64_t take = std::min(len - done, kDocumentBytes - within);
     if (within == 0 && take == kDocumentBytes) {
       document_fill(stream_id, record_index, out + done);
     } else {
       document_fill(stream_id, record_index, scratch);
-      std::memcpy(out + done, scratch + within,
-                  static_cast<std::size_t>(take));
+      std::memcpy(out + done, scratch + within, static_cast<std::size_t>(take));
     }
     done += take;
   }
@@ -155,8 +151,7 @@ inline bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
     const std::uint64_t global = offset + done;
     const std::uint64_t record_index = global / kDocumentBytes;
     const std::uint64_t within = global % kDocumentBytes;
-    const std::uint64_t take =
-        std::min(len - done, kDocumentBytes - within);
+    const std::uint64_t take = std::min(len - done, kDocumentBytes - within);
     document_fill(stream_id, record_index, scratch);
     if (within == 0 && take == kDocumentBytes) {
       if (std::memcmp(scratch, data + done, kDocumentBytes) != 0) {

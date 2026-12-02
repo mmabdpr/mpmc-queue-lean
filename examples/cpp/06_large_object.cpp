@@ -107,7 +107,7 @@ std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
 }
 
 std::uint64_t hash_byte(std::uint64_t hash, const std::uint8_t *data,
-                         std::size_t len) {
+                        std::size_t len) {
   for (std::size_t i = 0; i < len; ++i) {
     hash = (hash ^ data[i]) * kHashPrime;
   }
@@ -161,12 +161,10 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
   for (std::uint64_t e = 0; e < graph_edges; ++e) {
     put_u64(out + 1600 + e * 24, (record + e * 7) & mask);
     put_u64(out + 1600 + e * 24 + 8, (record + e * 13 + 1) & mask);
-    put_u64(out + 1600 + e * 24 + 16,
-            stream_id ^ (record * kValuePrime) ^ e);
+    put_u64(out + 1600 + e * 24 + 16, stream_id ^ (record * kValuePrime) ^ e);
   }
   for (std::uint64_t i = 0; i < 960; ++i) {
-    out[3136 + i] =
-        static_cast<std::uint8_t>(0x5a + record * 31 + i * 17);
+    out[3136 + i] = static_cast<std::uint8_t>(0x5a + record * 31 + i * 17);
   }
 }
 
@@ -220,8 +218,8 @@ bool document_conformance() {
       {UINT64_C(0x0123456789abcdef), 0, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 1, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes, 0, false},
-      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0,
-       kDocumentBytes, 0, false},
+      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0, kDocumentBytes,
+       0, false},
       {UINT64_C(0xfedcba9876543210), UINT64_MAX, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 709274, 0, kDocumentBytes, 0, false},
       {UINT64_C(0xfffffffffffffffd), 0, 0, kDocumentBytes, 0, false},
@@ -290,9 +288,9 @@ bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
                  std::uint64_t &checksum) {
   if (get_u64(p + 0) != kMagic || get_u32(p + 8) != kVersion ||
       get_u32(p + 12) != kHeaderBytes || get_u64(p + 16) != state.stream_id ||
-      get_u64(p + 24) != state.total ||
-      get_u32(p + 48) != state.chunk_count || p[52] != state.kind || p[53] != 0 ||
-      p[55] != 0 || (p[54] & ~kFlagLast) != 0) {
+      get_u64(p + 24) != state.total || get_u32(p + 48) != state.chunk_count ||
+      p[52] != state.kind || p[53] != 0 || p[55] != 0 ||
+      (p[54] & ~kFlagLast) != 0) {
     return false;
   }
   offset = get_u64(p + 32);
@@ -352,8 +350,7 @@ bool check_payload(const run &state, const std::uint8_t *data,
     for (std::size_t i = 0; i + 32 <= len; i += 32) {
       const std::uint64_t index = (offset + i) / 32;
       const std::uint64_t value = index * kValuePrime;
-      if (get_u64(data + i + 0) != index ||
-          get_u64(data + i + 8) != value ||
+      if (get_u64(data + i + 0) != index || get_u64(data + i + 8) != value ||
           get_u64(data + i + 16) != state.stream_id ||
           get_u64(data + i + 24) != (index ^ value)) {
         return false;
@@ -395,8 +392,7 @@ void consume(run &state) {
         std::uint64_t checksum = 0;
         if (read_header(message.data(), state, offset, payload, index, last,
                         checksum) &&
-            message.size() == kHeaderBytes + payload &&
-            index == received) {
+            message.size() == kHeaderBytes + payload && index == received) {
           hash = hash_update(hash, message.data() + kHeaderBytes, payload);
           valid = hash == checksum &&
                   check_payload(state, message.data() + kHeaderBytes, offset,
@@ -476,8 +472,8 @@ std::uint64_t parse_size(const char *text) {
     throw std::runtime_error("invalid size");
   }
   std::uint64_t multiplier = 1;
-  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' ||
-      *end == 'g' || *end == 'G') {
+  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
+      *end == 'G') {
     multiplier = *end == 'g' || *end == 'G'
                      ? UINT64_C(1) << 30
                      : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
@@ -555,15 +551,14 @@ int main(int argc, char **argv) {
 
     const std::uint64_t width =
         state.kind == kKindArray ? 8 : (state.kind == kKindRecords ? 32 : 1);
-    if ((width > 1 &&
-         (state.total % width != 0 || state.chunk % width != 0)) ||
-        state.chunk == 0 ||
-        state.chunk > (UINT64_C(1) << 30) - kHeaderBytes || slots < 2 ||
-        slots > (UINT64_C(1) << 24) || (slots & (slots - 1)) != 0) {
+    if ((width > 1 && (state.total % width != 0 || state.chunk % width != 0)) ||
+        state.chunk == 0 || state.chunk > (UINT64_C(1) << 30) - kHeaderBytes ||
+        slots < 2 || slots > (UINT64_C(1) << 24) ||
+        (slots & (slots - 1)) != 0) {
       throw std::runtime_error("invalid geometry or object width");
     }
-    state.chunk_count = state.total / state.chunk +
-                        (state.total % state.chunk != 0);
+    state.chunk_count =
+        state.total / state.chunk + (state.total % state.chunk != 0);
     if (state.chunk_count == 0 || state.chunk_count > UINT32_MAX) {
       throw std::runtime_error("object needs too many chunks");
     }

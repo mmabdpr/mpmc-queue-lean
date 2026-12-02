@@ -77,8 +77,8 @@ struct options {
   std::uint32_t producers = 1;
   std::uint32_t consumers = 1;
   u64 payload = 64;
-  u64 slots = 0;      /* 0 => derived */
-  u64 slot_size = 0;  /* 0 => derived */
+  u64 slots = 0;                 /* 0 => derived */
+  u64 slot_size = 0;             /* 0 => derived */
   u64 messages_per_producer = 0; /* 0 => derived */
   u64 per_producer = 0;          /* worker consumer: sequence bound */
   u64 batch = 32;
@@ -272,12 +272,11 @@ bool send_one(mpmc_shm *channel, const options &opts, std::uint32_t producer,
           mpmc_bench::fill_message(static_cast<std::uint8_t *>(buffer), len,
                                    producer, sequence);
         } else {
-          mpmc_bench::fill_header(static_cast<std::uint8_t *>(buffer),
-                                  producer, sequence);
+          mpmc_bench::fill_header(static_cast<std::uint8_t *>(buffer), producer,
+                                  sequence);
         }
       }
-      const mpmc_shm_status published =
-          mpmc_shm_publish(channel, &ticket, len);
+      const mpmc_shm_status published = mpmc_shm_publish(channel, &ticket, len);
       if (published != MPMC_SHM_OK) {
         std::fprintf(stderr, "shm_bench: publish failed: %s\n",
                      mpmc_shm_strerror(published));
@@ -314,8 +313,8 @@ recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
       bool ok = message.len == expected_len;
       if (ok && expected_len != 0) {
         mpmc_bench::message_header header;
-        ok = mpmc_bench::read_message_header(message.data, message.len,
-                                             &header);
+        ok =
+            mpmc_bench::read_message_header(message.data, message.len, &header);
         if (ok && opts.verify == "full") {
           ok = mpmc_bench::verify_message(message.data, message.len,
                                           header.producer, header.sequence);
@@ -360,17 +359,18 @@ std::string placement_text(const options &opts, int core) {
 }
 
 int worker_producer(const options &opts) {
-  mpmc_shm *channel =
-      connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *channel = connect_channel(opts.channel, opts.slots, opts.slot_size);
   if (channel == nullptr) {
     return 3;
   }
-  const std::string placement = placement_text(opts, opts.core_base + opts.index);
-  std::fprintf(stderr, "worker producer %u: %s\n", opts.index, placement.c_str());
+  const std::string placement =
+      placement_text(opts, opts.core_base + opts.index);
+  std::fprintf(stderr, "worker producer %u: %s\n", opts.index,
+               placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
 
-  std::vector<std::uint8_t> scratch(static_cast<std::size_t>(
-      std::max<u64>(opts.payload, 1)));
+  std::vector<std::uint8_t> scratch(
+      static_cast<std::size_t>(std::max<u64>(opts.payload, 1)));
   const std::uint8_t ready = 1;
   std::uint8_t go = 0;
   if (!mpmc_bench::write_all(3, &ready, 1) ||
@@ -399,17 +399,19 @@ struct consumer_file_header {
 };
 
 int worker_consumer(const options &opts) {
-  mpmc_shm *channel =
-      connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *channel = connect_channel(opts.channel, opts.slots, opts.slot_size);
   if (channel == nullptr) {
     return 3;
   }
-  const std::string placement = placement_text(opts, opts.core_base + opts.index);
-  std::fprintf(stderr, "worker consumer %u: %s\n", opts.index, placement.c_str());
+  const std::string placement =
+      placement_text(opts, opts.core_base + opts.index);
+  std::fprintf(stderr, "worker consumer %u: %s\n", opts.index,
+               placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
 
   const u64 total_bits =
-      opts.payload == 0 ? 0 : static_cast<u64>(opts.producers) * opts.per_producer;
+      opts.payload == 0 ? 0
+                        : static_cast<u64>(opts.producers) * opts.per_producer;
   const std::size_t bitmap_bytes =
       static_cast<std::size_t>((total_bits + 7) / 8);
   std::vector<std::uint8_t> bitmap(bitmap_bytes, 0);
@@ -441,7 +443,8 @@ int worker_consumer(const options &opts) {
       if (producer >= opts.producers || sequence >= opts.per_producer) {
         ++errors;
       } else {
-        const u64 bit = static_cast<u64>(producer) * opts.per_producer + sequence;
+        const u64 bit =
+            static_cast<u64>(producer) * opts.per_producer + sequence;
         const std::uint8_t mask = static_cast<std::uint8_t>(1u << (bit & 7u));
         if ((bitmap[bit >> 3] & mask) != 0) {
           ++duplicates;
@@ -485,10 +488,8 @@ int worker_consumer(const options &opts) {
 
 /* Batched ping-pong.  Two channels: request and acknowledgement. */
 int worker_ping(const options &opts) {
-  mpmc_shm *request =
-      connect_channel(opts.channel, opts.slots, opts.slot_size);
-  mpmc_shm *ack =
-      connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
+  mpmc_shm *request = connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *ack = connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
   if (request == nullptr || ack == nullptr) {
     if (request != nullptr) {
       mpmc_shm_close(request);
@@ -502,8 +503,8 @@ int worker_ping(const options &opts) {
   std::fprintf(stderr, "worker ping: %s\n", placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
 
-  std::vector<std::uint8_t> scratch(static_cast<std::size_t>(
-      std::max<u64>(opts.payload, 1)));
+  std::vector<std::uint8_t> scratch(
+      static_cast<std::size_t>(std::max<u64>(opts.payload, 1)));
   std::vector<double> samples;
   samples.reserve(static_cast<std::size_t>(opts.batches));
 
@@ -592,10 +593,8 @@ int worker_ping(const options &opts) {
 }
 
 int worker_pong(const options &opts) {
-  mpmc_shm *request =
-      connect_channel(opts.channel, opts.slots, opts.slot_size);
-  mpmc_shm *ack =
-      connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
+  mpmc_shm *request = connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *ack = connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
   if (request == nullptr || ack == nullptr) {
     if (request != nullptr) {
       mpmc_shm_close(request);
@@ -609,8 +608,8 @@ int worker_pong(const options &opts) {
   std::fprintf(stderr, "worker pong: %s\n", placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
 
-  std::vector<std::uint8_t> scratch(static_cast<std::size_t>(
-      std::max<u64>(opts.payload, 1)));
+  std::vector<std::uint8_t> scratch(
+      static_cast<std::size_t>(std::max<u64>(opts.payload, 1)));
   const std::uint8_t ready = 1;
   std::uint8_t go = 0;
   if (!mpmc_bench::write_all(3, &ready, 1) ||
@@ -625,8 +624,8 @@ int worker_pong(const options &opts) {
   for (u64 expected = 0; expected < total_messages; ++expected) {
     std::uint32_t producer = 0;
     u64 sequence = 0;
-    const recv_result result = recv_one(request, opts, opts.payload, &producer,
-                                        &sequence, kTimeoutNs);
+    const recv_result result =
+        recv_one(request, opts, opts.payload, &producer, &sequence, kTimeoutNs);
     const bool header_ok =
         opts.payload == 0 || (producer == 0 && sequence == expected);
     if (result != recv_result::ok || !header_ok) {
@@ -663,7 +662,8 @@ std::string self_path() {
   }
   return std::string();
 #elif defined(__linux__)
-  const ssize_t length = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+  const ssize_t length =
+      ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
   if (length > 0) {
     buffer[length] = '\0';
     return std::string(buffer);
@@ -767,10 +767,9 @@ bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
       continue;
     }
     if (got != 1) {
-      std::fprintf(stderr,
-                   "shm_bench: ready read fd %d got %zd revents 0x%x errno %s\n",
-                   fd, got, static_cast<unsigned>(poller.revents),
-                   std::strerror(errno));
+      std::fprintf(
+          stderr, "shm_bench: ready read fd %d got %zd revents 0x%x errno %s\n",
+          fd, got, static_cast<unsigned>(poller.revents), std::strerror(errno));
       return false;
     }
     return true;
@@ -782,12 +781,13 @@ struct wait_outcome {
   int first_bad = 0;
 };
 
-wait_outcome wait_children(std::vector<child_handle> *children, int timeout_ms) {
+wait_outcome wait_children(std::vector<child_handle> *children,
+                           int timeout_ms) {
   wait_outcome outcome;
   std::vector<bool> reaped(children->size(), false);
   std::size_t remaining = children->size();
-  const u64 deadline = mpmc_bench::now_nanos() +
-                       static_cast<u64>(timeout_ms) * 1000000ull;
+  const u64 deadline =
+      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ull;
   while (remaining != 0) {
     for (std::size_t i = 0; i < children->size(); ++i) {
       if (reaped[i]) {
@@ -802,8 +802,7 @@ wait_outcome wait_children(std::vector<child_handle> *children, int timeout_ms) 
         if (!zero) {
           outcome.all_zero = false;
           if (outcome.first_bad == 0) {
-            outcome.first_bad =
-                WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            outcome.first_bad = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
           }
         }
       }
@@ -865,15 +864,17 @@ struct bitmap_aggregate {
 bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   bitmap_aggregate aggregate;
   aggregate.ok = true;
-  const u64 total_bits =
-      opts.payload == 0 ? 0 : static_cast<u64>(opts.producers) * opts.messages_per_producer;
-  std::vector<std::uint8_t> combined(static_cast<std::size_t>((total_bits + 7) / 8), 0);
+  const u64 total_bits = opts.payload == 0 ? 0
+                                           : static_cast<u64>(opts.producers) *
+                                                 opts.messages_per_producer;
+  std::vector<std::uint8_t> combined(
+      static_cast<std::size_t>((total_bits + 7) / 8), 0);
   std::vector<u64> totals(opts.producers, 0);
 
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
     char path[1024];
-    std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin",
-                  opts.work_dir.c_str(), rep, c);
+    std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin", opts.work_dir.c_str(),
+                  rep, c);
     FILE *file = std::fopen(path, "rb");
     if (file == nullptr) {
       aggregate.ok = false;
@@ -963,7 +964,8 @@ run_result run_throughput_once(const std::string &self, const options &opts,
                                u64 run_name_tag) {
   run_result result;
   result.warmup = warmup;
-  const u64 total = static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  const u64 total =
+      static_cast<u64>(opts.producers) * opts.messages_per_producer;
   result.messages = total;
   result.bytes = total * opts.payload;
 
@@ -989,8 +991,8 @@ run_result run_throughput_once(const std::string &self, const options &opts,
   }
   const u64 total_quota = total;
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
-    const u64 quota =
-        total_quota / opts.consumers + (c < total_quota % opts.consumers ? 1 : 0);
+    const u64 quota = total_quota / opts.consumers +
+                      (c < total_quota % opts.consumers ? 1 : 0);
     char bitmap[1024];
     std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
                   opts.work_dir.c_str(), rep, c);
@@ -1000,7 +1002,8 @@ run_result run_throughput_once(const std::string &self, const options &opts,
     args.push_back("--payload=" + std::to_string(opts.payload));
     args.push_back("--quota=" + std::to_string(quota));
     args.push_back("--messages=" + std::to_string(opts.messages_per_producer));
-    args.push_back("--per-producer=" + std::to_string(opts.messages_per_producer));
+    args.push_back("--per-producer=" +
+                   std::to_string(opts.messages_per_producer));
     args.push_back("--producers=" + std::to_string(opts.producers));
     args.push_back("--bitmap=" + std::string(bitmap));
     args.push_back("--slots=" + std::to_string(opts.slots));
@@ -1050,8 +1053,8 @@ run_result run_throughput_once(const std::string &self, const options &opts,
   if (!all_ready) {
     result.error = "worker did not become ready";
   } else if (!outcome.all_zero) {
-    result.error = "worker exited with status " +
-                   std::to_string(outcome.first_bad);
+    result.error =
+        "worker exited with status " + std::to_string(outcome.first_bad);
   } else if (!aggregate.ok) {
     result.error = aggregate.error;
   } else if (aggregate.errors != 0 || aggregate.duplicates != 0) {
@@ -1065,8 +1068,7 @@ run_result run_throughput_once(const std::string &self, const options &opts,
 }
 
 run_result run_latency_once(const std::string &self, const options &opts,
-                            std::uint32_t rep, bool warmup,
-                            u64 run_name_tag) {
+                            std::uint32_t rep, bool warmup, u64 run_name_tag) {
   run_result result;
   result.warmup = warmup;
   result.messages = opts.batches * opts.batch;
@@ -1093,7 +1095,8 @@ run_result run_latency_once(const std::string &self, const options &opts,
   ping_args.push_back("--verify=" + opts.verify);
   ping_args.push_back("--batch=" + std::to_string(opts.batch));
   ping_args.push_back("--batches=" + std::to_string(opts.batches));
-  ping_args.push_back("--warmup-batches=" + std::to_string(opts.warmup_batches));
+  ping_args.push_back("--warmup-batches=" +
+                      std::to_string(opts.warmup_batches));
   ping_args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
   ping_args.push_back("--core-base=" + std::to_string(opts.core_base));
   ping_args.push_back("--result=" + std::string(result_path));
@@ -1109,7 +1112,8 @@ run_result run_latency_once(const std::string &self, const options &opts,
   pong_args.push_back("--verify=" + opts.verify);
   pong_args.push_back("--batch=" + std::to_string(opts.batch));
   pong_args.push_back("--batches=" + std::to_string(opts.batches));
-  pong_args.push_back("--warmup-batches=" + std::to_string(opts.warmup_batches));
+  pong_args.push_back("--warmup-batches=" +
+                      std::to_string(opts.warmup_batches));
   pong_args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
   pong_args.push_back("--core-base=" + std::to_string(opts.core_base + 1));
 
@@ -1144,8 +1148,8 @@ run_result run_latency_once(const std::string &self, const options &opts,
   if (!all_ready) {
     result.error = "worker did not become ready";
   } else if (!outcome.all_zero) {
-    result.error = "worker exited with status " +
-                   std::to_string(outcome.first_bad);
+    result.error =
+        "worker exited with status " + std::to_string(outcome.first_bad);
   } else {
     FILE *file = std::fopen(result_path, "rb");
     if (file == nullptr) {
@@ -1213,8 +1217,7 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
   }
   /* Descriptor-only runs never touched the payload, so they are not
    * credited with delivered bytes. */
-  const u64 credited_payload =
-      opts.verify == "full" ? opts.payload : 0;
+  const u64 credited_payload = opts.verify == "full" ? opts.payload : 0;
   std::vector<double> measured_throughput;
   std::vector<double> measured_latency;
   std::vector<double> sample_medians;
@@ -1224,8 +1227,8 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
     }
     if (opts.mode == "throughput") {
       if (run.seconds > 0.0) {
-        measured_throughput.push_back(
-            static_cast<double>(run.messages) / run.seconds);
+        measured_throughput.push_back(static_cast<double>(run.messages) /
+                                      run.seconds);
       }
     } else {
       measured_latency.push_back(run.half_rtt_ns);
@@ -1290,21 +1293,20 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
   std::fprintf(file, "  \"timer_quantum_ns\": %.3f,\n", quantum_ns);
   std::fprintf(file, "  \"clock\": \"CLOCK_MONOTONIC\",\n");
   const std::time_t wall = std::time(nullptr);
-  std::fprintf(file, "  \"wall_time\": %lld,\n",
-               static_cast<long long>(wall));
+  std::fprintf(file, "  \"wall_time\": %lld,\n", static_cast<long long>(wall));
   std::fprintf(file, "  \"runs\": [\n");
   for (std::size_t i = 0; i < runs.size(); ++i) {
     const run_result &run = runs[i];
-    std::fprintf(file, "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s",
-                 i, run.warmup ? "true" : "false", run.ok ? "true" : "false");
-    std::fprintf(file, ", \"seconds\": %.9g, \"messages\": %llu",
-                 run.seconds, static_cast<unsigned long long>(run.messages));
+    std::fprintf(file, "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s", i,
+                 run.warmup ? "true" : "false", run.ok ? "true" : "false");
+    std::fprintf(file, ", \"seconds\": %.9g, \"messages\": %llu", run.seconds,
+                 static_cast<unsigned long long>(run.messages));
     if (opts.mode == "throughput") {
-      const double rate =
-          run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
-                            : 0.0;
-      std::fprintf(file, ", \"msg_per_s\": %.9g, \"gib_per_s\": %.9g",
-                   rate, rate * static_cast<double>(credited_payload) / 1073741824.0);
+      const double rate = run.seconds > 0.0
+                              ? static_cast<double>(run.messages) / run.seconds
+                              : 0.0;
+      std::fprintf(file, ", \"msg_per_s\": %.9g, \"gib_per_s\": %.9g", rate,
+                   rate * static_cast<double>(credited_payload) / 1073741824.0);
     } else {
       std::fprintf(file,
                    ", \"half_rtt_ns\": %.9g, \"sample_median_ns\": %.9g"
@@ -1320,11 +1322,12 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
   }
   std::fprintf(file, "  ],\n");
   if (opts.mode == "throughput") {
-    std::fprintf(file, "  \"summary\": {\"msg_per_s_median\": %.9g, "
-                       "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
-                       "\"gib_per_s_median\": %.9g, "
-                       "\"ns_per_message_median\": %.9g, "
-                       "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+    std::fprintf(file,
+                 "  \"summary\": {\"msg_per_s_median\": %.9g, "
+                 "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+                 "\"gib_per_s_median\": %.9g, "
+                 "\"ns_per_message_median\": %.9g, "
+                 "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
                  median_or_zero(measured_throughput),
                  min_or_zero(measured_throughput),
                  max_or_zero(measured_throughput),
@@ -1333,8 +1336,7 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
                  median_or_zero(measured_throughput) > 0.0
                      ? 1e9 / median_or_zero(measured_throughput)
                      : 0.0,
-                 measured_throughput.size(),
-                 [&runs]() {
+                 measured_throughput.size(), [&runs]() {
                    std::size_t failed = 0;
                    for (const run_result &run : runs) {
                      if (!run.warmup && !run.ok) {
@@ -1344,13 +1346,13 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
                    return failed;
                  }());
   } else {
-    std::fprintf(file, "  \"summary\": {\"half_rtt_ns_median\": %.9g, "
-                       "\"half_rtt_ns_min\": %.9g, \"half_rtt_ns_max\": %.9g, "
-                       "\"batch_median_ns_median\": %.9g, "
-                       "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+    std::fprintf(file,
+                 "  \"summary\": {\"half_rtt_ns_median\": %.9g, "
+                 "\"half_rtt_ns_min\": %.9g, \"half_rtt_ns_max\": %.9g, "
+                 "\"batch_median_ns_median\": %.9g, "
+                 "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
                  median_or_zero(measured_latency),
-                 min_or_zero(measured_latency),
-                 max_or_zero(measured_latency),
+                 min_or_zero(measured_latency), max_or_zero(measured_latency),
                  median_or_zero(sample_medians), measured_latency.size(),
                  [&runs]() {
                    std::size_t failed = 0;
@@ -1374,8 +1376,7 @@ options default_options() {
   return opts;
 }
 
-void parse_arguments(int argc, char **argv, options *opts,
-                     bool *orchestrator) {
+void parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
   *orchestrator = true;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
@@ -1560,9 +1561,8 @@ int run_orchestrator(const options &input_opts) {
           result.error.empty() ? "" : result.error.c_str());
     } else {
       std::printf("run %u%s: %s  half-RTT %.1f ns  batch median %.1f ns  %s\n",
-                  rep, warmup ? " (warmup)" : "",
-                  result.ok ? "ok" : "FAIL", result.half_rtt_ns,
-                  result.sample_median_ns,
+                  rep, warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
+                  result.half_rtt_ns, result.sample_median_ns,
                   result.error.empty() ? "" : result.error.c_str());
     }
     std::fflush(stdout);
@@ -1593,14 +1593,12 @@ int run_orchestrator(const options &input_opts) {
         "%.2f), %.2f GiB/s, %.1f ns/msg, failed %zu/%u\n",
         opts.producers, opts.consumers,
         static_cast<unsigned long long>(opts.payload), med / 1e6,
-        throughputs.empty() ? 0.0
-                            : *std::min_element(throughputs.begin(),
-                                                throughputs.end()) /
-                                  1e6,
-        throughputs.empty() ? 0.0
-                            : *std::max_element(throughputs.begin(),
-                                                throughputs.end()) /
-                                  1e6,
+        throughputs.empty()
+            ? 0.0
+            : *std::min_element(throughputs.begin(), throughputs.end()) / 1e6,
+        throughputs.empty()
+            ? 0.0
+            : *std::max_element(throughputs.begin(), throughputs.end()) / 1e6,
         med * static_cast<double>(credited_payload) / 1073741824.0,
         med > 0.0 ? 1e9 / med : 0.0, failures, opts.reps);
   } else {
@@ -1610,12 +1608,12 @@ int run_orchestrator(const options &input_opts) {
         "max %.1f), failed %zu/%u\n",
         opts.producers, opts.consumers,
         static_cast<unsigned long long>(opts.payload), med,
-        latencies.empty() ? 0.0
-                          : *std::min_element(latencies.begin(),
-                                              latencies.end()),
-        latencies.empty() ? 0.0
-                          : *std::max_element(latencies.begin(),
-                                              latencies.end()),
+        latencies.empty()
+            ? 0.0
+            : *std::min_element(latencies.begin(), latencies.end()),
+        latencies.empty()
+            ? 0.0
+            : *std::max_element(latencies.begin(), latencies.end()),
         failures, opts.reps);
   }
 

@@ -17,10 +17,21 @@ fi
 "$root/tools/pack_csharp.sh"
 
 case "$(uname -s):$(uname -m)" in
-  Darwin:arm64) rid="osx-arm64"; lib="libmpmc.dylib" ;;
-  Linux:x86_64|Linux:amd64) rid="linux-x64"; lib="libmpmc.so" ;;
-  Linux:aarch64|Linux:arm64) rid="linux-arm64"; lib="libmpmc.so" ;;
-  *) echo "unsupported host: $(uname -s)/$(uname -m)" >&2; exit 2 ;;
+  Darwin:arm64)
+    rid="osx-arm64"
+    lib="libmpmc.dylib"
+    ;;
+  Linux:x86_64 | Linux:amd64)
+    rid="linux-x64"
+    lib="libmpmc.so"
+    ;;
+  Linux:aarch64 | Linux:arm64)
+    rid="linux-arm64"
+    lib="libmpmc.so"
+    ;;
+  *)
+    echo "unsupported host: $(uname -s)/$(uname -m)" >&2; exit 2
+    ;;
 esac
 
 package_root="${MPMC_CSHARP_PACK_ROOT:-$root/build-csharp/package}"
@@ -48,7 +59,7 @@ if [[ ! -f "$package_file" ]]; then
 fi
 managed_dll="$(mktemp "${TMPDIR:-/tmp}/mpmc-managed.XXXXXX")"
 trap 'rm -f "$managed_dll"' EXIT
-unzip -p "$package_file" lib/net11.0/Mpmc.Lean.dll > "$managed_dll"
+unzip -p "$package_file" lib/net11.0/Mpmc.Lean.dll >"$managed_dll"
 managed_strings="$(strings "$managed_dll")"
 if grep -Eq 'SessionTestHooks|TestStateChanged|Mpmc\.Lean\.Tests|MPMC_CSHARP_TESTING' <<<"$managed_strings"; then
   echo "production managed asset contains test-only symbols" >&2
@@ -61,7 +72,7 @@ else
   nm_cmd=(nm -D --defined-only "$native")
 fi
 exports="$("${nm_cmd[@]}" | awk '{print $NF}' | sed 's/^_//' | grep '^mpmc_' | sort -u)"
-required=(mpmc_create mpmc_destroy mpmc_push mpmc_pop   mpmc_shm_connect mpmc_shm_close mpmc_shm_remove mpmc_shm_recover   mpmc_shm_send mpmc_shm_try_reserve mpmc_shm_publish mpmc_shm_cancel   mpmc_shm_try_recv mpmc_shm_release mpmc_shm_requeue mpmc_shm_capacity   mpmc_shm_slot_size mpmc_shm_generation mpmc_shm_fork_epoch   mpmc_shm_remove_if_generation mpmc_shm_atomic_backend_class   mpmc_shm_kernel_abi mpmc_shm_kernel_abi64 mpmc_shm_atomic_abi   mpmc_shm_strerror)
+required=(mpmc_create mpmc_destroy mpmc_push mpmc_pop mpmc_shm_connect mpmc_shm_close mpmc_shm_remove mpmc_shm_recover mpmc_shm_send mpmc_shm_try_reserve mpmc_shm_publish mpmc_shm_cancel mpmc_shm_try_recv mpmc_shm_release mpmc_shm_requeue mpmc_shm_capacity mpmc_shm_slot_size mpmc_shm_generation mpmc_shm_fork_epoch mpmc_shm_remove_if_generation mpmc_shm_atomic_backend_class mpmc_shm_kernel_abi mpmc_shm_kernel_abi64 mpmc_shm_atomic_abi mpmc_shm_strerror)
 for symbol in "${required[@]}"; do
   if ! grep -qx "$symbol" <<<"$exports"; then
     echo "production native asset is missing export: $symbol" >&2
@@ -79,7 +90,7 @@ if grep -q '^mpmc_shm_test_' <<<"$exports"; then
 fi
 
 abi_probe="$package_root/abi-probe"
-cat > "$abi_probe.c" <<'EOF'
+cat >"$abi_probe.c" <<'EOF'
 #include <dlfcn.h>
 #include <stdio.h>
 
@@ -137,7 +148,7 @@ nuget_cache="$root/build-csharp/nuget-packages/package-smoke"
 rm -rf "$consumer" "$nuget_cache"
 mkdir -p "$consumer" "$nuget_cache"
 export NUGET_PACKAGES="$nuget_cache"
-cat > "$consumer/NuGet.config" <<EOF
+cat >"$consumer/NuGet.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <packageSources>
@@ -155,7 +166,7 @@ EOF
   --version "$version" \
   --source "$package_dir" >/dev/null
 
-cat > "$consumer/Program.cs" <<'EOF'
+cat >"$consumer/Program.cs" <<'EOF'
 using Mpmc.Lean;
 
 string name = $"package-smoke-{Environment.ProcessId}-{Guid.NewGuid():N}";

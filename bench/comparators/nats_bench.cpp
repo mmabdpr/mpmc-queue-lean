@@ -168,7 +168,9 @@ public:
     return true;
   }
 
-  bool send(const std::string &bytes) { return send_bytes(bytes.data(), bytes.size()); }
+  bool send(const std::string &bytes) {
+    return send_bytes(bytes.data(), bytes.size());
+  }
 
   bool send_bytes(const char *data, std::size_t length) {
     std::size_t done = 0;
@@ -207,7 +209,8 @@ public:
         }
         const u64 bytes = std::strtoull(fields.back().c_str(), nullptr, 10);
         out->resize(static_cast<std::size_t>(bytes));
-        if (bytes != 0 && !read_exact(out->data(), static_cast<std::size_t>(bytes))) {
+        if (bytes != 0 &&
+            !read_exact(out->data(), static_cast<std::size_t>(bytes))) {
           return -1;
         }
         char crlf[2];
@@ -429,14 +432,13 @@ int worker_consumer(const options &opts) {
       !mpmc_bench::read_all(4, &go, 1)) {
     return 4;
   }
-  const u64 total_bits = opts.payload == 0
-                             ? 0
-                             : static_cast<u64>(opts.producers) * opts.per_producer;
-  std::vector<std::uint8_t> bitmap(static_cast<std::size_t>((total_bits + 7) / 8),
-                                   0);
+  const u64 total_bits =
+      opts.payload == 0 ? 0
+                        : static_cast<u64>(opts.producers) * opts.per_producer;
+  std::vector<std::uint8_t> bitmap(
+      static_cast<std::size_t>((total_bits + 7) / 8), 0);
   std::vector<u64> counts(opts.producers, 0);
-  const u64 total =
-      static_cast<u64>(opts.producers) * opts.per_producer;
+  const u64 total = static_cast<u64>(opts.producers) * opts.per_producer;
   u64 received = 0;
   u64 duplicates = 0;
   u64 errors = 0;
@@ -455,8 +457,8 @@ int worker_consumer(const options &opts) {
     if (ok && opts.payload != 0) {
       mpmc_bench::message_header header;
       ok = mpmc_bench::read_message_header(
-          reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size(),
-          &header);
+          reinterpret_cast<const std::uint8_t *>(payload.data()),
+          payload.size(), &header);
       if (ok && opts.verify == "full") {
         ok = mpmc_bench::verify_message(
             reinterpret_cast<const std::uint8_t *>(payload.data()),
@@ -581,8 +583,8 @@ bool wait_children(std::vector<child_handle> *children, int timeout_ms,
   std::vector<bool> reaped(children->size(), false);
   std::size_t remaining = children->size();
   bool all_zero = true;
-  const u64 deadline = mpmc_bench::now_nanos() +
-                       static_cast<u64>(timeout_ms) * 1000000ull;
+  const u64 deadline =
+      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ull;
   while (remaining != 0) {
     for (std::size_t i = 0; i < children->size(); ++i) {
       if (reaped[i]) {
@@ -639,11 +641,11 @@ struct aggregate {
 aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   aggregate result;
   result.ok = true;
-  const u64 total_bits = opts.payload == 0
-                             ? 0
-                             : static_cast<u64>(opts.producers) * opts.per_producer;
-  std::vector<std::uint8_t> combined(static_cast<std::size_t>((total_bits + 7) / 8),
-                                     0);
+  const u64 total_bits =
+      opts.payload == 0 ? 0
+                        : static_cast<u64>(opts.producers) * opts.per_producer;
+  std::vector<std::uint8_t> combined(
+      static_cast<std::size_t>((total_bits + 7) / 8), 0);
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
     char path[1024];
@@ -754,9 +756,9 @@ run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
   result.messages = total;
 
   /* Fresh shared counters for this repetition. */
-  shared_state *state = static_cast<shared_state *>(mmap(
-      nullptr, sizeof(shared_state), PROT_READ | PROT_WRITE,
-      MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+  shared_state *state = static_cast<shared_state *>(
+      mmap(nullptr, sizeof(shared_state), PROT_READ | PROT_WRITE,
+           MAP_SHARED | MAP_ANONYMOUS, -1, 0));
   if (state == MAP_FAILED) {
     result.error = "mmap failed";
     return result;
@@ -948,10 +950,8 @@ int run_orchestrator(const options &input) {
       "max %.2f), %.3f GiB/s, failed %zu/%u\n",
       opts.producers, opts.consumers,
       static_cast<unsigned long long>(opts.payload), med / 1e6,
-      rates.empty() ? 0.0
-                    : *std::min_element(rates.begin(), rates.end()) / 1e6,
-      rates.empty() ? 0.0
-                    : *std::max_element(rates.begin(), rates.end()) / 1e6,
+      rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()) / 1e6,
+      rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()) / 1e6,
       med * static_cast<double>(opts.payload) / 1073741824.0, failures,
       opts.reps);
 
@@ -971,8 +971,9 @@ int run_orchestrator(const options &input) {
       std::fprintf(file, "  \"window\": %llu,\n",
                    static_cast<unsigned long long>(opts.window));
       std::fprintf(file, "  \"verify\": \"%s\",\n", opts.verify.c_str());
-      std::fprintf(file, "  \"host\": \"%s\",\n",
-                   mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
+      std::fprintf(
+          file, "  \"host\": \"%s\",\n",
+          mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
       std::fprintf(file, "  \"runs\": [\n");
       for (std::size_t i = 0; i < runs.size(); ++i) {
         const run_result &run = runs[i];
@@ -983,31 +984,29 @@ int run_orchestrator(const options &input) {
                      "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
                      "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
                      "\"%s\"}%s\n",
-                     i, run.warmup ? "true" : "false", run.ok ? "true" : "false",
-                     run.seconds, rate,
+                     i, run.warmup ? "true" : "false",
+                     run.ok ? "true" : "false", run.seconds, rate,
                      mpmc_bench::json_escape(run.error).c_str(),
                      i + 1 == runs.size() ? "" : ",");
       }
       std::fprintf(file, "  ],\n");
-      std::fprintf(file,
-                   "  \"summary\": {\"msg_per_s_median\": %.9g, "
-                   "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
-                   "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
-                   med,
-                   rates.empty() ? 0.0
-                                 : *std::min_element(rates.begin(), rates.end()),
-                   rates.empty() ? 0.0
-                                 : *std::max_element(rates.begin(), rates.end()),
-                   rates.size(),
-                   [&runs]() {
-                     std::size_t failed = 0;
-                     for (const run_result &run : runs) {
-                       if (!run.warmup && !run.ok) {
-                         ++failed;
-                       }
-                     }
-                     return failed;
-                   }());
+      std::fprintf(
+          file,
+          "  \"summary\": {\"msg_per_s_median\": %.9g, "
+          "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+          "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+          med,
+          rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()),
+          rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()),
+          rates.size(), [&runs]() {
+            std::size_t failed = 0;
+            for (const run_result &run : runs) {
+              if (!run.warmup && !run.ok) {
+                ++failed;
+              }
+            }
+            return failed;
+          }());
       std::fprintf(file, "}\n");
       std::fclose(file);
     }

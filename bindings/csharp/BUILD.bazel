@@ -23,16 +23,16 @@ _LIB_SRCS = glob(
 csharp_library(
     name = "Mpmc.Lean",
     srcs = _LIB_SRCS,
+    out = "Mpmc.Lean",
     allow_unsafe_blocks = True,
     generate_documentation_file = True,
     langversion = "15.0",
-    nullable = "enable",
     nowarn = [
         "CA2255",
         "CS1591",
         "IL3000",
     ],
-    out = "Mpmc.Lean",
+    nullable = "enable",
     target_frameworks = ["net11.0"],
     treat_warnings_as_errors = True,
     version = "0.3.0",
@@ -42,26 +42,27 @@ csharp_library(
 # and file set as production so the friend-assembly contract is unchanged.
 csharp_library(
     name = "Mpmc.Lean.Testing",
+    testonly = True,
     srcs = _LIB_SRCS,
+    out = "Mpmc.Lean",
     allow_unsafe_blocks = True,
     defines = ["MPMC_CSHARP_TESTING"],
     generate_documentation_file = True,
     langversion = "15.0",
-    nullable = "enable",
     nowarn = [
         "CA2255",
         "CS1591",
         "IL3000",
     ],
-    out = "Mpmc.Lean",
+    nullable = "enable",
     target_frameworks = ["net11.0"],
-    testonly = True,
     treat_warnings_as_errors = True,
     version = "0.3.0",
 )
 
 csharp_binary(
     name = "Mpmc.Lean.ProcessHarness",
+    testonly = True,
     srcs = glob(
         ["Mpmc.Lean.ProcessHarness/**/*.cs"],
         exclude = [
@@ -71,12 +72,12 @@ csharp_binary(
     ),
     nullable = "enable",
     target_frameworks = ["net11.0"],
-    testonly = True,
     deps = [":Mpmc.Lean.Testing"],
 )
 
 csharp_nunit_test(
     name = "Mpmc.Lean.Tests",
+    size = "medium",
     srcs = glob(
         ["Mpmc.Lean.Tests/**/*.cs"],
         exclude = [
@@ -86,21 +87,20 @@ csharp_nunit_test(
     ),
     allow_unsafe_blocks = True,
     data = [
-        "//bindings/c:mpmc_testing",
         ":Mpmc.Lean.ProcessHarness",
+        "//bindings/c:mpmc_testing",
     ],
     envs = {
         "MPMC_HARNESS_EXE": "$(rootpath :Mpmc.Lean.ProcessHarness)",
         "MPMC_LIBRARY_PATH": "$(rootpath //bindings/c:mpmc_testing)",
     },
     langversion = "15.0",
-    nullable = "enable",
     nowarn = [
         "CA2255",
         "CS1591",
         "IL3000",
     ],
-    size = "medium",
+    nullable = "enable",
     tags = ["no-sandbox"],
     target_frameworks = ["net11.0"],
     treat_warnings_as_errors = True,

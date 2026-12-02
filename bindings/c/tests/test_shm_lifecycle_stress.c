@@ -218,8 +218,7 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
    * remove must mark, not unlink. */
   if ((iteration % 3) == 0) {
     mpmc_shm_status remove_status = mpmc_shm_remove(name, &err);
-    CHECK(remove_status == MPMC_SHM_OK ||
-          remove_status == MPMC_SHM_NOT_FOUND);
+    CHECK(remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND);
   }
 
   /* The creator's last close races with the attachers' SH locks. */

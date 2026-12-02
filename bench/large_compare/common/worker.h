@@ -119,8 +119,8 @@ struct producer_fill_context {
       std::memset(destination, 0, static_cast<std::size_t>(length));
     }
     const std::uint64_t fill_started = now_ns();
-    ok = fill_payload(geo->kind, stream_id, header->offset, destination,
-                      length);
+    ok =
+        fill_payload(geo->kind, stream_id, header->offset, destination, length);
     const std::uint64_t fill_done = now_ns();
     if (config->track == "object") {
       hash = hash_update(hash, destination, length);
@@ -554,7 +554,8 @@ inline int run_worker(const worker_config &config, std::string &error) {
             ? run_producer_stream(*channel, control, config, warmup,
                                   config.warmup_stream_id, false, result, error)
             : run_consumer_stream(*channel, control, config, warmup,
-                                  config.warmup_stream_id, false, result, error);
+                                  config.warmup_stream_id, false, result,
+                                  error);
     if (!warmed) {
       control.set_error(config.producer, error);
       (void)channel->close();

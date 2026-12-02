@@ -39,13 +39,13 @@ void mpmc_shm_test_set_kernel_abi(mpmc_shm *channel, uint32_t value);
 /* Compute the internal POSIX shm name used for a public name.  `out` must
  * have room for the 40-byte internal name buffer. */
 mpmc_shm_status mpmc_shm_test_internal_name(const char *name, char *out,
-                                             size_t cap);
+                                            size_t cap);
 
 /* Copy the anchor sidecar directory and file names for inspection. */
 mpmc_shm_status mpmc_shm_test_sidecar_paths(const mpmc_shm *channel, char *dir,
-                                             size_t dir_cap, char *lock,
-                                             size_t lock_cap, char *live,
-                                             size_t live_cap);
+                                            size_t dir_cap, char *lock,
+                                            size_t lock_cap, char *live,
+                                            size_t live_cap);
 
 /*
  * Deterministic creator-crash injection.  A process arms a point, then calls
@@ -103,8 +103,7 @@ typedef struct mpmc_shm_test_layout {
   uint64_t total_bytes;
 } mpmc_shm_test_layout;
 
-mpmc_shm_status mpmc_shm_test_compute_layout(uint64_t slots,
-                                             uint64_t slot_size,
+mpmc_shm_status mpmc_shm_test_compute_layout(uint64_t slots, uint64_t slot_size,
                                              mpmc_shm_test_layout *out);
 
 /* Expose the production public-name validator for a source-level harness. */

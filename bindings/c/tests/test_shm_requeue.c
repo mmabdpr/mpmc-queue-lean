@@ -246,8 +246,7 @@ static void test_crash_after_requeue(void) {
     CHECK(waitpid(child, &status, 0) == child);
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) ==
-          MPMC_SHM_TEST_CRASH_EXIT_BASE +
-              MPMC_SHM_TEST_CRASH_AFTER_REQUEUE);
+          MPMC_SHM_TEST_CRASH_EXIT_BASE + MPMC_SHM_TEST_CRASH_AFTER_REQUEUE);
   }
 
   /* The second message was already queued; first must survive the owner's

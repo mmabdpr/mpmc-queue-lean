@@ -58,7 +58,8 @@ inline bool find_key(const std::string &json, const char *key,
       return false;
     }
     std::size_t before = position;
-    while (before > 0 && (json[before - 1] == ' ' || json[before - 1] == '\t')) {
+    while (before > 0 &&
+           (json[before - 1] == ' ' || json[before - 1] == '\t')) {
       --before;
     }
     if (before == 0 || json[before - 1] == '{' || json[before - 1] == ',') {
@@ -225,9 +226,9 @@ inline bool parse_info_line(const std::string &line, info_fields &out,
   return true;
 }
 
-inline bool parse_msg_line(const std::string &line,
-                           const std::string &subject, const std::string &sid,
-                           std::uint64_t &length, std::string &error) {
+inline bool parse_msg_line(const std::string &line, const std::string &subject,
+                           const std::string &sid, std::uint64_t &length,
+                           std::string &error) {
   std::size_t positions[3];
   std::size_t found = 0;
   for (std::size_t i = 0; i < line.size() && found < 3; ++i) {
@@ -334,9 +335,8 @@ inline int poll_ack(fd_guard &fd, socket_reader &reader,
       }
     }
     if (state.crlf_filled < sizeof(state.crlf)) {
-      const int tail = reader.read_exact_available(state.crlf,
-                                                   sizeof(state.crlf),
-                                                   state.crlf_filled, error);
+      const int tail = reader.read_exact_available(
+          state.crlf, sizeof(state.crlf), state.crlf_filled, error);
       if (tail != 1) {
         return tail;
       }
@@ -404,9 +404,8 @@ public:
     return true;
   }
 
-  int send(frame_header &header, std::uint64_t payload_len,
-           const fill_fn &fill, std::uint64_t deadline_ns,
-           std::string &error) override {
+  int send(frame_header &header, std::uint64_t payload_len, const fill_fn &fill,
+           std::uint64_t deadline_ns, std::string &error) override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -501,9 +500,8 @@ public:
         set_terminal(error);
         return -1;
       }
-      const int body = data_reader_.read_exact(frame_.data(),
-                                               static_cast<std::size_t>(length),
-                                               deadline_ns, error);
+      const int body = data_reader_.read_exact(
+          frame_.data(), static_cast<std::size_t>(length), deadline_ns, error);
       if (body == 0) {
         error = "NATS message body timed out";
         set_terminal(error);
@@ -590,12 +588,12 @@ public:
   }
 
   std::string config_json() const override {
-    return "{\"host\":\"" + json_escape(opts_.host) + "\",\"port\":" +
-           std::to_string(opts_.port) + ",\"subject\":\"" +
+    return "{\"host\":\"" + json_escape(opts_.host) +
+           "\",\"port\":" + std::to_string(opts_.port) + ",\"subject\":\"" +
            json_escape(opts_.subject) + "\",\"ack_subject\":\"" +
-           json_escape(opts_.ack_subject) + "\",\"max_payload\":" +
-           std::to_string(limits_.max_payload) + ",\"max_pending\":" +
-           std::to_string(limits_.max_pending) +
+           json_escape(opts_.ack_subject) +
+           "\",\"max_payload\":" + std::to_string(limits_.max_payload) +
+           ",\"max_pending\":" + std::to_string(limits_.max_pending) +
            ",\"max_pending_advertised\":" +
            (limits_.has_max_pending ? "true" : "false") +
            ",\"max_control_line\":" + std::to_string(max_control_line()) +
@@ -605,8 +603,7 @@ public:
            "\",\"server_id\":\"" + json_escape(limits_.server_id) +
            "\",\"auth_required\":" +
            (limits_.auth_required ? "true" : "false") +
-           ",\"tls_required\":" +
-           (limits_.tls_required ? "true" : "false") +
+           ",\"tls_required\":" + (limits_.tls_required ? "true" : "false") +
            ",\"tcp_nodelay\":" +
            (data_tuning_.tcp_nodelay && ack_tuning_.tcp_nodelay ? "true"
                                                                 : "false") +
@@ -762,8 +759,7 @@ private:
       return true;
     }
     if (framed > limits_.max_pending ||
-        static_cast<std::uint64_t>(prefix) + 2 >
-            limits_.max_pending - framed) {
+        static_cast<std::uint64_t>(prefix) + 2 > limits_.max_pending - framed) {
       error = "NATS message exceeds the advertised max_pending";
       return false;
     }
@@ -772,8 +768,7 @@ private:
 
   bool check_open_limits(std::string &error) const {
     const std::uint64_t framed = opts_.chunk + kHeaderBytes;
-    if (limits_.max_payload == 0 ||
-        framed > limits_.max_payload) {
+    if (limits_.max_payload == 0 || framed > limits_.max_payload) {
       error = "chunk + 64 exceeds the NATS max_payload of " +
               std::to_string(limits_.max_payload);
       return false;

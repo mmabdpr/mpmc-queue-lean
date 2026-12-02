@@ -69,13 +69,13 @@ cc_binary(
 # with the test hooks compiled in.  It is never installed or packaged.
 cc_binary(
     name = "mpmc_testing",
+    testonly = True,
     srcs = _SRCS + _HDRS,
     copts = COPTS,
     defines = ["MPMC_SHM_TESTING=1"],
     includes = ["include"],
     linkopts = LINKOPTS,
     linkshared = True,
-    testonly = True,
     deps = ["//bindings/c/test_support:hooks"],
 )
 
@@ -83,19 +83,20 @@ cc_binary(
 # production mpmc_shm.o.
 cc_library(
     name = "shm_testing_core",
+    testonly = True,
     srcs = ["src/mpmc_shm.c"],
     hdrs = _HDRS,
     copts = COPTS,
     defines = ["MPMC_SHM_TESTING=1"],
     includes = ["include"],
     linkopts = LINKOPTS,
-    testonly = True,
     deps = ["//bindings/c/test_support:hooks"],
 )
 
 # Real translation units with the LSE target and the fail-closed seam.
 cc_library(
     name = "mpmc_lse_gate",
+    testonly = True,
     srcs = _SRCS,
     hdrs = _HDRS,
     copts = COPTS + LSE_COPTS,
@@ -103,5 +104,4 @@ cc_library(
     includes = ["include"],
     linkopts = LINKOPTS,
     target_compatible_with = ["@platforms//cpu:arm64"],
-    testonly = True,
 )

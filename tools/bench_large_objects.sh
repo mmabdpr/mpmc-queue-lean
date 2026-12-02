@@ -33,14 +33,14 @@ if [[ "${LARGE:-0}" == "1" ]]; then
 fi
 
 printf 'bytes\tchunk\tslots\treps\twarmup\tapi\tverify\tkind\tmedian_gib_s\tmin_gib_s\tmax_gib_s\tp50_ns\tp95_ns\tp99_ns\tlatency_samples\tpeak_rss_bytes\n' \
-  > "$out/summary.tsv"
+  >"$out/summary.tsv"
 {
   date -u
   printf 'git=%s\n' "$(git rev-parse HEAD 2>/dev/null || echo unknown)"
   uname -a
   printf 'sizes=%s\nchunks=%s\nreps=%s\nwarmup=%s\nslots=%s\nkind=%s\napi=%s\nverify=%s\n' \
     "$sizes" "$chunks" "$reps" "$warmup" "$slots" "$kind" "$api" "$verify"
-} > "$out/manifest.txt"
+} >"$out/manifest.txt"
 
 run_one() {
   local bytes="$1" chunk="$2"

@@ -134,8 +134,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.track = value;
     } else if (take_value(argc, argv, i, value, "--reps", error)) {
       bool ok = false;
-      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
-                                                                ok);
+      const std::uint64_t parsed =
+          large_compare::parse_u64_arg(value.c_str(), ok);
       if (!ok || parsed > UINT32_MAX) {
         error = "invalid --reps";
         return false;
@@ -143,8 +143,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.reps = static_cast<std::uint32_t>(parsed);
     } else if (take_value(argc, argv, i, value, "--warmup", error)) {
       bool ok = false;
-      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
-                                                                ok);
+      const std::uint64_t parsed =
+          large_compare::parse_u64_arg(value.c_str(), ok);
       if (!ok || parsed > UINT32_MAX) {
         error = "invalid --warmup";
         return false;
@@ -175,8 +175,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.prezero = true;
     } else if (take_value(argc, argv, i, value, "--rep-index", error)) {
       bool ok = false;
-      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
-                                                                ok);
+      const std::uint64_t parsed =
+          large_compare::parse_u64_arg(value.c_str(), ok);
       if (!ok || parsed > UINT32_MAX) {
         error = "invalid --rep-index";
         return false;
@@ -193,8 +193,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.barrier_file = value;
     } else if (take_value(argc, argv, i, value, "--stream-index", error)) {
       bool ok = false;
-      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
-                                                                ok);
+      const std::uint64_t parsed =
+          large_compare::parse_u64_arg(value.c_str(), ok);
       if (!ok || parsed > UINT32_MAX) {
         error = "invalid --stream-index";
         return false;
@@ -202,8 +202,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.stream_index = static_cast<std::uint32_t>(parsed);
     } else if (take_value(argc, argv, i, value, "--stream-count", error)) {
       bool ok = false;
-      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
-                                                                ok);
+      const std::uint64_t parsed =
+          large_compare::parse_u64_arg(value.c_str(), ok);
       if (!ok || parsed > UINT32_MAX) {
         error = "invalid --stream-count";
         return false;
@@ -225,8 +225,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.nats_host = value;
     } else if (take_value(argc, argv, i, value, "--nats-port", error)) {
       bool ok = false;
-      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
-                                                                ok);
+      const std::uint64_t parsed =
+          large_compare::parse_u64_arg(value.c_str(), ok);
       if (!ok || parsed > 65535) {
         error = "invalid --nats-port";
         return false;
@@ -245,8 +245,8 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.iceoryx_binary = value;
     } else if (take_value(argc, argv, i, value, "--server-pid", error)) {
       bool ok = false;
-      const std::uint64_t parsed = large_compare::parse_u64_arg(value.c_str(),
-                                                                ok);
+      const std::uint64_t parsed =
+          large_compare::parse_u64_arg(value.c_str(), ok);
       if (!ok || parsed > INT_MAX) {
         error = "invalid --server-pid";
         return false;
@@ -359,8 +359,8 @@ int barrier_child_main(const std::string &path, std::uint32_t count,
     report.marked = barrier.mark_ready(index, error) ? 1 : 0;
   }
   if (report.opened != 0 && report.marked != 0) {
-    const std::uint64_t deadline = large_compare::now_ns() +
-                                   wait_ms * UINT64_C(1000000);
+    const std::uint64_t deadline =
+        large_compare::now_ns() + wait_ms * UINT64_C(1000000);
     report.go = barrier.wait_go(deadline, error) ? 1 : 0;
     report.observed_ns = large_compare::now_ns();
     report.aborted = error.find("aborted") != std::string::npos ? 1 : 0;
@@ -411,8 +411,8 @@ bool barrier_happy_case() {
   }
 
   bool ok = true;
-  const bool ready = admin.wait_ready(
-      large_compare::now_ns() + UINT64_C(5000000000), error);
+  const bool ready =
+      admin.wait_ready(large_compare::now_ns() + UINT64_C(5000000000), error);
   const std::uint64_t go_store = large_compare::now_ns();
   if (ready) {
     admin.release_go();
@@ -435,11 +435,11 @@ bool barrier_happy_case() {
       ok = false;
       barrier_failure("child", "child exited before reporting success");
     }
-    if (ready && (report.index != index || report.opened == 0 ||
-                  report.marked == 0 || report.go == 0 ||
-                  report.ready_ns == 0 || report.ready_ns > go_store ||
-                  report.observed_ns < go_store || report.aborted != 0 ||
-                  report.timed_out != 0)) {
+    if (ready &&
+        (report.index != index || report.opened == 0 || report.marked == 0 ||
+         report.go == 0 || report.ready_ns == 0 || report.ready_ns > go_store ||
+         report.observed_ns < go_store || report.aborted != 0 ||
+         report.timed_out != 0)) {
       ok = false;
       barrier_failure("child", "child did not start after go");
     }
@@ -481,8 +481,8 @@ bool barrier_abort_case() {
     read_fds[index] = fds[0];
   }
 
-  bool ok = admin.wait_ready(
-      large_compare::now_ns() + UINT64_C(5000000000), error);
+  bool ok =
+      admin.wait_ready(large_compare::now_ns() + UINT64_C(5000000000), error);
   if (!ok) {
     barrier_failure("ready abort", error);
   }
@@ -534,8 +534,8 @@ bool barrier_timeout_case() {
     return false;
   }
   ::close(fds[1]);
-  bool ok = admin.wait_ready(
-      large_compare::now_ns() + UINT64_C(5000000000), error);
+  bool ok =
+      admin.wait_ready(large_compare::now_ns() + UINT64_C(5000000000), error);
   if (!ok) {
     barrier_failure("ready timeout", error);
   }
@@ -598,7 +598,6 @@ bool barrier_validation_case() {
   std::filesystem::remove(path, ignored);
   return ok;
 }
-
 
 bool barrier_single_use_case() {
   const std::string path = smoke_path("barrier-single-use");
@@ -685,7 +684,6 @@ bool run_barrier_smoke() {
   return ok;
 }
 
-
 bool run_stream_smoke(const std::string &self_path) {
   const std::uint32_t streams = 4;
   const std::uint64_t seed = UINT64_C(0x4f3c2b1a09d8e7f6);
@@ -735,8 +733,8 @@ bool run_stream_smoke(const std::string &self_path) {
   }
 
   bool ok = true;
-  const bool ready = admin.wait_ready(
-      large_compare::now_ns() + UINT64_C(15000000000), error);
+  const bool ready =
+      admin.wait_ready(large_compare::now_ns() + UINT64_C(15000000000), error);
   const std::uint64_t go_store = large_compare::now_ns();
   if (ready) {
     admin.release_go();
@@ -797,11 +795,11 @@ bool run_stream_smoke(const std::string &self_path) {
     const std::uint64_t slots = large_compare::json_number_field(row, "slots");
     const std::uint64_t pool_slots =
         large_compare::json_number_field(row, "pool_slots");
-    if (status != "pass" || stream_id != expected_id ||
-        stream_index != index || stream_count != streams ||
-        started_ns < go_store || finished_ns < started_ns ||
-        completion_ns == 0 || first_touch != "warmup-fill-2x-ring-slots" ||
-        slots != 2 || pool_slots != 2) {
+    if (status != "pass" || stream_id != expected_id || stream_index != index ||
+        stream_count != streams || started_ns < go_store ||
+        finished_ns < started_ns || completion_ns == 0 ||
+        first_touch != "warmup-fill-2x-ring-slots" || slots != 2 ||
+        pool_slots != 2) {
       ok = false;
       std::fprintf(stderr,
                    "large_compare stream-smoke: stream %u row mismatch\n",
@@ -874,9 +872,8 @@ int main(int argc, char **argv) {
       }
     }
     if (path.empty() || count == 0 || (op != "go" && op != "abort")) {
-      std::fprintf(stderr,
-                   "large_compare barrier: --file, --count, and "
-                   "--op go|abort are required\n");
+      std::fprintf(stderr, "large_compare barrier: --file, --count, and "
+                           "--op go|abort are required\n");
       return 2;
     }
     large_compare::external_barrier barrier;
