@@ -14,6 +14,12 @@ trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$bin"
 
+node_major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+if [ "$node_major" -lt 22 ]; then
+  echo "install_tools: Node 22 or newer is required for markdownlint-cli2" >&2
+  exit 1
+fi
+
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)
     platform=linux-x86_64

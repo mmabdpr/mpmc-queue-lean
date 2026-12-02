@@ -34,6 +34,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Pin Node for Markdown tooling
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
       - name: Install Python venv support
         run: |
           sudo apt-get update

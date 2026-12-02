@@ -14,7 +14,8 @@ tools/clang_tidy.sh
 ```
 
 `install_tools.sh` installs the pinned tools into `.quality-tools/` and verifies
-each release download against its SHA-256. `quality.sh` checks shell, Actions,
+each release download against its SHA-256. It requires Node 22 or newer for the
+Markdown toolchain. `quality.sh` checks shell, Actions,
 YAML, Starlark, Markdown, text, Python, TOML, CMake, JSON, and MSBuild XML.
 The two C/C++ scripts use the installed `clang-format` and `clang-tidy`; set
 `CLANG_FORMAT` or `CLANG_TIDY` to select a different binary.
