@@ -43,7 +43,8 @@ squashed before integration.
 ## Reviews
 
 - For consequential changes, use independent read-only review before
-  integration.
+  integration. When available, also ask stronger/more capable models at high
+  reasoning effort to review the full change.
 - Address all material findings and rerun the relevant reviews/tests on the
   final development branch head.
 - Do not push review-only or fixup commits to `main` after integration; open a
