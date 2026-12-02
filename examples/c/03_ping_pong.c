@@ -52,6 +52,24 @@
 #define SLOT_SIZE UINT64_C(64)
 #define WAIT_MS UINT64_C(3000)
 
+/* `strerror` returns a pointer into a process-global buffer, so concurrent
+ * diagnostic paths can overwrite each other's text.  `strerror_r` fills the
+ * caller's buffer; glibc returns char* under _GNU_SOURCE and int otherwise. */
+static const char *error_text(int error, char *buffer, size_t size) {
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+  const char *text = strerror_r(error, buffer, size);
+  if (text != buffer) {
+    (void)snprintf(buffer, size, "%s", text);
+  }
+  return buffer;
+#else
+  if (strerror_r(error, buffer, size) != 0) {
+    (void)snprintf(buffer, size, "errno %d", error);
+  }
+  return buffer;
+#endif
+}
+
 enum { KIND_PING = 1, KIND_PONG = 2 };
 
 typedef struct wire_message {
@@ -281,7 +299,9 @@ int main(void) {
 
   pid_t pid = fork();
   if (pid < 0) {
-    fprintf(stderr, "03_ping_pong: fork failed: %s\n", strerror(errno));
+    char error[128];
+    fprintf(stderr, "03_ping_pong: fork failed: %s\n",
+            error_text(errno, error, sizeof(error)));
     mpmc_shm_close(replies);
     mpmc_shm_close(requests);
     (void)mpmc_shm_remove(request_name, NULL);
@@ -337,7 +357,9 @@ int main(void) {
     waited = waitpid(pid, &child_status, 0);
   } while (waited < 0 && errno == EINTR);
   if (waited != pid) {
-    fprintf(stderr, "03_ping_pong: waitpid failed: %s\n", strerror(errno));
+    char error[128];
+    fprintf(stderr, "03_ping_pong: waitpid failed: %s\n",
+            error_text(errno, error, sizeof(error)));
     rc = 1;
   } else if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
     fprintf(stderr, "pingpong parent: child exited with status %d\n",

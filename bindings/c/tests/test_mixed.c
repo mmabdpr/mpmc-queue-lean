@@ -145,7 +145,9 @@ int main(int argc, char **argv) {
     args[i].consumed = &consumed;
     if (pthread_create(&workers[i], NULL, worker_main, &args[i]) != 0) {
       fprintf(stderr, "mixed: pthread_create failed\n");
-      exit(1);
+      /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
+       * state while the already-started workers are still running. */
+      _Exit(1);
     }
   }
 

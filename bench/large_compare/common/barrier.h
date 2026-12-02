@@ -104,15 +104,13 @@ public:
     }
     const int fd = ::open(path.c_str(), O_RDWR, 0);
     if (fd < 0) {
-      error =
-          std::string("open external barrier failed: ") + std::strerror(errno);
+      error = std::string("open external barrier failed: ") + error_text(errno);
       return false;
     }
     struct stat info;
     bool ok = true;
     if (::fstat(fd, &info) != 0) {
-      error =
-          std::string("stat external barrier failed: ") + std::strerror(errno);
+      error = std::string("stat external barrier failed: ") + error_text(errno);
       ok = false;
     } else if (info.st_size < static_cast<off_t>(kBarrierHeaderBytes)) {
       error = "external barrier file is too small";
@@ -123,8 +121,8 @@ public:
       base = ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
                     fd, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap external barrier failed: ") +
-                std::strerror(errno);
+        error =
+            std::string("mmap external barrier failed: ") + error_text(errno);
         ok = false;
         base = nullptr;
       }
@@ -350,14 +348,14 @@ public:
     }
     const int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0) {
-      error = std::string("create external barrier failed: ") +
-              std::strerror(errno);
+      error =
+          std::string("create external barrier failed: ") + error_text(errno);
       return false;
     }
     bool ok = true;
     if (::ftruncate(fd, static_cast<off_t>(kBarrierBytes)) != 0) {
-      error = std::string("truncate external barrier failed: ") +
-              std::strerror(errno);
+      error =
+          std::string("truncate external barrier failed: ") + error_text(errno);
       ok = false;
     }
     void *base = nullptr;
@@ -365,8 +363,8 @@ public:
       base = ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
                     fd, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap external barrier failed: ") +
-                std::strerror(errno);
+        error =
+            std::string("mmap external barrier failed: ") + error_text(errno);
         ok = false;
         base = nullptr;
       }

@@ -133,7 +133,9 @@ __attribute__((format(printf, 1, 2))) void die(const char *format, ...) {
   std::vfprintf(stderr, format, args);
   std::fprintf(stderr, "\n");
   va_end(args);
-  std::exit(2);
+  /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio state
+   * while the orchestrator's forked workers may still be running. */
+  std::_Exit(2);
 }
 
 bool parse_u64(const char *text, u64 *out) {
@@ -489,7 +491,7 @@ int worker_consumer(const options &opts) {
     FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
     if (file == nullptr) {
       std::fprintf(stderr, "shm_bench: cannot write bitmap %s: %s\n",
-                   opts.bitmap.c_str(), std::strerror(errno));
+                   opts.bitmap.c_str(), mpmc_bench::error_text(errno).c_str());
       mpmc_shm_close(channel);
       return 6;
     }
@@ -601,7 +603,7 @@ int worker_ping(const options &opts) {
     FILE *file = std::fopen(opts.result.c_str(), "wb");
     if (file == nullptr) {
       std::fprintf(stderr, "shm_bench: cannot write result %s: %s\n",
-                   opts.result.c_str(), std::strerror(errno));
+                   opts.result.c_str(), mpmc_bench::error_text(errno).c_str());
       failed = true;
     } else {
       std::fprintf(file, "ok 1\n");
@@ -721,7 +723,7 @@ child_handle spawn_worker(const std::string &self,
   int ready_pipe[2] = {-1, -1};
   int start_pipe[2] = {-1, -1};
   if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
-    die("pipe failed: %s", std::strerror(errno));
+    die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   set_cloexec(ready_pipe[0]);
   set_cloexec(ready_pipe[1]);
@@ -743,7 +745,7 @@ child_handle spawn_worker(const std::string &self,
 
   const pid_t pid = fork();
   if (pid < 0) {
-    die("fork failed: %s", std::strerror(errno));
+    die("fork failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   if (pid == 0) {
     /* Keep only the ready write end and the start read end, remapped to 3
@@ -790,7 +792,7 @@ bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
         continue;
       }
       std::fprintf(stderr, "shm_bench: poll fd %d failed: %s\n", fd,
-                   std::strerror(errno));
+                   mpmc_bench::error_text(errno).c_str());
       return false;
     }
     if (ready == 0) {
@@ -804,7 +806,8 @@ bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
     if (got != 1) {
       std::fprintf(
           stderr, "shm_bench: ready read fd %d got %zd revents 0x%x errno %s\n",
-          fd, got, static_cast<unsigned>(poller.revents), std::strerror(errno));
+          fd, got, static_cast<unsigned>(poller.revents),
+          mpmc_bench::error_text(errno).c_str());
       return false;
     }
     return true;
@@ -1297,7 +1300,7 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
   FILE *file = std::fopen(opts.json.c_str(), "wb");
   if (file == nullptr) {
     std::fprintf(stderr, "shm_bench: cannot write %s: %s\n", opts.json.c_str(),
-                 std::strerror(errno));
+                 mpmc_bench::error_text(errno).c_str());
     return;
   }
   const u64 process_count =
@@ -1424,7 +1427,7 @@ options default_options() {
   return opts;
 }
 
-void parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
+bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
   *orchestrator = true;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
@@ -1526,11 +1529,13 @@ void parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
           "  --work-dir DIR --json FILE --label NAME\n"
           "worker flags: --role --channel --ack-channel --bitmap --result\n"
           "              --index --quota --per-producer --core-base\n");
-      std::exit(0);
+      /* Help is terminal: `main` returns before starting a benchmark. */
+      return false;
     } else {
       die("unknown argument: %s", argument.c_str());
     }
   }
+  return true;
 }
 
 int run_orchestrator(const options &input_opts) {
@@ -1712,7 +1717,9 @@ int run_worker(const options &input_opts) {
 int main(int argc, char **argv) {
   options opts = default_options();
   bool orchestrator = true;
-  parse_arguments(argc, argv, &opts, &orchestrator);
+  if (!parse_arguments(argc, argv, &opts, &orchestrator)) {
+    return 0;
+  }
   if (!orchestrator) {
     return run_worker(opts);
   }

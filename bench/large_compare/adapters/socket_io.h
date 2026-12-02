@@ -85,14 +85,14 @@ inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
   out.rcvbuf_requested = rcvbuf;
   if (sndbuf > 0 &&
       ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) != 0) {
-    out.error = std::string("SO_SNDBUF: ") + std::strerror(errno);
+    out.error = std::string("SO_SNDBUF: ") + error_text(errno);
   }
   if (rcvbuf > 0 &&
       ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) != 0) {
     if (!out.error.empty()) {
       out.error += "; ";
     }
-    out.error += std::string("SO_RCVBUF: ") + std::strerror(errno);
+    out.error += std::string("SO_RCVBUF: ") + error_text(errno);
   }
   int value = 0;
   socklen_t length = sizeof(value);
@@ -112,13 +112,13 @@ inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
 inline bool enable_tcp_nodelay(int fd, socket_tuning &out, std::string &error) {
   int one = 1;
   if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
-    error = std::string("setsockopt TCP_NODELAY: ") + std::strerror(errno);
+    error = std::string("setsockopt TCP_NODELAY: ") + error_text(errno);
     return false;
   }
   int observed = 0;
   socklen_t length = sizeof(observed);
   if (::getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &observed, &length) != 0) {
-    error = std::string("getsockopt TCP_NODELAY: ") + std::strerror(errno);
+    error = std::string("getsockopt TCP_NODELAY: ") + error_text(errno);
     return false;
   }
   if (observed == 0) {
@@ -183,7 +183,7 @@ inline bool write_all(int fd, const void *data, std::size_t length,
       error = ready == 0 ? "socket write timed out" : "socket write failed";
       return false;
     }
-    error = std::string("socket write: ") + std::strerror(errno);
+    error = std::string("socket write: ") + error_text(errno);
     return false;
   }
   return true;
@@ -218,7 +218,7 @@ inline bool writev_all(int fd, struct iovec *vectors, int count,
       error = ready == 0 ? "socket write timed out" : "socket write failed";
       return false;
     }
-    error = std::string("socket writev: ") + std::strerror(errno);
+    error = std::string("socket writev: ") + error_text(errno);
     return false;
   }
   return true;
@@ -234,11 +234,11 @@ inline bool finish_connect(int fd, std::uint64_t deadline_ns,
   int code = 0;
   socklen_t length = sizeof(code);
   if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &length) != 0) {
-    error = std::string("getsockopt: ") + std::strerror(errno);
+    error = std::string("getsockopt: ") + error_text(errno);
     return false;
   }
   if (code != 0) {
-    error = std::string("connect: ") + std::strerror(code);
+    error = std::string("connect: ") + error_text(code);
     return false;
   }
   return true;
@@ -247,7 +247,7 @@ inline bool finish_connect(int fd, std::uint64_t deadline_ns,
 inline int connect_unix(const std::string &path, std::string &error) {
   const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) {
-    error = std::string("socket: ") + std::strerror(errno);
+    error = std::string("socket: ") + error_text(errno);
     return -1;
   }
   if (!set_nonblocking(fd)) {
@@ -268,7 +268,7 @@ inline int connect_unix(const std::string &path, std::string &error) {
       fd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address));
   if (result != 0) {
     if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
-      error = "connect " + path + ": " + std::strerror(errno);
+      error = "connect " + path + ": " + error_text(errno);
       ::close(fd);
       return -1;
     }
@@ -416,7 +416,7 @@ public:
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
         return 0;
       }
-      error = std::string("socket read: ") + std::strerror(errno);
+      error = std::string("socket read: ") + error_text(errno);
       return -1;
     }
   }
@@ -454,7 +454,7 @@ public:
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
       return 0;
     }
-    error = std::string("socket read: ") + std::strerror(errno);
+    error = std::string("socket read: ") + error_text(errno);
     return -1;
   }
 
@@ -545,7 +545,7 @@ private:
         }
         return ready;
       }
-      error = std::string("socket read: ") + std::strerror(errno);
+      error = std::string("socket read: ") + error_text(errno);
       return -1;
     }
   }

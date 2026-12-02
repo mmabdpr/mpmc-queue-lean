@@ -63,9 +63,11 @@ The clang-tidy root profile enables `clang-diagnostic` and every check in the
 clean enough to adopt. `WarningsAsErrors` is `*`, and the header filter covers
 first-party headers.
 
-The root profile keeps the whole `concurrency` family; the child profile
-removes only `concurrency-mt-unsafe` for its single-threaded fixtures and
-demos, where `getenv` is test setup before any worker exists.
+The root and child profiles keep the whole `concurrency` family, so
+thread-safety checks run on test, benchmark, example, and installed-consumer
+sources as well. Any `concurrency-mt-unsafe` suppression is line-local: the
+environment is read before any worker starts, and the descriptor census uses a
+private `DIR` stream that no other thread shares.
 The test-only anchor seam compiled into
 `bindings/c/src/mpmc_shm.c` under `MPMC_SHM_TESTING` carries a line-local
 `concurrency-mt-unsafe` NOLINT because tests fix that environment before any
@@ -130,9 +132,6 @@ The child profile additionally disables:
 - `cert-err33-c`: harnesses intentionally ignore `snprintf` and diagnostic I/O
   returns.
 - `cert-err34-c`: fixed benchmark and trace grammars use checked `sscanf`.
-- `concurrency-mt-unsafe`: the child profile's test, benchmark, example, and
-  installed-consumer fixtures are single-threaded, and `getenv` runs once as
-  test setup before any worker exists.
 - `misc-const-correctness`: mechanical `const` insertion would churn the C
   fixtures.
 - `misc-unused-parameters`: callbacks and test seams must keep their fixed
@@ -140,6 +139,15 @@ The child profile additionally disables:
 - `misc-use-*` (`misc-use-anonymous-namespace` on LLVM 18,
   `misc-use-internal-linkage` later): test and ABI helpers keep external
   linkage where a caller needs them.
+
+The child profile does not disable thread-safety checks. The shm lifecycle
+stress test reads its iteration count from the environment before forking its
+attachers, and its descriptor census scans a private `DIR` stream with no peer
+thread; the large-compare smoke setup reads `TEST_TMPDIR` before any worker or
+supervisor process. Those sites carry line-local `concurrency-mt-unsafe`
+NOLINT comments stating that ordering. Fatal benchmark and test paths use
+`_Exit` rather than `exit`, which is not thread-safe while peer threads are
+running.
 
 Newer clang-tidy releases also register the taint checks
 (`clang-analyzer-optin.taint.TaintedAlloc` and `TaintedDiv`) and

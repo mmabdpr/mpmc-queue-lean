@@ -46,6 +46,24 @@
 #define TOTAL_ITEMS (PRODUCERS * ITEMS_PER_PRODUCER)
 #define CAPACITY UINT64_C(256)
 
+/* `strerror` returns a pointer into a process-global buffer, so concurrent
+ * diagnostic paths can overwrite each other's text.  `strerror_r` fills the
+ * caller's buffer; glibc returns char* under _GNU_SOURCE and int otherwise. */
+static const char *error_text(int error, char *buffer, size_t size) {
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+  const char *text = strerror_r(error, buffer, size);
+  if (text != buffer) {
+    (void)snprintf(buffer, size, "%s", text);
+  }
+  return buffer;
+#else
+  if (strerror_r(error, buffer, size) != 0) {
+    (void)snprintf(buffer, size, "errno %d", error);
+  }
+  return buffer;
+#endif
+}
+
 typedef struct shared_state {
   mpmc_queue *queue;
   atomic_uint remaining; /* jobs not yet claimed */
@@ -151,8 +169,9 @@ int main(void) {
     int err =
         pthread_create(&consumers[i], NULL, consumer_main, &consumer_args[i]);
     if (err != 0) {
+      char error[128];
       fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n", i,
-              strerror(err));
+              error_text(err, error, sizeof(error)));
       rc = 1;
       break;
     }
@@ -165,8 +184,9 @@ int main(void) {
       int err =
           pthread_create(&producers[i], NULL, producer_main, &producer_args[i]);
       if (err != 0) {
+        char error[128];
         fprintf(stderr, "02_worker_pool: producer %u: pthread_create: %s\n", i,
-                strerror(err));
+                error_text(err, error, sizeof(error)));
         rc = 1;
         break;
       }

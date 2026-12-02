@@ -170,7 +170,9 @@ int main(int argc, char **argv) {
       if (end == value.c_str() || *end != '\0') {
         std::fprintf(stderr, "kernel_bench: bad value for %s\n",
                      argument.c_str());
-        std::exit(2);
+        /* `_Exit` keeps the fatal path free of `exit`'s process-global
+         * cleanup; stderr is unbuffered. */
+        std::_Exit(2);
       }
       return static_cast<u64>(parsed);
     };
@@ -253,7 +255,7 @@ int main(int argc, char **argv) {
     FILE *file = std::fopen(opts.json.c_str(), "wb");
     if (file == nullptr) {
       std::fprintf(stderr, "kernel_bench: cannot write %s: %s\n",
-                   opts.json.c_str(), std::strerror(errno));
+                   opts.json.c_str(), mpmc_bench::error_text(errno).c_str());
       return 1;
     } else {
       std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
@@ -316,7 +318,8 @@ int main(int argc, char **argv) {
       }
       if (artifact_error != 0) {
         std::fprintf(stderr, "kernel_bench: failed to write %s: %s\n",
-                     opts.json.c_str(), std::strerror(artifact_error));
+                     opts.json.c_str(),
+                     mpmc_bench::error_text(artifact_error).c_str());
         return 1;
       }
     }

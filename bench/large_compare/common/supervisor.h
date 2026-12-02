@@ -453,7 +453,7 @@ public:
   bool spawn(const std::string &self_path, int index, std::string &error) {
     const pid_t pid = ::fork();
     if (pid < 0) {
-      error = std::string("fork failed: ") + std::strerror(errno);
+      error = std::string("fork failed: ") + error_text(errno);
       return false;
     }
     if (pid == 0) {
@@ -558,7 +558,7 @@ public:
           result = ::wait4(pids[i], &status[i], 0, &info);
         } while (result < 0 && errno == EINTR);
         if (result < 0 && errno != ECHILD) {
-          wait_error_ = std::string("wait4 failed: ") + std::strerror(errno);
+          wait_error_ = std::string("wait4 failed: ") + error_text(errno);
         } else {
           usage[i] = info;
         }

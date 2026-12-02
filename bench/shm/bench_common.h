@@ -31,6 +31,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <system_error>
 #include <sys/types.h>
 #include <vector>
 
@@ -48,6 +49,16 @@
 #endif
 
 namespace mpmc_bench {
+
+/*
+ * `std::strerror` returns a pointer into a process-global buffer, so
+ * concurrent error paths can overwrite each other's text.  Format through
+ * `std::error_code`, whose POSIX implementation copies into a fresh string
+ * with `strerror_r`.
+ */
+inline std::string error_text(int error) {
+  return std::error_code(error, std::generic_category()).message();
+}
 
 /* ------------------------------------------------------------------ */
 /* Clock.  CLOCK_MONOTONIC is the only clock used for measurement.     */

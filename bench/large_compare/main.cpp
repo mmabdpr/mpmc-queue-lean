@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits.h>
+#include <pthread.h>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -106,7 +107,8 @@ bool take_value(int argc, char **argv, int &index, std::string &value,
 }
 
 bool parse_run(int argc, char **argv, large_compare::run_config &config,
-               std::string &error) {
+               bool &help, std::string &error) {
+  help = false;
   for (int i = 2; i < argc; ++i) {
     std::string value;
     if (take_value(argc, argv, i, value, "--adapter", error)) {
@@ -254,7 +256,9 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
       config.server_pid = static_cast<pid_t>(parsed);
     } else if (std::strcmp(argv[i], "--help") == 0) {
       usage();
-      std::exit(0);
+      /* Help is terminal: `main` returns before starting a run. */
+      help = true;
+      return false;
     } else {
       error = std::string("unknown argument: ") + argv[i];
       return false;
@@ -267,6 +271,9 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
  * path never creates or unlinks a barrier file; the Python runner owns that
  * file's lifecycle. The smoke commands remove only their own temp paths. */
 std::string smoke_directory() {
+  /* Smoke commands run in the parent before any worker or supervisor fork;
+   * Bazel fixes TEST_TMPDIR for the whole test process. */
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread or fork
   const char *temp = std::getenv("TEST_TMPDIR");
   if (temp != nullptr && temp[0] != '\0') {
     return std::string(temp);
@@ -393,7 +400,7 @@ bool barrier_happy_case() {
   for (std::uint32_t index = 0; index < count; ++index) {
     int fds[2];
     if (::pipe(fds) != 0) {
-      barrier_failure("pipe", std::strerror(errno));
+      barrier_failure("pipe", large_compare::error_text(errno));
       return false;
     }
     const pid_t pid = ::fork();
@@ -402,7 +409,7 @@ bool barrier_happy_case() {
       ::_exit(barrier_child_main(path, count, index, 5000, fds[1]));
     }
     if (pid < 0) {
-      barrier_failure("fork", std::strerror(errno));
+      barrier_failure("fork", large_compare::error_text(errno));
       return false;
     }
     ::close(fds[1]);
@@ -464,7 +471,7 @@ bool barrier_abort_case() {
   for (std::uint32_t index = 0; index < count; ++index) {
     int fds[2];
     if (::pipe(fds) != 0) {
-      barrier_failure("pipe abort", std::strerror(errno));
+      barrier_failure("pipe abort", large_compare::error_text(errno));
       return false;
     }
     const pid_t pid = ::fork();
@@ -473,7 +480,7 @@ bool barrier_abort_case() {
       ::_exit(barrier_child_main(path, count, index, 5000, fds[1]));
     }
     if (pid < 0) {
-      barrier_failure("fork abort", std::strerror(errno));
+      barrier_failure("fork abort", large_compare::error_text(errno));
       return false;
     }
     ::close(fds[1]);
@@ -521,7 +528,7 @@ bool barrier_timeout_case() {
   }
   int fds[2];
   if (::pipe(fds) != 0) {
-    barrier_failure("pipe timeout", std::strerror(errno));
+    barrier_failure("pipe timeout", large_compare::error_text(errno));
     return false;
   }
   const pid_t pid = ::fork();
@@ -530,7 +537,7 @@ bool barrier_timeout_case() {
     ::_exit(barrier_child_main(path, 1, 0, 20, fds[1]));
   }
   if (pid < 0) {
-    barrier_failure("fork timeout", std::strerror(errno));
+    barrier_failure("fork timeout", large_compare::error_text(errno));
     return false;
   }
   ::close(fds[1]);
@@ -725,7 +732,7 @@ bool run_stream_smoke(const std::string &self_path) {
     }
     if (pid < 0) {
       std::fprintf(stderr, "large_compare stream-smoke: fork: %s\n",
-                   std::strerror(errno));
+                   large_compare::error_text(errno).c_str());
       admin.abort();
       return false;
     }
@@ -815,7 +822,9 @@ bool run_stream_smoke(const std::string &self_path) {
 int main(int argc, char **argv) {
   sigset_t empty_mask;
   sigemptyset(&empty_mask);
-  (void)::sigprocmask(SIG_SETMASK, &empty_mask, nullptr);
+  /* `pthread_sigmask` is the thread-safe form of `sigprocmask`; this runs on
+   * the main thread before any worker is created. */
+  (void)::pthread_sigmask(SIG_SETMASK, &empty_mask, nullptr);
   std::signal(SIGPIPE, SIG_IGN);
   if (argc < 2) {
     usage();
@@ -935,8 +944,12 @@ int main(int argc, char **argv) {
   if (command == "run") {
     large_compare::run_config config;
     config.self_path = executable_path(argv[0]);
+    bool help = false;
     std::string error;
-    if (!parse_run(argc, argv, config, error)) {
+    if (!parse_run(argc, argv, config, help, error)) {
+      if (help) {
+        return 0;
+      }
       std::fprintf(stderr, "large_compare run: %s\n", error.c_str());
       return 2;
     }

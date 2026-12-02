@@ -99,7 +99,9 @@ struct options {
   std::vfprintf(stderr, format, args);
   std::fprintf(stderr, "\n");
   va_end(args);
-  std::exit(2);
+  /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio state
+   * while the orchestrator's forked workers may still be running. */
+  std::_Exit(2);
 }
 
 bool parse_u64(const char *text, u64 *out) {
@@ -541,11 +543,11 @@ child_handle spawn(const options &opts, bool producer, std::uint32_t index,
   int ready_pipe[2] = {-1, -1};
   int start_pipe[2] = {-1, -1};
   if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
-    die("pipe failed: %s", std::strerror(errno));
+    die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   const pid_t pid = fork();
   if (pid < 0) {
-    die("fork failed: %s", std::strerror(errno));
+    die("fork failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   if (pid == 0) {
     close(ready_pipe[0]);
@@ -844,9 +846,10 @@ run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
   return result;
 }
 
-options parse(int argc, char **argv, bool *orchestrator) {
+options parse(int argc, char **argv, bool *orchestrator, bool *help) {
   options opts;
   *orchestrator = true;
+  *help = false;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
     std::string value;
@@ -925,8 +928,9 @@ options parse(int argc, char **argv, bool *orchestrator) {
       std::printf("usage: nats_bench --port N [--producers N] [--consumers N] "
                   "[--payload N] [--count N] [--window N] [--batch N] "
                   "[--reps N] [--json FILE]\n");
-      /* Help is a terminal action: do not let `main` start a benchmark. */
-      std::exit(0);
+      /* Help is terminal: `main` returns before starting a benchmark. */
+      *help = true;
+      return opts;
     } else {
       die("unknown argument %s", argument.c_str());
     }
@@ -1074,7 +1078,11 @@ int run_orchestrator(const options &input) {
 
 int main(int argc, char **argv) {
   bool orchestrator = true;
-  options opts = parse(argc, argv, &orchestrator);
+  bool help = false;
+  options opts = parse(argc, argv, &orchestrator, &help);
+  if (help) {
+    return 0;
+  }
   if (orchestrator) {
     return run_orchestrator(opts);
   }

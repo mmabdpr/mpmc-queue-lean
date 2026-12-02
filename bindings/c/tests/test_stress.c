@@ -208,7 +208,9 @@ int main(int argc, char **argv) {
     pargs[p].payload = payload;
     if (pthread_create(&prod[p], NULL, producer_main, &pargs[p]) != 0) {
       fprintf(stderr, "stress: pthread_create failed\n");
-      exit(1);
+      /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
+       * state while the already-started producers are still running. */
+      _Exit(1);
     }
   }
   for (uint64_t c = 0; c < consumers; ++c) {
@@ -224,7 +226,9 @@ int main(int argc, char **argv) {
     cargs[c].last = last + (size_t)(c * producers);
     if (pthread_create(&cons[c], NULL, consumer_main, &cargs[c]) != 0) {
       fprintf(stderr, "stress: pthread_create failed\n");
-      exit(1);
+      /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
+       * state while the already-started threads are still running. */
+      _Exit(1);
     }
   }
 

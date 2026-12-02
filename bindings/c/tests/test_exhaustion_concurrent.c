@@ -85,7 +85,9 @@ int main(void) {
     args[i].base = i * PER_THREAD;
     if (pthread_create(&threads[i], NULL, push_main, &args[i]) != 0) {
       fputs("exhaustion: pthread_create failed\n", stderr);
-      exit(1);
+      /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
+       * state while the already-started pushers are still running. */
+      _Exit(1);
     }
   }
   for (uint64_t i = 0; i < THREADS; ++i) {

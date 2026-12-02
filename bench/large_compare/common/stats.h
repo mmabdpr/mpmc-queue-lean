@@ -17,6 +17,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <sys/resource.h>
@@ -39,6 +40,16 @@ inline std::uint64_t now_ns() {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
          static_cast<std::uint64_t>(ts.tv_nsec);
+}
+
+/*
+ * `std::strerror` returns a pointer into a process-global buffer, so
+ * concurrent error paths can overwrite each other's text.  Format through
+ * `std::error_code`, whose POSIX implementation copies into a fresh string
+ * with `strerror_r`.
+ */
+inline std::string error_text(int error) {
+  return std::error_code(error, std::generic_category()).message();
 }
 
 inline void spin_pause() {

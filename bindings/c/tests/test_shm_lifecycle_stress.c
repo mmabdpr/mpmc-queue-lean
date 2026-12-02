@@ -52,6 +52,10 @@
 #define STRESS_DEFAULT_ITERS 8
 
 static int stress_iterations(void) {
+  /* Read during single-threaded startup: `main` calls this before any
+   * attacher process or worker thread exists, and the environment is never
+   * modified afterwards. */
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): startup-fixed environment
   const char *value = getenv("MPMC_SHM_STRESS_ITERS");
   if (value == NULL || *value == '\0') {
     return STRESS_DEFAULT_ITERS;
@@ -79,6 +83,9 @@ static int count_open_fds(void) {
   }
   int count = 0;
   struct dirent *entry;
+  /* Parent-only descriptor census: each call opens a private DIR stream and
+   * no other thread or process iteration shares it. */
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): private DIR stream, parent-only
   while ((entry = readdir(dir)) != NULL) {
     if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
       continue;

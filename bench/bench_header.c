@@ -137,7 +137,9 @@ int main(int argc, char **argv) {
     args[n].is_producer = 1;
     if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
       fprintf(stderr, "pthread_create failed\n");
-      exit(1);
+      /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
+       * state while the already-started workers are still running. */
+      _Exit(1);
     }
     ++n;
   }
@@ -150,7 +152,9 @@ int main(int argc, char **argv) {
     args[n].is_producer = 0;
     if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
       fprintf(stderr, "pthread_create failed\n");
-      exit(1);
+      /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
+       * state while the already-started workers are still running. */
+      _Exit(1);
     }
     ++n;
   }

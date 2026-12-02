@@ -90,7 +90,9 @@ struct options {
   std::vfprintf(stderr, format, args);
   std::fprintf(stderr, "\n");
   va_end(args);
-  std::exit(2);
+  /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio state
+   * while the orchestrator's forked workers may still be running. */
+  std::_Exit(2);
 }
 
 bool parse_u64(const char *text, u64 *out) {
@@ -137,7 +139,8 @@ public:
   bool connect_unix(const std::string &path) {
     fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd_ < 0) {
-      std::fprintf(stderr, "resp_bench: socket: %s\n", std::strerror(errno));
+      std::fprintf(stderr, "resp_bench: socket: %s\n",
+                   mpmc_bench::error_text(errno).c_str());
       return false;
     }
     sockaddr_un address;
@@ -151,7 +154,7 @@ public:
     if (::connect(fd_, reinterpret_cast<sockaddr *>(&address),
                   sizeof(address)) != 0) {
       std::fprintf(stderr, "resp_bench: connect(%s): %s\n", path.c_str(),
-                   std::strerror(errno));
+                   mpmc_bench::error_text(errno).c_str());
       return false;
     }
     int buffer = 4 * 1024 * 1024;
@@ -669,7 +672,7 @@ child_handle spawn_worker(const std::string &self,
   int ready_pipe[2] = {-1, -1};
   int start_pipe[2] = {-1, -1};
   if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
-    die("pipe failed: %s", std::strerror(errno));
+    die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   set_cloexec(ready_pipe[0]);
   set_cloexec(ready_pipe[1]);
@@ -690,7 +693,7 @@ child_handle spawn_worker(const std::string &self,
   argv.push_back(nullptr);
   const pid_t pid = fork();
   if (pid < 0) {
-    die("fork failed: %s", std::strerror(errno));
+    die("fork failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   if (pid == 0) {
     close(ready_pipe[0]);
@@ -1011,9 +1014,10 @@ run_result run_once(const std::string &self, const options &opts,
   return result;
 }
 
-options parse(int argc, char **argv, bool *orchestrator) {
+options parse(int argc, char **argv, bool *orchestrator, bool *help) {
   options opts;
   *orchestrator = true;
+  *help = false;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
     std::string value;
@@ -1090,6 +1094,8 @@ options parse(int argc, char **argv, bool *orchestrator) {
       std::printf("usage: resp_bench --socket PATH [--producers N] "
                   "[--consumers N] [--payload N] [--count N] [--reps N] "
                   "[--warmup N] [--window N] [--batch N] [--json FILE]\n");
+      /* Help is terminal: `main` returns before starting a benchmark. */
+      *help = true;
       return opts;
     } else {
       die("unknown argument %s", argument.c_str());
@@ -1245,7 +1251,11 @@ int run_orchestrator(const options &input) {
 
 int main(int argc, char **argv) {
   bool orchestrator = true;
-  options opts = parse(argc, argv, &orchestrator);
+  bool help = false;
+  options opts = parse(argc, argv, &orchestrator, &help);
+  if (help) {
+    return 0;
+  }
   if (orchestrator) {
     return run_orchestrator(opts);
   }

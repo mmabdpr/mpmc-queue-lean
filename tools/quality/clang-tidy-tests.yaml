@@ -8,7 +8,9 @@ Checks:
   # Test fixtures and harnesses: CHECK records a failure without aborting, C
   # fixtures rely on the C definition of pointer conversions, and callbacks
   # must keep their fixed signatures.  The harnesses also ignore `snprintf`
-  # and diagnostic I/O returns while still validating their inputs.
+  # and diagnostic I/O returns while still validating their inputs.  Fixed
+  # trace/benchmark grammars use checked `sscanf`, and argv-driven inputs are
+  # range-checked before use.
   - "-bugprone-exception-escape"
   - "-bugprone-multi-level-implicit-pointer-conversion"
   - "-bugprone-unchecked-optional-access"
@@ -22,9 +24,7 @@ Checks:
   # linkage where a caller needs them.
   - "-misc-use-*"
 
-  # Single-threaded child-profile fixtures: the profile covers all test,
-  # benchmark, example, and installed-consumer sources, which have no worker
-  # threads and run `getenv` once as test setup.  The same sources range-check
-  # argv-driven inputs before use and parse fixed trace/benchmark grammars with
-  # checked `sscanf`.
-  - "-concurrency-mt-unsafe"
+  # Thread-safety checks stay enabled for child sources.  A fixture may
+  # silence one setup-time environment or private-directory access with a
+  # line-local `NOLINTNEXTLINE(concurrency-mt-unsafe)` only when no worker
+  # thread or process can perform that access concurrently.
