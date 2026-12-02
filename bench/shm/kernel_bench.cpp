@@ -260,9 +260,11 @@ int main(int argc, char **argv) {
                    opts.producers, opts.consumers);
       std::fprintf(file, "  \"slots\": %llu,\n",
                    static_cast<unsigned long long>(opts.slots));
-      std::fprintf(file, "  \"messages\": %llu,\n",
-                   static_cast<unsigned long long>(opts.messages_per_producer *
-                                                   opts.producers));
+      std::fprintf(
+          file, "  \"messages\": %llu,\n",
+          // NOLINTNEXTLINE(bugprone-misplaced-widening-cast): %llu format
+          static_cast<unsigned long long>(opts.messages_per_producer *
+                                          opts.producers));
       std::fprintf(file, "  \"pinned\": %s,\n", opts.pin ? "true" : "false");
       std::fprintf(
           file, "  \"host\": \"%s\",\n",

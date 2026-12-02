@@ -59,7 +59,7 @@ struct frame_header {
 
 static_assert(sizeof(frame_header) == 40,
               "the frame header is a fixed 40-byte wire format");
-static_assert(kSlotSize >= sizeof(frame_header) + 64 * 36,
+static_assert(kSlotSize >= sizeof(frame_header) + std::size_t{64} * 36,
               "the largest example frame must fit one slot");
 
 std::uint32_t fnv1a(const std::uint8_t *data, std::size_t size,

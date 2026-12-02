@@ -69,7 +69,7 @@ int main(void) {
   }
   const uint64_t total_attempts = (uint64_t)THREADS * PER_THREAD;
   _Atomic uint32_t *counts =
-      (_Atomic uint32_t *)calloc((size_t)total_attempts, sizeof(uint32_t));
+      (_Atomic uint32_t *)calloc((size_t)total_attempts, sizeof(*counts));
   if (counts == NULL) {
     fputs("exhaustion: allocation failed\n", stderr);
     mpmc_destroy(q);

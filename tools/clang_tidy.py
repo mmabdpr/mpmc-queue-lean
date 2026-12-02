@@ -32,6 +32,13 @@ SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
 # tree.  The flags mirror the consumer/harness build documented in the file or
 # in `tools/verify_cbmc.sh`.
 EXPLICIT_PROFILES: dict[str, tuple[str, ...]] = {
+    # arm64-only Bazel target: the x86 static-analysis runner still parses the
+    # C source with the test seam enabled so the file is not silently skipped.
+    "bindings/c/tests/test_lse_gate.c": (
+        "-std=c11",
+        "-DMPMC_TEST_LSE_UNAVAILABLE=1",
+        "-Ibindings/c/include",
+    ),
     "bench/comparators/nats_bench.cpp": (
         "-std=c++17",
         "-Ibindings/c/include",
@@ -151,7 +158,7 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
             flags.append(substitute(argument, substitutions))
 
         for argument in flags:
-            if argument.startswith("__BAZEL_"):
+            if "__BAZEL_" in argument:
                 raise SystemExit(f"clang-tidy: unresolved Bazel placeholder {argument}")
         key = (normalized, tuple(flags))
         units[key] = TranslationUnit(normalized, tuple(flags))
@@ -159,6 +166,9 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
     for source, profile in EXPLICIT_PROFILES.items():
         if not (ROOT / source).is_file():
             raise SystemExit(f"clang-tidy: missing explicit source {source}")
+        if any(unit.source == source for unit in units.values()):
+            # A native Bazel action already exists for this architecture.
+            continue
         units[(source, profile)] = TranslationUnit(source, profile)
 
     tracked = subprocess.run(
@@ -168,6 +178,9 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
         capture_output=True,
         text=True,
     ).stdout.split()
+    # Archive extraction on some hosts creates AppleDouble sidecars (`._name`)
+    # that are not tracked source.  Ignore them in the coverage audit.
+    tracked = [source for source in tracked if not Path(source).name.startswith("._")]
     covered = {unit.source for unit in units.values()}
     missing = sorted(
         source
@@ -182,12 +195,70 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
     return sorted(units.values(), key=lambda unit: (unit.source, unit.flags))
 
 
+FIRST_PARTY_PREFIXES = ("bindings/", "examples/", "bench/", "verification/", "tests/")
+GENERATED_PREFIXES = ("external/", "bazel-out/")
+
+
+def localize_flag(value: str, execution_root: Path) -> str:
+    """Map Bazel-generated paths to the execution root for a repo-root CWD."""
+    if value.startswith(GENERATED_PREFIXES):
+        return str(execution_root / value)
+    return value
+
+
+def localize_flags(flags: tuple[str, ...], execution_root: Path) -> tuple[str, ...]:
+    """Make Bazel action flags usable with a repository-root working directory.
+
+    Sources stay repository-relative so `.clang-tidy` and first-party headers
+    resolve naturally.  Generated/external include roots live under the Bazel
+    execution root.  First-party include roots passed with `-isystem` are
+    promoted to `-I` so LLVM does not suppress diagnostics in our own headers.
+    """
+    localized: list[str] = []
+    include_options = {
+        "-I",
+        "-isystem",
+        "-iquote",
+        "-idirafter",
+        "-include",
+        "-imacros",
+    }
+    index = 0
+    while index < len(flags):
+        argument = flags[index]
+        if argument in include_options:
+            value = flags[index + 1] if index + 1 < len(flags) else ""
+            localized_value = localize_flag(value, execution_root)
+            if argument == "-isystem" and localized_value.startswith(
+                FIRST_PARTY_PREFIXES
+            ):
+                localized.append("-I")
+            else:
+                localized.append(argument)
+            localized.append(localized_value)
+            index += 2
+            continue
+        if argument.startswith("-isystem") and argument != "-isystem":
+            value = localize_flag(argument[len("-isystem") :], execution_root)
+            localized.append(
+                "-I" + value
+                if value.startswith(FIRST_PARTY_PREFIXES)
+                else "-isystem" + value
+            )
+        elif argument.startswith("-I") and argument != "-I":
+            localized.append("-I" + localize_flag(argument[2:], execution_root))
+        else:
+            localized.append(localize_flag(argument, execution_root))
+        index += 1
+    return tuple(localized)
+
+
 def run_tidy(
     tidy: str, execution_root: Path, unit: TranslationUnit
 ) -> tuple[TranslationUnit, int, str]:
     result = subprocess.run(
-        [tidy, unit.source, "--", *unit.flags],
-        cwd=execution_root,
+        [tidy, unit.source, "--", *localize_flags(unit.flags, execution_root)],
+        cwd=ROOT,
         check=False,
         capture_output=True,
         text=True,

@@ -77,7 +77,7 @@ struct options {
   std::string server_version;
 };
 
-void die(const char *format, ...) {
+[[noreturn]] void die(const char *format, ...) {
   va_list args;
   va_start(args, format);
   std::fprintf(stderr, "resp_bench: ");
@@ -627,12 +627,14 @@ child_handle spawn_worker(const std::string &self,
   set_cloexec(start_pipe[0]);
   set_cloexec(start_pipe[1]);
   std::vector<std::string> arguments;
+  arguments.reserve(2 + args.size());
   arguments.push_back(self);
   arguments.push_back("--worker=1");
   for (const std::string &argument : args) {
     arguments.push_back(argument);
   }
   std::vector<char *> argv;
+  argv.reserve(arguments.size() + 1);
   for (std::string &argument : arguments) {
     argv.push_back(const_cast<char *>(argument.c_str()));
   }

@@ -123,14 +123,17 @@
 static_assert(MPMC_SHM_KERNEL_ABI_SCHEME == 1u,
               "kernel ABI scheme is part of the frozen header format");
 #if defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
+// NOLINTNEXTLINE(misc-redundant-expression): cross-header ABI consistency guard
 static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
                   MPMC_SHM_ATOMIC_ABI_X86_64_CMPXCHG16B,
               "x86-64 backend bit must match the public bitset");
 #elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
+// NOLINTNEXTLINE(misc-redundant-expression): cross-header ABI consistency guard
 static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
                   MPMC_SHM_ATOMIC_ABI_ARM64_LSE_CASPAL,
               "arm64 LSE backend bit must match the public bitset");
 #elif defined(MPMC_ATOMIC_BACKEND_ARM64_BASELINE)
+// NOLINTNEXTLINE(misc-redundant-expression): cross-header ABI consistency guard
 static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
                   MPMC_SHM_ATOMIC_ABI_ARM64_BASELINE_LLSC,
               "arm64 baseline backend bit must match the public bitset");
@@ -645,7 +648,6 @@ static int mpmc_shm_status_from_errno(int error) {
 #ifdef EDQUOT
   case EDQUOT:
 #endif
-    return MPMC_SHM_NO_SPACE;
   case ENOMEM:
     return MPMC_SHM_NO_SPACE;
   case ENAMETOOLONG:
@@ -659,13 +661,9 @@ static int mpmc_shm_status_from_errno(int error) {
     return MPMC_SHM_BUSY;
 #ifdef ENOTSUP
   case ENOTSUP:
-    return MPMC_SHM_UNSUPPORTED;
 #endif
-#ifdef EOPNOTSUPP
-#if !defined(ENOTSUP) || EOPNOTSUPP != ENOTSUP
+#if defined(EOPNOTSUPP) && (!defined(ENOTSUP) || EOPNOTSUPP != ENOTSUP)
   case EOPNOTSUPP:
-    return MPMC_SHM_UNSUPPORTED;
-#endif
 #endif
   case ENOSYS:
     return MPMC_SHM_UNSUPPORTED;
@@ -1069,6 +1067,9 @@ static int mpmc_shm_try_lock_shared(int fd) {
 }
 
 static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
+  if (dir_fd < 0) {
+    return -EBADF;
+  }
   for (unsigned attempt = 0; attempt < MPMC_SHM_SIDECAR_RETRIES; ++attempt) {
     int fd =
         openat(dir_fd, name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);

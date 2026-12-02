@@ -361,7 +361,7 @@ inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
   }
   const std::uint64_t data_bytes = slots * slot;
   const std::uint64_t metadata = slots * 4096;
-  const std::uint64_t ack_bytes = 64 * 8;
+  const std::uint64_t ack_bytes = UINT64_C(64) * 8;
   if (data_bytes > UINT64_MAX - metadata - ack_bytes - (UINT64_C(16) << 20)) {
     error = "mpmc mapping size overflow";
     return false;
@@ -648,7 +648,6 @@ inline bool run_once(const run_config &config, const geometry &geo,
     warmup_stream = config.stream_id ^ kStreamWarmupXor;
     out.stream_id = warmup ? warmup_stream : measured_stream;
   } else {
-    measured_stream = make_stream_id(sequence, rep, false);
     warmup_stream = make_stream_id(sequence, rep, true) ^ kStreamWarmupXor;
     /* Preserve the historical row value for --warmup repetitions. */
     out.stream_id = make_stream_id(sequence, rep, warmup);

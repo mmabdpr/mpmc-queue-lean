@@ -1,4 +1,6 @@
 [default.extend-identifiers]
+# LLVM clang-analyzer-optin.* check namespace; "optin" is not "option".
+optin = "optin"
 # Hypothesis names, benchmark labels, and test vectors used by the existing
 # sources.
 hge = "hge"
@@ -10,7 +12,5 @@ abd = "abd"
 thr = "thr"
 
 [default.extend-words]
-# Prefix in "mis-models"; the tokenizer splits at the hyphen.
-mis = "mis"
 # "declatory" is verbatim CPAL-1.0 license text and must not be edited.
 declatory = "declatory"

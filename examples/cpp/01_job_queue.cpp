@@ -56,6 +56,7 @@ int main() {
       if (!pushed) {
         std::fprintf(
             stderr, "01_job_queue: push rejected before capacity at job %llu\n",
+            // NOLINTNEXTLINE(bugprone-misplaced-widening-cast): %llu format
             static_cast<unsigned long long>(kFirstJob + i));
         return 1;
       }

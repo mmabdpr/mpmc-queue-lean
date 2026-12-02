@@ -86,7 +86,7 @@ struct options {
   shared_state *state = nullptr;
 };
 
-void die(const char *format, ...) {
+[[noreturn]] void die(const char *format, ...) {
   va_list args;
   va_start(args, format);
   std::fprintf(stderr, "nats_bench: ");

@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
   }
 
   _Atomic uint32_t *counts =
-      (_Atomic uint32_t *)calloc((size_t)total, sizeof(uint32_t));
+      (_Atomic uint32_t *)calloc((size_t)total, sizeof(*counts));
   if (counts == NULL) {
     fprintf(stderr, "stress: allocation failed\n");
     mpmc_destroy(q);

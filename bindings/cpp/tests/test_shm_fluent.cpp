@@ -179,10 +179,12 @@ static int name_counter = 0;
   do {                                                                         \
     const shm::status status_ = (expr);                                        \
     if (status_ != (expected)) {                                               \
+      const std::string status_text = shm::strerror(status_);                  \
+      const std::string expected_text = shm::strerror(expected);               \
       std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",     \
                    __FILE__, __LINE__, #expr, static_cast<int>(status_),       \
-                   shm::strerror(status_), static_cast<int>(expected),         \
-                   shm::strerror(expected));                                   \
+                   status_text.c_str(), static_cast<int>(expected),            \
+                   expected_text.c_str());                                     \
       ++failures;                                                              \
     }                                                                          \
   } while (0)
@@ -359,7 +361,7 @@ static void test_invalid_channel_and_connection() {
                shm::status::invalid);
 
   fluent::channel moved(std::move(attached));
-  // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!attached.valid());
   CHECK(attached.capacity() == 0);
   CHECK(moved.valid());
@@ -1236,6 +1238,7 @@ static void test_disposition_invalid_enum_cleanup() {
     try {
       (void)ch.consume().take(1).try_for_each_disposition(
           [&](fluent::disposition_borrow &) -> fluent::disposition {
+            // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): deliberately invalid value tests callback contract enforcement
             return static_cast<fluent::disposition>(99);
           });
     } catch (const std::invalid_argument &) {
@@ -1613,7 +1616,7 @@ static void test_pin_retain_release() {
     std::optional<fluent::pinned_borrow> moved(std::move(held));
     CHECK(moved.has_value());
     CHECK(moved->valid());
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(!held->valid());
     CHECK(ch.outstanding() == 1);
     CHECK_STATUS(held->release(), shm::status::invalid);
@@ -1944,7 +1947,7 @@ static void test_forked_fails_closed() {
     {
       /* The destructor of an inherited, forked pinned handle must not
        * abort or recycle across the fork. */
-      std::optional<fluent::pinned_borrow> local = std::move(*also_held);
+      std::optional<fluent::pinned_borrow> local = std::move(also_held);
       (void)local;
     }
     const fluent::drain_result child_result =

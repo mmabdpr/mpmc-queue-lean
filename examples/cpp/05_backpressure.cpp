@@ -61,7 +61,8 @@ int failures = 0;
   } while (0)
 
 std::uint8_t payload_byte(std::uint32_t sequence, std::size_t offset) {
-  return static_cast<std::uint8_t>((sequence * 13u + offset) & 0xFFu);
+  const std::size_t mixed = static_cast<std::size_t>(sequence) * 13u + offset;
+  return static_cast<std::uint8_t>(mixed & 0xFFu);
 }
 
 event make_event(std::uint32_t sequence) {

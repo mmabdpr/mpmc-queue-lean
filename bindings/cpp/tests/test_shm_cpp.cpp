@@ -88,10 +88,12 @@ static int name_counter = 0;
   do {                                                                         \
     mpmc::shm::status status_ = (expr);                                        \
     if (status_ != (expected)) {                                               \
+      const std::string status_text = mpmc::shm::strerror(status_);            \
+      const std::string expected_text = mpmc::shm::strerror(expected);         \
       std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",     \
                    __FILE__, __LINE__, #expr, static_cast<int>(status_),       \
-                   mpmc::shm::strerror(status_), static_cast<int>(expected),   \
-                   mpmc::shm::strerror(expected));                             \
+                   status_text.c_str(), static_cast<int>(expected),            \
+                   expected_text.c_str());                                     \
       ++failures;                                                              \
     }                                                                          \
   } while (0)
@@ -300,6 +302,7 @@ static void test_send_with() {
     bool int_caught = false;
     try {
       (void)ch.send_with(
+          // NOLINTNEXTLINE(bugprone-std-exception-baseclass): deliberately non-std exception tests propagation and cleanup
           [](std::uint8_t *, std::uint64_t) -> std::uint64_t { throw 7; });
     } catch (int value) {
       int_caught = value == 7;
@@ -373,7 +376,7 @@ static void test_messages() {
     CHECK(a.size() == size_before);
 
     mpmc::shm::message c(std::move(a));
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(!a.valid());
     CHECK(a.size() == 0);
     CHECK(c.valid());
@@ -381,7 +384,7 @@ static void test_messages() {
 
     mpmc::shm::message d;
     d = std::move(c);
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(!c.valid());
     CHECK(d.valid());
     CHECK(std::string(d.begin(), d.end()) == "first");
@@ -389,7 +392,7 @@ static void test_messages() {
     CHECK_STATUS(ch.try_send("x", 1), mpmc::shm::status::no_buffer);
 
     b = std::move(d); /* releases "second", takes "first" */
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(!d.valid());
     CHECK(std::string(b.begin(), b.end()) == "first");
     CHECK_STATUS(ch.try_send("x", 1), mpmc::shm::status::ok);
@@ -399,7 +402,7 @@ static void test_messages() {
       mpmc::shm::message released;
       released = std::move(b); /* released's destructor frees the slot */
     }
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(!b.valid());
     CHECK_STATUS(ch.try_send("y", 1), mpmc::shm::status::ok);
 
@@ -522,7 +525,7 @@ static void test_channel_move() {
     CHECK_STATUS(a.try_send("a", 1), mpmc::shm::status::ok);
 
     mpmc::shm::channel moved(std::move(a));
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(a.capacity() == 0);
     CHECK(a.slot_size() == 0);
     CHECK(a.generation() == mpmc::shm::nonce{});
@@ -531,7 +534,7 @@ static void test_channel_move() {
 
     auto b = mpmc::shm::channel::connect(name_b, make_config(2, 8));
     b = std::move(moved);
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(moved.capacity() == 0);
     CHECK(b.capacity() == 4);
 

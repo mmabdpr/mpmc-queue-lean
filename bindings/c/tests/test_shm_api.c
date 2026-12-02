@@ -178,7 +178,9 @@ static void test_basic_and_lifecycle(void) {
     CHECK(msg.owner == ch);
     CHECK(msg.len == 5);
     CHECK(msg.data != NULL);
-    CHECK(memcmp(msg.data, "hello", 5) == 0);
+    if (msg.data != NULL) {
+      CHECK(memcmp(msg.data, "hello", 5) == 0);
+    }
     CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
     CHECK(msg.owner == NULL);
     CHECK(msg.data == NULL);

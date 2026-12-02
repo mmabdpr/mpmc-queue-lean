@@ -21,7 +21,7 @@
 
 namespace large_compare {
 
-class mpmc_transport : public transport {
+class mpmc_transport final : public transport {
 public:
   struct options {
     std::string data_name;

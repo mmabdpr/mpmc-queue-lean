@@ -99,6 +99,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "mixed: work size overflows\n");
     return 1;
   }
+  // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
   if (threads > 64 || threads > SIZE_MAX / sizeof(pthread_t) ||
       threads > SIZE_MAX / sizeof(worker_arg)) {
     fprintf(stderr, "mixed: thread count too large\n");
@@ -118,7 +119,7 @@ int main(int argc, char **argv) {
 
   uint64_t *payload = (uint64_t *)calloc((size_t)total, sizeof(uint64_t));
   _Atomic uint32_t *counts =
-      (_Atomic uint32_t *)calloc((size_t)total, sizeof(uint32_t));
+      (_Atomic uint32_t *)calloc((size_t)total, sizeof(*counts));
   pthread_t *workers = (pthread_t *)calloc((size_t)threads, sizeof(pthread_t));
   worker_arg *args = (worker_arg *)calloc((size_t)threads, sizeof(worker_arg));
   if (payload == NULL || counts == NULL || workers == NULL || args == NULL) {

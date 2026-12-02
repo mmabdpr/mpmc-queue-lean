@@ -182,9 +182,7 @@ u64 derived_slot_size(const options &opts) {
 u64 derived_messages(const options &opts) {
   /* Total work is held roughly constant across producer counts. */
   u64 total = 0;
-  if (opts.payload == 0) {
-    total = 8000000ull;
-  } else if (opts.payload <= 64) {
+  if (opts.payload <= 64) {
     total = 8000000ull;
   } else if (opts.payload <= 4096) {
     total = 4000000ull;
@@ -367,7 +365,7 @@ int worker_producer(const options &opts) {
     return 3;
   }
   const std::string placement =
-      placement_text(opts, opts.core_base + opts.index);
+      placement_text(opts, opts.core_base + static_cast<int>(opts.index));
   std::fprintf(stderr, "worker producer %u: %s\n", opts.index,
                placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
@@ -407,7 +405,7 @@ int worker_consumer(const options &opts) {
     return 3;
   }
   const std::string placement =
-      placement_text(opts, opts.core_base + opts.index);
+      placement_text(opts, opts.core_base + static_cast<int>(opts.index));
   std::fprintf(stderr, "worker consumer %u: %s\n", opts.index,
                placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
@@ -552,9 +550,11 @@ int worker_ping(const options &opts) {
           opts.payload == 0 ||
           (producer == 1 && received_sequence == base_sequence + i);
       if (result != recv_result::ok || !header_ok) {
-        std::fprintf(stderr, "shm_bench: ack mismatch at %llu (got %llu)\n",
-                     static_cast<unsigned long long>(base_sequence + i),
-                     static_cast<unsigned long long>(received_sequence));
+        std::fprintf(
+            stderr, "shm_bench: ack mismatch at %llu (got %llu)\n",
+            // NOLINTNEXTLINE(bugprone-misplaced-widening-cast): %llu format
+            static_cast<unsigned long long>(base_sequence + i),
+            static_cast<unsigned long long>(received_sequence));
         failed = true;
         break;
       }

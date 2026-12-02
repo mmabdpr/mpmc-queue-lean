@@ -70,7 +70,10 @@ int main(int argc, char **argv) {
   uint64_t operations = 0;
 
   while (fgets(line, sizeof(line), file) != NULL) {
-    line[strcspn(line, "\r\n")] = '\0';
+    const size_t eol = strcspn(line, "\r\n");
+    if (eol < sizeof(line)) {
+      line[eol] = '\0';
+    }
     if (line[0] == '\0') {
       continue;
     }

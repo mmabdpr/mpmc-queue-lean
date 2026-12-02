@@ -727,7 +727,7 @@ private:
       : state_(&channel_state), owner_(&state_owner), raw_(raw), data_(data),
         size_(size) {}
 
-  ~borrow_ref();
+  ~borrow_ref(); // NOLINT(performance-trivially-destructible): blocks std::bit_cast
 
   bool live() const noexcept { return valid_; }
 

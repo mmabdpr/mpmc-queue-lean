@@ -257,7 +257,7 @@ inline std::string host_description() {
   std::size_t os_size = sizeof(os);
   std::string product = "macOS";
   if (sysctlbyname("kern.osproductversion", os, &os_size, nullptr, 0) == 0) {
-    product += " ";
+    product += ' ';
     product += os;
   }
   char machine[128] = {0};
@@ -265,7 +265,7 @@ inline std::string host_description() {
   if (sysctlbyname("hw.model", machine, &machine_size, nullptr, 0) == 0) {
     product += " (";
     product += machine;
-    product += ")";
+    product += ')';
   }
   return product;
 #elif defined(__linux__)

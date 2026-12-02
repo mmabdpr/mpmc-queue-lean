@@ -97,6 +97,7 @@ int main(int argc, char **argv) {
   }
   const uint64_t thread_count = producers + consumers;
   if (thread_count > (uint64_t)INT_MAX ||
+      // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
       thread_count > SIZE_MAX / sizeof(pthread_t) ||
       thread_count > SIZE_MAX / sizeof(worker)) {
     fprintf(stderr, "thread count too large\n");

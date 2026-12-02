@@ -1,24 +1,74 @@
 ---
-# Focused C/C++ analysis profile.  Broad bugprone/performance/modernize groups
-# are intentionally excluded: this repository contains deliberate low-level
-# atomics, casts, layout, and ownership choices that those groups misread.
-Checks: >
-  -*,
-  clang-diagnostic-*,
-  clang-analyzer-core.*,
-  clang-analyzer-unix.Malloc,
-  clang-analyzer-unix.MismatchedDeallocator,
-  clang-analyzer-unix.cstring.BadSizeArg,
-  clang-analyzer-cplusplus.NewDelete,
-  clang-analyzer-cplusplus.NewDeleteLeaks,
-  bugprone-sizeof-expression,
-  bugprone-suspicious-memset-usage,
-  bugprone-macro-repeated-side-effects,
-  bugprone-suspicious-semicolon,
-  bugprone-dangling-handle,
-  bugprone-use-after-move,
-  performance-for-range-copy,
-  performance-unnecessary-copy-initialization
+# Broad C/C++ static-analysis profile.  Whole check families are enabled so a
+# toolchain upgrade picks up new checks automatically; every removal below is
+# a named, reasoned exception rather than a narrow allowlist.
+Checks:
+  - "-*"
+  - "clang-diagnostic-*"
+
+  - "clang-analyzer-*"
+  # Generated kernel IR keeps final fixed-register stores for trace symmetry.
+  - "-clang-analyzer-deadcode.DeadStores"
+  # Shared-memory and JSON layout follow ABI/wire stability, not density.
+  - "-clang-analyzer-optin.performance.Padding"
+  # argv-driven test/benchmark inputs are range-checked; the taint model misses the guards.
+  - "-clang-analyzer-optin.taint.TaintedAlloc"
+  - "-clang-analyzer-optin.taint.TaintedDiv"
+  # C11 Annex-K `_s` variants do not exist on Linux or macOS.
+  - "-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
+
+  - "bugprone-*"
+  # Adjacent same-typed parameters are the C ABI's shape.
+  - "-bugprone-easily-swappable-parameters"
+  # CLI and benchmark entry points intentionally let allocation failure terminate.
+  - "-bugprone-exception-escape"
+  # C fixtures pass pthread_t and typed pointers to free(); C defines the conversion.
+  - "-bugprone-multi-level-implicit-pointer-conversion"
+  # POSIX and Darwin feature-test macros must be defined before libc headers.
+  - "-bugprone-reserved-identifier"
+  # Deliberate two's-complement mask and shift style on bounded kernel values.
+  - "-bugprone-signed-bitwise"
+  # Fixture CHECK records failure without aborting before optional access.
+  - "-bugprone-unchecked-optional-access"
+  # Checked sscanf on fixed benchmark and trace grammars.
+  - "-bugprone-unchecked-string-to-number-conversion"
+
+  - "cert-*"
+  # POSIX and Darwin feature-test macros must be defined before libc headers.
+  - "-cert-dcl37-c"
+  - "-cert-dcl51-cpp"
+  # Benchmark diagnostics use a printf-style variadic helper.
+  - "-cert-dcl50-cpp"
+  # Harnesses intentionally ignore snprintf and diagnostic I/O returns.
+  - "-cert-err33-c"
+  # Same checked sscanf grammars as bugprone-unchecked-string-to-number.
+  - "-cert-err34-c"
+
+  - "concurrency-*"
+  # getenv runs once in single-threaded test setup before any worker exists.
+  - "-concurrency-mt-unsafe"
+
+  - "misc-*"
+  # Mechanical const insertion would churn hundreds of C fixtures.
+  - "-misc-const-correctness"
+  # Include policy is tracked by the Bazel graph, not this profile.
+  - "-misc-include-cleaner"
+  # Diagnostic, options, and plan structs are intentionally public aggregates.
+  - "-misc-non-private-member-variables-in-classes"
+  # Callbacks and test seams must keep their fixed signatures.
+  - "-misc-unused-parameters"
+  # Test and ABI helpers keep external linkage where a caller needs them.
+  - "-misc-use-anonymous-namespace"
+  - "-misc-use-internal-linkage"
+
+  - "performance-*"
+  # Public enum widths are part of the compiled C++ ABI.
+  - "-performance-enum-size"
+
+  - "portability-*"
+  # Inline asm implements the atomic backends and spin loops.
+  - "-portability-no-assembler"
+
 WarningsAsErrors: '*'
 HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'
 FormatStyle: file
