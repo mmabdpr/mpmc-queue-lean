@@ -714,8 +714,8 @@ bool run_stream_smoke(const std::string &self_path) {
       large_compare::run_config config;
       config.self_path = self_path;
       config.adapter = "mpmc";
-      config.bytes = UINT64_C(1) << 20;
-      config.chunk = UINT64_C(1) << 20;
+      config.bytes = UINT64_C(1) << 20U;
+      config.chunk = UINT64_C(1) << 20U;
       config.kind = large_compare::kKindDocument;
       config.track = "object";
       config.reps = 1;

@@ -465,8 +465,8 @@ private:
       return false;
     }
     ack_.reset(ack_fd);
-    tune_socket_buffers(data_.get(), 4 << 20, 4 << 20, data_tuning_);
-    tune_socket_buffers(ack_.get(), 1 << 20, 1 << 20, ack_tuning_);
+    tune_socket_buffers(data_.get(), 4U << 20U, 4U << 20U, data_tuning_);
+    tune_socket_buffers(ack_.get(), 1U << 20U, 1U << 20U, ack_tuning_);
     buffer_error_ = data_tuning_.error;
     if (!ack_tuning_.error.empty()) {
       if (!buffer_error_.empty()) {

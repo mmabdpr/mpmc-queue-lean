@@ -81,12 +81,12 @@ extern "C" {
 #define MPMC_SHM_NAME_MAX 200u
 
 /* Capacity is a power of two in [2, 2^24].  Slot size is in [1, 1 GiB]. */
-#define MPMC_SHM_MAX_SLOTS (UINT64_C(1) << 24)
-#define MPMC_SHM_MAX_SLOT_SIZE (UINT64_C(1) << 30)
+#define MPMC_SHM_MAX_SLOTS (UINT64_C(1) << 24U)
+#define MPMC_SHM_MAX_SLOT_SIZE (UINT64_C(1) << 30U)
 
 /* Default cap on the complete mapping.  Override at compile time if needed. */
 #ifndef MPMC_SHM_MAX_BYTES
-#define MPMC_SHM_MAX_BYTES (UINT64_C(64) << 30)
+#define MPMC_SHM_MAX_BYTES (UINT64_C(64) << 30U)
 #endif
 
 /*
@@ -100,14 +100,15 @@ extern "C" {
  * creator's header. Baseline arm64 LL/SC is experimental and makes no
  * lock-freedom claim.
  */
-#define MPMC_SHM_KERNEL_ABI_SCHEME 1u
+#define MPMC_SHM_KERNEL_ABI_SCHEME 1U
 
 #define MPMC_SHM_ATOMIC_ABI_NONE UINT64_C(0)
-#define MPMC_SHM_ATOMIC_ABI_INPROCESS (UINT64_C(1) << 0)
-#define MPMC_SHM_ATOMIC_ABI_X86_64_CMPXCHG16B (UINT64_C(1) << 1)
-#define MPMC_SHM_ATOMIC_ABI_ARM64_LSE_CASPAL (UINT64_C(1) << 2)
-#define MPMC_SHM_ATOMIC_ABI_ARM64_BASELINE_LLSC (UINT64_C(1) << 3)
+#define MPMC_SHM_ATOMIC_ABI_INPROCESS (UINT64_C(1) << 0U)
+#define MPMC_SHM_ATOMIC_ABI_X86_64_CMPXCHG16B (UINT64_C(1) << 1U)
+#define MPMC_SHM_ATOMIC_ABI_ARM64_LSE_CASPAL (UINT64_C(1) << 2U)
+#define MPMC_SHM_ATOMIC_ABI_ARM64_BASELINE_LLSC (UINT64_C(1) << 3U)
 
+// NOLINTNEXTLINE(performance-enum-size): public C ABI status width
 typedef enum mpmc_shm_status {
   MPMC_SHM_OK = 0,
   MPMC_SHM_EMPTY = 1,
@@ -133,6 +134,7 @@ typedef enum mpmc_shm_status {
   MPMC_SHM_NAME_COLLISION = 21
 } mpmc_shm_status;
 
+// NOLINTNEXTLINE(performance-enum-size): public C ABI peers width
 typedef enum mpmc_shm_peers {
   MPMC_SHM_PEERS_NONE = 0,
   MPMC_SHM_PEERS_SAME_UID = 1
@@ -145,6 +147,7 @@ typedef enum mpmc_shm_peers {
  * functional and experimental; concurrent producers can invalidate one
  * another's pending store-exclusive pair.
  */
+// NOLINTNEXTLINE(performance-enum-size): public C ABI backend width
 typedef enum mpmc_shm_atomic_backend {
   MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE = 0,
   MPMC_SHM_ATOMIC_BACKEND_X86_64_CMPXCHG16B = 1,

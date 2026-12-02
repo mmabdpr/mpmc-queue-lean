@@ -140,7 +140,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   const uint64_t total = producers * per_producer;
-  if (total > (UINT64_C(1) << 32)) {
+  if (total > (UINT64_C(1) << 32U)) {
     (void)fprintf(stderr, "stress: total too large\n");
     return 1;
   }

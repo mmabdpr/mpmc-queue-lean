@@ -33,7 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define HEADER_BYTES 64u
+#define HEADER_BYTES 64U
 #define MAGIC UINT64_C(0x4d504d434c415247)
 #define VERSION 1u
 #define KIND_ARRAY 1u
@@ -44,7 +44,7 @@
 #define HASH_PRIME UINT64_C(0x100000001b3)
 #define VALUE_PRIME UINT64_C(0x9e3779b97f4a7c15)
 #define WAIT_MS 120000u
-#define DOC_BYTES 4096u
+#define DOC_BYTES 4096U
 #define DOC_MAGIC UINT64_C(0x31434f44434d504d)
 #define DOC_HASH_OFFSET UINT64_C(0x84222325cbf29ce4)
 
@@ -64,7 +64,7 @@ static uint64_t monotonic_ms(void) {
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
     return 0;
   }
-  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+  return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
 }
 
 __attribute__((format(printf, 2, 3))) static void
@@ -80,23 +80,23 @@ set_error(run *r, const char *format, ...) {
 
 static void put_u32(uint8_t *p, uint32_t value) {
   p[0] = (uint8_t)value;
-  p[1] = (uint8_t)(value >> 8);
-  p[2] = (uint8_t)(value >> 16);
-  p[3] = (uint8_t)(value >> 24);
+  p[1] = (uint8_t)(value >> 8U);
+  p[2] = (uint8_t)(value >> 16U);
+  p[3] = (uint8_t)(value >> 24U);
 }
 
 static void put_u64(uint8_t *p, uint64_t value) {
   put_u32(p, (uint32_t)value);
-  put_u32(p + 4, (uint32_t)(value >> 32));
+  put_u32(p + 4, (uint32_t)(value >> 32U));
 }
 
 static uint32_t get_u32(const uint8_t *p) {
-  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-         ((uint32_t)p[3] << 24);
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8U) | ((uint32_t)p[2] << 16U) |
+         ((uint32_t)p[3] << 24U);
 }
 
 static uint64_t get_u64(const uint8_t *p) {
-  return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32);
+  return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32U);
 }
 
 static uint64_t hash_update(uint64_t hash, const uint8_t *data, size_t len) {
@@ -131,7 +131,7 @@ static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
   put_u64(out + 8, record);
   put_u64(out + 16, stream_id);
   put_u32(out + 24, DOC_BYTES);
-  put_u32(out + 28, 0x1fu);
+  put_u32(out + 28, 0x1fU);
   put_u32(out + 32, (uint32_t)string_len);
   put_u32(out + 36, (uint32_t)map_count);
   put_u32(out + 40, (uint32_t)tree_nodes);
@@ -140,7 +140,7 @@ static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
   put_u32(out + 52, 0);
   put_u64(out + 56, 0);
   for (uint64_t j = 0; j < string_len; ++j) {
-    uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xffu;
+    uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xffU;
     out[64 + j] = (uint8_t)(0x20 + (record * 37 + j * 11 + byte) % 95);
   }
   for (uint64_t k = 0; k < map_count; ++k) {
@@ -153,10 +153,10 @@ static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
     uint64_t value = record * VALUE_PRIME + n;
     uint64_t child_mask = 0;
     if (2 * n + 1 < tree_nodes) {
-      child_mask |= 1;
+      child_mask |= 1U;
     }
     if (2 * n + 2 < tree_nodes) {
-      child_mask |= 2;
+      child_mask |= 2U;
     }
     put_u64(out + 832 + n * 24, parent);
     put_u64(out + 832 + n * 24 + 8, value);
@@ -220,7 +220,7 @@ static int document_conformance(void) {
       {UINT64_C(0x0123456789abcdef), 0, 0, DOC_BYTES, 0, 0},
       {UINT64_C(0x0123456789abcdef), 1, 0, DOC_BYTES, 0, 0},
       {UINT64_C(0x0123456789abcdef), 2, 0, DOC_BYTES, 0, 0},
-      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0, DOC_BYTES, 0,
+      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32U) + 3, 0, DOC_BYTES, 0,
        0},
       {UINT64_C(0xfedcba9876543210), UINT64_MAX, 0, DOC_BYTES, 0, 0},
       {UINT64_C(0x0123456789abcdef), 709274, 0, DOC_BYTES, 0, 0},
@@ -261,7 +261,7 @@ static int document_conformance(void) {
                   "document range or chunked-hash conformance failed\n");
     return 0;
   }
-  range[0] ^= 1;
+  range[0] ^= 1U;
   if (document_check_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
                            sizeof(range))) {
     (void)fprintf(stderr, "document corruption was accepted\n");
@@ -345,12 +345,12 @@ static int fill_payload(const run *r, uint8_t *data, uint64_t offset,
   }
   if (r->kind == KIND_ARRAY) {
     for (; i + 8 <= len; i += 8) {
-      uint64_t index = (offset + i) / 8u;
+      uint64_t index = (offset + i) / 8U;
       put_u64(data + i, array_value(r->stream_id, index));
     }
   } else {
     for (; i + 32 <= len; i += 32) {
-      uint64_t index = (offset + i) / 32u;
+      uint64_t index = (offset + i) / 32U;
       uint64_t value = index * VALUE_PRIME;
       put_u64(data + i + 0, index);
       put_u64(data + i + 8, value);
@@ -369,14 +369,14 @@ static int check_payload(const run *r, const uint8_t *data, uint64_t offset,
   }
   if (r->kind == KIND_ARRAY) {
     for (; i + 8 <= len; i += 8) {
-      uint64_t index = (offset + i) / 8u;
+      uint64_t index = (offset + i) / 8U;
       if (get_u64(data + i) != array_value(r->stream_id, index)) {
         return 0;
       }
     }
   } else {
     for (; i + 32 <= len; i += 32) {
-      uint64_t index = (offset + i) / 32u;
+      uint64_t index = (offset + i) / 32U;
       uint64_t value = index * VALUE_PRIME;
       if (get_u64(data + i + 0) != index || get_u64(data + i + 8) != value ||
           get_u64(data + i + 16) != r->stream_id ||
@@ -523,9 +523,9 @@ static int parse_size(const char *text, uint64_t *out) {
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
     multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
-                                                   : UINT64_C(1) << 10);
+                     ? UINT64_C(1) << 30U
+                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20U
+                                                   : UINT64_C(1) << 10U);
     ++end;
   }
   if (*end == 'i' || *end == 'I') {
@@ -565,8 +565,8 @@ int main(int argc, char **argv) {
   if (!document_conformance()) {
     return 1;
   }
-  r.total = UINT64_C(64) << 20;
-  r.chunk = UINT64_C(4) << 20;
+  r.total = UINT64_C(64) << 20U;
+  r.chunk = UINT64_C(4) << 20U;
   uint64_t slots = 2;
   r.kind = KIND_DOCUMENT;
 
@@ -613,7 +613,7 @@ int main(int argc, char **argv) {
   }
 
   const uint64_t width =
-      r.kind == KIND_ARRAY ? 8u : (r.kind == KIND_RECORDS ? 32u : 1u);
+      r.kind == KIND_ARRAY ? 8U : (r.kind == KIND_RECORDS ? 32U : 1U);
   if ((width > 1 && (r.total % width != 0 || r.chunk % width != 0)) ||
       r.chunk == 0 || r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
       slots < 2 || slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {
@@ -634,8 +634,8 @@ int main(int argc, char **argv) {
 
   struct timespec now;
   (void)clock_gettime(CLOCK_REALTIME, &now);
-  r.stream_id = ((uint64_t)(uint32_t)getpid() << 32) ^ (uint64_t)now.tv_sec ^
-                ((uint64_t)now.tv_nsec << 17);
+  r.stream_id = ((uint64_t)(uint32_t)getpid() << 32U) ^ (uint64_t)now.tv_sec ^
+                ((uint64_t)now.tv_nsec << 17U);
   char name[MPMC_SHM_NAME_MAX + 1];
   (void)snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64, (long)getpid(),
                  r.stream_id);

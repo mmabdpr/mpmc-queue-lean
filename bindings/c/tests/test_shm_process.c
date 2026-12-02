@@ -47,7 +47,7 @@ typedef struct test_message {
 static void fill_message(test_message *message, uint64_t sequence) {
   message->sequence = sequence;
   for (uint64_t i = 0; i < PATTERN_BYTES; ++i) {
-    message->pattern[i] = (uint8_t)(sequence + i * 17u);
+    message->pattern[i] = (uint8_t)(sequence + i * 17U);
   }
 }
 
@@ -119,7 +119,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         mpmc_shm_close(ch);
         return 1;
       }
-      if (++spins > 5000000u) {
+      if (++spins > 5000000U) {
         (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
         mpmc_shm_close(ch);
         return 1;

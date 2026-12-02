@@ -99,7 +99,7 @@ static void test_corrupt_descriptor(void) {
   }
 
   /* A valid slot id with an over-large length. */
-  CHECK(mpmc_shm_test_inject_descriptor(ch, (UINT64_C(1000) << 24) |
+  CHECK(mpmc_shm_test_inject_descriptor(ch, (UINT64_C(1000) << 24U) |
                                                 UINT64_C(0)) == 0);
   {
     mpmc_shm_message msg;
@@ -109,7 +109,7 @@ static void test_corrupt_descriptor(void) {
     CHECK(msg.data == NULL);
   }
   /* A length that is fine but a slot id outside the 24-bit capacity. */
-  CHECK(mpmc_shm_test_inject_descriptor(ch, (UINT64_C(0) << 24) |
+  CHECK(mpmc_shm_test_inject_descriptor(ch, (UINT64_C(0) << 24U) |
                                                 UINT64_C(0xFFFFFF)) == 0);
   {
     mpmc_shm_message msg;
@@ -789,7 +789,7 @@ static void test_abi_gate(void) {
 
   /* The kernel ABI is a versioned 32-bit truncation; the atomic ABI is a
    * non-zero backend bitset.  A second attach must agree on the header. */
-  CHECK((mpmc_shm_kernel_abi() >> 28) == MPMC_SHM_KERNEL_ABI_SCHEME);
+  CHECK((mpmc_shm_kernel_abi() >> 28U) == MPMC_SHM_KERNEL_ABI_SCHEME);
   CHECK(mpmc_shm_kernel_abi64() != 0);
   CHECK(mpmc_shm_atomic_abi() != 0);
 

@@ -29,8 +29,8 @@ inline constexpr std::uint64_t kHashOffset = UINT64_C(0xcbf29ce484222325);
 inline constexpr std::uint64_t kHashPrime = UINT64_C(0x100000001b3);
 inline constexpr std::uint64_t kValuePrime = UINT64_C(0x9e3779b97f4a7c15);
 inline constexpr std::uint64_t kMaxChunkBytes =
-    (UINT64_C(1) << 30) - kHeaderBytes;
-inline constexpr std::uint64_t kMaxChunkCount = UINT64_C(1) << 24;
+    (UINT64_C(1) << 30U) - kHeaderBytes;
+inline constexpr std::uint64_t kMaxChunkCount = UINT64_C(1) << 24U;
 
 struct frame_header {
   std::uint64_t stream_id = 0;
@@ -119,12 +119,12 @@ inline std::uint64_t next_pow2(std::uint64_t value) {
     return 1;
   }
   --value;
-  value |= value >> 1;
-  value |= value >> 2;
-  value |= value >> 4;
-  value |= value >> 8;
-  value |= value >> 16;
-  value |= value >> 32;
+  value |= value >> 1U;
+  value |= value >> 2U;
+  value |= value >> 4U;
+  value |= value >> 8U;
+  value |= value >> 16U;
+  value |= value >> 32U;
   return value + 1;
 }
 
@@ -249,7 +249,7 @@ inline void encode_header(std::uint8_t *p, const frame_header &header) {
 inline bool decode_header(const std::uint8_t *p, frame_header &header) {
   if (get_u64(p) != kFrameMagic || get_u32(p + 8) != kFrameVersion ||
       get_u32(p + 12) != kHeaderBytes || p[53] != 0 || p[55] != 0 ||
-      (p[54] & ~static_cast<std::uint8_t>(kFlagLast)) != 0) {
+      (static_cast<unsigned>(p[54]) & ~static_cast<unsigned>(kFlagLast)) != 0) {
     return false;
   }
   header.stream_id = get_u64(p + 16);
@@ -289,8 +289,8 @@ inline bool validate_header(const frame_header &header, const geometry &geo,
   }
   const bool last = header.chunk_index + 1 == geo.chunk_count;
   const bool flag = (header.flags & kFlagLast) != 0;
-  return flag == last &&
-         (header.flags & ~static_cast<std::uint16_t>(kFlagLast)) == 0;
+  return flag == last && (static_cast<unsigned>(header.flags) &
+                          ~static_cast<unsigned>(kFlagLast)) == 0;
 }
 
 } // namespace large_compare

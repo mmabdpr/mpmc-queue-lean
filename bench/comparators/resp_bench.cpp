@@ -53,12 +53,12 @@
 namespace {
 
 using u64 = std::uint64_t;
-constexpr std::uint32_t kConsumerFileMagic = 0x52454331u; /* "REC1" */
+constexpr std::uint32_t kConsumerFileMagic = 0x52454331U; /* "REC1" */
 
 /* Hard safety bound for a protocol-declared bulk length.  The benchmark
  * payloads are far smaller than this; the limit keeps a corrupt server reply
  * from driving an unbounded allocation before the payload is validated. */
-constexpr long long kMaxProtocolBulkBytes = 1LL << 30;
+constexpr long long kMaxProtocolBulkBytes = 1LLU << 30U;
 
 struct options {
   std::string worker;
@@ -457,7 +457,7 @@ private:
   }
 
   int fd_ = -1;
-  char buffer_[1 << 16];
+  char buffer_[1U << 16U];
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
 };
@@ -789,11 +789,11 @@ int worker_consumer(const options &opts) {
       }
       const u64 bit = static_cast<u64>(header.producer) * opts.per_producer +
                       header.sequence;
-      const std::uint8_t mask = static_cast<std::uint8_t>(1u << (bit & 7u));
-      if ((bitmap[bit >> 3] & mask) != 0) {
+      const std::uint8_t mask = static_cast<std::uint8_t>(1U << (bit & 7U));
+      if ((bitmap[bit >> 3U] & mask) != 0) {
         ++duplicates;
       } else {
-        bitmap[bit >> 3] |= mask;
+        bitmap[bit >> 3U] |= mask;
       }
       ++counts[header.producer];
     }
@@ -915,7 +915,8 @@ struct child_handle {
 void set_cloexec(int fd) {
   const int flags = fcntl(fd, F_GETFD);
   if (flags >= 0) {
-    fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    fcntl(fd, F_SETFD,
+          static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
   }
 }
 
@@ -995,7 +996,7 @@ bool wait_children(std::vector<child_handle> *children, int timeout_ms,
   std::size_t remaining = children->size();
   bool all_zero = true;
   const u64 deadline =
-      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ull;
+      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ULL;
   bool killed = false;
   while (remaining != 0) {
     for (std::size_t i = 0; i < children->size(); ++i) {
@@ -1007,7 +1008,7 @@ bool wait_children(std::vector<child_handle> *children, int timeout_ms,
       if (result == (*children)[i].pid) {
         reaped[i] = true;
         --remaining;
-        if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
           all_zero = false;
           if (first_bad != nullptr && *first_bad == 0) {
             *first_bad = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
@@ -1145,8 +1146,8 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
     for (std::size_t i = 0; i < combined.size(); ++i) {
       const std::uint8_t expected =
           (i + 1 == combined.size() && total_bits % 8 != 0)
-              ? static_cast<std::uint8_t>((1u << (total_bits % 8)) - 1u)
-              : 0xffu;
+              ? static_cast<std::uint8_t>((1U << (total_bits % 8)) - 1U)
+              : 0xffU;
       if ((combined[i] & expected) != expected) {
         result.ok = false;
         result.error = "lost sequence in bitmap";
@@ -1401,7 +1402,7 @@ int run_orchestrator(const options &input) {
     die("--socket is required");
   }
   if (opts.count == 0) {
-    opts.count = opts.payload >= (1u << 20) ? 16384 : 2000000;
+    opts.count = opts.payload >= (1U << 20U) ? 16384 : 2000000;
   }
   opts.per_producer = opts.count;
   if (opts.work_dir.empty()) {

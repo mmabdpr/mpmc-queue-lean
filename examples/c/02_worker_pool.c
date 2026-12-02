@@ -110,12 +110,12 @@ static void *consumer_main(void *opaque) {
     uint64_t job = 0;
     if (mpmc_pop(shared->queue, &job)) {
       if (job < TOTAL_ITEMS) {
-        shared->seen[job] += 1u;
+        shared->seen[job] += 1U;
       } else {
         atomic_store_explicit(&shared->invalid, true, memory_order_relaxed);
       }
-      shared->consumed[arg->index] += 1u;
-      atomic_fetch_sub_explicit(&shared->remaining, 1u, memory_order_acq_rel);
+      shared->consumed[arg->index] += 1U;
+      atomic_fetch_sub_explicit(&shared->remaining, 1U, memory_order_acq_rel);
       continue;
     }
     if (atomic_load_explicit(&shared->stop, memory_order_relaxed)) {

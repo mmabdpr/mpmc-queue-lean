@@ -48,7 +48,7 @@ static void test_basic_fifo(void) {
   }
   CHECK(mpmc_push(q, 0));
   CHECK(mpmc_push(q, UINT64_MAX));
-  CHECK(mpmc_push(q, UINT64_C(1) << 63));
+  CHECK(mpmc_push(q, UINT64_C(1) << 63U));
   {
     uint64_t value = 1;
     CHECK(mpmc_pop(q, &value));
@@ -56,7 +56,7 @@ static void test_basic_fifo(void) {
     CHECK(mpmc_pop(q, &value));
     CHECK(value == UINT64_MAX);
     CHECK(mpmc_pop(q, &value));
-    CHECK(value == (UINT64_C(1) << 63));
+    CHECK(value == (UINT64_C(1) << 63U));
   }
 
   mpmc_destroy(q);
@@ -181,14 +181,14 @@ static void test_helping(void) {
 }
 
 static void test_horizon(void) {
-  const uint64_t limit = (UINT64_C(1) << 63) - 2;
+  const uint64_t limit = (UINT64_C(1) << 63U) - 2;
   mpmc_queue *q = mpmc_new(2, limit);
   CHECK(q != NULL);
   if (q == NULL) {
     return;
   }
   const uint64_t w = limit - 1; /* highest publishable position */
-  mpmc_cell cell = {w << 1, 0};
+  mpmc_cell cell = {w << 1U, 0};
   __atomic_store(&mpmc_slots(q)[w & q->mask].value, &cell, __ATOMIC_RELAXED);
   __atomic_store_n(&q->write_index, w, __ATOMIC_RELAXED);
   CHECK(mpmc_push(q, 123));  /* marker 2*w+1 must not overflow */
@@ -223,10 +223,10 @@ static void test_invalid(void) {
   CHECK(mpmc_create(1) == NULL);
   CHECK(mpmc_create(3) == NULL);
   CHECK(mpmc_create(6) == NULL);
-  CHECK(mpmc_create(UINT64_C(1) << 25) == NULL);
+  CHECK(mpmc_create(UINT64_C(1) << 25U) == NULL);
   CHECK(mpmc_create(UINT64_MAX) == NULL);
   CHECK(mpmc_new(4, 0) == NULL);
-  CHECK(mpmc_new(4, UINT64_C(1) << 63) == NULL);
+  CHECK(mpmc_new(4, UINT64_C(1) << 63U) == NULL);
   CHECK(!mpmc_push(NULL, 1));
   {
     uint64_t value = 123;

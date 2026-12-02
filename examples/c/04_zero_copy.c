@@ -71,7 +71,7 @@ static uint64_t fnv1a(const uint8_t *data, size_t length) {
 }
 
 static uint8_t pixel_value(uint64_t sequence, size_t index) {
-  return (uint8_t)(sequence * 31u + index * 7u + 11u);
+  return (uint8_t)(sequence * 31U + index * 7U + 11U);
 }
 
 static void fill_payload(uint8_t *payload, uint64_t sequence) {

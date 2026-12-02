@@ -46,14 +46,15 @@
 /* Layout/ABI version, independent of the release version. */
 #define MPMC_VERSION 1u
 #define MPMC_ABI_TAG 1u
-#define MPMC_HEADER_BYTES 384u
-#define MPMC_SLOT_BYTES 128u
+#define MPMC_HEADER_BYTES 384U
+#define MPMC_SLOT_BYTES 128U
 
 /* Largest accepted capacity (2^24 slots, 2 GiB of slot storage). */
-#define MPMC_MAX_CAPACITY (UINT64_C(1) << 24)
+#define MPMC_MAX_CAPACITY (UINT64_C(1) << 24U)
 
 /* Status codes returned by the generated kernel.  The public API maps
  * these to a single boolean; the differential tests inspect them. */
+// NOLINTNEXTLINE(performance-enum-size): shared kernel ABI status width
 typedef enum mpmc_kernel_status {
   MPMC_KERNEL_OK = 0,
   MPMC_KERNEL_FULL = 1,
@@ -205,7 +206,7 @@ static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
   if ((capacity & (capacity - 1)) != 0) {
     return 0;
   }
-  const uint64_t max_limit = (UINT64_C(1) << 63) - capacity;
+  const uint64_t max_limit = (UINT64_C(1) << 63U) - capacity;
   if (limit == 0 || limit > max_limit) {
     return 0;
   }
@@ -231,7 +232,7 @@ static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
      * concurrent observer.  Plain 64-bit stores avoid a 16-byte
      * `__atomic_store` that could be outlined to libatomic; every runtime
      * cell operation after publication uses the full-cell hook. */
-    slots[j].value.marker = j << 1;
+    slots[j].value.marker = j << 1U;
     slots[j].value.payload = 0;
   }
   return 1;
@@ -259,7 +260,7 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
   if ((capacity & (capacity - 1)) != 0) {
     return NULL;
   }
-  const uint64_t max_limit = (UINT64_C(1) << 63) - capacity;
+  const uint64_t max_limit = (UINT64_C(1) << 63U) - capacity;
   if (limit == 0 || limit > max_limit) {
     return NULL;
   }

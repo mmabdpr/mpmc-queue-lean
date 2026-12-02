@@ -71,7 +71,7 @@ int main(void) {
       return 1;
     }
     if (mpmc_queue_bytes(1) != 0 || mpmc_queue_bytes(3) != 0 ||
-        mpmc_queue_bytes((UINT64_C(1) << 25)) != 0) {
+        mpmc_queue_bytes((UINT64_C(1) << 25U)) != 0) {
       return 1;
     }
     void *memory = MPMC_ALIGNED_ALLOC(128, bytes);
@@ -80,7 +80,7 @@ int main(void) {
     }
     mpmc_queue *in_place = (mpmc_queue *)memory;
     if (mpmc_init_in_place(in_place, capacity,
-                           (UINT64_C(1) << 63) - capacity) != 1) {
+                           (UINT64_C(1) << 63U) - capacity) != 1) {
       MPMC_FREE(memory);
       return 1;
     }
@@ -105,7 +105,7 @@ int main(void) {
       }
     }
     if (mpmc_init_in_place((mpmc_queue *)((char *)memory + 1), capacity,
-                           (UINT64_C(1) << 63) - capacity) != 0) {
+                           (UINT64_C(1) << 63U) - capacity) != 0) {
       MPMC_FREE(memory);
       return 1;
     }

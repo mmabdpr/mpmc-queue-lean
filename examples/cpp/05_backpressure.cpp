@@ -38,7 +38,7 @@ namespace {
 
 constexpr std::uint64_t kSlots = 32;
 constexpr std::uint64_t kSlotSize = 64;
-constexpr std::uint32_t kTag = 0x00C0FFEEu;
+constexpr std::uint32_t kTag = 0x00C0FFEEU;
 
 struct event {
   std::uint32_t sequence;
@@ -70,8 +70,8 @@ void require_write(int result) {
   } while (0)
 
 std::uint8_t payload_byte(std::uint32_t sequence, std::size_t offset) {
-  const std::size_t mixed = static_cast<std::size_t>(sequence) * 13u + offset;
-  return static_cast<std::uint8_t>(mixed & 0xFFu);
+  const std::size_t mixed = static_cast<std::size_t>(sequence) * 13U + offset;
+  return static_cast<std::uint8_t>(mixed & 0xFFU);
 }
 
 event make_event(std::uint32_t sequence) {

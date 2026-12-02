@@ -69,7 +69,7 @@ namespace {
 
 using u64 = std::uint64_t;
 
-constexpr std::uint32_t kConsumerFileMagic = 0x53484331u; /* "SHC1" */
+constexpr std::uint32_t kConsumerFileMagic = 0x53484331U; /* "SHC1" */
 
 struct options {
   std::string mode = "throughput";
@@ -225,7 +225,7 @@ u64 derived_slots(const options &opts) {
     const u64 target = std::max<u64>(64, opts.batch + 8);
     return target;
   }
-  if (opts.payload >= (1ull << 20)) {
+  if (opts.payload >= (1ULL << 20U)) {
     return 256;
   }
   return 4096;
@@ -239,11 +239,11 @@ u64 derived_messages(const options &opts) {
   /* Total work is held roughly constant across producer counts. */
   u64 total = 0;
   if (opts.payload <= 64) {
-    total = 8000000ull;
+    total = 8000000ULL;
   } else if (opts.payload <= 4096) {
-    total = 4000000ull;
+    total = 4000000ULL;
   } else {
-    total = 32768ull;
+    total = 32768ULL;
   }
   const u64 per = total / std::max<std::uint32_t>(1, opts.producers);
   return std::max<u64>(1, per);
@@ -307,7 +307,7 @@ bool send_one(mpmc_shm *channel, const options &opts, std::uint32_t producer,
         return false;
       }
       mpmc_bench::spin_pause();
-      if ((++spins & 1023u) == 0) {
+      if ((++spins & 1023U) == 0) {
         sched_yield();
       }
     }
@@ -347,7 +347,7 @@ bool send_one(mpmc_shm *channel, const options &opts, std::uint32_t producer,
       return false;
     }
     mpmc_bench::spin_pause();
-    if ((++spins & 1023u) == 0) {
+    if ((++spins & 1023U) == 0) {
       sched_yield();
     }
   }
@@ -355,7 +355,7 @@ bool send_one(mpmc_shm *channel, const options &opts, std::uint32_t producer,
 
 /* Receive one message, verifying every payload byte.  The caller decides
  * what to do with the message; release is handled here. */
-enum class recv_result { ok, timeout, error };
+enum class recv_result : std::uint8_t { ok, timeout, error };
 
 recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
                      std::uint32_t *producer, u64 *sequence, u64 timeout_ns) {
@@ -399,7 +399,7 @@ recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
       return recv_result::error;
     }
     mpmc_bench::spin_pause();
-    if ((++spins & 8191u) == 0) {
+    if ((++spins & 8191U) == 0) {
       if (mpmc_bench::now_nanos() >= deadline) {
         return recv_result::timeout;
       }
@@ -512,7 +512,7 @@ int worker_consumer(const options &opts) {
     return 4;
   }
 
-  constexpr u64 kTimeoutNs = 600ull * 1000000000ull;
+  constexpr u64 kTimeoutNs = 600ULL * 1000000000ULL;
   while (received < opts.quota) {
     std::uint32_t producer = 0;
     u64 sequence = 0;
@@ -529,11 +529,11 @@ int worker_consumer(const options &opts) {
       } else {
         const u64 bit =
             static_cast<u64>(producer) * opts.per_producer + sequence;
-        const std::uint8_t mask = static_cast<std::uint8_t>(1u << (bit & 7u));
-        if ((bitmap[bit >> 3] & mask) != 0) {
+        const std::uint8_t mask = static_cast<std::uint8_t>(1U << (bit & 7U));
+        if ((bitmap[bit >> 3U] & mask) != 0) {
           ++duplicates;
         } else {
-          bitmap[bit >> 3] |= mask;
+          bitmap[bit >> 3U] |= mask;
         }
         ++counts[producer];
       }
@@ -602,7 +602,7 @@ int worker_ping(const options &opts) {
     return 4;
   }
 
-  constexpr u64 kTimeoutNs = 600ull * 1000000000ull;
+  constexpr u64 kTimeoutNs = 600ULL * 1000000000ULL;
   u64 sequence = 0;
   bool failed = false;
   const u64 total_batches = opts.warmup_batches + opts.batches;
@@ -714,7 +714,7 @@ int worker_pong(const options &opts) {
     return 4;
   }
 
-  constexpr u64 kTimeoutNs = 600ull * 1000000000ull;
+  constexpr u64 kTimeoutNs = 600ULL * 1000000000ULL;
   const u64 total_messages = (opts.warmup_batches + opts.batches) * opts.batch;
   for (u64 expected = 0; expected < total_messages; ++expected) {
     std::uint32_t producer = 0;
@@ -772,7 +772,8 @@ std::string self_path() {
 void set_cloexec(int fd) {
   const int flags = fcntl(fd, F_GETFD);
   if (flags >= 0) {
-    fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    fcntl(fd, F_SETFD,
+          static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
   }
 }
 
@@ -883,7 +884,7 @@ wait_outcome wait_children(std::vector<child_handle> *children,
   std::vector<bool> reaped(children->size(), false);
   std::size_t remaining = children->size();
   const u64 deadline =
-      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ull;
+      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ULL;
   while (remaining != 0) {
     for (std::size_t i = 0; i < children->size(); ++i) {
       if (reaped[i]) {
@@ -1042,8 +1043,8 @@ bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
     for (std::size_t i = 0; i < combined.size(); ++i) {
       const std::uint8_t expected =
           (i + 1 == combined.size() && total_bits % 8 != 0)
-              ? static_cast<std::uint8_t>((1u << (total_bits % 8)) - 1u)
-              : 0xffu;
+              ? static_cast<std::uint8_t>((1U << (total_bits % 8)) - 1U)
+              : 0xffU;
       if ((combined[i] & expected) != expected) {
         aggregate.ok = false;
         aggregate.error = "lost sequence in bitmap";
@@ -1554,8 +1555,7 @@ bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
       const u64 parsed = u64_value();
       if (parsed > static_cast<u64>(UINT32_MAX)) {
         die("index %llu is out of range (max %u)",
-            static_cast<unsigned long long>(parsed),
-            static_cast<unsigned>(UINT32_MAX));
+            static_cast<unsigned long long>(parsed), UINT32_MAX);
       }
       opts->index = static_cast<std::uint32_t>(parsed);
     } else if (argument == "--channel") {
@@ -1661,11 +1661,11 @@ int run_orchestrator(const options &input_opts) {
 
   std::vector<run_result> runs;
   const u64 credited_payload = opts.verify == "full" ? opts.payload : 0;
-  const u64 base_tag = static_cast<u64>(getpid()) * 0x10000ull;
+  const u64 base_tag = static_cast<u64>(getpid()) * 0x10000ULL;
   for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
     const bool warmup = rep < opts.warmup;
     const std::uint32_t measured_rep = warmup ? 0 : rep - opts.warmup;
-    const u64 tag = base_tag + rep * 0x100ull;
+    const u64 tag = base_tag + rep * 0x100ULL;
     run_result result =
         opts.mode == "throughput"
             ? run_throughput_once(self, opts, measured_rep, warmup, tag)

@@ -200,9 +200,9 @@ struct histogram {
       return;
     }
     /* Deterministic reservoir sample so a capped histogram stays unbiased. */
-    rng ^= rng << 13;
-    rng ^= rng >> 7;
-    rng ^= rng << 17;
+    rng ^= rng << 13U;
+    rng ^= rng >> 7U;
+    rng ^= rng << 17U;
     const std::uint64_t index = rng % observed;
     if (index < max_samples) {
       samples[static_cast<std::size_t>(index)] = value;
@@ -380,9 +380,9 @@ inline std::uint64_t parse_size_arg(const char *text, bool &ok) {
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
     multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
-                                                   : UINT64_C(1) << 10);
+                     ? UINT64_C(1) << 30U
+                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20U
+                                                   : UINT64_C(1) << 10U);
     ++end;
   }
   if (*end == 'i' || *end == 'I') {

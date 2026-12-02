@@ -61,7 +61,9 @@ private:
 
 inline bool set_nonblocking(int fd) {
   const int flags = ::fcntl(fd, F_GETFL, 0);
-  return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+  return flags >= 0 && ::fcntl(fd, F_SETFL,
+                               static_cast<unsigned>(flags) |
+                                   static_cast<unsigned>(O_NONBLOCK)) == 0;
 }
 
 /*
@@ -148,7 +150,9 @@ inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
     entry.revents = 0;
     const int rc = ::poll(&entry, 1, static_cast<int>(remaining));
     if (rc > 0) {
-      if ((entry.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+      if ((static_cast<unsigned>(entry.revents) &
+           (static_cast<unsigned>(POLLERR) | static_cast<unsigned>(POLLHUP) |
+            static_cast<unsigned>(POLLNVAL))) != 0) {
         return -1;
       }
       return 1;
@@ -497,7 +501,7 @@ private:
         end_ -= begin_;
         begin_ = 0;
       } else {
-        if (buffer_.size() >= (UINT64_C(1) << 20)) {
+        if (buffer_.size() >= (UINT64_C(1) << 20U)) {
           error = "socket line buffer is full";
           return false;
         }

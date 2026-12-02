@@ -210,6 +210,7 @@ static void test_validation() {
     CHECK(ch.capacity() == 4);
     CHECK(ch.slot_size() == 64);
     const mpmc::shm::nonce generation = ch.generation();
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
     CHECK(generation.lo != 0 || generation.hi != 0);
   }
 
@@ -259,7 +260,6 @@ static void test_send_receive() {
     mpmc::shm::message empty;
     CHECK_STATUS(ch.try_recv(empty), mpmc::shm::status::ok);
     CHECK(empty.valid());
-    CHECK(empty.size() == 0);
     CHECK(empty.empty());
     CHECK(empty.data() != nullptr);
     CHECK(empty.begin() == empty.end());
@@ -271,7 +271,7 @@ static void test_send_receive() {
     mpmc::shm::message none;
     CHECK_STATUS(ch.try_recv(none), mpmc::shm::status::empty);
     CHECK(!none.valid());
-    CHECK(none.size() == 0);
+    CHECK(none.empty());
     CHECK(none.data() == nullptr);
     CHECK(none.begin() == none.end());
   }
@@ -304,7 +304,7 @@ static void test_send_with() {
     {
       mpmc::shm::message msg;
       CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::ok);
-      CHECK(msg.size() == 0);
+      CHECK(msg.empty());
       CHECK(msg.data() != nullptr);
     }
 
@@ -401,7 +401,7 @@ static void test_messages() {
     mpmc::shm::message c(std::move(a));
     // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(!a.valid());
-    CHECK(a.size() == 0);
+    CHECK(a.empty());
     CHECK(c.valid());
     CHECK(std::string(c.begin(), c.end()) == "first");
 
@@ -456,7 +456,7 @@ static void test_message_requeue() {
     CHECK(std::string(alpha.begin(), alpha.end()) == "alpha");
     CHECK_STATUS(alpha.requeue(), mpmc::shm::status::ok);
     CHECK(!alpha.valid());
-    CHECK(alpha.size() == 0);
+    CHECK(alpha.empty());
     CHECK_STATUS(alpha.requeue(), mpmc::shm::status::invalid);
 
     /* Requeue is a new publication event: beta is first, alpha is last. */
@@ -481,7 +481,7 @@ static void test_message_requeue() {
     mpmc::shm::message empty_again;
     CHECK_STATUS(ch.try_recv(empty_again), mpmc::shm::status::ok);
     CHECK(empty_again.valid());
-    CHECK(empty_again.size() == 0);
+    CHECK(empty_again.empty());
     CHECK_STATUS(empty_again.release(), mpmc::shm::status::ok);
 
     /* Requeue is allowed after retirement, like release. */
@@ -506,6 +506,7 @@ static void test_generation_fenced_remove() {
   {
     auto ch = mpmc::shm::channel::connect(name, make_config(4, 16));
     old_generation = ch.generation();
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
     CHECK(old_generation.lo != 0 || old_generation.hi != 0);
     CHECK_STATUS(mpmc::shm::channel::remove_if_generation(name, old_generation),
                  mpmc::shm::status::ok);

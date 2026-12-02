@@ -193,9 +193,9 @@ measurement fluent_hash(fluent::channel &consumer, std::uint64_t size,
 
 void print(const measurement &row) {
   const double seconds = static_cast<double>(row.nanos) * 1e-9;
-  const double gib = seconds > 0.0
-                         ? static_cast<double>(row.bytes) / seconds / (1 << 30)
-                         : 0.0;
+  const double gib =
+      seconds > 0.0 ? static_cast<double>(row.bytes) / seconds / (1U << 30U)
+                    : 0.0;
   std::printf("%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%.3f,%" PRIu64 "\n",
               row.mode, row.size, row.bytes, row.nanos, gib, row.checksum);
 }

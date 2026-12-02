@@ -31,21 +31,21 @@ namespace nats_detail {
 
 struct info_fields {
   bool has_max_payload = false;
-  std::uint64_t max_payload = 0;
   bool has_max_pending = false;
-  std::uint64_t max_pending = 0;
   bool has_max_control_line = false;
-  std::uint64_t max_control_line = 0;
   bool has_version = false;
-  std::string version;
   bool has_server_id = false;
-  std::string server_id;
   bool has_server_name = false;
-  std::string server_name;
   bool has_auth_required = false;
   bool auth_required = false;
   bool has_tls_required = false;
   bool tls_required = false;
+  std::uint64_t max_payload = 0;
+  std::uint64_t max_pending = 0;
+  std::uint64_t max_control_line = 0;
+  std::string version;
+  std::string server_id;
+  std::string server_name;
 };
 
 inline bool find_key(const std::string &json, const char *key,
@@ -378,13 +378,10 @@ public:
       return false;
     }
     const std::string subscribe = "SUB " + opts_.ack_subject + " 1\r\n";
-    if (!check_control_line(subscribe, error) ||
-        !write_all(ack_.get(), subscribe.data(), subscribe.size(),
-                   now_ns() + deadline_ns(), error) ||
-        !wait_pong(ack_, ack_reader_, now_ns() + deadline_ns(), error)) {
-      return false;
-    }
-    return true;
+    return check_control_line(subscribe, error) &&
+           write_all(ack_.get(), subscribe.data(), subscribe.size(),
+                     now_ns() + deadline_ns(), error) &&
+           wait_pong(ack_, ack_reader_, now_ns() + deadline_ns(), error);
   }
 
   bool consumer_open(std::string &error) override {
@@ -804,8 +801,8 @@ private:
     }
     ack_.reset(ack_fd);
 
-    tune_socket_buffers(data_.get(), 4 << 20, 4 << 20, data_tuning_);
-    tune_socket_buffers(ack_.get(), 1 << 20, 1 << 20, ack_tuning_);
+    tune_socket_buffers(data_.get(), 4U << 20U, 4U << 20U, data_tuning_);
+    tune_socket_buffers(ack_.get(), 1U << 20U, 1U << 20U, ack_tuning_);
     buffer_error_ = data_tuning_.error;
     if (!ack_tuning_.error.empty()) {
       if (!buffer_error_.empty()) {
@@ -831,14 +828,11 @@ private:
     const std::string connect =
         "CONNECT {\"verbose\":false,\"pedantic\":false,\"name\":"
         "\"large_compare\",\"lang\":\"c\",\"version\":\"1\"}\r\n";
-    if (!check_control_line(connect, error) ||
-        !write_all(data_.get(), connect.data(), connect.size(), deadline,
-                   error) ||
-        !write_all(ack_.get(), connect.data(), connect.size(), deadline,
-                   error)) {
-      return false;
-    }
-    return true;
+    return check_control_line(connect, error) &&
+           write_all(data_.get(), connect.data(), connect.size(), deadline,
+                     error) &&
+           write_all(ack_.get(), connect.data(), connect.size(), deadline,
+                     error);
   }
 
   bool wait_pong(fd_guard &fd, socket_reader &reader, std::uint64_t deadline,

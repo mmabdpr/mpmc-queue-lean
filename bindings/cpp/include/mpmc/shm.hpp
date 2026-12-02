@@ -52,6 +52,7 @@
 namespace mpmc::shm {
 
 /* Mirrors mpmc_shm_status.  All values are part of the C ABI. */
+// NOLINTNEXTLINE(performance-enum-size): C ABI-mirrored width
 enum class status : int {
   ok = MPMC_SHM_OK,
   empty = MPMC_SHM_EMPTY,
@@ -78,6 +79,7 @@ enum class status : int {
 };
 
 /* The caller must explicitly opt in to the same-UID peer contract. */
+// NOLINTNEXTLINE(performance-enum-size): C ABI-mirrored width
 enum class peers : std::uint32_t {
   none = MPMC_SHM_PEERS_NONE,
   same_uid = MPMC_SHM_PEERS_SAME_UID
@@ -89,6 +91,7 @@ enum class peers : std::uint32_t {
  * lock-freedom, wait-freedom, or liveness.  The ARM64 LL/SC path is functional
  * and experimental.
  */
+// NOLINTNEXTLINE(performance-enum-size): C ABI-mirrored width
 enum class atomic_backend : int {
   unavailable = MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE,
   x86_64_cmpxchg16b = MPMC_SHM_ATOMIC_BACKEND_X86_64_CMPXCHG16B,
@@ -101,11 +104,11 @@ inline atomic_backend atomic_backend_class() noexcept {
   return static_cast<atomic_backend>(mpmc_shm_atomic_backend_class());
 }
 
-inline constexpr status to_status(mpmc_shm_status code) noexcept {
+constexpr status to_status(mpmc_shm_status code) noexcept {
   return static_cast<status>(code);
 }
 
-inline constexpr mpmc_shm_status to_c_status(status code) noexcept {
+constexpr mpmc_shm_status to_c_status(status code) noexcept {
   return static_cast<mpmc_shm_status>(code);
 }
 

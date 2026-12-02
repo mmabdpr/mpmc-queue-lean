@@ -537,7 +537,7 @@ inline int run_worker(const worker_config &config, std::string &error) {
   control.mark_endpoint_ready(config.producer);
   if (!control.wait_endpoint_ready(!config.producer, deadline, error)) {
     control.set_error(config.producer, error);
-    (void)channel->close();
+    channel->close();
     return 1;
   }
 
@@ -558,7 +558,7 @@ inline int run_worker(const worker_config &config, std::string &error) {
                                   error);
     if (!warmed) {
       control.set_error(config.producer, error);
-      (void)channel->close();
+      channel->close();
       return 1;
     }
   }
@@ -566,7 +566,7 @@ inline int run_worker(const worker_config &config, std::string &error) {
   control.mark_ready(config.producer);
   if (!wait_for_start(control, deadline, error)) {
     control.set_error(config.producer, error);
-    (void)channel->close();
+    channel->close();
     return 1;
   }
 
@@ -595,7 +595,7 @@ inline int run_worker(const worker_config &config, std::string &error) {
     result.error = error;
     control.set_error(config.producer, error);
     (void)write_worker_stats(config.stats_path, result, error);
-    (void)channel->close();
+    channel->close();
     return 1;
   }
 
@@ -610,7 +610,7 @@ inline int run_worker(const worker_config &config, std::string &error) {
 
   if (!write_worker_stats(config.stats_path, result, error)) {
     control.set_error(config.producer, error);
-    (void)channel->close();
+    channel->close();
     return 1;
   }
   channel->close();

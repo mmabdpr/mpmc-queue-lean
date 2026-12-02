@@ -81,7 +81,7 @@ inline double now_seconds() {
 inline std::uint64_t now_nanos() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
+  return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
          static_cast<std::uint64_t>(ts.tv_nsec);
 }
 
@@ -110,7 +110,7 @@ inline double estimate_timer_quantum_ns(std::uint64_t probes = 200000) {
 /* ------------------------------------------------------------------ */
 /* Payload pattern: every byte is derived from (producer, sequence).   */
 
-constexpr std::uint32_t kPayloadTag = 0x4d504d43u; /* "MPMC" */
+constexpr std::uint32_t kPayloadTag = 0x4d504d43U; /* "MPMC" */
 
 struct message_header {
   std::uint64_t sequence;
@@ -134,7 +134,7 @@ inline const std::vector<std::uint8_t> &pattern_for(std::uint64_t len) {
     cached.resize(static_cast<std::size_t>(body));
     for (std::uint64_t i = 0; i < body; ++i) {
       cached[static_cast<std::size_t>(i)] =
-          static_cast<std::uint8_t>((i * 31u + (i >> 8) * 7u + 0x5au) & 0xffu);
+          static_cast<std::uint8_t>((i * 31U + (i >> 8U) * 7U + 0x5aU) & 0xffU);
     }
     cached_len = len;
   }

@@ -2,33 +2,25 @@
 # Tuned for LLVM/clang-tidy 18; a pin bump requires a profile review.
 # Strict C/C++ static-analysis profile for production sources.  Test,
 # benchmark, example, and installed-consumer sources inherit this profile
-# through tools/quality/clang-tidy-tests.yaml, which relaxes the checks whose
-# fixture and CLI patterns are deliberate.  Whole check families are enabled
-# so a toolchain upgrade picks up new checks automatically; every removal
-# below is a named, reasoned production-wide exception rather than a narrow
+# through tools/quality/clang-tidy-tests.yaml, which adds no relaxations, so
+# the child profile is the root profile.  Whole check families are enabled so
+# a toolchain upgrade picks up new checks automatically; every removal below
+# is a named, reasoned production-wide exception rather than a narrow
 # allowlist.
 Checks:
   - "-*"
   - "clang-diagnostic-*"
 
   - "clang-analyzer-*"
-  # Generated kernel IR keeps final fixed-register stores for trace symmetry.
-  - "-clang-analyzer-deadcode.DeadStores"
-  # Shared-memory and JSON layout follow ABI/wire stability, not density.
-  - "-clang-analyzer-optin.performance.Padding"
   # C11 Annex-K `_s` variants do not exist on Linux or macOS.
   - "-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
 
   - "bugprone-*"
-  # Adjacent same-typed parameters are the C ABI's shape.
+  # Adjacent same-typed parameters are the C ABI's shape, not a defect
+  # pattern: mpmc_* entry points take (handle, value, index) style triples.
   - "-bugprone-easily-swappable-parameters"
   # POSIX and Darwin feature-test macros must be defined before libc headers.
   - "-bugprone-reserved-identifier"
-  # C integer promotion makes the bounded uint64 shift counts, file-mode masks,
-  # and flag ORs look signed.  The check is `hicpp-signed-bitwise` on LLVM 18
-  # and `bugprone-signed-bitwise` later; the kernel and ABI values are fixed
-  # width and range-checked.
-  - "-*signed-bitwise"
 
   - "cert-*"
   # POSIX and Darwin feature-test macros must be defined before libc headers.
@@ -37,20 +29,33 @@ Checks:
 
   - "concurrency-*"
 
+  # The LLVM 18 name for the bugprone-signed-bitwise check.
+  - "hicpp-signed-bitwise"
+
   - "misc-*"
-  # Include policy is tracked by the Bazel graph, not this profile.
+  # clang-tidy 18's macOS SDK model cannot see headers pulled in through
+  # another SDK header: bench/bench_header.c includes <time.h> yet is told no
+  # header provides clock_gettime()/CLOCK_MONOTONIC.
   - "-misc-include-cleaner"
   # Diagnostic, options, and plan structs are intentionally public aggregates.
   - "-misc-non-private-member-variables-in-classes"
 
   - "performance-*"
-  # Public enum widths are part of the compiled C++ ABI.
-  - "-performance-enum-size"
 
   - "portability-*"
-  # Inline asm implements the atomic backends and spin loops.  The check is
-  # `hicpp-no-assembler` on LLVM 18 and `portability-no-assembler` later.
-  - "-*no-assembler"
+
+  # Selected readability checks; the rest of the family stays off.
+  - "readability-braces-around-statements"
+  - "readability-const-return-type"
+  - "readability-container-size-empty"
+  - "readability-misleading-indentation"
+  # All redundant-* checks except redundant-declaration, which fires only in
+  # the macOS SDK <sys/sysctl.h> and cannot be annotated from this tree.
+  - "readability-redundant-*"
+  - "-readability-redundant-declaration"
+  - "readability-simplify-boolean-expr"
+  - "readability-static-accessed-through-instance"
+  - "readability-uppercase-literal-suffix"
 
 WarningsAsErrors: '*'
 HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'

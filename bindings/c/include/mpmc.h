@@ -89,7 +89,7 @@ static inline mpmc_queue *mpmc_create(uint64_t capacity) {
       (capacity & (capacity - 1)) != 0) {
     return NULL;
   }
-  return mpmc_new(capacity, (UINT64_C(1) << 63) - capacity);
+  return mpmc_new(capacity, (UINT64_C(1) << 63U) - capacity);
 }
 
 /* Frees a queue. Requires quiescence; NULL is a no-op. */

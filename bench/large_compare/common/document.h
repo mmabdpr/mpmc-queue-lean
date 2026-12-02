@@ -77,7 +77,7 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
   put_u64(out + 56, 0);
 
   for (std::uint64_t j = 0; j < string_len; ++j) {
-    const std::uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xff;
+    const std::uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xffU;
     const std::uint64_t value = (record_index * 37 + j * 11 + byte) % 95;
     out[kDocumentStringOffset + j] = static_cast<std::uint8_t>(0x20 + value);
   }
@@ -94,10 +94,10 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
     const std::uint64_t value = record_index * kValuePrime + n;
     std::uint64_t child_mask = 0;
     if (2 * n + 1 < tree_nodes) {
-      child_mask |= 1;
+      child_mask |= 1U;
     }
     if (2 * n + 2 < tree_nodes) {
-      child_mask |= 2;
+      child_mask |= 2U;
     }
     put_u64(out + kDocumentTreeOffset + n * 24, parent);
     put_u64(out + kDocumentTreeOffset + n * 24 + 8, value);

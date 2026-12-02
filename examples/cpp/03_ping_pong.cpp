@@ -42,7 +42,7 @@
 
 namespace {
 
-constexpr std::uint32_t kMagic = 0x50494E47u; // "PING"
+constexpr std::uint32_t kMagic = 0x50494E47U; // "PING"
 constexpr std::uint32_t kPing = 1;
 constexpr std::uint32_t kPong = 2;
 constexpr std::uint64_t kRounds = 256;

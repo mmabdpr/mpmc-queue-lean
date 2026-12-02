@@ -140,14 +140,16 @@ inline atomic_backend atomic_backend_class() noexcept {
 
 /* Action result.  next continues the terminal; stop ends it after the
  * current action and release. */
-enum class flow { next, stop };
+// NOLINTNEXTLINE(performance-enum-size): public C++ ABI width
+enum class flow : int { next, stop };
 
 /* Disposition requested by an action in a disposition terminal.  The borrow
  * scope ends before exactly one native disposition is attempted: ack releases
  * and continues, ack_and_stop releases and stops, and requeue republishes the
  * same payload as a new event and stops.  Requeue may duplicate external side
  * effects, so callers must make them idempotent or deduplicate. */
-enum class disposition { ack, ack_and_stop, requeue };
+// NOLINTNEXTLINE(performance-enum-size): public C++ ABI width
+enum class disposition : int { ack, ack_and_stop, requeue };
 
 /* Portable cancellation state.  The token owns a reference to the flag, so a
  * copied recipe or token cannot dangle even if the source is destroyed.
@@ -202,6 +204,7 @@ private:
  * empty/timed_out/requeued and removed.  Removed is an observation, not a
  * global end-of-stream.  Requeued means the current message was published
  * again and the terminal stopped. */
+// NOLINTNEXTLINE(performance-enum-size): public C++ ABI width
 enum class drain_status : int {
   completed = 0,
   stopped,
@@ -264,8 +267,8 @@ template <std::integral T> constexpr T byteswap_integral(T value) noexcept {
   unsigned_type source = static_cast<unsigned_type>(value);
   unsigned_type result = 0;
   for (std::size_t i = 0; i < sizeof(unsigned_type); ++i) {
-    result = static_cast<unsigned_type>((result << 8) | (source & 0xffu));
-    source = static_cast<unsigned_type>(source >> 8);
+    result = static_cast<unsigned_type>((result << 8U) | (source & 0xffU));
+    source = static_cast<unsigned_type>(source >> 8U);
   }
   return static_cast<T>(result);
 }
@@ -285,13 +288,13 @@ inline std::uint64_t hash_bytes(const std::byte *data,
   return hash;
 }
 
-inline constexpr std::array<std::uint32_t, 256> make_crc_table() noexcept {
+constexpr std::array<std::uint32_t, 256> make_crc_table() noexcept {
   std::array<std::uint32_t, 256> table{};
   for (std::uint32_t index = 0; index < 256; ++index) {
     std::uint32_t value = index;
     for (int bit = 0; bit < 8; ++bit) {
       const std::uint32_t mask = UINT32_C(0) - (value & UINT32_C(1));
-      value = (value >> 1) ^ (UINT32_C(0xedb88320) & mask);
+      value = (value >> 1U) ^ (UINT32_C(0xedb88320) & mask);
     }
     table[index] = value;
   }
@@ -305,7 +308,7 @@ inline std::uint32_t crc32_bytes(const std::byte *data,
   /* IEEE CRC-32, reflected polynomial 0xEDB88320; CRC-32("") == 0. */
   std::uint32_t crc = UINT32_C(0xffffffff);
   for (std::size_t i = 0; i < size; ++i) {
-    crc = (crc >> 8) ^ crc_table[(crc ^ byte_value(data[i])) & UINT32_C(0xff)];
+    crc = (crc >> 8U) ^ crc_table[(crc ^ byte_value(data[i])) & UINT32_C(0xff)];
   }
   return ~crc;
 }
@@ -384,6 +387,7 @@ inline drain_status map_receive_status(status code) noexcept {
   }
 }
 
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): cache-line atomics.
 struct state {
   mpmc_shm *handle = nullptr;
   std::uint64_t capacity = 0;
@@ -753,6 +757,7 @@ private:
   mutable bool visiting_ = false;
 };
 
+// NOLINTNEXTLINE(readability-redundant-inline-specifier): ODR, not in-class.
 inline borrow_ref::~borrow_ref() = default;
 
 /*

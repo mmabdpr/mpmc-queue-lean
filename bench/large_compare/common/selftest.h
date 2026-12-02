@@ -62,7 +62,7 @@ struct golden_case {
 
 inline bool frame_selftest(std::string &error) {
   geometry geo;
-  if (!expect(make_geometry((UINT64_C(64) << 20) + 32, UINT64_C(4) << 20,
+  if (!expect(make_geometry((UINT64_C(64) << 20U) + 32, UINT64_C(4) << 20U,
                             kKindDocument, geo, error),
               "geometry for 64 MiB + 32", error)) {
     return false;
@@ -98,8 +98,8 @@ inline bool frame_selftest(std::string &error) {
   }
 
   geometry big;
-  if (!expect(make_geometry(UINT64_C(8) << 30, UINT64_C(4) << 20, kKindDocument,
-                            big, error),
+  if (!expect(make_geometry(UINT64_C(8) << 30U, UINT64_C(4) << 20U,
+                            kKindDocument, big, error),
               "geometry for 8 GiB", error)) {
     return false;
   }
@@ -118,8 +118,8 @@ inline bool frame_selftest(std::string &error) {
               "validate >4 GiB offset", error) ||
       !expect_equal(decoded.offset, above_four.offset, ">4 GiB offset value",
                     error) ||
-      !expect(decoded.offset > (UINT64_C(4) << 30), "offset is not above 4 GiB",
-              error)) {
+      !expect(decoded.offset > (UINT64_C(4) << 30U),
+              "offset is not above 4 GiB", error)) {
     return false;
   }
 
@@ -134,12 +134,12 @@ inline bool frame_selftest(std::string &error) {
   std::uint8_t tamper[kHeaderBytes];
   std::memcpy(tamper, encoded, sizeof(tamper));
   encode_header(tamper, last);
-  tamper[0] ^= 0x01;
+  tamper[0] ^= 0x01U;
   if (!rejects(tamper, "tampered magic accepted")) {
     return false;
   }
   encode_header(tamper, last);
-  tamper[8] ^= 0x01;
+  tamper[8] ^= 0x01U;
   if (!rejects(tamper, "tampered version accepted")) {
     return false;
   }
@@ -149,27 +149,27 @@ inline bool frame_selftest(std::string &error) {
     return false;
   }
   encode_header(tamper, last);
-  tamper[24] ^= 0x01;
+  tamper[24] ^= 0x01U;
   if (!rejects(tamper, "tampered total accepted")) {
     return false;
   }
   encode_header(tamper, last);
-  tamper[32] ^= 0x01;
+  tamper[32] ^= 0x01U;
   if (!rejects(tamper, "tampered offset accepted")) {
     return false;
   }
   encode_header(tamper, last);
-  tamper[40] ^= 0x01;
+  tamper[40] ^= 0x01U;
   if (!rejects(tamper, "tampered payload length accepted")) {
     return false;
   }
   encode_header(tamper, last);
-  tamper[44] ^= 0x01;
+  tamper[44] ^= 0x01U;
   if (!rejects(tamper, "tampered index accepted")) {
     return false;
   }
   encode_header(tamper, last);
-  tamper[48] ^= 0x01;
+  tamper[48] ^= 0x01U;
   if (!rejects(tamper, "tampered count accepted")) {
     return false;
   }
@@ -206,7 +206,7 @@ inline bool document_selftest(std::string &error) {
       {"document record 2", UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes,
        false, 0, UINT64_C(0xd90acf88f908237e), UINT64_C(0x46d510c3db9dd5f4)},
       {"document record 2^32+3", UINT64_C(0x0123456789abcdef),
-       (UINT64_C(1) << 32) + 3, 0, kDocumentBytes, false, 0,
+       (UINT64_C(1) << 32U) + 3, 0, kDocumentBytes, false, 0,
        UINT64_C(0xa91721e54031d2ed), UINT64_C(0xf08d327666355f81)},
       {"document record max", UINT64_C(0xfedcba9876543210), UINT64_MAX, 0,
        kDocumentBytes, false, 0, UINT64_C(0xda7340c5aadba83e),
@@ -291,14 +291,14 @@ inline bool document_selftest(std::string &error) {
               "high-offset document check", error)) {
     return false;
   }
-  a[3972] ^= 1;
+  a[3972] ^= 1U;
   if (!expect(!document_check_range(UINT64_C(0x0123456789abcdef),
                                     UINT64_C(4294996091), a, 5000),
               "corruption before boundary accepted", error)) {
     return false;
   }
-  a[3972] ^= 1;
-  a[3973] ^= 1;
+  a[3972] ^= 1U;
+  a[3973] ^= 1U;
   if (!expect(!document_check_range(UINT64_C(0x0123456789abcdef),
                                     UINT64_C(4294996091), a, 5000),
               "corruption after boundary accepted", error)) {
@@ -323,11 +323,8 @@ inline bool document_selftest(std::string &error) {
   std::memcpy(b, record + 123, 3973);
   document_fill(UINT64_C(0x0123456789abcdef), 1048584, record);
   std::memcpy(b + 3973, record, 1027);
-  if (!expect(std::memcmp(a, b, 5000) == 0, "document boundary mismatch",
-              error)) {
-    return false;
-  }
-  return true;
+  return expect(std::memcmp(a, b, 5000) == 0, "document boundary mismatch",
+                error);
 }
 
 inline bool payload_selftest(std::string &error) {
@@ -350,7 +347,7 @@ inline bool payload_selftest(std::string &error) {
           "array misaligned fill accepted", error)) {
     return false;
   }
-  array[0] ^= 1;
+  array[0] ^= 1U;
   if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
                              sizeof(array)),
               "array corruption accepted", error)) {
@@ -371,13 +368,13 @@ inline bool payload_selftest(std::string &error) {
       }
       for (const std::uint64_t position :
            {UINT64_C(0), (length / 2) & ~UINT64_C(7), length - 8}) {
-        tail[position] ^= 1;
+        tail[position] ^= 1U;
         if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
                                    offset, tail, length),
                     "array offset corruption accepted", error)) {
           return false;
         }
-        tail[position] ^= 1;
+        tail[position] ^= 1U;
       }
     }
   }
@@ -562,13 +559,10 @@ inline bool socket_timeout_selftest(std::string &error) {
   const int exact_result =
       reader.read_exact(&byte, 1, now_ns() + UINT64_C(20000000), error);
   const std::uint64_t elapsed = now_ns() - started;
-  if (!expect(line_result == 0 && exact_result == 0,
-              "blocking readers did not report a deadline", error) ||
-      !expect(elapsed < UINT64_C(1000000000),
-              "blocking readers overshot a short deadline", error)) {
-    return false;
-  }
-  return true;
+  return expect(line_result == 0 && exact_result == 0,
+                "blocking readers did not report a deadline", error) &&
+         expect(elapsed < UINT64_C(1000000000),
+                "blocking readers overshot a short deadline", error);
 }
 
 inline bool nats_ack_selftest(std::string &error) {
@@ -726,14 +720,11 @@ inline bool nats_info_selftest(std::string &error) {
     return false;
   }
   nats_detail::info_fields quoted;
-  if (!expect(nats_detail::parse_info_line(
-                  "INFO {\"note\":\"\\\"max_payload\\\":1\"}", quoted, local),
-              "INFO with a quoted key was rejected", error) ||
-      !expect(!quoted.has_max_payload,
-              "a quoted key was mistaken for max_payload", error)) {
-    return false;
-  }
-  return true;
+  return expect(nats_detail::parse_info_line(
+                    "INFO {\"note\":\"\\\"max_payload\\\":1\"}", quoted, local),
+                "INFO with a quoted key was rejected", error) &&
+         expect(!quoted.has_max_payload,
+                "a quoted key was mistaken for max_payload", error);
 }
 
 inline bool redis_reply_selftest(std::string &error) {

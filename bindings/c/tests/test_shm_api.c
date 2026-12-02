@@ -90,7 +90,7 @@ static void test_validation(void) {
   }
   {
     mpmc_shm_config bad = cfg;
-    bad.size = (uint32_t)sizeof(bad) - 1u;
+    bad.size = (uint32_t)sizeof(bad) - 1U;
     CHECK(mpmc_shm_connect(name, &bad, &err) == NULL);
     CHECK(err == MPMC_SHM_INVALID_CONFIG);
   }
@@ -107,7 +107,7 @@ static void test_validation(void) {
     CHECK(err == MPMC_SHM_INVALID_CONFIG);
   }
   {
-    static const uint64_t bad_slots[] = {0, 1, 3, 6, (UINT64_C(1) << 25)};
+    static const uint64_t bad_slots[] = {0, 1, 3, 6, (UINT64_C(1) << 25U)};
     for (size_t i = 0; i < sizeof(bad_slots) / sizeof(bad_slots[0]); ++i) {
       mpmc_shm_config bad = cfg;
       bad.slots = bad_slots[i];

@@ -42,7 +42,7 @@ typedef struct size_case {
 
 static uint8_t pattern_byte(uint64_t sequence, uint64_t offset) {
   return (uint8_t)((sequence * UINT64_C(131)) ^ (offset * UINT64_C(17)) ^
-                   (offset >> 8));
+                   (offset >> 8U));
 }
 
 static void fill_payload(uint8_t *bytes, uint64_t len, uint64_t sequence) {
@@ -95,7 +95,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         mpmc_shm_close(ch);
         return 1;
       }
-      if (++spins > 50000000ul) {
+      if (++spins > 50000000UL) {
         (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
         mpmc_shm_close(ch);
         return 1;
@@ -217,7 +217,7 @@ int main(void) {
   static const size_case cases[] = {
       {64, 5000},
       {4096, 2000},
-      {UINT64_C(1) << 20, 200},
+      {UINT64_C(1) << 20U, 200},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     run_case(&cases[i]);

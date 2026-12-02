@@ -32,7 +32,7 @@ inline constexpr std::uint64_t kControlMagic = UINT64_C(0x4c434354524c3031);
 inline constexpr std::uint64_t kControlVersion = 1;
 
 /* Fixed word offsets. Words 32..63 are reserved for future fields. */
-enum control_word : std::size_t {
+enum control_word : std::uint8_t {
   kCtlMagic = 0,
   kCtlVersion = 1,
   kCtlProducerReady = 2,
@@ -71,7 +71,7 @@ inline std::uint64_t control_bitmap_words(std::uint64_t chunk_count) {
 
 inline bool control_size_words(std::uint64_t chunk_count, std::uint64_t window,
                                std::uint64_t &words) {
-  if (chunk_count == 0 || chunk_count > (UINT64_C(1) << 24)) {
+  if (chunk_count == 0 || chunk_count > (UINT64_C(1) << 24U)) {
     return false;
   }
   /* Timestamps use a W-entry ring. The credit window bounds outstanding

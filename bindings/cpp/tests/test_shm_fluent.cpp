@@ -266,7 +266,7 @@ static std::uint32_t crc32_ref(std::span<const std::byte> bytes) {
     crc ^= std::to_integer<std::uint8_t>(value);
     for (int bit = 0; bit < 8; ++bit) {
       const std::uint32_t mask = UINT32_C(0) - (crc & UINT32_C(1));
-      crc = (crc >> 1) ^ (UINT32_C(0xedb88320) & mask);
+      crc = (crc >> 1U) ^ (UINT32_C(0xedb88320) & mask);
     }
   }
   return ~crc;
@@ -363,6 +363,7 @@ static void test_invalid_channel_and_connection() {
   CHECK(ch.valid());
   CHECK(ch.capacity() == 4);
   CHECK(ch.slot_size() == 64);
+  // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
   CHECK(ch.generation().lo != 0 || ch.generation().hi != 0);
 
   /* A raw C++17 handle attaches to the same named channel. */
@@ -550,7 +551,7 @@ static void test_empty_and_binary_payloads() {
             }
             CHECK(index_threw);
           } else {
-            CHECK(borrow.size() == 0);
+            CHECK(borrow.empty());
             CHECK(borrow.hash() == fnv1a(std::span<const std::byte>{}));
             CHECK(borrow.crc32() == 0);
             CHECK(borrow.starts_with(std::span<const std::byte>{}));
@@ -1005,7 +1006,6 @@ static void test_disposition_requeue_order() {
     const fluent::drain_result empty_requeued =
         ch.consume().take(1).try_for_each_disposition(
             [&](fluent::disposition_borrow &borrow) {
-              CHECK(borrow.size() == 0);
               CHECK(borrow.empty());
               return fluent::disposition::requeue;
             });
@@ -1014,7 +1014,7 @@ static void test_disposition_requeue_order() {
     const fluent::drain_result empty_drained =
         ch.consume().take(1).try_for_each_disposition(
             [&](fluent::disposition_borrow &borrow) {
-              CHECK(borrow.size() == 0);
+              CHECK(borrow.empty());
               return fluent::disposition::ack;
             });
     CHECK(empty_drained.status == fluent::drain_status::completed);
@@ -1698,7 +1698,7 @@ static void test_pin_retain_release() {
 
           /* After the transfer the borrow is invalid and reads fail. */
           // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
-          CHECK(borrow.size() == 0);
+          CHECK(borrow.empty());
           bool hash_threw = false;
           try {
             (void)borrow.hash();
@@ -1757,7 +1757,7 @@ static void test_pin_retain_release() {
     CHECK_STATUS(moved->release(), shm::status::ok);
     CHECK(!moved->valid());
     CHECK(ch.outstanding() == 0);
-    CHECK(moved->size() == 0);
+    CHECK(moved->empty());
     CHECK_STATUS(moved->release(), shm::status::invalid);
 
     bool released_at_threw = false;

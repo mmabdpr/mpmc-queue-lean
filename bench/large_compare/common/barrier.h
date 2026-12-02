@@ -265,7 +265,7 @@ public:
       if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1)) {
         return true;
       }
-      if ((spins++ & 0xffu) == 0) {
+      if ((spins++ & 0xffU) == 0) {
         if (now_ns() > deadline_ns) {
           error = "start deadline exceeded";
           return false;

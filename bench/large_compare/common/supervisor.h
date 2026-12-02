@@ -42,8 +42,8 @@ inline volatile std::sig_atomic_t g_supervisor_interrupted = 0;
 struct run_config {
   std::string self_path;
   std::string adapter = "mpmc";
-  std::uint64_t bytes = UINT64_C(64) << 20;
-  std::uint64_t chunk = UINT64_C(4) << 20;
+  std::uint64_t bytes = UINT64_C(64) << 20U;
+  std::uint64_t chunk = UINT64_C(4) << 20U;
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
   bool prezero = false;
@@ -362,13 +362,13 @@ inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
   const std::uint64_t data_bytes = slots * slot;
   const std::uint64_t metadata = slots * 4096;
   const std::uint64_t ack_bytes = UINT64_C(64) * 8;
-  if (data_bytes > UINT64_MAX - metadata - ack_bytes - (UINT64_C(16) << 20)) {
+  if (data_bytes > UINT64_MAX - metadata - ack_bytes - (UINT64_C(16) << 20U)) {
     error = "mpmc mapping size overflow";
     return false;
   }
   const std::uint64_t required =
-      data_bytes + metadata + ack_bytes + (UINT64_C(16) << 20);
-  if (required > (UINT64_C(60) << 30)) {
+      data_bytes + metadata + ack_bytes + (UINT64_C(16) << 20U);
+  if (required > (UINT64_C(60) << 30U)) {
     error = "mpmc mapping exceeds the default 64 GiB cap";
     return false;
   }
@@ -395,7 +395,7 @@ inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
 
 inline std::uint64_t make_stream_id(std::uint64_t sequence, std::uint32_t rep,
                                     bool warmup) {
-  const std::uint64_t value = (static_cast<std::uint64_t>(::getpid()) << 32) ^
+  const std::uint64_t value = (static_cast<std::uint64_t>(::getpid()) << 32U) ^
                               (sequence * kValuePrime) ^
                               (static_cast<std::uint64_t>(rep) + 1) ^
                               (warmup ? UINT64_C(0xa5a5a5a5a5a5a5a5) : 0);
@@ -667,7 +667,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
   out.run_id = run_id;
 
   const std::uint64_t nonce = now_ns() ^
-                              (static_cast<std::uint64_t>(::getpid()) << 32) ^
+                              (static_cast<std::uint64_t>(::getpid()) << 32U) ^
                               (sequence * kValuePrime);
   const std::string data_name = "lc-" +
                                 std::to_string(static_cast<long>(::getpid())) +
@@ -860,7 +860,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
     const bool started =
         barrier.wait_go(barrier_deadline, error, [&](std::string &poll_error) {
           /* Sample the forked workers without spinning on waitpid. */
-          if ((barrier_polls++ & 0xffu) != 0) {
+          if ((barrier_polls++ & 0xffU) != 0) {
             return true;
           }
           if (g_supervisor_interrupted != 0) {

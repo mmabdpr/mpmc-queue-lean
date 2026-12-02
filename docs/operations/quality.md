@@ -57,11 +57,17 @@ architecture-specific changes through that lane or a matching host.
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
 
-The clang-tidy root profile enables `clang-diagnostic` and every check in the
+The clang-tidy root profile enables `clang-diagnostic`, every check in the
 `clang-analyzer`, `bugprone`, `cert`, `concurrency`, `misc`, `performance`, and
-`portability` families. `readability-*` is not enabled: a broad trial was not
-clean enough to adopt. `WarningsAsErrors` is `*`, and the header filter covers
-first-party headers.
+`portability` families, and `hicpp-signed-bitwise` (the LLVM 18 name of the
+signed-bitwise check). It also enables a selected `readability` subset:
+`readability-braces-around-statements`,
+`readability-const-return-type`, `readability-container-size-empty`,
+`readability-misleading-indentation`, the `readability-redundant-*` checks
+except `readability-redundant-declaration`, `readability-simplify-boolean-expr`,
+`readability-static-accessed-through-instance`, and
+`readability-uppercase-literal-suffix`. `WarningsAsErrors` is `*`, and the
+header filter covers first-party headers.
 
 The root and child profiles keep the whole `concurrency` family, so
 thread-safety checks run on test, benchmark, example, and installed-consumer
@@ -91,36 +97,50 @@ clang-tidy invocation receives an absolute `--config-file=<path>`.
 The production root profile's named exclusions are:
 
 - `clang-analyzer`
-  - `clang-analyzer-deadcode.DeadStores`: generated kernel IR keeps final
-    fixed-register stores for trace symmetry.
-  - `clang-analyzer-optin.performance.Padding`: shared-memory and JSON layout
-    follow ABI/wire stability, not density.
   - `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`:
     C11 Annex-K `_s` variants do not exist on Linux or macOS.
 - `bugprone`
   - `bugprone-easily-swappable-parameters`: adjacent same-typed parameters are
-    the C ABI's shape.
+    the C ABI's shape, not a defect pattern; the `mpmc_*` entry points take
+    handle/value/index-style triples.
   - `bugprone-reserved-identifier`: POSIX and Darwin feature-test macros must
     be defined before libc headers.
-  - `*signed-bitwise` (`hicpp-signed-bitwise` on LLVM 18,
-    `bugprone-signed-bitwise` later): C integer promotion makes bounded
-    `uint64_t` shift counts, file-mode masks, and flag ORs appear signed; the
-    kernel and ABI values are fixed-width and range-checked.
 - `cert`
   - `cert-dcl37-c` and `cert-dcl51-cpp`: aliases for the same feature-test
     macro exception as `bugprone-reserved-identifier`.
 - `misc`
-  - `misc-include-cleaner`: include policy is tracked by the Bazel graph; the
-    check's SDK and libc model reports false positives on these headers.
+  - `misc-include-cleaner`: the LLVM 18 macOS SDK model cannot see headers
+    reached through another SDK header; `bench/bench_header.c` includes
+    `<time.h>` yet is told no header provides `clock_gettime` or
+    `CLOCK_MONOTONIC`.
   - `misc-non-private-member-variables-in-classes`: diagnostic, options, and
     plan structs are intentionally public aggregates.
-- `performance`
-  - `performance-enum-size`: public enum widths are part of the compiled C++
-    ABI.
-- `portability`
-  - `*no-assembler` (`hicpp-no-assembler` on LLVM 18,
-    `portability-no-assembler` later): inline asm implements the atomic
-    backends and spin loops.
+- `readability`
+  - `readability-redundant-declaration`: fires only inside the macOS SDK
+    `<sys/sysctl.h>` (`sysctlbyname`), which cannot be annotated from this
+    tree.
+
+`clang-analyzer-deadcode.DeadStores`,
+`clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are
+enabled. The generator-emitted block in the kernel covers its deliberate final
+fixed-register stores. Public ABI enums (`mpmc_kernel_status`,
+`mpmc_shm_status`, `mpmc_shm_peers`, `mpmc_shm_atomic_backend`, and the C++
+`status`, `peers`, `atomic_backend`, `flow`, `disposition`, and `drain_status`)
+carry line-local `performance-enum-size` NOLINTs because their widths are part
+of the compiled ABI. The two cache-line-isolated atomics in
+`mpmc::shm::fluent::detail::state` carry a line-local
+`clang-analyzer-optin.performance.Padding` NOLINT, and the benchmark parser
+aggregate was reordered to remove accidental padding. LLVM 18 clang-tidy
+registers no assembler check (`--list-checks` contains neither
+`hicpp-no-assembler` nor `portability-no-assembler`), so the former
+`-*no-assembler` glob matched nothing and no site annotation is needed; the
+audited inline asm remains confined to `mpmc/detail/atomics.h` and the
+benchmark spin pause.
+
+`hicpp-signed-bitwise` is enabled, and its findings were fixed rather than
+excluded: shift counts and masks are explicitly unsigned at the reporting site,
+and POSIX interfaces typed as `int` are converted at the call boundary (for
+example `(int)((unsigned)operation | (unsigned)LOCK_NB)` for `flock`).
 
 The child profile inherits the root profile unchanged; it does not disable a
 check or a check family. Findings that belong to fixtures and CLI entry points

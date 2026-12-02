@@ -152,7 +152,7 @@ static int check_text(const wire_message *message, const char *word) {
 
 static int send_message(mpmc_shm *channel, const wire_message *message,
                         const char *role) {
-  for (unsigned attempt = 0; attempt < 10000u; ++attempt) {
+  for (unsigned attempt = 0; attempt < 10000U; ++attempt) {
     mpmc_shm_status status =
         mpmc_shm_send(channel, message, (uint64_t)sizeof(*message));
     if (status == MPMC_SHM_OK) {
@@ -211,7 +211,7 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
                     mpmc_shm_strerror(status));
       return -1;
     }
-    if (now_ms() >= deadline || ++attempts > 10000u) {
+    if (now_ms() >= deadline || ++attempts > 10000U) {
       (void)fprintf(stderr, "%s: timed out waiting for %s round %u\n", role,
                     kind == KIND_PING ? "ping" : "pong", round);
       return -1;

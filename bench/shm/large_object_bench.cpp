@@ -56,8 +56,8 @@ constexpr std::uint64_t kDocumentMagic = UINT64_C(0x31434f44434d504d);
 constexpr std::uint64_t kByteHashOffset = UINT64_C(0x84222325cbf29ce4);
 
 struct options {
-  std::uint64_t bytes = UINT64_C(256) << 20;
-  std::uint64_t chunk = UINT64_C(4) << 20;
+  std::uint64_t bytes = UINT64_C(256) << 20U;
+  std::uint64_t chunk = UINT64_C(4) << 20U;
   std::uint64_t slots = 2;
   std::uint32_t reps = 3;
   std::uint32_t warmup = 1;
@@ -100,26 +100,26 @@ std::uint64_t now_ns() { return mpmc_bench::now_nanos(); }
 
 void put_u32(std::uint8_t *p, std::uint32_t value) {
   p[0] = static_cast<std::uint8_t>(value);
-  p[1] = static_cast<std::uint8_t>(value >> 8);
-  p[2] = static_cast<std::uint8_t>(value >> 16);
-  p[3] = static_cast<std::uint8_t>(value >> 24);
+  p[1] = static_cast<std::uint8_t>(value >> 8U);
+  p[2] = static_cast<std::uint8_t>(value >> 16U);
+  p[3] = static_cast<std::uint8_t>(value >> 24U);
 }
 
 void put_u64(std::uint8_t *p, std::uint64_t value) {
   put_u32(p, static_cast<std::uint32_t>(value));
-  put_u32(p + 4, static_cast<std::uint32_t>(value >> 32));
+  put_u32(p + 4, static_cast<std::uint32_t>(value >> 32U));
 }
 
 std::uint32_t get_u32(const std::uint8_t *p) {
   return static_cast<std::uint32_t>(p[0]) |
-         (static_cast<std::uint32_t>(p[1]) << 8) |
-         (static_cast<std::uint32_t>(p[2]) << 16) |
-         (static_cast<std::uint32_t>(p[3]) << 24);
+         (static_cast<std::uint32_t>(p[1]) << 8U) |
+         (static_cast<std::uint32_t>(p[2]) << 16U) |
+         (static_cast<std::uint32_t>(p[3]) << 24U);
 }
 
 std::uint64_t get_u64(const std::uint8_t *p) {
   return static_cast<std::uint64_t>(get_u32(p)) |
-         (static_cast<std::uint64_t>(get_u32(p + 4)) << 32);
+         (static_cast<std::uint64_t>(get_u32(p + 4)) << 32U);
 }
 
 std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
@@ -162,7 +162,7 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
   put_u32(out + 52, 0);
   put_u64(out + 56, 0);
   for (std::uint64_t j = 0; j < string_len; ++j) {
-    const std::uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xff;
+    const std::uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xffU;
     out[64 + j] =
         static_cast<std::uint8_t>(0x20 + (record * 37 + j * 11 + byte) % 95);
   }
@@ -176,10 +176,10 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
     const std::uint64_t value = record * kValuePrime + n;
     std::uint64_t child_mask = 0;
     if (2 * n + 1 < tree_nodes) {
-      child_mask |= 1;
+      child_mask |= 1U;
     }
     if (2 * n + 2 < tree_nodes) {
-      child_mask |= 2;
+      child_mask |= 2U;
     }
     put_u64(out + 832 + n * 24, parent);
     put_u64(out + 832 + n * 24 + 8, value);
@@ -243,8 +243,8 @@ bool document_conformance() {
       {UINT64_C(0x0123456789abcdef), 0, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 1, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes, 0, false},
-      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32) + 3, 0, kDocumentBytes,
-       0, false},
+      {UINT64_C(0x0123456789abcdef), (UINT64_C(1) << 32U) + 3, 0,
+       kDocumentBytes, 0, false},
       {UINT64_C(0xfedcba9876543210), UINT64_MAX, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 709274, 0, kDocumentBytes, 0, false},
       {UINT64_C(0xfffffffffffffffd), 0, 0, kDocumentBytes, 0, false},
@@ -305,7 +305,7 @@ bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
       get_u32(p + 12) != kHeaderBytes || get_u64(p + 16) != state.stream_id ||
       get_u64(p + 24) != state.total || get_u32(p + 48) != state.chunk_count ||
       p[52] != state.kind || p[53] != 0 || p[55] != 0 ||
-      (p[54] & ~kFlagLast) != 0) {
+      (static_cast<unsigned>(p[54]) & ~static_cast<unsigned>(kFlagLast)) != 0) {
     return false;
   }
   offset = get_u64(p + 32);
@@ -380,7 +380,7 @@ void consume(run &state) {
     }
     std::uint64_t received = 0;
     std::uint64_t hash = kHashOffset;
-    std::uint64_t deadline = now_ns() + kWaitMs * 1000000u;
+    std::uint64_t deadline = now_ns() + kWaitMs * 1000000U;
     while (received < state.chunk_count) {
       if (state.failed.load()) {
         return;
@@ -440,7 +440,7 @@ void consume(run &state) {
         return;
       }
       ++received;
-      deadline = now_ns() + kWaitMs * 1000000u;
+      deadline = now_ns() + kWaitMs * 1000000U;
     }
   } catch (const std::exception &error) {
     fail(state, error.what());
@@ -453,7 +453,7 @@ void produce(run &state) {
       mpmc_bench::spin_pause();
     }
     std::uint64_t hash = kHashOffset;
-    std::uint64_t deadline = now_ns() + kWaitMs * 1000000u;
+    std::uint64_t deadline = now_ns() + kWaitMs * 1000000U;
     for (std::uint64_t index = 0; index < state.chunk_count; ++index) {
       if (state.failed.load()) {
         return;
@@ -516,7 +516,7 @@ void produce(run &state) {
         if (state.verify_checksum) {
           hash = checksum;
         }
-        deadline = now_ns() + kWaitMs * 1000000u;
+        deadline = now_ns() + kWaitMs * 1000000U;
         break;
       }
     }
@@ -558,7 +558,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
   }
   const std::uint64_t stream_id =
       (static_cast<std::uint64_t>(static_cast<std::uint32_t>(::getpid()))
-       << 32) ^
+       << 32U) ^
       static_cast<std::uint64_t>(sequence + 1) * UINT64_C(0x9e3779b97f4a7c15);
   char name[MPMC_SHM_NAME_MAX + 1];
   (void)std::snprintf(name, sizeof(name), "mpmc-large-bench-%ld-%" PRIx64,
@@ -659,9 +659,9 @@ std::uint64_t parse_size(const char *text) {
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
     multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
-                                                   : UINT64_C(1) << 10);
+                     ? UINT64_C(1) << 30U
+                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20U
+                                                   : UINT64_C(1) << 10U);
     ++end;
   }
   if (*end == 'i' || *end == 'I') {
@@ -770,12 +770,12 @@ int main(int argc, char **argv) try {
     const std::uint64_t width =
         opts.kind == kKindArray ? 8 : (opts.kind == kKindRecords ? 32 : 1);
     if ((width > 1 && (opts.bytes % width != 0 || opts.chunk % width != 0)) ||
-        opts.chunk == 0 || opts.chunk > (UINT64_C(1) << 30) - kHeaderBytes ||
-        opts.slots < 2 || opts.slots > (UINT64_C(1) << 24) ||
+        opts.chunk == 0 || opts.chunk > (UINT64_C(1) << 30U) - kHeaderBytes ||
+        opts.slots < 2 || opts.slots > (UINT64_C(1) << 24U) ||
         (opts.slots & (opts.slots - 1)) != 0 || opts.reps == 0) {
       throw std::runtime_error("invalid geometry or repetition count");
     }
-    if (opts.slots > (UINT64_C(64) << 30) / (opts.chunk + kHeaderBytes)) {
+    if (opts.slots > (UINT64_C(64) << 30U) / (opts.chunk + kHeaderBytes)) {
       throw std::runtime_error("mapping exceeds the default cap");
     }
     const std::uint64_t quotient = opts.bytes / opts.chunk;
@@ -800,7 +800,7 @@ int main(int argc, char **argv) try {
     std::vector<std::uint64_t> all_latency;
     for (const result &r : results) {
       gib_per_s.push_back(static_cast<double>(opts.bytes) /
-                          (static_cast<double>(1ull << 30) * r.seconds));
+                          (static_cast<double>(1ULL << 30U) * r.seconds));
       all_latency.insert(all_latency.end(), r.latency_ns.begin(),
                          r.latency_ns.end());
     }

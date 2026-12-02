@@ -36,13 +36,13 @@
 
 namespace {
 
-constexpr std::uint32_t kFrameMagic = 0x4D504D43u; // "MPMC"
+constexpr std::uint32_t kFrameMagic = 0x4D504D43U; // "MPMC"
 constexpr std::uint16_t kFrameVersion = 1;
 constexpr std::uint16_t kFrameKind = 7; // monochrome frame
 constexpr std::uint64_t kSlots = 4;
 constexpr std::uint64_t kSlotSize = 4096;
-constexpr std::uint32_t kFnvOffset = 2166136261u;
-constexpr std::uint32_t kFnvPrime = 16777619u;
+constexpr std::uint32_t kFnvOffset = 2166136261U;
+constexpr std::uint32_t kFnvPrime = 16777619U;
 
 struct frame_header {
   std::uint32_t magic;
@@ -73,8 +73,8 @@ std::uint32_t fnv1a(const std::uint8_t *data, std::size_t size,
 
 std::uint8_t payload_byte(std::uint32_t frame_id, std::size_t offset) {
   const std::uint32_t mixed =
-      static_cast<std::uint32_t>(offset) * 31u + frame_id * 17u;
-  return static_cast<std::uint8_t>(mixed & 0xFFu);
+      static_cast<std::uint32_t>(offset) * 31U + frame_id * 17U;
+  return static_cast<std::uint8_t>(mixed & 0xFFU);
 }
 
 void fill_payload(std::uint8_t *payload, std::size_t size,
@@ -104,7 +104,7 @@ frame_header make_header(std::uint32_t frame_id, std::uint32_t width,
   header.width = width;
   header.height = height;
   header.payload_bytes = width * height;
-  header.timestamp_ns = static_cast<std::uint64_t>(frame_id) * 1000000u;
+  header.timestamp_ns = static_cast<std::uint64_t>(frame_id) * 1000000U;
   header.checksum = 0;
   header.reserved = 0;
   return header;
@@ -308,7 +308,7 @@ int main() try {
         }
         frame_header header{};
         std::memcpy(&header, message.data(), sizeof(header));
-        if (header.payload_bytes != 64u * 24u ||
+        if (header.payload_bytes != 64U * 24U ||
             message.size() != sizeof(header) + header.payload_bytes) {
           (void)std::fprintf(stderr,
                              "04_zero_copy: frame 2 has an invalid length\n");
