@@ -1,8 +1,8 @@
 # Source quality
 
-One source/config job and one focused C/C++ static-analysis job cover the
-non-build checks. Build, sanitizer, CBMC, Lean, Rust, and .NET checks remain in
-their existing language jobs.
+One source/config job and two C/C++ static-analysis lanes (Linux x86_64 and
+native Linux arm64) cover the non-build checks. Build, sanitizer, CBMC, Lean,
+Rust, and .NET checks remain in their existing language jobs.
 
 ## Run locally
 
@@ -10,15 +10,28 @@ their existing language jobs.
 tools/quality/install_tools.sh
 tools/quality.sh
 tools/clang_format.sh
-tools/clang_tidy.sh
+python3 tools/clang_tidy.py
 ```
 
 `install_tools.sh` installs the pinned tools into `.quality-tools/` and verifies
 each release download against its SHA-256. It requires Node 22 or newer for the
-Markdown toolchain. `quality.sh` checks shell, Actions,
-YAML, Starlark, Markdown, text, Python, TOML, CMake, JSON, and MSBuild XML.
-The two C/C++ scripts use the installed `clang-format` and `clang-tidy`; set
-`CLANG_FORMAT` or `CLANG_TIDY` to select a different binary.
+Markdown toolchain. `quality.sh` checks shell, Actions, YAML, Starlark,
+Markdown, text, Python, TOML, CMake, JSON, and MSBuild XML.
+
+## Prerequisites
+
+| Check | Requirement |
+|---|---|
+| Source/config | Node 22 or newer (CI tracks the Node 24 major); Python 3 with `venv` |
+| C/C++ format | `clang-format` 18.1.8 |
+| C/C++ analysis | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
+| C/C++ host toolchain | `gcc` and `g++` remain installed for Bazel host tools; Clang is the selected compiler |
+| arm64 lane | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain |
+
+The C/C++ scripts use the installed binaries. Set `CC`, `CXX`, `CLANG_TIDY`,
+or `CLANG_FORMAT` to select a different toolchain. A local run analyzes the
+host architecture; the native Linux arm64 lane exists only in CI, so exercise
+architecture-specific changes through that lane or a matching host.
 
 ## Profiles
 
@@ -37,21 +50,82 @@ The two C/C++ scripts use the installed `clang-format` and `clang-tidy`; set
 | CMake | gersemi | Safe formatting check |
 | JSON/XML | `tools/check_config.py` | Strict JSON, TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
-| C/C++ analysis | clang-tidy | Focused analyzer/bugprone/performance profile |
+| C/C++ analysis | clang-tidy | Full analyzer/bugprone/cert/concurrency/misc/performance/portability families with named exclusions |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
-| Lean | Lake | Warnings as errors and built-in linters |
+| Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
 
-The C/C++ static-analysis job runs on Linux x86-64. Compiler, architecture,
-and macOS-only branches remain covered by the existing C/C++ matrix; clang-tidy
-does not prove concurrency or memory-ordering properties. `tools/clang_tidy.py`
-covers Bazel compile actions plus explicit profiles for the installed
-consumers and comparison benchmarks. CBMC harnesses are checked by
-`tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's nondeterministic
-input model. The historical `bench/compare.cpp` requires an external reference
-checkout and is explicitly excluded. The matrix passes
-`--define=mpmc_strict_warnings=1`, so repository builds treat the selected
-warnings as errors without exporting `-Werror` to downstream Bazel consumers.
+The clang-tidy profile enables the complete `clang-analyzer`, `bugprone`,
+`cert`, `concurrency`, `misc`, `performance`, and `portability` families plus
+`clang-diagnostic`. It is not a small allowlist. The named exclusions cover
+false positives and deliberate low-level choices:
+`bugprone-easily-swappable-parameters`, `bugprone-narrowing-conversions`,
+`bugprone-implicit-widening-of-multiplication-result`,
+`bugprone-reserved-identifier`, `cert-err33-c`, `cert-msc30-c`,
+`cert-msc32-c`, `cert-msc50-c`, `concurrency-mt-unsafe`,
+`misc-include-cleaner`, `misc-non-private-member-variables-in-classes`,
+`misc-unused-parameters`, `misc-use-anonymous-namespace`, and
+`performance-enum-size`. `WarningsAsErrors` is `*`, and the header filter
+covers first-party headers.
+
+The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
+and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
+disables were removed; remaining suppressions must be local and justified.
+
+## Coverage
+
+The C/C++ static-analysis matrix runs on hosted Linux x86_64 and native Linux
+arm64 runners. Both lanes select Clang with
+`CC=clang-18 CXX=clang++-18 CLANG_TIDY=clang-tidy-18`, so Bazel's compile
+actions never emit GCC-only flags such as `-fno-canonical-system-headers` that
+clang-tidy rejects. The arm64 lane analyzes arm64-only translation units with
+their native Bazel actions. The x86_64 lane still parses the arm64-only
+`bindings/c/tests/test_lse_gate.c` through the explicit
+`MPMC_TEST_LSE_UNAVAILABLE` profile.
+
+Compiler, architecture, and macOS-only branches remain covered by the
+existing C/C++ matrix; clang-tidy does not prove concurrency or memory-ordering
+properties. `tools/clang_tidy.py` covers Bazel compile actions plus explicit
+profiles for the installed consumers and comparison benchmarks. CBMC harnesses
+are checked by `tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's
+nondeterministic input model. The historical `bench/compare.cpp` requires an
+external reference checkout and is explicitly excluded. The C/C++ build matrix
+in `ci.yml` passes `--define=mpmc_strict_warnings=1`, so repository builds
+treat the selected warnings as errors without exporting `-Werror` to downstream
+Bazel consumers.
+
+## Pinning and compatibility lanes
+
+Release tools are pinned to an exact version and verified against a SHA-256:
+ShellCheck, shfmt, actionlint, zizmor, buildifier, Lychee, typos, Taplo, and
+editorconfig-checker. Python tools (gersemi, mypy, Ruff, yamllint) and
+`clang-format` are pinned to exact versions, but pip's transitive dependencies
+are resolved at install time and are not hashed. Markdown tooling uses a
+committed `package-lock.json` and `npm ci`. Bazelisk 1.31.0 and Bazel 9.3.3 are
+pinned exactly.
+
+Compatibility lanes intentionally follow a moving major or feature band: Node
+24 in Actions, the Ubuntu 24.04 apt patch revisions of `clang-18`,
+`clang-tidy-18`, GCC, and `python3-venv`, the Rust `stable` matrix lane, and the
+.NET `11.0.x` feature band. They detect regressions against current upstream
+releases and are not reproducible tool hashes.
+
+## Deferred checks
+
+These checks are deliberately not quality gates:
+
+- Dependency advisories: `cargo audit`/`cargo deny` and NuGet audit.
+- REUSE or per-file licence-header linting.
+- Commit-message linting.
+- Online external-link checking; Lychee runs offline against tracked Markdown.
+- Lean formatting and Markdown formatting; Markdown linting is structural and
+  does not reformat prose.
+- Rust examples and the Bazel-only comparator boundary: the Rust job builds
+  the examples on its stable lanes and runs Clippy only for the Cargo crate and
+  the iceoryx2 adapter. Bazel-built targets, including the C++ comparator, are
+  outside Clippy.
+- C# `dotnet format` remains in the existing `C# static checks` job; this
+  workflow does not run it.
 
 ## Documented exceptions
 
@@ -76,6 +150,8 @@ channel, ABI, or proof.
 
 ## CI gates
 
-The source/config job is `Quality (source and config)`. The C/C++ analysis job
-is `C/C++ static analysis`. Existing `Lean proofs and generated files`,
-`Rust ...`, and `C# static checks` jobs run the language-specific additions.
+The source/config job is `Quality (source and config)`. The C/C++ analysis
+lanes are `C/C++ static analysis (x86_64)` and `C/C++ static analysis (arm64)`.
+Existing `Lean proofs and generated files`, `Rust ...`, and `C# static checks`
+jobs run the language-specific additions. Add the three quality names above to
+the branch ruleset's required checks after the first `main` run.
