@@ -920,22 +920,6 @@ inline status pinned_borrow::release() noexcept {
 
 namespace detail {
 
-/* True when adding a non-negative tick delta to a counted clock time would
- * leave the representable range.  A non-positive signed time cannot overflow
- * toward the maximum and is left to the normal addition.  This is the
- * saturation decision used by timeout(); it is a pure helper so the boundary
- * cases can be tested without waiting on the clock. */
-template <typename Rep>
-constexpr bool clock_addition_overflows(Rep now_count, Rep max_count,
-                                        Rep delta) noexcept {
-  if constexpr (std::is_signed_v<Rep>) {
-    if (now_count <= 0) {
-      return false;
-    }
-  }
-  return delta > max_count - now_count;
-}
-
 /* Scale a positive duration to non-negative clock ticks, saturating at
  * limit.  Integral durations use exact rational arithmetic when a 128-bit
  * intermediate is available; floating durations fall back to long double.
@@ -951,7 +935,17 @@ bool duration_to_clock_ticks(
   if (!(value.count() > Rep{0})) {
     return false;
   }
-  if constexpr (std::is_integral_v<Rep>) {
+  /* libstdc++ in strict C++20 does not classify the GNU 128-bit extensions as
+   * integral.  Recognize them explicitly so the exact path is used. */
+#if defined(__SIZEOF_INT128__)
+  __extension__ typedef __int128 wide_signed;
+  __extension__ typedef unsigned __int128 wide_unsigned;
+  constexpr bool wide_integer =
+      std::is_same_v<Rep, wide_signed> || std::is_same_v<Rep, wide_unsigned>;
+#else
+  constexpr bool wide_integer = false;
+#endif
+  if constexpr (std::is_integral_v<Rep> || wide_integer) {
 #if defined(__SIZEOF_INT128__)
     if constexpr (Period::num > 0 && Period::den > 0 &&
                   clock_duration::period::num > 0 &&
