@@ -137,7 +137,7 @@ void probe(mpmc::shm::fluent::borrow_ref &b) {
   (void)view;
 }
 EOF
-expect_fail string_view "no viable conversion|no matching constructor|no known conversion|cannot convert"
+expect_fail string_view "no viable conversion|no matching constructor|no known conversion|cannot convert|conversion from.*requested"
 
 cat >"${tmp}/address_of.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
@@ -147,7 +147,7 @@ void probe(mpmc::shm::fluent::borrow_ref &b) {
   (void)payload;
 }
 EOF
-expect_fail address_of "cannot take the address of an rvalue|rvalue"
+expect_fail address_of "cannot take the address of an rvalue|lvalue required|rvalue"
 
 cat >"${tmp}/address_of_at.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
@@ -157,7 +157,7 @@ void probe(mpmc::shm::fluent::borrow_ref &b) {
   (void)payload;
 }
 EOF
-expect_fail address_of_at "cannot take the address of an rvalue|rvalue"
+expect_fail address_of_at "cannot take the address of an rvalue|lvalue required|rvalue"
 
 cat >"${tmp}/unsafe_span.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
@@ -219,7 +219,7 @@ namespace fluent = mpmc::shm::fluent;
 
 void probe() { fluent::borrow_ref value; (void)value; }
 EOF
-expect_fail construct "no matching constructor|default constructor|deleted constructor"
+expect_fail construct "no matching constructor|no matching function|default constructor|deleted constructor"
 
 cat >"${tmp}/destructor.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
