@@ -254,12 +254,12 @@ theorem otherEvents_le_length {n : Nat} (i : Fin n)
   | cons p ts ih =>
       obtain ⟨j, t⟩ := p
       by_cases hji : j = i
-      · simp only [otherEvents, if_pos hji, List.length_cons]
+      · simp only [otherEvents, ite_eq_left hji, List.length_cons]
         omega
       · by_cases hev : t.isEvent
-        · simp only [otherEvents, if_neg hji, if_pos hev, List.length_cons]
+        · simp only [otherEvents, ite_eq_right hji, ite_eq_left hev, List.length_cons]
           omega
-        · simp only [otherEvents, if_neg hji, if_neg hev, List.length_cons]
+        · simp only [otherEvents, ite_eq_right hji, ite_eq_right hev, List.length_cons]
           omega
 
 /-- A tagged execution has one tag per move. -/

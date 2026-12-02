@@ -978,6 +978,7 @@ inductive Step (slotSize dataLimit freeLimit : Nat) :
 
 /-! ## Invariant preservation -/
 
+omit [DecidableEq Owner] in
 theorem reserve_inv {slotSize dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {v : Payload}
     {i : Fin slots} {rest : List (Fin slots)}
@@ -1140,8 +1141,9 @@ theorem reserve_inv {slotSize dataLimit freeLimit : Nat}
       exact ⟨val, by simpa [pointUpdate, hji] using hv⟩
 
 
+omit [DecidableEq Owner] in
 theorem cancelRecycled_inv {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hres : r ∈ s.reservations) (hslot : r.slot = i)
@@ -1298,8 +1300,9 @@ theorem cancelRecycled_inv {slotSize dataLimit freeLimit : Nat}
       exact ⟨val, by simpa [pointUpdate, hji] using hv⟩
 
 
+omit [DecidableEq Owner] in
 theorem cancelLeaked_inv {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hres : r ∈ s.reservations) (hslot : r.slot = i)
@@ -1452,8 +1455,9 @@ theorem cancelLeaked_inv {slotSize dataLimit freeLimit : Nat}
     exact ⟨val, by simpa [pointUpdate, hji] using hv⟩
 
 
+omit [DecidableEq Owner] in
 theorem publishOk_inv {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {i : Fin slots}
     {r : Reservation Owner slots} {len : Nat}
     (h : Inv slotSize dataLimit freeLimit s)
     (hres : r ∈ s.reservations) (hslot : r.slot = i)
@@ -1625,6 +1629,7 @@ theorem publishOk_inv {slotSize dataLimit freeLimit : Nat}
     exact h.payload_live j hold holdl
 
 
+omit [DecidableEq Owner] in
 theorem receive_inv {slotSize dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner}
     {d : Descriptor slots} {rest : List (Descriptor slots)}
@@ -1798,8 +1803,9 @@ theorem receive_inv {slotSize dataLimit freeLimit : Nat}
       exact h.payload_live j hold holdl
 
 
+omit [DecidableEq Owner] in
 theorem releaseRecycled_inv {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner}
+    {s s' : State Owner Payload slots} {_o : Owner}
     {m : Message Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hmsg : m ∈ s.messages)
@@ -1956,8 +1962,9 @@ theorem releaseRecycled_inv {slotSize dataLimit freeLimit : Nat}
       exact ⟨val, by simpa [pointUpdate, hji] using hv⟩
 
 
+omit [DecidableEq Owner] in
 theorem releaseLeaked_inv {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner}
+    {s s' : State Owner Payload slots} {_o : Owner}
     {m : Message Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hmsg : m ∈ s.messages)
@@ -2109,6 +2116,7 @@ theorem releaseLeaked_inv {slotSize dataLimit freeLimit : Nat}
     exact ⟨val, by simpa [pointUpdate, hji] using hv⟩
 
 
+omit [DecidableEq Owner] in
 theorem requeueOk_inv {slotSize dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {m : Message Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
@@ -2395,19 +2403,19 @@ theorem Step.inv {slotSize dataLimit freeLimit : Nat}
   | reserve o v i rest hfree =>
       exact reserve_inv h hfree rfl
   | cancelRecycled o i r hres howner hslot hlim =>
-      exact cancelRecycled_inv (o := o) h hres hslot hlim rfl
+      exact cancelRecycled_inv (_o := o) h hres hslot hlim rfl
   | cancelLeaked o i r hres howner hslot hlim =>
-      exact cancelLeaked_inv (o := o) h hres hslot rfl
+      exact cancelLeaked_inv (_o := o) h hres hslot rfl
   | publishOk o i r len hres howner hslot hlen hlim =>
-      exact publishOk_inv (o := o) h hres hslot hlen hlim rfl
+      exact publishOk_inv (_o := o) h hres hslot hlen hlim rfl
   | publishTooLargeRecycled o i r len hres howner hslot hlen hlim =>
-      exact cancelRecycled_inv (o := o) h hres hslot hlim rfl
+      exact cancelRecycled_inv (_o := o) h hres hslot hlim rfl
   | publishTooLargeLeaked o i r len hres howner hslot hlen hlim =>
-      exact cancelLeaked_inv (o := o) h hres hslot rfl
+      exact cancelLeaked_inv (_o := o) h hres hslot rfl
   | publishExhaustedRecycled o i r len hres howner hslot hlen hexh hlim =>
-      exact cancelRecycled_inv (o := o) h hres hslot hlim rfl
+      exact cancelRecycled_inv (_o := o) h hres hslot hlim rfl
   | publishExhaustedLeaked o i r len hres howner hslot hlen hexh hlim =>
-      exact cancelLeaked_inv (o := o) h hres hslot rfl
+      exact cancelLeaked_inv (_o := o) h hres hslot rfl
   | publishFull o i r len hres howner hslot hlen hfull =>
       exfalso
       have hlt := dataq_length_lt_slots_of_reservation h hres
@@ -2421,7 +2429,7 @@ theorem Step.inv {slotSize dataLimit freeLimit : Nat}
   | requeueOk o m hm howner hlen hlim =>
       exact requeueOk_inv (m := m) h hm hlen hlim rfl
   | requeueExhaustedLeaked o m hm howner hexh =>
-      exact releaseLeaked_inv (o := o) h hm rfl
+      exact releaseLeaked_inv (_o := o) h hm rfl
   | requeueCorrupt o m hm howner hbad =>
       exfalso
       have hle := h.msg_len m hm
@@ -2432,9 +2440,9 @@ theorem Step.inv {slotSize dataLimit freeLimit : Nat}
       have hmsg : 0 < s.messages.length := List.length_pos_of_mem hm
       omega
   | releaseRecycled o m hmsg howner hlim =>
-      exact releaseRecycled_inv (o := o) h hmsg hlim rfl
+      exact releaseRecycled_inv (_o := o) h hmsg hlim rfl
   | releaseLeaked o m hmsg howner hlim =>
-      exact releaseLeaked_inv (o := o) h hmsg rfl
+      exact releaseLeaked_inv (_o := o) h hmsg rfl
   | releaseCorrupt o m hmsg howner hbad =>
       exfalso
       have hle := h.msg_len m hmsg
@@ -2460,6 +2468,7 @@ theorem Steps.inv {slotSize dataLimit freeLimit : Nat}
   | nil => exact h
   | cons hstep _ ih => exact ih (Step.inv h hstep)
 
+omit [DecidableEq Owner] in
 theorem initial_inv' {slotSize dataLimit freeLimit : Nat} :
     Inv slotSize dataLimit freeLimit
       (initial (Owner := Owner) (Payload := Payload) slots) :=
@@ -2506,6 +2515,7 @@ private theorem filter_length_of_nodup_map {α β : Type} [DecidableEq β]
         have := ih h.2 ha_xs
         omega
 
+omit [DecidableEq Owner] in
 /-- Removing one reservation id from a duplicate-free reservation list
 removes exactly one element. -/
 theorem reservation_filter_length {l : List (Reservation Owner slots)}
@@ -2514,6 +2524,7 @@ theorem reservation_filter_length {l : List (Reservation Owner slots)}
     (l.filter (fun r' => r'.slot ≠ r.slot)).length + 1 = l.length :=
   filter_length_of_nodup_map l Reservation.slot r h hr
 
+omit [DecidableEq Owner] in
 /-- Removing one message id from a duplicate-free message list removes
 exactly one element. -/
 theorem message_filter_length {l : List (Message Owner slots)}
@@ -2522,12 +2533,13 @@ theorem message_filter_length {l : List (Message Owner slots)}
     (l.filter (fun m' => m'.slot ≠ m.slot)).length + 1 = l.length :=
   filter_length_of_nodup_map l Message.slot m h hm
 
+omit [DecidableEq Owner] in
 /-- `reserve` creates exactly one live ticket. -/
 theorem reserve_ticket_created {slotSize dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {v : Payload}
     {i : Fin slots} {rest : List (Fin slots)}
-    (h : Inv slotSize dataLimit freeLimit s)
-    (hfree : s.freeq = i :: rest)
+    (_h : Inv slotSize dataLimit freeLimit s)
+    (_hfree : s.freeq = i :: rest)
     (hs' : s' = { s with
       status := pointUpdate s.status i (.writing o)
       payload := pointUpdate s.payload i (some v)
@@ -2537,11 +2549,12 @@ theorem reserve_ticket_created {slotSize dataLimit freeLimit : Nat}
   subst hs'
   simp [liveTickets, reservationTicket]
 
+omit [DecidableEq Owner] in
 /-- `receive` creates exactly one live message ticket. -/
-theorem receive_ticket_created {slotSize dataLimit freeLimit : Nat}
+theorem receive_ticket_created {_slotSize _dataLimit _freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner}
     {d : Descriptor slots} {rest : List (Descriptor slots)}
-    (hdataq : s.dataq = d :: rest)
+    (_hdataq : s.dataq = d :: rest)
     (hs' : s' = { s with
       status := pointUpdate s.status d.slot (.reading o)
       dataq := rest
@@ -2551,13 +2564,14 @@ theorem receive_ticket_created {slotSize dataLimit freeLimit : Nat}
   simp [liveTickets, messageTicket]
   omega
 
+omit [DecidableEq Owner] in
 /-- `publishOk` consumes exactly one live reservation ticket. -/
 theorem publish_ticket_consumed {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {i : Fin slots}
     {r : Reservation Owner slots} {len : Nat}
     (h : Inv slotSize dataLimit freeLimit s)
     (hres : r ∈ s.reservations) (hslot : r.slot = i)
-    (hlen : len ≤ slotSize) (hlim : s.dataPushed < dataLimit)
+    (_hlen : len ≤ slotSize) (_hlim : s.dataPushed < dataLimit)
     (hs' : s' = { s with
       status := pointUpdate s.status i .published
       dataq := s.dataq ++ [⟨i, len⟩]
@@ -2573,10 +2587,11 @@ theorem publish_ticket_consumed {slotSize dataLimit freeLimit : Nat}
   simp only [liveTickets, List.length_append, List.length_map]
   omega
 
+omit [DecidableEq Owner] in
 /-- `cancel` consumes exactly one live reservation ticket, whether the slot
 was recycled or leaked. -/
 theorem cancel_ticket_consumed {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hres : r ∈ s.reservations) (hslot : r.slot = i)
@@ -2596,9 +2611,10 @@ theorem cancel_ticket_consumed {slotSize dataLimit freeLimit : Nat}
   simp only [liveTickets, List.length_append, List.length_map]
   omega
 
+omit [DecidableEq Owner] in
 /-- The leaked form of `cancel` also consumes exactly one live ticket. -/
 theorem cancel_leaked_ticket_consumed {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hres : r ∈ s.reservations) (hslot : r.slot = i)
@@ -2616,10 +2632,11 @@ theorem cancel_leaked_ticket_consumed {slotSize dataLimit freeLimit : Nat}
   simp only [liveTickets, List.length_append, List.length_map]
   omega
 
+omit [DecidableEq Owner] in
 /-- `release` consumes exactly one live message ticket, whether the slot was
 recycled or leaked. -/
 theorem release_ticket_consumed {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {m : Message Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hmsg : m ∈ s.messages)
     (hs' : s' = { s with
@@ -2634,9 +2651,10 @@ theorem release_ticket_consumed {slotSize dataLimit freeLimit : Nat}
   have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hmsg
   omega
 
+omit [DecidableEq Owner] in
 /-- The leaked form of `release` also consumes exactly one live ticket. -/
 theorem release_leaked_ticket_consumed {slotSize dataLimit freeLimit : Nat}
-    {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
+    {s s' : State Owner Payload slots} {_o : Owner} {m : Message Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
     (hmsg : m ∈ s.messages)
     (hs' : s' = { s with
@@ -2649,6 +2667,7 @@ theorem release_leaked_ticket_consumed {slotSize dataLimit freeLimit : Nat}
   have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hmsg
   omega
 
+omit [DecidableEq Owner] in
 /-- A successful requeue removes exactly the requeued message entry and leaves
 the rest of the message table in place. -/
 theorem requeueOk_consumes_message {slotSize dataLimit freeLimit : Nat}
@@ -2701,14 +2720,14 @@ theorem crash_status_eq_or_leaked (s : State Owner Payload slots) (o : Owner)
     (leakOwned s o).status i = s.status i ∨
       (leakOwned s o).status i = .leaked := by
   rw [leakOwned_status]
-  cases hst : s.status i with
+  cases s.status i with
   | writing x =>
-      by_cases hx : x = o <;> simp [leakStatus, hx, hst]
+      by_cases hx : x = o <;> simp [leakStatus, hx]
   | reading x =>
-      by_cases hx : x = o <;> simp [leakStatus, hx, hst]
-  | free => simp [leakStatus, hst]
-  | published => simp [leakStatus, hst]
-  | leaked => simp [leakStatus, hst]
+      by_cases hx : x = o <;> simp [leakStatus, hx]
+  | free => simp [leakStatus]
+  | published => simp [leakStatus]
+  | leaked => simp [leakStatus]
 
 theorem crash_preserves_free (s : State Owner Payload slots) (o : Owner)
     {i : Fin slots} (h : s.status i = .free) :
@@ -2737,6 +2756,7 @@ theorem crash_tickets_removed (s : State Owner Payload slots) (o : Owner) :
 
 /-! ## FULL is impossible for a valid token -/
 
+omit [DecidableEq Owner] in
 /-- A valid reservation leaves room for one more descriptor: the data queue
 cannot be FULL before the token is published. -/
 theorem publish_full_impossible {slotSize dataLimit freeLimit : Nat}
@@ -2745,6 +2765,7 @@ theorem publish_full_impossible {slotSize dataLimit freeLimit : Nat}
     s.dataq.length < slots :=
   dataq_length_lt_slots_of_reservation h hr
 
+omit [DecidableEq Owner] in
 /-- A valid message leaves room for one more descriptor: the data queue cannot
 be FULL before the message is requeued. -/
 theorem requeue_full_impossible {slotSize dataLimit freeLimit : Nat}
@@ -2753,6 +2774,7 @@ theorem requeue_full_impossible {slotSize dataLimit freeLimit : Nat}
     s.dataq.length < slots :=
   dataq_length_lt_slots_of_message h hm
 
+omit [DecidableEq Owner] in
 /-- A valid reservation leaves room in the free queue for its recycled id. -/
 theorem recycle_full_impossible_reservation {slotSize dataLimit freeLimit : Nat}
     {s : State Owner Payload slots} (h : Inv slotSize dataLimit freeLimit s)
@@ -2760,6 +2782,7 @@ theorem recycle_full_impossible_reservation {slotSize dataLimit freeLimit : Nat}
     s.freeq.length < slots :=
   freeq_length_lt_slots_of_reservation h hr
 
+omit [DecidableEq Owner] in
 /-- A valid message leaves room in the free queue for its recycled id. -/
 theorem recycle_full_impossible_message {slotSize dataLimit freeLimit : Nat}
     {s : State Owner Payload slots} (h : Inv slotSize dataLimit freeLimit s)
@@ -2767,12 +2790,14 @@ theorem recycle_full_impossible_message {slotSize dataLimit freeLimit : Nat}
     s.freeq.length < slots :=
   freeq_length_lt_slots_of_message h hm
 
+omit [DecidableEq Owner] in
 /-- Every descriptor in the data queue has a valid length. -/
 theorem dataq_descriptor_valid {slotSize dataLimit freeLimit : Nat}
     {s : State Owner Payload slots} (h : Inv slotSize dataLimit freeLimit s)
     {d : Descriptor slots} (hd : d ∈ s.dataq) : d.len ≤ slotSize :=
   h.dataq_len d hd
 
+omit [DecidableEq Owner] in
 /-- Every message descriptor has a valid length. -/
 theorem msg_descriptor_valid {slotSize dataLimit freeLimit : Nat}
     {s : State Owner Payload slots} (h : Inv slotSize dataLimit freeLimit s)
@@ -2781,11 +2806,12 @@ theorem msg_descriptor_valid {slotSize dataLimit freeLimit : Nat}
 
 /-! ## Explicit disposition lemmas -/
 
-theorem cancelRecycled_status {slotSize dataLimit freeLimit : Nat}
+omit [DecidableEq Owner] in
+theorem cancelRecycled_status {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
-    (hres : r ∈ s.reservations) (howner : r.owner = o) (hslot : r.slot = i)
-    (hlim : s.freePushed < freeLimit)
+    (_hres : r ∈ s.reservations) (_howner : r.owner = o) (_hslot : r.slot = i)
+    (_hlim : s.freePushed < freeLimit)
     (hs' : s' = { s with
       status := pointUpdate s.status i .free
       payload := pointUpdate s.payload i none
@@ -2796,11 +2822,12 @@ theorem cancelRecycled_status {slotSize dataLimit freeLimit : Nat}
   subst hs'
   simp [pointUpdate]
 
-theorem cancelLeaked_status {slotSize dataLimit freeLimit : Nat}
+omit [DecidableEq Owner] in
+theorem cancelLeaked_status {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
-    (hres : r ∈ s.reservations) (howner : r.owner = o) (hslot : r.slot = i)
-    (hlim : freeLimit ≤ s.freePushed)
+    (_hres : r ∈ s.reservations) (_howner : r.owner = o) (_hslot : r.slot = i)
+    (_hlim : freeLimit ≤ s.freePushed)
     (hs' : s' = { s with
       status := pointUpdate s.status i .leaked
       payload := pointUpdate s.payload i none
@@ -2809,10 +2836,11 @@ theorem cancelLeaked_status {slotSize dataLimit freeLimit : Nat}
   subst hs'
   simp [pointUpdate]
 
-theorem releaseRecycled_status {slotSize dataLimit freeLimit : Nat}
+omit [DecidableEq Owner] in
+theorem releaseRecycled_status {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
-    (hmsg : m ∈ s.messages) (howner : m.owner = o)
-    (hlim : s.freePushed < freeLimit)
+    (_hmsg : m ∈ s.messages) (_howner : m.owner = o)
+    (_hlim : s.freePushed < freeLimit)
     (hs' : s' = { s with
       status := pointUpdate s.status m.slot .free
       payload := pointUpdate s.payload m.slot none
@@ -2823,10 +2851,11 @@ theorem releaseRecycled_status {slotSize dataLimit freeLimit : Nat}
   subst hs'
   simp [pointUpdate]
 
-theorem releaseLeaked_status {slotSize dataLimit freeLimit : Nat}
+omit [DecidableEq Owner] in
+theorem releaseLeaked_status {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
-    (hmsg : m ∈ s.messages) (howner : m.owner = o)
-    (hlim : freeLimit ≤ s.freePushed)
+    (_hmsg : m ∈ s.messages) (_howner : m.owner = o)
+    (_hlim : freeLimit ≤ s.freePushed)
     (hs' : s' = { s with
       status := pointUpdate s.status m.slot .leaked
       payload := pointUpdate s.payload m.slot none
@@ -2835,12 +2864,13 @@ theorem releaseLeaked_status {slotSize dataLimit freeLimit : Nat}
   subst hs'
   simp [pointUpdate]
 
+omit [DecidableEq Owner] in
 /-- A successful requeue changes ownership and queue position only; every
 payload stays exactly where it was. -/
-theorem requeue_payload_stable {slotSize dataLimit freeLimit : Nat}
+theorem requeue_payload_stable {slotSize dataLimit _freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
-    (hm : m ∈ s.messages) (howner : m.owner = o)
-    (hlen : m.len ≤ slotSize) (hlim : s.dataPushed < dataLimit)
+    (_hm : m ∈ s.messages) (_howner : m.owner = o)
+    (_hlen : m.len ≤ slotSize) (_hlim : s.dataPushed < dataLimit)
     (hs' : s' = { s with
       status := pointUpdate s.status m.slot .published
       dataq := s.dataq ++ [⟨m.slot, m.len⟩]
@@ -2876,11 +2906,11 @@ theorem cancel_disposition {slotSize dataLimit freeLimit : Nat}
         (liveTickets s').length + 1 = (liveTickets s).length := by
   cases hs with
   | cancelRecycled o i r hres howner hslot hlim =>
-      refine ⟨i, Or.inl (cancelRecycled_status (slotSize := slotSize) (dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
-      exact cancel_ticket_consumed (o := o) h hres hslot rfl
+      refine ⟨i, Or.inl (cancelRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
+      exact cancel_ticket_consumed (_o := o) h hres hslot rfl
   | cancelLeaked o i r hres howner hslot hlim =>
-      refine ⟨i, Or.inr (cancelLeaked_status (slotSize := slotSize) (dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
-      exact cancel_leaked_ticket_consumed (o := o) h hres hslot rfl
+      refine ⟨i, Or.inr (cancelLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
+      exact cancel_leaked_ticket_consumed (_o := o) h hres hslot rfl
 
 /-- A release transition changes exactly one slot, and that slot ends Free or
 Leaked.  The live-ticket count drops by exactly one. -/
@@ -2893,11 +2923,11 @@ theorem release_disposition {slotSize dataLimit freeLimit : Nat}
         (liveTickets s').length + 1 = (liveTickets s).length := by
   cases hs with
   | releaseRecycled o m hmsg howner hlim =>
-      refine ⟨m.slot, Or.inl (releaseRecycled_status (slotSize := slotSize) (dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
-      exact release_ticket_consumed (o := o) h hmsg rfl
+      refine ⟨m.slot, Or.inl (releaseRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
+      exact release_ticket_consumed (_o := o) h hmsg rfl
   | releaseLeaked o m hmsg howner hlim =>
-      refine ⟨m.slot, Or.inr (releaseLeaked_status (slotSize := slotSize) (dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
-      exact release_leaked_ticket_consumed (o := o) h hmsg rfl
+      refine ⟨m.slot, Or.inr (releaseLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
+      exact release_leaked_ticket_consumed (_o := o) h hmsg rfl
   | releaseCorrupt o m hmsg howner hbad =>
       exfalso
       have hle := h.msg_len m hmsg
@@ -3050,7 +3080,7 @@ theorem cancel_recycled_of_room {slotSize dataLimit freeLimit : Nat}
     ∃ i : Fin slots, s'.status i = .free := by
   cases hs with
   | cancelRecycled o i r hres howner hslot hlim =>
-      exact ⟨i, cancelRecycled_status (slotSize := slotSize) (dataLimit := dataLimit)
+      exact ⟨i, cancelRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit)
         hres howner hslot hlim rfl⟩
   | cancelLeaked o i r hres howner hslot hlim => omega
 
@@ -3063,7 +3093,7 @@ theorem cancel_leaked_of_exhausted {slotSize dataLimit freeLimit : Nat}
   cases hs with
   | cancelRecycled o i r hres howner hslot hlim => omega
   | cancelLeaked o i r hres howner hslot hlim =>
-      exact ⟨i, cancelLeaked_status (slotSize := slotSize) (dataLimit := dataLimit)
+      exact ⟨i, cancelLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit)
         hres howner hslot hlim rfl⟩
 
 /-- Before its free-queue horizon, a release recycles rather than leaks. -/
@@ -3075,7 +3105,7 @@ theorem release_recycled_of_room {slotSize dataLimit freeLimit : Nat}
     ∃ i : Fin slots, s'.status i = .free := by
   cases hs with
   | releaseRecycled o m hmsg howner hlim =>
-      exact ⟨m.slot, releaseRecycled_status (slotSize := slotSize) (dataLimit := dataLimit)
+      exact ⟨m.slot, releaseRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit)
         hmsg howner hlim rfl⟩
   | releaseLeaked o m hmsg howner hlim => omega
   | releaseCorrupt o m hmsg howner hbad =>
@@ -3093,7 +3123,7 @@ theorem release_leaked_of_exhausted {slotSize dataLimit freeLimit : Nat}
   cases hs with
   | releaseRecycled o m hmsg howner hlim => omega
   | releaseLeaked o m hmsg howner hlim =>
-      exact ⟨m.slot, releaseLeaked_status (slotSize := slotSize) (dataLimit := dataLimit)
+      exact ⟨m.slot, releaseLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit)
         hmsg howner hlim rfl⟩
   | releaseCorrupt o m hmsg howner hbad =>
       exfalso
@@ -3102,12 +3132,13 @@ theorem release_leaked_of_exhausted {slotSize dataLimit freeLimit : Nat}
 
 /-! ## Queue discipline -/
 
+omit [DecidableEq Owner] in
 /-- A successful publish appends one descriptor at the tail. -/
-theorem publishOk_appends {slotSize dataLimit freeLimit : Nat}
+theorem publishOk_appends {slotSize dataLimit _freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
     {r : Reservation Owner slots} {len : Nat}
-    (hres : r ∈ s.reservations) (howner : r.owner = o) (hslot : r.slot = i)
-    (hlen : len ≤ slotSize) (hlim : s.dataPushed < dataLimit)
+    (_hres : r ∈ s.reservations) (_howner : r.owner = o) (_hslot : r.slot = i)
+    (_hlen : len ≤ slotSize) (_hlim : s.dataPushed < dataLimit)
     (hs' : s' = { s with
       status := pointUpdate s.status i .published
       dataq := s.dataq ++ [⟨i, len⟩]
@@ -3117,12 +3148,13 @@ theorem publishOk_appends {slotSize dataLimit freeLimit : Nat}
   subst hs'
   rfl
 
+omit [DecidableEq Owner] in
 /-- A successful requeue appends the received message's descriptor at the
 data-queue tail without rewriting the payload. -/
-theorem requeueOk_appends {slotSize dataLimit freeLimit : Nat}
+theorem requeueOk_appends {slotSize dataLimit _freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
-    (hm : m ∈ s.messages) (howner : m.owner = o)
-    (hlen : m.len ≤ slotSize) (hlim : s.dataPushed < dataLimit)
+    (_hm : m ∈ s.messages) (_howner : m.owner = o)
+    (_hlen : m.len ≤ slotSize) (_hlim : s.dataPushed < dataLimit)
     (hs' : s' = { s with
       status := pointUpdate s.status m.slot .published
       dataq := s.dataq ++ [⟨m.slot, m.len⟩]

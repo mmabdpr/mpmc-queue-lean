@@ -105,7 +105,7 @@ theorem KRef.push_cell {C limit : Nat} {s : AbsState UInt64} {st : MState}
 /-- At a current read hint with a published value, the slot is the full
 cell for `R`. -/
 theorem KRef.pop_cell {C limit : Nat} {s : AbsState UInt64} {st : MState}
-    (h : KRef C limit s st) (hi : Inv C limit s)
+    (h : KRef C limit s st) (_hi : Inv C limit s)
     (hC : 0 < C) (hne : s.R < s.W) :
     kcellToCell (st.cells (s.R % C)) = fullCell s.R ((s.val s.R).getD 0) := by
   rw [h.hcells (s.R % C) (Nat.mod_lt _ hC)]
@@ -130,7 +130,7 @@ theorem KRef.push_cell_full {C limit : Nat} {s : AbsState UInt64} {st : MState}
 /-- At a current read hint with an empty queue, the slot is the empty
 cell for `R`. -/
 theorem KRef.pop_cell_empty {C limit : Nat} {s : AbsState UInt64} {st : MState}
-    (h : KRef C limit s st) (hi : Inv C limit s)
+    (h : KRef C limit s st) (_hi : Inv C limit s)
     (hC : 0 < C) (hempty : s.R = s.W) :
     kcellToCell (st.cells (s.R % C)) = emptyCell 0 s.R := by
   rw [h.hcells (s.R % C) (Nat.mod_lt _ hC)]
@@ -281,8 +281,7 @@ theorem push_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
         by_cases hj : j = slot.toNat
         · subst j
           simp [m3, m0, toMem, st3, st3a, st2, st1, st0, Mem.setCell,
-            desired, kcellToCell, fullCell, hmarker, hpayload, hk.hw, hw,
-            hslot]
+            desired, kcellToCell, fullCell, hk.hw, hw, hslot]
           rw [Nat.shiftLeft_eq]
           have h2 : s.W * 2 + 1 < 2 ^ 64 := by
             have : s.W < 2 ^ 63 := by omega
@@ -298,7 +297,7 @@ theorem push_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
         push_ref (z := (0 : UInt64)) hi hw hocc hC m0 (hk.ref) st.params.value
     have hm4 : m4 = { m3 with w := s.w + 1 } := by
       apply Mem.ext'
-      · simp [m4, m3, toMem, st4, st3, st3a, st2, st1, st0]
+      · simp [m4, toMem, st4, st3, st3a, st2, st1, st0]
         rw [add_one_toNat]
         · rw [hk.hw]
         · rw [hk.hw]; omega
@@ -309,7 +308,7 @@ theorem push_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
         helpW_ref (limit := limit) (z := (0 : UInt64)) (s := pushState s st.params.value) (m := m3) hpr
     simpa [m4, toMem, pushState, viewCell] using hhr.2.2
   · -- published sequence
-    simp [st4, st3, st3a, st2, st1, st0, hk.hw, hw]
+    simp [st4, hk.hw, hw]
 
 /-- A successful pop refines the abstract pop followed by the read-hint
 advance.  The result state has `r = R + 1`; the abstract `popState`
@@ -317,7 +316,7 @@ updates `R`. -/
 theorem pop_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
     (hi : Inv C limit s) (hk : KRef C limit s st)
     (hC : 0 < C) (hCpow : C = 2 ^ k) (hbound : limit < 2 ^ 63)
-    (hCmax : C ≤ 2 ^ 24) (hlimitC : limit + C ≤ 2 ^ 63)
+    (_hCmax : C ≤ 2 ^ 24) (hlimitC : limit + C ≤ 2 ^ 63)
     (hr : s.r = s.R) (hne : s.R < s.W) (hlim : s.R < limit) :
     ∃ st', run 5 popProgram 0 st = .returned 0 st' ∧
       st'.hintR.toNat = s.r + 1 ∧
@@ -443,7 +442,7 @@ theorem pop_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
     have hm4 : m4 = { m3 with r := s.r + 1 } := by
       apply Mem.ext'
       · simp [m4, m3, toMem, st4, st3, st3a, st2, st1, st0]
-      · simp [m4, m3, toMem, st4, st3, st3a, st2, st1, st0]
+      · simp [m4, toMem, st4, st3, st3a, st2, st1, st0]
         rw [add_one_toNat]
         · rw [hk.hr]
         · rw [hk.hr]; omega
@@ -453,16 +452,16 @@ theorem pop_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
         helpR_ref (limit := limit) (z := (0 : UInt64)) (s := popState s) (m := m3) hpr
     simpa [m4, toMem, popState, viewCell] using hhr.2.2
   · -- payload output
-    simp [st4, st3, st3a, st2, st1, st0, hpayload]
+    simp [st4, hpayload]
   · -- consumed sequence output
-    simp [st4, st3, st3a, st2, st1, st0, hk.hr, hr]
+    simp [st4, hk.hr, hr]
 
 /-- The lagging write-hint case where the slot still carries the full
 cell for `w`: the kernel helps the hint forward and loops. -/
 theorem push_help_full {C limit k : Nat} {s : AbsState UInt64} {st : MState}
     {p : UInt64}
     (hi : Inv C limit s) (hk : KRef C limit s st)
-    (hC : 0 < C) (hCpow : C = 2 ^ k) (hbound : limit < 2 ^ 63)
+    (_hC : 0 < C) (hCpow : C = 2 ^ k) (hbound : limit < 2 ^ 63)
     (hW : s.W = s.w + 1)
     (hview : kcellToCell (st.cells (s.w % C)) = fullCell s.w p) :
     ∃ st', run 4 pushProgram 0 st = .running 0 st' ∧
@@ -626,13 +625,13 @@ theorem push_help_empty {C limit k : Nat} {s : AbsState UInt64} {st : MState}
   have h1 : step pushProgram 1 st0 = .running 5 st1 := by
     simp [step, pushProgram, execOps, execOp, eval, rHint, rSlot, rMarker,
       rPayload, rPos, rTmp0, rTmp1, rOk, rTmp2, upd, st0, st1, slot, c,
-      hslot, hpos, hne, hcap0]
+      hslot, hpos, hcap0]
   have h5 : step pushProgram 5 st1 = .running 8 st2 := by
     simp [step, pushProgram, execOps, execOp, eval, rHint, rSlot, rMarker,
       rPayload, rPos, rTmp0, rTmp1, rOk, rTmp2, upd, st0, st1, st2, c,
-      hbehind_ne, hcap0]
+      hbehind_ne]
   have h8 : step pushProgram 8 st2 = .running 7 st2 := by
-    simp [step, pushProgram, execOps, execOp, eval, rHint, rSlot, rMarker,
+    simp [step, pushProgram, execOps, eval, rHint, rSlot, rMarker,
       rPayload, rPos, rTmp0, rTmp1, rOk, rTmp2, upd, st2, c, hbehind]
   have h7 : step pushProgram 7 st2 = .running 0 st3 := by
     simp [step, pushProgram, execOps, execOp, eval, rHint, rSlot, rMarker,
@@ -668,7 +667,7 @@ forward and loops. -/
 theorem pop_help {C limit k : Nat} {s : AbsState UInt64} {st : MState}
     {p : UInt64}
     (hi : Inv C limit s) (hk : KRef C limit s st)
-    (hC : 0 < C) (hCpow : C = 2 ^ k) (hbound : limit < 2 ^ 63)
+    (hC : 0 < C) (hCpow : C = 2 ^ k) (_hbound : limit < 2 ^ 63)
     (hCmax : C ≤ 2 ^ 24) (hlimitC : limit + C ≤ 2 ^ 63)
     (hR : s.R = s.r + 1)
     (hview : kcellToCell (st.cells (s.r % C)) = fullCell (s.r + C) p ∨
@@ -747,14 +746,14 @@ theorem pop_help {C limit k : Nat} {s : AbsState UInt64} {st : MState}
   have h1 : step popProgram 1 st0 = .running 5 st1 := by
     simp [step, popProgram, execOps, execOp, eval, rHint, rSlot, rMarker,
       rPayload, rPos, rTmp0, rTmp1, rOk, rTmp2, upd, st0, st1, slot, c,
-      hslot, hpos, hne, hcap0]
+      hslot, hpos, hcap0]
   have hbranch : (c.marker >>> 1) - st.hintR < half := by
     rw [hpos, hsub]
     exact hhalf
   have h5 : step popProgram 5 st1 = .running 6 st2 := by
     simp [step, popProgram, execOps, execOp, eval, rHint, rSlot, rMarker,
       rPayload, rPos, rTmp0, rTmp1, rOk, rTmp2, upd, st0, st1, st2, c,
-      hsub, hhalf, hbranch]
+      hbranch]
   have h6 : step popProgram 6 st2 = .running 0 st3 := by
     simp [step, popProgram, execOps, execOp, eval, rHint, rSlot, rMarker,
       rPayload, rPos, rTmp0, rTmp1, rOk, rTmp2, upd, st0, st1, st2, st3,

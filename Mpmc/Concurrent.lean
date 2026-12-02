@@ -66,7 +66,7 @@ theorem viewCell_empty_self {C limit : Nat} {s : AbsState V} (z : V)
 /-- At slot `h % C`, a full cell for `h` is the pop-ready cell exactly
 when `h` is the consumed counter and a value is published. -/
 theorem viewCell_full_self {C limit : Nat} {s : AbsState V} (z : V)
-    (hi : Inv C limit s) (hC : 0 < C) {h : Nat} (hle : h ≤ s.R) {p : V} :
+    (_hi : Inv C limit s) (hC : 0 < C) {h : Nat} (hle : h ≤ s.R) {p : V} :
     viewCell z C s (h % C) = fullCell h p ↔
       h = s.R ∧ s.R < s.W ∧ p = (s.val s.R).getD z := by
   constructor

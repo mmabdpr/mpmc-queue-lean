@@ -269,7 +269,7 @@ theorem pushCas_event {C limit : Nat} {s : AbsState UInt64} {sh : Shared}
   have hmarkerFull : (UInt64.ofNat (2 * h + 1)).toNat = 2 * h + 1 :=
     uint64_toNat_ofNat_of_lt h2
   have hcellMem : (Shared.toMem sh).cells (h % C) = emptyCell 0 h := by
-    simp [Shared.toMem, kcellToCell, emptyCell, hr.cellEq, hmarkerU, h2h]
+    simp [Shared.toMem, kcellToCell, emptyCell, hr.cellEq, h2h]
   have hcond : (toMState sh loc).cells ((toMState sh loc).regs rSlot).toNat =
       { marker := (toMState sh loc).regs rMarker,
         payload := (toMState sh loc).regs rPayload } := by
@@ -288,7 +288,7 @@ theorem pushCas_event {C limit : Nat} {s : AbsState UInt64} {sh : Shared}
     simp only [execOp]
     by_cases hcase : st.cells (eval (.var rSlot) st).toNat =
         { marker := eval (.var rMarker) st, payload := eval (.var rPayload) st }
-    · rw [if_pos hcase]
+    · rw [ite_eq_left hcase]
       simp [eval, st, st', toMState, hslotNat, hr.desMarker, hr.desPayload]
     · exfalso
       exact hcase hcondEval
@@ -352,7 +352,7 @@ theorem popCas_event {C limit : Nat} {s : AbsState UInt64} {sh : Shared}
   have hmarkerEmpty : (UInt64.ofNat (2 * (h + C))).toNat = 2 * (h + C) :=
     uint64_toNat_ofNat_of_lt h2c
   have hcellMem : (Shared.toMem sh).cells (h % C) = fullCell h p := by
-    simp [Shared.toMem, kcellToCell, fullCell, hr.cellEq, hmarkerU, h2h]
+    simp [Shared.toMem, kcellToCell, fullCell, hr.cellEq, h2h]
   have hcondEval : st.cells (eval (.var rSlot) st).toNat =
       { marker := eval (.var rMarker) st, payload := eval (.var rPayload) st } := by
     dsimp [st, toMState, eval]
@@ -367,7 +367,7 @@ theorem popCas_event {C limit : Nat} {s : AbsState UInt64} {sh : Shared}
     simp only [execOp]
     by_cases hcase : st.cells (eval (.var rSlot) st).toNat =
         { marker := eval (.var rMarker) st, payload := eval (.var rPayload) st }
-    · rw [if_pos hcase]
+    · rw [ite_eq_left hcase]
       simp [eval, st, st', toMState, hslotNat, hr.desMarker, hr.desPayload]
     · exfalso
       exact hcase hcondEval
@@ -524,7 +524,7 @@ theorem initShared_ref {C limit : Nat}
     have h2j : 2 * j < 2 ^ 64 := by omega
     dsimp [Shared.toMem, kcellToCell, initShared, viewCell, initial, emptyCell]
     rw [hsp]
-    simp [uint64_toNat_ofNat_of_lt h2j]
+    simp
     exact h2j
 
 end Mpmc

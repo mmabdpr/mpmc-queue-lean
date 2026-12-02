@@ -15,7 +15,7 @@ open Mpmc.Kernel
 
 /-- With the same residue modulo `C`, a value at most one lap below `h` is
 either `h - C` or at least `h`.  No upper bound is needed for stale hints. -/
-theorem mod_eq_lower {C h sp : Nat} (hC : 0 < C)
+theorem mod_eq_lower {C h sp : Nat} (_hC : 0 < C)
     (hmod : sp % C = h % C) (hge : h - C ≤ sp) :
     sp = h - C ∨ h ≤ sp := by
   by_cases hsp : sp < h
@@ -34,7 +34,7 @@ one, so this is the load-time (linearization-time) classification, not a
 statement about a stale snapshot.  The three outcomes are exactly the three
 routes taken by blocks 2/3/5/8. -/
 theorem push_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
-    (hi : Inv C limit s) (hs : SharedRef C limit s sh) (hC : 0 < C)
+    (hi : Inv C limit s) (_hs : SharedRef C limit s sh) (hC : 0 < C)
     (hpow : C = 2 ^ k) (h : Nat) (hle : h ≤ s.w) {c : KCell}
     (hcell : kcellToCell c = viewCell 0 C s (h % C)) :
     (c.marker.toNat / 2 = h ∧ c.marker.toNat % 2 = 0 →
@@ -56,7 +56,7 @@ theorem push_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
   by_cases hlt : sp < s.W
   · -- the current lap is full at `sp`
     have hcell' : kcellToCell c = fullCell sp ((s.val sp).getD 0) := by
-      rw [hcell, viewCell, if_pos hlt]
+      rw [hcell, viewCell, ite_eq_left hlt]
     have hmarker : c.marker.toNat = 2 * sp + 1 := by
       have := congrArg Cell.marker hcell'
       simpa [kcellToCell, fullCell] using this
@@ -98,7 +98,7 @@ theorem push_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
       · simpa [hq] using hsp
   · -- the current lap is empty at `sp`
     have hcell' : kcellToCell c = emptyCell 0 sp := by
-      rw [hcell, viewCell, if_neg hlt]
+      rw [hcell, viewCell, ite_eq_right hlt]
     have hmarker : c.marker.toNat = 2 * sp := by
       have := congrArg Cell.marker hcell'
       simpa [kcellToCell, emptyCell] using this
@@ -149,7 +149,7 @@ theorem push_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
       · simpa [hq] using hsp
 
 /-- Classification of the pop kernel's cell load. -/
-theorem pop_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
+theorem pop_load_dec {C limit _k : Nat} {s : AbsState UInt64} {_sh : Shared}
     (hi : Inv C limit s) (hC : 0 < C) (h : Nat) (hle : h ≤ s.r)
     {c : KCell} (hcell : kcellToCell c = viewCell 0 C s (h % C)) :
     (c.marker.toNat / 2 = h ∧ c.marker.toNat % 2 = 1 →
@@ -165,7 +165,7 @@ theorem pop_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
   have hleSp : h ≤ sp := Nat.le_trans hRle hspge
   by_cases hlt : sp < s.W
   · have hcell' : kcellToCell c = fullCell sp ((s.val sp).getD 0) := by
-      rw [hcell, viewCell, if_pos hlt]
+      rw [hcell, viewCell, ite_eq_left hlt]
     have hmarker : c.marker.toNat = 2 * sp + 1 := by
       have := congrArg Cell.marker hcell'
       simpa [kcellToCell, fullCell] using this
@@ -185,7 +185,7 @@ theorem pop_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
       omega
     · simpa [hq] using hleSp
   · have hcell' : kcellToCell c = emptyCell 0 sp := by
-      rw [hcell, viewCell, if_neg hlt]
+      rw [hcell, viewCell, ite_eq_right hlt]
     have hmarker : c.marker.toNat = 2 * sp := by
       have := congrArg Cell.marker hcell'
       simpa [kcellToCell, emptyCell] using this
@@ -300,7 +300,7 @@ theorem pushCas_event_of_success {C limit k : Nat} {s : AbsState UInt64}
 theorem popCas_event_of_success {C limit k : Nat} {s : AbsState UInt64}
     {sh : Shared} {loc : Local} {h : Nat}
     (hi : Inv C limit s) (hs : SharedRef C limit s sh) (hC : 0 < C)
-    (hCmax : C ≤ 2 ^ 24) (hbound : limit < 2 ^ 63)
+    (_hCmax : C ≤ 2 ^ 24) (hbound : limit < 2 ^ 63)
     (hlimitC : limit + C ≤ 2 ^ 63) (hlim : h < limit)
     (hp : PopCasPre C limit s sh loc h)
     (hsuccess :
@@ -334,7 +334,7 @@ theorem popCas_event_of_success {C limit k : Nat} {s : AbsState UInt64}
   have hodd : (sh.cells (h % C)).marker.toNat % 2 = 1 := by
     rw [hmarkerC]
     omega
-  have hdec := (pop_load_dec (k := k) (sh := sh) hi hC h hp.hintLe
+  have hdec := (pop_load_dec (_k := k) (_sh := sh) hi hC h hp.hintLe
     (c := sh.cells (h % C)) hview).1 ⟨hq, hodd⟩
   obtain ⟨hpayload, hR, hlt⟩ := hdec
   have hpayloadReg : loc.regs rPayload = (s.val h).getD 0 := by

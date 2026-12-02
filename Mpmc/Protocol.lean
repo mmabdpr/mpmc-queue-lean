@@ -281,10 +281,10 @@ theorem helpW_of_marker_gt {C limit : Nat} {s : AbsState V} (hi : Inv C limit s)
       (Nat.mod_lt _ hC)
     unfold viewCell at hmark
     by_cases hready : p < s.W
-    · rw [if_pos hready] at hmark
+    · rw [ite_eq_left hready] at hmark
       simp [fullCell] at hmark
       omega
-    · rw [if_neg hready] at hmark
+    · rw [ite_eq_right hready] at hmark
       simp [emptyCell] at hmark
       have hpgt : hint < p := by omega
       have hhlt : hint < s.R + C := by omega
@@ -314,7 +314,7 @@ theorem helpR_of_marker_gt {C limit : Nat} {s : AbsState V} (hi : Inv C limit s)
       (Nat.mod_lt _ hC)
     unfold viewCell at hmark
     by_cases hready : p < s.W
-    · rw [if_pos hready] at hmark
+    · rw [ite_eq_left hready] at hmark
       simp [fullCell] at hmark
       have hpgt : hint < p := by omega
       have hhlt : hint < s.R + C := by omega
@@ -322,7 +322,7 @@ theorem helpR_of_marker_gt {C limit : Nat} {s : AbsState V} (hi : Inv C limit s)
         apply (slotPos_unique hC (Nat.mod_lt _ hC) (R := s.R) (j := hint % C)
           (p := hint) hRle hhlt rfl).symm
       omega
-    · rw [if_neg hready] at hmark
+    · rw [ite_eq_right hready] at hmark
       simp [emptyCell] at hmark
       have hpgt : hint < p := by omega
       have hhlt : hint < s.R + C := by omega

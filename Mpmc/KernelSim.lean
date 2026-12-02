@@ -1342,7 +1342,7 @@ theorem pop_local_step {C limit k : Nat} {s : AbsState UInt64} {sh : Shared} {lo
     cases hstep
     have hcell : kcellToCell (sh.cells (h % C)) = viewCell 0 C s (h % C) :=
       hs.hcells (h % C) (Nat.mod_lt _ hC)
-    have hdec := pop_load_dec (k := k) (sh := sh) hi hC h hintLe (c := sh.cells (h % C)) hcell
+    have hdec := pop_load_dec (_k := k) (_sh := sh) hi hC h hintLe (c := sh.cells (h % C)) hcell
     have hmarkerVal : (sh.cells (h % C)).marker.toNat = (viewCell 0 C s (h % C)).marker := by
       have := congrArg Cell.marker hcell
       simpa [kcellToCell] using this

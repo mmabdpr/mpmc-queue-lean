@@ -93,7 +93,7 @@ theorem push_load_full_effect {n C limit k : Nat} {kind : Fin n → Kind}
     let newloc : Local := { (g.locals i).after st' with phase := Phase.running 1 2 }
     have hg' : g' = { shared := g.shared.after st', locals := updLocal g.locals i newloc } := by
       have hs := hstep
-      simp only [GStep, programOf, hk, hp, st0, hst] at hs
+      simp only [GStep, programOf, hk, hp, hst] at hs
       exact hs
     -- The load does not touch the shared state.
     have hafter : g.shared.after st' = g.shared := by
@@ -158,7 +158,7 @@ theorem pop_load_empty_effect {n C limit k : Nat} {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
     (hi : Inv C limit s) (hg : GRef C limit kind s g)
     (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
-    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
+    (hbound : limit < 2 ^ 63) (_hlimitC : limit + C ≤ 2 ^ 63)
     (hk : kind i = .pop)
     (hp : (g.locals i).phase = Phase.running 1 1)
     (hstep : GStep kind g i g')
@@ -208,7 +208,7 @@ theorem pop_load_empty_effect {n C limit k : Nat} {kind : Fin n → Kind}
     let newloc : Local := { (g.locals i).after st' with phase := Phase.running 1 2 }
     have hg' : g' = { shared := g.shared.after st', locals := updLocal g.locals i newloc } := by
       have hs := hstep
-      simp only [GStep, programOf, hk, hp, st0, hst] at hs
+      simp only [GStep, programOf, hk, hp, hst] at hs
       exact hs
     have hafter : g.shared.after st' = g.shared := by
       simp [Shared.after, st', st0, toMState]
@@ -264,8 +264,8 @@ and the branch step can be relabeled as `.obs .pushExhausted`. -/
 theorem push_horizon_exhausted_effect {n C limit k : Nat} {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
     (hi : Inv C limit s) (hg : GRef C limit kind s g)
-    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
-    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
+    (hC : 0 < C) (_hpow : C = 2 ^ k) (_hCmax : C ≤ 2 ^ 24)
+    (hbound : limit < 2 ^ 63) (_hlimitC : limit + C ≤ 2 ^ 63)
     (hk : kind i = .push)
     (hp : (g.locals i).phase = Phase.running 0 1)
     (hstep : GStep kind g i g')
@@ -336,8 +336,8 @@ and the branch step can be relabeled as `.obs .popExhausted`. -/
 theorem pop_horizon_exhausted_effect {n C limit k : Nat} {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
     (hi : Inv C limit s) (hg : GRef C limit kind s g)
-    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
-    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
+    (hC : 0 < C) (_hpow : C = 2 ^ k) (_hCmax : C ≤ 2 ^ 24)
+    (hbound : limit < 2 ^ 63) (_hlimitC : limit + C ≤ 2 ^ 63)
     (hk : kind i = .pop)
     (hp : (g.locals i).phase = Phase.running 0 1)
     (hstep : GStep kind g i g')

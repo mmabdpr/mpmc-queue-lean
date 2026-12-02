@@ -580,7 +580,7 @@ theorem closeLin_sound {l : List (LinOp n)} {pos : Nat}
       rcases List.mem_cons.mp ho with hoa | hoas
       · subst o
         by_cases hc : a.id = id ∧ a.ret = none
-        · simp only [if_pos hc]
+        · simp only [ite_eq_left hc]
           have ha := h a List.mem_cons_self
           have h1 := ha.1
           refine ⟨Nat.lt_succ_of_lt h1, ?_⟩
@@ -588,7 +588,7 @@ theorem closeLin_sound {l : List (LinOp n)} {pos : Nat}
           simp only [Option.some.injEq] at hr
           subst hr
           exact h1
-        · simp only [if_neg hc]
+        · simp only [ite_eq_right hc]
           have ha := h a List.mem_cons_self
           exact ⟨Nat.lt_succ_of_lt ha.1, fun r hr => ha.2 r hr⟩
       · exact ih (fun x hx => h x (List.mem_cons_of_mem _ hx)) o hoas
@@ -904,7 +904,7 @@ def LinOp.toTimed (endPos : Nat) (o : LinOp n) (h : o.Sound endPos) :
         exact Nat.le_of_lt h.1
     | some r =>
         have hs := h.2 r hr
-        simp only [hr, Option.getD_some]
+        simp only [Option.getD_some]
         exact Nat.le_of_lt hs
 
 /-- Finalize a list of linearized records at the end position. -/
@@ -1016,16 +1016,16 @@ theorem BuildHistory.lin_lt_ret {kind : Fin n → Kind} {ms : List (Move n)}
   simp only [LinOp.toTimed]
   cases hr : x.1.ret with
   | none =>
-      simp only [hr, Option.getD_none]
+      simp only [Option.getD_none]
       exact hsound.1
   | some r =>
-      simp only [hr, Option.getD_some]
+      simp only [Option.getD_some]
       exact hsound.2 r hr
 
 /-- Histories built by the scan respect real time. -/
 theorem BuildHistory.real_time {kind : Fin n → Kind} {ms : List (Move n)}
     {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n}
-    (hb : BuildHistory kind ms tags h) : RespectsRealTime h :=
+    (_hb : BuildHistory kind ms tags h) : RespectsRealTime h :=
   ObsHistory.real_time h
 
 /-! ## Relation to the kernel alignment
@@ -1103,7 +1103,7 @@ theorem ClientTrace.toOps_sorted {n : Nat} (id : OpId n) (pos : Nat)
       refine List.pairwise_cons.mpr ⟨?_, ih (pos + 1)⟩
       intro o ho
       have hge := ClientTrace.toOps_lin_ge id (pos + 1) es ho
-      simp [ClientTrace.toOps]
+      simp
       omega
 
 /-- A client replay packaged as a real-time history. -/
