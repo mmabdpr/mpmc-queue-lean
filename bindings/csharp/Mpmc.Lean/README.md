@@ -29,3 +29,23 @@ The state machine, P/Invoke marshalling, and CLR `SafeHandle` use are
 safety-by-construction and tested, not formally verified.
 
 License: CPAL-1.0.
+
+## Fluent consumers
+
+`ShmChannel.Consume()` builds a `ref struct` recipe. `ShmBorrow` is a
+callback-scoped view with a private payload span; safe C# cannot return or
+capture it.
+
+```csharp
+var result = channel.Consume()
+    .KeepIf(static payload => payload.Size >= 2)
+    .Take(10)
+    .TryForEach(static payload =>
+    {
+        Consume(payload.At(0));
+        return ShmFlow.Continue;
+    });
+```
+
+`KeepIf` is destructive. `Take` counts matches; `AttemptBudget` and
+`WithCancellation` bound empty scans. See `docs/design/fluent-api.md`.

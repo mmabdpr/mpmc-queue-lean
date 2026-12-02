@@ -39,3 +39,12 @@ rust_test(
     deps = [":mpmc_lean"],
     link_deps = ["//bindings/c:mpmc"],
 )
+
+rust_test(
+    name = "shm_fluent_rust",
+    srcs = ["tests/shm_fluent.rs"],
+    edition = "2021",
+    tags = ["no-sandbox"],
+    deps = [":mpmc_lean"],
+    link_deps = ["//bindings/c:mpmc"],
+)

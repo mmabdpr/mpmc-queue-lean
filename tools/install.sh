@@ -53,6 +53,8 @@ install -m 0644 bindings/c/include/mpmc/shm.h "$prefix/include/mpmc/shm.h"
 install -m 0644 bindings/c/include/mpmc/detail/*.h \
   bindings/c/include/mpmc/detail/*.inc "$prefix/include/mpmc/detail/"
 install -m 0644 bindings/cpp/include/mpmc/shm.hpp "$prefix/include/mpmc/shm.hpp"
+install -m 0644 bindings/cpp/include/mpmc/shm_fluent.hpp \
+  "$prefix/include/mpmc/shm_fluent.hpp"
 install -m 0644 "$static" "$prefix/lib/libmpmc.a"
 
 case "$(uname -s)" in
@@ -134,6 +136,13 @@ if(NOT TARGET mpmc::mpmc)
     INTERFACE_LINK_LIBRARIES "\${_mpmc_link}"
     INTERFACE_COMPILE_FEATURES "c_std_11;cxx_std_17"
     INTERFACE_COMPILE_OPTIONS "$cmake_compile")
+endif()
+
+if(NOT TARGET mpmc::mpmc_fluent)
+  add_library(mpmc::mpmc_fluent INTERFACE IMPORTED)
+  set_target_properties(mpmc::mpmc_fluent PROPERTIES
+    INTERFACE_LINK_LIBRARIES "mpmc::mpmc"
+    INTERFACE_COMPILE_FEATURES "cxx_std_20")
 endif()
 EOF
 

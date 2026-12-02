@@ -59,7 +59,8 @@ atomic, and package details.
   [C#](docs/bindings/csharp.md)
 - [Examples](examples/): six runnable scenarios per language
 - [Operations](docs/operations/build.md): build, test, benchmark, verify, release
-- [Design](docs/design/proof.md): algorithm, proof, shared-memory, C# design
+- [Design](docs/design/proof.md): algorithm, proof, shared-memory, C# design,
+  [fluent consumers](docs/design/fluent-api.md)
 
 ## Verification
 

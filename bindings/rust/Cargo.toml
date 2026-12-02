@@ -9,7 +9,7 @@
 
 [package]
 name = "mpmc-lean"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.74"
 authors = ["Mohammad Mahdi Abdollahpour <git@mohammadmahdi.com>"]
@@ -36,6 +36,7 @@ include = [
     "src/shm_ffi.rs",
     "tests/rust_api.rs",
     "tests/shm_rust.rs",
+    "tests/shm_fluent.rs",
     "README.md",
     "LICENSE",
     "NOTICE",

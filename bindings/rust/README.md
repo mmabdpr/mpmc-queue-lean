@@ -26,3 +26,30 @@ wrapper are tested and audited, not proved. See the
 [verification boundary](https://github.com/mmabdpr/mpmc-queue-lean/blob/main/docs/concepts/verification-boundary.md).
 
 License: CPAL-1.0.
+
+## Fluent consumers
+
+`Channel::consume()` builds a lazy destructive consumer recipe. A terminal
+reads each message in place through a callback-scoped `&[u8]`; rejected
+messages are released, `take` counts matches, and `attempt_budget` bounds
+scans.
+
+```rust,no_run
+use std::ops::ControlFlow;
+# use mpmc_lean::shm::{Channel, Config, Peers};
+# let config = Config::new(8, 1024)?.trust_peers(Peers::SameUid);
+# let channel = Channel::connect("rust-readme", config)?;
+# fn consume(_: &[u8]) {}
+
+let outcome = channel
+    .consume()
+    .keep_if(|bytes: &[u8]| !bytes.is_empty())
+    .take(10)
+    .try_for_each(|bytes: &[u8]| {
+        consume(bytes);
+        ControlFlow::<()>::Continue(())
+    })?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+See `docs/design/fluent-api.md` for the lifetime bound and residual limits.

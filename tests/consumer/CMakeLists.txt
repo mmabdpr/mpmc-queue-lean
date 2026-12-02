@@ -18,3 +18,6 @@ target_link_libraries(mpmc_consumer_ffi PRIVATE mpmc::mpmc)
 
 add_executable(mpmc_consumer_cpp main.cpp)
 target_link_libraries(mpmc_consumer_cpp PRIVATE mpmc::mpmc)
+
+add_executable(mpmc_consumer_fluent main_fluent.cpp)
+target_link_libraries(mpmc_consumer_fluent PRIVATE mpmc::mpmc_fluent)

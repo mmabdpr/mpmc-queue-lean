@@ -88,6 +88,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Channel names are namespace-wide. Real programs should include a PID, time, or
 other unique component.
 
+### Fluent consumers
+
+`Channel::consume()` returns a lazy `Consume<'a>` recipe. A terminal reads each
+message in place through a callback-scoped `&[u8]`; rejected messages are
+released and are unavailable to other consumers.
+
+```rust
+use std::ops::ControlFlow;
+
+let outcome = channel
+    .consume()
+    .keep_if(|bytes: &[u8]| !bytes.is_empty())
+    .take(10)
+    .try_for_each(|bytes: &[u8]| {
+        consume(bytes);
+        ControlFlow::<()>::Continue(())
+    })?;
+```
+
+`take` counts matches, `attempt_budget` bounds scans, and `stop_flag` checks a
+shared `AtomicBool` between attempts. `try_for_each` is non-blocking;
+`for_each` blocks with yield/backoff. `DrainOutcome` reports attempts, receives,
+matches, releases, take satisfaction, and the `ControlFlow::Break` value;
+`DrainError` distinguishes receive, release, and combined stop/release failure.
+`Channel::recycle_failures()` counts failed native recycles, including a
+failure observed while a panic unwinds. The callback's higher-ranked lifetime
+prevents retaining the slice in safe code. Safe code can still call `as_ptr()`
+to obtain a raw address, but dereferencing it requires `unsafe`; that is the
+explicit boundary, not a compiler-enforced non-escape of the address. `Message`
+remains the explicit manual zero-copy API. See
+[the fluent design](../design/fluent-api.md).
+
 ## Queue API
 
 | Item | Behavior |

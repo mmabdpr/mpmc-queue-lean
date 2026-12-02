@@ -24,6 +24,7 @@ public sealed class ShmChannel : IDisposable
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly ShmHandle _handle;
     private int _disposed;
+    private long _recycleFailures;
 
     private ShmChannel(string name, ShmHandle handle, int capacity, int slotSize, ShmGeneration generation)
     {
@@ -36,6 +37,11 @@ public sealed class ShmChannel : IDisposable
 
     /// <summary>Public channel name.</summary>
     public string Name { get; }
+
+    /// <summary>Failed native recycles observed by this handle.</summary>
+    public long RecycleFailures => Interlocked.Read(ref _recycleFailures);
+
+    internal void NoteRecycleFailure() => Interlocked.Increment(ref _recycleFailures);
 
     /// <summary>Fixed slot count.</summary>
     public int Capacity { get; }
@@ -218,7 +224,10 @@ public sealed class ShmChannel : IDisposable
 
             if (buffer == 0 || capacity > int.MaxValue)
             {
-                _ = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (NativeMethods.ShmCancel(_handle.Raw, ref ticket) != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 throw new InvalidOperationException("native reservation returned an invalid buffer");
             }
 
@@ -232,13 +241,20 @@ public sealed class ShmChannel : IDisposable
             }
             catch
             {
-                _ = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (NativeMethods.ShmCancel(_handle.Raw, ref ticket) != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 throw;
             }
 
             if (!decision.ShouldPublish)
             {
                 int cancelStatus = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (cancelStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 if (cancelStatus == (int)ShmStatus.Invalid ||
                     cancelStatus == (int)ShmStatus.Forked)
                 {
@@ -251,6 +267,10 @@ public sealed class ShmChannel : IDisposable
             if (decision.Length > (int)capacity)
             {
                 int cancelStatus = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (cancelStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 if (cancelStatus == (int)ShmStatus.Invalid ||
                     cancelStatus == (int)ShmStatus.Forked)
                 {
@@ -319,11 +339,15 @@ public sealed class ShmChannel : IDisposable
 
             if (!MessageValid(message))
             {
-                _ = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                if (cleanupStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 return new ShmReceiveResult(
                     ShmReceiveStatus.Corrupt,
-                    ShmCleanupOutcome.Unknown,
-                    ShmStatus.Ok);
+                    CleanupOutcome(cleanupStatus),
+                    (ShmStatus)cleanupStatus);
             }
 
             try
@@ -335,11 +359,19 @@ public sealed class ShmChannel : IDisposable
             }
             catch
             {
-                _ = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                if (cleanupStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 throw;
             }
 
             int releaseStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
+            if (releaseStatus != (int)ShmStatus.Ok)
+            {
+                Interlocked.Increment(ref _recycleFailures);
+            }
             return new ShmReceiveResult(
                 ShmReceiveStatus.Ok,
                 CleanupOutcome(releaseStatus),
@@ -378,11 +410,15 @@ public sealed class ShmChannel : IDisposable
 
             if (!MessageValid(message))
             {
-                _ = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                if (cleanupStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 return new ShmReceiveResult(
                     ShmReceiveStatus.Corrupt,
-                    ShmCleanupOutcome.Unknown,
-                    ShmStatus.Ok);
+                    CleanupOutcome(cleanupStatus),
+                    (ShmStatus)cleanupStatus);
             }
 
             unsafe
@@ -391,6 +427,10 @@ public sealed class ShmChannel : IDisposable
             }
             length = (int)message.Len;
             int releaseStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
+            if (releaseStatus != (int)ShmStatus.Ok)
+            {
+                Interlocked.Increment(ref _recycleFailures);
+            }
             return new ShmReceiveResult(
                 ShmReceiveStatus.Ok,
                 CleanupOutcome(releaseStatus),
@@ -408,6 +448,13 @@ public sealed class ShmChannel : IDisposable
 
     /// <summary>Creates a reusable explicit receive session.</summary>
     public ReceiveSession CreateReceiveSession() => new(this);
+
+    /// <summary>
+    /// Starts a lazy, destructive fluent consumer recipe. Payload access is
+    /// callback-scoped; rejected messages are released and are not visible to
+    /// another consumer.
+    /// </summary>
+    public ShmConsume Consume() => new(this);
 
     /// <summary>Logically closes this holder; native close is deferred until in-flight leases exit.</summary>
     public void Dispose()

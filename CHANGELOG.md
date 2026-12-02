@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+- Add zero-copy fluent consumers for the shared-memory channel in C++20,
+  Rust, and C#. C++ provides a pointer-free `borrow_ref`/`pinned_borrow`
+  surface and conjunctive destructive `keep_if_*` conditions; Rust provides a
+  higher-ranked `Consume` callback over `&[u8]`; C# provides a `ref struct`
+  `ShmBorrow` with `scoped` delegates. Terminals share take/attempt-budget,
+  `Empty`/`Removed`, exact-disposition, and cleanup-observability semantics.
+  C keeps the trusted raw token API. Add the additive
+  `mpmc_shm_fork_epoch()` getter, C++20 `mpmc::mpmc_fluent` install target,
+  compile-fail coverage, and fork/stop/pin/recipe-snapshot tests. C++
+  `for_each_byte` passes bytes by value and refuses `pin()` during the visit;
+  `pinned_borrow` has no visitor. C# and Rust expose recycle-failure counters,
+  including failures observed during callback unwind.
 - Restructure the repository around `bindings/{c,cpp,rust,csharp}`, replace
   the CMake build with Bazel, add six runnable examples per language, and
   rewrite the usage/API documentation as a structured set of concepts,

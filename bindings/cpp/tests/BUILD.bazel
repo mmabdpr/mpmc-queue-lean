@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: CPAL-1.0
 
 load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bindings/c:copts.bzl", "COPTS")
 
 package(default_visibility = ["//visibility:public"])
@@ -25,4 +26,27 @@ cc_test(
     name = "linked_cpp_no_mcx16",
     srcs = ["test_cpp.cpp"],
     deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_test(
+    name = "shm_fluent_cpp",
+    srcs = ["test_shm_fluent.cpp"],
+    copts = COPTS + ["-std=c++20"],
+    tags = ["no-sandbox"],
+    deps = ["//bindings/cpp:mpmc_cpp_fluent"],
+)
+
+# Negative compilation checks for the pointer-free surface.  Bazel has no
+# first-class expected-failure rule for C++, so the script invokes the host
+# C++20 compiler with -fsyntax-only.  Header source targets are explicit data
+# because a cc_library's headers are not part of its runfiles.
+sh_test(
+    name = "shm_fluent_compile_fail",
+    srcs = ["shm_fluent_compile_fail.sh"],
+    data = [
+        "//bindings/c:include/mpmc/shm.h",
+        "//bindings/cpp:include/mpmc/shm.hpp",
+        "//bindings/cpp:include/mpmc/shm_fluent.hpp",
+    ],
+    tags = ["no-sandbox"],
 )
