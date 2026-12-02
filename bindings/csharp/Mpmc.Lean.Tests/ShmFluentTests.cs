@@ -590,7 +590,7 @@ public sealed class ShmFluentTests
         Assert.True(channel.TrySend("first"u8).IsPublished);
         Assert.True(channel.TrySend("second"u8).IsPublished);
 
-        channel.TestResetReleaseAttempts();
+        ShmChannel.TestResetReleaseAttempts();
         ShmException failure = Assert.Throws<ShmException>(
             () => channel.Consume().Take(4).TryForEachDisposition(
                 channel,
@@ -611,7 +611,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmDisposition.Requeue, failure.Disposition);
         Assert.True(failure.ActionInvoked);
         Assert.AreEqual(1, channel.RecycleFailures);
-        Assert.AreEqual(0, channel.TestReleaseAttempts());
+        Assert.AreEqual(0, ShmChannel.TestReleaseAttempts());
 
         /* Two sends consumed two of four slots; the requeue failure abandoned
          * the received slot.  Restore the test horizon and fill the remaining
@@ -630,7 +630,7 @@ public sealed class ShmFluentTests
         using var channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("filtered"u8).IsPublished);
 
-        channel.TestResetReleaseAttempts();
+        ShmChannel.TestResetReleaseAttempts();
         ShmException failure = Assert.Throws<ShmException>(
             () => channel.Consume()
                 .KeepIf(_ =>
@@ -657,7 +657,7 @@ public sealed class ShmFluentTests
         Assert.IsNull(failure.Disposition);
         Assert.AreEqual(ShmCleanupOutcome.Failed, failure.Cleanup);
         Assert.AreEqual(1, channel.RecycleFailures);
-        Assert.AreEqual(1, channel.TestReleaseAttempts());
+        Assert.AreEqual(1, ShmChannel.TestReleaseAttempts());
     }
 
     [Test]
