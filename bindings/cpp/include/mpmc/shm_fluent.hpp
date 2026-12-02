@@ -940,8 +940,10 @@ bool duration_to_clock_ticks(
 #if defined(__SIZEOF_INT128__)
   __extension__ typedef __int128 wide_signed;
   __extension__ typedef unsigned __int128 wide_unsigned;
+  using wide_rep = std::remove_cv_t<Rep>;
   constexpr bool wide_integer =
-      std::is_same_v<Rep, wide_signed> || std::is_same_v<Rep, wide_unsigned>;
+      std::is_same_v<wide_rep, wide_signed> ||
+      std::is_same_v<wide_rep, wide_unsigned>;
 #else
   constexpr bool wide_integer = false;
 #endif

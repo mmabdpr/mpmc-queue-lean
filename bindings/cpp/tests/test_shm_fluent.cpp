@@ -1276,6 +1276,13 @@ static void test_timeout_deadline_saturation_arithmetic() {
   CHECK(fluent::detail::relative_deadline(
       rep{1}, max, wide_ratio{wide_count}, absolute));
   CHECK(absolute == max);
+
+  /* The strict-mode trait miss also applies to cv-qualified reps. */
+  using wide_ratio_const = std::chrono::duration<
+      const u128, std::ratio<clock_period::num, clock_period::den * 3>>;
+  CHECK(fluent::detail::relative_deadline(
+      rep{1}, max, wide_ratio_const{wide_count}, absolute));
+  CHECK(absolute == max);
 #endif
 
   /* Integral custom periods use exact rational ceiling below saturation. */
