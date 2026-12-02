@@ -607,6 +607,44 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmDisposition.Requeue, failure.Disposition);
         Assert.True(failure.ActionInvoked);
         Assert.AreEqual(1, channel.RecycleFailures);
+
+        /* Two sends consumed two of four slots; the requeue failure abandoned
+         * the received slot.  Restore the test horizon and fill the remaining
+         * two free slots; the next send must report backpressure, not a
+         * silently recycled slot. */
+        channel.TestRestoreLimits();
+        Assert.True(channel.TrySend("third"u8).IsPublished);
+        Assert.True(channel.TrySend("fourth"u8).IsPublished);
+        Assert.AreEqual(ShmSendStatus.NoBuffer, channel.TrySend("fifth"u8).Status);
+    }
+
+    [Test]
+    public void FilterCleanupFailureDoesNotReportAnActionDisposition()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend("filtered"u8).IsPublished);
+
+        ShmException failure = Assert.Throws<ShmException>(
+            () => channel.Consume()
+                .KeepIf(_ =>
+                {
+                    channel.TestExhaustDataQueue();
+                    return false;
+                })
+                .Take(1)
+                .TryForEachDisposition(
+                    static (ShmBorrow _) => ShmDisposition.Ack))!;
+
+        Assert.AreEqual(ShmStatus.Exhausted, failure.Status);
+        Assert.AreEqual(1, failure.Receives);
+        Assert.AreEqual(0, failure.Matches);
+        Assert.AreEqual(0, failure.Releases);
+        Assert.AreEqual(0, failure.Requeues);
+        Assert.False(failure.ActionInvoked);
+        Assert.IsNull(failure.Disposition);
+        Assert.AreEqual(ShmCleanupOutcome.Failed, failure.Cleanup);
+        Assert.AreEqual(1, channel.RecycleFailures);
     }
 
     [Test]

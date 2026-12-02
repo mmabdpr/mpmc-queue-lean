@@ -1118,6 +1118,15 @@ static void test_disposition_take_requeue_and_timeout() {
                 });
     CHECK(huge_wait.status == fluent::drain_status::empty);
 
+    const fluent::drain_result max_wait =
+        ch.consume()
+            .timeout(std::chrono::steady_clock::duration::max())
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  return fluent::disposition::ack;
+                });
+    CHECK(max_wait.status == fluent::drain_status::empty);
+
     /* A period whose integer ratio to the clock period is not representable
      * still has a representable tick count and must compile. */
     using wide_period = std::chrono::duration<

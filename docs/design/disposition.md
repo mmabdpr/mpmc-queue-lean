@@ -35,9 +35,10 @@ The reverse handoff has the same shape. A producer can die before publication,
 after publication but before clearing a record, or while a recovery worker is
 between its own CAS and enqueue. A reclaimer can die too. A paused process is
 indistinguishable from a dead one asynchronously and may resume with a valid
-borrow; reclaiming its slot lets it resume against different bytes. Pinning or
-copy-out would avoid that, but both violate the project's no-copy and
-lock-free requirements. A later opt-in fault-tolerant mode would need an
+borrow; reclaiming its slot lets it resume against different bytes. Pinning
+retains the loan but does not make reclaiming a paused reader's slot safe, and
+copy-out would violate the no-copy requirement. A later opt-in fault-tolerant
+mode would need an
 ownership transition at the queue linearization point (or a helpable operation
 record), non-reused owner incarnations, an OS death predicate, and a recovery
 protocol that survives recovery-worker death. That is a kernel/protocol
@@ -173,7 +174,8 @@ Rules:
 - On a normal return, `receives == releases + requeues + transfers +
   cleanup_failures`. A fault return preserves the attempted disposition and
   the native status so the caller can distinguish delivery from cleanup.
-- C++ uses a distinct pointer-free `disposition_borrow` with no `pin()` and no
+- C++ uses a distinct `disposition_borrow` with no public pointer accessor,
+  no `pin()`, and no
   conversion to `borrow_ref`. Rust uses the existing higher-ranked
   `FnMut(&[u8])` bound. C# uses a `ref struct` and a scoped delegate. C has no
   fluent API.
