@@ -55,18 +55,68 @@ architecture-specific changes through that lane or a matching host.
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
 
-The clang-tidy profile enables the complete `clang-analyzer`, `bugprone`,
-`cert`, `concurrency`, `misc`, `performance`, and `portability` families plus
-`clang-diagnostic`. It is not a small allowlist. The named exclusions cover
-false positives and deliberate low-level choices:
-`bugprone-easily-swappable-parameters`, `bugprone-narrowing-conversions`,
-`bugprone-implicit-widening-of-multiplication-result`,
-`bugprone-reserved-identifier`, `cert-err33-c`, `cert-msc30-c`,
-`cert-msc32-c`, `cert-msc50-c`, `concurrency-mt-unsafe`,
-`misc-include-cleaner`, `misc-non-private-member-variables-in-classes`,
-`misc-unused-parameters`, `misc-use-anonymous-namespace`, and
-`performance-enum-size`. `WarningsAsErrors` is `*`, and the header filter
-covers first-party headers.
+The clang-tidy profile enables `clang-diagnostic` and every check in the
+`clang-analyzer`, `bugprone`, `cert`, `concurrency`, `misc`, `performance`, and
+`portability` families. `readability-*` is not enabled: a broad trial was not
+clean enough to adopt. `WarningsAsErrors` is `*`, and the header filter covers
+first-party headers.
+
+The profile's named exclusions are:
+
+- `clang-analyzer`
+  - `clang-analyzer-deadcode.DeadStores`: generated kernel IR keeps final
+    fixed-register stores for trace symmetry.
+  - `clang-analyzer-optin.performance.Padding`: shared-memory and JSON layout
+    follow ABI/wire stability, not density.
+  - `clang-analyzer-optin.taint.TaintedAlloc` and
+    `clang-analyzer-optin.taint.TaintedDiv`: argv-driven test and benchmark
+    inputs are range-checked; the taint model misses the guards.
+  - `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`:
+    C11 Annex-K `_s` variants do not exist on Linux or macOS.
+- `bugprone`
+  - `bugprone-easily-swappable-parameters`: adjacent same-typed parameters are
+    the C ABI's shape.
+  - `bugprone-exception-escape`: CLI and benchmark entry points intentionally
+    let allocation failure terminate.
+  - `bugprone-multi-level-implicit-pointer-conversion`: C fixtures pass
+    `pthread_t` and typed pointers to `free()`; C defines the conversion.
+  - `bugprone-reserved-identifier`: POSIX and Darwin feature-test macros must
+    be defined before libc headers.
+  - `bugprone-signed-bitwise`: deliberate two's-complement mask and shift
+    style on bounded kernel values.
+  - `bugprone-unchecked-optional-access`: fixture `CHECK` records failure
+    without aborting before optional access.
+  - `bugprone-unchecked-string-to-number-conversion`: checked `sscanf` on
+    fixed benchmark and trace grammars.
+- `cert`
+  - `cert-dcl37-c` and `cert-dcl51-cpp`: POSIX and Darwin feature-test macros
+    must be defined before libc headers.
+  - `cert-dcl50-cpp`: benchmark diagnostics use a printf-style variadic
+    helper.
+  - `cert-err33-c`: harnesses intentionally ignore `snprintf` and diagnostic
+    I/O returns.
+  - `cert-err34-c`: the same checked `sscanf` grammars as
+    `bugprone-unchecked-string-to-number-conversion`.
+- `concurrency`
+  - `concurrency-mt-unsafe`: `getenv` runs once in single-threaded test setup
+    before any worker exists.
+- `misc`
+  - `misc-const-correctness`: mechanical `const` insertion would churn hundreds
+    of C fixtures.
+  - `misc-include-cleaner`: include policy is tracked by the Bazel graph, not
+    this profile.
+  - `misc-non-private-member-variables-in-classes`: diagnostic, options, and
+    plan structs are intentionally public aggregates.
+  - `misc-unused-parameters`: callbacks and test seams must keep their fixed
+    signatures.
+  - `misc-use-anonymous-namespace` and `misc-use-internal-linkage`: test and
+    ABI helpers keep external linkage where a caller needs them.
+- `performance`
+  - `performance-enum-size`: public enum widths are part of the compiled C++
+    ABI.
+- `portability`
+  - `portability-no-assembler`: inline asm implements the atomic backends and
+    spin loops.
 
 The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
