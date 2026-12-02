@@ -43,7 +43,12 @@ The two C/C++ scripts use the installed `clang-format` and `clang-tidy`; set
 
 The C/C++ static-analysis job runs on Linux x86-64. Compiler, architecture,
 and macOS-only branches remain covered by the existing C/C++ matrix; clang-tidy
-does not prove concurrency or memory-ordering properties. The matrix passes
+does not prove concurrency or memory-ordering properties. `tools/clang_tidy.py`
+covers Bazel compile actions plus explicit profiles for the installed
+consumers and comparison benchmarks. CBMC harnesses are checked by
+`tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's nondeterministic
+input model. The historical `bench/compare.cpp` requires an external reference
+checkout and is explicitly excluded. The matrix passes
 `--define=mpmc_strict_warnings=1`, so repository builds treat the selected
 warnings as errors without exporting `-Werror` to downstream Bazel consumers.
 

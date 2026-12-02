@@ -280,9 +280,10 @@ static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
 /*
  * A 16-byte atomic load.  `cmpxchg16b` against zero reads the pair and only
  * writes zero back when the pair was already zero; a non-zero cell is left
- * untouched.  The write is intentional and the mappings are writable.
+ * untouched.  The write is intentional and the mappings are writable, so this
+ * backend takes a mutable pointer even though the hook semantically loads.
  */
-static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+static inline mpmc_cell mpmc_load_cell(mpmc_cell *p, int order) {
   uint64_t lo = 0, hi = 0, desired_lo = 0, desired_hi = 0;
   mpmc_cell value;
   __asm__ __volatile__("lock cmpxchg16b %0"

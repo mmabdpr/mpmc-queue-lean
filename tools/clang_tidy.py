@@ -28,6 +28,53 @@ PREFIXES = (
 )
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
 
+# Files that are not Bazel compile actions but are part of the first-party
+# tree.  The flags mirror the consumer/harness build documented in the file or
+# in `tools/verify_cbmc.sh`.
+EXPLICIT_PROFILES: dict[str, tuple[str, ...]] = {
+    "bench/comparators/nats_bench.cpp": (
+        "-std=c++17",
+        "-Ibindings/c/include",
+        "-Ibench/shm",
+    ),
+    "bench/comparators/resp_bench.cpp": (
+        "-std=c++17",
+        "-Ibindings/c/include",
+        "-Ibench/shm",
+    ),
+    "bench/shm/fluent_bench.cpp": (
+        "-std=c++20",
+        "-Ibindings/c/include",
+        "-Ibindings/cpp/include",
+        "-Ibench/shm",
+    ),
+    "tests/consumer/main.c": ("-std=c11", "-Ibindings/c/include"),
+    "tests/consumer/main_ffi.c": ("-std=c11", "-Ibindings/c/include"),
+    "tests/consumer/main.cpp": (
+        "-std=c++17",
+        "-Ibindings/c/include",
+        "-Ibindings/cpp/include",
+    ),
+    "tests/consumer/main_fluent.cpp": (
+        "-std=c++20",
+        "-Ibindings/c/include",
+        "-Ibindings/cpp/include",
+    ),
+}
+
+# CBMC harnesses deliberately use nondeterministic/uninitialized inputs and
+# CBMC builtins.  Their gate is tools/verify_cbmc.sh, which models those
+# semantics; clang-tidy cannot.  This historical comparison file includes a
+# sibling repository's header and is documented as a manual, external build.
+EXCLUDED = {
+    "bench/compare.cpp": "requires an external reference checkout",
+    "verification/cbmc/kernel_fifo.c": "CBMC harness",
+    "verification/cbmc/queue_bytes.c": "CBMC harness",
+    "verification/cbmc/queue_init.c": "CBMC harness",
+    "verification/cbmc/shm_layout.c": "CBMC harness",
+    "verification/cbmc/shm_name.c": "CBMC harness",
+}
+
 
 @dataclass(frozen=True)
 class TranslationUnit:
@@ -108,6 +155,30 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
                 raise SystemExit(f"clang-tidy: unresolved Bazel placeholder {argument}")
         key = (normalized, tuple(flags))
         units[key] = TranslationUnit(normalized, tuple(flags))
+
+    for source, profile in EXPLICIT_PROFILES.items():
+        if not (ROOT / source).is_file():
+            raise SystemExit(f"clang-tidy: missing explicit source {source}")
+        units[(source, profile)] = TranslationUnit(source, profile)
+
+    tracked = subprocess.run(
+        ["git", "ls-files", "*.c", "*.cpp", "*.cc", "*.cxx"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    covered = {unit.source for unit in units.values()}
+    missing = sorted(
+        source
+        for source in tracked
+        if source.startswith(PREFIXES)
+        and source not in covered
+        and source not in EXCLUDED
+    )
+    if missing:
+        raise SystemExit(f"clang-tidy: unprofiled first-party sources: {missing}")
+
     return sorted(units.values(), key=lambda unit: (unit.source, unit.flags))
 
 
