@@ -85,6 +85,9 @@ void mpmc_shm_test_arm_fallocate_failure(int on);
  * channel must not be used for normal traffic afterward; this exists only to
  * exercise the accepted requeue EXHAUSTED path. */
 void mpmc_shm_test_exhaust_data_queue(mpmc_shm *channel);
+
+/* Restore channel, data-queue, and free-queue publication horizons to their
+ * initial (1 << 63) - slots value after mpmc_shm_test_exhaust_data_queue. */
 void mpmc_shm_test_restore_limits(mpmc_shm *channel);
 
 /* Expose the production layout arithmetic for the golden layout table. */

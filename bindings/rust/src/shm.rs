@@ -927,8 +927,10 @@ impl Message<'_> {
     ///
     /// See [`RequeueError`].  [`RequeueError::Exhausted`] and
     /// [`RequeueError::Corrupt`] mean the native token was consumed;
-    /// [`RequeueError::Forked`] and [`RequeueError::Other`] mean the wrapper
-    /// abandoned a token the native call did not consume.
+    /// [`RequeueError::Invalid`] and [`RequeueError::Forked`] are rejected
+    /// without native consumption.  For [`RequeueError::Other`], native
+    /// consumption is unknown; the wrapper still abandons the token and never
+    /// retries it.
     pub fn requeue(mut self) -> Result<(), RequeueError> {
         let channel = self.channel;
         // SAFETY: this is the unique owner of the message token, and

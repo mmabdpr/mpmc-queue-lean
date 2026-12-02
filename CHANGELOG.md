@@ -12,7 +12,7 @@
   releases and continues; `AckAndStop` releases and stops; `Requeue` requeues
   and stops with a normal `Requeued` status. Failed requeues are cleanup faults
   with a separate native status and counters. C++ uses a distinct
-  pointer-free `disposition_borrow` with no `pin()`.
+  `disposition_borrow` with no public pointer accessor and no `pin()`.
 - Add cooperative monotonic deadlines to the fluent recipes (C++
   `deadline`/`timeout`, Rust `deadline`/`timeout`, C# `WithTimeout`). They are
   checked at attempt boundaries, never preempt an in-flight callback, and

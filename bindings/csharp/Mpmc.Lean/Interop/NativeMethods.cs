@@ -122,6 +122,9 @@ internal static partial class NativeMethods
 #if MPMC_CSHARP_TESTING
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_test_exhaust_data_queue")]
     internal static partial void ShmTestExhaustDataQueue(nint channel);
+
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_test_restore_limits")]
+    internal static partial void ShmTestRestoreLimits(nint channel);
 #endif
 
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_strerror")]
