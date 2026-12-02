@@ -6,19 +6,29 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /bindings/rust
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /bench/comparators/iceoryx2
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /bench/large_compare/iceoryx2
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: nuget
     directory: /bindings/csharp
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

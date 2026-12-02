@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
 #
@@ -29,11 +29,18 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP"
 
 ARCH=$(uname -m)
-CFLAGS="-std=c11 -O2 -I$ROOT/bindings/c/include $EXTRA_CFLAGS"
+CFLAGS=(-std=c11 -O2 "-I$ROOT/bindings/c/include")
+if [ -n "$EXTRA_CFLAGS" ]; then
+  # EXTRA_CFLAGS is a whitespace-separated flag list supplied by the build.
+  read -r -a EXTRA_FLAGS <<<"$EXTRA_CFLAGS"
+  if [ "${#EXTRA_FLAGS[@]}" -gt 0 ]; then
+    CFLAGS+=("${EXTRA_FLAGS[@]}")
+  fi
+fi
 
 case "$ARCH" in
   x86_64 | amd64)
-    CFLAGS="$CFLAGS -mcx16"
+    CFLAGS+=(-mcx16)
     ;;
   arm64 | aarch64)
     ;;
@@ -43,7 +50,7 @@ case "$ARCH" in
     ;;
 esac
 
-"$CC" $CFLAGS -c "$ROOT/bindings/c/src/mpmc_shm.c" -o "$TMP/mpmc_shm.o"
+"$CC" "${CFLAGS[@]}" -c "$ROOT/bindings/c/src/mpmc_shm.c" -o "$TMP/mpmc_shm.o"
 
 if ! command -v nm >/dev/null 2>&1; then
   echo "skip: nm is unavailable" >&2
@@ -89,7 +96,7 @@ case "$ARCH" in
     grep -i 'cmpxchg16b' "$DIS" | head -3
     ;;
   arm64 | aarch64)
-    if "$CC" $CFLAGS -dM -E -x c /dev/null 2>/dev/null |
+    if "$CC" "${CFLAGS[@]}" -dM -E -x c /dev/null 2>/dev/null |
       grep -q '__ARM_FEATURE_ATOMICS'; then
       if ! grep -q 'caspal' "$DIS"; then
         echo "audit: LSE build is missing the caspal sequence" >&2

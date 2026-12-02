@@ -13,7 +13,9 @@ runs:
 
     - name: Install Bazelisk
       shell: bash
-      run: |
+      # gobin is derived only from the runner-provided RUNNER_TEMP, never from
+      # user input, so appending it to GITHUB_PATH is safe.
+      run: | # zizmor: ignore[github-env] path derives from trusted RUNNER_TEMP only
         gobin="${RUNNER_TEMP}/bazelisk-bin"
         mkdir -p "$gobin"
         GOBIN="$gobin" go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"

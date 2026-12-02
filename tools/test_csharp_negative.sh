@@ -5,7 +5,7 @@
 # unrelated compiler error, or a different diagnostic is a failure.
 set -euo pipefail
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mpmc-csharp-negative.XXXXXX")

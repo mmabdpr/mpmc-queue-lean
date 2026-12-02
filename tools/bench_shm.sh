@@ -107,7 +107,10 @@ capture_manifest() {
       echo "cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)"
       echo "logical_cpus=$(sysctl -n hw.logicalcpu 2>/dev/null || true)"
     else
-      echo "os=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || uname -s)"
+      # /etc/os-release is absent on non-Linux hosts, so parse it instead of
+      # sourcing it, and fall back to the kernel name.
+      pretty_name="$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -n 1 || true)"
+      echo "os=${pretty_name:-$(uname -s)}"
       echo "cpu=$(lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*//p' | head -1)"
       echo "logical_cpus=$(nproc 2>/dev/null || true)"
     fi

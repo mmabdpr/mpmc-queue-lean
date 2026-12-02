@@ -8,7 +8,7 @@
 # their fixed capacity and unwind bound explicitly.
 set -euo pipefail
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
 cbmc=${CBMC:-cbmc}
