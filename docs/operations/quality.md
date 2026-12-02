@@ -154,4 +154,5 @@ The source/config job is `Quality (source and config)`. The C/C++ analysis
 lanes are `C/C++ static analysis (x86_64)` and `C/C++ static analysis (arm64)`.
 Existing `Lean proofs and generated files`, `Rust ...`, and `C# static checks`
 jobs run the language-specific additions. Add the three quality names above to
-the branch ruleset's required checks after the first `main` run.
+the branch ruleset's required checks after the first PR run creates those
+contexts and before that PR is merged.

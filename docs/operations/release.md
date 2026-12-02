@@ -23,10 +23,11 @@ The release workflow cannot enable this setting.
    `CHANGELOG.md`.
 2. Run `cargo check --manifest-path bindings/rust/Cargo.toml --all-targets` to
    refresh `Cargo.lock`, then commit manifests and lockfile together.
-3. Push the branch, address review findings, and wait for both the Linux `CI`
-   matrix and the `macOS CI` gate on its head.
+3. Push the branch, address review findings, and wait for the Linux `CI`
+   matrix, the `macOS CI` gate, and the `Quality` gate on its head.
 4. Squash-merge into `main` as one commit.
-5. Wait for both workflows on that exact `main` commit.
+5. Wait for all three workflows (`CI`, `macOS CI`, and `Quality`) on that exact
+   `main` commit.
 6. Confirm the tree is clean and `main` matches `origin/main`.
 
 ## Tag and publish
