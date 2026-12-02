@@ -35,6 +35,9 @@ static void cleanup_name(const char *name) {
 
 static void test_validation(void) {
   mpmc_shm_status err = MPMC_SHM_OK;
+  const volatile uint64_t *epoch = mpmc_shm_fork_epoch();
+  CHECK(epoch != NULL);
+  CHECK(epoch == NULL || *epoch != 0);
   mpmc_shm_config cfg = mpmc_test_config(4, 64);
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "validation");

@@ -1649,6 +1649,14 @@ static uint64_t mpmc_shm_current_epoch(void) {
   return mpmc_shm_process_epoch;
 }
 
+const volatile uint64_t *mpmc_shm_fork_epoch(void) {
+  (void)pthread_once(&mpmc_shm_atfork_once, mpmc_shm_register_atfork);
+  if (mpmc_shm_atfork_error != 0) {
+    return NULL;
+  }
+  return &mpmc_shm_process_epoch;
+}
+
 static void mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
                                   const uint8_t anchor_nonce[16],
                                   const uint8_t live_nonce[16],

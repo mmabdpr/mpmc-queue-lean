@@ -28,6 +28,15 @@ experimental and does not claim lock-freedom under contention; its 16-byte
 LL/SC load writes back, so concurrent producers on one cell can invalidate each
 other's pending `stlxp`. See [non-LSE progress](../design/shared-memory-design.md#non-lse-progress).
 
+## Fluent consumers
+
+C++20, Rust, and C# provide additive fluent consumers over the same fixed-slot
+channel. A terminal reads a published message in place, applies destructive
+keep-if conditions, counts matches, and releases the slot before returning.
+The transport does not copy a payload. The C++ surface is pointer-free and
+contract-based; C# and Rust enforce callback-scoped non-escape in safe code.
+C retains the trusted token API. See [the fluent design](../design/fluent-api.md).
+
 ## Not guaranteed
 
 - Cross-machine or network transport.

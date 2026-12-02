@@ -166,8 +166,10 @@ but discards the status, so it cannot report a failed recycle. A failed
 Recycle failures are observable differently by binding. C releases explicitly
 and returns a status. C# exposes the same failure through
 `ReceiveSession.Release()`, whose `ShmReceiveResult` reports `Cleanup` and
-`CleanupStatus`; the one-shot `TryReceive` reports cleanup the same way. Rust
-releases in `Drop` and cannot report a recycle failure.
+`CleanupStatus`; the one-shot `TryReceive` reports cleanup the same way, and
+`ShmChannel.RecycleFailures` counts failed native recycles. Rust returns a
+release status from `Message::release()` and counts failures observed by
+`release()` or `Drop` in `Channel::recycle_failures()`.
 
 `send_with` writes only up to the provided capacity, may see stale initialized
 bytes, and publishes the returned length.
@@ -180,6 +182,48 @@ bytes, and publishes the returned length.
 The callback must not close, move, move-assign, or destroy the channel. The
 reservation stays bound to the original handle. The buffer is valid only during
 the callback; do not retain it.
+
+### Fluent consumers (C++20)
+
+`mpmc/shm_fluent.hpp` is an additive C++20 consumer façade. It is a separate
+header and Bazel target (`//bindings/cpp:mpmc_cpp_fluent`); the installed CMake
+package exposes `mpmc::mpmc_fluent`. C++17 code is unaffected.
+
+```cpp
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+auto ch = fluent::channel::connect(
+    "orders", {1024, 64, mpmc::shm::peers::same_uid});
+
+auto result = ch.consume()
+    .keep_if_length_at_least(2)
+    .take(10)
+    .try_for_each_borrowed([](fluent::borrow_ref &payload) {
+      consume(payload.at(0));
+      return fluent::flow::next;
+    });
+```
+
+`borrow_ref` never returns a payload pointer, span, iterator, or element
+reference. A `borrow_ref` is confined to its callback thread: concurrent use of
+one borrow from multiple threads is unsupported. It provides bounds-checked
+scalar access, FNV-1a hash, IEEE CRC-32,
+`find`/`starts_with`/`compare`, and checked fixed-width loads. `keep_if_*`
+conditions are destructive: rejected messages are released for every consumer.
+`take` counts matches; `attempt_budget` bounds scans. A `fluent::stop_source`
+creates a copyable `fluent::stop_token` that owns its shared state, so a token
+cannot dangle; `stop_token`/`stop_when` are checked between attempts. `pin()`
+transfers the token to a move-only `pinned_borrow` for explicit retention;
+failed or fork-abandoned dispositions are counted in
+`channel::recycle_failures()`.
+
+The C++ type system cannot reject a stored `&borrow_ref` or reference to it;
+using one after the callback is undefined behavior. The supported API returns
+no payload address, and `pin()` is the supported retention mechanism. See
+[the fluent design](../design/fluent-api.md) for the exact claim and residual
+risks.
 
 ## Lifetime and concurrency
 

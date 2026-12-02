@@ -1,0 +1,1681 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/*
+ * C++20 fluent consumer tests: connect/config/trust, filters, take, attempt
+ * budgets, stop flag/predicate/action flow, empty and binary payloads,
+ * bounds-checked reads and built-ins, pinning, retention, release idempotence,
+ * recipe/pinned lifetime beyond the channel object, removed/forked failure,
+ * callback exception cleanup, and cross-thread pinned destruction.
+ */
+#include "mpmc/shm_fluent.hpp"
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <compare>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace shm = mpmc::shm;
+namespace fluent = mpmc::shm::fluent;
+
+/* ------------------------------------------------------------------------- */
+/* Compile-time contract                                                     */
+/* ------------------------------------------------------------------------- */
+
+template <typename T, typename = void> struct has_data : std::false_type {};
+template <typename T>
+struct has_data<T, std::void_t<decltype(std::declval<T &>().data())>>
+    : std::true_type {};
+
+template <typename T, typename = void> struct has_span : std::false_type {};
+template <typename T>
+struct has_span<T, std::void_t<decltype(std::declval<T &>().span())>>
+    : std::true_type {};
+
+template <typename T, typename = void> struct has_begin : std::false_type {};
+template <typename T>
+struct has_begin<T, std::void_t<decltype(std::declval<T &>().begin())>>
+    : std::true_type {};
+
+template <typename T, typename = void> struct has_end : std::false_type {};
+template <typename T>
+struct has_end<T, std::void_t<decltype(std::declval<T &>().end())>>
+    : std::true_type {};
+
+template <typename T, typename = void>
+struct has_unsafe_span : std::false_type {};
+template <typename T>
+struct has_unsafe_span<T,
+                       std::void_t<decltype(std::declval<T &>().unsafe_span())>>
+    : std::true_type {};
+
+static_assert(!has_data<fluent::borrow_ref>::value,
+              "borrow_ref must not expose data()");
+static_assert(!has_span<fluent::borrow_ref>::value,
+              "borrow_ref must not expose span()");
+static_assert(!has_begin<fluent::borrow_ref>::value,
+              "borrow_ref must not expose begin()");
+static_assert(!has_end<fluent::borrow_ref>::value,
+              "borrow_ref must not expose end()");
+static_assert(!has_unsafe_span<fluent::borrow_ref>::value,
+              "borrow_ref must not expose unsafe_span()");
+static_assert(!has_data<fluent::pinned_borrow>::value,
+              "pinned_borrow must not expose data()");
+static_assert(!has_begin<fluent::pinned_borrow>::value,
+              "pinned_borrow must not expose begin()");
+
+static_assert(!std::is_copy_constructible_v<fluent::borrow_ref>);
+static_assert(!std::is_copy_assignable_v<fluent::borrow_ref>);
+static_assert(!std::is_move_constructible_v<fluent::borrow_ref>);
+static_assert(!std::is_move_assignable_v<fluent::borrow_ref>);
+static_assert(!std::is_default_constructible_v<fluent::borrow_ref>);
+
+static_assert(std::is_nothrow_move_constructible_v<fluent::pinned_borrow>);
+static_assert(std::is_nothrow_move_assignable_v<fluent::pinned_borrow>);
+static_assert(!std::is_copy_constructible_v<fluent::pinned_borrow>);
+static_assert(!std::is_copy_assignable_v<fluent::pinned_borrow>);
+static_assert(std::is_nothrow_destructible_v<fluent::pinned_borrow>);
+static_assert(noexcept(std::declval<fluent::pinned_borrow &>().release()));
+
+static_assert(std::is_nothrow_move_constructible_v<fluent::channel>);
+static_assert(std::is_nothrow_move_assignable_v<fluent::channel>);
+static_assert(!std::is_copy_constructible_v<fluent::channel>);
+static_assert(!std::is_copy_assignable_v<fluent::channel>);
+static_assert(std::is_nothrow_destructible_v<fluent::channel>);
+
+static_assert(std::is_same_v<decltype(std::declval<const fluent::borrow_ref &>()
+                                          .at(0)),
+                             std::byte>);
+static_assert(
+    std::is_same_v<decltype(std::declval<const fluent::borrow_ref &>()[0]),
+                   std::byte>);
+static_assert(std::is_same_v<
+              decltype(std::declval<fluent::borrow_ref &&>().pin()),
+              std::optional<fluent::pinned_borrow>>);
+static_assert(noexcept(std::declval<const fluent::borrow_ref &>().size()));
+static_assert(!std::is_destructible_v<fluent::borrow_ref>);
+static_assert(noexcept(std::declval<fluent::borrow_ref &&>().pin()));
+
+/* ------------------------------------------------------------------------- */
+/* Test helpers                                                              */
+/* ------------------------------------------------------------------------- */
+
+static int failures = 0;
+static int name_counter = 0;
+
+#define CHECK(cond)                                                          \
+  do {                                                                       \
+    if (!(cond)) {                                                           \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
+      ++failures;                                                            \
+    }                                                                        \
+  } while (0)
+
+#define CHECK_STATUS(expr, expected)                                          \
+  do {                                                                        \
+    const shm::status status_ = (expr);                                       \
+    if (status_ != (expected)) {                                              \
+      std::fprintf(stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n",    \
+                   __FILE__, __LINE__, #expr, static_cast<int>(status_),      \
+                   shm::strerror(status_), static_cast<int>(expected),        \
+                   shm::strerror(expected));                                  \
+      ++failures;                                                            \
+    }                                                                        \
+  } while (0)
+
+static std::string make_name(const char *tag) {
+  char buffer[160];
+  std::snprintf(buffer, sizeof(buffer), "shm-fluent-%ld-%d-%s",
+                (long)getpid(), ++name_counter, tag);
+  return std::string(buffer);
+}
+
+static shm::config make_config(std::uint64_t slots, std::uint64_t slot_size) {
+  return shm::config{slots, slot_size, shm::peers::same_uid};
+}
+
+static void cleanup(const std::string &name) {
+  (void)fluent::channel::remove(name);
+}
+
+static std::vector<std::byte> bytes_of(std::string_view text) {
+  std::vector<std::byte> out;
+  out.reserve(text.size());
+  for (const char ch : text) {
+    out.push_back(static_cast<std::byte>(static_cast<unsigned char>(ch)));
+  }
+  return out;
+}
+
+static void send_text(shm::channel &producer, std::string_view text) {
+  CHECK_STATUS(producer.try_send(text.data(), text.size()), shm::status::ok);
+}
+
+static void send_bytes(shm::channel &producer,
+                       std::span<const std::byte> bytes) {
+  CHECK_STATUS(producer.try_send(bytes.data(), bytes.size()), shm::status::ok);
+}
+
+template <typename Borrow> static std::string text_of(const Borrow &borrow) {
+  std::string text;
+  text.reserve(borrow.size());
+  for (std::size_t i = 0; i < borrow.size(); ++i) {
+    text.push_back(
+        static_cast<char>(std::to_integer<unsigned char>(borrow[i])));
+  }
+  return text;
+}
+
+static std::uint64_t fnv1a(std::span<const std::byte> bytes) {
+  std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
+  for (const std::byte value : bytes) {
+    hash ^= std::to_integer<std::uint8_t>(value);
+    hash *= UINT64_C(0x100000001b3);
+  }
+  return hash;
+}
+
+static std::uint32_t crc32_ref(std::span<const std::byte> bytes) {
+  std::uint32_t crc = UINT32_C(0xffffffff);
+  for (const std::byte value : bytes) {
+    crc ^= std::to_integer<std::uint8_t>(value);
+    for (int bit = 0; bit < 8; ++bit) {
+      const std::uint32_t mask = UINT32_C(0) - (crc & UINT32_C(1));
+      crc = (crc >> 1) ^ (UINT32_C(0xedb88320) & mask);
+    }
+  }
+  return ~crc;
+}
+
+template <typename F> static void expect_error(shm::status expected, F &&fn) {
+  try {
+    fn();
+    std::fprintf(stderr, "FAIL: expected error %d (%s), none thrown\n",
+                 static_cast<int>(expected), shm::strerror(expected));
+    ++failures;
+  } catch (const shm::error &e) {
+    if (e.code() != expected) {
+      std::fprintf(stderr, "FAIL: error code %d (%s), expected %d (%s)\n",
+                   static_cast<int>(e.code()), e.what(),
+                   static_cast<int>(expected), shm::strerror(expected));
+      ++failures;
+    }
+  } catch (const std::exception &e) {
+    std::fprintf(stderr, "FAIL: wrong exception type: %s\n", e.what());
+    ++failures;
+  }
+}
+
+template <typename F> static void run_test(const char *name, F &&fn) {
+  try {
+    fn();
+  } catch (const std::exception &e) {
+    std::fprintf(stderr, "FAIL %s: unexpected exception: %s\n", name, e.what());
+    ++failures;
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Connection contract                                                       */
+/* ------------------------------------------------------------------------- */
+
+static void test_invalid_channel_and_connection() {
+  fluent::channel invalid;
+  CHECK(!invalid.valid());
+  CHECK(invalid.capacity() == 0);
+  CHECK(invalid.slot_size() == 0);
+  CHECK(invalid.generation() == shm::nonce{});
+  CHECK(invalid.outstanding() == 0);
+
+  const auto invalid_result =
+      invalid.consume().try_for_each_borrowed([](fluent::borrow_ref &) {
+        return fluent::flow::next;
+      });
+  CHECK(invalid_result.status == fluent::drain_status::invalid);
+  CHECK(invalid_result.attempts == 0);
+
+  const shm::config config = make_config(4, 64);
+  expect_error(shm::status::invalid_name,
+               [&] { (void)fluent::channel::connect("", config); });
+  expect_error(shm::status::invalid_name,
+               [&] { (void)fluent::channel::connect("a/b", config); });
+  expect_error(shm::status::invalid_name,
+               [&] { (void)fluent::channel::connect(".", config); });
+  expect_error(shm::status::invalid_name,
+               [&] { (void)fluent::channel::connect("..", config); });
+  expect_error(shm::status::invalid_name, [&] {
+    (void)fluent::channel::connect(std::string(MPMC_SHM_NAME_MAX + 1, 'a'),
+                                   config);
+  });
+  expect_error(shm::status::invalid_name, [&] {
+    (void)fluent::channel::connect(std::string_view("ab\0cd", 5), config);
+  });
+
+  const std::string name = make_name("validation");
+  expect_error(shm::status::trust_not_declared, [&] {
+    (void)fluent::channel::connect(name, {4, 64, shm::peers::none});
+  });
+  expect_error(shm::status::invalid_config, [&] {
+    (void)fluent::channel::connect(name, make_config(3, 64));
+  });
+  expect_error(shm::status::invalid_config, [&] {
+    (void)fluent::channel::connect(name, make_config(4, 0));
+  });
+  expect_error(shm::status::invalid_config, [&] {
+    (void)fluent::channel::connect(
+        name, make_config(4, MPMC_SHM_MAX_SLOT_SIZE + 1));
+  });
+
+  fluent::channel ch = fluent::channel::connect(name, config);
+  CHECK(ch.valid());
+  CHECK(ch.capacity() == 4);
+  CHECK(ch.slot_size() == 64);
+  CHECK(ch.generation().lo != 0 || ch.generation().hi != 0);
+
+  /* A raw C++17 handle attaches to the same named channel. */
+  {
+    shm::channel raw = shm::channel::connect(name, config);
+    CHECK(ch.generation() == raw.generation());
+    CHECK(ch.capacity() == raw.capacity());
+    CHECK(ch.slot_size() == raw.slot_size());
+    expect_error(shm::status::mismatch, [&] {
+      (void)fluent::channel::connect(name, make_config(8, 64));
+    });
+  }
+
+  fluent::channel attached;
+  CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
+               shm::status::ok);
+  CHECK(attached.valid());
+  CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
+               shm::status::invalid);
+
+  fluent::channel moved(std::move(attached));
+  CHECK(!attached.valid());
+  CHECK(attached.capacity() == 0);
+  CHECK(moved.valid());
+  CHECK(moved.capacity() == 4);
+
+  fluent::channel bad;
+  CHECK_STATUS(fluent::channel::try_connect("", config, bad),
+               shm::status::invalid_name);
+  CHECK(!bad.valid());
+
+  const std::optional<fluent::channel> optional =
+      fluent::channel::try_connect(name, config);
+  CHECK(optional.has_value());
+  if (optional.has_value()) {
+    CHECK(optional->valid());
+    CHECK(optional->capacity() == 4);
+  }
+  CHECK(!fluent::channel::try_connect("", config).has_value());
+
+  {
+    /* Moved-from channels fail closed through consume(). */
+    const auto moved_result =
+        attached.consume().try_for_each_borrowed([](fluent::borrow_ref &) {
+          return fluent::flow::next;
+        });
+    CHECK(moved_result.status == fluent::drain_status::invalid);
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Filters, take, built-ins                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void test_filters_take_and_builtins() {
+  const std::string name = make_name("filters");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 64));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 64));
+
+    send_text(producer, "aa");
+    send_text(producer, "");
+    send_text(producer, "bbb");
+    send_text(producer, "bbbb");
+    send_text(producer, "ccccc");
+
+    const std::vector<std::byte> prefix = bytes_of("bb");
+    const std::vector<std::byte> needle = bytes_of("bb");
+    std::vector<std::string> seen;
+
+    const fluent::drain_result result =
+        ch.consume()
+            .keep_if_first_byte(std::byte{0x62})
+            .keep_if_length_at_least(3)
+            .keep_if_prefix(prefix)
+            .keep_if_contains(needle)
+            .take(2)
+            .for_each_borrowed([&](fluent::borrow_ref &borrow) {
+              seen.push_back(text_of(borrow));
+              CHECK(borrow.at(0) == std::byte{0x62});
+              CHECK(borrow[0] == std::byte{0x62});
+              CHECK(borrow.find(std::byte{0x62}) == 0);
+              CHECK(borrow.find(std::byte{0x7a}) ==
+                    fluent::borrow_ref::npos);
+              CHECK(borrow.starts_with(std::span<const std::byte>(prefix)));
+              CHECK(borrow.hash() ==
+                    fnv1a(std::span<const std::byte>(
+                        bytes_of(text_of(borrow)))));
+              CHECK(borrow.crc32() ==
+                    crc32_ref(std::span<const std::byte>(
+                        bytes_of(text_of(borrow)))));
+              std::uint64_t visited = 0;
+              borrow.for_each_byte([&](std::byte value) {
+                visited += std::to_integer<std::uint64_t>(value);
+              });
+              std::uint64_t expected_visit = 0;
+              for (const std::byte value : bytes_of(text_of(borrow))) {
+                expected_visit += std::to_integer<std::uint64_t>(value);
+              }
+              CHECK(visited == expected_visit);
+              return fluent::flow::next;
+            });
+
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.take_satisfied);
+    CHECK(result.attempts == 4);
+    CHECK(result.receives == 4);
+    CHECK(result.matches == 2);
+    CHECK(result.releases == 4);
+    CHECK(result.cleanup_failures == 0);
+    CHECK(result.transfers == 0);
+    CHECK(seen.size() == 2);
+    CHECK(seen[0] == "bbb");
+    CHECK(seen[1] == "bbbb");
+
+    /* The message after the take limit was not touched. */
+    std::string last;
+    const fluent::drain_result tail =
+        ch.consume().take(1).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              last = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(tail.status == fluent::drain_status::completed);
+    CHECK(tail.attempts == 1);
+    CHECK(tail.matches == 1);
+    CHECK(tail.releases == 1);
+    CHECK(last == "ccccc");
+
+    const fluent::drain_result empty =
+        ch.consume().try_for_each_borrowed([&](fluent::borrow_ref &) {
+          return fluent::flow::next;
+        });
+    CHECK(empty.status == fluent::drain_status::empty);
+    CHECK(empty.attempts == 1);
+    CHECK(empty.receives == 0);
+    CHECK(empty.matches == 0);
+  }
+  cleanup(name);
+}
+
+static void test_empty_and_binary_payloads() {
+  const std::string name = make_name("binary");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 64));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 64));
+
+    const std::array<std::byte, 5> binary = {
+        std::byte{0x00}, std::byte{0xff}, std::byte{0x10},
+        std::byte{0x00}, std::byte{0x7f}};
+    send_bytes(producer, binary);
+    send_bytes(producer, {});
+
+    std::uint64_t binary_index = 0;
+    const fluent::drain_result result =
+        ch.consume().take(2).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              if (binary_index == 0) {
+                CHECK(borrow.size() == binary.size());
+                CHECK(borrow.at(0) == binary[0]);
+                CHECK(borrow.at(1) == binary[1]);
+                CHECK(borrow.at(4) == binary[4]);
+                CHECK(borrow.find(std::byte{0x00}) == 0);
+                CHECK(borrow.find(std::byte{0x7f}) == 4);
+                CHECK(borrow.find(std::byte{0x7e}) ==
+                      fluent::borrow_ref::npos);
+                CHECK(borrow.starts_with(std::span<const std::byte>(binary)));
+                const std::array<std::byte, 2> prefix = {std::byte{0x00},
+                                                         std::byte{0xff}};
+                CHECK(borrow.starts_with(std::span<const std::byte>(prefix)));
+                const std::array<std::byte, 2> wrong = {std::byte{0x00},
+                                                        std::byte{0xfe}};
+                CHECK(!borrow.starts_with(std::span<const std::byte>(wrong)));
+                CHECK(borrow.hash() ==
+                      fnv1a(std::span<const std::byte>(binary)));
+                CHECK(borrow.crc32() ==
+                      crc32_ref(std::span<const std::byte>(binary)));
+
+                bool at_threw = false;
+                try {
+                  (void)borrow.at(borrow.size());
+                } catch (const std::out_of_range &) {
+                  at_threw = true;
+                }
+                CHECK(at_threw);
+
+                bool index_threw = false;
+                try {
+                  (void)borrow[borrow.size()];
+                } catch (const std::out_of_range &) {
+                  index_threw = true;
+                }
+                CHECK(index_threw);
+              } else {
+                CHECK(borrow.size() == 0);
+                CHECK(borrow.hash() == fnv1a(std::span<const std::byte>{}));
+                CHECK(borrow.crc32() == 0);
+                CHECK(borrow.starts_with(std::span<const std::byte>{}));
+                const std::array<std::byte, 1> one = {std::byte{0x00}};
+                CHECK(!borrow.starts_with(std::span<const std::byte>(one)));
+                CHECK(borrow.find(std::byte{0x00}) ==
+                      fluent::borrow_ref::npos);
+
+                bool empty_at_threw = false;
+                try {
+                  (void)borrow.at(0);
+                } catch (const std::out_of_range &) {
+                  empty_at_threw = true;
+                }
+                CHECK(empty_at_threw);
+              }
+              ++binary_index;
+              return fluent::flow::next;
+            });
+
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.attempts == 2);
+    CHECK(result.receives == 2);
+    CHECK(result.matches == 2);
+    CHECK(result.releases == 2);
+    CHECK(binary_index == 2);
+  }
+  cleanup(name);
+}
+
+static void test_empty_rejected_by_first_byte() {
+  const std::string name = make_name("empty-filter");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+
+    send_text(producer, "");
+    send_text(producer, "x");
+
+    std::string seen;
+    const fluent::drain_result result =
+        ch.consume()
+            .keep_if_first_byte(std::byte{0x78})
+            .take(1)
+            .for_each_borrowed([&](fluent::borrow_ref &borrow) {
+              seen = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.attempts == 2);
+    CHECK(result.receives == 2);
+    CHECK(result.matches == 1);
+    CHECK(result.releases == 2);
+    CHECK(seen == "x");
+  }
+  cleanup(name);
+}
+
+static void test_length_range_and_prefix_lifetime() {
+  const std::string name = make_name("lengths");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+
+    send_text(producer, "a");
+    send_text(producer, "ab");
+    send_text(producer, "abc");
+    send_text(producer, "abcd");
+
+    bool bad_range_threw = false;
+    try {
+      (void)ch.consume().keep_if_length_range(3, 2);
+    } catch (const std::invalid_argument &) {
+      bad_range_threw = true;
+    }
+    CHECK(bad_range_threw);
+
+    std::vector<std::string> seen;
+    const fluent::drain_result result =
+        ch.consume()
+            .keep_if_length_range(2, 3)
+            .take(2)
+            .for_each_borrowed([&](fluent::borrow_ref &borrow) {
+              seen.push_back(text_of(borrow));
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.attempts == 3);
+    CHECK(result.receives == 3);
+    CHECK(result.matches == 2);
+    CHECK(result.releases == 3);
+    CHECK(seen.size() == 2);
+    CHECK(seen[0] == "ab");
+    CHECK(seen[1] == "abc");
+
+    /* The prefix needle is owned by the recipe; the caller's span may die. */
+    fluent::recipe recipe = ch.consume();
+    {
+      const std::vector<std::byte> prefix = bytes_of("ab");
+      recipe = recipe.keep_if_prefix(prefix);
+    }
+    std::string last;
+    const fluent::drain_result tail =
+        recipe.take(1).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              last = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(tail.status == fluent::drain_status::completed);
+    CHECK(tail.matches == 1);
+    CHECK(last == "abcd");
+
+    /* Empty prefix and contains are valid and match every payload. */
+    const fluent::drain_result empty_filter =
+        ch.consume()
+            .keep_if_prefix(std::span<const std::byte>{})
+            .keep_if_contains(std::span<const std::byte>{})
+            .try_for_each_borrowed([&](fluent::borrow_ref &) {
+              return fluent::flow::next;
+            });
+    CHECK(empty_filter.status == fluent::drain_status::empty);
+  }
+  cleanup(name);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Attempt budget, take(0), stop                                             */
+/* ------------------------------------------------------------------------- */
+
+static void test_attempt_budget_and_take_zero() {
+  const std::string name = make_name("budget");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 16));
+
+    for (int i = 0; i < 5; ++i) {
+      const std::string text = "m" + std::to_string(i);
+      send_text(producer, text);
+    }
+
+    std::uint64_t matches = 0;
+    const fluent::drain_result budgeted =
+        ch.consume()
+            .attempt_budget(2)
+            .take(10)
+            .try_for_each_borrowed([&](fluent::borrow_ref &) {
+              ++matches;
+              return fluent::flow::next;
+            });
+    CHECK(budgeted.status == fluent::drain_status::attempt_budget);
+    CHECK(!budgeted.take_satisfied);
+    CHECK(budgeted.attempts == 2);
+    CHECK(budgeted.receives == 2);
+    CHECK(budgeted.matches == 2);
+    CHECK(budgeted.releases == 2);
+    CHECK(matches == 2);
+
+    const fluent::drain_result zero =
+        ch.consume()
+            .attempt_budget(0)
+            .take(10)
+            .try_for_each_borrowed([&](fluent::borrow_ref &) {
+              return fluent::flow::next;
+            });
+    CHECK(zero.status == fluent::drain_status::attempt_budget);
+    CHECK(zero.attempts == 0);
+    CHECK(zero.receives == 0);
+    CHECK(zero.matches == 0);
+
+    const fluent::drain_result take_zero =
+        ch.consume().take(0).for_each_borrowed([&](fluent::borrow_ref &) {
+          return fluent::flow::next;
+        });
+    CHECK(take_zero.status == fluent::drain_status::completed);
+    CHECK(take_zero.take_satisfied);
+    CHECK(take_zero.attempts == 0);
+    CHECK(take_zero.receives == 0);
+
+    std::uint64_t drained = 0;
+    const fluent::drain_result tail =
+        ch.consume()
+            .take(10)
+            .try_for_each_borrowed([&](fluent::borrow_ref &) {
+              ++drained;
+              return fluent::flow::next;
+            });
+    CHECK(tail.status == fluent::drain_status::empty);
+    CHECK(tail.attempts == 4);
+    CHECK(tail.receives == 3);
+    CHECK(tail.matches == 3);
+    CHECK(tail.releases == 3);
+    CHECK(drained == 3);
+  }
+  cleanup(name);
+}
+
+static void test_try_default_bound() {
+  const std::string name = make_name("try-bound");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+
+    for (int i = 0; i < 4; ++i) {
+      send_text(producer, "x");
+    }
+
+    const fluent::drain_result result =
+        ch.consume().take(10).try_for_each_borrowed(
+            [&](fluent::borrow_ref &) {
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::empty);
+    CHECK(result.attempts == 5);
+    CHECK(result.receives == 4);
+    CHECK(result.matches == 4);
+    CHECK(result.releases == 4);
+  }
+  cleanup(name);
+}
+
+static void test_blocking_budget() {
+  const std::string name = make_name("blocking-budget");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 16));
+
+    for (int i = 0; i < 5; ++i) {
+      send_text(producer, "b");
+    }
+
+    const fluent::drain_result result =
+        ch.consume()
+            .attempt_budget(3)
+            .take(10)
+            .for_each_borrowed([&](fluent::borrow_ref &) {
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::attempt_budget);
+    CHECK(result.attempts == 3);
+    CHECK(result.receives == 3);
+    CHECK(result.matches == 3);
+    CHECK(result.releases == 3);
+  }
+  cleanup(name);
+}
+
+static void test_stop() {
+  {
+    const std::string name = make_name("stop-flag");
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    send_text(producer, "a");
+    send_text(producer, "b");
+    send_text(producer, "c");
+
+    fluent::stop_source stop;
+    const fluent::drain_result result =
+        ch.consume()
+            .stop_token(stop.get_token())
+            .take(10)
+            .for_each_borrowed([&](fluent::borrow_ref &) {
+              stop.request_stop();
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::stopped);
+    CHECK(result.attempts == 1);
+    CHECK(result.receives == 1);
+    CHECK(result.matches == 1);
+    CHECK(result.releases == 1);
+    cleanup(name);
+  }
+
+  {
+    const std::string name = make_name("stop-predicate");
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    send_text(producer, "a");
+    send_text(producer, "b");
+
+    int calls = 0;
+    std::uint64_t seen = 0;
+    const fluent::drain_result result =
+        ch.consume()
+            .stop_when([&] { return calls >= 1; })
+            .take(10)
+            .for_each_borrowed([&](fluent::borrow_ref &) {
+              ++calls;
+              ++seen;
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::stopped);
+    CHECK(result.attempts == 1);
+    CHECK(result.matches == 1);
+    CHECK(result.releases == 1);
+    CHECK(seen == 1);
+    cleanup(name);
+  }
+
+  {
+    const std::string name = make_name("stop-action");
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    send_text(producer, "a");
+    send_text(producer, "b");
+
+    const fluent::drain_result result =
+        ch.consume().take(10).for_each_borrowed(
+            [&](fluent::borrow_ref &) { return fluent::flow::stop; });
+    CHECK(result.status == fluent::drain_status::stopped);
+    CHECK(result.attempts == 1);
+    CHECK(result.matches == 1);
+    CHECK(result.releases == 1);
+    cleanup(name);
+  }
+
+  {
+    const std::string name = make_name("stop-before");
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    send_text(producer, "a");
+
+    fluent::stop_source stop;
+    stop.request_stop();
+    const fluent::drain_result result =
+        ch.consume()
+            .stop_token(stop.get_token())
+            .take(10)
+            .for_each_borrowed([&](fluent::borrow_ref &) {
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::stopped);
+    CHECK(result.attempts == 0);
+    cleanup(name);
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Callback exceptions                                                       */
+/* ------------------------------------------------------------------------- */
+
+static void test_callback_exception_releases() {
+  const std::string name = make_name("throw");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(2, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
+
+    send_text(producer, "a");
+    send_text(producer, "b");
+
+    bool caught = false;
+    try {
+      (void)ch.consume().take(10).for_each_borrowed(
+          [&](fluent::borrow_ref &) -> fluent::flow {
+            throw std::runtime_error("action failed");
+          });
+    } catch (const std::runtime_error &e) {
+      caught = std::string(e.what()) == "action failed";
+    }
+    CHECK(caught);
+
+    /* The failed message was released: one free slot remains. */
+    send_text(producer, "c");
+    CHECK_STATUS(producer.try_send("d", 1), shm::status::no_buffer);
+
+    std::string seen;
+    const fluent::drain_result result =
+        ch.consume()
+            .attempt_budget(10)
+            .take(10)
+            .try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+              seen += text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::empty);
+    CHECK(result.receives == 2);
+    CHECK(result.matches == 2);
+    CHECK(seen == "bc");
+
+    /* A pin followed by an exception transfers ownership to the local pinned
+     * handle; its destructor releases and the terminal must not
+     * double-release. */
+    send_text(producer, "pin-throw");
+    bool pin_caught = false;
+    try {
+      (void)ch.consume().take(1).for_each_borrowed(
+          [&](fluent::borrow_ref &borrow) -> fluent::flow {
+            std::optional<fluent::pinned_borrow> pinned =
+                std::move(borrow).pin();
+            CHECK(pinned.has_value());
+            throw std::runtime_error("after pin");
+          });
+    } catch (const std::runtime_error &e) {
+      pin_caught = std::string(e.what()) == "after pin";
+    }
+    CHECK(pin_caught);
+    CHECK(ch.outstanding() == 0);
+    send_text(producer, "after-pin-throw");
+
+    std::string after;
+    const fluent::drain_result after_result =
+        ch.consume().take(1).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              after = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(after_result.status == fluent::drain_status::completed);
+    CHECK(after == "after-pin-throw");
+  }
+  cleanup(name);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Pinning and retention                                                     */
+/* ------------------------------------------------------------------------- */
+
+static void test_for_each_byte_reentrant_pin() {
+  const std::string name = make_name("visit-pin");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    send_text(producer, "abc");
+
+    std::uint64_t visited = 0;
+    bool pin_inside_visit = false;
+    bool pin_after_visit = false;
+    std::optional<fluent::pinned_borrow> held;
+    const fluent::drain_result result =
+        ch.consume().take(1).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              borrow.for_each_byte([&](std::byte value) {
+                visited += std::to_integer<std::uint64_t>(value);
+                /* A visitor cannot dispose the slot underneath the loop. */
+                pin_inside_visit =
+                    std::move(borrow).pin().has_value() || pin_inside_visit;
+              });
+              held = std::move(borrow).pin();
+              pin_after_visit = held.has_value();
+              return fluent::flow::next;
+            });
+
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.receives == 1);
+    CHECK(result.releases == 0);
+    CHECK(result.transfers == 1);
+    CHECK(visited == 0x61 + 0x62 + 0x63);
+    CHECK(!pin_inside_visit);
+    CHECK(pin_after_visit);
+
+    CHECK(ch.outstanding() == 1);
+    CHECK_STATUS(held->release(), shm::status::ok);
+    CHECK(ch.outstanding() == 0);
+  }
+  cleanup(name);
+}
+
+static void test_for_each_byte_visitor_throw() {
+  const std::string name = make_name("visit-throw");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    send_text(producer, "throw");
+
+    bool caught = false;
+    try {
+      (void)ch.consume().take(1).try_for_each_borrowed(
+          [&](fluent::borrow_ref &borrow) {
+            std::uint64_t seen = 0;
+            borrow.for_each_byte([&](const std::byte &value) {
+              (void)value;
+              ++seen;
+              if (seen == 2) {
+                throw std::runtime_error("visitor");
+              }
+            });
+            return fluent::flow::next;
+          });
+    } catch (const std::runtime_error &) {
+      caught = true;
+    }
+    CHECK(caught);
+    CHECK(ch.recycle_failures() == 0);
+
+    send_text(producer, "again");
+    const fluent::drain_result result =
+        ch.consume().take(1).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              CHECK(text_of(borrow) == "again");
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.receives == 1);
+    CHECK(ch.recycle_failures() == 0);
+  }
+  cleanup(name);
+}
+
+static void test_pin_retain_release() {
+  const std::string name = make_name("pin");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    CHECK(ch.outstanding() == 0);
+
+    send_text(producer, "pin");
+
+    std::optional<fluent::pinned_borrow> held;
+    std::uint64_t matches = 0;
+    const fluent::drain_result result =
+        ch.consume().take(1).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              ++matches;
+              std::optional<fluent::pinned_borrow> pinned =
+                  std::move(borrow).pin();
+              CHECK(pinned.has_value());
+              if (pinned.has_value()) {
+                held = std::move(*pinned);
+              }
+
+              /* After the transfer the borrow is invalid and reads fail. */
+              CHECK(borrow.size() == 0);
+              bool hash_threw = false;
+              try {
+                (void)borrow.hash();
+              } catch (const std::logic_error &) {
+                hash_threw = true;
+              }
+              CHECK(hash_threw);
+              bool find_threw = false;
+              try {
+                (void)borrow.find(std::byte{0});
+              } catch (const std::logic_error &) {
+                find_threw = true;
+              }
+              CHECK(find_threw);
+
+              const std::optional<fluent::pinned_borrow> second =
+                  std::move(borrow).pin();
+              CHECK(!second.has_value());
+
+              bool threw = false;
+              try {
+                (void)borrow.at(0);
+              } catch (const std::logic_error &) {
+                threw = true;
+              }
+              CHECK(threw);
+              return fluent::flow::next;
+            });
+
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.attempts == 1);
+    CHECK(result.receives == 1);
+    CHECK(result.matches == 1);
+    CHECK(result.releases == 0);
+    CHECK(result.transfers == 1);
+    CHECK(matches == 1);
+    CHECK(held.has_value());
+    CHECK(ch.outstanding() == 1);
+    CHECK(held->valid());
+    CHECK(held->size() == 3);
+    CHECK(held->at(0) == std::byte{0x70});
+    CHECK((*held)[1] == std::byte{0x69});
+    CHECK(held->hash() ==
+          fnv1a(std::span<const std::byte>(bytes_of("pin"))));
+    CHECK(held->crc32() ==
+          crc32_ref(std::span<const std::byte>(bytes_of("pin"))));
+    /* Moving the pinned handle does not change the retained count. */
+    std::optional<fluent::pinned_borrow> moved(std::move(held));
+    CHECK(moved.has_value());
+    CHECK(moved->valid());
+    CHECK(!held->valid());
+    CHECK(ch.outstanding() == 1);
+    CHECK_STATUS(held->release(), shm::status::invalid);
+
+    CHECK_STATUS(moved->release(), shm::status::ok);
+    CHECK(!moved->valid());
+    CHECK(ch.outstanding() == 0);
+    CHECK(moved->size() == 0);
+    CHECK_STATUS(moved->release(), shm::status::invalid);
+
+    bool released_at_threw = false;
+    try {
+      (void)moved->at(0);
+    } catch (const std::logic_error &) {
+      released_at_threw = true;
+    }
+    CHECK(released_at_threw);
+
+    /* The slot is back on the free queue and no released slot is read. */
+    send_text(producer, "next");
+    std::string next;
+    const fluent::drain_result tail =
+        ch.consume().take(1).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              next = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(tail.status == fluent::drain_status::completed);
+    CHECK(next == "next");
+    CHECK(ch.outstanding() == 0);
+  }
+  cleanup(name);
+}
+
+static void test_pin_move_assignment_and_destructor() {
+  const std::string name = make_name("pin-move");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+
+    send_text(producer, "one");
+    send_text(producer, "two");
+
+    std::optional<fluent::pinned_borrow> first;
+    std::optional<fluent::pinned_borrow> second;
+    int index = 0;
+    const fluent::drain_result result =
+        ch.consume().take(2).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              std::optional<fluent::pinned_borrow> pinned =
+                  std::move(borrow).pin();
+              CHECK(pinned.has_value());
+              if (index == 0) {
+                first = std::move(*pinned);
+              } else {
+                second = std::move(*pinned);
+              }
+              ++index;
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.transfers == 2);
+    CHECK(result.releases == 0);
+    CHECK(ch.outstanding() == 2);
+    CHECK(first->valid());
+    CHECK(second->valid());
+    CHECK(text_of(*first) == "one");
+    CHECK(text_of(*second) == "two");
+
+    *first = std::move(*second);
+    CHECK(ch.outstanding() == 1);
+    CHECK(first->valid());
+    CHECK(!second->valid());
+    CHECK(text_of(*first) == "two");
+
+    first.reset();
+    CHECK(ch.outstanding() == 0);
+
+    send_text(producer, "three");
+    {
+      std::optional<fluent::pinned_borrow> temporary;
+      const fluent::drain_result pinned =
+          ch.consume().take(1).for_each_borrowed(
+              [&](fluent::borrow_ref &borrow) {
+                temporary = std::move(borrow).pin();
+                return fluent::flow::next;
+              });
+      CHECK(pinned.transfers == 1);
+      CHECK(ch.outstanding() == 1);
+    }
+    CHECK(ch.outstanding() == 0);
+    send_text(producer, "four");
+  }
+  cleanup(name);
+}
+
+static void test_pinned_cross_thread_release() {
+  const std::string name = make_name("pin-thread");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+
+    send_text(producer, "thread-1");
+    send_text(producer, "thread-2");
+
+    std::optional<fluent::pinned_borrow> held;
+    std::optional<fluent::pinned_borrow> also_held;
+    int index = 0;
+    const fluent::drain_result result =
+        ch.consume().take(2).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              std::optional<fluent::pinned_borrow> pinned =
+                  std::move(borrow).pin();
+              CHECK(pinned.has_value());
+              if (index == 0) {
+                held = std::move(*pinned);
+              } else {
+                also_held = std::move(*pinned);
+              }
+              ++index;
+              return fluent::flow::next;
+            });
+    CHECK(result.transfers == 2);
+    CHECK(held.has_value());
+    CHECK(also_held.has_value());
+    CHECK(ch.outstanding() == 2);
+
+    shm::status released = shm::status::invalid;
+    std::thread worker(
+        [first = std::move(*held), second = std::move(*also_held),
+         &released]() mutable {
+          /* Explicit cross-thread release. */
+          released = first.release();
+          /* Cross-thread destruction of a still-valid pinned handle. */
+          (void)second;
+        });
+    worker.join();
+
+    CHECK_STATUS(released, shm::status::ok);
+    CHECK(ch.outstanding() == 0);
+    CHECK(!held->valid());
+    CHECK(!also_held->valid());
+    send_text(producer, "thread-3");
+  }
+  cleanup(name);
+}
+
+static void test_pinned_outlives_channel() {
+  const std::string name = make_name("pin-outlive");
+  std::optional<fluent::pinned_borrow> survivor;
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    send_text(producer, "outlive");
+
+    const fluent::drain_result result =
+        ch.consume().take(1).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              survivor = std::move(borrow).pin();
+              return fluent::flow::next;
+            });
+    CHECK(result.transfers == 1);
+    CHECK(survivor.has_value());
+    CHECK(survivor->valid());
+  } /* the channel object and producer are gone; the state stays alive */
+
+  CHECK(survivor.has_value());
+  CHECK(survivor->valid());
+  CHECK(survivor->size() == 7);
+  CHECK(text_of(*survivor) == "outlive");
+  CHECK_STATUS(survivor->release(), shm::status::ok);
+  survivor.reset();
+  cleanup(name);
+}
+
+static void test_recipe_outlives_channel() {
+  const std::string name = make_name("recipe-outlive");
+  std::optional<fluent::recipe> lazy;
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    send_text(producer, "lazy");
+    lazy = ch.consume().take(1);
+    CHECK(lazy->valid());
+  }
+
+  std::string seen;
+  const fluent::drain_result result =
+      lazy->try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+        seen = text_of(borrow);
+        return fluent::flow::next;
+      });
+  CHECK(result.status == fluent::drain_status::completed);
+  CHECK(result.receives == 1);
+  CHECK(seen == "lazy");
+  lazy.reset();
+  cleanup(name);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Compare across two live views                                             */
+/* ------------------------------------------------------------------------- */
+
+static void test_compare() {
+  const std::string name_a = make_name("compare-a");
+  const std::string name_b = make_name("compare-b");
+  {
+    shm::channel producer_a =
+        shm::channel::connect(name_a, make_config(8, 16));
+    shm::channel producer_b =
+        shm::channel::connect(name_b, make_config(8, 16));
+    fluent::channel a = fluent::channel::connect(name_a, make_config(8, 16));
+    fluent::channel b = fluent::channel::connect(name_b, make_config(8, 16));
+
+    const auto compare_pair = [&](std::string_view left, std::string_view right,
+                                  int expected_sign) {
+      send_text(producer_a, left);
+      send_text(producer_b, right);
+      const fluent::drain_result outer =
+          a.consume().take(1).for_each_borrowed(
+              [&](fluent::borrow_ref &left_borrow) {
+                const fluent::drain_result inner =
+                    b.consume().take(1).for_each_borrowed(
+                        [&](fluent::borrow_ref &right_borrow) {
+                          const std::strong_ordering order =
+                              left_borrow.compare(right_borrow);
+                          if (expected_sign < 0) {
+                            CHECK(order == std::strong_ordering::less);
+                          } else if (expected_sign > 0) {
+                            CHECK(order == std::strong_ordering::greater);
+                          } else {
+                            CHECK(order == std::strong_ordering::equal);
+                          }
+                          return fluent::flow::next;
+                        });
+                CHECK(inner.status == fluent::drain_status::completed);
+                return fluent::flow::next;
+              });
+      CHECK(outer.status == fluent::drain_status::completed);
+    };
+
+    compare_pair("abc", "abc", 0);
+    compare_pair("abc", "abd", -1);
+    compare_pair("abcd", "abc", 1);
+
+    /* A pinned handle can compare against a live borrow. */
+    send_text(producer_a, "pin-compare");
+    std::optional<fluent::pinned_borrow> pinned;
+    const fluent::drain_result pinned_result =
+        a.consume().take(1).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              pinned = std::move(borrow).pin();
+              return fluent::flow::next;
+            });
+    CHECK(pinned_result.transfers == 1);
+    send_text(producer_b, "pin-compare");
+    const fluent::drain_result compare_result =
+        b.consume().take(1).for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              CHECK(pinned->compare(borrow) == std::strong_ordering::equal);
+              return fluent::flow::next;
+            });
+    CHECK(compare_result.status == fluent::drain_status::completed);
+    CHECK_STATUS(pinned->release(), shm::status::ok);
+  }
+  cleanup(name_a);
+  cleanup(name_b);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Removed and forked                                                        */
+/* ------------------------------------------------------------------------- */
+
+static void test_removed() {
+  const std::string name = make_name("removed");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    send_text(producer, "kept");
+
+    CHECK_STATUS(shm::channel::remove(name), shm::status::ok);
+    CHECK_STATUS(producer.try_send("late", 4), shm::status::removed);
+
+    std::string seen;
+    const fluent::drain_result result =
+        ch.consume().try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              seen = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::removed);
+    CHECK(result.attempts == 2);
+    CHECK(result.receives == 1);
+    CHECK(result.matches == 1);
+    CHECK(result.releases == 1);
+    CHECK(seen == "kept");
+  }
+  cleanup(name);
+}
+
+static void test_forked_fails_closed() {
+  const std::string name = make_name("fork");
+  shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+  fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+  send_text(producer, "fork-1");
+  send_text(producer, "fork-2");
+
+  std::optional<fluent::pinned_borrow> held;
+  std::optional<fluent::pinned_borrow> also_held;
+  int index = 0;
+  const fluent::drain_result result =
+      ch.consume().take(2).for_each_borrowed(
+          [&](fluent::borrow_ref &borrow) {
+            std::optional<fluent::pinned_borrow> pinned =
+                std::move(borrow).pin();
+            CHECK(pinned.has_value());
+            if (index == 0) {
+              held = std::move(*pinned);
+            } else {
+              also_held = std::move(*pinned);
+            }
+            ++index;
+            return fluent::flow::next;
+          });
+  CHECK(result.transfers == 2);
+  CHECK(result.releases == 0);
+  CHECK(held.has_value());
+  CHECK(also_held.has_value());
+  CHECK(held->valid());
+  CHECK(also_held->valid());
+  CHECK(ch.outstanding() == 2);
+
+  const volatile std::uint64_t *epoch = mpmc_shm_fork_epoch();
+  CHECK(epoch != nullptr);
+  const std::uint64_t parent_epoch = epoch != nullptr ? *epoch : 0;
+
+  const pid_t pid = fork();
+  if (pid == 0) {
+    /* Inherited pinned handles and channels fail closed; do not run the
+     * parent's destructors in the child. */
+    const shm::status released = held->release();
+    {
+      /* The destructor of an inherited, forked pinned handle must not
+       * abort or recycle across the fork. */
+      std::optional<fluent::pinned_borrow> local = std::move(*also_held);
+      (void)local;
+    }
+    const fluent::drain_result child_result =
+        ch.consume().try_for_each_borrowed([](fluent::borrow_ref &) {
+          return fluent::flow::next;
+        });
+    const shm::status try_status =
+        fluent::channel::try_connect(name, make_config(4, 16), ch);
+    /* A single-threaded child may close the inherited handle and reconnect;
+     * try_connect replaces a forked `out` on success. */
+    const bool epoch_changed =
+        epoch != nullptr && *epoch == parent_epoch + 1;
+    const bool ok = released == shm::status::forked &&
+                    child_result.status == fluent::drain_status::forked &&
+                    try_status == shm::status::ok && ch.valid() &&
+                    epoch_changed;
+    _exit(ok ? 0 : 1);
+  }
+
+  int child_status = 0;
+  CHECK(pid > 0);
+  if (pid > 0) {
+    CHECK(waitpid(pid, &child_status, 0) == pid);
+    CHECK(WIFEXITED(child_status));
+    if (WIFEXITED(child_status)) {
+      CHECK(WEXITSTATUS(child_status) == 0);
+    }
+    CHECK(held.has_value());
+    CHECK(also_held.has_value());
+    CHECK(held->valid());
+    CHECK(also_held->valid());
+    CHECK_STATUS(held->release(), shm::status::ok);
+    CHECK_STATUS(also_held->release(), shm::status::ok);
+    CHECK(ch.outstanding() == 0);
+  }
+  held.reset();
+  also_held.reset();
+  cleanup(name);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Terminal snapshot and conjunctions                                        */
+/* ------------------------------------------------------------------------- */
+
+static void test_recipe_snapshot_survives_reset() {
+  const std::string name = make_name("snapshot");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
+    send_text(producer, "one");
+
+    std::optional<fluent::recipe> recipe = ch.consume().take(1);
+    std::string seen;
+    const fluent::drain_result result =
+        recipe->for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          seen = text_of(borrow);
+          recipe.reset();
+          return fluent::flow::next;
+        });
+    CHECK(!recipe.has_value());
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.releases == 1);
+    CHECK(seen == "one");
+
+    /* The original handle recycled the slot. */
+    for (int i = 0; i < 4; ++i) {
+      send_text(producer, "fill");
+    }
+  }
+  cleanup(name);
+}
+
+static void test_recipe_rebind_does_not_change_handle() {
+  const std::string name_a = make_name("rebind-a");
+  const std::string name_b = make_name("rebind-b");
+  {
+    shm::channel producer_a =
+        shm::channel::connect(name_a, make_config(2, 16));
+    shm::channel producer_b =
+        shm::channel::connect(name_b, make_config(2, 16));
+    fluent::channel a = fluent::channel::connect(name_a, make_config(2, 16));
+    fluent::channel b = fluent::channel::connect(name_b, make_config(2, 16));
+    send_text(producer_a, "a");
+    send_text(producer_b, "b");
+
+    std::optional<fluent::recipe> recipe = a.consume().take(1);
+    std::optional<fluent::recipe> replacement = b.consume().take(1);
+    std::string seen;
+    const fluent::drain_result result =
+        recipe->for_each_borrowed([&](fluent::borrow_ref &borrow) {
+          seen = text_of(borrow);
+          *recipe = std::move(*replacement);
+          return fluent::flow::next;
+        });
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.releases == 1);
+    CHECK(seen == "a");
+
+    /* A's slot must be back on A's free queue, not abandoned through B. */
+    send_text(producer_a, "a2");
+    send_text(producer_a, "a3");
+  }
+  cleanup(name_a);
+  cleanup(name_b);
+}
+
+static void test_filter_conjunction_and_conflicts() {
+  const std::string name = make_name("conjunction");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 16));
+    send_text(producer, "a");
+    send_text(producer, "ab");
+    send_text(producer, "abc");
+    send_text(producer, "abcd");
+
+    std::string seen;
+    const fluent::drain_result length =
+        ch.consume()
+            .keep_if_length_at_least(2)
+            .keep_if_length_at_least(3)
+            .take(1)
+            .try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+              seen = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(length.status == fluent::drain_status::completed);
+    CHECK(seen == "abc");
+
+    const fluent::drain_result prefix =
+        ch.consume()
+            .keep_if_prefix(bytes_of("ab"))
+            .keep_if_prefix(bytes_of("abc"))
+            .take(1)
+            .try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+              seen = text_of(borrow);
+              return fluent::flow::next;
+            });
+    CHECK(prefix.status == fluent::drain_status::completed);
+    CHECK(seen == "abcd");
+
+    /* An impossible conjunction is rejected before any receive, so no
+     * message is destroyed. */
+    send_text(producer, "keep");
+    const fluent::drain_result impossible =
+        ch.consume()
+            .keep_if_prefix(bytes_of("zz"))
+            .keep_if_first_byte(std::byte{0x61})
+            .try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
+              (void)borrow;
+              return fluent::flow::next;
+            });
+    CHECK(impossible.status == fluent::drain_status::invalid);
+    CHECK(impossible.attempts == 0);
+    CHECK(impossible.receives == 0);
+
+    bool negative_threw = false;
+    try {
+      (void)ch.consume().keep_if_length_at_least(-1);
+    } catch (const std::invalid_argument &) {
+      negative_threw = true;
+    }
+    CHECK(negative_threw);
+
+    /* The queue is untouched by the invalid plans. */
+    std::uint64_t drained = 0;
+    const fluent::drain_result tail =
+        ch.consume().try_for_each_borrowed([&](fluent::borrow_ref &) {
+          ++drained;
+          return fluent::flow::next;
+        });
+    CHECK(tail.status == fluent::drain_status::empty);
+    CHECK(drained == 1);
+  }
+  cleanup(name);
+}
+
+static void test_stop_token_wakes_blocking_terminal() {
+  const std::string name = make_name("stop-wake");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(2, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
+    (void)producer;
+
+    fluent::stop_source stop;
+    std::thread stopper([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      stop.request_stop();
+    });
+    const fluent::drain_result result =
+        ch.consume()
+            .stop_token(stop.get_token())
+            .take(10)
+            .for_each_borrowed(
+                [](fluent::borrow_ref &) { return fluent::flow::next; });
+    stopper.join();
+    CHECK(result.status == fluent::drain_status::stopped);
+    CHECK(result.receives == 0);
+  }
+  cleanup(name);
+}
+
+static void test_typed_loads() {
+  const std::string name = make_name("loads");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(2, 16));
+    fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
+    const std::array<std::byte, 4> bytes = {
+        std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0x04}};
+    send_bytes(producer, bytes);
+
+    const fluent::drain_result result =
+        ch.consume().take(1).try_for_each_borrowed(
+            [&](fluent::borrow_ref &borrow) {
+              CHECK(borrow.load_le<std::uint32_t>(0) == UINT32_C(0x04030201));
+              CHECK(borrow.load_be<std::uint32_t>(0) == UINT32_C(0x01020304));
+              CHECK(borrow.load<std::uint16_t>(2) == UINT16_C(0x0403));
+              bool threw = false;
+              try {
+                (void)borrow.load<std::uint64_t>(0);
+              } catch (const std::out_of_range &) {
+                threw = true;
+              }
+              CHECK(threw);
+              std::uint64_t visited = 0;
+              borrow.for_each_byte(
+                  [&](std::byte value) { visited += std::to_integer<std::uint64_t>(value); });
+              CHECK(visited == 10);
+              return fluent::flow::next;
+            });
+    CHECK(result.status == fluent::drain_status::completed);
+  }
+  cleanup(name);
+}
+
+/* ------------------------------------------------------------------------- */
+
+int main() {
+  run_test("invalid_channel_and_connection",
+           test_invalid_channel_and_connection);
+  run_test("filters_take_and_builtins", test_filters_take_and_builtins);
+  run_test("empty_and_binary_payloads", test_empty_and_binary_payloads);
+  run_test("empty_rejected_by_first_byte", test_empty_rejected_by_first_byte);
+  run_test("length_range_and_prefix_lifetime",
+           test_length_range_and_prefix_lifetime);
+  run_test("attempt_budget_and_take_zero", test_attempt_budget_and_take_zero);
+  run_test("try_default_bound", test_try_default_bound);
+  run_test("blocking_budget", test_blocking_budget);
+  run_test("stop", test_stop);
+  run_test("callback_exception_releases", test_callback_exception_releases);
+  run_test("for_each_byte_reentrant_pin", test_for_each_byte_reentrant_pin);
+  run_test("for_each_byte_visitor_throw", test_for_each_byte_visitor_throw);
+  run_test("pin_retain_release", test_pin_retain_release);
+  run_test("pin_move_assignment_and_destructor",
+           test_pin_move_assignment_and_destructor);
+  run_test("forked_fails_closed", test_forked_fails_closed);
+  run_test("pinned_cross_thread_release", test_pinned_cross_thread_release);
+  run_test("recipe_snapshot_survives_reset",
+           test_recipe_snapshot_survives_reset);
+  run_test("recipe_rebind_does_not_change_handle",
+           test_recipe_rebind_does_not_change_handle);
+  run_test("filter_conjunction_and_conflicts",
+           test_filter_conjunction_and_conflicts);
+  run_test("stop_token_wakes_blocking_terminal",
+           test_stop_token_wakes_blocking_terminal);
+  run_test("typed_loads", test_typed_loads);
+  run_test("pinned_outlives_channel", test_pinned_outlives_channel);
+  run_test("recipe_outlives_channel", test_recipe_outlives_channel);
+  run_test("compare", test_compare);
+  run_test("removed", test_removed);
+
+  if (failures != 0) {
+    std::fprintf(stderr, "%d fluent C++ failure(s)\n", failures);
+    return 1;
+  }
+  std::puts("shm_fluent_cpp: ok");
+  return 0;
+}

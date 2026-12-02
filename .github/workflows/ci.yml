@@ -172,6 +172,7 @@ jobs:
       - name: Build and test
         run: |
           bazel test -c opt ${{ matrix.config }} \
+            --test_env=CC="$CC" --test_env=CXX="$CXX" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
             //bench:large_object_bench_smoke \
@@ -277,6 +278,10 @@ jobs:
           "$CXX" -std=c++17 $extra -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -c tests/consumer/main.cpp -o /dev/null
+          # shellcheck disable=SC2086
+          "$CXX" -std=c++20 $extra -Wall -Wextra -Wpedantic -Werror \
+            -I bindings/c/include -I bindings/cpp/include \
+            -fsyntax-only tests/consumer/main_fluent.cpp
 
       - name: Atomic backend audit
         run: |
@@ -304,6 +309,7 @@ jobs:
           ./build-consumer/mpmc_consumer
           ./build-consumer/mpmc_consumer_ffi
           ./build-consumer/mpmc_consumer_cpp
+          ./build-consumer/mpmc_consumer_fluent
           export PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig"
           pkg-config --cflags --libs mpmc
           # shellcheck disable=SC2046
@@ -328,6 +334,7 @@ jobs:
           ./build-consumer-shared/mpmc_consumer
           ./build-consumer-shared/mpmc_consumer_ffi
           ./build-consumer-shared/mpmc_consumer_cpp
+          ./build-consumer-shared/mpmc_consumer_fluent
 
       - name: Native archive audit
         run: |

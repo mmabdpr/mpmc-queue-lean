@@ -250,6 +250,13 @@ uint64_t mpmc_shm_slot_size(const mpmc_shm *channel);
 mpmc_shm_nonce mpmc_shm_generation(const mpmc_shm *channel);
 
 /*
+ * Read-only process fork epoch for fast wrapper checks.  The pointer is valid
+ * for the lifetime of the loaded library and must never be written.  Returns
+ * NULL if pthread_atfork registration failed; callers must then fail closed.
+ */
+const volatile uint64_t *mpmc_shm_fork_epoch(void);
+
+/*
  * ABI fingerprint values: the 32-bit versioned kernel hash, the full 64-bit
  * hash, and this build's atomic-backend bitset. Deterministic; no failure.
  */

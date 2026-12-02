@@ -48,9 +48,12 @@
 
 use std::ffi::CString;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::shm_ffi as ffi;
 
@@ -420,6 +423,7 @@ fn connect_impl(name: &str, config: Config) -> Result<Channel, ConnectError> {
         inner,
         capacity,
         slot_size,
+        recycle_failures: AtomicU64::new(0),
     })
 }
 
@@ -435,6 +439,7 @@ pub struct Channel {
     inner: NonNull<ffi::mpmc_shm>,
     capacity: u64,
     slot_size: u64,
+    recycle_failures: AtomicU64,
 }
 
 // SAFETY: the C handle supports concurrent send/receive from any thread, and
@@ -620,6 +625,21 @@ impl Channel {
         Ok(value)
     }
 
+    /// Failed native slot recycles observed by this handle.
+    ///
+    /// A release failure consumes the token and leaks that slot for the
+    /// channel's remaining generation; this counter makes the leak
+    /// observable, including failures on panic unwinding.
+    #[must_use]
+    pub fn recycle_failures(&self) -> u64 {
+        self.recycle_failures.load(Ordering::Relaxed)
+    }
+
+    fn release_failure(&self, error: ReleaseError) -> ReleaseError {
+        self.recycle_failures.fetch_add(1, Ordering::Relaxed);
+        error
+    }
+
     /// Attempts to receive the next message in publication order.
     ///
     /// Returns `Ok(None)` when empty, or `Ok(Some(Message))`; the message
@@ -647,12 +667,30 @@ impl Channel {
                     // Defensive: an accepted descriptor should always be
                     // in range.  Do not construct a slice from it; the
                     // popped slot is leaked.
+                    self.recycle_failures.fetch_add(1, Ordering::Relaxed);
                     return Err(TryRecvError::Corrupt);
                 }
                 Ok(Some(Message { channel: self, raw }))
             }
             ffi::status::EMPTY => Ok(None),
             other => Err(recv_error(other)),
+        }
+    }
+
+    /// Starts a lazy, destructive consumer recipe.
+    ///
+    /// The recipe borrows this channel, so the mapping cannot be closed while
+    /// a terminal is running.  A terminal creates no payload copy and holds
+    /// each native message token only while the filter/action reads it.
+    /// Rejected messages are released and are not visible to another consumer.
+    #[must_use = "a consume recipe does nothing without a terminal"]
+    pub fn consume(&self) -> Consume<'_, fn(&[u8]) -> bool> {
+        Consume {
+            channel: self,
+            filter: accept_all as fn(&[u8]) -> bool,
+            take: None,
+            attempt_budget: None,
+            stop: None,
         }
     }
 }
@@ -729,10 +767,10 @@ impl Message<'_> {
         let status = unsafe { ffi::mpmc_shm_release(channel.inner.as_ptr(), &mut raw) };
         match status {
             ffi::status::OK => Ok(()),
-            ffi::status::EXHAUSTED => Err(ReleaseError::Exhausted),
-            ffi::status::CORRUPT => Err(ReleaseError::Corrupt),
-            ffi::status::FORKED => Err(ReleaseError::Forked),
-            _ => Err(ReleaseError::Other),
+            ffi::status::EXHAUSTED => Err(channel.release_failure(ReleaseError::Exhausted)),
+            ffi::status::CORRUPT => Err(channel.release_failure(ReleaseError::Corrupt)),
+            ffi::status::FORKED => Err(channel.release_failure(ReleaseError::Forked)),
+            _ => Err(channel.release_failure(ReleaseError::Other)),
         }
     }
 }
@@ -743,8 +781,376 @@ impl Drop for Message<'_> {
         // `channel` is alive for `'a`.  The C release consumes the token.
         // A failure (for example an exhausted free queue) leaks the slot by
         // design; `Drop` never panics.
-        unsafe { ffi::mpmc_shm_release(self.channel.inner.as_ptr(), &mut self.raw) };
+        let status = unsafe { ffi::mpmc_shm_release(self.channel.inner.as_ptr(), &mut self.raw) };
+        if status != ffi::status::OK {
+            self.channel
+                .recycle_failures
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
+}
+
+/// A predicate used by [`Consume::keep_if`].
+///
+/// Implemented for every closure `Fn(&[u8]) -> bool`.  It receives the
+/// published bytes in place; it may inspect them but cannot return or retain a
+/// borrow of them through this trait.
+pub trait ByteFilter {
+    /// Returns true when the message should reach the action.
+    fn accept(&self, bytes: &[u8]) -> bool;
+}
+
+impl<F> ByteFilter for F
+where
+    F: for<'m> Fn(&'m [u8]) -> bool,
+{
+    fn accept(&self, bytes: &[u8]) -> bool {
+        self(bytes)
+    }
+}
+
+struct And<A, B> {
+    a: A,
+    b: B,
+}
+
+impl<A: ByteFilter, B: ByteFilter> ByteFilter for And<A, B> {
+    fn accept(&self, bytes: &[u8]) -> bool {
+        self.a.accept(bytes) && self.b.accept(bytes)
+    }
+}
+
+struct FnFilter<G>(G);
+
+impl<G> ByteFilter for FnFilter<G>
+where
+    G: for<'m> Fn(&'m [u8]) -> bool,
+{
+    fn accept(&self, bytes: &[u8]) -> bool {
+        (self.0)(bytes)
+    }
+}
+
+/// Non-fatal end of one non-blocking or blocking drain.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainStatus {
+    /// A take limit was satisfied.
+    Completed,
+    /// The action, a stop flag, or a stop predicate ended the drain.
+    Stopped,
+    /// The attempt budget was exhausted.
+    AttemptBudget,
+    /// The queue was empty.  This is an observation, not end-of-stream.
+    Empty,
+    /// The channel was retired.  This is an observation; a reservation
+    /// admitted before retirement may still publish.
+    Removed,
+}
+
+impl DrainStatus {
+    /// True for normal observations and false for faults.
+    #[must_use]
+    pub fn is_ok(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Stopped | Self::AttemptBudget | Self::Empty | Self::Removed
+        )
+    }
+}
+
+/// Counters and stop reason for one drain.
+///
+/// `stop` is `Some` only when the action returned `ControlFlow::Break`.
+/// `releases` counts successful native recycles; a release failure is returned
+/// as [`DrainError::Release`] or [`DrainError::StopRelease`] and stops the run.
+#[must_use = "inspect the drain result"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrainOutcome<E = ()> {
+    /// Terminal observation.
+    pub status: DrainStatus,
+    /// Receive calls, including rejected and empty scans.
+    pub attempts: u64,
+    /// Successful native receives.
+    pub receives: u64,
+    /// Messages that passed the filters and reached the action.
+    pub matches: u64,
+    /// Successful native releases.
+    pub releases: u64,
+    /// True when a take limit was reached.
+    pub take_satisfied: bool,
+    /// Value supplied by `ControlFlow::Break`; `None` for ordinary completion.
+    pub stop: Option<E>,
+}
+
+/// A receive, release, or combined stop/release failure.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum DrainError<E> {
+    /// A receive or terminal receive state failed.
+    Receive(TryRecvError),
+    /// A release failed after a delivered message.
+    Release(ReleaseError),
+    /// The action stopped and the subsequent release also failed.  Both
+    /// outcomes are preserved; the token was not retried.  The failed recycle
+    /// is also counted by [`Channel::recycle_failures`].
+    StopRelease {
+        /// Value supplied by `ControlFlow::Break`.
+        stop: E,
+        /// Native recycle failure.
+        release: ReleaseError,
+    },
+}
+
+impl<E: fmt::Debug> fmt::Display for DrainError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Receive(error) => write!(f, "receive failed: {error}"),
+            Self::Release(error) => write!(f, "release failed: {error}"),
+            Self::StopRelease { release, .. } => {
+                write!(f, "release failed after action stop: {release}")
+            }
+        }
+    }
+}
+
+impl<E: fmt::Debug> std::error::Error for DrainError<E> {}
+
+/// A lazy destructive consumer recipe over one [`Channel`].
+///
+/// Build it with [`Channel::consume`], add [`keep_if`](Self::keep_if)
+/// predicates, an optional [`take`](Self::take), and a terminal such as
+/// [`try_for_each`](Self::try_for_each).  The recipe borrows the channel, so
+/// the mapping cannot close while a terminal runs.
+#[must_use = "a consume recipe does nothing without a terminal"]
+pub struct Consume<'a, F = fn(&[u8]) -> bool> {
+    channel: &'a Channel,
+    filter: F,
+    take: Option<u64>,
+    attempt_budget: Option<u64>,
+    stop: Option<&'a AtomicBool>,
+}
+
+impl<'a, F> Consume<'a, F>
+where
+    F: ByteFilter + 'a,
+{
+    /// Adds a destructive filter.  Messages that do not pass are released and
+    /// are not available to any other consumer.
+    #[must_use = "a consume recipe does nothing without a terminal"]
+    pub fn keep_if<G>(self, filter: G) -> Consume<'a, impl ByteFilter + 'a>
+    where
+        G: for<'m> Fn(&'m [u8]) -> bool + 'a,
+    {
+        Consume {
+            channel: self.channel,
+            filter: And {
+                a: self.filter,
+                b: FnFilter(filter),
+            },
+            take: self.take,
+            attempt_budget: self.attempt_budget,
+            stop: self.stop,
+        }
+    }
+
+    /// Counts matches after the keep-if predicates.  `take(0)` receives
+    /// nothing.
+    #[must_use = "a consume recipe does nothing without a terminal"]
+    pub fn take(mut self, matches: u64) -> Self {
+        self.take = Some(matches);
+        self
+    }
+
+    /// Bounds receive calls, including rejected and empty scans.  It is not a
+    /// match limit.  A non-blocking terminal defaults to `capacity + 1`; a
+    /// blocking terminal is unlimited unless this is set.
+    #[must_use = "a consume recipe does nothing without a terminal"]
+    pub fn attempt_budget(mut self, attempts: u64) -> Self {
+        self.attempt_budget = Some(attempts);
+        self
+    }
+
+    /// Cancellation flag checked between receive attempts.  The flag must
+    /// outlive the terminal; the borrow checker enforces that.
+    #[must_use = "a consume recipe does nothing without a terminal"]
+    pub fn stop_flag(mut self, flag: &'a AtomicBool) -> Self {
+        self.stop = Some(flag);
+        self
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    /// Non-blocking terminal.  Releases every slot it still owns before
+    /// returning.  A callback panic releases through [`Message`]'s drop guard
+    /// and then propagates.
+    ///
+    /// # Errors
+    ///
+    /// [`DrainError::Receive`] for exhausted, corrupt, or forked receives;
+    /// [`DrainError::Release`] for a recycle failure; and
+    /// [`DrainError::StopRelease`] when the action stops and release fails.
+    ///
+    /// The callback runs under a higher-ranked lifetime bound.  It cannot
+    /// store the slice for use after the callback:
+    ///
+    /// ```compile_fail
+    /// use mpmc_lean::shm::{Channel, Config, Peers};
+    /// use std::ops::ControlFlow;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let config = Config::new(4, 64)?.trust_peers(Peers::SameUid);
+    /// let channel = Channel::connect("rust-fluent-compile-fail", config)?;
+    /// let mut stored: Option<&[u8]> = None;
+    /// channel.consume().try_for_each(|bytes| {
+    ///     stored = Some(bytes);
+    ///     ControlFlow::<()>::Continue(())
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn try_for_each<A, E>(&self, action: A) -> Result<DrainOutcome<E>, DrainError<E>>
+    where
+        A: for<'m> FnMut(&'m [u8]) -> ControlFlow<E>,
+    {
+        self.run(action, false)
+    }
+
+    /// Blocking terminal.  Backs off on an empty queue; a stop flag or action
+    /// stop ends the run.  It never sleeps while a message is available.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Consume::try_for_each`].
+    pub fn for_each<A, E>(&self, action: A) -> Result<DrainOutcome<E>, DrainError<E>>
+    where
+        A: for<'m> FnMut(&'m [u8]) -> ControlFlow<E>,
+    {
+        self.run(action, true)
+    }
+
+    fn run<A, E>(&self, mut action: A, blocking: bool) -> Result<DrainOutcome<E>, DrainError<E>>
+    where
+        A: for<'m> FnMut(&'m [u8]) -> ControlFlow<E>,
+    {
+        let mut outcome: DrainOutcome<E> = DrainOutcome {
+            status: DrainStatus::Completed,
+            attempts: 0,
+            receives: 0,
+            matches: 0,
+            releases: 0,
+            take_satisfied: false,
+            stop: None,
+        };
+
+        if self.take == Some(0) {
+            outcome.take_satisfied = true;
+            return Ok(outcome);
+        }
+
+        let unlimited = self.attempt_budget.is_none() && blocking;
+        let budget = self
+            .attempt_budget
+            .unwrap_or_else(|| self.channel.capacity().saturating_add(1));
+        let initial_backoff = Duration::from_micros(50);
+        let max_backoff = Duration::from_micros(200);
+        let mut backoff = initial_backoff;
+        let mut spins = 0u32;
+
+        loop {
+            if let Some(limit) = self.take {
+                if outcome.matches >= limit {
+                    outcome.status = DrainStatus::Completed;
+                    outcome.take_satisfied = true;
+                    return Ok(outcome);
+                }
+            }
+            if self.stop_requested() {
+                outcome.status = DrainStatus::Stopped;
+                return Ok(outcome);
+            }
+            if !unlimited && outcome.attempts >= budget {
+                outcome.status = DrainStatus::AttemptBudget;
+                return Ok(outcome);
+            }
+
+            outcome.attempts += 1;
+            match self.channel.try_recv() {
+                Ok(None) => {
+                    outcome.status = DrainStatus::Empty;
+                    if !blocking {
+                        return Ok(outcome);
+                    }
+                    if self.stop_requested() {
+                        outcome.status = DrainStatus::Stopped;
+                        return Ok(outcome);
+                    }
+                    if !unlimited && outcome.attempts >= budget {
+                        outcome.status = DrainStatus::AttemptBudget;
+                        return Ok(outcome);
+                    }
+                    if spins < 64 {
+                        spins += 1;
+                        std::thread::yield_now();
+                    } else {
+                        std::thread::sleep(backoff);
+                        if backoff < max_backoff {
+                            backoff *= 2;
+                            if backoff > max_backoff {
+                                backoff = max_backoff;
+                            }
+                        }
+                    }
+                }
+                Err(TryRecvError::Removed) => {
+                    outcome.status = DrainStatus::Removed;
+                    return Ok(outcome);
+                }
+                Err(error) => return Err(DrainError::Receive(error)),
+                Ok(Some(message)) => {
+                    outcome.receives += 1;
+                    if !self.filter.accept(&message) {
+                        message.release().map_err(DrainError::Release)?;
+                        outcome.releases += 1;
+                        spins = 0;
+                        backoff = initial_backoff;
+                        continue;
+                    }
+
+                    outcome.matches += 1;
+                    let control = action(&message);
+                    let released = message.release();
+                    match control {
+                        ControlFlow::Continue(()) => {
+                            released.map_err(DrainError::Release)?;
+                            outcome.releases += 1;
+                            spins = 0;
+                            backoff = initial_backoff;
+                        }
+                        ControlFlow::Break(stop) => {
+                            return match released {
+                                Ok(()) => {
+                                    outcome.releases += 1;
+                                    outcome.status = DrainStatus::Stopped;
+                                    outcome.stop = Some(stop);
+                                    outcome.take_satisfied =
+                                        self.take.is_some_and(|limit| outcome.matches >= limit);
+                                    Ok(outcome)
+                                }
+                                Err(release) => Err(DrainError::StopRelease { stop, release }),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn accept_all(_bytes: &[u8]) -> bool {
+    true
 }
 
 /// Drop guard for a writable reservation.
