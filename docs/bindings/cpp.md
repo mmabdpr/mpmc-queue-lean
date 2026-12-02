@@ -212,9 +212,12 @@ one borrow from multiple threads is unsupported. It provides bounds-checked
 scalar access, FNV-1a hash, IEEE CRC-32,
 `find`/`starts_with`/`compare`, and checked fixed-width loads. `keep_if_*`
 conditions are destructive: rejected messages are released for every consumer.
-`take` counts matches; `attempt_budget` bounds scans. `pin()` transfers the
-token to a move-only `pinned_borrow` for explicit retention; failed or
-fork-abandoned dispositions are counted in `channel::recycle_failures()`.
+`take` counts matches; `attempt_budget` bounds scans. A `fluent::stop_source`
+creates a copyable `fluent::stop_token` that owns its shared state, so a token
+cannot dangle; `stop_token`/`stop_when` are checked between attempts. `pin()`
+transfers the token to a move-only `pinned_borrow` for explicit retention;
+failed or fork-abandoned dispositions are counted in
+`channel::recycle_failures()`.
 
 The C++ type system cannot reject a stored `&borrow_ref` or reference to it;
 using one after the callback is undefined behavior. The supported API returns

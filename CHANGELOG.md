@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Add zero-copy fluent consumers for the shared-memory channel in C++20,
   Rust, and C#. C++ provides a pointer-free `borrow_ref`/`pinned_borrow`

@@ -184,10 +184,11 @@ var result = channel.Consume()
 `WithCancellation` are checked between attempts. `TryForEach` is non-blocking;
 `ForEach` blocks with yield/backoff. A release/cleanup failure throws
 `ShmException`; normal outcomes are `Completed`, `Stopped`, `AttemptBudget`,
-`Empty`, `Removed`, and `Canceled`. `ShmException` from a fluent drain carries
-the attempt/receive/match/release counters and, when applicable, the receive
-status, cleanup outcome, cleanup status, and whether the action had already
-run. `ShmChannel.RecycleFailures` counts native recycle failures observed by
+`Empty`, `Removed`, and `Canceled`. A `ShmException` raised by the terminal
+itself carries the attempt/receive/match/release counters and, when applicable,
+the receive status, cleanup outcome, cleanup status, and whether the action had
+already run. These fields are diagnostics for the exception the terminal
+throws; callback exceptions are rethrown unchanged. `ShmChannel.RecycleFailures` counts native recycle failures observed by
 that handle, including session cleanup and a failure observed while a callback
 exception unwinds. A cleanup exception can follow callback side effects; do
 not assume a retry is safe. Safe C# cannot return, capture, box, or

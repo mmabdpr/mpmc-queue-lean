@@ -1,7 +1,7 @@
 # Fluent zero-copy consumers
 
-Status: implemented on `dev/fluent-api` for the additive 0.2.0 release. The
-C++17, C, and raw Rust/C# surfaces are unchanged.
+Status: implemented for the additive 0.2.0 release. The C++17, C, and raw
+Rust/C# surfaces are unchanged.
 
 This document freezes the fluent consumer contract. It does not add a queue
 algorithm, change the kernel ABI, or change the existing raw binding surfaces.
@@ -487,15 +487,17 @@ availability failure, not memory corruption.
 5. Allocation and lock audit (manual code inspection, not an automated gate):
    no per-message hidden allocation or data-path lock calls; C# uses one native
    handle lease per message and no per-message managed allocation in the
-   terminal with static delegates. First-use initialization (for example the
-   C# CRC table) is warmed in terminal setup before the first receive; it may
-   allocate or take runtime locks there, not per message.
+   terminal with static delegates. The C# CRC table is warmed with
+   `RuntimeHelpers.RunClassConstructor` in terminal setup before the first
+   receive; that setup may allocate or take runtime locks, but it is not a
+   per-message cost.
 6. Performance, completed subset: the C++ `fluent_bench` pilot compares
-   `borrow_ref` indexed/built-ins/typed loads against a raw span. Rust
-   `Consume` vs raw `Message`, C# `ShmBorrow` vs the legacy span callback,
-   small-message throughput, tail latency, contention, and multi-thread scans
-   are planned and not yet recorded in a cross-language matrix. Thresholds are
-   recorded with each run and are not CI gates.
+   `borrow_ref` indexed access, `for_each_byte`, and FNV hash against raw byte
+   access. It does not benchmark typed loads. Rust `Consume` vs raw `Message`,
+   C# `ShmBorrow` vs the legacy span callback, small-message throughput, tail
+   latency, contention, and multi-thread scans are planned and not yet
+   recorded in a cross-language matrix. The pilot sets no threshold and is not
+   a CI gate.
 7. Existing Lean/axiom and CBMC checks rerun. No new kernel algorithm is added,
    so no new kernel proof is required; a wrapper model is optional and must not
    be described as a binding proof.
@@ -517,7 +519,7 @@ availability failure, not memory corruption.
 
 ## Compatibility
 
-- Version: next additive minor release (0.2.0).
+- Version: additive minor release 0.2.0.
 - Kernel ABI, mapping layout, status values, and C++17/C raw APIs unchanged.
 - The new `mpmc_shm_fork_epoch()` getter is additive; it exposes a read-only
   process epoch pointer and does not change the mapping or status values.

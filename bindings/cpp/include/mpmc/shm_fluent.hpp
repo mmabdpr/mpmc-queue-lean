@@ -126,7 +126,10 @@ using peers = mpmc::shm::peers;
 enum class flow { next, stop };
 
 /* Portable cancellation state.  The token owns a reference to the flag, so a
- * copied recipe or token cannot dangle even if the source is destroyed. */
+ * copied recipe or token cannot dangle even if the source is destroyed.
+ * stop_possible() only reports whether the token has state; it remains true
+ * after the last source is gone.  The flag is polled for cancellation and
+ * publishes no other data. */
 class stop_source;
 class stop_token {
  public:
@@ -137,7 +140,7 @@ class stop_token {
   }
 
   [[nodiscard]] bool stop_requested() const noexcept {
-    return state_ && state_->load(std::memory_order_relaxed);
+    return state_ && state_->load(std::memory_order_acquire);
   }
 
  private:
@@ -159,12 +162,12 @@ class stop_source {
 
   void request_stop() noexcept {
     if (state_) {
-      state_->store(true, std::memory_order_relaxed);
+      state_->store(true, std::memory_order_release);
     }
   }
 
   [[nodiscard]] bool stop_requested() const noexcept {
-    return state_ && state_->load(std::memory_order_relaxed);
+    return state_ && state_->load(std::memory_order_acquire);
   }
 
  private:
@@ -556,6 +559,8 @@ private:
  * Non-owning view of one published message, valid only during the terminal
  * action.  It is non-copyable and non-movable.  All reads are scalar and
  * bounds-checked; no payload pointer, span, iterator, or reference escapes.
+ * The object is confined to its callback thread: even const reads are not
+ * safe to call concurrently on one borrow_ref.
  *
  * The destructor is private so a callback cannot end the object's lifetime.
  * The terminal is the only owner.  Storing a pointer or reference to this

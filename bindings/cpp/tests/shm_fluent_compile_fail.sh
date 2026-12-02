@@ -70,7 +70,7 @@ expect_fail() {
     cat "${tmp}/${name}.log" >&2
     exit 1
   fi
-  if grep -Eq 'use of undeclared identifier|unknown type name|expected .* before' \
+  if grep -Eq 'use of undeclared identifier|unknown type name|expected .* before|was not declared in this scope|has not been declared|does not name a type' \
       "${tmp}/${name}.log"; then
     echo "FAIL: ${name} failed for an unrelated reason" >&2
     cat "${tmp}/${name}.log" >&2
@@ -143,21 +143,19 @@ cat >"${tmp}/address_of.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
 
 void probe(mpmc::shm::fluent::borrow_ref &b) {
-  const std::byte *payload = &b[0];
-  (void)payload;
+  (void)&b[0];
 }
 EOF
-expect_fail address_of "cannot take the address of an rvalue|lvalue required|rvalue"
+expect_fail address_of "cannot take the address of an rvalue|lvalue required as unary '&' operand"
 
 cat >"${tmp}/address_of_at.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
 
 void probe(mpmc::shm::fluent::borrow_ref &b) {
-  const std::byte *payload = &b.at(0);
-  (void)payload;
+  (void)&b.at(0);
 }
 EOF
-expect_fail address_of_at "cannot take the address of an rvalue|lvalue required|rvalue"
+expect_fail address_of_at "cannot take the address of an rvalue|lvalue required as unary '&' operand"
 
 cat >"${tmp}/unsafe_span.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"

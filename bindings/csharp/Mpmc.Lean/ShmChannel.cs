@@ -224,7 +224,10 @@ public sealed class ShmChannel : IDisposable
 
             if (buffer == 0 || capacity > int.MaxValue)
             {
-                _ = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (NativeMethods.ShmCancel(_handle.Raw, ref ticket) != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 throw new InvalidOperationException("native reservation returned an invalid buffer");
             }
 
@@ -238,13 +241,20 @@ public sealed class ShmChannel : IDisposable
             }
             catch
             {
-                _ = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (NativeMethods.ShmCancel(_handle.Raw, ref ticket) != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 throw;
             }
 
             if (!decision.ShouldPublish)
             {
                 int cancelStatus = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (cancelStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 if (cancelStatus == (int)ShmStatus.Invalid ||
                     cancelStatus == (int)ShmStatus.Forked)
                 {
@@ -257,6 +267,10 @@ public sealed class ShmChannel : IDisposable
             if (decision.Length > (int)capacity)
             {
                 int cancelStatus = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
+                if (cancelStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
                 if (cancelStatus == (int)ShmStatus.Invalid ||
                     cancelStatus == (int)ShmStatus.Forked)
                 {

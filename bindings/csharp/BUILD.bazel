@@ -57,7 +57,7 @@ csharp_library(
     target_frameworks = ["net11.0"],
     testonly = True,
     treat_warnings_as_errors = True,
-    version = "0.1.1",
+    version = "0.2.0",
 )
 
 csharp_binary(
