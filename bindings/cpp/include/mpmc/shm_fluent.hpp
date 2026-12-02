@@ -952,7 +952,7 @@ bool duration_to_clock_ticks(
   }
   if constexpr (std::is_integral_v<Rep>) {
 #if defined(__SIZEOF_INT128__)
-    using i128 = __int128;
+    __extension__ typedef __int128 i128;
     const i128 numerator =
         static_cast<i128>(Period::num) *
         static_cast<i128>(clock_duration::period::den);
