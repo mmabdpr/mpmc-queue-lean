@@ -64,7 +64,11 @@ typedef enum mpmc_shm_test_crash_point {
   MPMC_SHM_TEST_CRASH_AFTER_PREFIX_FALLOCATE = 4,
   MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT = 5,
   MPMC_SHM_TEST_CRASH_AFTER_FREE_QUEUE_SEED = 6,
-  MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC = 7
+  MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC = 7,
+  /* Abrupt death immediately after a successful requeue push returns.  The
+   * push already advanced the data hint; this point is after the whole native
+   * requeue call, not between its cell CAS and hint CAS. */
+  MPMC_SHM_TEST_CRASH_AFTER_REQUEUE = 8
 } mpmc_shm_test_crash_point;
 
 #define MPMC_SHM_TEST_CRASH_EXIT_BASE 100

@@ -33,10 +33,11 @@
  *   mpmc_shm_close(ch);
  *   mpmc_shm_remove("feed", NULL);
  *
- * A ticket or message is a single-use token. publish, cancel, and release
- * consume it. A wrong-owner or out-of-range token returns INVALID without
- * consuming the legitimate token. Exactly-once disposition of an in-range
- * token is a precondition. Closing with an outstanding token abandons it:
+ * A ticket or message is a single-use token. publish, cancel, release, and
+ * requeue consume it. A wrong-owner or out-of-range token returns INVALID
+ * without consuming the legitimate token. Exactly-once disposition of an
+ * in-range token is a precondition. Closing with an outstanding token abandons
+ * it:
  * never use it again; its slot leaks for that generation.
  *
  * A reserved buffer is invalid after publish or cancel is accepted for its
@@ -136,6 +137,20 @@ typedef enum mpmc_shm_peers {
 } mpmc_shm_peers;
 
 /*
+ * The compiled 16-byte atomic backend after the runtime CPU capability gate.
+ * This is an observation of the instruction sequence in use, not a proof of
+ * lock-freedom, wait-freedom, or liveness. The baseline arm64 LL/SC path is
+ * functional and experimental; concurrent producers can invalidate one
+ * another's pending store-exclusive pair.
+ */
+typedef enum mpmc_shm_atomic_backend {
+  MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE = 0,
+  MPMC_SHM_ATOMIC_BACKEND_X86_64_CMPXCHG16B = 1,
+  MPMC_SHM_ATOMIC_BACKEND_ARM64_LSE = 2,
+  MPMC_SHM_ATOMIC_BACKEND_ARM64_LLSC_EXPERIMENTAL = 3
+} mpmc_shm_atomic_backend;
+
+/*
  * Versioned configuration.  `size` must be at least the size of the fields
  * this implementation reads (normally sizeof(mpmc_shm_config)); a larger
  * value is accepted so a future trailing extension does not break v1
@@ -195,6 +210,21 @@ void mpmc_shm_close(mpmc_shm *channel);
 mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
 
 /*
+ * Mark or unlink only the generation named by `expected`. The check and the
+ * mutation are serialized by the existing namespace lock and authenticated
+ * prefix checks. A different generation returns MISMATCH and is left
+ * untouched. An unready or incompatible matching object is rejected instead of
+ * inheriting remove's orphan-cleanup behavior. A missing name is NOT_FOUND.
+ *
+ * This fences cooperating supervisors; it is not a defense against an
+ * external process that unlinks and replaces the name while the namespace lock
+ * is held.
+ */
+mpmc_shm_status mpmc_shm_remove_if_generation(const char *name,
+                                             mpmc_shm_nonce expected,
+                                             mpmc_shm_status *error);
+
+/*
  * Recover a creator that died after writing its recovery witness but before
  * committing the ownership prefix. It requires the effective user's object, a
  * CREATING .live record for this channel, matching live/anchor nonces and name
@@ -244,6 +274,24 @@ mpmc_shm_status mpmc_shm_try_recv(mpmc_shm *channel, mpmc_shm_message *message);
  * token is consumed before recycling; failure may leak the slot. */
 mpmc_shm_status mpmc_shm_release(mpmc_shm *channel, mpmc_shm_message *message);
 
+/*
+ * Requeue a received message without copying its payload. A valid current
+ * token is consumed and its same (len, slot) descriptor is appended to the
+ * data queue as a new publication event; the payload bytes and length are not
+ * changed. The token leaves room for its own descriptor, so a full venue is an
+ * unexpected corruption. EXHAUSTED or CORRUPT consumes the token and abandons
+ * the slot; failure is never retried as a release. A wrong-owner or
+ * out-of-range token returns INVALID without consuming it; an inherited token
+ * returns FORKED. Requeue is allowed after retirement, like release. A final
+ * drain therefore requires both publishers and requeuers to be quiescent.
+ *
+ * This is a cooperative retry, not crash recovery or exactly-once delivery.
+ * A consumer that dies before this call loses its message. A message that is
+ * requeued may be processed again, so external side effects must be
+ * idempotent or deduplicated by the application.
+ */
+mpmc_shm_status mpmc_shm_requeue(mpmc_shm *channel, mpmc_shm_message *message);
+
 /* Informational getters.  They return zero for a NULL handle. */
 uint64_t mpmc_shm_capacity(const mpmc_shm *channel);
 uint64_t mpmc_shm_slot_size(const mpmc_shm *channel);
@@ -263,6 +311,10 @@ const volatile uint64_t *mpmc_shm_fork_epoch(void);
 uint32_t mpmc_shm_kernel_abi(void);
 uint64_t mpmc_shm_kernel_abi64(void);
 uint64_t mpmc_shm_atomic_abi(void);
+
+/* Reports the compiled backend after the runtime CPU gate. This is an
+ * observation, not a progress theorem. */
+mpmc_shm_atomic_backend mpmc_shm_atomic_backend_class(void);
 
 /* Static text for every status; never returns NULL. */
 const char *mpmc_shm_strerror(mpmc_shm_status status);
