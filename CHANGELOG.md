@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Fix C++ `timeout` and backoff tick conversion for huge integral durations:
+  integral periods now use exact checked conversion and saturate at the clock
+  maximum instead of rounding through `long double`.
+- Strengthen C# requeue-failure coverage with a test-only native
+  release-attempt counter, proving a failed requeue does not fall back to
+  release.
+- Correct Rust requeue docs: a definite slot leak is limited to accepted
+  `Exhausted`/`Corrupt`; rejected or unknown outcomes do not claim one.
+
 ## 0.3.0
 
 - Add `mpmc_shm_requeue`: a zero-copy, single-use disposition that appends a

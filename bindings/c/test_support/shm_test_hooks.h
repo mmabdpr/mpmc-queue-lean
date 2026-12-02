@@ -90,6 +90,11 @@ void mpmc_shm_test_exhaust_data_queue(mpmc_shm *channel);
  * initial (1 << 63) - slots value after mpmc_shm_test_exhaust_data_queue. */
 void mpmc_shm_test_restore_limits(mpmc_shm *channel);
 
+/* Test-only count of mpmc_shm_release entries since the last reset.  This
+ * distinguishes a skipped release from a release that failed. */
+uint64_t mpmc_shm_test_release_attempts(void);
+void mpmc_shm_test_reset_release_attempts(void);
+
 /* Expose the production layout arithmetic for the golden layout table. */
 typedef struct mpmc_shm_test_layout {
   uint64_t slots;

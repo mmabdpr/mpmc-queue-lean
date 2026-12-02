@@ -94,6 +94,7 @@
 
 #ifdef MPMC_SHM_TESTING
 #include "shm_test_hooks.h"
+static uint64_t mpmc_shm_test_release_attempt_count;
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -3143,6 +3144,9 @@ static int mpmc_shm_message_valid(const mpmc_shm *channel,
 }
 
 mpmc_shm_status mpmc_shm_release(mpmc_shm *channel, mpmc_shm_message *message) {
+#ifdef MPMC_SHM_TESTING
+  __atomic_fetch_add(&mpmc_shm_test_release_attempt_count, 1, __ATOMIC_RELAXED);
+#endif
   if (!mpmc_shm_handle_valid(channel) || message == NULL ||
       !mpmc_shm_message_valid(channel, message)) {
     return MPMC_SHM_INVALID;
@@ -3372,6 +3376,15 @@ void mpmc_shm_test_restore_limits(mpmc_shm *channel) {
     channel->dataq->limit = limit;
     channel->freeq->limit = limit;
   }
+}
+
+uint64_t mpmc_shm_test_release_attempts(void) {
+  return __atomic_load_n(&mpmc_shm_test_release_attempt_count,
+                         __ATOMIC_RELAXED);
+}
+
+void mpmc_shm_test_reset_release_attempts(void) {
+  __atomic_store_n(&mpmc_shm_test_release_attempt_count, 0, __ATOMIC_RELAXED);
 }
 #endif /* MPMC_SHM_TESTING */
 
