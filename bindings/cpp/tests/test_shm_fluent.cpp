@@ -1195,24 +1195,111 @@ static void test_disposition_take_requeue_and_timeout() {
 
 static void test_timeout_deadline_saturation_arithmetic() {
   using rep = std::chrono::steady_clock::duration::rep;
+  using clock_duration = std::chrono::steady_clock::duration;
+  using clock_period = clock_duration::period;
   constexpr rep max = std::numeric_limits<rep>::max();
   constexpr rep now = 2048;
 
-  /* Exactly reaching the maximum is representable; one tick more saturates. */
-  CHECK(!fluent::detail::clock_addition_overflows(now, max, max - now));
-  CHECK(fluent::detail::clock_addition_overflows(now, max, max - now + 1));
-  CHECK(fluent::detail::clock_addition_overflows(now, max, max));
+  /* Exact fit, one tick over, the near-2^63 rounding boundary, and the
+   * reproduced large-wait case. */
+  rep absolute = 0;
+  CHECK(fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(max - now), absolute));
+  CHECK(absolute == max);
+  CHECK(fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(max - now + 1), absolute));
+  CHECK(absolute == max);
+  CHECK(fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(max - 1023), absolute));
+  CHECK(absolute == max);
+  CHECK(fluent::detail::relative_deadline(
+      rep{1800}, max, std::chrono::nanoseconds(max - 1599), absolute));
+  CHECK(absolute == max);
+  CHECK(fluent::detail::relative_deadline(
+      rep{0}, max, std::chrono::nanoseconds(max), absolute));
+  CHECK(absolute == max);
+  CHECK(fluent::detail::relative_deadline(
+      now, max,
+      std::chrono::duration<double>(
+          std::numeric_limits<double>::infinity()),
+      absolute));
+  CHECK(absolute == max);
 
-  /* 2^63 - 1024 is the tick count just below the positive INT64 boundary
-   * when long double is double.  Adding a nonzero `now` to it must not wrap
-   * the time point. */
-  CHECK(fluent::detail::clock_addition_overflows(now, max, max - 1023));
+  CHECK(!fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(0), absolute));
+  CHECK(!fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(-1), absolute));
 
-  /* A non-positive signed time cannot overflow toward the maximum. */
-  CHECK(!fluent::detail::clock_addition_overflows(rep{0}, max, max));
-  if constexpr (std::is_signed_v<rep>) {
-    CHECK(!fluent::detail::clock_addition_overflows(-rep{1}, max, max));
-  }
+  /* A negative epoch count has more headroom than the delta maximum.  The
+   * clamp must use the actual headroom, not the delta limit. */
+  using unsigned_rep = std::make_unsigned_t<rep>;
+  constexpr rep negative_now = -100;
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max, std::chrono::nanoseconds(max), absolute));
+  CHECK(absolute == max - 100);
+
+#if defined(__SIZEOF_INT128__)
+  __extension__ typedef unsigned __int128 u128;
+  using wide_clock =
+      std::chrono::duration<u128, std::chrono::steady_clock::duration::period>;
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 99}, absolute));
+  CHECK(absolute == max - 1);
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 100}, absolute));
+  CHECK(absolute == max);
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 101}, absolute));
+  CHECK(absolute == max);
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max,
+      std::chrono::duration<double>(
+          std::numeric_limits<double>::infinity()),
+      absolute));
+  CHECK(absolute == max);
+
+  /* A negative signed intermediate would misread an unsigned maximum. */
+  using wide_seconds = std::chrono::duration<u128, std::ratio<1>>;
+  unsigned_rep unsigned_ticks = 0;
+  CHECK(fluent::detail::duration_to_clock_ticks(
+      wide_seconds{~static_cast<u128>(0)},
+      static_cast<unsigned_rep>(1000), unsigned_ticks));
+  CHECK(unsigned_ticks == 1000);
+
+  /* libstdc++ strict mode does not classify the GNU 128-bit types as
+   * integral.  With a one-third-tick period, the exact ceiling is max - 1;
+   * the long-double fallback rounds it one tick lower. */
+  using wide_ratio = std::chrono::duration<
+      u128, std::ratio<clock_period::num, clock_period::den * 3>>;
+  const u128 wide_count =
+      static_cast<u128>(3) * static_cast<u128>(max) - 4;
+  CHECK(fluent::detail::relative_deadline(
+      rep{1}, max, wide_ratio{wide_count}, absolute));
+  CHECK(absolute == max);
+
+  /* The strict-mode trait miss also applies to cv-qualified reps. */
+  using wide_ratio_const = std::chrono::duration<
+      const u128, std::ratio<clock_period::num, clock_period::den * 3>>;
+  CHECK(fluent::detail::relative_deadline(
+      rep{1}, max, wide_ratio_const{wide_count}, absolute));
+  CHECK(absolute == max);
+#endif
+
+  /* Integral custom periods use exact rational ceiling below saturation. */
+  using third_tick = std::chrono::duration<
+      rep, std::ratio<clock_period::num, clock_period::den * 3>>;
+  unsigned_rep ticks = 0;
+  CHECK(fluent::detail::duration_to_clock_ticks(third_tick{3}, 100, ticks));
+  CHECK(ticks == 1);
+  CHECK(fluent::detail::duration_to_clock_ticks(third_tick{4}, 100, ticks));
+  CHECK(ticks == 2);
+
+  /* A large custom period still saturates at the limit. */
+  using thirds = std::chrono::duration<std::int64_t, std::ratio<1, 3>>;
+  CHECK(fluent::detail::duration_to_clock_ticks(
+      thirds{std::numeric_limits<std::int64_t>::max()},
+      static_cast<unsigned_rep>(max), ticks));
+  CHECK(ticks == static_cast<unsigned_rep>(max));
 }
 
 static void test_disposition_exception_cleanup() {
