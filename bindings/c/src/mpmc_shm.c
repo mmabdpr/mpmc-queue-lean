@@ -544,6 +544,21 @@ uint32_t mpmc_shm_kernel_abi(void) {
 
 uint64_t mpmc_shm_atomic_abi(void) { return MPMC_SHM_ATOMIC_ABI; }
 
+mpmc_shm_atomic_backend mpmc_shm_atomic_backend_class(void) {
+  if (!mpmc_cell_lock_free()) {
+    return MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE;
+  }
+#if defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
+  return MPMC_SHM_ATOMIC_BACKEND_X86_64_CMPXCHG16B;
+#elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
+  return MPMC_SHM_ATOMIC_BACKEND_ARM64_LSE;
+#elif defined(MPMC_ATOMIC_BACKEND_ARM64_BASELINE)
+  return MPMC_SHM_ATOMIC_BACKEND_ARM64_LLSC_EXPERIMENTAL;
+#else
+  return MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE;
+#endif
+}
+
 static uint64_t mpmc_shm_public_name_hash(const char *name) {
   return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
 }
@@ -2556,7 +2571,9 @@ void mpmc_shm_close(mpmc_shm *channel) {
   mpmc_shm_handle_release(channel);
 }
 
-mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
+static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
+                                            const mpmc_shm_nonce *expected,
+                                            mpmc_shm_status *error) {
   mpmc_shm_status status = MPMC_SHM_OK;
   mpmc_shm_anchor_info anchor;
   mpmc_shm_names names;
@@ -2660,6 +2677,12 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
+  if (expected != NULL &&
+      memcmp(prefix->generation, expected, sizeof(expected->lo) +
+                                               sizeof(expected->hi)) != 0) {
+    status = MPMC_SHM_MISMATCH;
+    goto done;
+  }
 
   uint64_t header_magic =
       __atomic_load_n((uint64_t *)&header->magic, __ATOMIC_ACQUIRE);
@@ -2682,6 +2705,11 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
     }
   } else if (header_magic != 0) {
     status = MPMC_SHM_CORRUPT;
+    goto done;
+  }
+
+  if (expected != NULL && !ready_compatible) {
+    status = version_incompatible ? MPMC_SHM_VERSION_MISMATCH : MPMC_SHM_BUSY;
     goto done;
   }
 
@@ -2744,6 +2772,16 @@ done:
     *error = status;
   }
   return status;
+}
+
+mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
+  return mpmc_shm_remove_impl(name, NULL, error);
+}
+
+mpmc_shm_status mpmc_shm_remove_if_generation(const char *name,
+                                              mpmc_shm_nonce expected,
+                                              mpmc_shm_status *error) {
+  return mpmc_shm_remove_impl(name, &expected, error);
 }
 
 
@@ -3138,6 +3176,47 @@ mpmc_shm_status mpmc_shm_release(mpmc_shm *channel,
   return mpmc_shm_recycle_slot(channel, slot);
 }
 
+mpmc_shm_status mpmc_shm_requeue(mpmc_shm *channel,
+                                 mpmc_shm_message *message) {
+  if (!mpmc_shm_handle_valid(channel) || message == NULL ||
+      !mpmc_shm_message_valid(channel, message)) {
+    return MPMC_SHM_INVALID;
+  }
+  if (!mpmc_shm_handle_is_current(channel)) {
+    return MPMC_SHM_FORKED;
+  }
+
+  const uint64_t slot = message->slot;
+  const uint64_t len = message->len;
+  /* Consume the token before the push: every accepted path attempts exactly
+   * one disposition, and a late failure abandons the slot rather than
+   * releasing it a second time. */
+  message->owner = NULL;
+  message->slot = 0;
+  message->len = 0;
+  message->data = NULL;
+  if (len > channel->slot_size) {
+    return MPMC_SHM_CORRUPT;
+  }
+
+  const uint64_t descriptor =
+      (len << MPMC_SHM_DESCRIPTOR_SLOT_BITS) | slot;
+  uint64_t sequence = 0;
+  uint64_t kernel_status =
+      mpmc_kernel_push(channel->dataq, channel->slots, channel->mask,
+                       channel->limit, descriptor, &sequence);
+  if (kernel_status == MPMC_KERNEL_OK) {
+    mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_REQUEUE);
+    return MPMC_SHM_OK;
+  }
+  if (kernel_status == MPMC_KERNEL_EXHAUSTED) {
+    return MPMC_SHM_EXHAUSTED;
+  }
+  /* FULL for a read token is corruption. The slot was not returned to the
+   * free queue and the data queue did not accept it; abandon it. */
+  return MPMC_SHM_CORRUPT;
+}
+
 uint64_t mpmc_shm_capacity(const mpmc_shm *channel) {
   return mpmc_shm_handle_valid(channel) ? channel->slots : 0;
 }
@@ -3296,6 +3375,23 @@ void mpmc_shm_test_arm_shm_open_eexist(int on) {
 
 void mpmc_shm_test_arm_fallocate_failure(int on) {
   mpmc_shm_test_fallocate_failure = on != 0;
+}
+
+void mpmc_shm_test_exhaust_data_queue(mpmc_shm *channel) {
+  if (mpmc_shm_handle_valid(channel)) {
+    channel->limit = 0;
+    channel->dataq->limit = 0;
+    channel->freeq->limit = 0;
+  }
+}
+
+void mpmc_shm_test_restore_limits(mpmc_shm *channel) {
+  if (mpmc_shm_handle_valid(channel)) {
+    const uint64_t limit = (UINT64_C(1) << 63) - channel->slots;
+    channel->limit = limit;
+    channel->dataq->limit = limit;
+    channel->freeq->limit = limit;
+  }
 }
 #endif /* MPMC_SHM_TESTING */
 

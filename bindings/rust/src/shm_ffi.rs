@@ -87,6 +87,16 @@ pub mod status {
 /// `MPMC_SHM_PEERS_SAME_UID`.
 pub const PEERS_SAME_UID: u32 = 1;
 
+/// C values from `mpmc_shm_atomic_backend`.
+pub mod atomic_backend {
+    use std::os::raw::c_int;
+
+    pub const UNAVAILABLE: c_int = 0;
+    pub const X86_64_CMPXCHG16B: c_int = 1;
+    pub const ARM64_LSE: c_int = 2;
+    pub const ARM64_LLSC_EXPERIMENTAL: c_int = 3;
+}
+
 extern "C" {
     pub fn mpmc_shm_connect(
         name: *const c_char,
@@ -97,6 +107,12 @@ extern "C" {
     pub fn mpmc_shm_close(channel: *mut mpmc_shm);
 
     pub fn mpmc_shm_remove(name: *const c_char, error: *mut c_int) -> c_int;
+
+    pub fn mpmc_shm_remove_if_generation(
+        name: *const c_char,
+        expected: mpmc_shm_nonce,
+        error: *mut c_int,
+    ) -> c_int;
 
     pub fn mpmc_shm_recover(name: *const c_char, error: *mut c_int) -> c_int;
 
@@ -121,7 +137,11 @@ extern "C" {
 
     pub fn mpmc_shm_release(channel: *mut mpmc_shm, message: *mut mpmc_shm_message) -> c_int;
 
+    pub fn mpmc_shm_requeue(channel: *mut mpmc_shm, message: *mut mpmc_shm_message) -> c_int;
+
     pub fn mpmc_shm_capacity(channel: *const mpmc_shm) -> u64;
     pub fn mpmc_shm_slot_size(channel: *const mpmc_shm) -> u64;
     pub fn mpmc_shm_generation(channel: *const mpmc_shm) -> mpmc_shm_nonce;
+
+    pub fn mpmc_shm_atomic_backend_class() -> c_int;
 }

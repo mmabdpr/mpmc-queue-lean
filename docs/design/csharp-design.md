@@ -64,11 +64,11 @@ Signatures are in the [binding page](../bindings/csharp.md).
 | Type | Role |
 | --- | --- |
 | `MpmcQueue` | In-process queue of `ulong`: `TryPush`, `TryPop`. |
-| `ShmChannel` | `Connect`/`TryConnect`, `Remove`, `Recover`; copy `TrySend`; zero-copy `TrySendWith`/`TryReceive`; copy-out `TryReceive`. |
+| `ShmChannel` | `Connect`/`TryConnect`, `Remove`/`RemoveIfGeneration`, `Recover`, `AtomicBackend`; copy `TrySend`; zero-copy `TrySendWith`/`TryReceive`; copy-out `TryReceive`. |
 | `ReservationSession`, `ReceiveSession` | Advanced retained reservation / received message; payload access only through scoped callbacks. |
 | `ShmOptions`, `ShmPeers`, `ShmStatus`, `ShmSendStatus`, `ShmReceiveStatus` | Geometry, trust declaration, native status, and the hot-path subsets. |
-| `ShmSendResult`, `ShmReceiveResult`, `ShmCleanupOutcome`, `ShmWriteDecision` | Disposition, status, cleanup reporting, and the publish/cancel decision. |
-| `ShmSpanWriter<TState>`, `ShmMessageReader<TState>`, `ShmBufferWriter<TState>` | Scoped callbacks. |
+| `ShmSendResult`, `ShmReceiveResult`, `ShmCleanupOutcome`, `ShmWriteDecision`, `ShmDisposition` | Disposition, status, cleanup reporting, and publish/cancel/requeue decisions. |
+| `ShmSpanWriter<TState>`, `ShmMessageReader<TState>`, `ShmBufferWriter<TState>`, `ShmDispositionReader<TState>` | Scoped callbacks. |
 | `ShmException`, `ShmNative`, `ShmGeneration` | Diagnostics, ABI getters, channel generation. |
 
 ### Queue contract
@@ -136,7 +136,10 @@ Signatures are in the [binding page](../bindings/csharp.md).
   publication without an exception, whereas the retained-session API throws because the caller can
   correct the length and keep the reservation.
 - `TryReceive<TState>` invokes the reader on the published bytes, then releases the slot; the
-  callback is the only way to obtain a `ReadOnlySpan<byte>` for zero-copy receive. A reader
+  callback is the only way to obtain a `ReadOnlySpan<byte>` for zero-copy receive. The internal
+  disposition terminal path additionally holds the same lease from the native pop through the
+  callback and the single requeue/release, so a callback that disposes the channel cannot unmap
+  the token underneath it. A reader
   exception releases the slot and is rethrown.
 - If the reader succeeds but release fails, the result still has `Status == Ok`,
   `IsDelivered == true`, `Cleanup == Failed`, and the release failure in `CleanupStatus`. A caller

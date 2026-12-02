@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.0
+
+- Add `mpmc_shm_requeue`: a zero-copy, single-use disposition that appends a
+  received message's descriptor to the data-queue tail as a new publication
+  event. It never copies the payload, never falls back to release, and is
+  allowed after retirement for a token already issued. Requeue is a cooperative
+  retry, not crash recovery or exactly-once delivery.
+- Add fluent disposition terminals in C++20, Rust, and C#
+  (`for_each_disposition`/`try_for_each_disposition` equivalents). `Ack`
+  releases and continues; `AckAndStop` releases and stops; `Requeue` requeues
+  and stops with a normal `Requeued` status. Failed requeues are cleanup faults
+  with a separate native status and counters. C++ uses a distinct
+  pointer-free `disposition_borrow` with no `pin()`.
+- Add cooperative monotonic deadlines to the fluent recipes (C++
+  `deadline`/`timeout`, Rust `deadline`/`timeout`, C# `WithTimeout`). They are
+  checked at attempt boundaries, never preempt an in-flight callback, and
+  produce a normal `TimedOut` status. Existing terminals remain unchanged when
+  no deadline is set.
+- Add `mpmc_shm_remove_if_generation` and binding wrappers. The authenticated
+  generation is checked inside the existing namespace lock before any mark or
+  unlink; a stale supervisor gets `MISMATCH` and leaves a replacement
+  untouched.
+- Add `mpmc_shm_atomic_backend_class()` and binding observations for the
+  compiled atomic backend after the runtime CPU gate. This is a capability
+  observation, not a lock-freedom proof.
+- Extend `Mpmc/Shm.lean` with an abstract requeue transition: one token
+  consumed, payload and length preserved, one descriptor appended, queue
+  partition preserved, and horizon failure modeled as a leak. The C path and
+  wrappers remain audited/tested, not proved end to end.
+- Add C/C++/Rust/C# tests for requeue ordering, empty payloads, wrong-owner
+  rejection, retired channels, generation fencing, deadlines, callback
+  cleanup, C# disposal during a disposition callback, and abrupt death
+  immediately after a successful requeue push.
+- No crash recovery, at-least-once delivery, exactly-once delivery, paused-peer
+  reclamation, or end-to-end lock-freedom claim is added.
+
 ## 0.2.0
 
 - Add zero-copy fluent consumers for the shared-memory channel in C++20,

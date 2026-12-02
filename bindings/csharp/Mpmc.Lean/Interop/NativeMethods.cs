@@ -68,6 +68,12 @@ internal static partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_remove")]
     internal static unsafe partial int ShmRemove(byte* name, out int error);
 
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_remove_if_generation")]
+    internal static unsafe partial int ShmRemoveIfGeneration(
+        byte* name,
+        ShmNonce expected,
+        out int error);
+
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_recover")]
     internal static unsafe partial int ShmRecover(byte* name, out int error);
 
@@ -89,6 +95,9 @@ internal static partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_release")]
     internal static partial int ShmRelease(nint channel, ref ShmMessage message);
 
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_requeue")]
+    internal static partial int ShmRequeue(nint channel, ref ShmMessage message);
+
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_capacity")]
     internal static partial ulong ShmCapacity(nint channel);
 
@@ -106,6 +115,14 @@ internal static partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_atomic_abi")]
     internal static partial ulong ShmAtomicAbi();
+
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_atomic_backend_class")]
+    internal static partial int ShmAtomicBackendClass();
+
+#if MPMC_CSHARP_TESTING
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_test_exhaust_data_queue")]
+    internal static partial void ShmTestExhaustDataQueue(nint channel);
+#endif
 
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_strerror")]
     internal static partial nint ShmStrError(int status);
@@ -137,5 +154,15 @@ internal static partial class NativeMethods
         "mpmc_shm_kernel_abi64",
         "mpmc_shm_atomic_abi",
         "mpmc_shm_strerror",
+    ];
+
+    /* Added in 0.3.0.  Kept separate so an older native library can still
+     * serve the legacy operations; a new operation validates these exports
+     * before it can pop a message or mutate the namespace. */
+    internal static readonly string[] ShmDispositionExports =
+    [
+        "mpmc_shm_requeue",
+        "mpmc_shm_remove_if_generation",
+        "mpmc_shm_atomic_backend_class",
     ];
 }

@@ -83,6 +83,24 @@ enum class peers : std::uint32_t {
   same_uid = MPMC_SHM_PEERS_SAME_UID
 };
 
+/*
+ * The compiled 16-byte atomic backend after the C library's runtime CPU gate.
+ * This is an observation of the instruction sequence in use, not a claim of
+ * lock-freedom, wait-freedom, or liveness.  The ARM64 LL/SC path is functional
+ * and experimental.
+ */
+enum class atomic_backend : int {
+  unavailable = MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE,
+  x86_64_cmpxchg16b = MPMC_SHM_ATOMIC_BACKEND_X86_64_CMPXCHG16B,
+  arm64_lse = MPMC_SHM_ATOMIC_BACKEND_ARM64_LSE,
+  arm64_llsc_experimental = MPMC_SHM_ATOMIC_BACKEND_ARM64_LLSC_EXPERIMENTAL
+};
+
+/* Reports the C library's backend observation; never throws. */
+inline atomic_backend atomic_backend_class() noexcept {
+  return static_cast<atomic_backend>(mpmc_shm_atomic_backend_class());
+}
+
 inline constexpr status to_status(mpmc_shm_status code) noexcept {
   return static_cast<status>(code);
 }
@@ -260,6 +278,26 @@ class message {
     return result;
   }
 
+  /*
+   * Requeue the message as a new publication event without copying its
+   * payload. One-shot, like release(): an accepted path consumes the token and
+   * clears the message, including a failed requeue that abandons the slot.
+   * Success returns status::ok and the message may be observed again by any
+   * consumer; external side effects must therefore be idempotent or
+   * deduplicated. Returns status::invalid for a default-constructed or
+   * moved-from message.
+   */
+  status requeue() noexcept {
+    if (raw_.owner == nullptr) {
+      return status::invalid;
+    }
+    const status result = to_status(mpmc_shm_requeue(raw_.owner, &raw_));
+    detail::live_count_release(live_);
+    raw_ = mpmc_shm_message{};
+    live_ = nullptr;
+    return result;
+  }
+
  private:
   friend class channel;
 
@@ -319,6 +357,24 @@ class channel {
       return status::invalid_name;
     }
     return to_status(mpmc_shm_remove(c_name, nullptr));
+  }
+
+  /*
+   * Mark or unlink only the generation named by `expected`.  A different
+   * generation returns status::mismatch and is left untouched; a missing name
+   * returns status::not_found.  This fences cooperating supervisors; it is not
+   * a defense against an external unlink-and-replace race.
+   */
+  static status remove_if_generation(std::string_view name,
+                                     nonce expected) noexcept {
+    char c_name[MPMC_SHM_NAME_MAX + 1];
+    if (!detail::copy_name(name, c_name, sizeof(c_name))) {
+      return status::invalid_name;
+    }
+    mpmc_shm_nonce c_nonce{};
+    c_nonce.lo = expected.lo;
+    c_nonce.hi = expected.hi;
+    return to_status(mpmc_shm_remove_if_generation(c_name, c_nonce, nullptr));
   }
 
   ~channel() { reset(); }

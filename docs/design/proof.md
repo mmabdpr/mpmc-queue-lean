@@ -14,12 +14,13 @@ need the claim.
 | Executable kernel refinement: success, failure, help, and simulation under interference | `KRef`, `push_success`, `pop_success`; `push_local_step`, `pop_local_step`, `gstep_sim` | `Mpmc/KernelRef.lean`; `Mpmc/KernelSim.lean` | Fixed-fuel, no-interference runs in §5; arbitrary SC interference in §8. |
 | Shared-memory layout: alignment, non-overlap, signed-64-bit size bound, and payload and descriptor containment | `LayoutOK`, `layoutOK`, `totalBytes_lt_two_pow_63`, `cap_can_reject_valid` | `Mpmc/ShmLayout.lean` | `Valid` geometry; descriptor containment uses an in-range decoded slot and length. The cap can reject valid geometry. |
 | Abstract shared-memory slot ownership and data FIFO | `Step.inv`, `Steps.inv`, `counts_partition`, `Inv.ids_duplicate_free`, `publishOk_appends`, `receive_pops_head` | `Mpmc/Shm.lean` | One SC channel; assumes queue effects and per-queue horizons. |
+| Requeue consumes one message, preserves payload/length, appends one publication event, and leaks on horizon failure | `requeueOk_inv`, `requeueOk_appends`, `requeueOk_consumes_message`, `requeue_payload_stable`, `requeue_freeq_unchanged`, `requeue_nonok_status`, `requeue_full_impossible` | `Mpmc/Shm.lean` | One SC channel; abstract CAS effect; data-queue horizon failure modeled as a leak. |
 
 **Not claimed:**
 
 - Correctness of the C printer, compiler or 16-byte atomic lowering, or a C11/C++ weak-memory refinement.
-- Verification of the C/Rust/C# wrappers, the shared-memory C channel and its two-kernel composition, or the POSIX
-  lifecycle.
+- Verification of the C/Rust/C# wrappers, the shared-memory C channel and its two-kernel composition, the C
+  requeue/remove/backend entry points, or the POSIX lifecycle.
 - Kernel or channel lock-freedom, wait-freedom, or liveness; §7 proves finite bounds and a conditional retry charge.
 
 **Model scope.** The Lean kernel indexes logical workers by `kind : Fin n → Kind`, fixing each worker's push or pop role.
@@ -502,6 +503,7 @@ ticket store.
 | `publish` | Append, recycle/leak on too-large or exhaustion, or defensive FULL. |
 | `receive` | Pop the head, or defensive corrupt-descriptor leak. |
 | `release` | Recycle/leak, or defensive corrupt release. |
+| `requeue` | Append the same descriptor to the data-queue tail, preserving payload/length; consume the message token; horizon/corrupt/full paths leak the slot. |
 | `crash` | `leakOwned` marks exactly the crashed owner's Writing/Reading slots Leaked and filters that owner's reservation/message tickets. Published messages and Free slots are untouched. |
 
 Transitions model the successful-CAS effect. The invariant and disposition theorems are:
@@ -530,6 +532,10 @@ Transitions model the successful-CAS effect. The invariant and disposition theor
   `release_leaked_ticket_consumed` each consume one ticket.
 - `publishOk_appends` appends at the data-queue tail, `receive_pops_head` pops the head (including the defensive corrupt
   case), and `publish_nonok_status` shows that a non-enqueuing publish recycles or leaks.
+- `requeueOk_appends`, `requeueOk_consumes_message`, `requeue_payload_stable`, `requeue_freeq_unchanged`, and
+  `requeue_reservations_unchanged` state the successful requeue effect; `requeue_nonok_status` and `requeue_full_impossible`
+  cover the horizon/defensive paths. FIFO is by publication event, so a `(slot, len)` pair may recur across separate
+  publications of one slot.
 
 **Free-queue refinement gaps.** The model abstracts the seeded free queue as a set/list: `cancel` / `release` prepend a
 recycled id, while C appends it, so `reserve` may select a different free id. The model starts `freePushed` at zero, while
@@ -538,9 +544,10 @@ change the abstract data-FIFO or partition claims.
 
 **Channel scope.** This SC model takes one successful abstract transition at a time and assumes queue push/pop effects and
 per-queue horizons. It does not model the kernel's `FULL`/`EMPTY`/`EXHAUSTED` codes or compose the two concrete kernel
-instances; it does not prove that the generated C implements the assumed effects. It excludes weak memory, the C and OS
-implementations, 16-byte lowering, lifecycle, and progress; dead peers, leaked capacity, and queue exhaustion are modeled as
-states, not progress guarantees.
+instances; it does not prove that the generated C implements the assumed effects. It includes the abstract requeue append
+but not the C `mpmc_shm_requeue` implementation, `remove_if_generation`, the atomic-backend query, or crash recovery. It
+excludes weak memory, the C and OS implementations, 16-byte lowering, lifecycle, and progress; dead peers, leaked capacity,
+and queue exhaustion are modeled as states, not progress guarantees.
 
 ## Trusted computing base
 

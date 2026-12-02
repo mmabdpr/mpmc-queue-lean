@@ -85,6 +85,15 @@
  * empty scans.  Empty is an observation: a blocking terminal backs off, while
  * a try_ terminal returns.
  *
+ * A disposition terminal reads through a disposition_borrow, which has the
+ * scalar borrow_ref surface but no pin() and no conversion to borrow_ref.  The
+ * view ends before exactly one native disposition: ack releases and continues,
+ * ack_and_stop releases and stops, and requeue republishes the same payload as
+ * a new event and stops.  Requeue success may duplicate external side effects;
+ * a failed requeue is counted as a cleanup failure and is never retried as a
+ * release.  recipe::deadline/timeout bound the wait at attempt boundaries and
+ * never preempt an in-flight callback.
+ *
  * The C++17 mpmc/shm.hpp raw wrapper is unchanged.  Do not destroy a raw
  * wrapper handle concurrently with a fluent operation on the same named
  * channel; they are separate handles and separate lifetimes.
@@ -97,6 +106,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -120,10 +130,23 @@ using status = mpmc::shm::status;
 using config = mpmc::shm::config;
 using nonce = mpmc::shm::nonce;
 using peers = mpmc::shm::peers;
+using atomic_backend = mpmc::shm::atomic_backend;
+
+/* Observation of the C library's compiled backend, not a progress claim. */
+inline atomic_backend atomic_backend_class() noexcept {
+  return mpmc::shm::atomic_backend_class();
+}
 
 /* Action result.  next continues the terminal; stop ends it after the
  * current action and release. */
 enum class flow { next, stop };
+
+/* Disposition requested by an action in a disposition terminal.  The borrow
+ * scope ends before exactly one native disposition is attempted: ack releases
+ * and continues, ack_and_stop releases and stops, and requeue republishes the
+ * same payload as a new event and stops.  Requeue may duplicate external side
+ * effects, so callers must make them idempotent or deduplicate. */
+enum class disposition { ack, ack_and_stop, requeue };
 
 /* Portable cancellation state.  The token owns a reference to the flag, so a
  * copied recipe or token cannot dangle even if the source is destroyed.
@@ -174,8 +197,10 @@ class stop_source {
   std::shared_ptr<std::atomic<bool>> state_;
 };
 
-/* Terminal outcome.  Non-fatal observations are completed/stopped/budget/empty
- * and removed.  Removed is an observation, not a global end-of-stream. */
+/* Terminal outcome.  Non-fatal observations are completed/stopped/budget/
+ * empty/timed_out/requeued and removed.  Removed is an observation, not a
+ * global end-of-stream.  Requeued means the current message was published
+ * again and the terminal stopped. */
 enum class drain_status : int {
   completed = 0,
   stopped,
@@ -186,7 +211,9 @@ enum class drain_status : int {
   forked,
   exhausted,
   cleanup_failure,
-  invalid
+  invalid,
+  timed_out,
+  requeued
 };
 
 struct [[nodiscard]] drain_result {
@@ -200,8 +227,8 @@ struct [[nodiscard]] drain_result {
   /* Successful terminal releases; explicit pinned release() is separate. */
   std::uint64_t releases = 0;
   /* Failed or fork-abandoned terminal dispositions; a failed native release
-   * stops the terminal.  On a normal return, receives == releases + transfers
-   * + cleanup_failures. */
+   * stops the terminal.  On a normal return, receives == releases + requeues +
+   * transfers + cleanup_failures. */
   std::uint64_t cleanup_failures = 0;
   /* One-shot pin transfers; the terminal did not release those tokens. */
   std::uint64_t transfers = 0;
@@ -210,15 +237,22 @@ struct [[nodiscard]] drain_result {
   mpmc::shm::status receive_status = mpmc::shm::status::ok;
   mpmc::shm::status release_status = mpmc::shm::status::ok;
   bool take_satisfied = false;
+  /* Successful terminal requeues; those tokens were not released.  Appended
+   * after the legacy fields so existing aggregate initializers keep their
+   * positional meaning. */
+  std::uint64_t requeues = 0;
+  mpmc::shm::status requeue_status = mpmc::shm::status::ok;
 
-  /* Empty, a satisfied take, a stop, an attempt-budget end, and a removed
-   * observation are not faults. */
+  /* Empty, a satisfied take, a stop, an attempt-budget end, a deadline, a
+   * requeue, and a removed observation are not faults. */
   bool ok() const noexcept {
     return status == drain_status::completed ||
            status == drain_status::stopped ||
            status == drain_status::attempt_budget ||
            status == drain_status::empty ||
-           status == drain_status::removed;
+           status == drain_status::removed ||
+           status == drain_status::timed_out ||
+           status == drain_status::requeued;
   }
 };
 
@@ -726,6 +760,108 @@ private:
 
 inline borrow_ref::~borrow_ref() = default;
 
+/*
+ * Callback-scoped read-only view used by the disposition terminals.  It is a
+ * distinct façade, not a borrow_ref: it is non-copyable and non-movable, has a
+ * private destructor, and is only constructed by the terminal around one live
+ * message.  It deliberately has no token, state owner, pin(), conversion to
+ * borrow_ref or pinned_borrow, and no data/span/iterator/pointer/reference-
+ * returning access.  The object representation necessarily contains the
+ * read-only payload address and length; a deliberate reinterpret_cast can
+ * recover that address, but there is no live token to transfer or recycle.
+ * That object-representation access and any escaped facade reference are
+ * outside the supported contract, as with borrow_ref.
+ */
+class disposition_borrow final {
+public:
+  static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+
+  disposition_borrow(const disposition_borrow &) = delete;
+  disposition_borrow &operator=(const disposition_borrow &) = delete;
+  disposition_borrow(disposition_borrow &&) = delete;
+  disposition_borrow &operator=(disposition_borrow &&) = delete;
+
+  std::size_t size() const noexcept { return size_; }
+  bool empty() const noexcept { return size_ == 0; }
+
+  std::byte at(std::size_t index) const {
+    if (index >= size_) {
+      throw std::out_of_range(
+          "mpmc::shm::fluent::disposition_borrow::at: index out of range");
+    }
+    return data_[index];
+  }
+
+  std::byte operator[](std::size_t index) const { return at(index); }
+
+  std::uint64_t hash() const { return detail::hash_bytes(data_, size_); }
+
+  std::strong_ordering compare(const disposition_borrow &other) const {
+    return detail::order_from_int(
+        detail::compare_bytes(data_, size_, other.data_, other.size_));
+  }
+
+  std::size_t find(std::byte value) const {
+    return detail::find_byte(data_, size_, value);
+  }
+
+  bool starts_with(std::span<const std::byte> prefix) const {
+    return detail::starts_with_bytes(data_, size_, prefix.data(),
+                                     prefix.size());
+  }
+
+  std::uint32_t crc32() const { return detail::crc32_bytes(data_, size_); }
+
+  template <std::integral T> T load(std::size_t offset) const {
+    static_assert(!std::is_same_v<T, bool>,
+                  "bool is not a valid load type");
+    if (offset > size_ || sizeof(T) > size_ - offset) {
+      throw std::out_of_range(
+          "mpmc::shm::fluent::disposition_borrow::load: range out of bounds");
+    }
+    T value{};
+    std::memcpy(&value, data_ + offset, sizeof(T));
+    return value;
+  }
+
+  template <std::integral T> T load_le(std::size_t offset) const {
+    T value = load<T>(offset);
+    if constexpr (std::endian::native == std::endian::big) {
+      value = detail::byteswap_integral(value);
+    }
+    return value;
+  }
+
+  template <std::integral T> T load_be(std::size_t offset) const {
+    T value = load<T>(offset);
+    if constexpr (std::endian::native == std::endian::little) {
+      value = detail::byteswap_integral(value);
+    }
+    return value;
+  }
+
+  template <typename F> void for_each_byte(F &&visitor) const {
+    static_assert(std::is_invocable_v<F &, std::byte>,
+                  "for_each_byte visitor must accept std::byte by value");
+    for (std::size_t i = 0; i < size_; ++i) {
+      visitor(std::byte{std::to_integer<unsigned char>(data_[i])});
+    }
+  }
+
+private:
+  friend struct detail::plan;
+
+  disposition_borrow(const std::byte *data, std::size_t size) noexcept
+      : data_(data), size_(size) {}
+
+  /* Non-trivial destruction blocks std::bit_cast of the façade.  The terminal
+   * is its only owner. */
+  ~disposition_borrow() {}
+
+  const std::byte *data_ = nullptr;
+  std::size_t size_ = 0;
+};
+
 inline std::strong_ordering pinned_borrow::compare(
     const borrow_ref &other) const {
   require_readable();
@@ -797,6 +933,7 @@ struct plan {
   std::vector<std::vector<std::byte>> needles;
   std::optional<std::uint64_t> take;
   std::optional<std::uint64_t> attempt_budget;
+  std::optional<std::chrono::steady_clock::time_point> deadline;
   stop_token stop;
   std::function<bool()> stop_when;
 
@@ -877,6 +1014,53 @@ struct plan {
     return stop_when && stop_when();
   }
 
+  /* Deadlines are polled only at attempt boundaries.  They never preempt an
+   * in-flight callback or native disposition. */
+  bool deadline_reached() const noexcept {
+    return deadline.has_value() &&
+           std::chrono::steady_clock::now() >= *deadline;
+  }
+
+  using clock_duration = std::chrono::steady_clock::duration;
+  using clock_time = std::chrono::steady_clock::time_point;
+
+  /* Scale a duration to clock ticks without forming a ratio_divide in the
+   * integer duration type.  A caller may legitimately use a period whose
+   * conversion ratio is not representable by std::intmax_t even when the
+   * resulting tick count is small. */
+  template <typename Rep, typename Period>
+  static long double to_clock_ticks(
+      std::chrono::duration<Rep, Period> value) noexcept {
+    return static_cast<long double>(value.count()) *
+           static_cast<long double>(Period::num) *
+           static_cast<long double>(clock_duration::period::den) /
+           (static_cast<long double>(Period::den) *
+            static_cast<long double>(clock_duration::period::num));
+  }
+
+  template <typename Duration>
+  clock_duration cap_to_deadline(Duration pause) const noexcept {
+    if (!deadline.has_value()) {
+      return std::chrono::duration_cast<clock_duration>(pause);
+    }
+    const clock_time now = std::chrono::steady_clock::now();
+    const long double now_ticks = static_cast<long double>(
+        now.time_since_epoch().count());
+    const long double deadline_ticks = static_cast<long double>(
+        deadline->time_since_epoch().count());
+    const long double remaining = deadline_ticks - now_ticks;
+    if (remaining <= 0.0L) {
+      return clock_duration::zero();
+    }
+    const long double requested = to_clock_ticks(pause);
+    const long double chosen = remaining < requested ? remaining : requested;
+    if (chosen <= 0.0L) {
+      return clock_duration::zero();
+    }
+    return clock_duration(
+        static_cast<typename clock_duration::rep>(std::ceil(chosen)));
+  }
+
   bool release_message(mpmc_shm_message &raw, drain_result &result) noexcept {
     if (raw.owner == nullptr) {
       return true;
@@ -901,6 +1085,41 @@ struct plan {
     raw = mpmc_shm_message{};
     ++result.cleanup_failures;
     result.release_status = code;
+    channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+
+  /*
+   * Exactly one native requeue attempt.  Success counts a requeue and leaves
+   * no token.  Failure abandons the token (the C call either consumed it or
+   * rejected it without doing so); it is counted, never retried as a release.
+   */
+  bool requeue_message(mpmc_shm_message &raw,
+                       drain_result &result) noexcept {
+    if (raw.owner == nullptr) {
+      result.requeue_status = status::invalid;
+      return false;
+    }
+    if (!channel_state || channel_state->handle == nullptr) {
+      raw = mpmc_shm_message{};
+      ++result.cleanup_failures;
+      result.requeue_status = status::invalid;
+      if (channel_state) {
+        channel_state->recycle_failures.fetch_add(1,
+                                                  std::memory_order_relaxed);
+      }
+      return false;
+    }
+    const status code =
+        mpmc::shm::to_status(mpmc_shm_requeue(channel_state->handle, &raw));
+    if (code == status::ok) {
+      ++result.requeues;
+      result.requeue_status = status::ok;
+      return true;
+    }
+    raw = mpmc_shm_message{};
+    ++result.cleanup_failures;
+    result.requeue_status = code;
     channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
@@ -961,6 +1180,9 @@ struct plan {
       if (stop_requested()) {
         return finish(drain_status::stopped);
       }
+      if (deadline_reached()) {
+        return finish(drain_status::timed_out);
+      }
       if (!unlimited_budget && result.attempts >= budget) {
         return finish(drain_status::attempt_budget);
       }
@@ -973,10 +1195,15 @@ struct plan {
       if (received == status::empty) {
         result.receive_status = received;
         if (!blocking) {
+          /* A non-blocking attempt that was legal at the boundary returns its
+           * observation even if the deadline elapses during the native call. */
           return finish(drain_status::empty);
         }
         if (stop_requested()) {
           return finish(drain_status::stopped);
+        }
+        if (deadline_reached()) {
+          return finish(drain_status::timed_out);
         }
         if (!unlimited_budget && result.attempts >= budget) {
           return finish(drain_status::attempt_budget);
@@ -985,7 +1212,11 @@ struct plan {
           ++spins;
           std::this_thread::yield();
         } else {
-          std::this_thread::sleep_for(backoff);
+          const clock_duration pause = cap_to_deadline(backoff);
+          if (deadline.has_value() && pause == clock_duration::zero()) {
+            return finish(drain_status::timed_out);
+          }
+          std::this_thread::sleep_for(pause);
           if (backoff < max_backoff) {
             backoff *= 2;
             if (backoff > max_backoff) {
@@ -1086,6 +1317,223 @@ struct plan {
       }
 
       if (action_flow == flow::stop) {
+        return finish(drain_status::stopped);
+      }
+      spins = 0;
+      backoff = initial_backoff;
+    }
+  }
+
+  /*
+   * Disposition terminal.  The action sees a disposition_borrow whose scope
+   * ends before the wrapper performs exactly one native disposition.  A
+   * callback exception releases the token once and propagates; it never
+   * requeues implicitly.
+   */
+  template <typename Action>
+  [[nodiscard]] drain_result run_disposition(Action &action, bool blocking) {
+    drain_result result;
+
+    if (!channel_state) {
+      result.status = drain_status::invalid;
+      result.receive_status = status::invalid;
+      return result;
+    }
+    if (channel_state->forked()) {
+      result.status = drain_status::forked;
+      result.receive_status = status::forked;
+      return result;
+    }
+    if (!valid_config()) {
+      result.status = drain_status::invalid;
+      result.receive_status = status::invalid;
+      return result;
+    }
+    if (take.has_value() && *take == 0) {
+      result.status = drain_status::completed;
+      result.take_satisfied = true;
+      return result;
+    }
+
+    mpmc_shm *const handle = channel_state->handle;
+    const std::uint64_t capacity = channel_state->capacity;
+    const std::uint64_t slot_size = channel_state->slot_size;
+
+    auto finish = [&](drain_status code) -> drain_result {
+      result.status = code;
+      result.take_satisfied =
+          take.has_value() && result.matches >= *take;
+      return result;
+    };
+    auto release_failed = [&]() -> drain_result {
+      return finish(channel_state->forked() ? drain_status::forked
+                                            : drain_status::cleanup_failure);
+    };
+
+    const bool unlimited_budget = !attempt_budget.has_value() && blocking;
+    const std::uint64_t budget =
+        attempt_budget.has_value() ? *attempt_budget : capacity + 1;
+
+    const std::chrono::microseconds initial_backoff{50};
+    const std::chrono::microseconds max_backoff{200};
+    std::chrono::microseconds backoff = initial_backoff;
+    unsigned spins = 0;
+
+    for (;;) {
+      if (take.has_value() && result.matches >= *take) {
+        return finish(drain_status::completed);
+      }
+      if (stop_requested()) {
+        return finish(drain_status::stopped);
+      }
+      if (deadline_reached()) {
+        return finish(drain_status::timed_out);
+      }
+      if (!unlimited_budget && result.attempts >= budget) {
+        return finish(drain_status::attempt_budget);
+      }
+
+      mpmc_shm_message raw{};
+      ++result.attempts;
+      const status received =
+          mpmc::shm::to_status(mpmc_shm_try_recv(handle, &raw));
+
+      if (received == status::empty) {
+        result.receive_status = received;
+        if (!blocking) {
+          /* A non-blocking attempt that was legal at the boundary returns its
+           * observation even if the deadline elapses during the native call. */
+          return finish(drain_status::empty);
+        }
+        if (stop_requested()) {
+          return finish(drain_status::stopped);
+        }
+        if (deadline_reached()) {
+          return finish(drain_status::timed_out);
+        }
+        if (!unlimited_budget && result.attempts >= budget) {
+          return finish(drain_status::attempt_budget);
+        }
+        if (spins < 64) {
+          ++spins;
+          std::this_thread::yield();
+        } else {
+          const clock_duration pause = cap_to_deadline(backoff);
+          if (deadline.has_value() && pause == clock_duration::zero()) {
+            return finish(drain_status::timed_out);
+          }
+          std::this_thread::sleep_for(pause);
+          if (backoff < max_backoff) {
+            backoff *= 2;
+            if (backoff > max_backoff) {
+              backoff = max_backoff;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (received != status::ok) {
+        result.receive_status = received;
+        return finish(map_receive_status(received));
+      }
+
+      result.receive_status = status::ok;
+      ++result.receives;
+
+      if (channel_state->forked()) {
+        /* The token is abandoned: no native disposition is attempted after a
+         * fork.  Count it so receives == releases + requeues + transfers +
+         * cleanup_failures still holds. */
+        raw = mpmc_shm_message{};
+        ++result.cleanup_failures;
+        channel_state->recycle_failures.fetch_add(1,
+                                                  std::memory_order_relaxed);
+        result.release_status = status::forked;
+        result.receive_status = status::forked;
+        return finish(drain_status::forked);
+      }
+
+      if (raw.owner != handle || raw.data == nullptr ||
+          raw.slot >= capacity || raw.len > slot_size) {
+        result.receive_status = status::corrupt;
+        if (raw.owner == handle && raw.slot < capacity) {
+          (void)release_message(raw, result);
+          result.receive_status = status::corrupt;
+        } else {
+          raw = mpmc_shm_message{};
+          ++result.cleanup_failures;
+          channel_state->recycle_failures.fetch_add(1,
+                                                    std::memory_order_relaxed);
+        }
+        return finish(drain_status::corrupt);
+      }
+
+      const std::size_t size = static_cast<std::size_t>(raw.len);
+      const std::byte *data =
+          reinterpret_cast<const std::byte *>(raw.data);
+
+      if (!passes_filters(data, size)) {
+        if (!release_message(raw, result)) {
+          return release_failed();
+        }
+        spins = 0;
+        backoff = initial_backoff;
+        continue;
+      }
+
+      ++result.matches;
+      disposition chosen = disposition::ack;
+      try {
+        {
+          /* The façade's lifetime ends here, before the native disposition.
+           * It deliberately has no token, state owner, or pinnable borrow. */
+          disposition_borrow facade(data, size);
+          chosen = std::invoke(action, facade);
+        }
+      } catch (...) {
+        /* The callback failed; release best-effort and propagate.  There is
+         * no implicit requeue on the exception path. */
+        (void)release_message(raw, result);
+        throw;
+      }
+
+      if (chosen != disposition::ack && chosen != disposition::ack_and_stop &&
+          chosen != disposition::requeue) {
+        /* A forged enum value is not a disposition.  Release the token once
+         * and let the contract violation propagate; never guess `ack`. */
+        (void)release_message(raw, result);
+        throw std::invalid_argument(
+            "mpmc::shm::fluent: action returned an invalid disposition");
+      }
+
+      if (chosen == disposition::requeue) {
+        /* Requeue is a successful terminal only when the C call accepts the
+         * token.  No fork pre-check here: a FORKED result is recorded as a
+         * failed requeue (cleanup_failure with requeue_status), never retried
+         * as a release. */
+        (void)requeue_message(raw, result);
+        if (result.requeue_status != status::ok) {
+          return finish(drain_status::cleanup_failure);
+        }
+        return finish(drain_status::requeued);
+      }
+
+      if (channel_state->forked()) {
+        raw = mpmc_shm_message{};
+        ++result.cleanup_failures;
+        channel_state->recycle_failures.fetch_add(1,
+                                                  std::memory_order_relaxed);
+        result.release_status = status::forked;
+        result.receive_status = status::forked;
+        return finish(drain_status::forked);
+      }
+
+      if (!release_message(raw, result)) {
+        return release_failed();
+      }
+
+      if (chosen == disposition::ack_and_stop) {
         return finish(drain_status::stopped);
       }
       spins = 0;
@@ -1236,6 +1684,52 @@ public:
     return next;
   }
 
+  /*
+   * Absolute deadline for every terminal.  It is checked only at attempt
+   * boundaries (take, stop, deadline, budget), never inside a callback or
+   * native disposition.  A non-blocking Empty returns empty unless the
+   * deadline has already been reached; a blocking wait caps its sleep.
+   */
+  [[nodiscard]] recipe deadline(
+      std::chrono::steady_clock::time_point when) const {
+    recipe next(*this);
+    next.plan_.deadline = when;
+    return next;
+  }
+
+  /* Relative form, evaluated when the recipe is built.  timeout(0) reaches
+   * the first boundary already expired, so it times out before receiving
+   * unless take(0) satisfies the terminal first.  NaN and non-positive waits
+   * are treated as already expired; an infinite or oversized wait saturates
+   * at the clock's maximum time point.  Conversion is performed in long
+   * double clock ticks and bounded before narrowing, so a valid duration with
+   * a large period ratio cannot overflow the final tick count. */
+  template <typename Rep, typename Period>
+  [[nodiscard]] recipe timeout(
+      std::chrono::duration<Rep, Period> wait) const {
+    using clock_duration = std::chrono::steady_clock::duration;
+    using clock_time = std::chrono::steady_clock::time_point;
+    const clock_time now = std::chrono::steady_clock::now();
+    const long double ticks = detail::plan::to_clock_ticks(wait);
+    if (std::isnan(ticks) || ticks <= 0.0L) {
+      return deadline(now);
+    }
+    const long double max_ticks =
+        static_cast<long double>(
+            clock_time::max().time_since_epoch().count()) -
+        static_cast<long double>(now.time_since_epoch().count());
+    if (!std::isfinite(ticks) || ticks >= max_ticks) {
+      return deadline(clock_time::max());
+    }
+    const long double rounded = std::ceil(ticks);
+    if (rounded >= max_ticks) {
+      return deadline(clock_time::max());
+    }
+    return deadline(now + clock_duration(
+                              static_cast<typename clock_duration::rep>(
+                                  rounded)));
+  }
+
   /* A by-value stop token owns its shared state; it cannot dangle. */
   [[nodiscard]] recipe stop_token(fluent::stop_token token) const {
     recipe next(*this);
@@ -1302,6 +1796,68 @@ public:
         "try_for_each_borrowed action must return fluent::flow");
     detail::plan execution = std::move(plan_);
     return execution.run(action, false);
+  }
+
+  /*
+   * Disposition terminals.  The action receives a disposition_borrow and
+   * returns a disposition.  Ack releases and continues; ack_and_stop releases
+   * and returns stopped; requeue republishes the same payload as a new event
+   * and returns requeued, or cleanup_failure when the native requeue fails.
+   * A callback exception releases once and propagates.  Requeue can make
+   * take_satisfied true because matches already count the invocation.
+   */
+  template <typename Action>
+  [[nodiscard]] drain_result for_each_disposition(Action &&action) const & {
+    static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
+                  "for_each_disposition action must take "
+                  "fluent::disposition_borrow&");
+    static_assert(
+        std::is_same_v<std::invoke_result_t<Action &, disposition_borrow &>,
+                       disposition>,
+        "for_each_disposition action must return fluent::disposition");
+    detail::plan execution = plan_;
+    return execution.run_disposition(action, true);
+  }
+
+  template <typename Action>
+  [[nodiscard]] drain_result for_each_disposition(Action &&action) && {
+    static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
+                  "for_each_disposition action must take "
+                  "fluent::disposition_borrow&");
+    static_assert(
+        std::is_same_v<std::invoke_result_t<Action &, disposition_borrow &>,
+                       disposition>,
+        "for_each_disposition action must return fluent::disposition");
+    detail::plan execution = std::move(plan_);
+    return execution.run_disposition(action, true);
+  }
+
+  template <typename Action>
+  [[nodiscard]] drain_result try_for_each_disposition(Action &&action) const & {
+    static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
+                  "try_for_each_disposition action must take "
+                  "fluent::disposition_borrow&");
+    static_assert(
+        std::is_same_v<std::invoke_result_t<Action &, disposition_borrow &>,
+                       disposition>,
+        "try_for_each_disposition action must return "
+        "fluent::disposition");
+    detail::plan execution = plan_;
+    return execution.run_disposition(action, false);
+  }
+
+  template <typename Action>
+  [[nodiscard]] drain_result try_for_each_disposition(Action &&action) && {
+    static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
+                  "try_for_each_disposition action must take "
+                  "fluent::disposition_borrow&");
+    static_assert(
+        std::is_same_v<std::invoke_result_t<Action &, disposition_borrow &>,
+                       disposition>,
+        "try_for_each_disposition action must return "
+        "fluent::disposition");
+    detail::plan execution = std::move(plan_);
+    return execution.run_disposition(action, false);
   }
 
   bool valid() const noexcept {
@@ -1404,6 +1960,25 @@ public:
       return status::invalid_name;
     }
     return mpmc::shm::to_status(mpmc_shm_remove(c_name, nullptr));
+  }
+
+  /*
+   * Generation-fenced retirement.  A different generation returns
+   * status::mismatch and is left untouched; a missing name returns
+   * status::not_found.  This fences cooperating supervisors, not an external
+   * unlink-and-replace race.
+   */
+  [[nodiscard]] static status remove_if_generation(
+      std::string_view name, nonce expected) noexcept {
+    char c_name[MPMC_SHM_NAME_MAX + 1];
+    if (!mpmc::shm::detail::copy_name(name, c_name, sizeof(c_name))) {
+      return status::invalid_name;
+    }
+    mpmc_shm_nonce c_nonce{};
+    c_nonce.lo = expected.lo;
+    c_nonce.hi = expected.hi;
+    return mpmc::shm::to_status(
+        mpmc_shm_remove_if_generation(c_name, c_nonce, nullptr));
   }
 
   bool valid() const noexcept {

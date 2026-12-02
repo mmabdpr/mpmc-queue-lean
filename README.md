@@ -60,7 +60,8 @@ atomic, and package details.
 - [Examples](examples/): six runnable scenarios per language
 - [Operations](docs/operations/build.md): build, test, benchmark, verify, release
 - [Design](docs/design/proof.md): algorithm, proof, shared-memory, C# design,
-  [fluent consumers](docs/design/fluent-api.md)
+  [fluent consumers](docs/design/fluent-api.md),
+  [cooperative disposition](docs/design/disposition.md)
 
 ## Verification
 
