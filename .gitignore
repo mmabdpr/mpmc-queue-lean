@@ -45,3 +45,6 @@ bazel-*
 
 # Local benchmark results and build products.
 /.bench/
+
+# Pinned source-quality tools.
+/.quality-tools/

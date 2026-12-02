@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Install the pinned source-quality tools into .quality-tools/.
+#
+# The versions here match the checks in tools/quality.sh.  Downloads are
+# verified against the release SHA-256 values; Python and Node packages are
+# pinned by version or lockfile.
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+dest="${QUALITY_TOOLS_DIR:-$root/.quality-tools}"
+bin="$dest/bin"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mpmc-quality-tools.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$bin"
+
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)
+    platform=linux-x86_64
+    shfmt_url=https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64
+    shfmt_sha=f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41
+    actionlint_url=https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+    actionlint_sha=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    zizmor_url=https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
+    zizmor_sha=3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+    buildifier_url=https://github.com/bazel-contrib/buildtools/releases/download/v10.2.0/buildifier-linux-amd64
+    buildifier_sha=470844069d710d0b7740e55007071c63e4d00be89a833dce5d1a91790e84dc28
+    lychee_url=https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz
+    lychee_sha=1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+    typos_url=https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-x86_64-unknown-linux-musl.tar.gz
+    typos_sha=e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681
+    taplo_url=https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz
+    taplo_sha=8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
+    editorconfig_url=https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v4.0.2/editorconfig-checker-linux-amd64.tar.gz
+    editorconfig_sha=44efaef3ed14c6ab52eb87481d78e5e5c204796dccf26e2f4598a61ba17f8003
+    shellcheck_url=https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.gz
+    shellcheck_sha=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+    ;;
+  Darwin-arm64)
+    platform=darwin-arm64
+    shfmt_url=https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_darwin_arm64
+    shfmt_sha=f47c095e05b61181986ae2043ff5025b6b7232ac194a75f519ab3f8e364653a9
+    actionlint_url=https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    actionlint_sha=aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    zizmor_url=https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-aarch64-apple-darwin.tar.gz
+    zizmor_sha=68516d45723aac36e9c87c47d56e8418009fcb919c6ceb44514d85b9d0c1c011
+    buildifier_url=https://github.com/bazel-contrib/buildtools/releases/download/v10.2.0/buildifier-darwin-arm64
+    buildifier_sha=d9c9c3a2826d1d8f592a9d463e62aed7f4dcacc5ab48e8de6be53c420b34b971
+    lychee_url=https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-aarch64-apple-darwin.tar.gz
+    lychee_sha=c9d3740ea2d891854d37116c9fba840f37b6e7c89d330e7db84ac333631c4977
+    typos_url=https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-aarch64-apple-darwin.tar.gz
+    typos_sha=a4877e9ec7062dcd4115a65184c31452dbdc59f06e42c81e13a2230710d92717
+    taplo_url=https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-darwin-aarch64.gz
+    taplo_sha=713734314c3e71894b9e77513c5349835eefbd52908445a0d73b0c7dc469347d
+    editorconfig_url=https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v4.0.2/editorconfig-checker-darwin-all.tar.gz
+    editorconfig_sha=ff59f57717d95fc62b8e372c8051dbbb766f7d660942409a85d027b0feb2422c
+    shellcheck_url=https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.gz
+    shellcheck_sha=339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f
+    ;;
+  *)
+    echo "install_tools: unsupported host $(uname -s)-$(uname -m)" >&2
+    exit 1
+    ;;
+esac
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
+download() {
+  local url=$1 sha=$2 out=$3
+  curl -fsSL "$url" -o "$out"
+  printf '%s  %s\n' "$sha" "$out" | sha256 -c -
+}
+
+install_raw() {
+  local url=$1 sha=$2 name=$3
+  download "$url" "$sha" "$tmp/$name"
+  install -m 0755 "$tmp/$name" "$bin/$name"
+}
+
+install_archive() {
+  local url=$1 sha=$2 name=$3 archive=$4
+  local extract="$tmp/extract-$name"
+  mkdir -p "$extract"
+  download "$url" "$sha" "$tmp/$archive"
+  tar -xf "$tmp/$archive" -C "$extract"
+  local found
+  found=$(find "$extract" -type f -name "$name" -perm -u+x | head -1)
+  if [ -z "$found" ]; then
+    echo "install_tools: $name not found in $archive" >&2
+    exit 1
+  fi
+  install -m 0755 "$found" "$bin/$name"
+}
+
+install_raw "$shfmt_url" "$shfmt_sha" shfmt
+install_archive "$actionlint_url" "$actionlint_sha" actionlint actionlint.tar.gz
+install_archive "$zizmor_url" "$zizmor_sha" zizmor zizmor.tar.gz
+install_raw "$buildifier_url" "$buildifier_sha" buildifier
+install_archive "$lychee_url" "$lychee_sha" lychee lychee.tar.gz
+install_archive "$typos_url" "$typos_sha" typos typos.tar.gz
+download "$taplo_url" "$taplo_sha" "$tmp/taplo.gz"
+gunzip -c "$tmp/taplo.gz" >"$bin/taplo"
+chmod 0755 "$bin/taplo"
+install_archive "$editorconfig_url" "$editorconfig_sha" editorconfig-checker editorconfig-checker.tar.gz
+install_archive "$shellcheck_url" "$shellcheck_sha" shellcheck shellcheck.tar.gz
+
+python3 -m venv "$dest/venv"
+"$dest/venv/bin/pip" install --disable-pip-version-check --no-cache-dir \
+  gersemi==0.29.2 \
+  mypy==2.4.1 \
+  pyflakes==3.4.0 \
+  ruff==0.17.6 \
+  yamllint==1.38.0
+
+mkdir -p "$dest/node"
+cp "$root/tools/quality/package.json" "$root/tools/quality/package-lock.json" "$dest/node/"
+(
+  cd "$dest/node"
+  npm ci --ignore-scripts
+)
+
+echo "installed quality tools for $platform in $dest"

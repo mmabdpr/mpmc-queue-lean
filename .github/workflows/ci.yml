@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install elan
         env:
@@ -50,7 +52,10 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Build
-        run: lake build
+        run: lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace
+
+      - name: Lint proofs
+        run: lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
 
       - name: Audit proof sources
         run: |
@@ -62,7 +67,8 @@ jobs:
             echo "proof sources declare an axiom" >&2
             exit 1
           fi
-          lake env lean scripts/CheckAxioms.lean > "$RUNNER_TEMP/axioms.log"
+          lake env lean -DwarningAsError=true scripts/CheckAxioms.lean \
+            > "$RUNNER_TEMP/axioms.log"
           checked="$(grep -cE 'depends on axioms|does not depend on any axioms' "$RUNNER_TEMP/axioms.log" || true)"
           if [ "$checked" -lt 150 ]; then
             cat "$RUNNER_TEMP/axioms.log" >&2
@@ -108,6 +114,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install CBMC 6.11.0
         env:
@@ -160,8 +168,10 @@ jobs:
       CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Toolchain
         run: |
@@ -226,7 +236,10 @@ jobs:
           result="${results[0]}"
           test "$(grep -c '"status": "fail"' "$result")" -eq 1
           test "$(wc -l < "$result")" -eq 1
-          ! grep -q '"status": "pass"' "$result"
+          if grep -q '"status": "pass"' "$result"; then
+            echo "rejected row was reported as a pass" >&2
+            exit 1
+          fi
           rejected_files=("$RUNNER_TEMP"/lc-invalid/*/runs/*/rejected.jsonl)
           test "${#rejected_files[@]}" -eq 1
           grep -q '{bad-json' "${rejected_files[0]}"
@@ -244,7 +257,7 @@ jobs:
             --chunks=1M --kinds=document --tracks=object --reps=1 \
             --warmup=0 --streams=1 --deadline-ms=60000 >/dev/null 2>&1 &
           runner=$!
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             if pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
               break
             fi
@@ -263,7 +276,10 @@ jobs:
           set -e
           test "$cancel_rc" -eq 130
           test "$cancel_elapsed" -lt 5
-          ! pgrep -f 'fake[-]sleep\.py run' >/dev/null
+          if pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
+            echo "cancellation sleeper survived the cancelled run" >&2
+            exit 1
+          fi
 
       - name: Public header warnings
         run: |
@@ -384,6 +400,8 @@ jobs:
       CC: ${{ matrix.cc }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Rust toolchain
         run: |
@@ -393,7 +411,7 @@ jobs:
           rustc --version
           cargo --version
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Bazel tests
         run: |
@@ -411,12 +429,16 @@ jobs:
           cargo test --manifest-path bindings/rust/Cargo.toml --release --all-targets --locked
           cargo test --manifest-path bindings/rust/Cargo.toml --doc --locked
 
-      - name: Format and lint
+      - name: Format, lint, and docs
         if: matrix.name == 'Linux arm64 stable'
         run: |
           rustup component add rustfmt clippy
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
-          cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+          git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
+          cargo clippy --manifest-path bindings/rust/Cargo.toml \
+            --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
+          RUSTDOCFLAGS="-D warnings" cargo doc \
+            --manifest-path bindings/rust/Cargo.toml --no-deps --locked
 
       - name: Comparative iceoryx2 adapter
         if: matrix.name == 'Linux x86_64 stable'
@@ -428,7 +450,8 @@ jobs:
           cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- --check
           cargo clippy --release --locked \
-            --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- -D warnings
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Staged crate
         if: matrix.name == 'Linux arm64 stable'
@@ -464,13 +487,15 @@ jobs:
       MPMC_CSHARP_STATIC_CHECKS: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: .NET SDK 11
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '11.0.x'
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Build and test
         run: tools/test_csharp.sh
@@ -491,6 +516,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: .NET SDK 11
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
@@ -520,8 +547,10 @@ jobs:
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Sanitizer tests
         run: |
@@ -536,8 +565,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Install brokers
         run: |
@@ -569,7 +600,7 @@ jobs:
           cd "$RUNNER_TEMP/lc-brokers"
           redis-server redis.conf > redis.log 2>&1 &
           echo $! > redis.pid
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             test -S "$RUNNER_TEMP/lc-brokers/redis.sock" && break
             if ! kill -0 "$(cat "$RUNNER_TEMP/lc-brokers/redis.pid")" 2>/dev/null; then
               echo "Redis exited during startup" >&2
@@ -635,13 +666,13 @@ jobs:
             --nats-pid="$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")" \
             > "$RUNNER_TEMP/lc-brokers/disconnect.log" 2>&1 &
           runner=$!
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             if pgrep -f 'large_[c]ompare worker --config' >/dev/null; then
               break
             fi
             sleep 0.05
           done
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
               python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))' 2>/dev/null || echo 0)
             if [ "$current" -gt "$measured_threshold" ]; then

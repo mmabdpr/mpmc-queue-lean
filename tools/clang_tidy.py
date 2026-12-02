@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Run clang-tidy on every first-party Bazel C/C++ compile action.
+
+Bazel's own action arguments are used, so target-local defines, include paths,
+language standards, and architecture flags match the real build.  The tool
+never writes a repository compile database and ignores generated/external
+translation units.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIXES = (
+    "bindings/",
+    "examples/",
+    "bench/",
+    "verification/",
+    "tests/consumer/",
+)
+SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
+
+
+@dataclass(frozen=True)
+class TranslationUnit:
+    source: str
+    flags: tuple[str, ...]
+
+
+def run_bazel(arguments: list[str]) -> str:
+    result = subprocess.run(
+        ["bazel", *arguments],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        raise SystemExit(result.returncode)
+    return result.stdout
+
+
+def command_output(command: list[str]) -> str:
+    result = subprocess.run(command, check=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+def placeholders(execution_root: Path) -> dict[str, str]:
+    values = {"__BAZEL_EXECUTION_ROOT__": str(execution_root)}
+    if sys.platform == "darwin":
+        values["__BAZEL_XCODE_SDKROOT__"] = command_output(["xcrun", "--show-sdk-path"])
+        values["__BAZEL_XCODE_DEVELOPER_DIR__"] = command_output(["xcode-select", "-p"])
+    return values
+
+
+def substitute(value: str, values: dict[str, str]) -> str:
+    for key, replacement in values.items():
+        value = value.replace(key, replacement)
+    return value
+
+
+def compile_actions(execution_root: Path) -> list[TranslationUnit]:
+    query = 'mnemonic("CppCompile", //...)'
+    payload = run_bazel(["aquery", "--output=jsonproto", query])
+    data = json.loads(payload)
+    substitutions = placeholders(execution_root)
+    units: dict[tuple[str, tuple[str, ...]], TranslationUnit] = {}
+    for action in data.get("actions", []):
+        arguments = action.get("arguments")
+        if not arguments:
+            continue
+        try:
+            source_index = arguments.index("-c")
+            source = arguments[source_index + 1]
+        except (ValueError, IndexError):
+            continue
+        normalized = source[2:] if source.startswith("./") else source
+        if (
+            not normalized.startswith(PREFIXES)
+            or Path(normalized).suffix not in SOURCE_SUFFIXES
+        ):
+            continue
+
+        flags: list[str] = []
+        skip_next = False
+        for index, argument in enumerate(arguments[1:], start=1):
+            if index in (source_index, source_index + 1):
+                continue
+            if skip_next:
+                skip_next = False
+                continue
+            if argument == "-o":
+                skip_next = True
+                continue
+            flags.append(substitute(argument, substitutions))
+
+        for argument in flags:
+            if argument.startswith("__BAZEL_"):
+                raise SystemExit(f"clang-tidy: unresolved Bazel placeholder {argument}")
+        key = (normalized, tuple(flags))
+        units[key] = TranslationUnit(normalized, tuple(flags))
+    return sorted(units.values(), key=lambda unit: (unit.source, unit.flags))
+
+
+def run_tidy(
+    tidy: str, execution_root: Path, unit: TranslationUnit
+) -> tuple[TranslationUnit, int, str]:
+    result = subprocess.run(
+        [tidy, unit.source, "--", *unit.flags],
+        cwd=execution_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = result.stdout + result.stderr
+    return unit, result.returncode, output
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, min(8, os.cpu_count() or 1)),
+        help="parallel clang-tidy processes",
+    )
+    parser.add_argument(
+        "--tidy",
+        default=os.environ.get("CLANG_TIDY", "clang-tidy"),
+        help="clang-tidy binary",
+    )
+    args = parser.parse_args()
+
+    execution_root = Path(run_bazel(["info", "execution_root"]).strip())
+    units = compile_actions(execution_root)
+    if not units:
+        print("clang-tidy: no first-party C/C++ compile actions found", file=sys.stderr)
+        return 1
+
+    failures: list[tuple[TranslationUnit, str]] = []
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        pending = [
+            pool.submit(run_tidy, args.tidy, execution_root, unit) for unit in units
+        ]
+        for future in as_completed(pending):
+            unit, returncode, output = future.result()
+            if returncode != 0:
+                failures.append((unit, output))
+
+    for unit, output in failures:
+        print(f"clang-tidy: {unit.source}", file=sys.stderr)
+        print(output, file=sys.stderr)
+    if failures:
+        print(
+            f"clang-tidy: {len(failures)} of {len(units)} translation units reported findings",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"clang-tidy: {len(units)} translation units passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

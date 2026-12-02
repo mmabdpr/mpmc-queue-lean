@@ -23,7 +23,7 @@ and runs a first queue and channel.
 - [Bindings overview](bindings/index.md): operation matrix and language pages.
 - [Build](operations/build.md), [test](operations/test.md),
   [benchmark](operations/benchmark.md), [verify](operations/verify.md),
-  [release](operations/release.md).
+  [quality](operations/quality.md), [release](operations/release.md).
 - [Algorithm](design/algorithm.md), [proof](design/proof.md),
   [shared-memory design](design/shared-memory-design.md),
   [cooperative disposition](design/disposition.md),

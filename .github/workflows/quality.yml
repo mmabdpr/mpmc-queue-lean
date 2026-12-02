@@ -1,0 +1,75 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+# The contents of this file are subject to the Common Public Attribution
+# License Version 1.0 (the "License"); you may not use this file except in
+# compliance with the License. You may obtain a copy of the License at
+# https://opensource.org/license/cpal-1-0.
+# The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+# Abdollahpour. See LICENSE and NOTICE.
+name: Quality
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  source:
+    name: Quality (source and config)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python venv support
+        run: sudo apt-get install -y python3-venv
+
+      - name: Install pinned tools
+        run: tools/quality/install_tools.sh
+
+      - name: Run source-quality checks
+        run: tools/quality.sh
+
+  cpp_static:
+    name: C/C++ static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang-tidy 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy-18 python3-venv
+
+      - name: Check formatting
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clang-format"
+          "$RUNNER_TEMP/clang-format/bin/pip" install --disable-pip-version-check \
+            clang-format==18.1.8
+          CLANG_FORMAT="$RUNNER_TEMP/clang-format/bin/clang-format" \
+            tools/clang_format.sh
+
+      - name: Run clang-tidy
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          GOBIN="$bin" go install github.com/bazelbuild/bazelisk@v1.31.0
+          ln -sf "$bin/bazelisk" "$bin/bazel"
+          export PATH="$bin:$PATH"
+          CLANG_TIDY=clang-tidy-18 python3 tools/clang_tidy.py --jobs 4

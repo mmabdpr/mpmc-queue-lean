@@ -13,6 +13,8 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 
 "${DOTNET:-dotnet}" restore bindings/csharp/Mpmc.Lean.slnx >/dev/null
+"${DOTNET:-dotnet}" build bindings/csharp/Mpmc.Lean.slnx \
+  -c Release --no-restore
 "${DOTNET:-dotnet}" format bindings/csharp/Mpmc.Lean.slnx \
   --verify-no-changes --no-restore
 "$root/tools/test_csharp_negative.sh"

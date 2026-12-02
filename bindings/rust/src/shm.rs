@@ -914,7 +914,7 @@ impl Message<'_> {
     /// bytes and length.  The slot is not returned to the free queue.  This is
     /// allowed after the channel is retired, like [`Message::release`]; a
     /// final drain therefore needs both publishers and requeuers to be
-    /// quiescent.  Requeueing can deliver a message more than once, so
+    /// quiescent.  Requeuing can deliver a message more than once, so
     /// external side effects must be idempotent or deduplicated.
     ///
     /// This method consumes the message.  It never falls back to a release

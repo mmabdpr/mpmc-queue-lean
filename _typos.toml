@@ -1,3 +1,16 @@
 [default.extend-identifiers]
-# Hypothesis name used throughout the Lean kernel proofs.
+# Hypothesis names, benchmark labels, and test vectors used by the existing
+# sources.
 hge = "hge"
+hgeC = "hgeC"
+hgeH = "hgeH"
+htmp = "htmp"
+numer = "numer"
+abd = "abd"
+thr = "thr"
+
+[default.extend-words]
+# Prefix in "mis-models"; the tokenizer splits at the hyphen.
+mis = "mis"
+# "declatory" is verbatim CPAL-1.0 license text and must not be edited.
+declatory = "declatory"

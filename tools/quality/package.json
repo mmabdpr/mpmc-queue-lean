@@ -1,0 +1,7 @@
+{
+  "name": "mpmc-quality-tools",
+  "private": true,
+  "devDependencies": {
+    "markdownlint-cli2": "0.19.1"
+  }
+}

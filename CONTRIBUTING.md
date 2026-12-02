@@ -8,23 +8,33 @@ may be distributed under those terms. See `LICENSE` and `NOTICE`.
 ```sh
 bazel test -c opt //...
 bazel test -c opt //bench/large_compare/...
-lake build
-lake env lean scripts/CheckAxioms.lean
+lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace
+lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
+lake env lean -DwarningAsError=true scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
 test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
 python3 tools/check_docs.py
+tools/quality/install_tools.sh  # once
+tools/quality.sh
+tools/clang_format.sh
+python3 tools/clang_tidy.py
 python3 -m py_compile tools/bench_large_compare.py tools/summarize_large_compare.py tools/clean_shm_sidecars.py
 python3 tools/summarize_large_compare.py --selftest
 python3 tools/document_reference.py > "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'chunked-wire: 0x327cc9a6152af18d' "${TMPDIR:-/tmp}/mpmc-document.txt"
 cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
-cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
+cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets \
+  -- -D warnings -D clippy::undocumented_unsafe_blocks
+RUSTDOCFLAGS=-D warnings cargo doc --manifest-path bindings/rust/Cargo.toml \
+  --no-deps --locked
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
 cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
-cargo clippy --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- -D warnings
+cargo clippy --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+  -- -D warnings -D clippy::undocumented_unsafe_blocks
 tools/package_rust.sh
 tools/test_csharp.sh
 tools/verify_cbmc.sh
