@@ -721,11 +721,11 @@ static void test_excl_eexist_hook(void) {
   fd = shm_open(internal, O_RDWR, 0);
   CHECK(fd >= 0);
   if (fd >= 0) {
-    const void *foreign = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    void *foreign = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
     CHECK(foreign != MAP_FAILED);
     if (foreign != MAP_FAILED) {
       CHECK(memcmp(foreign, "FOREIGN", 7) == 0);
-      (void)munmap((void *)foreign, 4096);
+      (void)munmap(foreign, 4096);
     }
     close(fd);
   }

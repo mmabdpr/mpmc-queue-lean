@@ -21,6 +21,12 @@ extern void mpmc_destroy(mpmc_queue *q);
 extern bool mpmc_push(mpmc_queue *q, uint64_t value);
 extern bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 
+/* Cross-translation-unit hooks consumed by test_mixed_abi.c. */
+mpmc_queue *mixed_lib_create(uint64_t capacity);
+void mixed_lib_destroy(mpmc_queue *q);
+bool mixed_lib_push(mpmc_queue *q, uint64_t value);
+bool mixed_lib_pop(mpmc_queue *q, uint64_t *value);
+
 mpmc_queue *mixed_lib_create(uint64_t capacity) {
   return mpmc_create(capacity);
 }

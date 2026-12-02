@@ -373,6 +373,7 @@ static void test_messages() {
     CHECK(a.size() == size_before);
 
     mpmc::shm::message c(std::move(a));
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(!a.valid());
     CHECK(a.size() == 0);
     CHECK(c.valid());
@@ -380,6 +381,7 @@ static void test_messages() {
 
     mpmc::shm::message d;
     d = std::move(c);
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(!c.valid());
     CHECK(d.valid());
     CHECK(std::string(d.begin(), d.end()) == "first");
@@ -387,6 +389,7 @@ static void test_messages() {
     CHECK_STATUS(ch.try_send("x", 1), mpmc::shm::status::no_buffer);
 
     b = std::move(d); /* releases "second", takes "first" */
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(!d.valid());
     CHECK(std::string(b.begin(), b.end()) == "first");
     CHECK_STATUS(ch.try_send("x", 1), mpmc::shm::status::ok);
@@ -396,6 +399,7 @@ static void test_messages() {
       mpmc::shm::message released;
       released = std::move(b); /* released's destructor frees the slot */
     }
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(!b.valid());
     CHECK_STATUS(ch.try_send("y", 1), mpmc::shm::status::ok);
 
@@ -518,6 +522,7 @@ static void test_channel_move() {
     CHECK_STATUS(a.try_send("a", 1), mpmc::shm::status::ok);
 
     mpmc::shm::channel moved(std::move(a));
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(a.capacity() == 0);
     CHECK(a.slot_size() == 0);
     CHECK(a.generation() == mpmc::shm::nonce{});
@@ -526,6 +531,7 @@ static void test_channel_move() {
 
     auto b = mpmc::shm::channel::connect(name_b, make_config(2, 8));
     b = std::move(moved);
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(moved.capacity() == 0);
     CHECK(b.capacity() == 4);
 

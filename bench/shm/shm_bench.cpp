@@ -123,7 +123,10 @@ struct run_result {
 
 /* ------------------------------------------------------------------ */
 
-void die(const char *format, ...) {
+/* The format attribute both documents the contract and lets the compiler
+ * check every call site; it also exempts the va_list forward below from
+ * -Wformat-nonliteral, which cannot see through a wrapper. */
+__attribute__((format(printf, 1, 2))) void die(const char *format, ...) {
   va_list args;
   va_start(args, format);
   std::fprintf(stderr, "shm_bench: ");

@@ -359,6 +359,7 @@ static void test_invalid_channel_and_connection() {
                shm::status::invalid);
 
   fluent::channel moved(std::move(attached));
+  // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
   CHECK(!attached.valid());
   CHECK(attached.capacity() == 0);
   CHECK(moved.valid());
@@ -1560,6 +1561,7 @@ static void test_pin_retain_release() {
           }
 
           /* After the transfer the borrow is invalid and reads fail. */
+          // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
           CHECK(borrow.size() == 0);
           bool hash_threw = false;
           try {
@@ -1582,6 +1584,7 @@ static void test_pin_retain_release() {
 
           bool threw = false;
           try {
+            // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
             (void)borrow.at(0);
           } catch (const std::logic_error &) {
             threw = true;
@@ -1610,6 +1613,7 @@ static void test_pin_retain_release() {
     std::optional<fluent::pinned_borrow> moved(std::move(held));
     CHECK(moved.has_value());
     CHECK(moved->valid());
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(!held->valid());
     CHECK(ch.outstanding() == 1);
     CHECK_STATUS(held->release(), shm::status::invalid);

@@ -1745,6 +1745,10 @@ public:
   [[nodiscard]] recipe stop_when(std::function<bool()> predicate) const {
     recipe next(*this);
     next.plan_.stop_when = std::move(predicate);
+    /* `next` is returned by value: the defaulted move constructor transfers
+     * plan_ (including the std::function), so no address of `next` escapes.
+     * LLVM 23's analyzer reports this as a stack escape. */
+    // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape): value return
     return next;
   }
 

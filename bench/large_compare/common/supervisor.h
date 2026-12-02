@@ -499,8 +499,11 @@ public:
   bool exited(int index) const { return reaped[index]; }
 
   bool exit_ok(int index) const {
-    return reaped[index] && WIFEXITED(status[index]) &&
-           WEXITSTATUS(status[index]) == 0;
+    /* The Darwin WIFEXITED/WEXITSTATUS macros cast their argument to int*
+     * (for historical union-wait compatibility), which would otherwise drop
+     * this member function's const qualification.  Test a mutable copy. */
+    int raw = status[index];
+    return reaped[index] && WIFEXITED(raw) && WEXITSTATUS(raw) == 0;
   }
 
   bool all_reaped() const {

@@ -1227,11 +1227,11 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
       return MPMC_SHM_IO;
     }
 #if defined(__APPLE__)
-    const char *format = "%s/Library/Application Support/mpmc";
+    int n = snprintf(info->dir_path, sizeof(info->dir_path),
+                     "%s/Library/Application Support/mpmc", home);
 #else
-    const char *format = "%s/.mpmc";
+    int n = snprintf(info->dir_path, sizeof(info->dir_path), "%s/.mpmc", home);
 #endif
-    int n = snprintf(info->dir_path, sizeof(info->dir_path), format, home);
     if (n < 0 || (size_t)n >= sizeof(info->dir_path)) {
       return MPMC_SHM_IO;
     }
@@ -1334,8 +1334,12 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
 static mpmc_shm_status mpmc_shm_build_names(const char *name,
                                             const mpmc_shm_anchor_info *info,
                                             mpmc_shm_names *names) {
-  uid_t uid = geteuid();
-  if ((uint64_t)uid > UINT32_MAX) {
+  /* Encode the effective uid in the 32-bit name material.  A local uint64_t
+   * keeps the check meaningful where uid_t is wider; the direct cast
+   * comparison is always false (and -Wtype-limits rejects it) where uid_t is
+   * 32-bit. */
+  const uint64_t uid = (uint64_t)geteuid();
+  if (uid > UINT32_MAX) {
     return MPMC_SHM_UNSUPPORTED;
   }
   uint8_t discriminator[160];
@@ -1347,7 +1351,7 @@ static mpmc_shm_status mpmc_shm_build_names(const char *name,
 
   names->public_hash = mpmc_shm_public_name_hash(name);
   uint64_t h = mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)uid);
+  h = mpmc_shm_fnv_u64(h, uid);
   h = mpmc_shm_fnv_bytes(h, info->anchor_path, strlen(info->anchor_path));
   h = mpmc_shm_fnv_bytes(h, discriminator, discriminator_len);
   names->scope_hash = h;
@@ -1519,7 +1523,7 @@ static int mpmc_shm_create_exclusive(const char *name) {
 
 static int mpmc_shm_prefix_valid(const mpmc_shm_prefix *prefix,
                                  uint64_t st_size) {
-  if (__atomic_load_n((uint64_t *)&prefix->magic, __ATOMIC_ACQUIRE) !=
+  if (__atomic_load_n(&prefix->magic, __ATOMIC_ACQUIRE) !=
       MPMC_SHM_PREFIX_MAGIC) {
     return 0;
   }
@@ -2138,8 +2142,7 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
-  uint64_t header_magic =
-      __atomic_load_n((uint64_t *)&header->magic, __ATOMIC_ACQUIRE);
+  uint64_t header_magic = __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE);
   if (header_magic == 0) {
     /* A holder exists but the ready word is not published.  This should not
      * happen under the protocol; report a retryable busy state rather than
@@ -2170,7 +2173,7 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
-  if (__atomic_load_n((uint64_t *)&header->removed, __ATOMIC_ACQUIRE) != 0) {
+  if (__atomic_load_n(&header->removed, __ATOMIC_ACQUIRE) != 0) {
     status = MPMC_SHM_BUSY;
     goto done;
   }
@@ -2486,8 +2489,7 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
                                                    channel->live_nonce);
       int header_ok =
           prefix_ok &&
-          __atomic_load_n((uint64_t *)&header->magic, __ATOMIC_ACQUIRE) ==
-              MPMC_SHM_MAGIC &&
+          __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE) == MPMC_SHM_MAGIC &&
           mpmc_shm_header_prefix_matches(header, prefix) &&
           memcmp(header->generation, channel->generation, 16) == 0 &&
           memcmp(header->anchor_nonce, channel->anchor_nonce, 16) == 0 &&
@@ -2518,8 +2520,8 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
                                                    channel->live_nonce) &&
                   memcmp(now_prefix->generation, channel->generation, 16) ==
                       0 &&
-                  __atomic_load_n((uint64_t *)&now_header->magic,
-                                  __ATOMIC_ACQUIRE) == MPMC_SHM_MAGIC &&
+                  __atomic_load_n(&now_header->magic, __ATOMIC_ACQUIRE) ==
+                      MPMC_SHM_MAGIC &&
                   mpmc_shm_header_prefix_matches(now_header, now_prefix) &&
                   memcmp(now_header->generation, channel->generation, 16) ==
                       0 &&
@@ -2636,9 +2638,10 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
     goto done;
   }
   const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
-  const mpmc_shm_header *header =
-      (const mpmc_shm_header *)((const uint8_t *)header_map +
-                                MPMC_SHM_HEADER_OFFSET);
+  /* The mapped header is writable even though most of this function only
+   * validates it; `removed` is set below before the object is unlinked. */
+  mpmc_shm_header *header =
+      (mpmc_shm_header *)((uint8_t *)header_map + MPMC_SHM_HEADER_OFFSET);
   mpmc_shm_live_record record;
 
   if (!mpmc_shm_prefix_valid(prefix, size)) {
@@ -2668,8 +2671,7 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
     goto done;
   }
 
-  uint64_t header_magic =
-      __atomic_load_n((uint64_t *)&header->magic, __ATOMIC_ACQUIRE);
+  uint64_t header_magic = __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE);
   int ready_compatible = 0;
   int version_incompatible = 0;
   if (header_magic == MPMC_SHM_MAGIC) {

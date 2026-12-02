@@ -49,6 +49,7 @@ int main() {
     CHECK(moved.pop(out));
     CHECK(out == 42);
   }
+  // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
   CHECK(!q.push(1));
   {
     std::uint64_t out = 0;
@@ -64,8 +65,12 @@ int main() {
     std::uint64_t out = 0;
     CHECK(a.pop(out));
     CHECK(out == 22);
+    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
     CHECK(!b.push(33)); // moved-from
-    a = std::move(a);   // self-move must leave a usable
+    /* Move through an alias so the deliberate self-move is not mistaken for a
+     * typo by -Wself-move. */
+    mpmc::queue &self = a;
+    a = std::move(self); // self-move must leave a usable
     CHECK(a.push(44));
     CHECK(a.pop(out));
     CHECK(out == 44);

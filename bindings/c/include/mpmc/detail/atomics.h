@@ -231,12 +231,15 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 /* ------------------------------------------------------------------------- */
 
 static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
-  return __atomic_load_n((uint64_t *)p, order);
+  /* Both builtins take a const-qualified source pointer: GCC declares them
+   * as `const volatile void *` arguments, and Clang's builtin prototype
+   * accepts the same.  No cast is needed. */
+  return __atomic_load_n(p, order);
 }
 
 static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
   mpmc_cell value;
-  __atomic_load((mpmc_cell *)p, &value, order);
+  __atomic_load(p, &value, order);
   return value;
 }
 

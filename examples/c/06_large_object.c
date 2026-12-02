@@ -9,9 +9,11 @@
 // place and the consumer verifies it and discards it, so the working set is
 // bounded by the channel mapping.
 //
-// Usage:
-//   bazel run -c opt //examples/c:06_large_object -- \
-//     --bytes 64M --chunk 4M --slots 8 --kind records
+/*
+ * Usage:
+ *   bazel run -c opt //examples/c:06_large_object -- \
+ *     --bytes 64M --chunk 4M --slots 8 --kind records
+ */
 //
 // The default is deliberately small for CI. Pass 4G or 8G explicitly for a
 // production-sized transfer. See examples/large_object/README.md.
@@ -65,7 +67,8 @@ static uint64_t monotonic_ms(void) {
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-static void set_error(run *r, const char *format, ...) {
+__attribute__((format(printf, 2, 3))) static void
+set_error(run *r, const char *format, ...) {
   if (atomic_exchange(&r->failed, 1) != 0) {
     return;
   }

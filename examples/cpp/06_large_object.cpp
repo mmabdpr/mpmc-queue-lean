@@ -4,9 +4,11 @@
 // Scenario: stream a 4 GiB or 8 GiB logical object through a dedicated
 // shared-memory channel without materializing the object.
 //
-// Usage:
-//   bazel run -c opt //examples/cpp:06_large_object -- \
-//     --bytes 64M --chunk 4M --slots 8 --kind document
+/*
+ * Usage:
+ *   bazel run -c opt //examples/cpp:06_large_object -- \
+ *     --bytes 64M --chunk 4M --slots 8 --kind document
+ */
 //
 // The default is small for CI; pass 4G or 8G for a production-sized run.
 // The wire format is documented in examples/large_object/README.md.

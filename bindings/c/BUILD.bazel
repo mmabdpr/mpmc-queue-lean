@@ -6,6 +6,11 @@ load(":copts.bzl", "COPTS", "LINKOPTS", "LSE_COPTS")
 
 package(default_visibility = ["//visibility:public"])
 
+config_setting(
+    name = "strict_warnings",
+    values = {"define": "mpmc_strict_warnings=1"},
+)
+
 _SRCS = [
     "src/mpmc.c",
     "src/mpmc_shm.c",
