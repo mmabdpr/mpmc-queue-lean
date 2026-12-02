@@ -72,6 +72,30 @@ The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
 disables were removed; remaining suppressions must be local and justified.
 
+The Rust job runs `cargo fmt` and Clippy for `bindings/rust`, the
+`examples/rust` manifest, and both comparator crates:
+`bench/comparators/iceoryx2` (standalone comparator) and
+`bench/large_compare/iceoryx2` (large-object comparator adapter). The binding
+crate and the comparator crates also run Cargo tests; the examples run as
+Bazel tests. The comparator crates pin `iceoryx2` 0.10.1, which requires Rust
+1.89, so their commands run on the stable lane only. The examples manifest
+declares 1.74 and Bazel builds it with the pinned 1.74 toolchain.
+
+```sh
+cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
+cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \
+  -- -D warnings
+cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml -- --check
+cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+  --all-targets --locked -- -D warnings
+cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+  --all-targets --locked
+```
+
+The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
+`bench/csharp/Mpmc.Lean.Benchmarks.csproj`, so the existing C# build and
+`dotnet format` commands cover the benchmark project.
+
 ## Coverage
 
 The C/C++ static-analysis matrix runs on hosted Linux x86_64 and native Linux
@@ -106,9 +130,10 @@ pinned exactly.
 
 Compatibility lanes intentionally follow a moving major or feature band: Node
 24 in Actions, the Ubuntu 24.04 apt patch revisions of `clang-18`,
-`clang-tidy-18`, GCC, and `python3-venv`, the Rust `stable` matrix lane, and the
-.NET `11.0.x` feature band. They detect regressions against current upstream
-releases and are not reproducible tool hashes.
+`clang-tidy-18`, GCC, and `python3-venv`, the Rust `stable` matrix lane (the
+comparator crates need it because `iceoryx2` 0.10.1 requires Rust 1.89), and
+the .NET `11.0.x` feature band. They detect regressions against current
+upstream releases and are not reproducible tool hashes.
 
 ## Deferred checks
 
@@ -120,12 +145,6 @@ These checks are deliberately not quality gates:
 - Online external-link checking; Lychee runs offline against tracked Markdown.
 - Lean formatting and Markdown formatting; Markdown linting is structural and
   does not reformat prose.
-- Rust examples and the Bazel-only comparator boundary: the Rust job builds
-  the examples on its stable lanes and runs Clippy only for the Cargo crate and
-  the iceoryx2 adapter. Bazel-built targets, including the C++ comparator, are
-  outside Clippy.
-- C# `dotnet format` remains in the existing `C# static checks` job; this
-  workflow does not run it.
 
 ## Documented exceptions
 

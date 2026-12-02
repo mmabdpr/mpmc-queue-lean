@@ -377,7 +377,7 @@ jobs:
   rust:
     name: Rust ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -453,6 +453,23 @@ jobs:
           cargo clippy --release --locked \
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- -D warnings -D clippy::undocumented_unsafe_blocks
+
+      # Comparator crates pin iceoryx2 0.10.1, which requires Rust 1.89, so
+      # this step runs on stable only.  The examples manifest declares 1.74 and
+      # Bazel's pinned 1.74 toolchain already builds it; Clippy runs on stable.
+      - name: Rust examples and comparator quality
+        if: matrix.name == 'Linux x86_64 stable'
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
+          cargo clippy --manifest-path examples/rust/Cargo.toml \
+            --all-targets --locked -- -D warnings
+          cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+            -- --check
+          cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+            --all-targets --locked -- -D warnings
+          cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+            --all-targets --locked
 
       - name: Staged crate
         if: matrix.name == 'Linux arm64 stable'

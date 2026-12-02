@@ -35,6 +35,14 @@ cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo
 cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
 cargo clippy --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
   -- -D warnings -D clippy::undocumented_unsafe_blocks
+cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
+cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \
+  -- -D warnings
+cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml -- --check
+cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+  --all-targets --locked -- -D warnings
+cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+  --all-targets --locked
 tools/package_rust.sh
 tools/test_csharp.sh
 tools/verify_cbmc.sh
@@ -60,9 +68,11 @@ bazel-bin/bench/large_compare/large_compare run \
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
   The macOS job adds the two-process iceoryx2 odd-tail smoke above.
-- The C# check builds with the SDK's recommended analyzers and IDE0005, runs
-  the NUnit suite, formatting, and the scoped-span negative fixture.
-  `tools/package_smoke.sh` checks the production package separately.
+- The C# check builds `bindings/csharp/Mpmc.Lean.slnx`, which includes
+  `bench/csharp/Mpmc.Lean.Benchmarks.csproj`, with the SDK's recommended
+  analyzers and IDE0005. It runs the NUnit suite, `dotnet format`, and the
+  scoped-span negative fixture. `tools/package_smoke.sh` checks the production
+  package separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C
   translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
 - Lean sources must contain no `sorry` or `admit`, and no new `axiom`
@@ -70,7 +80,10 @@ bazel-bin/bench/large_compare/large_compare run \
   `Classical.choice`.
 - The Rust crate supports 1.74+ on Linux x86-64 (GCC or Clang), Linux arm64
   (Clang 18), and macOS (Apple Clang). Bazel builds Rust with 1.74; Cargo
-  covers the crate's MSRV and packaging.
+  covers the crate's MSRV and packaging. The `examples/rust` manifest also
+  declares 1.74 and Bazel builds it with that toolchain. Both comparator
+  crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so their Cargo
+  checks run only on the stable lane.
 
 ## Branches and reviews
 
