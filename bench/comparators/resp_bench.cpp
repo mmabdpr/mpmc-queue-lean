@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <limits>
 #include <signal.h>
 #include <string>
 #include <fcntl.h>
@@ -245,6 +246,19 @@ public:
     return true;
   }
 
+  /* Consume and discard `length` payload bytes without allocating. */
+  bool discard_exact(std::size_t length) {
+    std::uint8_t scratch[4096];
+    while (length != 0) {
+      const std::size_t take = std::min(length, sizeof(scratch));
+      if (!read_exact(scratch, take)) {
+        return false;
+      }
+      length -= take;
+    }
+    return true;
+  }
+
   /* Reads one reply.  Bulk payloads go to `bulk`; integers to `integer`.
    * `kind` receives the RESP type byte.  Nested arrays are not needed by
    * this benchmark (BRPOP returns a flat key/value pair). */
@@ -274,7 +288,7 @@ public:
         if (length != 0 && !read_exact(bulk->data(), bulk->size())) {
           return false;
         }
-      } else if (!read_exact(nullptr, 0)) {
+      } else if (!discard_exact(static_cast<std::size_t>(length))) {
         return false;
       }
       char crlf[2];
@@ -803,16 +817,18 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
     }
     consumer_file_header header;
     if (std::fread(&header, sizeof(header), 1, file) != 1 ||
-        header.magic != kConsumerFileMagic) {
+        std::ferror(file) != 0 || header.magic != kConsumerFileMagic) {
       std::fclose(file);
       result.ok = false;
       result.error = "bad consumer header";
       break;
     }
     std::vector<u64> counts(opts.producers, 0);
-    if (opts.producers != 0 &&
-        std::fread(counts.data(), sizeof(u64), counts.size(), file) !=
-            counts.size()) {
+    const std::size_t count_items =
+        counts.empty()
+            ? 0
+            : std::fread(counts.data(), sizeof(u64), counts.size(), file);
+    if (count_items != counts.size() || std::ferror(file) != 0) {
       std::fclose(file);
       result.ok = false;
       result.error = "truncated counts";
@@ -820,6 +836,9 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
     }
     if (!combined.empty()) {
       std::vector<std::uint8_t> local(combined.size(), 0);
+      /* Header and counts reads are checked above; a valid record always
+       * carries this fixed-size bitmap. */
+      // NOLINTNEXTLINE(clang-analyzer-unix.Stream): fixed record layout.
       if (std::fread(local.data(), 1, local.size(), file) != local.size()) {
         std::fclose(file);
         result.ok = false;
@@ -902,6 +921,12 @@ run_result run_once(const std::string &self, const options &opts,
                     std::uint32_t rep, bool warmup) {
   run_result result;
   result.warmup = warmup;
+  /* Parse rejects these; keep the division and producer loop safe if a future
+   * caller constructs options directly. */
+  if (opts.producers == 0 || opts.consumers == 0 || opts.batch == 0) {
+    result.error = "invalid worker geometry";
+    return result;
+  }
   const u64 total = static_cast<u64>(opts.producers) * opts.per_producer;
   result.messages = total;
 
@@ -913,7 +938,7 @@ run_result run_once(const std::string &self, const options &opts,
   }
 
   std::vector<child_handle> children;
-  children.reserve(opts.producers + opts.consumers);
+  children.reserve(static_cast<std::size_t>(opts.producers) + opts.consumers);
   for (std::uint32_t p = 0; p < opts.producers; ++p) {
     children.push_back(spawn_worker(
         self,
@@ -1003,6 +1028,15 @@ options parse(int argc, char **argv, bool *orchestrator) {
       }
       return parsed;
     };
+    /* Options that feed 32-bit counters must round-trip through uint32_t;
+     * reject an oversized value before narrowing it. */
+    const auto number32 = [&]() {
+      const u64 parsed = number();
+      if (parsed > std::numeric_limits<std::uint32_t>::max()) {
+        die("%s exceeds the 32-bit option range", argument.c_str());
+      }
+      return parsed;
+    };
     if (argument == "--worker") {
       opts.worker = value;
       *orchestrator = false;
@@ -1015,25 +1049,28 @@ options parse(int argc, char **argv, bool *orchestrator) {
     } else if (argument == "--payload") {
       opts.payload = number();
     } else if (argument == "--count" || argument == "--messages") {
-      opts.count = number();
+      opts.count = number32();
     } else if (argument == "--quota") {
+      /* 64-bit: an orchestrator-computed share of a large run must fit even
+       * when producers * count exceeds uint32_t.  Zero is a valid idle
+       * consumer. */
       opts.quota = number();
     } else if (argument == "--window") {
-      opts.window = number();
+      opts.window = number32();
     } else if (argument == "--batch") {
-      opts.batch = number();
+      opts.batch = number32();
     } else if (argument == "--producers") {
-      opts.producers = static_cast<std::uint32_t>(number());
+      opts.producers = static_cast<std::uint32_t>(number32());
     } else if (argument == "--consumers") {
-      opts.consumers = static_cast<std::uint32_t>(number());
+      opts.consumers = static_cast<std::uint32_t>(number32());
     } else if (argument == "--reps") {
-      opts.reps = static_cast<std::uint32_t>(number());
+      opts.reps = static_cast<std::uint32_t>(number32());
     } else if (argument == "--warmup") {
-      opts.warmup = static_cast<std::uint32_t>(number());
+      opts.warmup = static_cast<std::uint32_t>(number32());
     } else if (argument == "--verify") {
       opts.verify = value;
     } else if (argument == "--index") {
-      opts.index = static_cast<std::uint32_t>(number());
+      opts.index = static_cast<std::uint32_t>(number32());
     } else if (argument == "--work-dir") {
       opts.work_dir = value;
     } else if (argument == "--json") {
@@ -1043,7 +1080,7 @@ options parse(int argc, char **argv, bool *orchestrator) {
     } else if (argument == "--bitmap") {
       opts.bitmap = value;
     } else if (argument == "--per-producer") {
-      opts.per_producer = number();
+      opts.per_producer = number32();
     } else if (argument == "--server-version") {
       opts.server_version = value;
     } else if (argument == "--help" || argument == "-h") {
@@ -1054,6 +1091,25 @@ options parse(int argc, char **argv, bool *orchestrator) {
     } else {
       die("unknown argument %s", argument.c_str());
     }
+  }
+  /* `--count 0` selects the default payload-sized count when orchestrating,
+   * and `--quota 0` is a valid idle consumer when there are more consumers
+   * than messages.  `--warmup 0` is valid.  Every other zero would stall or
+   * divide by zero below, so reject it before any worker starts. */
+  if (opts.producers == 0) {
+    die("--producers must be at least 1");
+  }
+  if (opts.consumers == 0) {
+    die("--consumers must be at least 1");
+  }
+  if (opts.batch == 0) {
+    die("--batch must be at least 1");
+  }
+  if (opts.window == 0) {
+    die("--window must be at least 1");
+  }
+  if (opts.reps == 0) {
+    die("--reps must be at least 1");
   }
   return opts;
 }

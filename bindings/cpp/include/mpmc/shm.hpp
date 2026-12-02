@@ -169,7 +169,9 @@ struct live_count {
 
 inline live_count *live_count_new() { return new live_count(); }
 
-inline void live_count_delete(live_count *count) noexcept { delete count; }
+inline void live_count_delete(const live_count *const count) noexcept {
+  delete count;
+}
 
 inline void live_count_acquire(live_count *count) noexcept {
   if (count != nullptr) {
@@ -186,7 +188,7 @@ inline void live_count_release(live_count *count) noexcept {
 inline void live_count_check_closed(const live_count *count) noexcept {
   if (count != nullptr &&
       count->outstanding.load(std::memory_order_relaxed) != 0) {
-    std::fputs("mpmc::shm: channel closed with a live message\n", stderr);
+    (void)std::fputs("mpmc::shm: channel closed with a live message\n", stderr);
     std::abort();
   }
 }
@@ -423,7 +425,7 @@ public:
   }
 
   nonce generation() const noexcept {
-    mpmc_shm_nonce n = mpmc_shm_generation(handle_);
+    const mpmc_shm_nonce n = mpmc_shm_generation(handle_);
     return nonce{n.lo, n.hi};
   }
 
@@ -459,7 +461,7 @@ public:
     void *buffer = nullptr;
     std::uint64_t capacity = 0;
     mpmc_shm_ticket ticket{};
-    status reserved =
+    const status reserved =
         to_status(mpmc_shm_try_reserve(handle, &buffer, &capacity, &ticket));
     if (reserved != status::ok) {
       return reserved;
@@ -480,7 +482,7 @@ public:
           "mpmc::shm::send_with: message exceeds slot capacity");
     }
 
-    mpmc_shm_status published = mpmc_shm_publish(handle, &ticket, len);
+    const mpmc_shm_status published = mpmc_shm_publish(handle, &ticket, len);
     if (published != MPMC_SHM_OK && ticket.owner != nullptr) {
       /* publish consumes the ticket except on an invalid/forked entry; make
        * sure a still-owned reservation is not leaked. */
@@ -499,7 +501,7 @@ public:
       return status::invalid;
     }
     mpmc_shm_message raw{};
-    status received = to_status(mpmc_shm_try_recv(handle_, &raw));
+    const status received = to_status(mpmc_shm_try_recv(handle_, &raw));
     if (received == status::ok) {
       out.adopt(raw, live_);
     }

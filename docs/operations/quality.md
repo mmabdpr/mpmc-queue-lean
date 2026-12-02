@@ -52,7 +52,7 @@ architecture-specific changes through that lane or a matching host.
 | CMake | gersemi | Safe formatting check |
 | JSON/XML | `tools/check_config.py` | Strict JSON, TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
-| C/C++ analysis | clang-tidy | Production root profile; test/benchmark/example/consumer child profile inherits it |
+| C/C++ analysis | clang-tidy | Production root profile including explicit public-header TUs; test/benchmark/example/consumer child profile inherits it |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
@@ -63,9 +63,19 @@ The clang-tidy root profile enables `clang-diagnostic` and every check in the
 clean enough to adopt. `WarningsAsErrors` is `*`, and the header filter covers
 first-party headers.
 
+The root profile keeps the whole `concurrency` family; the child profile
+removes only `concurrency-mt-unsafe` for single-threaded test `getenv` setup.
+The test-only anchor seam compiled into
+`bindings/c/src/mpmc_shm.c` under `MPMC_SHM_TESTING` carries a line-local
+`concurrency-mt-unsafe` NOLINT because tests fix that environment before any
+thread exists.
+
 Production translation units use the root `.clang-tidy`; the C public headers
-inherit it through `bindings/c/src/`. Test, benchmark, example, and
-installed-consumer translation units use
+inherit it through `bindings/c/src/`. The header-only C++ public wrappers
+`bindings/cpp/include/mpmc/shm.hpp` and `bindings/cpp/include/mpmc/shm_fluent.hpp`
+are analyzed as explicit root-profile header translation units by
+`tools/clang_tidy.py`, not through the child profile. Test, benchmark, example,
+and installed-consumer translation units use
 `tools/quality/clang-tidy-tests.yaml`, which sets `InheritParentConfig: true`
 so it starts from the root profile and relaxes only the deliberate fixture and
 CLI patterns. `tools/clang_tidy.py` selects the child profile for
@@ -191,12 +201,13 @@ those preprocessor paths are not checked. It also does not analyze
 and child configs are validated with the selected clang-tidy binary in CI; the
 profile is pinned to LLVM/clang-tidy 18, and a pin bump may introduce new
 checks that need review.
-`bindings/cpp` is header-only, so its public headers have no production
-translation unit; clang-tidy sees them through the C++ test, benchmark,
-example, and consumer translation units, which use the child profile. The C
-public headers are analyzed through the production C translation units under
+`bindings/cpp` is header-only: its public headers are analyzed directly as
+explicit root-profile header translation units (`-x c++-header`) instead of
+only through child-profile test, benchmark, and example translation units. The
+C public headers are analyzed through the production C translation units under
 the root profile. `tools/clang_tidy.py` covers Bazel compile actions plus
-explicit profiles for the installed consumers and comparison benchmarks. CBMC
+explicit profiles for the installed consumers, the standalone comparison
+benchmarks, the architecture-gated C test, and the public C++ headers. CBMC
 harnesses are checked by `tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's
 nondeterministic input model. The historical `bench/compare.cpp` requires an
 external reference checkout and is explicitly excluded. The C/C++ build matrix

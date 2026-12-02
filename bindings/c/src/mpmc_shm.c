@@ -1197,8 +1197,12 @@ static int mpmc_shm_open_anchor_dir(const char *dir_path) {
  * channel and never call setenv/unsetenv afterwards, so the single-threaded
  * read here does not race with a later lookup. */
 static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
+  /* Test-only seam; the environment is fixed before any channel or thread
+   * exists. */
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): startup-fixed test environment.
   const char *root = getenv("MPMC_SHM_TEST_ANCHOR_DIR");
   if (root == NULL || root[0] == '\0') {
+    /* NOLINTNEXTLINE(concurrency-mt-unsafe): same startup-fixed environment. */
     const char *tmp = getenv("TEST_TMPDIR");
     if (tmp == NULL || tmp[0] == '\0') {
       return 0;

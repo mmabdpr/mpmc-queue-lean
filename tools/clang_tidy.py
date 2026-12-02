@@ -55,6 +55,23 @@ EXPLICIT_PROFILES: dict[str, tuple[str, ...]] = {
         "-DMPMC_TEST_LSE_UNAVAILABLE=1",
         "-Ibindings/c/include",
     ),
+    # Header-only public C++ wrappers: no Bazel compile action carries them, so
+    # analyze each through an explicit header translation unit under the root
+    # production profile.
+    "bindings/cpp/include/mpmc/shm.hpp": (
+        "-x",
+        "c++-header",
+        "-std=c++17",
+        "-Ibindings/c/include",
+        "-Ibindings/cpp/include",
+    ),
+    "bindings/cpp/include/mpmc/shm_fluent.hpp": (
+        "-x",
+        "c++-header",
+        "-std=c++20",
+        "-Ibindings/c/include",
+        "-Ibindings/cpp/include",
+    ),
     "bench/comparators/nats_bench.cpp": (
         "-std=c++17",
         "-Ibindings/c/include",

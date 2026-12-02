@@ -34,6 +34,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <limits>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -668,15 +669,18 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
     }
     consumer_file_header header;
     if (std::fread(&header, sizeof(header), 1, file) != 1 ||
-        header.magic != kConsumerFileMagic) {
+        std::ferror(file) != 0 || header.magic != kConsumerFileMagic) {
       std::fclose(file);
       result.ok = false;
       result.error = "bad consumer header";
       break;
     }
     std::vector<u64> counts(opts.producers, 0);
-    if (std::fread(counts.data(), sizeof(u64), counts.size(), file) !=
-        counts.size()) {
+    const std::size_t count_items =
+        counts.empty()
+            ? 0
+            : std::fread(counts.data(), sizeof(u64), counts.size(), file);
+    if (count_items != counts.size() || std::ferror(file) != 0) {
       std::fclose(file);
       result.ok = false;
       result.error = "truncated counts";
@@ -684,6 +688,9 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
     }
     if (!combined.empty()) {
       std::vector<std::uint8_t> local(combined.size(), 0);
+      /* Header and counts reads are checked above; a valid record always
+       * carries this fixed-size bitmap. */
+      // NOLINTNEXTLINE(clang-analyzer-unix.Stream): fixed record layout.
       if (std::fread(local.data(), 1, local.size(), file) != local.size()) {
         std::fclose(file);
         result.ok = false;
@@ -761,6 +768,12 @@ struct run_result {
 run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
   run_result result;
   result.warmup = warmup;
+  /* Parse rejects these; keep the producer batch loop safe if a future caller
+   * constructs options directly. */
+  if (opts.producers == 0 || opts.consumers == 0 || opts.batch == 0) {
+    result.error = "invalid worker geometry";
+    return result;
+  }
   const u64 total = static_cast<u64>(opts.producers) * opts.per_producer;
   result.messages = total;
 
@@ -777,7 +790,8 @@ run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
   run_opts.state = state;
 
   std::vector<child_handle> children;
-  children.reserve(run_opts.producers + run_opts.consumers);
+  children.reserve(static_cast<std::size_t>(run_opts.producers) +
+                   run_opts.consumers);
   for (std::uint32_t p = 0; p < run_opts.producers; ++p) {
     children.push_back(spawn(run_opts, true, p, ""));
   }
@@ -850,6 +864,15 @@ options parse(int argc, char **argv, bool *orchestrator) {
       }
       return parsed;
     };
+    /* Options that feed 32-bit counters must round-trip through uint32_t;
+     * reject an oversized value before narrowing it. */
+    const auto number32 = [&]() {
+      const u64 parsed = number();
+      if (parsed > std::numeric_limits<std::uint32_t>::max()) {
+        die("%s exceeds the 32-bit option range", argument.c_str());
+      }
+      return parsed;
+    };
     if (argument == "--worker") {
       opts.worker = value;
       *orchestrator = false;
@@ -858,7 +881,11 @@ options parse(int argc, char **argv, bool *orchestrator) {
     } else if (argument == "--host") {
       opts.host = value;
     } else if (argument == "--port") {
-      opts.port = static_cast<int>(number());
+      const u64 parsed = number();
+      if (parsed == 0 || parsed > 65535) {
+        die("--port must be between 1 and 65535");
+      }
+      opts.port = static_cast<int>(parsed);
     } else if (argument == "--subject") {
       opts.subject = value;
     } else if (argument == "--queue") {
@@ -866,21 +893,22 @@ options parse(int argc, char **argv, bool *orchestrator) {
     } else if (argument == "--payload") {
       opts.payload = number();
     } else if (argument == "--count" || argument == "--messages") {
-      opts.count = number();
+      opts.count = number32();
     } else if (argument == "--quota") {
+      /* 64-bit: zero is a valid idle consumer and the value is not narrowed. */
       opts.quota = number();
     } else if (argument == "--window") {
-      opts.window = number();
+      opts.window = number32();
     } else if (argument == "--batch") {
-      opts.batch = number();
+      opts.batch = number32();
     } else if (argument == "--producers") {
-      opts.producers = static_cast<std::uint32_t>(number());
+      opts.producers = static_cast<std::uint32_t>(number32());
     } else if (argument == "--consumers") {
-      opts.consumers = static_cast<std::uint32_t>(number());
+      opts.consumers = static_cast<std::uint32_t>(number32());
     } else if (argument == "--reps") {
-      opts.reps = static_cast<std::uint32_t>(number());
+      opts.reps = static_cast<std::uint32_t>(number32());
     } else if (argument == "--warmup") {
-      opts.warmup = static_cast<std::uint32_t>(number());
+      opts.warmup = static_cast<std::uint32_t>(number32());
     } else if (argument == "--verify") {
       opts.verify = value;
     } else if (argument == "--work-dir") {
@@ -890,7 +918,7 @@ options parse(int argc, char **argv, bool *orchestrator) {
     } else if (argument == "--label") {
       opts.label = value;
     } else if (argument == "--per-producer") {
-      opts.per_producer = number();
+      opts.per_producer = number32();
     } else if (argument == "--server-version") {
       opts.server_version = value;
     } else if (argument == "--help" || argument == "-h") {
@@ -901,6 +929,24 @@ options parse(int argc, char **argv, bool *orchestrator) {
     } else {
       die("unknown argument %s", argument.c_str());
     }
+  }
+  /* `--count 0` selects the default count when orchestrating and
+   * `--warmup 0` is valid.  A zero producer, consumer, batch, window, or
+   * repetition count would stall or make the run meaningless. */
+  if (opts.producers == 0) {
+    die("--producers must be at least 1");
+  }
+  if (opts.consumers == 0) {
+    die("--consumers must be at least 1");
+  }
+  if (opts.batch == 0) {
+    die("--batch must be at least 1");
+  }
+  if (opts.window == 0) {
+    die("--window must be at least 1");
+  }
+  if (opts.reps == 0) {
+    die("--reps must be at least 1");
   }
   return opts;
 }

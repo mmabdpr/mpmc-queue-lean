@@ -17,8 +17,8 @@
 Before a development branch reaches `main`:
 
 1. The working tree is clean.
-2. The complete `.github/workflows/ci.yml`, `macos.yml`, and `quality.yml`
-   matrices are green on the branch head.
+2. The complete `.github/workflows/ci.yml`, `macos.yml`, `quality.yml`, and
+   `codeql.yml` matrices are green on the branch head.
 3. Review findings are addressed, with no unresolved blocker or should-fix.
 4. The branch contains no generated-file drift or temporary artifacts.
 5. The final tree is ready to be represented by one commit.

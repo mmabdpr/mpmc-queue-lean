@@ -35,6 +35,8 @@ Checks:
   - "-cert-dcl37-c"
   - "-cert-dcl51-cpp"
 
+  - "concurrency-*"
+
   - "misc-*"
   # Include policy is tracked by the Bazel graph, not this profile.
   - "-misc-include-cleaner"
