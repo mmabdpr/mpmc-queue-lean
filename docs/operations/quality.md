@@ -37,13 +37,15 @@ The two C/C++ scripts use the installed `clang-format` and `clang-tidy`; set
 | JSON/XML | `tools/check_config.py` | Strict JSON, TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
 | C/C++ analysis | clang-tidy | Focused analyzer/bugprone/performance profile |
-| C# | .NET analyzers | `11.0-recommended`, code style in build |
+| C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
 | Lean | Lake | Warnings as errors and built-in linters |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
 
 The C/C++ static-analysis job runs on Linux x86-64. Compiler, architecture,
 and macOS-only branches remain covered by the existing C/C++ matrix; clang-tidy
-does not prove concurrency or memory-ordering properties.
+does not prove concurrency or memory-ordering properties. The matrix passes
+`--define=mpmc_strict_warnings=1`, so repository builds treat the selected
+warnings as errors without exporting `-Werror` to downstream Bazel consumers.
 
 ## Documented exceptions
 

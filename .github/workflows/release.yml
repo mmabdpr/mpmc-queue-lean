@@ -94,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           deadline=$((SECONDS + 2700))
-          for workflow in ci.yml macos.yml; do
+          for workflow in ci.yml macos.yml quality.yml; do
             while true; do
               runs="$(gh run list \
                 --workflow="$workflow" \

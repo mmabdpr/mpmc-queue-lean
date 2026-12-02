@@ -182,6 +182,7 @@ jobs:
       - name: Build and test
         run: |
           bazel test -c opt ${{ matrix.config }} \
+            --define=mpmc_strict_warnings=1 \
             --test_env=CC="$CC" --test_env=CXX="$CXX" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \

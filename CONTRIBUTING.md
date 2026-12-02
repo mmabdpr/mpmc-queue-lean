@@ -6,8 +6,8 @@ may be distributed under those terms. See `LICENSE` and `NOTICE`.
 ## Checks
 
 ```sh
-bazel test -c opt //...
-bazel test -c opt //bench/large_compare/...
+bazel test -c opt --define=mpmc_strict_warnings=1 //...
+bazel test -c opt --define=mpmc_strict_warnings=1 //bench/large_compare/...
 lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace
 lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
 lake env lean -DwarningAsError=true scripts/CheckAxioms.lean
@@ -60,8 +60,9 @@ bazel-bin/bench/large_compare/large_compare run \
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
   The macOS job adds the two-process iceoryx2 odd-tail smoke above.
-- The C# check runs the NUnit suite, formatting, and the scoped-span negative
-  fixture. `tools/package_smoke.sh` checks the production package separately.
+- The C# check builds with the SDK's recommended analyzers and IDE0005, runs
+  the NUnit suite, formatting, and the scoped-span negative fixture.
+  `tools/package_smoke.sh` checks the production package separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C
   translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
 - Lean sources must contain no `sorry` or `admit`, and no new `axiom`
