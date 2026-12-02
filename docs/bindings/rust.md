@@ -230,12 +230,14 @@ calls C `release`, but `Drop` cannot return the status: a failed recycle leaks
 the slot for that generation and is not reported. `Message::release(self)`
 performs the same consuming release and returns `Result<(), ReleaseError>`;
 use it when a failed recycle must fail the caller, as the large-object example
-does on every chunk. `Message::requeue(self)` consumes the token and returns
-`Result<(), RequeueError>`; a failed requeue abandons the slot and is never
-retried as a release. A consumer that dies before requeue loses its message;
-this is not crash recovery. There is no `recv_with` callback; `to_vec()` is the
-copy-out option. A defensive bad descriptor returns `Corrupt` and leaks the
-popped slot.
+does on every chunk. `Message::requeue(self)` consumes the wrapper and returns
+`Result<(), RequeueError>`; it is never retried as a release. A definite slot
+leak is limited to accepted `Exhausted`/`Corrupt`; `Invalid`/`Forked` are
+rejected without consuming the native token, and `Other` leaves consumption
+unknown. A consumer that dies before requeue loses its message; this is not
+crash recovery. There is no `recv_with` callback; `to_vec()` is the copy-out
+option. A defensive bad descriptor returns `Corrupt` and leaks the popped
+slot.
 
 ## Lifetime and concurrency
 
