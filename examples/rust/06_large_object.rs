@@ -550,8 +550,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if (width > 1 && (total % width != 0 || chunk % width != 0))
         || chunk == 0
         || chunk > (1u64 << 30) - HEADER_BYTES
-        || slots < 2
-        || slots > (1u64 << 24)
+        || !(2..=(1u64 << 24)).contains(&slots)
         || !slots.is_power_of_two()
     {
         return Err("invalid geometry or object width".into());

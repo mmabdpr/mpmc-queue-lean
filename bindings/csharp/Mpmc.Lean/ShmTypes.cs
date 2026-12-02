@@ -74,7 +74,7 @@ public enum ShmStatus : int
     /// <summary>Peer trust was not declared as required.</summary>
     TrustNotDeclared = 11,
 
-    /// <summary>A lock acquisition timed out.</summary>
+    /// <summary>A native operation timed out, such as a lock acquisition.</summary>
     Timeout = 12,
 
     /// <summary>The channel is busy.</summary>

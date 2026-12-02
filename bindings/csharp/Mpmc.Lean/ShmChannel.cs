@@ -85,10 +85,11 @@ public sealed class ShmChannel : IDisposable
     {
         ThrowIfDisposed();
         _handle.AddRef();
-        if (Volatile.Read(ref _disposed) != 0)
+        bool disposed = Volatile.Read(ref _disposed) != 0;
+        if (disposed)
         {
             _handle.ReleaseRef();
-            ThrowIfDisposed();
+            ObjectDisposedException.ThrowIf(disposed, this);
         }
     }
 

@@ -1,10 +1,3 @@
-#![allow(
-    clippy::too_many_arguments,
-    clippy::manual_is_multiple_of,
-    clippy::manual_div_ceil,
-    clippy::chunks_exact_to_as_chunks
-)]
-
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 //
@@ -163,7 +156,7 @@ const CTL_VERSION_VALUE: u64 = 1;
 const ERROR_TEXT_BYTES: usize = 64;
 
 fn bitmap_words(chunk_count: u64) -> u64 {
-    (chunk_count + 63) / 64
+    chunk_count.div_ceil(64)
 }
 
 fn control_words(chunk_count: u64, window: u64) -> u64 {
@@ -248,8 +241,10 @@ impl Control {
     fn atom(&self, index: usize) -> &AtomicU64 {
         // SAFETY: `base` is the page-aligned `mmap` result for `bytes` bytes,
         // so `index` stays inside the mapping for every fixed control word
-        // and published-window slot used here.  All accesses to the mapping
-        // go through `AtomicU64`, so forming shared references does not
+        // and published-window slot used here.  Control words are accessed
+        // through `AtomicU64`; frame/error-text bytes are accessed outside
+        // this method by the single writer or after the release/acquire
+        // publication protocol, so forming this shared reference does not
         // create a mutable alias.
         unsafe { &*(self.base.add(index) as *const AtomicU64) }
     }
@@ -979,13 +974,10 @@ fn write_header(
     buf: &mut [u8],
     stream_id: u64,
     total: u64,
-    offset: u64,
-    payload: u64,
-    index: u32,
     count: u64,
     kind: u16,
     last: bool,
-    checksum: u64,
+    header: Header,
 ) {
     buf[..HEADER_BYTES].fill(0);
     put_u64(buf, 0, MAGIC);
@@ -993,13 +985,13 @@ fn write_header(
     put_u32(buf, 12, HEADER_BYTES as u32);
     put_u64(buf, 16, stream_id);
     put_u64(buf, 24, total);
-    put_u64(buf, 32, offset);
-    put_u32(buf, 40, payload as u32);
-    put_u32(buf, 44, index);
+    put_u64(buf, 32, header.offset);
+    put_u32(buf, 40, header.payload as u32);
+    put_u32(buf, 44, header.index);
     put_u32(buf, 48, count as u32);
     buf[52] = kind as u8;
     buf[54] = if last { FLAG_LAST as u8 } else { 0 };
-    put_u64(buf, 56, checksum);
+    put_u64(buf, 56, header.checksum);
 }
 
 fn decode_header(buf: &[u8], stream_id: u64, geo: &Geometry) -> Option<Header> {
@@ -1079,6 +1071,17 @@ struct SendMetrics {
     fill_ns: u64,
     hash_ns: u64,
     send_ns: u64,
+}
+
+struct SendRequest<'a> {
+    control: &'a Control,
+    config: &'a Config,
+    geo: &'a Geometry,
+    stream_id: u64,
+    index: u64,
+    hash: u64,
+    deadline_ns: u64,
+    checks: &'a mut u32,
 }
 
 impl Iceoryx {
@@ -1166,18 +1169,17 @@ impl Iceoryx {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn send_chunk(
-        &self,
-        control: &Control,
-        config: &Config,
-        geo: &Geometry,
-        stream_id: u64,
-        index: u64,
-        hash: u64,
-        deadline_ns: u64,
-        checks: &mut u32,
-    ) -> Result<SendMetrics, String> {
+    fn send_chunk(&self, request: SendRequest<'_>) -> Result<SendMetrics, String> {
+        let SendRequest {
+            control,
+            config,
+            geo,
+            stream_id,
+            index,
+            hash,
+            deadline_ns,
+            checks,
+        } = request;
         let publisher = self
             .publisher
             .as_ref()
@@ -1223,13 +1225,15 @@ impl Iceoryx {
                 &mut buffer[..HEADER_BYTES],
                 stream_id,
                 geo.total,
-                offset,
-                payload,
-                index as u32,
                 geo.count,
                 geo.kind,
                 index + 1 == geo.count,
-                checksum,
+                Header {
+                    offset,
+                    payload,
+                    index: index as u32,
+                    checksum,
+                },
             );
             control.store_published(index, hash_done);
             // SAFETY: every byte of the `framed`-byte loan was initialized
@@ -1341,16 +1345,24 @@ impl Iceoryx {
 
 /* ----------------------------- streams ---------------------------- */
 
-fn poll_acks(
-    transport: &Iceoryx,
-    control: &Control,
-    acked: &mut u64,
+struct AckState<'a> {
+    acked: &'a mut u64,
     sent: u64,
     blocking: bool,
-    deadline_ns: &mut u64,
+    deadline_ns: &'a mut u64,
     timeout_ms: u64,
-    checks: &mut u32,
-) -> Result<(), String> {
+    checks: &'a mut u32,
+}
+
+fn poll_acks(transport: &Iceoryx, control: &Control, state: AckState<'_>) -> Result<(), String> {
+    let AckState {
+        acked,
+        sent,
+        blocking,
+        deadline_ns,
+        timeout_ms,
+        checks,
+    } = state;
     loop {
         match transport.poll_ack()? {
             Some(count) => {
@@ -1403,24 +1415,26 @@ fn run_producer(
             poll_acks(
                 transport,
                 control,
-                &mut acked,
-                sent,
-                true,
-                &mut deadline,
-                config.deadline_ms,
-                &mut checks,
+                AckState {
+                    acked: &mut acked,
+                    sent,
+                    blocking: true,
+                    deadline_ns: &mut deadline,
+                    timeout_ms: config.deadline_ms,
+                    checks: &mut checks,
+                },
             )?;
         }
-        let metrics = transport.send_chunk(
+        let metrics = transport.send_chunk(SendRequest {
             control,
             config,
             geo,
             stream_id,
-            sent,
+            index: sent,
             hash,
-            deadline,
-            &mut checks,
-        )?;
+            deadline_ns: deadline,
+            checks: &mut checks,
+        })?;
         if metrics.delivered {
             hash = if config.track == "object" {
                 metrics.checksum
@@ -1438,24 +1452,28 @@ fn run_producer(
         poll_acks(
             transport,
             control,
-            &mut acked,
-            sent,
-            false,
-            &mut deadline,
-            config.deadline_ms,
-            &mut checks,
+            AckState {
+                acked: &mut acked,
+                sent,
+                blocking: false,
+                deadline_ns: &mut deadline,
+                timeout_ms: config.deadline_ms,
+                checks: &mut checks,
+            },
         )?;
     }
     while acked < geo.count {
         poll_acks(
             transport,
             control,
-            &mut acked,
-            sent,
-            true,
-            &mut deadline,
-            config.deadline_ms,
-            &mut checks,
+            AckState {
+                acked: &mut acked,
+                sent,
+                blocking: true,
+                deadline_ns: &mut deadline,
+                timeout_ms: config.deadline_ms,
+                checks: &mut checks,
+            },
         )?;
     }
     if measured {
