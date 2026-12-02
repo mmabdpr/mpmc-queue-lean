@@ -121,6 +121,44 @@ bool parse_u64(const char *text, u64 *out) {
   return true;
 }
 
+/* Framing bytes a producer reserves for each payload when it sizes its
+ * pipelined write buffer as `batch * (payload + kFrameOverhead)`. */
+constexpr u64 kFrameOverhead = 40;
+
+/* Multiplies two counts and reports whether the 64-bit product is
+ * representable. */
+bool checked_mul(u64 left, u64 right, u64 *product) {
+  if (left != 0 && right > std::numeric_limits<u64>::max() / left) {
+    return false;
+  }
+  *product = left * right;
+  return true;
+}
+
+/* Byte size of the verification bitmap covering `bits` sequences.  Returns
+ * false when the padded bit count or the byte count is not representable. */
+bool bitmap_bytes_for(u64 bits, std::size_t *bytes) {
+  if (bits > std::numeric_limits<u64>::max() - 7) {
+    return false;
+  }
+  const u64 wanted = (bits + 7) / 8;
+  if (wanted > std::numeric_limits<std::size_t>::max()) {
+    return false;
+  }
+  *bytes = static_cast<std::size_t>(wanted);
+  return true;
+}
+
+/* Rejects a batch whose pipelined write buffer cannot be addressed as a
+ * size_t byte count. */
+bool producer_buffer_fits(u64 batch, u64 payload) {
+  const u64 max_bytes = std::numeric_limits<std::size_t>::max();
+  if (payload > max_bytes - kFrameOverhead) {
+    return false;
+  }
+  return batch <= max_bytes / (payload + kFrameOverhead);
+}
+
 bool ensure_dir(const std::string &path) {
   return ::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST;
 }
@@ -395,7 +433,12 @@ int worker_producer(const options &opts) {
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
     std::string out;
-    out.reserve(static_cast<std::size_t>(batch) * (opts.payload + 40));
+    if (!producer_buffer_fits(batch, opts.payload)) {
+      std::fprintf(stderr, "nats producer: batch buffer overflows size_t\n");
+      return 2;
+    }
+    out.reserve(static_cast<std::size_t>(batch) *
+                (opts.payload + kFrameOverhead));
     for (u64 i = 0; i < batch; ++i) {
       if (opts.payload >= sizeof(mpmc_bench::message_header)) {
         if (opts.verify == "full") {
@@ -447,13 +490,20 @@ int worker_consumer(const options &opts) {
       !mpmc_bench::read_all(4, &go, 1)) {
     return 4;
   }
-  const u64 total_bits =
-      opts.payload == 0 ? 0
-                        : static_cast<u64>(opts.producers) * opts.per_producer;
-  std::vector<std::uint8_t> bitmap(
-      static_cast<std::size_t>((total_bits + 7) / 8), 0);
+  u64 total = 0;
+  if (!checked_mul(static_cast<u64>(opts.producers), opts.per_producer,
+                   &total)) {
+    std::fprintf(stderr, "nats consumer: message count overflows u64\n");
+    return 2;
+  }
+  const u64 total_bits = opts.payload == 0 ? 0 : total;
+  std::size_t bitmap_bytes = 0;
+  if (!bitmap_bytes_for(total_bits, &bitmap_bytes)) {
+    std::fprintf(stderr, "nats consumer: bitmap size overflows\n");
+    return 2;
+  }
+  std::vector<std::uint8_t> bitmap(bitmap_bytes, 0);
   std::vector<u64> counts(opts.producers, 0);
-  const u64 total = static_cast<u64>(opts.producers) * opts.per_producer;
   u64 received = 0;
   u64 duplicates = 0;
   u64 errors = 0;
@@ -656,11 +706,21 @@ struct aggregate {
 aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   aggregate result;
   result.ok = true;
-  const u64 total_bits =
-      opts.payload == 0 ? 0
-                        : static_cast<u64>(opts.producers) * opts.per_producer;
-  std::vector<std::uint8_t> combined(
-      static_cast<std::size_t>((total_bits + 7) / 8), 0);
+  u64 total = 0;
+  if (!checked_mul(static_cast<u64>(opts.producers), opts.per_producer,
+                   &total)) {
+    result.ok = false;
+    result.error = "message count overflows";
+    return result;
+  }
+  const u64 total_bits = opts.payload == 0 ? 0 : total;
+  std::size_t bitmap_bytes = 0;
+  if (!bitmap_bytes_for(total_bits, &bitmap_bytes)) {
+    result.ok = false;
+    result.error = "bitmap size overflows";
+    return result;
+  }
+  std::vector<std::uint8_t> combined(bitmap_bytes, 0);
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
     char path[1024];
@@ -718,7 +778,7 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   if (!result.ok) {
     return result;
   }
-  if (result.count != opts.per_producer * opts.producers) {
+  if (result.count != total) {
     result.ok = false;
     result.error = "consumer count mismatch";
     return result;
@@ -779,7 +839,12 @@ run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
     result.error = "invalid worker geometry";
     return result;
   }
-  const u64 total = static_cast<u64>(opts.producers) * opts.per_producer;
+  u64 total = 0;
+  if (!checked_mul(static_cast<u64>(opts.producers), opts.per_producer,
+                   &total)) {
+    result.error = "message count overflows";
+    return result;
+  }
   result.messages = total;
 
   /* Fresh shared counters for this repetition. */
@@ -899,14 +964,14 @@ options parse(int argc, char **argv, bool *orchestrator, bool *help) {
     } else if (argument == "--payload") {
       opts.payload = number();
     } else if (argument == "--count" || argument == "--messages") {
-      opts.count = number32();
+      opts.count = number();
     } else if (argument == "--quota") {
       /* 64-bit: zero is a valid idle consumer and the value is not narrowed. */
       opts.quota = number();
     } else if (argument == "--window") {
-      opts.window = number32();
+      opts.window = number();
     } else if (argument == "--batch") {
-      opts.batch = number32();
+      opts.batch = number();
     } else if (argument == "--producers") {
       opts.producers = static_cast<std::uint32_t>(number32());
     } else if (argument == "--consumers") {
@@ -924,7 +989,7 @@ options parse(int argc, char **argv, bool *orchestrator, bool *help) {
     } else if (argument == "--label") {
       opts.label = value;
     } else if (argument == "--per-producer") {
-      opts.per_producer = number32();
+      opts.per_producer = number();
     } else if (argument == "--server-version") {
       opts.server_version = value;
     } else if (argument == "--help" || argument == "-h") {
@@ -955,6 +1020,13 @@ options parse(int argc, char **argv, bool *orchestrator, bool *help) {
   }
   if (opts.reps == 0) {
     die("--reps must be at least 1");
+  }
+  /* 64-bit batch and payload are accepted, but a producer reserves
+   * batch * (payload + kFrameOverhead) bytes and that product must not wrap a
+   * size_t. */
+  if (!producer_buffer_fits(opts.batch, opts.payload)) {
+    die("--batch times (--payload + %llu) overflows size_t",
+        static_cast<unsigned long long>(kFrameOverhead));
   }
   return opts;
 }
