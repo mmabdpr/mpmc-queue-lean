@@ -81,6 +81,12 @@ void mpmc_shm_test_arm_shm_open_eexist(int on);
 /* Force the Linux prefix/remainder posix_fallocate calls to report ENOSPC. */
 void mpmc_shm_test_arm_fallocate_failure(int on);
 
+/* Force the data-queue publication horizon to zero for the next push.  The
+ * channel must not be used for normal traffic afterward; this exists only to
+ * exercise the accepted requeue EXHAUSTED path. */
+void mpmc_shm_test_exhaust_data_queue(mpmc_shm *channel);
+void mpmc_shm_test_restore_limits(mpmc_shm *channel);
+
 /* Expose the production layout arithmetic for the golden layout table. */
 typedef struct mpmc_shm_test_layout {
   uint64_t slots;

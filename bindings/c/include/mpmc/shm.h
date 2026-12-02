@@ -41,9 +41,11 @@
  * never use it again; its slot leaks for that generation.
  *
  * A reserved buffer is invalid after publish or cancel is accepted for its
- * ticket, or after close. A received data pointer is invalid after release is
- * accepted, or after close. A rejected disposition (for example INVALID) does
- * not consume the token or end the pointer lifetime. The token is consumed
+ * ticket, or after close. A received data pointer is invalid after release or
+ * requeue is accepted for its message, or after close; an accepted requeue
+ * ends the old pointer lifetime even though the payload bytes are reused. A
+ * rejected disposition (for example INVALID) does not consume the token or end
+ * the pointer lifetime. The token is consumed
  * even if recycling fails; a failed recycle leaks the slot for that
  * generation. Do not pass an output token that still owns a slot back to
  * reserve or receive; release it first. Closing unmaps the channel, so all
@@ -264,9 +266,10 @@ mpmc_shm_status mpmc_shm_cancel(mpmc_shm *channel, mpmc_shm_ticket *ticket);
 
 /*
  * Receive the next published message in publication order. On success, data
- * points at immutable bytes and len is the length; release the message exactly
- * once. On failure the message is not modified. After retirement, REMOVED is
- * not terminal; a final drain needs producer quiescence.
+ * points at immutable bytes and len is the length; release or requeue the
+ * message exactly once. On failure the message is not modified. After
+ * retirement, REMOVED is not terminal; a final drain needs publishers and
+ * requeuers to be quiescent.
  */
 mpmc_shm_status mpmc_shm_try_recv(mpmc_shm *channel, mpmc_shm_message *message);
 

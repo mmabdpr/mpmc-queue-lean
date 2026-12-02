@@ -142,6 +142,26 @@ public readonly record struct ShmReceiveResult(
 /// <summary>128-bit channel generation nonce.</summary>
 public readonly record struct ShmGeneration(UInt128 Value);
 
+/// <summary>
+/// The compiled 16-byte atomic backend selected after the native runtime CPU
+/// gate. This is an observation of the instruction sequence in use, not a
+/// proof of lock-freedom, wait-freedom, or liveness.
+/// </summary>
+public enum ShmAtomicBackend
+{
+    /// <summary>No shared-memory atomic backend is available.</summary>
+    Unavailable = 0,
+
+    /// <summary>x86-64 CMPXCHG16B.</summary>
+    X86_64Cmpxchg16B = 1,
+
+    /// <summary>arm64 large-system-extension CASPAL.</summary>
+    Arm64Lse = 2,
+
+    /// <summary>arm64 baseline LL/SC; functional and experimental under contention.</summary>
+    Arm64LlscExperimental = 3,
+}
+
 /// <summary>A shared-memory channel operation failed before it could proceed.</summary>
 public sealed class ShmException : Exception
 {
@@ -181,4 +201,13 @@ public sealed class ShmException : Exception
 
     /// <summary>True when the user action had already returned before the failure.</summary>
     public bool ActionInvoked { get; internal set; }
+
+    /// <summary>
+    /// The disposition attempted when a fluent declaration terminal failed
+    /// after invoking its action, or <c>null</c> before that point.
+    /// </summary>
+    public ShmDisposition? Disposition { get; internal set; }
+
+    /// <summary>Successful requeues completed before a fluent failure.</summary>
+    public long Requeues { get; internal set; }
 }

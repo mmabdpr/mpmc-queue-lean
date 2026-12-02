@@ -3376,6 +3376,23 @@ void mpmc_shm_test_arm_shm_open_eexist(int on) {
 void mpmc_shm_test_arm_fallocate_failure(int on) {
   mpmc_shm_test_fallocate_failure = on != 0;
 }
+
+void mpmc_shm_test_exhaust_data_queue(mpmc_shm *channel) {
+  if (mpmc_shm_handle_valid(channel)) {
+    channel->limit = 0;
+    channel->dataq->limit = 0;
+    channel->freeq->limit = 0;
+  }
+}
+
+void mpmc_shm_test_restore_limits(mpmc_shm *channel) {
+  if (mpmc_shm_handle_valid(channel)) {
+    const uint64_t limit = (UINT64_C(1) << 63) - channel->slots;
+    channel->limit = limit;
+    channel->dataq->limit = limit;
+    channel->freeq->limit = limit;
+  }
+}
 #endif /* MPMC_SHM_TESTING */
 
 #if defined(MPMC_SHM_TESTING)

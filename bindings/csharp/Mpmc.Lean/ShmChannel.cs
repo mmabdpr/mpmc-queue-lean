@@ -52,6 +52,28 @@ public sealed class ShmChannel : IDisposable
     /// <summary>Generation nonce captured at connect time.</summary>
     public ShmGeneration Generation { get; }
 
+    /// <summary>
+    /// The compiled 16-byte atomic backend selected for this process after the
+    /// native runtime CPU gate. This is an observation of the instruction
+    /// sequence in use, not a proof of lock-freedom, wait-freedom, or liveness.
+    /// </summary>
+    public static ShmAtomicBackend AtomicBackend
+    {
+        get
+        {
+            ShmNative.EnsureDispositionCompatible();
+            return NativeMethods.ShmAtomicBackendClass() switch
+            {
+                (int)ShmAtomicBackend.Unavailable => ShmAtomicBackend.Unavailable,
+                (int)ShmAtomicBackend.X86_64Cmpxchg16B => ShmAtomicBackend.X86_64Cmpxchg16B,
+                (int)ShmAtomicBackend.Arm64Lse => ShmAtomicBackend.Arm64Lse,
+                (int)ShmAtomicBackend.Arm64LlscExperimental => ShmAtomicBackend.Arm64LlscExperimental,
+                int value => throw new PlatformNotSupportedException(
+                    $"native shared-memory atomic backend is {value}"),
+            };
+        }
+    }
+
     internal nint Raw => _handle.Raw;
 
     internal void AcquireLease()
@@ -163,6 +185,37 @@ public sealed class ShmChannel : IDisposable
     {
         ArgumentNullException.ThrowIfNull(name);
         return RemoveOrRecover(name, recover: true);
+    }
+
+    /// <summary>
+    /// Marks or unlinks only the generation named by <paramref name="expected"/>.
+    /// A different generation returns <see cref="ShmStatus.Mismatch"/> and is
+    /// left untouched; a missing name is <see cref="ShmStatus.NotFound"/>.
+    /// </summary>
+    public static ShmStatus RemoveIfGeneration(string name, ShmGeneration expected)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        Span<byte> encoded = stackalloc byte[MaxNameBytes + 2];
+        if (!TryEncodeName(name, encoded, out _))
+        {
+            return ShmStatus.InvalidName;
+        }
+
+        ShmNative.EnsureDispositionCompatible();
+        var nonce = new ShmNonce
+        {
+            Lo = (ulong)expected.Value,
+            Hi = (ulong)(expected.Value >> 64),
+        };
+        int status;
+        unsafe
+        {
+            fixed (byte* pointer = encoded)
+            {
+                status = NativeMethods.ShmRemoveIfGeneration(pointer, nonce, out _);
+            }
+        }
+        return (ShmStatus)status;
     }
 
     /// <summary>
@@ -376,6 +429,108 @@ public sealed class ShmChannel : IDisposable
                 ShmReceiveStatus.Ok,
                 CleanupOutcome(releaseStatus),
                 (ShmStatus)releaseStatus);
+        }
+        finally
+        {
+            _handle.ReleaseRef();
+            GC.KeepAlive(_handle);
+        }
+    }
+
+    /// <summary>
+    /// Internal disposition path. One handle lease is held from the native
+    /// receive through the callback and the single native release or requeue,
+    /// so a callback that disposes the channel cannot close the mapping before
+    /// the disposition finishes.
+    /// </summary>
+    internal ShmDispositionResult TryReceiveDisposition<TState>(
+        TState state,
+        ShmDispositionReader<TState> reader)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ShmNative.EnsureDispositionCompatible();
+        AcquireLease();
+        try
+        {
+            int receiveStatus = NativeMethods.ShmTryRecv(_handle.Raw, out ShmMessage message);
+            if (receiveStatus != (int)ShmStatus.Ok)
+            {
+                ShmReceiveResult receive = ReceiveResult(receiveStatus);
+                return new ShmDispositionResult(
+                    receive.Status,
+                    ShmDisposition.Ack,
+                    receive.Cleanup,
+                    receive.CleanupStatus);
+            }
+
+            if (!MessageValid(message))
+            {
+                int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                if (cleanupStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
+                return new ShmDispositionResult(
+                    ShmReceiveStatus.Corrupt,
+                    ShmDisposition.Ack,
+                    CleanupOutcome(cleanupStatus),
+                    (ShmStatus)cleanupStatus);
+            }
+
+            ShmDisposition disposition;
+            try
+            {
+                unsafe
+                {
+                    disposition = reader(
+                        state,
+                        new ShmBorrow(new ReadOnlySpan<byte>((void*)message.Data, (int)message.Len)));
+                }
+            }
+            catch
+            {
+                int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                if (cleanupStatus != (int)ShmStatus.Ok)
+                {
+                    Interlocked.Increment(ref _recycleFailures);
+                }
+                throw;
+            }
+
+            // The callback has returned. The lease acquired before the pop is
+            // still held, so the disposition must use it directly and must not
+            // reacquire admission after a callback-triggered Dispose.
+            int status;
+            switch (disposition)
+            {
+                case ShmDisposition.Ack:
+                case ShmDisposition.AckAndStop:
+                    status = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                    break;
+
+                case ShmDisposition.Requeue:
+                    status = NativeMethods.ShmRequeue(_handle.Raw, ref message);
+                    break;
+
+                default:
+                    status = NativeMethods.ShmRelease(_handle.Raw, ref message);
+                    if (status != (int)ShmStatus.Ok)
+                    {
+                        Interlocked.Increment(ref _recycleFailures);
+                    }
+                    throw new InvalidOperationException(
+                        $"the disposition action returned an invalid value: {(int)disposition}");
+            }
+
+            if (status != (int)ShmStatus.Ok)
+            {
+                Interlocked.Increment(ref _recycleFailures);
+            }
+            return new ShmDispositionResult(
+                ShmReceiveStatus.Ok,
+                disposition,
+                CleanupOutcome(status),
+                (ShmStatus)status);
         }
         finally
         {
@@ -611,6 +766,13 @@ public sealed class ShmChannel : IDisposable
         };
     }
 }
+
+/// <summary>Internal receive outcome carrying the chosen native disposition.</summary>
+internal readonly record struct ShmDispositionResult(
+    ShmReceiveStatus Status,
+    ShmDisposition Disposition,
+    ShmCleanupOutcome Cleanup,
+    ShmStatus CleanupStatus);
 
 /// <summary>Writes a reservation and chooses whether to publish or cancel it.</summary>
 public delegate ShmWriteDecision ShmSpanWriter<TState>(

@@ -41,7 +41,7 @@ wraps the same C channel.
 | Lifecycle | `connect` creates or attaches one bidirectional handle; `remove` retires the name; `recover` handles the explicit pre-prefix recovery window. `remove` is safe in Rust and has shared-namespace side effects. |
 | Rust | `Config::new(...).trust_peers(Peers::SameUid)` makes trust visible at the call site; without opt-in `connect` returns `TrustNotDeclared`. `Channel` is `Send + Sync` and can be shared with `Arc`. |
 | Rust I/O | `try_send` copies once; `send_with` reserves, calls the writer, and publishes or cancels. `try_recv` maps `EMPTY` to `Ok(None)`, delivery to `Ok(Some(Message))`, and `Exhausted`, `Removed`, `Corrupt`, and `Forked` to errors. A move-only `Message` reads in place and releases on `Drop`. |
-| C | Config is versioned by `size`, with `MPMC_SHM_PEERS_SAME_UID` required. Copy `send`, or use `try_reserve` → `publish`/`cancel`; use `try_recv` → `release` for in-place receive. All statuses have `strerror` text. |
+| C | Config is versioned by `size`, with `MPMC_SHM_PEERS_SAME_UID` required. Copy `send`, or use `try_reserve` → `publish`/`cancel`; use `try_recv` → `release`/`requeue` for in-place receive. All statuses have `strerror` text. |
 | C++ | Move-only channel and message wrappers use the C ABI. `connect` throws; non-blocking calls return statuses, with `send_with` also able to throw. `try_recv(out)` returns `INVALID` without changing an already-owning `out`. |
 | Getters | `capacity()`, `slot_size()`, and `generation()` are informational; generation is a 128-bit nonce. No `free_slots_approx` or built-in `is_current`; an app-level `is_current` is a snapshot. |
 
@@ -306,6 +306,8 @@ observing the result; the free queue's order does not affect the data FIFO.
 | Receive corrupt descriptor | `D → L`; `CORRUPT`, no guessed recycle. |
 | Release `OK` | `M → F`; consumes the message. |
 | Release `FULL`/corrupt or `EXHAUSTED` | `M → L`; consumes the message and returns `CORRUPT` or `EXHAUSTED`. |
+| Requeue `OK` | `M → D` at the tail with the same payload and length; consumes the message. |
+| Requeue `FULL`/corrupt or `EXHAUSTED` | `M → L`; consumes the message and returns `CORRUPT` or `EXHAUSTED`; never falls back to release. |
 | Invalid/wrong-owner token | `INVALID`; no transition; legitimate token remains with caller. |
 | `Removed`/`Forked` at entry | No transition; caller owns/leaks any token. |
 | Drop fails to recycle | Leak silently; never panic. |
@@ -339,6 +341,24 @@ test-only parameters exercise tiny independent horizons, with
 Delivery is **at most once per published descriptor**, with no retry
 deduplication. A sender may not observe delivery; queue effect and caller
 observation are distinct.
+
+`requeue` is a cooperative, non-copying retry: the same descriptor becomes a
+new tail publication event, so the same logical message can be delivered more
+than once and external side effects may be duplicated. It is not a crash
+recovery mechanism. A consumer that dies before requeue loses its message and
+leaks the slot for that generation. A paused consumer is not reclaimed. There
+is no acknowledgement protocol and no exactly-once delivery.
+
+`remove_if_generation` adds a generation fence for cooperating supervisors. It
+checks the authenticated generation under the existing namespace lock and
+fails closed on an unready or incompatible object; a stale generation leaves a
+replacement untouched. It does not make lifecycle operations lock-free and does
+not defend against an external process replacing the name while the namespace
+lock is held.
+
+`mpmc_shm_atomic_backend_class()` reports the compiled atomic backend after the
+runtime CPU gate: x86-64 CX16, arm64 LSE, the experimental LL/SC path, or
+unavailable. It is an observation, not a lock-freedom proof.
 
 ## Trust, safety, and Rust soundness
 

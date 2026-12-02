@@ -27,22 +27,32 @@ or liveness theorem. The Clang non-LSE arm64 baseline is functional and
 experimental and does not claim lock-freedom under contention; its 16-byte
 LL/SC load writes back, so concurrent producers on one cell can invalidate each
 other's pending `stlxp`. See [non-LSE progress](../design/shared-memory-design.md#non-lse-progress).
+`mpmc_shm_atomic_backend_class()` reports which compiled backend the runtime
+CPU gate selected; it is an observation, not a progress theorem.
 
 ## Fluent consumers
 
 C++20, Rust, and C# provide additive fluent consumers over the same fixed-slot
 channel. A terminal reads a published message in place, applies destructive
 keep-if conditions, counts matches, and releases the slot before returning.
-The transport does not copy a payload. The C++ surface is pointer-free and
+The transport does not copy a payload. The disposition terminals may instead
+requeue the same token as a new tail publication event; this is a cooperative
+retry, not crash recovery or exactly-once. Cooperative deadlines and
+generation-fenced retirement are additive. The C++ surface is pointer-free and
 contract-based; C# and Rust enforce callback-scoped non-escape in safe code.
-C retains the trusted token API. See [the fluent design](../design/fluent-api.md).
+C retains the trusted token API. See [the fluent
+design](../design/fluent-api.md) and [cooperative
+disposition](../design/disposition.md).
 
 ## Not guaranteed
 
 - Cross-machine or network transport.
 - Variable-size messages or a general shared allocator.
 - Persistence across a gap with no live handle.
-- Exactly-once delivery, durability, or acknowledgements.
+- Exactly-once delivery, durability, acknowledgements, or crash recovery of a
+  dead consumer's loan.
+- Reclamation of a paused peer's slot; bounded capacity means a paused holder
+  can still pin capacity.
 - Protection against a malicious or protocol-breaking same-UID process.
 
 ## Trust contract
@@ -62,6 +72,7 @@ the guarantee and can cause wrong bytes, corruption, or `SIGBUS`.
 | Copy send | `send` | Copies once into a free slot. |
 | Zero-copy send | `try_reserve` → write → `publish` or `cancel` | The ticket is single-use. |
 | Zero-copy receive | `try_recv` → read → `release` | The message token is single-use. |
+| Zero-copy retry | `try_recv` → read → `requeue` | The same descriptor becomes a new tail publication event; no copy. |
 | Copy receive | receive into a destination, then release | The slot is returned before the call ends. |
 
 A wrong-owner or out-of-range token returns `INVALID`. A stale in-range token
@@ -77,6 +88,7 @@ binding pages.
 |---|---|
 | `connect` | Creates a channel or attaches to a compatible live one. |
 | `remove` | Retires the name. Existing handles keep their mapping; the last close or a later connect finishes cleanup. |
+| `remove_if_generation` | Retires only the authenticated generation; a stale supervisor gets `MISMATCH` and leaves a replacement untouched. |
 | `recover` | Handles a creator that died after writing its recovery witness but before committing the ownership prefix. It is not a retry loop. |
 | `fork` | Inherited handles and tokens are unusable in the child; operations report `FORKED` and leak any inherited reservation. |
 

@@ -21,6 +21,11 @@
   the current owner of a Writing slot may supply the bytes, and a Published
   payload is never written again until its slot is recycled.
 
+  A successful requeue appends a received message's descriptor to the
+  data-queue tail as a new publication event, without copying or rewriting
+  the payload.  FIFO is therefore by publication event: the same `(slot,
+  len)` pair may recur across separate publications of one slot.
+
   The model is sequentially consistent.  It abstracts the two kernel
   instances to their effect at the successful cell compare-exchange, exactly
   as the kernel model's `EventStep` does.  It does not model weak memory,
@@ -431,6 +436,16 @@ theorem freeq_length_lt_slots_of_message {slotSize dataLimit freeLimit : Nat}
   have hmsg : 0 < s.messages.length := List.length_pos_of_mem hm
   omega
 
+/-- A data queue with a live message has space for another descriptor: the
+Reading slot is not in the data queue. -/
+theorem dataq_length_lt_slots_of_message {slotSize dataLimit freeLimit : Nat}
+    {s : State Owner Payload slots} (h : Inv slotSize dataLimit freeLimit s)
+    {m : Message Owner slots} (hm : m ∈ s.messages) :
+    s.dataq.length < slots := by
+  have hcount := counts_partition h
+  have hmsg : 0 < s.messages.length := List.length_pos_of_mem hm
+  omega
+
 
 /-! ## Duplicate-free ids and live tickets -/
 
@@ -753,6 +768,7 @@ inductive Op where
   | publish
   | receive
   | release
+  | requeue
   | crash
   deriving Repr, DecidableEq
 
@@ -882,6 +898,47 @@ inductive Step (slotSize dataLimit freeLimit : Nat) :
           payload := pointUpdate s.payload d.slot none
           dataq := rest }
         .receive
+  | requeueOk (s : State Owner Payload slots) (o : Owner)
+      (m : Message Owner slots)
+      (hm : m ∈ s.messages) (howner : m.owner = o)
+      (hlen : m.len ≤ slotSize) (hlim : s.dataPushed < dataLimit) :
+      Step slotSize dataLimit freeLimit s
+        { s with
+          status := pointUpdate s.status m.slot .published
+          dataq := s.dataq ++ [⟨m.slot, m.len⟩]
+          messages := s.messages.filter (fun m' => m'.slot ≠ m.slot)
+          dataPushed := s.dataPushed + 1 }
+        .requeue
+  | requeueExhaustedLeaked (s : State Owner Payload slots) (o : Owner)
+      (m : Message Owner slots)
+      (hm : m ∈ s.messages) (howner : m.owner = o)
+      (hexh : dataLimit ≤ s.dataPushed) :
+      Step slotSize dataLimit freeLimit s
+        { s with
+          status := pointUpdate s.status m.slot .leaked
+          payload := pointUpdate s.payload m.slot none
+          messages := s.messages.filter (fun m' => m'.slot ≠ m.slot) }
+        .requeue
+  | requeueCorrupt (s : State Owner Payload slots) (o : Owner)
+      (m : Message Owner slots)
+      (hm : m ∈ s.messages) (howner : m.owner = o)
+      (hbad : slotSize < m.len) :
+      Step slotSize dataLimit freeLimit s
+        { s with
+          status := pointUpdate s.status m.slot .leaked
+          payload := pointUpdate s.payload m.slot none
+          messages := s.messages.filter (fun m' => m'.slot ≠ m.slot) }
+        .requeue
+  | requeueFull (s : State Owner Payload slots) (o : Owner)
+      (m : Message Owner slots)
+      (hm : m ∈ s.messages) (howner : m.owner = o)
+      (hfull : s.dataq.length = slots) :
+      Step slotSize dataLimit freeLimit s
+        { s with
+          status := pointUpdate s.status m.slot .leaked
+          payload := pointUpdate s.payload m.slot none
+          messages := s.messages.filter (fun m' => m'.slot ≠ m.slot) }
+        .requeue
   | releaseRecycled (s : State Owner Payload slots) (o : Owner)
       (m : Message Owner slots)
       (hmsg : m ∈ s.messages) (howner : m.owner = o)
@@ -2052,6 +2109,178 @@ theorem releaseLeaked_inv {slotSize dataLimit freeLimit : Nat}
     exact ⟨val, by simpa [pointUpdate, hji] using hv⟩
 
 
+theorem requeueOk_inv {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {m : Message Owner slots}
+    (h : Inv slotSize dataLimit freeLimit s)
+    (hm : m ∈ s.messages)
+    (hlen : m.len ≤ slotSize) (hlim : s.dataPushed < dataLimit)
+    (hs' : s' = { s with
+      status := pointUpdate s.status m.slot .published
+      dataq := s.dataq ++ [⟨m.slot, m.len⟩]
+      messages := s.messages.filter (fun m' => m'.slot ≠ m.slot)
+      dataPushed := s.dataPushed + 1 }) :
+    Inv slotSize dataLimit freeLimit s' := by
+  subst hs'
+  have hi_reading : s.status m.slot = .reading m.owner := h.msg_status m hm
+  have hi_not_freeq : m.slot ∉ s.freeq := by
+    intro hmem
+    have hf := h.freeq_status m.slot hmem
+    rw [hi_reading] at hf
+    cases hf
+  have hi_not_dataq : m.slot ∉ s.dataq.map Descriptor.slot := by
+    intro hmem
+    obtain ⟨d, hd, hds⟩ := List.mem_map.mp hmem
+    have hp := h.dataq_status d hd
+    rw [hds] at hp
+    rw [hi_reading] at hp
+    cases hp
+  have hi_not_res : m.slot ∉ s.reservations.map Reservation.slot := by
+    intro hmem
+    obtain ⟨r, hr, hrs⟩ := List.mem_map.mp hmem
+    have hp := h.res_status r hr
+    rw [hrs] at hp
+    rw [hi_reading] at hp
+    cases hp
+  refine
+    { freeq_nodup := h.freeq_nodup
+      freeq_status := ?_
+      free_complete := ?_
+      dataq_nodup := ?_
+      dataq_status := ?_
+      published_complete := ?_
+      dataq_len := ?_
+      res_nodup := h.res_nodup
+      res_status := ?_
+      writing_complete := ?_
+      msg_nodup := ?_
+      msg_status := ?_
+      reading_complete := ?_
+      msg_len := ?_
+      payload_free := ?_
+      payload_leaked := ?_
+      payload_live := ?_
+      dataPushed_le := by simpa using Nat.succ_le_of_lt hlim
+      freePushed_le := h.freePushed_le }
+  · intro j hj
+    have hji : j ≠ m.slot := by
+      intro heq
+      exact hi_not_freeq (by simpa [heq] using hj)
+    have hf := h.freeq_status j hj
+    simpa [pointUpdate, hji] using hf
+  · intro j hst
+    have hji : j ≠ m.slot := by
+      intro heq
+      rw [heq] at hst
+      simp [pointUpdate] at hst
+    have hold : s.status j = .free := by
+      simpa [pointUpdate, hji] using hst
+    exact h.free_complete j hold
+  · rw [List.map_append, List.map_singleton]
+    rw [List.nodup_append]
+    refine ⟨h.dataq_nodup, by simp, ?_⟩
+    intro a ha b hb
+    simp at hb
+    subst hb
+    intro heq
+    exact hi_not_dataq (by simpa [heq] using ha)
+  · intro d hd
+    rcases (by simpa using hd : d ∈ s.dataq ∨ d = ⟨m.slot, m.len⟩) with hd_old | hd_new
+    · have hdi : d.slot ≠ m.slot := by
+        intro heq
+        exact hi_not_dataq (by rw [List.mem_map]; exact ⟨d, hd_old, heq⟩)
+      simpa [pointUpdate, hdi] using h.dataq_status d hd_old
+    · rw [hd_new]
+      simp [pointUpdate]
+  · intro j hj
+    by_cases hji : j = m.slot
+    · refine ⟨⟨m.slot, m.len⟩, by simp, ?_⟩
+      exact hji.symm
+    · have hold : s.status j = .published := by
+        simpa [pointUpdate, hji] using hj
+      obtain ⟨d, hd, hds⟩ := h.published_complete j hold
+      exact ⟨d, by simp [hd], hds⟩
+  · intro d hd
+    rcases (by simpa using hd : d ∈ s.dataq ∨ d = ⟨m.slot, m.len⟩) with hd_old | hd_new
+    · exact h.dataq_len d hd_old
+    · rw [hd_new]
+      exact hlen
+  · intro r hr
+    have hne : r.slot ≠ m.slot := by
+      intro heq
+      exact hi_not_res (by rw [List.mem_map]; exact ⟨r, hr, heq⟩)
+    simpa [pointUpdate, hne] using h.res_status r hr
+  · intro j o' hst
+    have hji : j ≠ m.slot := by
+      intro heq
+      rw [heq] at hst
+      simp [pointUpdate] at hst
+    have hold : s.status j = .writing o' := by
+      simpa [pointUpdate, hji] using hst
+    exact h.writing_complete j o' hold
+  · have hmap : (List.map Message.slot
+        (s.messages.filter (fun m' => m'.slot ≠ m.slot))) =
+        List.filter (fun j : Fin slots => j ≠ m.slot)
+          (List.map Message.slot s.messages) := by
+      rw [List.filter_map]
+      rfl
+    rw [hmap]
+    exact List.Pairwise.filter _ h.msg_nodup
+  · intro m' hm'
+    have hm_old : m' ∈ s.messages := (List.mem_filter.mp hm').1
+    have hne : m'.slot ≠ m.slot := of_decide_eq_true (List.mem_filter.mp hm').2
+    simpa [pointUpdate, hne] using h.msg_status m' hm_old
+  · intro j o' hj
+    have hji : j ≠ m.slot := by
+      intro heq
+      rw [heq] at hj
+      simp [pointUpdate] at hj
+    have hold : s.status j = .reading o' := by
+      simpa [pointUpdate, hji] using hj
+    obtain ⟨m', hm', hms, hmo⟩ := h.reading_complete j o' hold
+    have hne : m'.slot ≠ m.slot := by
+      intro heq
+      apply hji
+      rw [← hms]
+      exact heq
+    exact ⟨m', List.mem_filter.mpr ⟨hm', by simp [hne]⟩, hms, hmo⟩
+  · intro m' hm'
+    exact h.msg_len m' (List.mem_filter.mp hm').1
+  · intro j hst
+    have hji : j ≠ m.slot := by
+      intro heq
+      rw [heq] at hst
+      simp [pointUpdate] at hst
+    have hold : s.status j = .free := by
+      simpa [pointUpdate, hji] using hst
+    exact h.payload_free j hold
+  · intro j hst
+    have hji : j ≠ m.slot := by
+      intro heq
+      rw [heq] at hst
+      simp [pointUpdate] at hst
+    have hold : s.status j = .leaked := by
+      simpa [pointUpdate, hji] using hst
+    exact h.payload_leaked j hold
+  · intro j hnf hnl
+    have hold : s.status j ≠ .free := by
+      intro hf
+      apply hnf
+      by_cases hji : j = m.slot
+      · rw [hji] at hf
+        rw [hi_reading] at hf
+        cases hf
+      · simpa [pointUpdate, hji] using hf
+    have holdl : s.status j ≠ .leaked := by
+      intro hl
+      apply hnl
+      by_cases hji : j = m.slot
+      · rw [hji] at hl
+        rw [hi_reading] at hl
+        cases hl
+      · simpa [pointUpdate, hji] using hl
+    exact h.payload_live j hold holdl
+
+
 theorem leakOwned_inv {slotSize dataLimit freeLimit : Nat}
     {s : State Owner Payload slots} {o : Owner}
     (h : Inv slotSize dataLimit freeLimit s) :
@@ -2188,6 +2417,19 @@ theorem Step.inv {slotSize dataLimit freeLimit : Nat}
   | receiveCorrupt o d rest hdataq hbad =>
       exfalso
       have hle := h.dataq_len d (by rw [hdataq]; exact List.mem_cons_self)
+      omega
+  | requeueOk o m hm howner hlen hlim =>
+      exact requeueOk_inv (m := m) h hm hlen hlim rfl
+  | requeueExhaustedLeaked o m hm howner hexh =>
+      exact releaseLeaked_inv (o := o) h hm rfl
+  | requeueCorrupt o m hm howner hbad =>
+      exfalso
+      have hle := h.msg_len m hm
+      omega
+  | requeueFull o m hm howner hfull =>
+      exfalso
+      have hcount := counts_partition h
+      have hmsg : 0 < s.messages.length := List.length_pos_of_mem hm
       omega
   | releaseRecycled o m hmsg howner hlim =>
       exact releaseRecycled_inv (o := o) h hmsg hlim rfl
@@ -2407,6 +2649,50 @@ theorem release_leaked_ticket_consumed {slotSize dataLimit freeLimit : Nat}
   have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hmsg
   omega
 
+/-- A successful requeue removes exactly the requeued message entry and leaves
+the rest of the message table in place. -/
+theorem requeueOk_consumes_message {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {m : Message Owner slots}
+    (h : Inv slotSize dataLimit freeLimit s)
+    (hm : m ∈ s.messages)
+    (hs' : s' = { s with
+      status := pointUpdate s.status m.slot .published
+      dataq := s.dataq ++ [⟨m.slot, m.len⟩]
+      messages := s.messages.filter (fun m' => m'.slot ≠ m.slot)
+      dataPushed := s.dataPushed + 1 }) :
+    m ∉ s'.messages ∧ s'.messages.length + 1 = s.messages.length := by
+  subst hs'
+  constructor
+  · simp
+  · have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hm
+    simpa using hfilter
+
+/-- Every requeue disposition consumes exactly one live message ticket: the
+successful append, the exhausted leak, the corrupt leak, and the defensive
+full leak. -/
+theorem requeue_ticket_consumed {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots}
+    (h : Inv slotSize dataLimit freeLimit s)
+    (hs : Step slotSize dataLimit freeLimit s s' .requeue) :
+    (liveTickets s').length + 1 = (liveTickets s).length := by
+  cases hs with
+  | requeueOk o m hm howner hlen hlim =>
+      simp only [liveTickets, List.length_append, List.length_map]
+      have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hm
+      omega
+  | requeueExhaustedLeaked o m hm howner hexh =>
+      simp only [liveTickets, List.length_append, List.length_map]
+      have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hm
+      omega
+  | requeueCorrupt o m hm howner hbad =>
+      simp only [liveTickets, List.length_append, List.length_map]
+      have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hm
+      omega
+  | requeueFull o m hm howner hfull =>
+      simp only [liveTickets, List.length_append, List.length_map]
+      have hfilter := message_filter_length (m := m) (l := s.messages) h.msg_nodup hm
+      omega
+
 
 /-! ## Crash effects -/
 
@@ -2458,6 +2744,14 @@ theorem publish_full_impossible {slotSize dataLimit freeLimit : Nat}
     {r : Reservation Owner slots} (hr : r ∈ s.reservations) :
     s.dataq.length < slots :=
   dataq_length_lt_slots_of_reservation h hr
+
+/-- A valid message leaves room for one more descriptor: the data queue cannot
+be FULL before the message is requeued. -/
+theorem requeue_full_impossible {slotSize dataLimit freeLimit : Nat}
+    {s : State Owner Payload slots} (h : Inv slotSize dataLimit freeLimit s)
+    {m : Message Owner slots} (hm : m ∈ s.messages) :
+    s.dataq.length < slots :=
+  dataq_length_lt_slots_of_message h hm
 
 /-- A valid reservation leaves room in the free queue for its recycled id. -/
 theorem recycle_full_impossible_reservation {slotSize dataLimit freeLimit : Nat}
@@ -2540,6 +2834,36 @@ theorem releaseLeaked_status {slotSize dataLimit freeLimit : Nat}
     s'.status m.slot = .leaked := by
   subst hs'
   simp [pointUpdate]
+
+/-- A successful requeue changes ownership and queue position only; every
+payload stays exactly where it was. -/
+theorem requeue_payload_stable {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
+    (hm : m ∈ s.messages) (howner : m.owner = o)
+    (hlen : m.len ≤ slotSize) (hlim : s.dataPushed < dataLimit)
+    (hs' : s' = { s with
+      status := pointUpdate s.status m.slot .published
+      dataq := s.dataq ++ [⟨m.slot, m.len⟩]
+      messages := s.messages.filter (fun m' => m'.slot ≠ m.slot)
+      dataPushed := s.dataPushed + 1 }) :
+    ∀ i, s'.payload i = s.payload i := by
+  subst hs'
+  intro i
+  rfl
+
+/-- Every requeue disposition leaves the free queue unchanged. -/
+theorem requeue_freeq_unchanged {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots}
+    (hs : Step slotSize dataLimit freeLimit s s' .requeue) :
+    s'.freeq = s.freeq := by
+  cases hs <;> rfl
+
+/-- Every requeue disposition leaves the reservation table unchanged. -/
+theorem requeue_reservations_unchanged {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots}
+    (hs : Step slotSize dataLimit freeLimit s s' .requeue) :
+    s'.reservations = s.reservations := by
+  cases hs <;> rfl
 
 /-- A cancel transition changes exactly one slot, and that slot ends Free or
 Leaked.  The live-ticket count drops by exactly one. -/
@@ -2662,6 +2986,28 @@ theorem Step.published_payload_stable {slotSize dataLimit freeLimit : Nat}
       exfalso
       have hle := h.dataq_len d (by rw [hdataq]; exact List.mem_cons_self)
       omega
+  | requeueOk o m hm howner hlen hlim =>
+      rfl
+  | requeueExhaustedLeaked o m hm howner hexh =>
+      have hmne : m.slot ≠ i := by
+        intro heq
+        have hr := h.msg_status m hm
+        rw [heq, hp] at hr
+        cases hr
+      have hmi : i ≠ m.slot := fun h' => hmne h'.symm
+      simp [pointUpdate, hmi]
+  | requeueCorrupt o m hm howner hbad =>
+      exfalso
+      have hle := h.msg_len m hm
+      omega
+  | requeueFull o m hm howner hfull =>
+      have hmne : m.slot ≠ i := by
+        intro heq
+        have hr := h.msg_status m hm
+        rw [heq, hp] at hr
+        cases hr
+      have hmi : i ≠ m.slot := fun h' => hmne h'.symm
+      simp [pointUpdate, hmi]
   | releaseRecycled o m hmsg howner hlim =>
       have hm : m.slot ≠ i := by
         intro heq
@@ -2771,6 +3117,21 @@ theorem publishOk_appends {slotSize dataLimit freeLimit : Nat}
   subst hs'
   rfl
 
+/-- A successful requeue appends the received message's descriptor at the
+data-queue tail without rewriting the payload. -/
+theorem requeueOk_appends {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
+    (hm : m ∈ s.messages) (howner : m.owner = o)
+    (hlen : m.len ≤ slotSize) (hlim : s.dataPushed < dataLimit)
+    (hs' : s' = { s with
+      status := pointUpdate s.status m.slot .published
+      dataq := s.dataq ++ [⟨m.slot, m.len⟩]
+      messages := s.messages.filter (fun m' => m'.slot ≠ m.slot)
+      dataPushed := s.dataPushed + 1 }) :
+    s'.dataq = s.dataq ++ [⟨m.slot, m.len⟩] := by
+  subst hs'
+  rfl
+
 /-- Every receive (including a defensive corrupt-descriptor receive) pops the
 head descriptor and leaves the tail. -/
 theorem receive_pops_head {slotSize dataLimit freeLimit : Nat}
@@ -2803,3 +3164,21 @@ theorem publish_nonok_status {slotSize dataLimit freeLimit : Nat}
       exact ⟨i, Or.inr (by simp [pointUpdate])⟩
   | publishFull o i r len hres howner hslot hlen hfull =>
       exact ⟨i, Or.inr (by simp [pointUpdate])⟩
+
+/-- A requeue that does not append leaks the exact received message's slot. -/
+theorem requeue_nonok_status {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots}
+    (hs : Step slotSize dataLimit freeLimit s s' .requeue)
+    (hnotok : s'.dataq = s.dataq) :
+    ∃ m : Message Owner slots, m ∈ s.messages ∧ s'.status m.slot = .leaked := by
+  cases hs with
+  | requeueOk o m hm howner hlen hlim =>
+      exfalso
+      have := congrArg List.length hnotok
+      simp at this
+  | requeueExhaustedLeaked o m hm howner hexh =>
+      exact ⟨m, hm, by simp [pointUpdate]⟩
+  | requeueCorrupt o m hm howner hbad =>
+      exact ⟨m, hm, by simp [pointUpdate]⟩
+  | requeueFull o m hm howner hfull =>
+      exact ⟨m, hm, by simp [pointUpdate]⟩

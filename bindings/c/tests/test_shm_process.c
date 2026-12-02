@@ -84,6 +84,9 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     if (mpmc_shm_release(inherited, &fake) != MPMC_SHM_FORKED) {
       return 1;
     }
+    if (mpmc_shm_requeue(inherited, &fake) != MPMC_SHM_FORKED) {
+      return 1;
+    }
   }
   mpmc_shm_close(inherited);
 

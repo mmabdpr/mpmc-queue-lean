@@ -50,6 +50,14 @@ static_assert(std::is_nothrow_destructible<mpmc::shm::message>::value,
               "message destructor must be noexcept");
 static_assert(noexcept(std::declval<mpmc::shm::message &>().release()),
               "checked release must not throw");
+static_assert(noexcept(std::declval<mpmc::shm::message &>().requeue()),
+              "checked requeue must not throw");
+static_assert(
+    noexcept(mpmc::shm::channel::remove_if_generation(
+        std::declval<std::string_view>(), std::declval<mpmc::shm::nonce>())),
+    "remove_if_generation must not throw");
+static_assert(noexcept(mpmc::shm::atomic_backend_class()),
+              "backend observation must not throw");
 
 static_assert(noexcept(std::declval<mpmc::shm::channel &>().try_send(
                   std::declval<const void *>(), 0)),
@@ -411,6 +419,111 @@ static void test_messages() {
   cleanup(name);
 }
 
+static void test_message_requeue() {
+  const std::string name = make_name("requeue");
+  {
+    auto ch = mpmc::shm::channel::connect(name, make_config(4, 64));
+    CHECK_STATUS(ch.try_send("alpha", 5), mpmc::shm::status::ok);
+    CHECK_STATUS(ch.try_send("beta", 4), mpmc::shm::status::ok);
+
+    mpmc::shm::message alpha;
+    CHECK_STATUS(ch.try_recv(alpha), mpmc::shm::status::ok);
+    const std::uint8_t *const original_data = alpha.data();
+    CHECK(std::string(alpha.begin(), alpha.end()) == "alpha");
+    CHECK_STATUS(alpha.requeue(), mpmc::shm::status::ok);
+    CHECK(!alpha.valid());
+    CHECK(alpha.size() == 0);
+    CHECK_STATUS(alpha.requeue(), mpmc::shm::status::invalid);
+
+    /* Requeue is a new publication event: beta is first, alpha is last. */
+    mpmc::shm::message beta;
+    CHECK_STATUS(ch.try_recv(beta), mpmc::shm::status::ok);
+    CHECK(std::string(beta.begin(), beta.end()) == "beta");
+    CHECK_STATUS(beta.release(), mpmc::shm::status::ok);
+
+    mpmc::shm::message again;
+    CHECK_STATUS(ch.try_recv(again), mpmc::shm::status::ok);
+    CHECK(again.data() == original_data);
+    CHECK(std::string(again.begin(), again.end()) == "alpha");
+    CHECK_STATUS(again.release(), mpmc::shm::status::ok);
+
+    CHECK_STATUS(ch.try_send(nullptr, 0), mpmc::shm::status::ok);
+    mpmc::shm::message empty;
+    CHECK_STATUS(ch.try_recv(empty), mpmc::shm::status::ok);
+    CHECK(empty.valid());
+    CHECK(empty.empty());
+    CHECK_STATUS(empty.requeue(), mpmc::shm::status::ok);
+    CHECK(!empty.valid());
+    mpmc::shm::message empty_again;
+    CHECK_STATUS(ch.try_recv(empty_again), mpmc::shm::status::ok);
+    CHECK(empty_again.valid());
+    CHECK(empty_again.size() == 0);
+    CHECK_STATUS(empty_again.release(), mpmc::shm::status::ok);
+
+    /* Requeue is allowed after retirement, like release. */
+    CHECK_STATUS(ch.try_send("retired", 7), mpmc::shm::status::ok);
+    mpmc::shm::message retired;
+    CHECK_STATUS(ch.try_recv(retired), mpmc::shm::status::ok);
+    CHECK_STATUS(mpmc::shm::channel::remove(name), mpmc::shm::status::ok);
+    CHECK_STATUS(retired.requeue(), mpmc::shm::status::ok);
+    mpmc::shm::message after_remove;
+    CHECK_STATUS(ch.try_recv(after_remove), mpmc::shm::status::ok);
+    CHECK(std::string(after_remove.begin(), after_remove.end()) == "retired");
+    CHECK_STATUS(after_remove.release(), mpmc::shm::status::ok);
+    mpmc::shm::message removed;
+    CHECK_STATUS(ch.try_recv(removed), mpmc::shm::status::removed);
+  }
+  cleanup(name);
+}
+
+static void test_generation_fenced_remove() {
+  const std::string name = make_name("generation");
+  mpmc::shm::nonce old_generation;
+  {
+    auto ch = mpmc::shm::channel::connect(name, make_config(4, 16));
+    old_generation = ch.generation();
+    CHECK(old_generation.lo != 0 || old_generation.hi != 0);
+    CHECK_STATUS(
+        mpmc::shm::channel::remove_if_generation(name, old_generation),
+        mpmc::shm::status::ok);
+  }
+  {
+    auto replacement =
+        mpmc::shm::channel::connect(name, make_config(4, 16));
+    const mpmc::shm::nonce new_generation = replacement.generation();
+    CHECK(new_generation != old_generation);
+    CHECK_STATUS(
+        mpmc::shm::channel::remove_if_generation(name, old_generation),
+        mpmc::shm::status::mismatch);
+    CHECK_STATUS(replacement.try_send("alive", 5), mpmc::shm::status::ok);
+    mpmc::shm::message alive;
+    CHECK_STATUS(replacement.try_recv(alive), mpmc::shm::status::ok);
+    CHECK(std::string(alive.begin(), alive.end()) == "alive");
+    CHECK_STATUS(
+        mpmc::shm::channel::remove_if_generation(name, new_generation),
+        mpmc::shm::status::ok);
+  }
+  CHECK_STATUS(
+      mpmc::shm::channel::remove_if_generation(name, old_generation),
+      mpmc::shm::status::not_found);
+  CHECK_STATUS(
+      mpmc::shm::channel::remove_if_generation("", old_generation),
+      mpmc::shm::status::invalid_name);
+  CHECK_STATUS(
+      mpmc::shm::channel::remove_if_generation(make_name("missing"),
+                                               old_generation),
+      mpmc::shm::status::not_found);
+  cleanup(name);
+}
+
+static void test_atomic_backend() {
+  const mpmc::shm::atomic_backend backend =
+      mpmc::shm::atomic_backend_class();
+  CHECK(backend != mpmc::shm::atomic_backend::unavailable);
+  CHECK(static_cast<int>(backend) ==
+        static_cast<int>(mpmc_shm_atomic_backend_class()));
+}
+
 static void test_channel_move() {
   const std::string name_a = make_name("move-a");
   const std::string name_b = make_name("move-b");
@@ -550,6 +663,9 @@ int main() {
   run_test("send_receive", test_send_receive);
   run_test("send_with", test_send_with);
   run_test("messages", test_messages);
+  run_test("message_requeue", test_message_requeue);
+  run_test("generation_fenced_remove", test_generation_fenced_remove);
+  run_test("atomic_backend", test_atomic_backend);
   run_test("channel_move", test_channel_move);
   run_test("wraparound", test_wraparound);
   run_test("two_handles_remove", test_two_handles_remove);

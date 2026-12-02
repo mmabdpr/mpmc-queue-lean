@@ -28,6 +28,8 @@ public sealed class NativeContractTests
             typeof(ShmBufferWriter<int>).GetMethod("Invoke")!.GetParameters()[1]);
         AssertScoped(
             typeof(ShmMessageReader<int>).GetMethod("Invoke")!.GetParameters()[1]);
+        AssertScoped(
+            typeof(ShmDispositionReader<int>).GetMethod("Invoke")!.GetParameters()[1]);
     }
 
     private static void AssertScoped(ParameterInfo parameter)
@@ -54,6 +56,10 @@ public sealed class NativeContractTests
         {
             Assert.AreEqual(expected.Value, atomic);
         }
+
+        ShmAtomicBackend backend = ShmChannel.AtomicBackend;
+        Assert.AreNotEqual(ShmAtomicBackend.Unavailable, backend);
+        Assert.True(Enum.IsDefined(backend));
     }
 
     private static ulong? ExpectedAtomicAbi()

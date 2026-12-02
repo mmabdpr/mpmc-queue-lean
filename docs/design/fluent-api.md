@@ -1,7 +1,9 @@
 # Fluent zero-copy consumers
 
-Status: implemented for the additive 0.2.0 release. The C++17, C, and raw
-Rust/C# surfaces are unchanged.
+Status: implemented for the additive 0.2.0 release and extended by the
+additive 0.3.0 disposition/deadline release. The C++17, C, and raw Rust/C#
+surfaces remain source-compatible; see [cooperative
+disposition](disposition.md) for the 0.3.0 additions.
 
 This document freezes the fluent consumer contract. It does not add a queue
 algorithm, change the kernel ABI, or change the existing raw binding surfaces.
@@ -55,6 +57,11 @@ the existing channel; it does not replace or reimplement the kernel.
 8. C# and Rust enforce non-escape in safe code. C++ is a contract-based API:
    the supported surface has no payload address, but C++ cannot reject every
    reference escape. The exact claim is below.
+9. The 0.3.0 disposition terminals add an explicit `Ack`, `AckAndStop`, or
+   `Requeue` result. They do not change the existing terminals. A successful
+   requeue appends a new publication event and stops the run; it is not crash
+   recovery or exactly-once delivery. Cooperative deadlines stop new attempts;
+   they never preempt an in-flight callback or disposition.
 
 ### What "zero-copy" means here
 
@@ -72,8 +79,10 @@ is explicit and outside the transport guarantee.
 | Filter | Runs while the slot is held. Rejection releases the slot. A filter exception releases the slot and propagates. |
 | `Take(n)` | Counts messages that pass the preceding conditions. `Take(0)` acquires nothing. |
 | Attempt budget | Bounds receive attempts, including rejected and empty scans. It is not a match limit. |
-| Action | Runs while the slot is held. It may read bytes and run built-ins. Only C++ has explicit retention (`pin`). |
-| Terminal | Releases every slot it still owns before returning or exposing an owned result. Callback stop, callback error, and cleanup failure are distinguished. |
+| Action | Runs while the slot is held. It may read bytes and run built-ins. Only C++ has explicit retention (`pin`) in the legacy `borrow_ref` terminal. |
+| Disposition | `Ack` releases and continues; `AckAndStop` releases and stops; `Requeue` appends the same `(len, slot)` as a new publication event and stops. The borrow scope ends before disposition. |
+| Terminal | Releases every slot it still owns before returning or exposing an owned result. Callback stop, callback error, cleanup failure, and failed requeue are distinguished. |
+| Deadline | Checked at attempt boundaries. Precedence: satisfied `Take`, cancellation/stop, deadline, attempt budget. Never preempts an in-flight receive, callback, or disposition. |
 | `Empty` | An observation, not end-of-stream. A blocking terminal backs off; a `try_` terminal returns. |
 | `Removed` | An observation, not a global snapshot. A final drain needs producer quiescence. |
 | `Corrupt`, `Forked`, `Exhausted` | Terminal faults for that run. The token is not retried. |
@@ -81,6 +90,7 @@ is explicit and outside the transport guarantee.
 | Multiple consumers | Independent cursors compete. No broadcast, fairness promise, or cross-consumer ordering. |
 | Retention | A retained C++ handle pins its slot. Enough retention can exhaust the free queue; that is an availability failure, not a safety one. Rust retention is the existing raw `Message` API; C# has no pin in this release. |
 | Same-channel relay | A callback that publishes to the same channel while holding a slot can deadlock under backpressure. Use a second channel or copy out first; no API can bound arbitrary callbacks. |
+| Requeue | A new tail publication event of the same payload. Requeue may duplicate processing. It never copies, never falls back to release, and is not crash recovery. A consumer that dies before requeue loses its message. |
 
 Ordering: take, stop, attempt budget, receive. `Removed` is returned after the
 queue's current messages drain; a reservation admitted before retirement may
@@ -170,9 +180,14 @@ The C++ language boundary is explicit:
   the deleted copy/move and non-trivial destructor block `std::bit_cast` of the
   façade. These are defense in depth, not a security boundary.
 - The supported API returns no payload address. `pin()` is the supported
-  retention mechanism. A deliberate language-level trick such as a pointer to
-  a private member through an explicit-instantiation access exemption is
-  outside the claim and is trusted code.
+  retention mechanism in the legacy terminal. A deliberate language-level
+  trick such as a pointer to a private member through an explicit-
+  instantiation access exemption is outside the claim and is trusted code.
+  `disposition_borrow` contains the read-only payload pointer and length needed
+  by its scalar helpers but no token or state owner; a deliberate
+  `reinterpret_cast` of its object representation can recover that pointer, but
+  cannot pin, recycle, or transfer the token. That object-representation access
+  and an escaped facade reference are outside the supported contract.
 
 ### `pinned_borrow`
 
@@ -259,10 +274,20 @@ ch.consume()
   cursor and does not fork a stream. A stored `std::function` stop predicate is
   copied during that snapshot, so its copy/move/destructor must not reenter the
   recipe or channel.
-- The action returns `flow` (`next` or `stop`). A callback exception releases
-  the slot and propagates; a pin transfers responsibility. A release failure
-  after an exception is counted on the state, not returned through the
+- The legacy action returns `flow` (`next` or `stop`). A callback exception
+  releases the slot and propagates; a pin transfers responsibility. A release
+  failure after an exception is counted on the state, not returned through the
   exception.
+- The 0.3.0 `for_each_disposition`/`try_for_each_disposition` terminals take a
+  `disposition_borrow&` and return `disposition::ack`, `ack_and_stop`, or
+  `requeue`. `disposition_borrow` has the same read surface as `borrow_ref` but
+  deliberately no `pin()` and no conversion to `borrow_ref`. A successful
+  requeue stops with `drain_status::requeued`; a failed requeue stops with
+  `cleanup_failure` and keeps the native `requeue_status`. `receives ==
+  releases + requeues + transfers + cleanup_failures` on normal returns.
+- `deadline(time_point)` and `timeout(duration)` add a cooperative monotonic
+  deadline. A blocking terminal caps after a deadline; `timed_out` is a normal
+  observation. Deadlines never preempt an action or disposition.
 
 C++20 is sufficient. The Bazel target carries `-std=c++20` itself (Bazel
 `copts` are not transitive), and the installed CMake target uses
@@ -337,11 +362,21 @@ channel.Consume()
   callback.
 - `Take(0)` does no receive. `AttemptBudget` bounds empty scans; a
   `CancellationToken` is checked between attempts; `ForEach` blocks with
-  yield/backoff, `TryForEach` returns.
-- The terminal calls the existing `ShmChannel.TryReceive<TState>` once per
-  message. That path acquires one native handle lease, delivers the payload,
-  releases the token, and releases the lease. A cleanup failure throws
+  yield/backoff, `TryForEach` returns. `WithTimeout(TimeSpan)` adds a monotonic
+  `Stopwatch` deadline and a normal `TimedOut` status.
+- The legacy terminal calls `ShmChannel.TryReceive<TState>` once per message.
+  That path acquires one native handle lease, delivers the payload, releases
+  the token, and releases the lease. The disposition terminal uses a dedicated
+  path that holds the same lease from pop through callback and requeue/release,
+  even if the callback disposes the channel. A cleanup failure throws
   `ShmException`; a callback exception releases and rethrows.
+- `TryForEachDisposition`/`ForEachDisposition` take a scoped `ShmBorrow` and
+  return `ShmDisposition.{Ack, AckAndStop, Requeue}`. A successful requeue stops
+  with `ShmDrainStatus.Requeued`; a failed requeue throws with the native
+  status. An invalid enum result releases once and throws.
+  `ShmDrainResult.Requeues` counts successful requeues. The disposition path
+  holds one `SafeHandle` lease from pop through the callback and the single
+  native disposition, even if the callback disposes the channel.
 
 ### Safety boundary
 
@@ -390,6 +425,13 @@ channel.consume()
 - The callback is `for<'m> FnMut(&'m [u8]) -> ControlFlow<E>`. Safe code cannot
   retain the slice; a raw address can be formed as a value, but dereferencing it
   later requires `unsafe`. `compile_fail` doctests pin the lifetime bound.
+- `for_each_disposition`/`try_for_each_disposition` use a non-generic
+  `Disposition::{Ack, AckAndStop, Requeue}` result and return
+  `DispositionOutcome`. A successful requeue stops with `DrainStatus::Requeued`;
+  a failed requeue returns `DrainError::Requeue` with a `DrainSnapshot` of the
+  counters reached before the failure. `deadline(Instant)` and
+  `timeout(Duration)` add a cooperative monotonic deadline; existing terminals
+  honor it when set.
 - V1 has no `project`/`try_collect` materializer. A caller can build its own
   result in the callback. That is an explicit user operation, not a transport
   copy. Panic unwinding releases through `Drop`; `panic=abort` is the crash
@@ -397,7 +439,7 @@ channel.consume()
 
 ## C11
 
-No fluent API is added in 0.2.0. The trusted token API remains:
+No fluent API is added in 0.2.0 or 0.3.0. The trusted token API remains:
 
 - `mpmc_shm_try_reserve` / `publish` / `cancel`;
 - `mpmc_shm_try_recv` / `release`;
@@ -466,6 +508,10 @@ availability failure, not memory corruption.
   callbacks, same-channel relay, hostile peers that rewrite a pinned payload,
   and a peer that truncates the backing file (SIGBUS) remain outside the
   guarantee.
+- 0.3.0 requeue is a cooperative retry: it can duplicate processing and
+  external side effects. It does not recover a crashed consumer's loan, does
+  not provide at-least-once or exactly-once delivery, and does not reclaim a
+  paused consumer. Deadlines are cooperative and do not revoke a borrow.
 
 ## Verification gates
 
@@ -498,9 +544,12 @@ availability failure, not memory corruption.
    latency, contention, and multi-thread scans are planned and not yet
    recorded in a cross-language matrix. The pilot sets no threshold and is not
    a CI gate.
-7. Existing Lean/axiom and CBMC checks rerun. No new kernel algorithm is added,
-   so no new kernel proof is required; a wrapper model is optional and must not
-   be described as a binding proof.
+7. Existing Lean/axiom and CBMC checks rerun. 0.3.0 adds an abstract requeue
+   transition to `Mpmc/Shm.lean` and proves token consumption, payload
+   stability, tail append, queue partition, and horizon-failure leakage. The
+   C requeue path is tested, not proved end to end; no new CBMC end-to-end
+   harness is claimed. A wrapper model is optional and must not be described as
+   a binding proof.
 8. Install/consumer jobs: C++20 header and `mpmc::mpmc_fluent` CMake interface;
    C++17 raw header unchanged; Rust crate staging; C# package smoke.
 9. Full CI matrix green; squash merge after review.
@@ -519,10 +568,26 @@ availability failure, not memory corruption.
 
 ## Compatibility
 
-- Version: additive minor release 0.2.0.
+- Version: additive minor releases 0.2.0 and 0.3.0.
 - Kernel ABI, mapping layout, status values, and C++17/C raw APIs unchanged.
+  New C entry points are additive.
 - The new `mpmc_shm_fork_epoch()` getter is additive; it exposes a read-only
   process epoch pointer and does not change the mapping or status values.
 - C++20 fluent header and target are opt-in; C++17 consumers are unaffected.
 - Rust and C# additions are additive; existing `Message`/`TryReceive` APIs
   remain.
+- 0.3.0 adds `mpmc_shm_requeue`, `mpmc_shm_remove_if_generation`, and
+  `mpmc_shm_atomic_backend_class`, plus `for_each_disposition`-style terminals
+  and cooperative deadlines. Existing terminals and terminals without a
+  deadline behave exactly as before.
+- C++ `fluent::drain_result` gained trailing `requeues` and `requeue_status`
+  fields. Positional aggregate initialization with the old field count still
+  compiles, but a structured binding that names every old field and the result
+  object layout change. Recompile C++ consumers; do not rely on the old binary
+  layout. Rust uses a separate `DispositionOutcome`; C# appends an init-only
+  `Requeues` property and keeps the positional record shape.
+- C# validates the legacy native exports during compatibility setup and
+  validates the three additive exports only before a disposition, fenced
+  removal, or backend query. An old native library can still serve legacy
+  operations; a new operation fails before popping a message if the additive
+  exports are absent.

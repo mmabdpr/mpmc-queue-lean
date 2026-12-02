@@ -18,7 +18,10 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <cstdint>
 #include <cstdio>
 #include <compare>
@@ -70,6 +73,11 @@ struct has_unsafe_span<T,
                        std::void_t<decltype(std::declval<T &>().unsafe_span())>>
     : std::true_type {};
 
+template <typename T, typename = void> struct has_pin : std::false_type {};
+template <typename T>
+struct has_pin<T, std::void_t<decltype(std::declval<T &&>().pin())>>
+    : std::true_type {};
+
 static_assert(!has_data<fluent::borrow_ref>::value,
               "borrow_ref must not expose data()");
 static_assert(!has_span<fluent::borrow_ref>::value,
@@ -84,6 +92,43 @@ static_assert(!has_data<fluent::pinned_borrow>::value,
               "pinned_borrow must not expose data()");
 static_assert(!has_begin<fluent::pinned_borrow>::value,
               "pinned_borrow must not expose begin()");
+
+static_assert(!has_data<fluent::disposition_borrow>::value,
+              "disposition_borrow must not expose data()");
+static_assert(!has_span<fluent::disposition_borrow>::value,
+              "disposition_borrow must not expose span()");
+static_assert(!has_begin<fluent::disposition_borrow>::value,
+              "disposition_borrow must not expose begin()");
+static_assert(!has_end<fluent::disposition_borrow>::value,
+              "disposition_borrow must not expose end()");
+static_assert(!has_unsafe_span<fluent::disposition_borrow>::value,
+              "disposition_borrow must not expose unsafe_span()");
+static_assert(!has_pin<fluent::disposition_borrow>::value,
+              "disposition_borrow must not expose pin()");
+
+static_assert(!std::is_copy_constructible_v<fluent::disposition_borrow>);
+static_assert(!std::is_copy_assignable_v<fluent::disposition_borrow>);
+static_assert(!std::is_move_constructible_v<fluent::disposition_borrow>);
+static_assert(!std::is_move_assignable_v<fluent::disposition_borrow>);
+static_assert(!std::is_default_constructible_v<fluent::disposition_borrow>);
+static_assert(!std::is_destructible_v<fluent::disposition_borrow>);
+static_assert(
+    !std::is_convertible_v<fluent::disposition_borrow &,
+                           fluent::borrow_ref &>);
+static_assert(
+    !std::is_convertible_v<fluent::disposition_borrow &,
+                           fluent::pinned_borrow>);
+static_assert(!std::is_constructible_v<fluent::pinned_borrow,
+                                       fluent::disposition_borrow &>);
+static_assert(std::is_same_v<
+              decltype(std::declval<const fluent::disposition_borrow &>()
+                           .at(0)),
+              std::byte>);
+static_assert(std::is_same_v<
+              decltype(std::declval<const fluent::disposition_borrow &>()[0]),
+              std::byte>);
+static_assert(noexcept(
+    std::declval<const fluent::disposition_borrow &>().size()));
 
 static_assert(!std::is_copy_constructible_v<fluent::borrow_ref>);
 static_assert(!std::is_copy_assignable_v<fluent::borrow_ref>);
@@ -234,6 +279,13 @@ template <typename F> static void run_test(const char *name, F &&fn) {
     std::fprintf(stderr, "FAIL %s: unexpected exception: %s\n", name, e.what());
     ++failures;
   }
+}
+
+/* Every normal terminal return preserves the ownership accounting. */
+static void check_counts(const fluent::drain_result &result) {
+  CHECK(result.receives ==
+        result.releases + result.requeues + result.transfers +
+            result.cleanup_failures);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -820,6 +872,514 @@ static void test_stop() {
     CHECK(result.attempts == 0);
     cleanup(name);
   }
+}
+
+static_assert(
+    noexcept(fluent::channel::remove_if_generation(
+        std::declval<std::string_view>(), std::declval<fluent::nonce>())),
+    "remove_if_generation must not throw");
+static_assert(noexcept(fluent::atomic_backend_class()),
+              "backend observation must not throw");
+
+/* ------------------------------------------------------------------------- */
+/* Disposition terminals                                                     */
+/* ------------------------------------------------------------------------- */
+
+static void test_disposition_ack_and_stop() {
+  const std::string name = make_name("disposition-flow");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+
+    send_text(producer, "a");
+    send_text(producer, "b");
+    send_text(producer, "c");
+
+    std::vector<std::string> seen;
+    const fluent::drain_result acked =
+        ch.consume().take(3).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              seen.push_back(text_of(borrow));
+              CHECK(borrow.compare(borrow) == std::strong_ordering::equal);
+              if (text_of(borrow) == "a") {
+                CHECK(borrow.load<std::uint8_t>(0) == std::uint8_t{0x61});
+                CHECK(borrow.find(std::byte{0x61}) == 0);
+                CHECK(borrow.hash() ==
+                      fnv1a(std::span<const std::byte>(bytes_of("a"))));
+              }
+              return fluent::disposition::ack;
+            });
+    CHECK(acked.status == fluent::drain_status::completed);
+    CHECK(acked.ok());
+    CHECK(acked.attempts == 3);
+    CHECK(acked.receives == 3);
+    CHECK(acked.matches == 3);
+    CHECK(acked.releases == 3);
+    CHECK(acked.requeues == 0);
+    CHECK(acked.cleanup_failures == 0);
+    CHECK(acked.transfers == 0);
+    CHECK(acked.take_satisfied);
+    check_counts(acked);
+    CHECK(seen.size() == 3);
+    CHECK(seen[0] == "a");
+    CHECK(seen[1] == "b");
+    CHECK(seen[2] == "c");
+
+    send_text(producer, "d");
+    send_text(producer, "e");
+
+    int invocations = 0;
+    const fluent::drain_result stopped =
+        ch.consume().take(10).for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              ++invocations;
+              CHECK(text_of(borrow) == "d");
+              return fluent::disposition::ack_and_stop;
+            });
+    CHECK(stopped.status == fluent::drain_status::stopped);
+    CHECK(stopped.ok());
+    CHECK(stopped.attempts == 1);
+    CHECK(stopped.receives == 1);
+    CHECK(stopped.matches == 1);
+    CHECK(stopped.releases == 1);
+    CHECK(stopped.requeues == 0);
+    CHECK(stopped.cleanup_failures == 0);
+    CHECK(invocations == 1);
+    check_counts(stopped);
+  }
+  cleanup(name);
+}
+
+static void test_disposition_requeue_order() {
+  const std::string name = make_name("disposition-requeue");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+
+    send_text(producer, "A");
+    send_text(producer, "B");
+
+    std::vector<std::string> seen;
+    const fluent::drain_result requeued =
+        ch.consume().take(10).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              seen.push_back(text_of(borrow));
+              return fluent::disposition::requeue;
+            });
+    CHECK(requeued.status == fluent::drain_status::requeued);
+    CHECK(requeued.ok());
+    CHECK(requeued.attempts == 1);
+    CHECK(requeued.receives == 1);
+    CHECK(requeued.matches == 1);
+    CHECK(requeued.releases == 0);
+    CHECK(requeued.requeues == 1);
+    CHECK(requeued.cleanup_failures == 0);
+    CHECK(requeued.requeue_status == shm::status::ok);
+    CHECK(!requeued.take_satisfied);
+    check_counts(requeued);
+    CHECK(seen.size() == 1);
+    CHECK(seen[0] == "A");
+
+    /* Requeue is a new publication event: B then A. */
+    const fluent::drain_result drained =
+        ch.consume().take(10).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              seen.push_back(text_of(borrow));
+              return fluent::disposition::ack;
+            });
+    CHECK(drained.status == fluent::drain_status::empty);
+    CHECK(drained.attempts == 3);
+    CHECK(drained.receives == 2);
+    CHECK(drained.matches == 2);
+    CHECK(drained.releases == 2);
+    CHECK(drained.requeues == 0);
+    check_counts(drained);
+    CHECK(seen.size() == 3);
+    CHECK(seen[1] == "B");
+    CHECK(seen[2] == "A");
+
+    /* An empty payload remains empty across a requeue. */
+    send_text(producer, "");
+    const fluent::drain_result empty_requeued =
+        ch.consume().take(1).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              CHECK(borrow.size() == 0);
+              CHECK(borrow.empty());
+              return fluent::disposition::requeue;
+            });
+    CHECK(empty_requeued.status == fluent::drain_status::requeued);
+    CHECK(empty_requeued.requeues == 1);
+    const fluent::drain_result empty_drained =
+        ch.consume().take(1).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              CHECK(borrow.size() == 0);
+              return fluent::disposition::ack;
+            });
+    CHECK(empty_drained.status == fluent::drain_status::completed);
+    CHECK(empty_drained.releases == 1);
+  }
+  cleanup(name);
+}
+
+static void test_disposition_take_requeue_and_timeout() {
+  const std::string name = make_name("disposition-timeout");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(8, 32));
+
+    /* A requeue stops the terminal but still satisfies take(1) by match. */
+    send_text(producer, "take");
+    const fluent::drain_result satisfied =
+        ch.consume().take(1).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              CHECK(text_of(borrow) == "take");
+              return fluent::disposition::requeue;
+            });
+    CHECK(satisfied.status == fluent::drain_status::requeued);
+    CHECK(satisfied.take_satisfied);
+    CHECK(satisfied.matches == 1);
+    CHECK(satisfied.requeues == 1);
+    check_counts(satisfied);
+
+    /* timeout(0) times out before a receive. */
+    const fluent::drain_result expired =
+        ch.consume().timeout(std::chrono::milliseconds(0)).take(10)
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  CHECK(false);
+                  return fluent::disposition::ack;
+                });
+    CHECK(expired.status == fluent::drain_status::timed_out);
+    CHECK(expired.ok());
+    CHECK(expired.attempts == 0);
+    CHECK(expired.receives == 0);
+    CHECK(expired.matches == 0);
+    check_counts(expired);
+
+    /* take(0) is checked before the deadline. */
+    const fluent::drain_result take_zero =
+        ch.consume().take(0).timeout(std::chrono::milliseconds(0))
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  return fluent::disposition::ack;
+                });
+    CHECK(take_zero.status == fluent::drain_status::completed);
+    CHECK(take_zero.take_satisfied);
+    CHECK(take_zero.attempts == 0);
+    check_counts(take_zero);
+
+    /* A future deadline does not turn a non-blocking empty scan into a
+     * timeout.  First drain the message requeued above. */
+    const fluent::drain_result drained =
+        ch.consume().take(1).try_for_each_disposition(
+            [&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
+    CHECK(drained.status == fluent::drain_status::completed);
+    const fluent::drain_result empty =
+        ch.consume().timeout(std::chrono::hours(1))
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  return fluent::disposition::ack;
+                });
+    CHECK(empty.status == fluent::drain_status::empty);
+    CHECK(empty.ok());
+
+    /* NaN and non-positive relative waits fail closed; an infinite or huge
+     * integral wait saturates without overflowing the clock conversion. */
+    const fluent::drain_result nan_wait =
+        ch.consume()
+            .timeout(std::chrono::duration<double>(
+                std::numeric_limits<double>::quiet_NaN()))
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  CHECK(false);
+                  return fluent::disposition::ack;
+                });
+    CHECK(nan_wait.status == fluent::drain_status::timed_out);
+    CHECK(nan_wait.attempts == 0);
+
+    const fluent::drain_result infinite_wait =
+        ch.consume()
+            .timeout(std::chrono::duration<double>(
+                std::numeric_limits<double>::infinity()))
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  return fluent::disposition::ack;
+                });
+    CHECK(infinite_wait.status == fluent::drain_status::empty);
+
+    const fluent::drain_result huge_wait =
+        ch.consume()
+            .timeout(std::chrono::hours(std::numeric_limits<long long>::max()))
+            .try_for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  return fluent::disposition::ack;
+                });
+    CHECK(huge_wait.status == fluent::drain_status::empty);
+
+    /* Existing borrow terminals honor a deadline too. */
+    send_text(producer, "borrowed");
+    const fluent::drain_result borrowed_expired =
+        ch.consume().timeout(std::chrono::milliseconds(0)).take(10)
+            .try_for_each_borrowed(
+                [&](fluent::borrow_ref &) {
+                  CHECK(false);
+                  return fluent::flow::next;
+                });
+    CHECK(borrowed_expired.status == fluent::drain_status::timed_out);
+    CHECK(borrowed_expired.attempts == 0);
+
+    /* The deadline is checked after the in-flight callback and its release,
+     * never during the callback. */
+    std::uint64_t callbacks = 0;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    const fluent::drain_result after_work =
+        ch.consume().deadline(deadline).take(10).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              ++callbacks;
+              CHECK(text_of(borrow) == "borrowed");
+              std::this_thread::sleep_until(
+                  deadline + std::chrono::milliseconds(1));
+              return fluent::disposition::ack;
+            });
+    CHECK(after_work.status == fluent::drain_status::timed_out);
+    CHECK(after_work.ok());
+    CHECK(after_work.attempts == 1);
+    CHECK(after_work.receives == 1);
+    CHECK(after_work.matches == 1);
+    CHECK(after_work.releases == 1);
+    CHECK(callbacks == 1);
+    check_counts(after_work);
+
+    /* A blocking empty wait wakes at the deadline. */
+    std::uint64_t blocking_callbacks = 0;
+    const fluent::drain_result blocking =
+        ch.consume().timeout(std::chrono::milliseconds(200)).take(10)
+            .for_each_disposition(
+                [&](fluent::disposition_borrow &) {
+                  ++blocking_callbacks;
+                  return fluent::disposition::ack;
+                });
+    CHECK(blocking.status == fluent::drain_status::timed_out);
+    CHECK(blocking.ok());
+    CHECK(blocking.receives == 0);
+    CHECK(blocking.attempts >= 1);
+    CHECK(blocking_callbacks == 0);
+    check_counts(blocking);
+  }
+  cleanup(name);
+}
+
+static void test_disposition_exception_cleanup() {
+  const std::string name = make_name("disposition-throw");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+
+    send_text(producer, "x");
+    send_text(producer, "y");
+
+    bool caught = false;
+    try {
+      (void)ch.consume().take(10).for_each_disposition(
+          [&](fluent::disposition_borrow &) -> fluent::disposition {
+            throw std::runtime_error("disposition failed");
+          });
+    } catch (const std::runtime_error &e) {
+      caught = std::string(e.what()) == "disposition failed";
+    }
+    CHECK(caught);
+    CHECK(ch.recycle_failures() == 0);
+
+    /* The throwing message was released, not requeued: y is followed by z. */
+    send_text(producer, "z");
+    std::string seen;
+    const fluent::drain_result result =
+        ch.consume().take(2).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              seen += text_of(borrow);
+              return fluent::disposition::ack;
+            });
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.receives == 2);
+    CHECK(result.releases == 2);
+    CHECK(result.requeues == 0);
+    CHECK(seen == "yz");
+    check_counts(result);
+
+    const fluent::drain_result none =
+        ch.consume().try_for_each_disposition(
+            [&](fluent::disposition_borrow &) {
+              return fluent::disposition::ack;
+            });
+    CHECK(none.status == fluent::drain_status::empty);
+  }
+  cleanup(name);
+}
+
+static void test_disposition_invalid_enum_cleanup() {
+  const std::string name = make_name("disposition-invalid");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+
+    send_text(producer, "bad");
+    send_text(producer, "next");
+
+    bool caught = false;
+    try {
+      (void)ch.consume().take(1).try_for_each_disposition(
+          [&](fluent::disposition_borrow &) -> fluent::disposition {
+            return static_cast<fluent::disposition>(99);
+          });
+    } catch (const std::invalid_argument &) {
+      caught = true;
+    }
+    CHECK(caught);
+    CHECK(ch.recycle_failures() == 0);
+
+    /* A contract-violating enum is released once, never requeued. */
+    std::string seen;
+    const fluent::drain_result result =
+        ch.consume().take(1).try_for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              seen = text_of(borrow);
+              return fluent::disposition::ack;
+            });
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.receives == 1);
+    CHECK(result.releases == 1);
+    CHECK(seen == "next");
+    check_counts(result);
+  }
+  cleanup(name);
+}
+
+static void test_disposition_requeue_failure_after_fork() {
+  const std::string name = make_name("disposition-fork-fail");
+  {
+    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    send_text(producer, "fork-fail");
+
+    pid_t pid = -1;
+    const fluent::drain_result result =
+        ch.consume().take(1).for_each_disposition(
+            [&](fluent::disposition_borrow &borrow) {
+              CHECK(text_of(borrow) == "fork-fail");
+              pid = fork();
+              if (pid == 0) {
+                return fluent::disposition::requeue;
+              }
+              return fluent::disposition::ack;
+            });
+
+    if (pid == 0) {
+      /* The inherited handle must not requeue.  The failed native requeue is
+       * recorded as a cleanup failure, not retried as a release. */
+      const bool ok =
+          result.status == fluent::drain_status::cleanup_failure &&
+          result.requeue_status == shm::status::forked &&
+          result.cleanup_failures == 1 && result.requeues == 0 &&
+          result.receives == 1 && result.take_satisfied;
+      _exit(ok ? 0 : 1);
+    }
+
+    CHECK(pid > 0);
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.receives == 1);
+    CHECK(result.releases == 1);
+    CHECK(result.requeues == 0);
+    CHECK(result.cleanup_failures == 0);
+    check_counts(result);
+
+    int child_status = 0;
+    CHECK(waitpid(pid, &child_status, 0) == pid);
+    CHECK(WIFEXITED(child_status));
+    if (WIFEXITED(child_status)) {
+      CHECK(WEXITSTATUS(child_status) == 0);
+    }
+  }
+  cleanup(name);
+}
+
+static void test_disposition_requeue_crash_after_success() {
+  const std::string name = make_name("disposition-crash");
+  shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+  send_text(producer, "first");
+  send_text(producer, "second");
+
+  const pid_t pid = fork();
+  if (pid == 0) {
+    /* A fresh single-threaded child owns its handle; die immediately after
+     * the successful requeue terminal returns. */
+    fluent::channel child;
+    if (fluent::channel::try_connect(name, make_config(4, 32), child) !=
+        shm::status::ok) {
+      _exit(80);
+    }
+    const fluent::drain_result requeued =
+        child.consume().take(1).try_for_each_disposition(
+            [&](fluent::disposition_borrow &) {
+              return fluent::disposition::requeue;
+            });
+    const bool ok = requeued.status == fluent::drain_status::requeued &&
+                    requeued.requeues == 1;
+    _exit(ok ? 0 : 81);
+  }
+
+  int child_status = 0;
+  CHECK(pid > 0);
+  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(WIFEXITED(child_status));
+  if (WIFEXITED(child_status)) {
+    CHECK(WEXITSTATUS(child_status) == 0);
+  }
+
+  /* The completed requeue survives the owner's death: second then first. */
+  mpmc::shm::message message;
+  CHECK_STATUS(producer.try_recv(message), shm::status::ok);
+  CHECK(std::string(message.begin(), message.end()) == "second");
+  CHECK_STATUS(message.release(), shm::status::ok);
+  CHECK_STATUS(producer.try_recv(message), shm::status::ok);
+  CHECK(std::string(message.begin(), message.end()) == "first");
+  CHECK_STATUS(message.release(), shm::status::ok);
+  CHECK_STATUS(producer.try_recv(message), shm::status::empty);
+  cleanup(name);
+}
+
+static void test_generation_fenced_remove_and_backend() {
+  const std::string name = make_name("generation");
+  fluent::nonce old_generation;
+  {
+    fluent::channel ch = fluent::channel::connect(name, make_config(4, 32));
+    old_generation = ch.generation();
+    CHECK_STATUS(
+        fluent::channel::remove_if_generation(name, old_generation),
+        shm::status::ok);
+  }
+  {
+    fluent::channel replacement =
+        fluent::channel::connect(name, make_config(4, 32));
+    const fluent::nonce new_generation = replacement.generation();
+    CHECK(new_generation != old_generation);
+    CHECK_STATUS(
+        fluent::channel::remove_if_generation(name, old_generation),
+        shm::status::mismatch);
+    CHECK_STATUS(
+        fluent::channel::remove_if_generation(name, new_generation),
+        shm::status::ok);
+  }
+  CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
+               shm::status::not_found);
+  CHECK_STATUS(fluent::channel::remove_if_generation("", old_generation),
+               shm::status::invalid_name);
+  CHECK(fluent::atomic_backend_class() != fluent::atomic_backend::unavailable);
+  CHECK(static_cast<int>(fluent::atomic_backend_class()) ==
+        static_cast<int>(mpmc_shm_atomic_backend_class()));
+  cleanup(name);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1650,6 +2210,20 @@ int main() {
   run_test("try_default_bound", test_try_default_bound);
   run_test("blocking_budget", test_blocking_budget);
   run_test("stop", test_stop);
+  run_test("disposition_ack_and_stop", test_disposition_ack_and_stop);
+  run_test("disposition_requeue_order", test_disposition_requeue_order);
+  run_test("disposition_take_requeue_and_timeout",
+           test_disposition_take_requeue_and_timeout);
+  run_test("disposition_exception_cleanup",
+           test_disposition_exception_cleanup);
+  run_test("disposition_invalid_enum_cleanup",
+           test_disposition_invalid_enum_cleanup);
+  run_test("disposition_requeue_failure_after_fork",
+           test_disposition_requeue_failure_after_fork);
+  run_test("disposition_requeue_crash_after_success",
+           test_disposition_requeue_crash_after_success);
+  run_test("generation_fenced_remove_and_backend",
+           test_generation_fenced_remove_and_backend);
   run_test("callback_exception_releases", test_callback_exception_releases);
   run_test("for_each_byte_reentrant_pin", test_for_each_byte_reentrant_pin);
   run_test("for_each_byte_visitor_throw", test_for_each_byte_visitor_throw);

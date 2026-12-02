@@ -17,6 +17,7 @@ public static class ShmNative
 {
     private static readonly object Sync = new();
     private static bool _validated;
+    private static bool _dispositionValidated;
 
     /// <summary>Coarse native kernel/layout ABI value.</summary>
     public static uint KernelAbi
@@ -97,6 +98,28 @@ public static class ShmNative
             }
 
             _validated = true;
+        }
+    }
+
+    /* Validate the additive 0.3.0 exports before a new operation can acquire
+     * a token or touch the namespace.  Legacy operations keep working against
+     * an older native library. */
+    internal static void EnsureDispositionCompatible()
+    {
+        EnsureCompatible();
+        if (Volatile.Read(ref _dispositionValidated))
+        {
+            return;
+        }
+
+        lock (Sync)
+        {
+            if (_dispositionValidated)
+            {
+                return;
+            }
+            NativeLibraryLoader.ValidateExports(NativeMethods.ShmDispositionExports);
+            _dispositionValidated = true;
         }
     }
 }

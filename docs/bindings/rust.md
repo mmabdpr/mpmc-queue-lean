@@ -107,18 +107,42 @@ let outcome = channel
     })?;
 ```
 
+```rust
+use mpmc_lean::shm::Disposition;
+
+let outcome = channel
+    .consume()
+    .take(10)
+    .timeout(std::time::Duration::from_millis(250))
+    .try_for_each_disposition(|bytes: &[u8]| {
+        if handle(bytes) { Disposition::Ack } else { Disposition::Requeue }
+    })?;
+```
+
+`Disposition::{Ack, AckAndStop, Requeue}` adds a zero-copy retry terminal. A
+successful requeue returns `DrainStatus::Requeued` and appends a new tail
+publication event; a failed requeue returns `DrainError::Requeue` with a
+`DrainSnapshot` of the counters reached before the failure and is never retried
+as a release. `RequeueError` distinguishes exhausted, corrupt, invalid, forked,
+and unexpected native outcomes. `deadline(Instant)` and `timeout(Duration)` add cooperative
+attempt-boundary deadlines; `DrainStatus::TimedOut` is a normal observation.
 `take` counts matches, `attempt_budget` bounds scans, and `stop_flag` checks a
 shared `AtomicBool` between attempts. `try_for_each` is non-blocking;
 `for_each` blocks with yield/backoff. `DrainOutcome` reports attempts, receives,
 matches, releases, take satisfaction, and the `ControlFlow::Break` value;
-`DrainError` distinguishes receive, release, and combined stop/release failure.
-`Channel::recycle_failures()` counts failed native recycles, including a
-failure observed while a panic unwinds. The callback's higher-ranked lifetime
+`DrainError` distinguishes receive, release, requeue, and combined
+stop/release failure.
+`Channel::recycle_failures()` counts failed native recycles and requeues,
+including a failure observed while a panic unwinds. The disposition terminals
+return `DispositionOutcome`, which adds successful `requeues`; on a normal
+return, receives equal releases plus requeues. Requeue is a cooperative retry,
+not crash recovery or exactly-once. The callback's higher-ranked lifetime
 prevents retaining the slice in safe code. Safe code can still call `as_ptr()`
 to obtain a raw address, but dereferencing it requires `unsafe`; that is the
 explicit boundary, not a compiler-enforced non-escape of the address. `Message`
 remains the explicit manual zero-copy API. See
-[the fluent design](../design/fluent-api.md).
+[the fluent design](../design/fluent-api.md) and [cooperative
+disposition](../design/disposition.md).
 
 ## Queue API
 
@@ -167,8 +191,14 @@ gives `NameCollision` (not proof of another scope).
 `Channel::remove(name)` retires it; with no live handle it also unlinks. New
 sends return `Removed` at entry, while an earlier reservation may still publish.
 `try_recv` drains queued messages before returning `Removed`; that is
-nonterminal, and a final drain needs producer quiescence. Removing a missing
+nonterminal, and a final drain needs publisher and requeuer quiescence. Removing a missing
 name is success.
+
+`Channel::remove_if_generation(name, generation)` retires only the named
+generation; a stale supervisor gets `Mismatch` and leaves a replacement
+untouched. Unlike C/C++/C#, a missing name is `Ok(())` in Rust, matching
+`Channel::remove`. `atomic_backend()` reports the compiled backend after the runtime CPU
+gate; it is an observation, not a progress theorem.
 
 `Channel::recover(name)` handles a creator that died after creating the object
 but before committing its ownership prefix. It requires the effective user's
@@ -184,6 +214,7 @@ fails closed.
 | `try_send(&[u8])` | Copy once. Empty is valid; over `slot_size` is `TooLarge`; no slot is `NoBuffer`. |
 | `send_with(f)` | `f(&mut [u8]) -> (usize, T)` writes into the slot and returns the prefix length and a result. |
 | `try_recv()` | `Ok(None)` when empty, or `Ok(Some(Message))`. |
+| `Message::requeue()` | Consume the token and append the same descriptor as a new tail event; no payload copy. |
 | `capacity()`, `slot_size()` | Geometry. |
 | `generation()` | 128-bit nonce; informational. |
 
@@ -199,7 +230,10 @@ calls C `release`, but `Drop` cannot return the status: a failed recycle leaks
 the slot for that generation and is not reported. `Message::release(self)`
 performs the same consuming release and returns `Result<(), ReleaseError>`;
 use it when a failed recycle must fail the caller, as the large-object example
-does on every chunk. There is no `recv_with` callback; `to_vec()` is the
+does on every chunk. `Message::requeue(self)` consumes the token and returns
+`Result<(), RequeueError>`; a failed requeue abandons the slot and is never
+retried as a release. A consumer that dies before requeue loses its message;
+this is not crash recovery. There is no `recv_with` callback; `to_vec()` is the
 copy-out option. A defensive bad descriptor returns `Corrupt` and leaks the
 popped slot.
 

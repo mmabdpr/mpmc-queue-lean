@@ -102,6 +102,39 @@ public sealed class ShmTests
     }
 
     [Test]
+    public void RemoveIfGenerationFencesStaleAndMatchingRemovals()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        ShmGeneration oldGeneration;
+        using (var first = ShmChannel.Connect(name, Options()))
+        {
+            oldGeneration = first.Generation;
+            Assert.AreEqual(ShmStatus.Ok, ShmChannel.RemoveIfGeneration(name, oldGeneration));
+            var removed = first.TrySend([1]);
+            Assert.AreEqual(ShmSendDisposition.Failed, removed.Disposition);
+            Assert.AreEqual(ShmSendStatus.Removed, removed.Status);
+        }
+
+        using var replacement = ShmChannel.Connect(name, Options());
+        ShmGeneration newGeneration = replacement.Generation;
+        Assert.AreNotEqual(oldGeneration, newGeneration);
+
+        Assert.AreEqual(ShmStatus.Mismatch, ShmChannel.RemoveIfGeneration(name, oldGeneration));
+        Assert.True(replacement.TrySend([2]).IsPublished);
+        byte[] destination = new byte[replacement.SlotSize];
+        var received = replacement.TryReceive(destination, out int length);
+        Assert.True(received.IsDelivered);
+        Assert.AreEqual(1, length);
+        Assert.AreEqual(2, destination[0]);
+
+        Assert.AreEqual(ShmStatus.Ok, ShmChannel.RemoveIfGeneration(name, newGeneration));
+        Assert.AreEqual(ShmSendStatus.Removed, replacement.TrySend([3]).Status);
+        Assert.AreEqual(
+            ShmStatus.NotFound,
+            ShmChannel.RemoveIfGeneration(TestEnvironment.NewChannelName(), newGeneration));
+    }
+
+    [Test]
     public void CopyOutReceiveAndSessions()
     {
         using var scope = TestEnvironment.NewChannelScope(out string name);

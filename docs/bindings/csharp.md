@@ -51,7 +51,10 @@ non-LSE CPUs at first native use; all peers need the same atomic backend.
 The resolver checks `MPMC_LIBRARY_PATH` first (absolute path only), then
 `runtimes/<rid>/native`, the library beside the application, and the same two
 beside the managed assembly. There is no working-directory fallback. A missing
-asset throws `DllNotFoundException` naming the RID and searched paths.
+asset throws `DllNotFoundException` naming the RID and searched paths. A 0.3.0
+managed assembly still serves legacy operations from an older compatible
+native library; requeue, fenced removal, and the backend query validate their
+additive exports before popping or mutating.
 
 The binding uses source-generated `LibraryImport` and no reflection
 marshalling. AOT and single-file publish still need the native sidecar.
@@ -107,7 +110,9 @@ daemon, socket, or helper thread.
 | `Connect(name, options)` | Create or attach; throws `ShmException` on failure. |
 | `TryConnect(name, options, out channel, out status)` | Native connect failures return `false` and a status; argument and loader/ABI failures can still throw. |
 | `Remove(name)` | Retire the name; returns `ShmStatus`. |
+| `RemoveIfGeneration(name, generation)` | Retire only the named generation; a stale generation returns `Mismatch`. |
 | `Recover(name)` | Recover a pre-prefix creator death. |
+| `AtomicBackend` | Observe the compiled 16-byte atomic backend after the runtime CPU gate. |
 | `Name`, `Capacity`, `SlotSize`, `Generation` | Geometry and 128-bit nonce. |
 | `TrySend(ReadOnlySpan<byte>)` | Copy once; empty is valid. |
 | `TrySendWith(state, writer)` | Reserve, invoke `writer` with a `scoped` span, publish or cancel. |
@@ -126,15 +131,17 @@ Other users are excluded by ownership and mode; a malicious same-UID peer is
 outside the guarantee.
 
 `Remove` retires the name: holders keep their mappings until close, while new
-connects fail with `Busy` while a retired holder remains. `Recover` handles only
-a pre-prefix creator death; it is not a retry loop and is not safe while a
-conforming peer is live. Both return `ShmStatus` and preserve `NotFound`; bad
-names return `InvalidName`.
+connects fail with `Busy` while a retired holder remains.
+`RemoveIfGeneration` checks the authenticated generation inside the namespace
+lock, so a stale supervisor gets `Mismatch` and leaves a replacement untouched.
+`Recover` handles only a pre-prefix creator death; it is not a retry loop and is
+not safe while a conforming peer is live. These return `ShmStatus` and preserve
+`NotFound`; bad names return `InvalidName`.
 
 After retirement, sends return `Removed` at entry, but an admitted reservation
 may still publish. Receive-side `Removed` is not terminal: later receives may
-still observe a late publication, and a final drain requires producer
-quiescence.
+still observe a late publication, and a final drain requires publisher and
+requeuer quiescence.
 
 `TrySend` preserves native precedence (`Removed` before `TooLarge`) and returns
 `ShmSendResult` with `Published`. `TrySendWith` publishes the returned prefix
@@ -180,21 +187,43 @@ var result = channel.Consume()
     });
 ```
 
+```csharp
+var dispositionResult = channel.Consume()
+    .KeepIf(static payload => payload.Size >= 2)
+    .Take(10)
+    .WithTimeout(TimeSpan.FromMilliseconds(250))
+    .TryForEachDisposition(static (ShmBorrow payload) =>
+        Handle(payload) ? ShmDisposition.Ack : ShmDisposition.Requeue);
+```
+
+`TryForEachDisposition`/`ForEachDisposition` hold one native lease from pop
+through the callback and the single requeue/release, even if the callback
+disposes the channel. `Ack` releases and continues; `AckAndStop` releases and
+stops; `Requeue` requeues the same payload and stops with `Requeued`. A failed
+requeue throws `ShmException` with the native cleanup status and is never
+retried as a release. An invalid enum result releases once and throws. Requeue
+is a cooperative retry, not crash recovery or exactly-once.
+
 `KeepIf` is destructive. `Take` counts matches; `AttemptBudget` and
-`WithCancellation` are checked between attempts. `TryForEach` is non-blocking;
-`ForEach` blocks with yield/backoff. A release/cleanup failure throws
-`ShmException`; normal outcomes are `Completed`, `Stopped`, `AttemptBudget`,
-`Empty`, `Removed`, and `Canceled`. A `ShmException` raised by the terminal
-itself carries the attempt/receive/match/release counters and, when applicable,
-the receive status, cleanup outcome, cleanup status, and whether the action had
-already run. These fields are diagnostics for the exception the terminal
-throws; callback exceptions are rethrown unchanged. `ShmChannel.RecycleFailures` counts native recycle failures observed by
+`WithCancellation` are checked between attempts. `WithTimeout` uses a monotonic
+`Stopwatch` deadline measured from terminal start; an in-flight callback is not
+preempted. `TryForEach` is non-blocking; `ForEach` blocks with yield/backoff. A
+release/cleanup failure throws `ShmException`; normal outcomes are `Completed`,
+`Stopped`, `AttemptBudget`, `Empty`, `Removed`, `Canceled`, `TimedOut`, and
+`Requeued`. `ShmDrainResult.Requeues` counts successful requeues. A
+`ShmException` raised by the terminal itself carries the
+attempt/receive/match/release counters and, when applicable, the receive
+status, cleanup outcome, cleanup status, whether the action had already run,
+the attempted disposition, and the successful requeue count. These fields are
+diagnostics for the exception the terminal throws; callback exceptions are
+rethrown unchanged. `ShmChannel.RecycleFailures` counts native recycle failures observed by
 that handle, including session cleanup and a failure observed while a callback
 exception unwinds. A cleanup exception can follow callback side effects; do
 not assume a retry is safe. Safe C# cannot return, capture, box, or
 await a `ShmBorrow`; `unsafe`, `Unsafe`, `MemoryMarshal`, reflection, and
 `InternalsVisibleTo` are outside the claim. See
-[the fluent design](../design/fluent-api.md).
+[the fluent design](../design/fluent-api.md) and [cooperative
+disposition](../design/disposition.md).
 
 ## Lifetime and concurrency
 

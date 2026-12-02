@@ -26,6 +26,7 @@ and runs a first queue and channel.
   [release](operations/release.md).
 - [Algorithm](design/algorithm.md), [proof](design/proof.md),
   [shared-memory design](design/shared-memory-design.md),
+  [cooperative disposition](design/disposition.md),
   [C# design](design/csharp-design.md).
 
 ## Status

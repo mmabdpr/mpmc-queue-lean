@@ -252,6 +252,73 @@ static void test_crash_after_requeue(void) {
   cleanup_name(name);
 }
 
+static uint64_t count_free_slots(mpmc_shm *channel, uint64_t limit) {
+  mpmc_shm_ticket tickets[8];
+  uint64_t count = 0;
+  if (limit > sizeof(tickets) / sizeof(tickets[0])) {
+    return 0;
+  }
+  while (count < limit) {
+    void *buffer = NULL;
+    uint64_t capacity = 0;
+    mpmc_shm_ticket ticket;
+    memset(&ticket, 0, sizeof(ticket));
+    if (mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket) !=
+        MPMC_SHM_OK) {
+      break;
+    }
+    tickets[count++] = ticket;
+  }
+  for (uint64_t i = 0; i < count; ++i) {
+    CHECK_STATUS(mpmc_shm_cancel(channel, &tickets[i]), MPMC_SHM_OK);
+  }
+  return count;
+}
+
+static void test_requeue_accepted_failures(void) {
+  char name[64];
+  mpmc_test_name(name, sizeof(name), "shm-requeue", "exhausted");
+  mpmc_shm_config cfg = mpmc_test_config(4, 64);
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
+    return;
+  }
+  send_text(channel, "exhaust");
+  mpmc_shm_message message;
+  memset(&message, 0, sizeof(message));
+  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
+  mpmc_shm_test_exhaust_data_queue(channel);
+  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_EXHAUSTED);
+  CHECK(message.owner == NULL);
+  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_INVALID);
+  /* The accepted EXHAUSTED path abandons the slot; it must not be recycled
+   * or released a second time.  Restore the production horizons before
+   * counting free slots. */
+  mpmc_shm_test_restore_limits(channel);
+  CHECK(count_free_slots(channel, 4) == 3);
+  mpmc_shm_close(channel);
+  cleanup_name(name);
+
+  mpmc_test_name(name, sizeof(name), "shm-requeue", "corrupt");
+  channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
+    return;
+  }
+  send_text(channel, "corrupt");
+  memset(&message, 0, sizeof(message));
+  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
+  message.len = 65; /* defensive corruption after a real receive */
+  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_CORRUPT);
+  CHECK(message.owner == NULL);
+  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_INVALID);
+  CHECK(count_free_slots(channel, 4) == 3);
+  mpmc_shm_close(channel);
+  cleanup_name(name);
+}
+
 static void test_atomic_backend_observation(void) {
   const mpmc_shm_atomic_backend backend = mpmc_shm_atomic_backend_class();
   CHECK(backend != MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
@@ -263,6 +330,7 @@ int main(void) {
   test_requeue_wrong_owner_and_retired();
   test_generation_fenced_remove();
   test_crash_after_requeue();
+  test_requeue_accepted_failures();
   test_atomic_backend_observation();
   return failures == 0 ? 0 : 1;
 }

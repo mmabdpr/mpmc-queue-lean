@@ -159,16 +159,31 @@ send and receive.
 | `mpmc_shm_close(channel)` | Release a handle; no token or other call may use it concurrently. |
 | `mpmc_shm_remove(name, error)` | Retire the name and unlink when no process holds a live handle. |
 | `mpmc_shm_recover(name, error)` | Recover a creator that died before committing the ownership prefix. |
+| `mpmc_shm_remove_if_generation(name, expected, error)` | Retire only the named generation; `MISMATCH` leaves a replacement untouched. |
 | `mpmc_shm_send(channel, data, len)` | Copy and publish. `NULL`/`0` is a valid empty message. |
 | `mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket)` | Reserve a slot; the ticket is single-use. |
 | `mpmc_shm_publish(channel, &ticket, len)` | Publish `len <= slot_size`; consumes the ticket on accepted outcomes. |
 | `mpmc_shm_cancel(channel, &ticket)` | Return a reservation without publishing. |
 | `mpmc_shm_try_recv(channel, &message)` | Receive in publication order; `data` is immutable until release. |
 | `mpmc_shm_release(channel, &message)` | Consume the token, then return the slot; failure may leak the slot. |
+| `mpmc_shm_requeue(channel, &message)` | Consume the token and append the same descriptor as a new publication event; no payload copy. |
 | `mpmc_shm_capacity`, `mpmc_shm_slot_size`, `mpmc_shm_generation` | Geometry and generation nonce. |
+| `mpmc_shm_atomic_backend_class()` | Runtime observation of the compiled 16-byte atomic backend. |
 | `mpmc_shm_fork_epoch()` | Read-only process epoch pointer for fast fork checks; `NULL` if `pthread_atfork` registration failed. Never write through it. |
 | `mpmc_shm_kernel_abi`, `mpmc_shm_kernel_abi64`, `mpmc_shm_atomic_abi` | ABI fingerprints for this build. |
 | `mpmc_shm_strerror(status)` | Static text for every status; never `NULL`. |
+
+`requeue` is a cooperative retry, not crash recovery. It is allowed after
+retirement for a token already issued, appends a new tail publication event,
+and may deliver the same bytes again. It never copies the payload and never
+falls back to release after a failed disposition. A consumer that dies before
+requeue loses the message; the channel does not reclaim a dead consumer's
+loan. See [cooperative disposition](../design/disposition.md).
+
+`remove_if_generation` checks the authenticated generation under the namespace
+lock and rejects an unready or incompatible object rather than inheriting
+`remove`'s orphan cleanup. It fences cooperating supervisors; it is not a
+defense against an external unlink/replace racing the lock.
 
 `connect` validates the name, trust declaration, geometry, version, kernel ABI,
 and atomic backend. It creates the object when none exists and attaches to a
@@ -207,9 +222,11 @@ one. A popped value's ownership transfers to the caller.
 
 **Tokens.** A `mpmc_shm_ticket` and a `mpmc_shm_message` are single-use tokens.
 
-- `publish`, `cancel`, and `release` consume a valid current-process token.
+- `publish`, `cancel`, `release`, and `requeue` consume a valid current-process
+  token.
 - `publish` consumes on every accepted outcome, including `TOO_LARGE`,
-  `EXHAUSTED`, and corrupt outcomes.
+  `EXHAUSTED`, and corrupt outcomes. `requeue` consumes on `OK`, `EXHAUSTED`,
+  and defensive `CORRUPT` outcomes.
 - A wrong-owner, out-of-range, or fork-inherited token returns
   `INVALID`/`FORKED` without consuming the legitimate token.
 - A stale in-range token cannot be authenticated: exactly-once disposition is a
@@ -226,6 +243,11 @@ holds a live handle, it also unlinks. If any holder exists, including the
 caller, it returns `MPMC_SHM_OK` and leaves unlinking to the last close or a
 later connect. Removing a missing name is `NOT_FOUND`; a foreign object fails
 closed and is left in place.
+
+`mpmc_shm_remove_if_generation` applies the same lifecycle but checks the
+authenticated generation first. A stale generation returns `MISMATCH`; a
+matching unready or incompatible object returns `BUSY` or `VERSION_MISMATCH`
+without mutation.
 
 After retirement, `send` and `try_reserve` return `REMOVED` at entry. A
 reservation admitted before retirement may still publish. `try_recv` drains
