@@ -1239,12 +1239,50 @@ static void test_timeout_deadline_saturation_arithmetic() {
   CHECK(!fluent::detail::relative_deadline(
       rep{2048}, max, std::chrono::nanoseconds(-1), absolute));
 
-  /* Integral custom periods use the exact rational path too. */
-  using thirds = std::chrono::duration<std::int64_t, std::ratio<1, 3>>;
-  rep ticks = 0;
+  /* A negative epoch count has more headroom than the delta maximum.  The
+   * clamp must use the actual headroom, not the delta limit. */
+  using unsigned_rep = std::make_unsigned_t<rep>;
+  constexpr rep negative_now = -100;
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max, std::chrono::nanoseconds(max), absolute));
+  CHECK(absolute == max - 100);
+
+#if defined(__SIZEOF_INT128__)
+  __extension__ typedef unsigned __int128 u128;
+  using wide_clock =
+      std::chrono::duration<u128, std::chrono::steady_clock::duration::period>;
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 99}, absolute));
+  CHECK(absolute == max - 1);
+  CHECK(fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 100}, absolute));
+  CHECK(absolute == max);
+
+  /* A negative signed intermediate would misread an unsigned maximum. */
+  using wide_seconds = std::chrono::duration<u128, std::ratio<1>>;
+  unsigned_rep unsigned_ticks = 0;
   CHECK(fluent::detail::duration_to_clock_ticks(
-      thirds{std::numeric_limits<std::int64_t>::max()}, max, ticks));
-  CHECK(ticks == max);
+      wide_seconds{~static_cast<u128>(0)},
+      static_cast<unsigned_rep>(1000), unsigned_ticks));
+  CHECK(unsigned_ticks == 1000);
+#endif
+
+  /* Integral custom periods use exact rational ceiling below saturation. */
+  using clock_period = std::chrono::steady_clock::duration::period;
+  using third_tick = std::chrono::duration<
+      rep, std::ratio<clock_period::num, clock_period::den * 3>>;
+  unsigned_rep ticks = 0;
+  CHECK(fluent::detail::duration_to_clock_ticks(third_tick{3}, 100, ticks));
+  CHECK(ticks == 1);
+  CHECK(fluent::detail::duration_to_clock_ticks(third_tick{4}, 100, ticks));
+  CHECK(ticks == 2);
+
+  /* A large custom period still saturates at the limit. */
+  using thirds = std::chrono::duration<std::int64_t, std::ratio<1, 3>>;
+  CHECK(fluent::detail::duration_to_clock_ticks(
+      thirds{std::numeric_limits<std::int64_t>::max()},
+      static_cast<unsigned_rep>(max), ticks));
+  CHECK(ticks == static_cast<unsigned_rep>(max));
 }
 
 static void test_disposition_exception_cleanup() {

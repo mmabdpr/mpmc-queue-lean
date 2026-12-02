@@ -1105,8 +1105,10 @@ pub struct DrainOutcome<E = ()> {
 /// requeues`.  A release or requeue failure is returned as
 /// [`DrainError::Release`], [`DrainError::StopRelease`], or
 /// [`DrainError::Requeue`] and stops the run; the failed message is not counted
-/// in either counter and its slot leaks by design.  The failed native attempt
-/// is also counted by [`Channel::recycle_failures`].
+/// in either counter.  The wrapper is abandoned and never retried; see
+/// [`ReleaseError`] and [`RequeueError`] for which native outcomes consume the
+/// token.  The failed native attempt is also counted by
+/// [`Channel::recycle_failures`].
 #[must_use = "inspect the drain result"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispositionOutcome {
@@ -1198,9 +1200,10 @@ pub enum DrainError<E> {
     /// A release failed after a delivered message.
     Release(ReleaseError),
     /// A requeue failed after the action returned [`Disposition::Requeue`].
-    /// The message token was consumed or abandoned exactly once; the slot
-    /// leaks by design and the failure is also counted by
-    /// [`Channel::recycle_failures`].  It is never retried as a release.
+    /// The message wrapper is abandoned and never retried as a release; the
+    /// native outcome is described by [`RequeueError`], and a definite slot
+    /// leak is limited to accepted `Exhausted`/`Corrupt`.  The failed attempt is
+    /// also counted by [`Channel::recycle_failures`].
     Requeue {
         /// Native requeue failure, including an invalid token or fork.
         error: RequeueError,

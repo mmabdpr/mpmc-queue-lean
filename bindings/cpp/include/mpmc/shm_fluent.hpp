@@ -937,40 +937,43 @@ constexpr bool clock_addition_overflows(Rep now_count, Rep max_count,
 }
 
 /* Scale a positive duration to non-negative clock ticks, saturating at
- * max_count.  Integral durations use exact integer arithmetic when a 128-bit
+ * limit.  Integral durations use exact rational arithmetic when a 128-bit
  * intermediate is available; floating durations fall back to long double.
  * Returns false for NaN or non-positive durations (already expired). */
 template <typename Rep, typename Period>
 bool duration_to_clock_ticks(
     std::chrono::duration<Rep, Period> value,
-    std::chrono::steady_clock::duration::rep max_count,
-    std::chrono::steady_clock::duration::rep &ticks) noexcept {
+    std::make_unsigned_t<std::chrono::steady_clock::duration::rep> limit,
+    std::make_unsigned_t<std::chrono::steady_clock::duration::rep> &ticks)
+    noexcept {
   using clock_duration = std::chrono::steady_clock::duration;
-  using rep = typename clock_duration::rep;
+  using unsigned_rep = std::make_unsigned_t<typename clock_duration::rep>;
   if (!(value.count() > Rep{0})) {
     return false;
   }
   if constexpr (std::is_integral_v<Rep>) {
 #if defined(__SIZEOF_INT128__)
-    __extension__ typedef __int128 i128;
-    const i128 numerator =
-        static_cast<i128>(Period::num) *
-        static_cast<i128>(clock_duration::period::den);
-    const i128 denominator =
-        static_cast<i128>(Period::den) *
-        static_cast<i128>(clock_duration::period::num);
-    if (numerator > 0 && denominator > 0) {
-      i128 product = 0;
-      if (__builtin_mul_overflow(static_cast<i128>(value.count()),
-                                 numerator, &product)) {
-        ticks = max_count;
+    if constexpr (Period::num > 0 && Period::den > 0 &&
+                  clock_duration::period::num > 0 &&
+                  clock_duration::period::den > 0) {
+      __extension__ typedef unsigned __int128 u128;
+      const u128 numerator =
+          static_cast<u128>(Period::num) *
+          static_cast<u128>(clock_duration::period::den);
+      const u128 denominator =
+          static_cast<u128>(Period::den) *
+          static_cast<u128>(clock_duration::period::num);
+      const u128 count = static_cast<u128>(value.count());
+      const u128 limit_wide = static_cast<u128>(limit);
+      u128 product = 0;
+      if (__builtin_mul_overflow(count, numerator, &product)) {
+        ticks = limit;
         return true;
       }
-      const i128 quotient = product / denominator;
-      const i128 rounded = quotient + (product % denominator == 0 ? 0 : 1);
-      ticks = rounded >= static_cast<i128>(max_count)
-                  ? max_count
-                  : static_cast<rep>(rounded);
+      const u128 quotient = product / denominator;
+      const u128 rounded = quotient + (product % denominator == 0 ? 0 : 1);
+      ticks = rounded >= limit_wide ? limit
+                                    : static_cast<unsigned_rep>(rounded);
       return true;
     }
 #endif
@@ -985,19 +988,20 @@ bool duration_to_clock_ticks(
     return false;
   }
   if (!std::isfinite(converted) ||
-      converted >= static_cast<long double>(max_count)) {
-    ticks = max_count;
+      converted >= static_cast<long double>(limit)) {
+    ticks = limit;
     return true;
   }
   const long double rounded = std::ceil(converted);
-  ticks = rounded >= static_cast<long double>(max_count)
-              ? max_count
-              : static_cast<rep>(rounded);
+  ticks = rounded >= static_cast<long double>(limit)
+              ? limit
+              : static_cast<unsigned_rep>(rounded);
   return true;
 }
 
 /* Absolute clock count for a relative wait, or false when the wait is
- * already expired.  The addition saturates at max_count. */
+ * already expired.  Ticks are compared with the actual headroom to the clock
+ * maximum, so a negative epoch count does not clamp the delta early. */
 template <typename Rep, typename Period>
 bool relative_deadline(
     std::chrono::steady_clock::duration::rep now_count,
@@ -1005,13 +1009,28 @@ bool relative_deadline(
     std::chrono::duration<Rep, Period> wait,
     std::chrono::steady_clock::duration::rep &result) noexcept {
   using rep = std::chrono::steady_clock::duration::rep;
-  rep delta = 0;
-  if (!duration_to_clock_ticks(wait, max_count, delta)) {
+  using unsigned_rep = std::make_unsigned_t<rep>;
+  if (!(wait.count() > Rep{0})) {
     return false;
   }
-  result = clock_addition_overflows(now_count, max_count, delta)
-               ? max_count
-               : static_cast<rep>(now_count + delta);
+  if (now_count >= max_count) {
+    result = max_count;
+    return true;
+  }
+  const unsigned_rep headroom =
+      static_cast<unsigned_rep>(max_count) -
+      static_cast<unsigned_rep>(now_count);
+  unsigned_rep ticks = 0;
+  if (!duration_to_clock_ticks(wait, headroom, ticks)) {
+    return false;
+  }
+  if (ticks >= headroom) {
+    result = max_count;
+    return true;
+  }
+  const unsigned_rep absolute =
+      static_cast<unsigned_rep>(now_count) + ticks;
+  result = static_cast<rep>(absolute);
   return true;
 }
 
@@ -1136,15 +1155,13 @@ struct plan {
     const unsigned_rep remaining =
         static_cast<unsigned_rep>(deadline_count) -
         static_cast<unsigned_rep>(now_count);
-    const rep max_rep = std::numeric_limits<rep>::max();
-    rep requested = 0;
-    if (!duration_to_clock_ticks(pause, max_rep, requested)) {
+    unsigned_rep requested = 0;
+    if (!duration_to_clock_ticks(pause, remaining, requested)) {
       return clock_duration::zero();
     }
-    const unsigned_rep requested_unsigned =
-        static_cast<unsigned_rep>(requested);
-    const unsigned_rep chosen =
-        remaining < requested_unsigned ? remaining : requested_unsigned;
+    const unsigned_rep max_rep =
+        static_cast<unsigned_rep>(std::numeric_limits<rep>::max());
+    const unsigned_rep chosen = requested < max_rep ? requested : max_rep;
     return clock_duration(static_cast<rep>(chosen));
   }
 
