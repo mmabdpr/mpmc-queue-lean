@@ -299,9 +299,9 @@ int main(void) {
 
   pid_t pid = fork();
   if (pid < 0) {
-    char error[128];
+    char error_buffer[128];
     fprintf(stderr, "03_ping_pong: fork failed: %s\n",
-            error_text(errno, error, sizeof(error)));
+            error_text(errno, error_buffer, sizeof(error_buffer)));
     mpmc_shm_close(replies);
     mpmc_shm_close(requests);
     (void)mpmc_shm_remove(request_name, NULL);
@@ -357,9 +357,9 @@ int main(void) {
     waited = waitpid(pid, &child_status, 0);
   } while (waited < 0 && errno == EINTR);
   if (waited != pid) {
-    char error[128];
+    char error_buffer[128];
     fprintf(stderr, "03_ping_pong: waitpid failed: %s\n",
-            error_text(errno, error, sizeof(error)));
+            error_text(errno, error_buffer, sizeof(error_buffer)));
     rc = 1;
   } else if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
     fprintf(stderr, "pingpong parent: child exited with status %d\n",

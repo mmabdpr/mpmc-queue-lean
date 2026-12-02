@@ -90,6 +90,9 @@ struct options {
   std::vfprintf(stderr, format, args);
   std::fprintf(stderr, "\n");
   va_end(args);
+  /* `_Exit` skips stdio teardown; flush the buffered header and diagnostic. */
+  std::fflush(stdout);
+  std::fflush(stderr);
   /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio state
    * while the orchestrator's forked workers may still be running. */
   std::_Exit(2);

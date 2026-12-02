@@ -17,7 +17,6 @@
 #include <cstring>
 #include <ctime>
 #include <string>
-#include <system_error>
 #include <vector>
 
 #include <sys/resource.h>
@@ -44,12 +43,21 @@ inline std::uint64_t now_ns() {
 
 /*
  * `std::strerror` returns a pointer into a process-global buffer, so
- * concurrent error paths can overwrite each other's text.  Format through
- * `std::error_code`, whose POSIX implementation copies into a fresh string
- * with `strerror_r`.
+ * concurrent error paths can overwrite each other's text.  `strerror_r`
+ * fills a caller-owned buffer instead; the GNU and XSI variants have
+ * different signatures, so both are handled explicitly.
  */
 inline std::string error_text(int error) {
-  return std::error_code(error, std::generic_category()).message();
+  char buffer[256];
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+  const char *text = strerror_r(error, buffer, sizeof(buffer));
+  return std::string(text);
+#else
+  if (strerror_r(error, buffer, sizeof(buffer)) != 0) {
+    std::snprintf(buffer, sizeof(buffer), "error %d", error);
+  }
+  return std::string(buffer);
+#endif
 }
 
 inline void spin_pause() {

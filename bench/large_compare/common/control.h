@@ -132,7 +132,8 @@ public:
     const std::size_t bytes = static_cast<std::size_t>(words) * 8;
     const int fd = ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0) {
-      error = std::string("shm_open failed: ") + error_text(errno);
+      error =
+          std::string("shm_open failed: ") + large_compare::error_text(errno);
       return false;
     }
     bool ok = true;
@@ -140,19 +141,21 @@ public:
     /* Back the tiny control mapping so a full /dev/shm cannot SIGBUS later. */
     const int allocated = ::posix_fallocate(fd, 0, static_cast<off_t>(bytes));
     if (allocated != 0 && allocated != EOPNOTSUPP && allocated != ENOSYS) {
-      error = std::string("posix_fallocate failed: ") + error_text(allocated);
+      error = std::string("posix_fallocate failed: ") +
+              large_compare::error_text(allocated);
       ok = false;
     }
 #endif
     if (ok && ::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
-      error = std::string("ftruncate failed: ") + error_text(errno);
+      error =
+          std::string("ftruncate failed: ") + large_compare::error_text(errno);
       ok = false;
     }
     void *base = nullptr;
     if (ok) {
       base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap failed: ") + error_text(errno);
+        error = std::string("mmap failed: ") + large_compare::error_text(errno);
         ok = false;
         base = nullptr;
       }
@@ -191,7 +194,8 @@ public:
     const std::size_t bytes = static_cast<std::size_t>(words) * 8;
     const int fd = ::shm_open(name.c_str(), O_RDWR, 0);
     if (fd < 0) {
-      error = std::string("shm_open failed: ") + error_text(errno);
+      error =
+          std::string("shm_open failed: ") + large_compare::error_text(errno);
       return false;
     }
     struct stat info;
@@ -207,7 +211,7 @@ public:
     if (ok) {
       base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap failed: ") + error_text(errno);
+        error = std::string("mmap failed: ") + large_compare::error_text(errno);
         ok = false;
         base = nullptr;
       }
