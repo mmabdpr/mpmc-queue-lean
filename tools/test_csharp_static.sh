@@ -2,8 +2,9 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
 #
-# Formatting and the scoped-span negative fixture.  Kept separate from the
-# C# test matrix so these checks can run in parallel with the native lanes.
+# Formatting, the scoped-span negative fixture, and the publish-time
+# single-file/trim analysis.  Kept separate from the C# test matrix so these
+# checks can run in parallel with the native lanes.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,3 +19,4 @@ export DOTNET_NOLOGO=1
 "${DOTNET:-dotnet}" format bindings/csharp/Mpmc.Lean.slnx \
   --verify-no-changes --no-restore
 "$root/tools/test_csharp_negative.sh"
+"$root/tools/test_csharp_publish.sh"

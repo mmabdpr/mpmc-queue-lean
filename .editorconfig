@@ -10,6 +10,10 @@ indent_size = 2
 
 [*.cs]
 indent_size = 4
+# Promote the unnecessary-using rule from its suggestion default so that
+# EnforceCodeStyleInBuild and dotnet format surface it for every C# project,
+# including the ones outside bindings/csharp.
+dotnet_diagnostic.IDE0005.severity = warning
 
 [*.py]
 indent_size = 4

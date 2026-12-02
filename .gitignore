@@ -27,6 +27,8 @@ bindings/csharp/**/obj/
 bindings/csharp/**/TestResults/
 bench/csharp/bin/
 bench/csharp/obj/
+examples/csharp/bin/
+examples/csharp/obj/
 build-csharp/
 build-dotnet/
 .csharp-anchor/

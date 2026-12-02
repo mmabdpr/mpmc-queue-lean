@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="../../bench/csharp/Mpmc.Lean.Benchmarks.csproj" />
+  <Project Path="../../examples/csharp/Mpmc.Lean.Examples.csproj" />
   <Project Path="Mpmc.Lean.PackageConsumer/Mpmc.Lean.PackageConsumer.csproj" />
   <Project Path="Mpmc.Lean.ProcessHarness/Mpmc.Lean.ProcessHarness.csproj" />
   <Project Path="Mpmc.Lean.Tests/Mpmc.Lean.Tests.csproj" />

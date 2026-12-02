@@ -13,6 +13,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -63,7 +64,8 @@ internal static class Program
                         chunk = checked((int)ParseSize(Next(args, ref i)));
                         break;
                     case "--slots":
-                        slots = ulong.Parse(Next(args, ref i));
+                        slots = ulong.Parse(
+                            Next(args, ref i), CultureInfo.InvariantCulture);
                         break;
                     case "--kind":
                         kind = Next(args, ref i) switch
@@ -169,7 +171,7 @@ internal static class Program
         {
             split++;
         }
-        ulong value = ulong.Parse(text[..split]);
+        ulong value = ulong.Parse(text[..split], CultureInfo.InvariantCulture);
         ulong multiplier = text[split..].ToLowerInvariant() switch
         {
             "" => 1,
@@ -431,7 +433,7 @@ internal static class Program
                 }
                 ulong offset = index * _chunk;
                 ulong payload = Math.Min(_chunk, _total - offset);
-                for (;;)
+                for (; ; )
                 {
                     if (_failed)
                     {

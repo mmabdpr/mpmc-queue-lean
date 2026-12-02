@@ -5,7 +5,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Roslyn only runs IDE0005 when a documentation file is generated. The
+         benchmark exposes no public surface, so no CS1591 suppression is
+         needed; the repository-root .editorconfig provides the IDE0005
+         severity because this project is outside bindings/csharp. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- Match the binding tree's analyzer profile even though this project is
          outside bindings/csharp and therefore does not inherit its props. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

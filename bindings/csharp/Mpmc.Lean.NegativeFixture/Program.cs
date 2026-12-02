@@ -45,5 +45,12 @@ static class Program
     }
 }
 #else
-#error Define one MPMC_NEGATIVE_* case.
+// Positive control: the fixture compiles cleanly without a negative define,
+// proving the diagnostics below come from the case under test.
+static class Program
+{
+    private static void Main()
+    {
+    }
+}
 #endif

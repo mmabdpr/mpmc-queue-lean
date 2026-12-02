@@ -69,9 +69,9 @@ internal static class NativeLibraryLoader
         return Handle;
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
         "SingleFile",
-        "IL3000:Avoid accessing 'Assembly.Location' when publishing as a single file",
+        "IL3000",
         Justification = "The location is a best-effort fallback; an empty value is treated as absent and the explicit search paths are used.")]
     private static nint Load()
     {
