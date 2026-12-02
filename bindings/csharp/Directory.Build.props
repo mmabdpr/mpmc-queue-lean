@@ -8,6 +8,11 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
+    <!-- Pin the built-in analyzer profile and run IDE code-style rules so the
+         C# tree (library, tests, harnesses, and package consumers) is gated by
+         the same analysis independent of the installed SDK default. -->
+    <AnalysisLevel>11.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
   </PropertyGroup>
 
 </Project>

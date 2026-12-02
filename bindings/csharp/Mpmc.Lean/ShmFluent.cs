@@ -291,10 +291,7 @@ public ref struct ShmConsume
     /// </summary>
     public ShmConsume WithTimeout(TimeSpan timeout)
     {
-        if (timeout < TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(timeout));
-        }
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
         var next = this;
         next._timeout = timeout;
         return next;

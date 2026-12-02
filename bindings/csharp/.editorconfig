@@ -1,0 +1,7 @@
+# C# analysis settings for the .NET bindings.  The repository root owns the
+# cross-language formatting rules; this file only promotes the IDE0005
+# (unnecessary using directive) rule from its suggestion default so that
+# EnforceCodeStyleInBuild surfaces it in normal builds and dotnet format.
+
+[*.cs]
+dotnet_diagnostic.IDE0005.severity = warning

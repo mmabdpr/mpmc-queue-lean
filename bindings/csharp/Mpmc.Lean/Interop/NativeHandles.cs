@@ -27,10 +27,7 @@ internal sealed class QueueHandle : SafeHandleZeroOrMinusOneIsInvalid
         // the CLR defers ReleaseHandle until the matching ReleaseRef.
         bool success = false;
         DangerousAddRef(ref success);
-        if (!success)
-        {
-            throw new ObjectDisposedException("mpmc handle");
-        }
+        ObjectDisposedException.ThrowIf(!success, this);
     }
 
     internal void ReleaseRef() => DangerousRelease();
@@ -58,10 +55,7 @@ internal sealed class ShmHandle : SafeHandleZeroOrMinusOneIsInvalid
         // the CLR defers ReleaseHandle until the matching ReleaseRef.
         bool success = false;
         DangerousAddRef(ref success);
-        if (!success)
-        {
-            throw new ObjectDisposedException("mpmc handle");
-        }
+        ObjectDisposedException.ThrowIf(!success, this);
     }
 
     internal void ReleaseRef() => DangerousRelease();

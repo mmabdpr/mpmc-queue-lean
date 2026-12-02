@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: CPAL-1.0
 
 using System.Diagnostics;
+using System.Globalization;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
@@ -16,7 +17,8 @@ public sealed class ProcessTests
         try
         {
             using var channel = ShmChannel.Connect(name, Options());
-            using Process consumer = StartHarness("consumer", name, count.ToString());
+            using Process consumer = StartHarness(
+                "consumer", name, count.ToString(CultureInfo.InvariantCulture));
             Task<string> stdout = consumer.StandardOutput.ReadToEndAsync();
             Task<string> stderr = consumer.StandardError.ReadToEndAsync();
             try
@@ -78,8 +80,10 @@ public sealed class ProcessTests
         try
         {
             using var channel = ShmChannel.Connect(name, Options());
-            using Process first = StartHarness("producer", name, perProducer.ToString(), "0");
-            using Process second = StartHarness("producer", name, perProducer.ToString(), "1");
+            using Process first = StartHarness(
+                "producer", name, perProducer.ToString(CultureInfo.InvariantCulture), "0");
+            using Process second = StartHarness(
+                "producer", name, perProducer.ToString(CultureInfo.InvariantCulture), "1");
             try
             {
                 int total = producers * perProducer;
@@ -160,8 +164,10 @@ public sealed class ProcessTests
         try
         {
             using var channel = ShmChannel.Connect(name, Options());
-            using Process first = StartHarness("consumer", name, perConsumer.ToString());
-            using Process second = StartHarness("consumer", name, perConsumer.ToString());
+            using Process first = StartHarness(
+                "consumer", name, perConsumer.ToString(CultureInfo.InvariantCulture));
+            using Process second = StartHarness(
+                "consumer", name, perConsumer.ToString(CultureInfo.InvariantCulture));
             Task<string> firstOut = first.StandardOutput.ReadToEndAsync();
             Task<string> secondOut = second.StandardOutput.ReadToEndAsync();
             try

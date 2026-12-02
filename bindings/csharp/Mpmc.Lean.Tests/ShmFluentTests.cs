@@ -1,12 +1,15 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Globalization;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 public sealed class ShmFluentTests
 {
+    private static readonly string[] ExpectedSingleMatch = ["3"];
+
     private static ShmOptions Options(int slots = 8, int slotSize = 64) =>
         new(slots, slotSize, ShmPeers.SameUid);
 
@@ -53,7 +56,7 @@ public sealed class ShmFluentTests
             .Take(1)
             .TryForEach(payload =>
             {
-                seen.Add(payload.Size.ToString());
+                seen.Add(payload.Size.ToString(CultureInfo.InvariantCulture));
                 return ShmFlow.Continue;
             });
         Assert.AreEqual(ShmDrainStatus.Completed, result.Status);
@@ -61,7 +64,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(3, result.Receives);
         Assert.AreEqual(1, result.Matches);
         Assert.AreEqual(3, result.Releases);
-        CollectionAssert.AreEqual(new[] { "3" }, seen);
+        CollectionAssert.AreEqual(ExpectedSingleMatch, seen);
 
         Assert.True(channel.TrySend(ReadOnlySpan<byte>.Empty).IsPublished);
         bool sawEmpty = false;

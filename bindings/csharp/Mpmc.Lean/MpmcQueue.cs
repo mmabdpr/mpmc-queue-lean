@@ -7,6 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
+using System.Diagnostics.CodeAnalysis;
 using Mpmc.Lean.Interop;
 
 namespace Mpmc.Lean;
@@ -18,6 +19,10 @@ namespace Mpmc.Lean;
 /// until the last in-flight lease exits. Operations after disposal throw
 /// <see cref="ObjectDisposedException"/>.
 /// </remarks>
+[SuppressMessage(
+    "Naming",
+    "CA1711:Identifiers should not have incorrect suffix",
+    Justification = "The type is a bounded MPMC queue, so the suffix is accurate; renaming it would break the shipped public API.")]
 public sealed class MpmcQueue : IDisposable
 {
     /// <summary>Smallest supported capacity.</summary>
@@ -113,15 +118,15 @@ public sealed class MpmcQueue : IDisposable
 
     private void AcquireLease()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(MpmcQueue));
-        }
+        ThrowIfDisposed();
         _handle.AddRef();
         if (Volatile.Read(ref _disposed) != 0)
         {
             _handle.ReleaseRef();
-            throw new ObjectDisposedException(nameof(MpmcQueue));
+            ThrowIfDisposed();
         }
     }
+
+    private void ThrowIfDisposed() =>
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 }

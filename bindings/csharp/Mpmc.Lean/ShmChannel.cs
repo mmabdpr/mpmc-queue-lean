@@ -8,7 +8,6 @@
 // Abdollahpour. See LICENSE and NOTICE.
 
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.InteropServices;
 using System.Text;
 using Mpmc.Lean.Interop;
 
@@ -84,17 +83,17 @@ public sealed class ShmChannel : IDisposable
 
     internal void AcquireLease()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(ShmChannel));
-        }
+        ThrowIfDisposed();
         _handle.AddRef();
         if (Volatile.Read(ref _disposed) != 0)
         {
             _handle.ReleaseRef();
-            throw new ObjectDisposedException(nameof(ShmChannel));
+            ThrowIfDisposed();
         }
     }
+
+    private void ThrowIfDisposed() =>
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
     internal void ReleaseRef() => _handle.ReleaseRef();
 

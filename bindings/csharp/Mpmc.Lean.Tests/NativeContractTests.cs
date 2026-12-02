@@ -3,20 +3,23 @@
 
 using System.Reflection;
 using System.Runtime.InteropServices;
-using Mpmc.Lean.Interop;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 public sealed class NativeContractTests
 {
+    // The interop structs are internal and visible only through the
+    // MPMC_CSHARP_TESTING InternalsVisibleTo.  Keep them fully qualified:
+    // dotnet format loads this reference without that property and would flag
+    // the namespace using as unnecessary.
     [Test]
     public void InteropLayoutsMatchTheNativeAbi()
     {
-        Assert.AreEqual(24, Marshal.SizeOf<ShmConfig>());
-        Assert.AreEqual(16, Marshal.SizeOf<ShmTicket>());
-        Assert.AreEqual(32, Marshal.SizeOf<ShmMessage>());
-        Assert.AreEqual(16, Marshal.SizeOf<ShmNonce>());
+        Assert.AreEqual(24, Marshal.SizeOf<Mpmc.Lean.Interop.ShmConfig>());
+        Assert.AreEqual(16, Marshal.SizeOf<Mpmc.Lean.Interop.ShmTicket>());
+        Assert.AreEqual(32, Marshal.SizeOf<Mpmc.Lean.Interop.ShmMessage>());
+        Assert.AreEqual(16, Marshal.SizeOf<Mpmc.Lean.Interop.ShmNonce>());
     }
 
     [Test]

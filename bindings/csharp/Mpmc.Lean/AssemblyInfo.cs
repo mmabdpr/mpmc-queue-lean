@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: CPAL-1.0
 
 using System.Reflection;
+
+#if MPMC_CSHARP_TESTING
 using System.Runtime.CompilerServices;
+#endif
 
 [assembly: AssemblyMetadata("IsTrimmable", "True")]
 [assembly: AssemblyMetadata("IsAotCompatible", "True")]

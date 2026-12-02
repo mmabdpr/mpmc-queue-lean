@@ -554,10 +554,7 @@ public sealed class ReservationSession : IDisposable
     private void ThrowForState()
     {
         int state = SessionWord.State(Volatile.Read(ref _word));
-        if (state == SessionWord.Disposed)
-        {
-            throw new ObjectDisposedException(nameof(ReservationSession));
-        }
+        ObjectDisposedException.ThrowIf(state == SessionWord.Disposed, this);
         throw new InvalidOperationException($"reservation session is in state {state}");
     }
 
@@ -952,10 +949,7 @@ public sealed class ReceiveSession : IDisposable
     private void ThrowForState()
     {
         int state = SessionWord.State(Volatile.Read(ref _word));
-        if (state == SessionWord.Disposed)
-        {
-            throw new ObjectDisposedException(nameof(ReceiveSession));
-        }
+        ObjectDisposedException.ThrowIf(state == SessionWord.Disposed, this);
         throw new InvalidOperationException($"receive session is in state {state}");
     }
 
