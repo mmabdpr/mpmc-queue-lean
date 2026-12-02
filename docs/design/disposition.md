@@ -38,13 +38,13 @@ indistinguishable from a dead one asynchronously and may resume with a valid
 borrow; reclaiming its slot lets it resume against different bytes. Neither an
 OS-level residency pin nor the C++ `pin()` retention handle makes reclamation
 safe: residency only prevents eviction, and `pin()` only retains a loan for a
-live owner; neither establishes ownership or distinguishes a paused owner from
-a dead one. Copy-out would violate the no-copy requirement. A later
-opt-in fault-tolerant mode would need an ownership transition at the queue
-linearization point (or a helpable operation
-record), non-reused owner incarnations, an OS death predicate, and a recovery
-protocol that survives recovery-worker death. That is a kernel/protocol
-redesign, not a wrapper addition.
+live owner; neither provides a recovery-safe ownership transition or
+distinguishes a paused owner from a dead one. Copy-out would violate the
+no-copy requirement. A later opt-in fault-tolerant mode would need an ownership
+transition at the queue linearization point (or a helpable operation record),
+non-reused owner incarnations, an OS death predicate, and a recovery protocol
+that survives recovery-worker death. That is a kernel/protocol redesign, not a
+wrapper addition.
 
 Consequently 0.3.0 does not claim to recover a crashed consumer's loan. A
 crashed consumer still leaks its slot for that generation. `mpmc_shm_requeue`
