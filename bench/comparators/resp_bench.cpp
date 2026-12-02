@@ -182,6 +182,12 @@ bool ensure_dir(const std::string &path) {
 
 class redis_connection {
 public:
+  redis_connection() = default;
+
+  /* Test seam: adopt an already-connected stream so `--selftest` can drive
+   * the reply parser over a socket pair without a Redis server. */
+  explicit redis_connection(int fd) : fd_(fd) {}
+
   ~redis_connection() { close(); }
 
   bool connect_unix(const std::string &path) {
@@ -319,23 +325,33 @@ public:
       return false;
     }
     *kind = line[0];
-    if (line[0] == '+' || line[0] == '-' || line[0] == ':') {
+    if (line[0] == '+' || line[0] == '-') {
+      /* Simple string or error: the line itself is the reply.  Only ':'
+       * carries an integer, so there is nothing to parse here. */
+      return true;
+    }
+    if (line[0] == ':') {
+      long long value = 0;
+      /* Validate the integer even when the caller discards it: a partial
+       * conversion or trailing junk is a malformed reply. */
+      if (!parse_protocol_length(line.c_str() + 1, &value)) {
+        return false;
+      }
       if (integer != nullptr) {
-        *integer = std::strtoll(line.c_str() + 1, nullptr, 10);
+        *integer = value;
       }
       return true;
     }
     if (line[0] == '$') {
       long long length = 0;
-      if (!parse_protocol_length(line.c_str() + 1, &length) ||
-          length > kMaxProtocolBulkBytes) {
+      if (!parse_protocol_length(line.c_str() + 1, &length)) {
         return false;
       }
-      if (length < -1) {
-        return false; /* RESP defines only $-1 as a nil bulk string. */
-      }
       if (length == -1) {
-        return true; /* nil */
+        return true; /* RESP defines only $-1 as a nil bulk string. */
+      }
+      if (length < 0 || length > kMaxProtocolBulkBytes) {
+        return false;
       }
       if (bulk != nullptr) {
         bulk->resize(static_cast<std::size_t>(length));
@@ -345,11 +361,7 @@ public:
       } else if (!discard_exact(static_cast<std::size_t>(length))) {
         return false;
       }
-      char crlf[2];
-      if (!read_exact(crlf, 2)) {
-        return false;
-      }
-      return true;
+      return read_crlf();
     }
     return false;
   }
@@ -364,9 +376,12 @@ public:
     if (!parse_protocol_length(line.c_str() + 1, &count)) {
       return false;
     }
-    if (count < 0) {
+    if (count == -1) {
       *timeout = true;
       return true;
+    }
+    if (count < 0) {
+      return false; /* RESP defines only *-1 as a timeout. */
     }
     *timeout = false;
     if (count != 2) {
@@ -387,21 +402,22 @@ public:
       return false;
     }
     long long length = 0;
-    if (!parse_protocol_length(line.c_str() + 1, &length) ||
-        length > kMaxProtocolBulkBytes) {
+    if (!parse_protocol_length(line.c_str() + 1, &length)) {
       return false;
     }
-    if (length < 0) {
+    if (length == -1) {
       *nil = true;
       return true;
+    }
+    if (length < 0 || length > kMaxProtocolBulkBytes) {
+      return false;
     }
     *nil = false;
     value->resize(static_cast<std::size_t>(length));
     if (length != 0 && !read_exact(value->data(), value->size())) {
       return false;
     }
-    char crlf[2];
-    return read_exact(crlf, 2);
+    return read_crlf();
   }
 
   bool command(const std::vector<std::string> &arguments) {
@@ -429,11 +445,185 @@ public:
   }
 
 private:
+  /* RESP line and bulk terminators are exactly CRLF; accepting any two
+   * bytes would let a desynchronised stream look like a valid reply. */
+  bool read_crlf() {
+    char crlf[2];
+    if (!read_exact(crlf, sizeof(crlf))) {
+      return false;
+    }
+    return crlf[0] == '\r' && crlf[1] == '\n';
+  }
+
   int fd_ = -1;
   char buffer_[1 << 16];
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
 };
+
+/* ------------------------------------------------------------------ */
+/* Parser self-test.  A socket pair stands in for the Redis connection so
+ * `--selftest` exercises the reply parser without a server or network. */
+
+/* Feed one reply through the parser, then close the write side so a
+ * truncated reply hits EOF instead of blocking. */
+template <typename Check> bool selftest_parse(const char *reply, Check check) {
+  int pair[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+    return false;
+  }
+  bool ok = mpmc_bench::write_all(pair[1], reply, std::strlen(reply));
+  if (ok && ::shutdown(pair[1], SHUT_WR) != 0) {
+    ok = false;
+  }
+  if (ok) {
+    redis_connection connection(pair[0]);
+    ok = check(connection);
+  } else {
+    ::close(pair[0]);
+  }
+  ::close(pair[1]);
+  return ok;
+}
+
+int run_selftest() {
+  int failures = 0;
+  const auto expect = [&failures](const char *name, bool ok) {
+    if (!ok) {
+      std::printf("resp_bench: selftest FAIL: %s\n", name);
+      ++failures;
+    }
+  };
+
+  expect("integer reply", selftest_parse(":12345\r\n", [](redis_connection &c) {
+           char kind = 0;
+           long long value = 0;
+           return c.read_reply(&kind, &value, nullptr) && kind == ':' &&
+                  value == 12345;
+         }));
+  expect("integer reply without output",
+         selftest_parse(":-42\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return c.read_reply(&kind, nullptr, nullptr) && kind == ':';
+         }));
+  expect("integer trailing junk",
+         selftest_parse(":12x\r\n", [](redis_connection &c) {
+           char kind = 0;
+           long long value = 0;
+           return !c.read_reply(&kind, &value, nullptr);
+         }));
+  expect("integer trailing junk without output",
+         selftest_parse(":12x\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("integer overflow",
+         selftest_parse(":9223372036854775808\r\n", [](redis_connection &c) {
+           char kind = 0;
+           long long value = 0;
+           return !c.read_reply(&kind, &value, nullptr);
+         }));
+  expect("simple string", selftest_parse("+OK\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return c.read_reply(&kind, nullptr, nullptr) && kind == '+';
+         }));
+  expect("error string",
+         selftest_parse("-ERR bad\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return c.read_reply(&kind, nullptr, nullptr) && kind == '-';
+         }));
+  expect("bulk reply",
+         selftest_parse("$5\r\nhello\r\n", [](redis_connection &c) {
+           char kind = 0;
+           std::string bulk;
+           return c.read_reply(&kind, nullptr, &bulk) && kind == '$' &&
+                  bulk == "hello";
+         }));
+  expect("bulk reply discarded",
+         selftest_parse("$5\r\nhello\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return c.read_reply(&kind, nullptr, nullptr) && kind == '$';
+         }));
+  expect("bulk nil", selftest_parse("$-1\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return c.read_reply(&kind, nullptr, nullptr) && kind == '$';
+         }));
+  expect("bulk malformed negative",
+         selftest_parse("$-2\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("bulk oversized",
+         selftest_parse("$1073741825\r\n", [](redis_connection &c) {
+           char kind = 0;
+           return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("bulk truncated terminator",
+         selftest_parse("$5\r\nabc\r\n", [](redis_connection &c) {
+           char kind = 0;
+           std::string bulk;
+           return !c.read_reply(&kind, nullptr, &bulk);
+         }));
+  expect("bulk wrong terminator",
+         selftest_parse("$3\r\nabcXY", [](redis_connection &c) {
+           char kind = 0;
+           std::string bulk;
+           return !c.read_reply(&kind, nullptr, &bulk);
+         }));
+  expect("bulk wrong terminator discarded",
+         selftest_parse("$3\r\nabcXY", [](redis_connection &c) {
+           char kind = 0;
+           return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("lpop value",
+         selftest_parse("$5\r\nhello\r\n", [](redis_connection &c) {
+           std::string value;
+           bool nil = true;
+           return c.read_lpop(&value, &nil) && !nil && value == "hello";
+         }));
+  expect("lpop nil", selftest_parse("$-1\r\n", [](redis_connection &c) {
+           std::string value;
+           bool nil = false;
+           return c.read_lpop(&value, &nil) && nil;
+         }));
+  expect("lpop malformed negative",
+         selftest_parse("$-2\r\n", [](redis_connection &c) {
+           std::string value;
+           bool nil = false;
+           return !c.read_lpop(&value, &nil);
+         }));
+  expect("lpop wrong terminator",
+         selftest_parse("$3\r\nabcXY", [](redis_connection &c) {
+           std::string value;
+           bool nil = false;
+           return !c.read_lpop(&value, &nil);
+         }));
+  expect("brpop timeout", selftest_parse("*-1\r\n", [](redis_connection &c) {
+           std::string value;
+           bool timeout = false;
+           return c.read_brpop(&value, &timeout) && timeout;
+         }));
+  expect("brpop malformed negative",
+         selftest_parse("*-2\r\n", [](redis_connection &c) {
+           std::string value;
+           bool timeout = false;
+           return !c.read_brpop(&value, &timeout);
+         }));
+  expect("brpop pair", selftest_parse("*2\r\n$3\r\nkey\r\n$5\r\nvalue\r\n",
+                                      [](redis_connection &c) {
+                                        std::string value;
+                                        bool timeout = false;
+                                        return c.read_brpop(&value, &timeout) &&
+                                               !timeout && value == "value";
+                                      }));
+
+  if (failures != 0) {
+    std::printf("resp_bench: selftest failed: %d check(s)\n", failures);
+    return 1;
+  }
+  std::printf("resp_bench: selftest ok\n");
+  return 0;
+}
 
 void append_lpush(std::string *out, const std::string &list,
                   const std::string &payload) {
@@ -1331,6 +1521,13 @@ int run_orchestrator(const options &input) {
 } /* namespace */
 
 int main(int argc, char **argv) {
+  /* Run the parser checks before option parsing so the mode needs no
+   * socket, no Redis server, and no benchmark arguments. */
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--selftest") == 0) {
+      return run_selftest();
+    }
+  }
   bool orchestrator = true;
   bool help = false;
   options opts = parse(argc, argv, &orchestrator, &help);
