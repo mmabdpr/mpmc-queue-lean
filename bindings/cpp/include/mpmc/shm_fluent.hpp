@@ -108,7 +108,6 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <stop_token>
 #include <string_view>
 #include <thread>
 #include <type_traits>
@@ -125,6 +124,52 @@ using peers = mpmc::shm::peers;
 /* Action result.  next continues the terminal; stop ends it after the
  * current action and release. */
 enum class flow { next, stop };
+
+/* Portable cancellation state.  The token owns a reference to the flag, so a
+ * copied recipe or token cannot dangle even if the source is destroyed. */
+class stop_source;
+class stop_token {
+ public:
+  stop_token() noexcept = default;
+
+  [[nodiscard]] bool stop_possible() const noexcept {
+    return static_cast<bool>(state_);
+  }
+
+  [[nodiscard]] bool stop_requested() const noexcept {
+    return state_ && state_->load(std::memory_order_relaxed);
+  }
+
+ private:
+  friend class stop_source;
+
+  explicit stop_token(std::shared_ptr<const std::atomic<bool>> state) noexcept
+      : state_(std::move(state)) {}
+
+  std::shared_ptr<const std::atomic<bool>> state_;
+};
+
+class stop_source {
+ public:
+  stop_source() : state_(std::make_shared<std::atomic<bool>>(false)) {}
+
+  [[nodiscard]] stop_token get_token() const noexcept {
+    return stop_token(state_);
+  }
+
+  void request_stop() noexcept {
+    if (state_) {
+      state_->store(true, std::memory_order_relaxed);
+    }
+  }
+
+  [[nodiscard]] bool stop_requested() const noexcept {
+    return state_ && state_->load(std::memory_order_relaxed);
+  }
+
+ private:
+  std::shared_ptr<std::atomic<bool>> state_;
+};
 
 /* Terminal outcome.  Non-fatal observations are completed/stopped/budget/empty
  * and removed.  Removed is an observation, not a global end-of-stream. */
@@ -747,7 +792,7 @@ struct plan {
   std::vector<std::vector<std::byte>> needles;
   std::optional<std::uint64_t> take;
   std::optional<std::uint64_t> attempt_budget;
-  std::stop_token stop;
+  stop_token stop;
   std::function<bool()> stop_when;
 
   explicit plan(std::shared_ptr<state> channel) noexcept
@@ -1187,7 +1232,7 @@ public:
   }
 
   /* A by-value stop token owns its shared state; it cannot dangle. */
-  [[nodiscard]] recipe stop_token(std::stop_token token) const {
+  [[nodiscard]] recipe stop_token(fluent::stop_token token) const {
     recipe next(*this);
     next.plan_.stop = std::move(token);
     return next;

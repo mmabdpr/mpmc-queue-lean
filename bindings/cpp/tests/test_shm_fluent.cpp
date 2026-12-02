@@ -741,7 +741,7 @@ static void test_stop() {
     send_text(producer, "b");
     send_text(producer, "c");
 
-    std::stop_source stop;
+    fluent::stop_source stop;
     const fluent::drain_result result =
         ch.consume()
             .stop_token(stop.get_token())
@@ -807,7 +807,7 @@ static void test_stop() {
     fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
     send_text(producer, "a");
 
-    std::stop_source stop;
+    fluent::stop_source stop;
     stop.request_stop();
     const fluent::drain_result result =
         ch.consume()
@@ -1585,7 +1585,7 @@ static void test_stop_token_wakes_blocking_terminal() {
     fluent::channel ch = fluent::channel::connect(name, make_config(2, 16));
     (void)producer;
 
-    std::stop_source stop;
+    fluent::stop_source stop;
     std::thread stopper([&] {
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
       stop.request_stop();

@@ -244,8 +244,8 @@ ch.consume()
   toward `take`.
 - `take(n)` counts matches after conditions. `take(0)` performs no receive.
   `attempt_budget(n)` bounds receive calls and empty scans. A
-  `std::stop_token` and an optional `stop_when` predicate are checked between
-  attempts, never inside an action.
+  `fluent::stop_token` (from `fluent::stop_source`) and an optional
+  `stop_when` predicate are checked between attempts, never inside an action.
 - `for_each_borrowed` blocks with yield/backoff; `try_for_each_borrowed`
   performs a bounded, non-blocking scan (default `capacity() + 1` receive
   calls). Both return a `drain_result` with attempt, receive, match, release,
