@@ -1213,6 +1213,38 @@ static void test_timeout_deadline_saturation_arithmetic() {
   if constexpr (std::is_signed_v<rep>) {
     CHECK(!fluent::detail::clock_addition_overflows(-rep{1}, max, max));
   }
+
+  /* Exercise the full conversion-and-add path.  A huge integral wait just
+   * below the boundary must saturate instead of rounding down through a
+   * floating-point intermediate. */
+  rep absolute = 0;
+  CHECK(fluent::detail::relative_deadline(
+      rep{1800}, max, std::chrono::nanoseconds(max - 1599), absolute));
+  CHECK(absolute == max);
+
+  CHECK(fluent::detail::relative_deadline(
+      rep{2048}, max, std::chrono::nanoseconds(max - 2048), absolute));
+  CHECK(absolute == max);
+
+  CHECK(fluent::detail::relative_deadline(
+      rep{2048}, max, std::chrono::nanoseconds(max - 2048 + 1), absolute));
+  CHECK(absolute == max);
+
+  CHECK(fluent::detail::relative_deadline(
+      rep{0}, max, std::chrono::nanoseconds(max), absolute));
+  CHECK(absolute == max);
+
+  CHECK(!fluent::detail::relative_deadline(
+      rep{2048}, max, std::chrono::nanoseconds(0), absolute));
+  CHECK(!fluent::detail::relative_deadline(
+      rep{2048}, max, std::chrono::nanoseconds(-1), absolute));
+
+  /* Integral custom periods use the exact rational path too. */
+  using thirds = std::chrono::duration<std::int64_t, std::ratio<1, 3>>;
+  rep ticks = 0;
+  CHECK(fluent::detail::duration_to_clock_ticks(
+      thirds{std::numeric_limits<std::int64_t>::max()}, max, ticks));
+  CHECK(ticks == max);
 }
 
 static void test_disposition_exception_cleanup() {

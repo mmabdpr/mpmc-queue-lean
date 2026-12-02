@@ -125,6 +125,12 @@ internal static partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_test_restore_limits")]
     internal static partial void ShmTestRestoreLimits(nint channel);
+
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_test_release_attempts")]
+    internal static partial ulong ShmTestReleaseAttempts();
+
+    [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_test_reset_release_attempts")]
+    internal static partial void ShmTestResetReleaseAttempts();
 #endif
 
     [LibraryImport(LibraryName, EntryPoint = "mpmc_shm_strerror")]

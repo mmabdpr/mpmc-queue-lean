@@ -80,6 +80,10 @@ public sealed class ShmChannel : IDisposable
     internal void TestExhaustDataQueue() => NativeMethods.ShmTestExhaustDataQueue(_handle.Raw);
 
     internal void TestRestoreLimits() => NativeMethods.ShmTestRestoreLimits(_handle.Raw);
+
+    internal ulong TestReleaseAttempts() => NativeMethods.ShmTestReleaseAttempts();
+
+    internal void TestResetReleaseAttempts() => NativeMethods.ShmTestResetReleaseAttempts();
 #endif
 
     internal void AcquireLease()

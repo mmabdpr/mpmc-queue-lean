@@ -379,9 +379,11 @@ impl std::error::Error for ReleaseError {}
 /// Error returned by [`Message::requeue`].
 ///
 /// Every variant consumes the Rust [`Message`] wrapper; the native token is
-/// never retried as a release or a second requeue.  A failed requeue leaks the
-/// slot for the channel's remaining generation and is counted by
-/// [`Channel::recycle_failures`].
+/// never retried as a release or a second requeue.  A native slot is definitely
+/// leaked only for the accepted [`Self::Exhausted`] and [`Self::Corrupt`]
+/// failures; [`Self::Invalid`] and [`Self::Forked`] are rejected without native
+/// consumption, and [`Self::Other`] leaves native consumption unknown.  Every
+/// failed requeue is counted by [`Channel::recycle_failures`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequeueError {
@@ -751,9 +753,11 @@ impl Channel {
 
     /// Failed native slot recycles or requeues observed by this handle.
     ///
-    /// A failed release or requeue consumes or abandons the token and leaks
-    /// that slot for the channel's remaining generation; this counter makes
-    /// the leak observable, including failures on panic unwinding.
+    /// A failed release or requeue abandons the Rust wrapper and is counted
+    /// here.  When the native call consumed the token, the slot leaks for the
+    /// channel's remaining generation; rejected or unknown outcomes may leave
+    /// native consumption unresolved.  This makes failures observable,
+    /// including failures on panic unwinding.
     #[must_use]
     pub fn recycle_failures(&self) -> u64 {
         self.recycle_failures.load(Ordering::Relaxed)
@@ -918,9 +922,12 @@ impl Message<'_> {
     /// external side effects must be idempotent or deduplicated.
     ///
     /// This method consumes the message.  It never falls back to a release
-    /// and never retries: every error path leaves the native token disposed
-    /// or logically abandoned, and the slot leaks for the channel's remaining
-    /// generation.  Failed attempts are counted by
+    /// and never retries: every error path abandons the wrapper and the native
+    /// token is not retried.  A definite native slot leak is limited to the
+    /// accepted [`RequeueError::Exhausted`] and [`RequeueError::Corrupt`]
+    /// failures; [`RequeueError::Invalid`] and [`RequeueError::Forked`] are
+    /// rejected without native consumption, and [`RequeueError::Other`] leaves
+    /// native consumption unknown.  Failed attempts are counted by
     /// [`Channel::recycle_failures`].
     ///
     /// # Errors
