@@ -184,20 +184,34 @@ impl Control {
             .checked_mul(8)
             .ok_or_else(|| "control size overflow".to_string())?;
         let name_c = CString::new(name).map_err(|_| "control name has NUL".to_string())?;
+        // SAFETY: `name_c` is a NUL-terminated owned C string.  `O_RDWR`
+        // without `O_CREAT` ignores the mode argument, and the call retains
+        // no pointer.
         let fd = unsafe { libc::shm_open(name_c.as_ptr(), libc::O_RDWR, 0) };
         if fd < 0 {
             return Err(format!("shm_open: {}", IoError::last_os_error()));
         }
+        // SAFETY: `libc::stat` is a plain C struct; an all-zero bit pattern is
+        // a valid value.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is an open descriptor and `stat` is a live, writable
+        // `libc::stat` for the duration of the call.
         if unsafe { libc::fstat(fd, &mut stat) } != 0 {
             let error = IoError::last_os_error();
+            // SAFETY: `fd` is still open on this path and is closed exactly
+            // once.
             unsafe { libc::close(fd) };
             return Err(format!("fstat: {error}"));
         }
         if stat.st_size < 0 || (stat.st_size as u64) < bytes {
+            // SAFETY: `fd` has not been closed on this path.
             unsafe { libc::close(fd) };
             return Err("control region is too small".into());
         }
+        // SAFETY: `bytes` is non-zero and derived from `control_words`; `fd`
+        // is open, the offset is zero, and read/write protection is requested
+        // for a shared mapping.  Failure returns `MAP_FAILED`, which is
+        // checked below.
         let mapped = unsafe {
             libc::mmap(
                 ptr::null_mut(),
@@ -208,6 +222,8 @@ impl Control {
                 0,
             )
         };
+        // SAFETY: `fd` is still open and the mapping above keeps the object
+        // mapped after the descriptor is closed.
         unsafe { libc::close(fd) };
         if mapped == libc::MAP_FAILED {
             return Err(format!("mmap: {}", IoError::last_os_error()));
@@ -230,6 +246,11 @@ impl Control {
     }
 
     fn atom(&self, index: usize) -> &AtomicU64 {
+        // SAFETY: `base` is the page-aligned `mmap` result for `bytes` bytes,
+        // so `index` stays inside the mapping for every fixed control word
+        // and published-window slot used here.  All accesses to the mapping
+        // go through `AtomicU64`, so forming shared references does not
+        // create a mutable alias.
         unsafe { &*(self.base.add(index) as *const AtomicU64) }
     }
 
@@ -337,6 +358,10 @@ impl Control {
         } else {
             CTL_CONSUMER_ERROR_TEXT
         };
+        // SAFETY: `text_base` names one of the two fixed eight-word
+        // error-text areas inside the mapped control header, so the 64-byte
+        // range stays inside the mapping.  Each endpoint has exactly one
+        // writer, so the mutable slice does not alias another live reference.
         let text = unsafe {
             std::slice::from_raw_parts_mut(self.base.add(text_base) as *mut u8, ERROR_TEXT_BYTES)
         };
@@ -368,6 +393,9 @@ impl Control {
 impl Drop for Control {
     fn drop(&mut self) {
         if !self.base.is_null() {
+            // SAFETY: `base` is the non-null pointer returned by `mmap` for
+            // exactly `bytes` bytes, and `Drop` runs once, so the mapping is
+            // still live and is unmapped at most once.
             unsafe { libc::munmap(self.base as *mut libc::c_void, self.bytes) };
             self.base = ptr::null_mut();
         }
@@ -377,10 +405,14 @@ impl Drop for Control {
 #[inline(always)]
 fn spin_pause() {
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `yield` has no operands, reads and writes no memory, and is
+    // valid on every AArch64 target.
     unsafe {
         core::arch::asm!("yield", options(nostack, preserves_flags));
     }
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `pause` has no operands, reads and writes no memory, and is
+    // valid on every x86-64 target.
     unsafe {
         core::arch::asm!("pause", options(nostack, preserves_flags));
     }
@@ -389,7 +421,11 @@ fn spin_pause() {
 }
 
 fn now_ns() -> u64 {
+    // SAFETY: `libc::timespec` is a plain C struct; an all-zero bit pattern is
+    // a valid value.
     let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: `CLOCK_MONOTONIC` is a valid clock id and `ts` is a live,
+    // writable `timespec` for the duration of the call.
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
         return 0;
     }
@@ -424,6 +460,7 @@ fn worker_alive(
         return Err(format!("{what} deadline exceeded"));
     }
     let expected = control.supervisor_pid();
+    // SAFETY: `getppid` takes no arguments and cannot violate memory safety.
     let parent = unsafe { libc::getppid() } as u64;
     if (expected != 0 && parent != expected) || (expected == 0 && parent == 1) {
         return Err("supervisor exited".into());
@@ -625,7 +662,11 @@ fn escape(text: &str) -> String {
 }
 
 fn usage() -> (u64, u64) {
+    // SAFETY: `libc::rusage` is a plain C struct; an all-zero bit pattern is a
+    // valid value.
     let mut info: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `RUSAGE_SELF` is a valid `who` value and `info` is a live,
+    // writable `rusage` for the duration of the call.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut info) } != 0 {
         return (0, 0);
     }
@@ -1159,7 +1200,13 @@ impl Iceoryx {
             /* The loan is uninitialized. Initialize every byte before forming
              * a u8 slice; otherwise from_raw_parts_mut over uninitialized
              * memory is undefined behavior. */
+            // SAFETY: `dst` points to the loan's uninitialized payload, which
+            // is exactly `framed` bytes (`HEADER_BYTES + payload`), so the
+            // zeroing covers the whole loan.
             unsafe { std::ptr::write_bytes(dst, 0, framed) };
+            // SAFETY: the write above initialized all `framed` bytes; `dst` is
+            // the loan's exclusively owned payload, so the mutable slice does
+            // not alias another reference while it is used.
             let buffer = unsafe { std::slice::from_raw_parts_mut(dst, framed) };
             let fill_start = now_ns();
             if !fill_payload(geo.kind, stream_id, offset, &mut buffer[HEADER_BYTES..]) {
@@ -1185,6 +1232,8 @@ impl Iceoryx {
                 checksum,
             );
             control.store_published(index, hash_done);
+            // SAFETY: every byte of the `framed`-byte loan was initialized
+            // above, and `framed` is the loan's full length.
             let sample = unsafe { sample.assume_init() };
             let send_start = now_ns();
             let recipients = match sample.send() {
@@ -1245,9 +1294,13 @@ impl Iceoryx {
                 Err(error) => return Err(format!("ack loan: {error}")),
             };
             let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
+            // SAFETY: `dst` points to the loan's uninitialized eight-byte
+            // payload and the source is an eight-byte array, so the copy
+            // initializes the whole loan without overlap.
             unsafe {
                 ptr::copy_nonoverlapping(count.to_le_bytes().as_ptr(), dst, 8);
             }
+            // SAFETY: the copy above initialized all eight bytes of the loan.
             let sample = unsafe { sample.assume_init() };
             match sample.send() {
                 Ok(1) => return Ok(()),
@@ -1677,6 +1730,46 @@ fn document_conformance() -> bool {
     wire == 0x34f3_b4e5_2e57_f20b && byte == 0x238f_b2d7_7ea8_c547
 }
 
+fn main() {
+    if !document_conformance() {
+        eprintln!("large_compare_iceoryx2: document conformance failed");
+        std::process::exit(1);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    let mut path = None;
+    let mut index = 1;
+    while index < args.len() {
+        if args[index] == "--config" && index + 1 < args.len() {
+            path = Some(args[index + 1].clone());
+            index += 2;
+        } else if args[index] == "--help" || args[index] == "-h" {
+            println!("usage: large_compare_iceoryx2 --config PATH");
+            return;
+        } else {
+            eprintln!("large_compare_iceoryx2: unknown argument {}", args[index]);
+            std::process::exit(2);
+        }
+    }
+    let path = match path {
+        Some(path) => path,
+        None => {
+            eprintln!("large_compare_iceoryx2: --config is required");
+            std::process::exit(2);
+        }
+    };
+    let config = match read_config(&path) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("large_compare_iceoryx2: {error}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = run_worker(&config) {
+        eprintln!("large_compare_iceoryx2: {error}");
+        std::process::exit(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1715,45 +1808,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-
-fn main() {
-    if !document_conformance() {
-        eprintln!("large_compare_iceoryx2: document conformance failed");
-        std::process::exit(1);
-    }
-    let args: Vec<String> = std::env::args().collect();
-    let mut path = None;
-    let mut index = 1;
-    while index < args.len() {
-        if args[index] == "--config" && index + 1 < args.len() {
-            path = Some(args[index + 1].clone());
-            index += 2;
-        } else if args[index] == "--help" || args[index] == "-h" {
-            println!("usage: large_compare_iceoryx2 --config PATH");
-            return;
-        } else {
-            eprintln!("large_compare_iceoryx2: unknown argument {}", args[index]);
-            std::process::exit(2);
-        }
-    }
-    let path = match path {
-        Some(path) => path,
-        None => {
-            eprintln!("large_compare_iceoryx2: --config is required");
-            std::process::exit(2);
-        }
-    };
-    let config = match read_config(&path) {
-        Ok(config) => config,
-        Err(error) => {
-            eprintln!("large_compare_iceoryx2: {error}");
-            std::process::exit(1);
-        }
-    };
-    if let Err(error) = run_worker(&config) {
-        eprintln!("large_compare_iceoryx2: {error}");
-        std::process::exit(1);
     }
 }

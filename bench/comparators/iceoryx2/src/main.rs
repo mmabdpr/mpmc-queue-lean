@@ -33,11 +33,11 @@ const TAG: u32 = 0x4d504d43;
  * does not depend on which side happened to land on a performance core. */
 fn apply_placement() {
     #[cfg(target_os = "macos")]
+    // SAFETY: the call only changes the calling thread's QoS class; both
+    // arguments are valid by-value enum and integer arguments, and no memory
+    // is accessed.
     unsafe {
-        libc::pthread_set_qos_class_self_np(
-            libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
-            0,
-        );
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
 }
 
@@ -132,7 +132,11 @@ fn create_service(
     payload: usize,
     buffer: usize,
 ) -> Result<
-    iceoryx2::service::port_factory::publish_subscribe::PortFactory<iceoryx2::service::ipc::Service, [u8], ()>,
+    iceoryx2::service::port_factory::publish_subscribe::PortFactory<
+        iceoryx2::service::ipc::Service,
+        [u8],
+        (),
+    >,
     Box<dyn Error>,
 > {
     let service_name = ServiceName::new(name)?;
@@ -150,8 +154,12 @@ fn create_service(
     Ok(service)
 }
 
-fn publisher_for<'a>(
-    service: &'a iceoryx2::service::port_factory::publish_subscribe::PortFactory<iceoryx2::service::ipc::Service, [u8], ()>,
+fn publisher_for(
+    service: &iceoryx2::service::port_factory::publish_subscribe::PortFactory<
+        iceoryx2::service::ipc::Service,
+        [u8],
+        (),
+    >,
     payload: usize,
 ) -> Result<
     iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
@@ -166,12 +174,20 @@ fn publisher_for<'a>(
     Ok(publisher)
 }
 
-fn write_message(publisher: &iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
+fn write_message(
+    publisher: &iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
     payload: usize,
     producer: u32,
     sequence: u64,
     pattern: &[u8],
 ) -> Result<(), Box<dyn Error>> {
+    if payload < HEADER {
+        return Err(format!("payload {payload} is smaller than the {HEADER}-byte header").into());
+    }
+    let body = payload - HEADER;
+    if pattern.len() < body {
+        return Err("pattern is shorter than the payload body".into());
+    }
     let mut sample = loop {
         match publisher.loan_slice_uninit(payload) {
             Ok(sample) => break sample,
@@ -183,14 +199,16 @@ fn write_message(publisher: &iceoryx2::port::publisher::Publisher<iceoryx2::serv
     header[0..8].copy_from_slice(&sequence.to_le_bytes());
     header[8..12].copy_from_slice(&producer.to_le_bytes());
     header[12..16].copy_from_slice(&TAG.to_le_bytes());
+    // SAFETY: `loan_slice_uninit(payload)` returned a writable payload of
+    // exactly `payload` bytes.  The checks above guarantee
+    // `HEADER + body == payload` and `pattern.len() >= body`, so both copies
+    // stay inside the loan and read initialized source slices.
     unsafe {
         std::ptr::copy_nonoverlapping(header.as_ptr(), dst, HEADER);
-        std::ptr::copy_nonoverlapping(
-            pattern.as_ptr(),
-            dst.add(HEADER),
-            payload.saturating_sub(HEADER),
-        );
+        std::ptr::copy_nonoverlapping(pattern.as_ptr(), dst.add(HEADER), body);
     }
+    // SAFETY: the copies above initialized every byte of the `payload`-byte
+    // loan.
     let sample = unsafe { sample.assume_init() };
     sample.send()?;
     Ok(())
@@ -222,7 +240,12 @@ fn receive_verified(
 ) -> Result<(), Box<dyn Error>> {
     loop {
         if let Some(sample) = subscriber.receive()? {
-            if !verify_message(sample.payload(), expected_producer, expected_sequence, pattern) {
+            if !verify_message(
+                sample.payload(),
+                expected_producer,
+                expected_sequence,
+                pattern,
+            ) {
                 return Err(format!("payload mismatch at {expected_sequence}").into());
             }
             return Ok(());
@@ -254,7 +277,10 @@ fn run_throughput_subscriber(opts: &Options) -> Result<(), Box<dyn Error>> {
     apply_placement();
     let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
     let service = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
-    let subscriber = service.subscriber_builder().buffer_size(opts.buffer).create()?;
+    let subscriber = service
+        .subscriber_builder()
+        .buffer_size(opts.buffer)
+        .create()?;
     let pattern = pattern_for(opts.payload.saturating_sub(HEADER));
     println!("READY");
     std::io::stdout().flush()?;
@@ -342,8 +368,7 @@ fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
     let elapsed = measured_start
         .map(|start| start.elapsed())
         .unwrap_or_default();
-    let half_rtt_ns = elapsed.as_nanos() as f64
-        / (2.0 * (opts.batch * opts.batches) as f64);
+    let half_rtt_ns = elapsed.as_nanos() as f64 / (2.0 * (opts.batch * opts.batches) as f64);
     println!(
         "RESULT {:.3} {:.9} {} {}",
         half_rtt_ns,
@@ -423,6 +448,9 @@ impl Worker {
                 events: libc::POLLIN,
                 revents: 0,
             };
+            // SAFETY: `pfd` is a live `pollfd` whose `fd` is the borrowed
+            // child-stdout descriptor; `nfds` is 1 and matches the single
+            // element, so `poll` accesses only `pfd`.
             let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
             if rc == 0 {
                 return Err(format!("{what} timed out after {:?}", deadline).into());
@@ -435,13 +463,10 @@ impl Worker {
                 return Err(format!("{what} poll failed: {err}").into());
             }
             let mut chunk = [0u8; 4096];
-            let n = unsafe {
-                libc::read(
-                    fd,
-                    chunk.as_mut_ptr() as *mut libc::c_void,
-                    chunk.len(),
-                )
-            };
+            // SAFETY: `fd` is the live child-stdout descriptor and `chunk` is
+            // a writable 4096-byte buffer.  `read` writes at most
+            // `chunk.len()` bytes and returns that count for the slice above.
+            let n = unsafe { libc::read(fd, chunk.as_mut_ptr() as *mut libc::c_void, chunk.len()) };
             if n > 0 {
                 self.pending.extend_from_slice(&chunk[..n as usize]);
                 continue;
