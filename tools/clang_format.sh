@@ -13,7 +13,7 @@ fi
 
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(
-  git ls-files '*.c' '*.h' '*.cpp' '*.hpp'
+  git ls-files '*.c' '*.h' '*.cc' '*.cpp' '*.cxx' '*.hpp'
 )
 
 "$clang_format" --dry-run --Werror "${files[@]}"

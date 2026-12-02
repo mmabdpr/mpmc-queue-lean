@@ -8,8 +8,9 @@ set -euo pipefail
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
-if [[ -d "$root/.quality-tools" ]]; then
-  export PATH="$root/.quality-tools/bin:$root/.quality-tools/venv/bin:$root/.quality-tools/node/node_modules/.bin:$PATH"
+quality_tools="${QUALITY_TOOLS_DIR:-$root/.quality-tools}"
+if [[ -d "$quality_tools" ]]; then
+  export PATH="$quality_tools/bin:$quality_tools/venv/bin:$quality_tools/node/node_modules/.bin:$PATH"
 fi
 
 required=(

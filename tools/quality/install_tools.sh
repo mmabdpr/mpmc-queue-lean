@@ -120,7 +120,6 @@ python3 -m venv "$dest/venv"
 "$dest/venv/bin/pip" install --disable-pip-version-check --no-cache-dir \
   gersemi==0.29.2 \
   mypy==2.4.1 \
-  pyflakes==3.4.0 \
   ruff==0.17.6 \
   yamllint==1.38.0
 

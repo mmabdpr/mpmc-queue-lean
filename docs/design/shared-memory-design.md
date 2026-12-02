@@ -470,7 +470,7 @@ or libatomic; they do not establish memory-model correctness.
 - `atomic_abi` admits compatible single-copy-atomic backends; allow mixed
   backends only within tested classes and test shipped mixes. Atomic-backend
   compatibility does not establish progress.
-- Lean assumes SC. GenMC 0.20 mis-models pair CAS as mixed-size accesses, so no
+- Lean assumes SC. GenMC 0.20 does not model pair CAS as mixed-size accesses, so no
   result is claimed for the shipped 16-byte operation. A reduced packed 64-bit
   GenMC model or AArch64 herd litmus (or a 128-bit single-event abstraction)
   must disclose what it models: non-wrapping markers, CAS/RMW, both handoffs,
