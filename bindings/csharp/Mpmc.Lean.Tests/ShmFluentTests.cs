@@ -335,4 +335,329 @@ public sealed class ShmFluentTests
         Assert.True(channel.TrySend("three"u8).IsPublished);
     }
 
+    [Test]
+    public void DrainResultKeepsItsPositionalShape()
+    {
+        var result = new ShmDrainResult(
+            ShmDrainStatus.Requeued, 1, 2, 3, 4, TakeSatisfied: true)
+        {
+            Requeues = 5,
+        };
+        var (status, attempts, receives, matches, releases, takeSatisfied) = result;
+        Assert.AreEqual(ShmDrainStatus.Requeued, status);
+        Assert.AreEqual(1, attempts);
+        Assert.AreEqual(2, receives);
+        Assert.AreEqual(3, matches);
+        Assert.AreEqual(4, releases);
+        Assert.True(takeSatisfied);
+        Assert.AreEqual(5, result.Requeues);
+    }
+
+    [Test]
+    public void DispositionAckStopAndRequeue()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(8, 16));
+        Assert.True(channel.TrySend("a"u8).IsPublished);
+        Assert.True(channel.TrySend("b"u8).IsPublished);
+
+        int ackedSize = 0;
+        var acked = channel.Consume().Take(1).TryForEachDisposition(
+            0,
+            (int _, scoped ShmBorrow payload) =>
+            {
+                ackedSize = payload.Size;
+                return ShmDisposition.Ack;
+            });
+        Assert.AreEqual(ShmDrainStatus.Completed, acked.Status);
+        Assert.AreEqual(1, acked.Attempts);
+        Assert.AreEqual(1, acked.Receives);
+        Assert.AreEqual(1, acked.Matches);
+        Assert.AreEqual(1, acked.Releases);
+        Assert.AreEqual(0, acked.Requeues);
+        Assert.AreEqual(1, ackedSize);
+
+        Assert.True(channel.TrySend("c"u8).IsPublished);
+        var stopped = channel.Consume().Take(2).ForEachDisposition(
+            0, static (int _, scoped ShmBorrow _) => ShmDisposition.AckAndStop);
+        Assert.AreEqual(ShmDrainStatus.Stopped, stopped.Status);
+        Assert.AreEqual(1, stopped.Receives);
+        Assert.AreEqual(1, stopped.Matches);
+        Assert.AreEqual(1, stopped.Releases);
+        Assert.AreEqual(0, stopped.Requeues);
+
+        Assert.True(channel.TrySend("r"u8).IsPublished);
+        var requeued = channel.Consume().Take(2).TryForEachDisposition(
+            0, static (int _, scoped ShmBorrow _) => ShmDisposition.Requeue);
+        Assert.AreEqual(ShmDrainStatus.Requeued, requeued.Status);
+        Assert.AreEqual(1, requeued.Attempts);
+        Assert.AreEqual(1, requeued.Receives);
+        Assert.AreEqual(1, requeued.Matches);
+        Assert.AreEqual(0, requeued.Releases);
+        Assert.AreEqual(1, requeued.Requeues);
+        Assert.False(requeued.TakeSatisfied);
+        Assert.True(requeued.IsOk);
+    }
+
+    [Test]
+    public void RequeueMovesMessageToTheTail()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend("A"u8).IsPublished);
+        Assert.True(channel.TrySend("B"u8).IsPublished);
+
+        var requeued = channel.Consume().Take(1).TryForEachDisposition(
+            0,
+            static (int _, ShmBorrow payload) =>
+            {
+                Assert.AreEqual(1, payload.Size);
+                Assert.AreEqual((byte)'A', payload.At(0));
+                return ShmDisposition.Requeue;
+            });
+        Assert.AreEqual(ShmDrainStatus.Requeued, requeued.Status);
+        Assert.AreEqual(1, requeued.Matches);
+        Assert.AreEqual(0, requeued.Releases);
+        Assert.AreEqual(1, requeued.Requeues);
+        Assert.True(requeued.TakeSatisfied);
+
+        byte[] buffer = new byte[channel.SlotSize];
+        Assert.True(channel.TryReceive(buffer, out int length).IsDelivered);
+        Assert.AreEqual(1, length);
+        Assert.AreEqual((byte)'B', buffer[0]);
+        Assert.True(channel.TryReceive(buffer, out length).IsDelivered);
+        Assert.AreEqual(1, length);
+        Assert.AreEqual((byte)'A', buffer[0]);
+        Assert.AreEqual(ShmReceiveStatus.Empty, channel.TryReceive(buffer, out _).Status);
+    }
+
+    [Test]
+    public void RequeuePreservesEmptyPayload()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend(ReadOnlySpan<byte>.Empty).IsPublished);
+        Assert.True(channel.TrySend("x"u8).IsPublished);
+
+        var requeued = channel.Consume().Take(1).TryForEachDisposition(
+            0,
+            static (int _, scoped ShmBorrow payload) =>
+            {
+                Assert.True(payload.IsEmpty);
+                return ShmDisposition.Requeue;
+            });
+        Assert.AreEqual(ShmDrainStatus.Requeued, requeued.Status);
+        Assert.AreEqual(1, requeued.Requeues);
+
+        byte[] buffer = new byte[channel.SlotSize];
+        Assert.True(channel.TryReceive(buffer, out int length).IsDelivered);
+        Assert.AreEqual(1, length);
+        Assert.AreEqual((byte)'x', buffer[0]);
+        Assert.True(channel.TryReceive(buffer, out length).IsDelivered);
+        Assert.AreEqual(0, length);
+        Assert.AreEqual(ShmReceiveStatus.Empty, channel.TryReceive(buffer, out _).Status);
+    }
+
+    [Test]
+    public void TimeoutPrecedenceAndValidation()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        Assert.True(channel.TrySend("kept"u8).IsPublished);
+
+        var completed = channel.Consume()
+            .WithTimeout(TimeSpan.Zero)
+            .Take(0)
+            .TryForEachDisposition(
+                0, static (int _, scoped ShmBorrow _) => ShmDisposition.Ack);
+        Assert.AreEqual(ShmDrainStatus.Completed, completed.Status);
+
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        bool called = false;
+        var canceledResult = channel.Consume()
+            .WithTimeout(TimeSpan.Zero)
+            .WithCancellation(canceled.Token)
+            .TryForEachDisposition(
+                0,
+                (int _, scoped ShmBorrow _) =>
+                {
+                    called = true;
+                    return ShmDisposition.Ack;
+                });
+        Assert.AreEqual(ShmDrainStatus.Canceled, canceledResult.Status);
+
+        var timedOut = channel.Consume()
+            .WithTimeout(TimeSpan.Zero)
+            .AttemptBudget(0)
+            .TryForEachDisposition(
+                0, static (int _, scoped ShmBorrow _) => ShmDisposition.Ack);
+        Assert.AreEqual(ShmDrainStatus.TimedOut, timedOut.Status);
+        Assert.AreEqual(0, timedOut.Attempts);
+        Assert.AreEqual(0, timedOut.Receives);
+        Assert.True(timedOut.IsOk);
+        Assert.False(called);
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => channel.Consume().WithTimeout(TimeSpan.FromMilliseconds(-1)));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => channel.Consume().Take(1).WithTimeout(TimeSpan.FromTicks(-1)));
+
+        var remaining = channel.Consume().Take(1).TryForEach(
+            static _ => ShmFlow.Continue);
+        Assert.AreEqual(ShmDrainStatus.Completed, remaining.Status);
+    }
+
+    [Test]
+    public void TimeoutAfterWorkIsObservedAtTheNextBoundary()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        Assert.True(channel.TrySend("one"u8).IsPublished);
+
+        var result = channel.Consume()
+            .WithTimeout(TimeSpan.FromMilliseconds(100))
+            .Take(4)
+            .TryForEachDisposition(
+                0,
+                static (int _, scoped ShmBorrow _) =>
+                {
+                    Thread.Sleep(200);
+                    return ShmDisposition.Ack;
+                });
+        Assert.AreEqual(ShmDrainStatus.TimedOut, result.Status);
+        Assert.AreEqual(1, result.Attempts);
+        Assert.AreEqual(1, result.Receives);
+        Assert.AreEqual(1, result.Matches);
+        Assert.AreEqual(1, result.Releases);
+        Assert.True(result.IsOk);
+    }
+
+    [Test]
+    public void BlockingTimeoutStopsEmptyWait()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(2, 16));
+
+        var result = channel.Consume()
+            .WithTimeout(TimeSpan.FromMilliseconds(100))
+            .Take(1)
+            .ForEachDisposition(
+                0, static (int _, scoped ShmBorrow _) => ShmDisposition.Ack);
+        Assert.AreEqual(ShmDrainStatus.TimedOut, result.Status);
+        Assert.Greater(result.Attempts, 0);
+        Assert.AreEqual(0, result.Receives);
+        Assert.True(result.IsOk);
+    }
+
+    [Test]
+    public void InvalidDispositionReleasesOnceAndThrows()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend("bad"u8).IsPublished);
+        Assert.True(channel.TrySend("good"u8).IsPublished);
+
+        bool caught = false;
+        try
+        {
+            _ = channel.Consume().Take(1).TryForEachDisposition(
+                0,
+                static (int _, scoped ShmBorrow _) => (ShmDisposition)99);
+        }
+        catch (InvalidOperationException)
+        {
+            caught = true;
+        }
+        Assert.True(caught);
+        Assert.AreEqual(0, channel.RecycleFailures);
+
+        byte[] buffer = new byte[channel.SlotSize];
+        Assert.True(channel.TryReceive(buffer, out int length).IsDelivered);
+        Assert.AreEqual(4, length);
+        Assert.AreEqual((byte)'g', buffer[0]);
+        Assert.AreEqual(ShmReceiveStatus.Empty, channel.TryReceive(buffer, out _).Status);
+    }
+
+    [Test]
+    public void RequeueFailurePreservesSnapshotAndDoesNotRelease()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend("first"u8).IsPublished);
+        Assert.True(channel.TrySend("second"u8).IsPublished);
+
+        ShmException failure = Assert.Throws<ShmException>(
+            () => channel.Consume().Take(4).TryForEachDisposition(
+                channel,
+                static (ShmChannel owner, scoped ShmBorrow _) =>
+                {
+                    owner.TestExhaustDataQueue();
+                    return ShmDisposition.Requeue;
+                }))!;
+
+        Assert.AreEqual(ShmStatus.Exhausted, failure.Status);
+        Assert.AreEqual(1, failure.Attempts);
+        Assert.AreEqual(1, failure.Receives);
+        Assert.AreEqual(1, failure.Matches);
+        Assert.AreEqual(0, failure.Releases);
+        Assert.AreEqual(0, failure.Requeues);
+        Assert.AreEqual(ShmCleanupOutcome.Failed, failure.Cleanup);
+        Assert.AreEqual(ShmStatus.Exhausted, failure.CleanupStatus);
+        Assert.AreEqual(ShmDisposition.Requeue, failure.Disposition);
+        Assert.True(failure.ActionInvoked);
+        Assert.AreEqual(1, channel.RecycleFailures);
+    }
+
+    [Test]
+    public void DispositionCallbackExceptionReleasesOnce()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend("one"u8).IsPublished);
+        Assert.True(channel.TrySend("two"u8).IsPublished);
+
+        Assert.Throws<InvalidOperationException>(
+            () => channel.Consume().Take(1).TryForEachDisposition(
+                0,
+                static (int _, scoped ShmBorrow _) =>
+                    throw new InvalidOperationException("callback")));
+        Assert.AreEqual(0, channel.RecycleFailures);
+
+        byte[] buffer = new byte[channel.SlotSize];
+        Assert.True(channel.TryReceive(buffer, out int length).IsDelivered);
+        Assert.AreEqual(3, length);
+        Assert.AreEqual((byte)'t', buffer[0]);
+        Assert.True(channel.TrySend("three"u8).IsPublished);
+    }
+
+    [Test]
+    public void CallbackCanDisposeItsChannelAndRequeue()
+    {
+        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using var owner = ShmChannel.Connect(name, Options(4, 16));
+        using var survivor = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(owner.TrySend("held"u8).IsPublished);
+
+        var result = owner.Consume().Take(1).TryForEachDisposition(
+            owner,
+            static (ShmChannel channel, scoped ShmBorrow payload) =>
+            {
+                Assert.AreEqual(4, payload.Size);
+                channel.Dispose();
+                return ShmDisposition.Requeue;
+            });
+        Assert.AreEqual(ShmDrainStatus.Requeued, result.Status);
+        Assert.AreEqual(1, result.Receives);
+        Assert.AreEqual(1, result.Matches);
+        Assert.AreEqual(0, result.Releases);
+        Assert.AreEqual(1, result.Requeues);
+        Assert.Throws<ObjectDisposedException>(() => owner.TrySend("x"u8));
+
+        byte[] buffer = new byte[survivor.SlotSize];
+        Assert.True(survivor.TryReceive(buffer, out int length).IsDelivered);
+        Assert.AreEqual(4, length);
+        Assert.AreEqual((byte)'h', buffer[0]);
+    }
+
 }

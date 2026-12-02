@@ -64,7 +64,11 @@ typedef enum mpmc_shm_test_crash_point {
   MPMC_SHM_TEST_CRASH_AFTER_PREFIX_FALLOCATE = 4,
   MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT = 5,
   MPMC_SHM_TEST_CRASH_AFTER_FREE_QUEUE_SEED = 6,
-  MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC = 7
+  MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC = 7,
+  /* Abrupt death immediately after a successful requeue push returns.  The
+   * push already advanced the data hint; this point is after the whole native
+   * requeue call, not between its cell CAS and hint CAS. */
+  MPMC_SHM_TEST_CRASH_AFTER_REQUEUE = 8
 } mpmc_shm_test_crash_point;
 
 #define MPMC_SHM_TEST_CRASH_EXIT_BASE 100
@@ -76,6 +80,12 @@ void mpmc_shm_test_arm_shm_open_eexist(int on);
 
 /* Force the Linux prefix/remainder posix_fallocate calls to report ENOSPC. */
 void mpmc_shm_test_arm_fallocate_failure(int on);
+
+/* Force the data-queue publication horizon to zero for the next push.  The
+ * channel must not be used for normal traffic afterward; this exists only to
+ * exercise the accepted requeue EXHAUSTED path. */
+void mpmc_shm_test_exhaust_data_queue(mpmc_shm *channel);
+void mpmc_shm_test_restore_limits(mpmc_shm *channel);
 
 /* Expose the production layout arithmetic for the golden layout table. */
 typedef struct mpmc_shm_test_layout {

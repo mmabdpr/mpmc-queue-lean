@@ -46,9 +46,11 @@ ordering.
   it models the pair compare-exchange as mixed-size 64-bit accesses. The inline
   `cmpxchg16b`/`caspal`/`ldaxp` sequences remain a platform assumption. The Lean
   proof is sequentially consistent.
-- **Shared-memory lifecycle.** `connect`, `close`, `remove`, `recover`, locks,
-  `mmap`, `flock`, crash recovery, and `SIGBUS` are tested and audited, not
-  proved. POSIX and the filesystem remain outside the source.
+- **Shared-memory lifecycle and dispositions.** `connect`, `close`, `remove`,
+  `remove_if_generation`, `recover`, the C `requeue` token path, locks, `mmap`,
+  `flock`, crash recovery, and `SIGBUS` are tested and audited, not proved.
+  Lean models the abstract requeue transition, not the C implementation. POSIX
+  and the filesystem remain outside the source.
 - **C# state machine.** The packed session state machine, exception cleanup,
   callback-scoped spans, and P/Invoke marshalling are tested, not proved. The
   lease argument removes the finalizer-ordering dependency; it does not prove

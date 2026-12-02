@@ -121,6 +121,14 @@ cc_test(
 )
 
 cc_test(
+    name = "shm_requeue",
+    srcs = ["test_shm_requeue.c"],
+    copts = COPTS,
+    tags = ["no-sandbox"],
+    deps = _SHM_TEST_DEPS,
+)
+
+cc_test(
     name = "shm_sizes",
     srcs = ["test_shm_sizes.c"],
     copts = COPTS,

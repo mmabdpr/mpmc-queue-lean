@@ -61,6 +61,50 @@ if ! "${cxx}" "${flags[@]}" "${tmp}/positive.cpp"; then
 fi
 echo "compile-ok: positive control"
 
+cat >"${tmp}/disposition_positive.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <chrono>
+#include <cstdint>
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  (void)b.size();
+  (void)b.empty();
+  (void)b.at(0);
+  (void)b[0];
+  (void)b.hash();
+  (void)b.find(std::byte{0});
+  (void)b.starts_with(std::span<const std::byte>{});
+  (void)b.crc32();
+  (void)b.load<std::uint32_t>(0);
+  (void)b.load_le<std::uint16_t>(0);
+  (void)b.load_be<std::uint64_t>(0);
+  b.for_each_byte([](std::byte) {});
+}
+
+void compare(fluent::disposition_borrow &a,
+             fluent::disposition_borrow &b) {
+  (void)a.compare(b);
+}
+
+void terminal(fluent::recipe &r) {
+  (void)r.timeout(std::chrono::milliseconds(1))
+      .try_for_each_disposition(
+          [](fluent::disposition_borrow &b) {
+            (void)b.hash();
+            return fluent::disposition::requeue;
+          });
+}
+EOF
+
+if ! "${cxx}" "${flags[@]}" "${tmp}/disposition_positive.cpp"; then
+  echo "FAIL: disposition positive control did not compile" >&2
+  exit 1
+fi
+echo "compile-ok: disposition positive control"
+
 expect_fail() {
   local name="$1"
   local pattern="$2"
@@ -189,6 +233,202 @@ void probe(mpmc::shm::fluent::pinned_borrow &b) { (void)b.data(); }
 EOF
 expect_fail pinned_data "has no member named 'data'|no member named 'data'|no member.*data"
 
+cat >"${tmp}/disposition_data.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) { (void)b.data(); }
+EOF
+expect_fail disposition_data "has no member named 'data'|no member named 'data'|no member.*data"
+
+cat >"${tmp}/disposition_span.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  std::span<const std::byte> payload = b;
+  (void)payload;
+}
+EOF
+expect_fail disposition_span "no viable conversion|no matching constructor|no known conversion|cannot convert|conversion from.*requested"
+
+cat >"${tmp}/disposition_begin.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) { (void)b.begin(); }
+EOF
+expect_fail disposition_begin "no member named 'begin'|no member.*begin|has no member.*begin"
+
+cat >"${tmp}/disposition_end.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) { (void)b.end(); }
+EOF
+expect_fail disposition_end "no member named 'end'|no member.*end|has no member.*end"
+
+cat >"${tmp}/disposition_iterator.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <iterator>
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  auto it = std::begin(b);
+  (void)it;
+}
+EOF
+expect_fail disposition_iterator "no member named 'begin'|no matching function|has no member.*begin"
+
+cat >"${tmp}/disposition_string_view.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <string_view>
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  std::string_view view = b;
+  (void)view;
+}
+EOF
+expect_fail disposition_string_view "no viable conversion|no matching constructor|no known conversion|cannot convert|conversion from.*requested"
+
+cat >"${tmp}/disposition_address_of.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  (void)&b[0];
+}
+EOF
+expect_fail disposition_address_of "cannot take the address of an rvalue|lvalue required as unary '&' operand"
+
+cat >"${tmp}/disposition_address_of_at.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  (void)&b.at(0);
+}
+EOF
+expect_fail disposition_address_of_at "cannot take the address of an rvalue|lvalue required as unary '&' operand"
+
+cat >"${tmp}/disposition_pin.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <utility>
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  auto pinned = std::move(b).pin();
+  (void)pinned;
+}
+EOF
+expect_fail disposition_pin "no member named 'pin'|no member.*pin|has no member.*pin"
+
+cat >"${tmp}/disposition_bit_cast.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <array>
+#include <bit>
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  using view_bytes =
+      std::array<std::byte, sizeof(fluent::disposition_borrow)>;
+  auto copy = std::bit_cast<view_bytes>(b);
+  (void)copy;
+}
+EOF
+expect_fail disposition_bit_cast "no matching function.*bit_cast|bit_cast|static assertion"
+
+cat >"${tmp}/disposition_borrow_conversion.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  fluent::borrow_ref &view = b;
+  (void)view;
+}
+EOF
+expect_fail disposition_borrow_conversion "no viable conversion|invalid initialization|cannot bind|no known conversion|conversion from"
+
+cat >"${tmp}/disposition_pinned_conversion.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  fluent::pinned_borrow pinned = b;
+  (void)pinned;
+}
+EOF
+expect_fail disposition_pinned_conversion "no matching constructor|no matching function|cannot convert|conversion from|no known conversion"
+
+cat >"${tmp}/disposition_construct.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe() { fluent::disposition_borrow value; (void)value; }
+EOF
+expect_fail disposition_construct "no matching constructor|no matching function|default constructor|deleted constructor"
+
+cat >"${tmp}/disposition_destructor.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) { b.~disposition_borrow(); }
+EOF
+expect_fail disposition_destructor "private|destructor"
+
+cat >"${tmp}/disposition_copy.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) { auto copy = b; (void)copy; }
+EOF
+expect_fail disposition_copy "deleted constructor|call to deleted|deleted"
+
+cat >"${tmp}/disposition_move.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <utility>
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  auto moved = std::move(b);
+  (void)moved;
+}
+EOF
+expect_fail disposition_move "deleted constructor|call to deleted|deleted"
+
+cat >"${tmp}/disposition_for_each_byte_ref.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+namespace fluent = mpmc::shm::fluent;
+
+void probe(fluent::disposition_borrow &b) {
+  b.for_each_byte([](std::byte &) {});
+}
+EOF
+expect_fail disposition_for_each_byte_ref "static assertion|for_each_byte|invocable"
+
 
 cat >"${tmp}/copy.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
@@ -289,6 +529,29 @@ void probe(fluent::pinned_borrow &b) {
 }
 EOF
 expect_fail pinned_for_each_byte "no member named 'for_each_byte'|no member.*for_each_byte"
+
+cat >"${tmp}/disposition_addressof.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <memory>
+
+void probe(mpmc::shm::fluent::disposition_borrow &b) {
+  (void)std::addressof(b[0]);
+}
+EOF
+expect_fail disposition_addressof "deleted function 'addressof'|addressof"
+
+cat >"${tmp}/disposition_bit_cast_uintptr.cpp" <<'EOF'
+#include "mpmc/shm_fluent.hpp"
+
+#include <bit>
+#include <cstdint>
+
+void probe(mpmc::shm::fluent::disposition_borrow &b) {
+  (void)std::bit_cast<std::uintptr_t>(b);
+}
+EOF
+expect_fail disposition_bit_cast_uintptr "no matching function for call to 'bit_cast'|bit_cast"
 
 # These are deliberate, documented contract-level escape hatches, not
 # compiler-enforced guarantees: a reference or pointer to the facade can be

@@ -137,12 +137,15 @@ shared memory and no hot-path allocation.
 |---|---|
 | `channel::connect(name, config)` | Create or attach; throws `mpmc::shm::error`. |
 | `channel::remove(name)` | Retire the name; returns a status. |
+| `channel::remove_if_generation(name, generation)` | Retire only the given generation; `mismatch` leaves a replacement untouched. |
+| `atomic_backend_class()` | Observe the compiled 16-byte atomic backend after the runtime CPU gate. |
 | `channel::recover(name)` | Recover a pre-prefix creator death. |
 | `capacity()`, `slot_size()`, `generation()` | Geometry and 128-bit nonce. |
 | `try_send(data, len)` / `try_send(string_view)` | Copy once; returns a status. |
 | `send_with(fn)` | Reserve, call `fn(buffer, capacity)`, publish the returned length. |
 | `try_recv(message&)` | Receive in publication order; `invalid` if `out` already owns a message. |
 | `message::release()` | Consume the token; return the C status. Invalidates the message and its views even on failure. |
+| `message::requeue()` | Consume the token and append the same descriptor as a new publication event; no payload copy. |
 
 `config` is aggregate-initialized as `{slots, slot_size, peers}`. Slots are a
 power of two in `[2, 2^24]`, slot size is `[1, 1 GiB]`, and the mapping is at
@@ -206,6 +209,29 @@ auto result = ch.consume()
     });
 ```
 
+```cpp
+auto disposition = ch.consume()
+    .keep_if_length_at_least(2)
+    .take(10)
+    .timeout(std::chrono::milliseconds(250))
+    .for_each_disposition([](fluent::disposition_borrow &payload) {
+      return handle(payload) ? fluent::disposition::ack
+                             : fluent::disposition::requeue;
+    });
+```
+
+`for_each_disposition`/`try_for_each_disposition` add `Ack`, `AckAndStop`, and
+`Requeue`. `disposition_borrow` has the same read surface as `borrow_ref` but
+deliberately no `pin()` and no conversion to `borrow_ref`. A successful requeue
+stops with `drain_status::requeued`; a failed requeue stops with
+`cleanup_failure` and a separate `requeue_status`. Requeue is a cooperative
+retry, not crash recovery or exactly-once. `deadline` and `timeout` are
+cooperative attempt-boundary deadlines; they never preempt an action.
+`drain_result` gained trailing `requeues`/`requeue_status` fields; positional
+aggregate initialization with the old field count still compiles, but
+structured bindings that name every old field and the result object layout
+changed. Recompile C++ consumers.
+
 `borrow_ref` never returns a payload pointer, span, iterator, or element
 reference. A `borrow_ref` is confined to its callback thread: concurrent use of
 one borrow from multiple threads is unsupported. It provides bounds-checked
@@ -222,8 +248,8 @@ failed or fork-abandoned dispositions are counted in
 The C++ type system cannot reject a stored `&borrow_ref` or reference to it;
 using one after the callback is undefined behavior. The supported API returns
 no payload address, and `pin()` is the supported retention mechanism. See
-[the fluent design](../design/fluent-api.md) for the exact claim and residual
-risks.
+[the fluent design](../design/fluent-api.md) and [cooperative
+disposition](../design/disposition.md) for the exact claim and residual risks.
 
 ## Lifetime and concurrency
 
@@ -269,9 +295,9 @@ The queue constructor throws `std::invalid_argument` or `std::runtime_error`;
 
 Limits match the C API: queue capacity `[2, 2^24]`; channel slots
 `[2, 2^24]`; slot size `[1, 1 GiB]`; names 1..200 bytes. There is no blocking
-send or receive and no `size`, `peek`, `clear`, or `replace`. A dead consumer
-leaks its received slot; a killed process can leak capacity or lose an
-in-flight message. Under the peer contract it must not corrupt a cell or leave
+send or receive and no `size`, `peek`, `clear`, or `replace`. A live consumer
+may `requeue` explicitly, but a dead consumer leaks its received slot; a killed
+process can leak capacity or lose an in-flight message. Under the peer contract it must not corrupt a cell or leave
 the queue unusable; that behavior is tested, not proved.
 
 ## Examples

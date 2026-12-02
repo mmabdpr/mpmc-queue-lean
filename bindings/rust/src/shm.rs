@@ -53,7 +53,7 @@ use std::os::raw::{c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::shm_ffi as ffi;
 
@@ -88,6 +88,43 @@ pub enum Peers {
     /// The only v1 mode: same-user, protocol-conforming peers. See the module
     /// documentation for the exact contract and its limits.
     SameUid,
+}
+
+/// The compiled 16-byte atomic backend after the runtime CPU capability gate.
+///
+/// This reports the instruction sequence in use; it is not a proof of
+/// lock-freedom, wait-freedom, or liveness.  The baseline arm64 LL/SC path is
+/// functional but experimental: concurrent producers can invalidate one
+/// another's pending store-exclusive pair.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicBackend {
+    /// No supported lock-free 16-byte atomic backend is available.
+    Unavailable,
+    /// x86-64 `CMPXCHG16B`.
+    X86_64Cmpxchg16b,
+    /// AArch64 LSE atomic instructions (including `CASP`).
+    Arm64Lse,
+    /// AArch64 baseline LL/SC sequence; functional but experimental.
+    Arm64LlscExperimental,
+}
+
+/// Reports the compiled 16-byte atomic backend.
+///
+/// The answer is fixed for the loaded native library.  An unknown value from
+/// a future native build is reported as [`AtomicBackend::Unavailable`].
+#[must_use]
+pub fn atomic_backend() -> AtomicBackend {
+    // SAFETY: the function has no arguments, returns an enum as an `int`, and
+    // touches no caller-owned memory.
+    match unsafe { ffi::mpmc_shm_atomic_backend_class() } {
+        ffi::atomic_backend::UNAVAILABLE => AtomicBackend::Unavailable,
+        ffi::atomic_backend::X86_64_CMPXCHG16B => AtomicBackend::X86_64Cmpxchg16b,
+        ffi::atomic_backend::ARM64_LSE => AtomicBackend::Arm64Lse,
+        ffi::atomic_backend::ARM64_LLSC_EXPERIMENTAL => AtomicBackend::Arm64LlscExperimental,
+        // An unknown future value.
+        _ => AtomicBackend::Unavailable,
+    }
 }
 
 /// A validated channel geometry plus the required trust declaration.
@@ -339,7 +376,49 @@ impl fmt::Display for ReleaseError {
 
 impl std::error::Error for ReleaseError {}
 
-/// Error returned by [`Channel::remove`].
+/// Error returned by [`Message::requeue`].
+///
+/// Every variant consumes the Rust [`Message`] wrapper; the native token is
+/// never retried as a release or a second requeue.  A failed requeue leaks the
+/// slot for the channel's remaining generation and is counted by
+/// [`Channel::recycle_failures`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequeueError {
+    /// The data queue's publication horizon is exhausted.  The native token
+    /// was consumed and the slot was abandoned.
+    Exhausted,
+    /// The descriptor, slot, or channel state is inconsistent.  The native
+    /// token was consumed and the slot was abandoned.
+    Corrupt,
+    /// The token owner or slot was rejected as invalid.  The native token was
+    /// not consumed, but the wrapper abandons it rather than retrying.
+    Invalid,
+    /// The message was inherited across `fork` and is not usable in the child.
+    /// The native token was not consumed, but the wrapper abandons it.
+    Forked,
+    /// The native requeue returned an unexpected status.  The wrapper abandons
+    /// the token rather than disposing of it twice.
+    Other,
+}
+
+impl fmt::Display for RequeueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::Exhausted => "the data-queue publication horizon is exhausted",
+            Self::Corrupt => "the message or channel state is inconsistent",
+            Self::Invalid => "the native requeue rejected the token",
+            Self::Forked => "the message was inherited across fork",
+            Self::Other => "the native requeue returned an unexpected status",
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for RequeueError {}
+
+/// Error returned by [`Channel::remove`], [`Channel::recover`], and
+/// [`Channel::remove_if_generation`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoveError {
@@ -473,7 +552,7 @@ impl Channel {
     /// With no live handle, this also unlinks the object. Otherwise sends and
     /// reservations return [`TrySendError::Removed`]; existing reservations
     /// may still publish, and receives drain queued messages first. Removing
-    /// a missing name is success. A final drain needs producer quiescence.
+    /// a missing name is success. A final drain needs publisher and requeuer quiescence.
     ///
     /// # Errors
     ///
@@ -481,6 +560,51 @@ impl Channel {
     /// unauthenticated object or lock timeout.
     pub fn remove(name: &str) -> Result<(), RemoveError> {
         name_op(name, ffi::mpmc_shm_remove)
+    }
+
+    /// Marks or unlinks only the channel generation named by `generation`.
+    ///
+    /// The check and the mutation are serialized by the native namespace
+    /// lock and authenticated ownership-prefix checks.  A different
+    /// generation returns [`RemoveError::Mismatch`] and is left untouched; a
+    /// missing name is success, matching [`Channel::remove`].  An unready or
+    /// incompatible matching object is rejected instead of inheriting
+    /// `remove`'s orphan cleanup.
+    ///
+    /// `generation` is the value returned by [`Channel::generation`],
+    /// converted to the native `(lo, hi)` nonce pair.  The caller is
+    /// responsible for checking that the nonce still identifies the channel
+    /// it intends to retire; a concurrent recreation is fenced by the native
+    /// call.
+    ///
+    /// # Errors
+    ///
+    /// [`RemoveError::InvalidName`] and mapped C failures, notably
+    /// [`RemoveError::Mismatch`] for a different existing generation.
+    pub fn remove_if_generation(name: &str, generation: u128) -> Result<(), RemoveError> {
+        if !valid_name(name) {
+            return Err(RemoveError::InvalidName);
+        }
+        let c_name = CString::new(name).map_err(|_| RemoveError::InvalidName)?;
+        let nonce = ffi::mpmc_shm_nonce {
+            lo: generation as u64,
+            hi: (generation >> 64) as u64,
+        };
+        let mut status: c_int = ffi::status::OK;
+        // SAFETY: `c_name` is a NUL-terminated owned string, `nonce` is a
+        // plain value, and `status` is a valid out-parameter.  The call does
+        // not retain either pointer.
+        let returned =
+            unsafe { ffi::mpmc_shm_remove_if_generation(c_name.as_ptr(), nonce, &mut status) };
+        let status = if returned == ffi::status::OK {
+            status
+        } else {
+            returned
+        };
+        match status {
+            ffi::status::OK | ffi::status::NOT_FOUND => Ok(()),
+            other => Err(remove_error(other)),
+        }
     }
 
     /// Recovers a creator that died after writing the recovery witness but
@@ -625,17 +749,22 @@ impl Channel {
         Ok(value)
     }
 
-    /// Failed native slot recycles observed by this handle.
+    /// Failed native slot recycles or requeues observed by this handle.
     ///
-    /// A release failure consumes the token and leaks that slot for the
-    /// channel's remaining generation; this counter makes the leak
-    /// observable, including failures on panic unwinding.
+    /// A failed release or requeue consumes or abandons the token and leaks
+    /// that slot for the channel's remaining generation; this counter makes
+    /// the leak observable, including failures on panic unwinding.
     #[must_use]
     pub fn recycle_failures(&self) -> u64 {
         self.recycle_failures.load(Ordering::Relaxed)
     }
 
     fn release_failure(&self, error: ReleaseError) -> ReleaseError {
+        self.recycle_failures.fetch_add(1, Ordering::Relaxed);
+        error
+    }
+
+    fn requeue_failure(&self, error: RequeueError) -> RequeueError {
         self.recycle_failures.fetch_add(1, Ordering::Relaxed);
         error
     }
@@ -691,6 +820,7 @@ impl Channel {
             take: None,
             attempt_budget: None,
             stop: None,
+            deadline: None,
         }
     }
 }
@@ -726,6 +856,9 @@ impl Drop for Channel {
 /// leaks one slot of capacity until the channel is closed, and the fixed
 /// queue may then report `NoBuffer` earlier.  The C close path tolerates
 /// abandoned tokens, so dropping the channel afterwards is legal.
+///
+/// [`Message::requeue`] returns the message to the data queue without copying
+/// its payload and without freeing its slot.
 pub struct Message<'a> {
     channel: &'a Channel,
     raw: ffi::mpmc_shm_message,
@@ -773,6 +906,49 @@ impl Message<'_> {
             _ => Err(channel.release_failure(ReleaseError::Other)),
         }
     }
+
+    /// Return the message to the data queue without copying its payload.
+    ///
+    /// The native token is consumed and its same `(len, slot)` descriptor is
+    /// appended as a new publication, so a later receive can observe the same
+    /// bytes and length.  The slot is not returned to the free queue.  This is
+    /// allowed after the channel is retired, like [`Message::release`]; a
+    /// final drain therefore needs both publishers and requeuers to be
+    /// quiescent.  Requeueing can deliver a message more than once, so
+    /// external side effects must be idempotent or deduplicated.
+    ///
+    /// This method consumes the message.  It never falls back to a release
+    /// and never retries: every error path leaves the native token disposed
+    /// or logically abandoned, and the slot leaks for the channel's remaining
+    /// generation.  Failed attempts are counted by
+    /// [`Channel::recycle_failures`].
+    ///
+    /// # Errors
+    ///
+    /// See [`RequeueError`].  [`RequeueError::Exhausted`] and
+    /// [`RequeueError::Corrupt`] mean the native token was consumed;
+    /// [`RequeueError::Forked`] and [`RequeueError::Other`] mean the wrapper
+    /// abandoned a token the native call did not consume.
+    pub fn requeue(mut self) -> Result<(), RequeueError> {
+        let channel = self.channel;
+        // SAFETY: this is the unique owner of the message token, and
+        // `channel` is alive for the borrow's lifetime.  The C requeue
+        // consumes the token exactly once on an accepted path, and the token
+        // is abandoned on every error path.
+        let status = unsafe { ffi::mpmc_shm_requeue(channel.inner.as_ptr(), &mut self.raw) };
+        // The native call was made exactly once; prevent `Drop` from trying a
+        // second disposition.  The wrapper is consumed even when the native
+        // token was not (FORKED/INVALID), so it can never be retried.
+        std::mem::forget(self);
+        match status {
+            ffi::status::OK => Ok(()),
+            ffi::status::EXHAUSTED => Err(channel.requeue_failure(RequeueError::Exhausted)),
+            ffi::status::CORRUPT => Err(channel.requeue_failure(RequeueError::Corrupt)),
+            ffi::status::INVALID => Err(channel.requeue_failure(RequeueError::Invalid)),
+            ffi::status::FORKED => Err(channel.requeue_failure(RequeueError::Forked)),
+            _ => Err(channel.requeue_failure(RequeueError::Other)),
+        }
+    }
 }
 
 impl Drop for Message<'_> {
@@ -807,6 +983,21 @@ where
     fn accept(&self, bytes: &[u8]) -> bool {
         self(bytes)
     }
+}
+
+/// What a disposition terminal does with the message it just observed.
+///
+/// The disposition is returned while the native message token is still held.
+/// The terminal then performs exactly one matching native disposition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    /// Release the slot and continue with the next message.
+    Ack,
+    /// Release the slot and stop with [`DrainStatus::Stopped`].
+    AckAndStop,
+    /// Requeue the same message without copying and stop with
+    /// [`DrainStatus::Requeued`].
+    Requeue,
 }
 
 struct And<A, B> {
@@ -846,6 +1037,10 @@ pub enum DrainStatus {
     /// The channel was retired.  This is an observation; a reservation
     /// admitted before retirement may still publish.
     Removed,
+    /// The configured deadline was reached before the next receive attempt.
+    TimedOut,
+    /// A disposition action requeued its message and ended the drain.
+    Requeued,
 }
 
 impl DrainStatus {
@@ -854,16 +1049,26 @@ impl DrainStatus {
     pub fn is_ok(self) -> bool {
         matches!(
             self,
-            Self::Completed | Self::Stopped | Self::AttemptBudget | Self::Empty | Self::Removed
+            Self::Completed
+                | Self::Stopped
+                | Self::AttemptBudget
+                | Self::Empty
+                | Self::Removed
+                | Self::TimedOut
+                | Self::Requeued
         )
     }
 }
 
-/// Counters and stop reason for one drain.
+/// Counters and stop reason for one control-flow drain.
 ///
-/// `stop` is `Some` only when the action returned `ControlFlow::Break`.
-/// `releases` counts successful native recycles; a release failure is returned
-/// as [`DrainError::Release`] or [`DrainError::StopRelease`] and stops the run.
+/// `stop` is `Some` when a `ControlFlow::Break` ended the drain.  A stop flag,
+/// deadline, or requeue leaves it `None`.  On a normal (`Ok`) return every
+/// received message has exactly one successful release, so `receives ==
+/// releases`.  A release failure is returned as [`DrainError::Release`] or
+/// [`DrainError::StopRelease`] and stops the run; the failed message is not
+/// counted and its slot leaks by design.  The failed native attempt is also
+/// counted by [`Channel::recycle_failures`].
 #[must_use = "inspect the drain result"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrainOutcome<E = ()> {
@@ -883,7 +1088,99 @@ pub struct DrainOutcome<E = ()> {
     pub stop: Option<E>,
 }
 
-/// A receive, release, or combined stop/release failure.
+/// Counters for one disposition-terminal drain.
+///
+/// `releases` counts successful acknowledgements and `requeues` counts
+/// successful zero-copy requeues.  On a normal (`Ok`) return every received
+/// message has exactly one successful disposition, so `receives == releases +
+/// requeues`.  A release or requeue failure is returned as
+/// [`DrainError::Release`], [`DrainError::StopRelease`], or
+/// [`DrainError::Requeue`] and stops the run; the failed message is not counted
+/// in either counter and its slot leaks by design.  The failed native attempt
+/// is also counted by [`Channel::recycle_failures`].
+#[must_use = "inspect the drain result"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispositionOutcome {
+    /// Terminal observation.
+    pub status: DrainStatus,
+    /// Receive calls, including rejected and empty scans.
+    pub attempts: u64,
+    /// Successful native receives.
+    pub receives: u64,
+    /// Messages that passed the filters and reached the action.
+    pub matches: u64,
+    /// Successful native releases.
+    pub releases: u64,
+    /// Successful zero-copy requeues.
+    pub requeues: u64,
+    /// True when a take limit was reached.
+    pub take_satisfied: bool,
+    /// `Some(())` when the action returned [`Disposition::AckAndStop`].
+    pub stop: Option<()>,
+}
+
+/// Private terminal result carrying both release and requeue counters.  The
+/// public control-flow and disposition outcomes have different shapes; adding
+/// `requeues` to `DrainOutcome` would break existing struct literals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunOutcome<E> {
+    status: DrainStatus,
+    attempts: u64,
+    receives: u64,
+    matches: u64,
+    releases: u64,
+    requeues: u64,
+    take_satisfied: bool,
+    stop: Option<E>,
+}
+
+impl<E> From<RunOutcome<E>> for DrainOutcome<E> {
+    fn from(outcome: RunOutcome<E>) -> Self {
+        Self {
+            status: outcome.status,
+            attempts: outcome.attempts,
+            receives: outcome.receives,
+            matches: outcome.matches,
+            releases: outcome.releases,
+            take_satisfied: outcome.take_satisfied,
+            stop: outcome.stop,
+        }
+    }
+}
+
+impl From<RunOutcome<()>> for DispositionOutcome {
+    fn from(outcome: RunOutcome<()>) -> Self {
+        Self {
+            status: outcome.status,
+            attempts: outcome.attempts,
+            receives: outcome.receives,
+            matches: outcome.matches,
+            releases: outcome.releases,
+            requeues: outcome.requeues,
+            take_satisfied: outcome.take_satisfied,
+            stop: outcome.stop,
+        }
+    }
+}
+
+/// Counters captured when a disposition terminal fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrainSnapshot {
+    /// Receive calls, including rejected and empty scans.
+    pub attempts: u64,
+    /// Successful native receives.
+    pub receives: u64,
+    /// Messages that passed the filters and reached the action.
+    pub matches: u64,
+    /// Successful native releases.
+    pub releases: u64,
+    /// Successful zero-copy requeues.
+    pub requeues: u64,
+    /// True when a take limit was reached.
+    pub take_satisfied: bool,
+}
+
+/// A receive, release, requeue, or combined stop/release failure.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum DrainError<E> {
@@ -891,11 +1188,22 @@ pub enum DrainError<E> {
     Receive(TryRecvError),
     /// A release failed after a delivered message.
     Release(ReleaseError),
+    /// A requeue failed after the action returned [`Disposition::Requeue`].
+    /// The message token was consumed or abandoned exactly once; the slot
+    /// leaks by design and the failure is also counted by
+    /// [`Channel::recycle_failures`].  It is never retried as a release.
+    Requeue {
+        /// Native requeue failure, including an invalid token or fork.
+        error: RequeueError,
+        /// Counters reached before this failed disposition.
+        snapshot: DrainSnapshot,
+    },
     /// The action stopped and the subsequent release also failed.  Both
     /// outcomes are preserved; the token was not retried.  The failed recycle
     /// is also counted by [`Channel::recycle_failures`].
     StopRelease {
-        /// Value supplied by `ControlFlow::Break`.
+        /// Value supplied by `ControlFlow::Break` or
+        /// [`Disposition::AckAndStop`].
         stop: E,
         /// Native recycle failure.
         release: ReleaseError,
@@ -907,6 +1215,7 @@ impl<E: fmt::Debug> fmt::Display for DrainError<E> {
         match self {
             Self::Receive(error) => write!(f, "receive failed: {error}"),
             Self::Release(error) => write!(f, "release failed: {error}"),
+            Self::Requeue { error, .. } => write!(f, "requeue failed: {error}"),
             Self::StopRelease { release, .. } => {
                 write!(f, "release failed after action stop: {release}")
             }
@@ -929,6 +1238,19 @@ pub struct Consume<'a, F = fn(&[u8]) -> bool> {
     take: Option<u64>,
     attempt_budget: Option<u64>,
     stop: Option<&'a AtomicBool>,
+    deadline: Option<Instant>,
+}
+
+/// Internal terminal action outcome.
+///
+/// The control-flow terminals map `Continue`/`Break` here; the disposition
+/// terminals map `Ack`, `AckAndStop`, and `Requeue` here.  Keeping one plan
+/// for both terminal families means deadlines, take, and attempt budgeting
+/// behave identically.
+enum Decision<E> {
+    Continue,
+    Stop(E),
+    Requeue,
 }
 
 impl<'a, F> Consume<'a, F>
@@ -951,6 +1273,7 @@ where
             take: self.take,
             attempt_budget: self.attempt_budget,
             stop: self.stop,
+            deadline: self.deadline,
         }
     }
 
@@ -979,8 +1302,44 @@ where
         self
     }
 
+    /// Sets an absolute deadline for the terminal.
+    ///
+    /// The deadline is checked before each receive attempt with the
+    /// precedence take limit, stop flag, deadline, attempt budget.  It never
+    /// interrupts an in-flight filter, action, or native disposition.  A
+    /// reached deadline returns [`DrainStatus::TimedOut`] unless a take limit
+    /// was already satisfied or a stop flag was observed.
+    #[must_use = "a consume recipe does nothing without a terminal"]
+    pub fn deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// Sets a relative deadline measured from this call, not from terminal
+    /// start.
+    ///
+    /// It is equivalent to `deadline(Instant::now() + timeout)`: building a
+    /// recipe and then delaying the terminal shortens the remaining time.  A
+    /// duration too large for the platform clock clears the deadline
+    /// (no timeout).
+    #[must_use = "a consume recipe does nothing without a terminal"]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.deadline = Instant::now().checked_add(timeout);
+        self
+    }
+
     fn stop_requested(&self) -> bool {
         self.stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    fn deadline_reached(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn remaining_deadline(&self) -> Option<Duration> {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
     /// Non-blocking terminal.  Releases every slot it still owns before
@@ -1011,36 +1370,134 @@ where
     /// # Ok(())
     /// # }
     /// ```
-    pub fn try_for_each<A, E>(&self, action: A) -> Result<DrainOutcome<E>, DrainError<E>>
+    pub fn try_for_each<A, E>(&self, mut action: A) -> Result<DrainOutcome<E>, DrainError<E>>
     where
         A: for<'m> FnMut(&'m [u8]) -> ControlFlow<E>,
     {
-        self.run(action, false)
+        self.run(
+            move |bytes| match action(bytes) {
+                ControlFlow::Continue(()) => Decision::Continue,
+                ControlFlow::Break(stop) => Decision::Stop(stop),
+            },
+            false,
+        )
+        .map(Into::into)
     }
 
     /// Blocking terminal.  Backs off on an empty queue; a stop flag or action
-    /// stop ends the run.  It never sleeps while a message is available.
+    /// stop ends the run.  It never sleeps while a message is available, and
+    /// caps a backoff sleep at the remaining deadline.
     ///
     /// # Errors
     ///
     /// The same variants as [`Consume::try_for_each`].
-    pub fn for_each<A, E>(&self, action: A) -> Result<DrainOutcome<E>, DrainError<E>>
+    pub fn for_each<A, E>(&self, mut action: A) -> Result<DrainOutcome<E>, DrainError<E>>
     where
         A: for<'m> FnMut(&'m [u8]) -> ControlFlow<E>,
     {
-        self.run(action, true)
+        self.run(
+            move |bytes| match action(bytes) {
+                ControlFlow::Continue(()) => Decision::Continue,
+                ControlFlow::Break(stop) => Decision::Stop(stop),
+            },
+            true,
+        )
+        .map(Into::into)
     }
 
-    fn run<A, E>(&self, mut action: A, blocking: bool) -> Result<DrainOutcome<E>, DrainError<E>>
+    /// Non-blocking terminal with an explicit per-message disposition.
+    ///
+    /// The action runs while the native message token is held and returns a
+    /// [`Disposition`].  Exactly one native disposition then happens:
+    /// [`Disposition::Ack`] releases and continues, [`Disposition::AckAndStop`]
+    /// releases and stops with [`DrainStatus::Stopped`], and
+    /// [`Disposition::Requeue`] returns the same payload to the data queue
+    /// without copying and stops with [`DrainStatus::Requeued`].  A requeue
+    /// failure is returned as [`DrainError::Requeue`] and is never retried as
+    /// a release.
+    ///
+    /// `take` counts action invocations, so a requeue can satisfy a take
+    /// limit.  Filters still count as non-matching receives and releases.
+    ///
+    /// # Errors
+    ///
+    /// [`DrainError::Receive`] for exhausted, corrupt, or forked receives;
+    /// [`DrainError::Release`] for a recycle failure; [`DrainError::Requeue`]
+    /// for a failed requeue; and [`DrainError::StopRelease`] when `AckAndStop`
+    /// releases but the release fails.
+    ///
+    /// The callback runs under a higher-ranked lifetime bound.  It cannot
+    /// store the slice for use after the callback:
+    ///
+    /// ```compile_fail
+    /// use mpmc_lean::shm::{Channel, Config, Disposition, Peers};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let config = Config::new(4, 64)?.trust_peers(Peers::SameUid);
+    /// let channel = Channel::connect("rust-disposition-compile-fail", config)?;
+    /// let mut stored: Option<&[u8]> = None;
+    /// channel.consume().try_for_each_disposition(|bytes| {
+    ///     stored = Some(bytes);
+    ///     Disposition::Ack
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn try_for_each_disposition<A>(
+        &self,
+        action: A,
+    ) -> Result<DispositionOutcome, DrainError<()>>
     where
-        A: for<'m> FnMut(&'m [u8]) -> ControlFlow<E>,
+        A: for<'m> FnMut(&'m [u8]) -> Disposition,
     {
-        let mut outcome: DrainOutcome<E> = DrainOutcome {
+        let mut action = action;
+        self.run(
+            move |bytes| match action(bytes) {
+                Disposition::Ack => Decision::Continue,
+                Disposition::AckAndStop => Decision::Stop(()),
+                Disposition::Requeue => Decision::Requeue,
+            },
+            false,
+        )
+        .map(Into::into)
+    }
+
+    /// Blocking disposition terminal.
+    ///
+    /// Backs off on an empty queue and caps each sleep at the remaining
+    /// deadline.  The action and disposition semantics are the same as
+    /// [`Consume::try_for_each_disposition`].
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Consume::try_for_each_disposition`].
+    pub fn for_each_disposition<A>(&self, action: A) -> Result<DispositionOutcome, DrainError<()>>
+    where
+        A: for<'m> FnMut(&'m [u8]) -> Disposition,
+    {
+        let mut action = action;
+        self.run(
+            move |bytes| match action(bytes) {
+                Disposition::Ack => Decision::Continue,
+                Disposition::AckAndStop => Decision::Stop(()),
+                Disposition::Requeue => Decision::Requeue,
+            },
+            true,
+        )
+        .map(Into::into)
+    }
+
+    fn run<A, E>(&self, mut action: A, blocking: bool) -> Result<RunOutcome<E>, DrainError<E>>
+    where
+        A: FnMut(&[u8]) -> Decision<E>,
+    {
+        let mut outcome: RunOutcome<E> = RunOutcome {
             status: DrainStatus::Completed,
             attempts: 0,
             receives: 0,
             matches: 0,
             releases: 0,
+            requeues: 0,
             take_satisfied: false,
             stop: None,
         };
@@ -1060,6 +1517,8 @@ where
         let mut spins = 0u32;
 
         loop {
+            // Precedence is fixed: take, stop flag, deadline, attempt budget.
+            // None of these preempts an in-flight action or disposition.
             if let Some(limit) = self.take {
                 if outcome.matches >= limit {
                     outcome.status = DrainStatus::Completed;
@@ -1069,6 +1528,10 @@ where
             }
             if self.stop_requested() {
                 outcome.status = DrainStatus::Stopped;
+                return Ok(outcome);
+            }
+            if self.deadline_reached() {
+                outcome.status = DrainStatus::TimedOut;
                 return Ok(outcome);
             }
             if !unlimited && outcome.attempts >= budget {
@@ -1081,10 +1544,19 @@ where
                 Ok(None) => {
                     outcome.status = DrainStatus::Empty;
                     if !blocking {
+                        // A non-blocking empty observation is returned even if
+                        // the deadline passes during the native receive; the
+                        // deadline is only checked at attempt boundaries.
                         return Ok(outcome);
                     }
+                    // Recheck before yielding or sleeping so a concurrent stop
+                    // or an expired deadline does not cost a full backoff.
                     if self.stop_requested() {
                         outcome.status = DrainStatus::Stopped;
+                        return Ok(outcome);
+                    }
+                    if self.deadline_reached() {
+                        outcome.status = DrainStatus::TimedOut;
                         return Ok(outcome);
                     }
                     if !unlimited && outcome.attempts >= budget {
@@ -1095,7 +1567,17 @@ where
                         spins += 1;
                         std::thread::yield_now();
                     } else {
-                        std::thread::sleep(backoff);
+                        let sleep = match self.remaining_deadline() {
+                            Some(remaining) => {
+                                if remaining.is_zero() {
+                                    outcome.status = DrainStatus::TimedOut;
+                                    return Ok(outcome);
+                                }
+                                backoff.min(remaining)
+                            }
+                            None => backoff,
+                        };
+                        std::thread::sleep(sleep);
                         if backoff < max_backoff {
                             backoff *= 2;
                             if backoff > max_backoff {
@@ -1120,17 +1602,16 @@ where
                     }
 
                     outcome.matches += 1;
-                    let control = action(&message);
-                    let released = message.release();
-                    match control {
-                        ControlFlow::Continue(()) => {
-                            released.map_err(DrainError::Release)?;
+                    let decision = action(&message);
+                    match decision {
+                        Decision::Continue => {
+                            message.release().map_err(DrainError::Release)?;
                             outcome.releases += 1;
                             spins = 0;
                             backoff = initial_backoff;
                         }
-                        ControlFlow::Break(stop) => {
-                            return match released {
+                        Decision::Stop(stop) => {
+                            return match message.release() {
                                 Ok(()) => {
                                     outcome.releases += 1;
                                     outcome.status = DrainStatus::Stopped;
@@ -1140,6 +1621,30 @@ where
                                     Ok(outcome)
                                 }
                                 Err(release) => Err(DrainError::StopRelease { stop, release }),
+                            };
+                        }
+                        Decision::Requeue => {
+                            return match message.requeue() {
+                                Ok(()) => {
+                                    outcome.requeues += 1;
+                                    outcome.status = DrainStatus::Requeued;
+                                    outcome.take_satisfied =
+                                        self.take.is_some_and(|limit| outcome.matches >= limit);
+                                    Ok(outcome)
+                                }
+                                Err(error) => Err(DrainError::Requeue {
+                                    error,
+                                    snapshot: DrainSnapshot {
+                                        attempts: outcome.attempts,
+                                        receives: outcome.receives,
+                                        matches: outcome.matches,
+                                        releases: outcome.releases,
+                                        requeues: outcome.requeues,
+                                        take_satisfied: self
+                                            .take
+                                            .is_some_and(|limit| outcome.matches >= limit),
+                                    },
+                                }),
                             };
                         }
                     }
@@ -1338,5 +1843,42 @@ mod layout_tests {
         assert_eq!(mapping_bytes(256, 1_048_576), Some(268_571_392));
         assert_eq!(mapping_bytes(16_777_216, 1), Some(6_442_521_344));
         assert_eq!(mapping_bytes(2, 1_073_741_824), Some(2_147_554_560));
+    }
+}
+
+#[cfg(test)]
+mod disposition_tests {
+    use super::{Channel, Config, Message, Peers, RequeueError};
+
+    fn config() -> Config {
+        Config::new(2, 8)
+            .expect("valid config")
+            .trust_peers(Peers::SameUid)
+    }
+
+    #[test]
+    fn requeue_rejects_a_wrong_owner_without_retrying() {
+        let name = format!("shm-rust-unit-wrong-owner-{}", std::process::id());
+        let _ = Channel::remove(&name);
+        let owner = Channel::connect(&name, config()).expect("owner handle");
+        let other = Channel::connect(&name, config()).expect("other handle");
+        other.try_send(b"x").expect("send");
+        let message = other.try_recv().expect("receive").expect("message");
+
+        // Deliberately present `other`'s token through `owner`.  This is the
+        // only way to exercise the native wrong-owner (INVALID) path without
+        // exposing token forgery in the public API.
+        let raw = message.raw;
+        std::mem::forget(message);
+        let wrong = Message {
+            channel: &owner,
+            raw,
+        };
+        assert_eq!(wrong.requeue(), Err(RequeueError::Invalid));
+        assert_eq!(owner.recycle_failures(), 1);
+
+        drop(other);
+        drop(owner);
+        let _ = Channel::remove(&name);
     }
 }

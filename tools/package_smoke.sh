@@ -61,14 +61,14 @@ else
   nm_cmd=(nm -D --defined-only "$native")
 fi
 exports="$("${nm_cmd[@]}" | awk '{print $NF}' | sed 's/^_//' | grep '^mpmc_' | sort -u)"
-required=(mpmc_create mpmc_destroy mpmc_push mpmc_pop   mpmc_shm_connect mpmc_shm_close mpmc_shm_remove mpmc_shm_recover   mpmc_shm_send mpmc_shm_try_reserve mpmc_shm_publish mpmc_shm_cancel   mpmc_shm_try_recv mpmc_shm_release mpmc_shm_capacity mpmc_shm_slot_size   mpmc_shm_generation mpmc_shm_fork_epoch mpmc_shm_kernel_abi mpmc_shm_kernel_abi64   mpmc_shm_atomic_abi mpmc_shm_strerror)
+required=(mpmc_create mpmc_destroy mpmc_push mpmc_pop   mpmc_shm_connect mpmc_shm_close mpmc_shm_remove mpmc_shm_recover   mpmc_shm_send mpmc_shm_try_reserve mpmc_shm_publish mpmc_shm_cancel   mpmc_shm_try_recv mpmc_shm_release mpmc_shm_requeue mpmc_shm_capacity   mpmc_shm_slot_size mpmc_shm_generation mpmc_shm_fork_epoch   mpmc_shm_remove_if_generation mpmc_shm_atomic_backend_class   mpmc_shm_kernel_abi mpmc_shm_kernel_abi64 mpmc_shm_atomic_abi   mpmc_shm_strerror)
 for symbol in "${required[@]}"; do
   if ! grep -qx "$symbol" <<<"$exports"; then
     echo "production native asset is missing export: $symbol" >&2
     exit 1
   fi
 done
-if [[ "$(wc -l <<<"$exports" | tr -d ' ')" != "22" ]]; then
+if [[ "$(wc -l <<<"$exports" | tr -d ' ')" != "${#required[@]}" ]]; then
   echo "production native asset has unexpected mpmc_* exports:" >&2
   echo "$exports" >&2
   exit 1

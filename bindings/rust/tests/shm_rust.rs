@@ -19,7 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mpmc_lean::shm::{
-    Channel, Config, ConfigError, ConnectError, Peers, RemoveError, TryRecvError, TrySendError,
+    atomic_backend, AtomicBackend, Channel, Config, ConfigError, ConnectError, Peers, RemoveError,
+    TryRecvError, TrySendError,
 };
 
 const CHILD_TEST: &str = "shm_child_process_entry";
@@ -276,6 +277,168 @@ fn message_checked_release_returns_the_slot() {
     channel.try_send(b"c").expect("released slot is reusable");
     drop(channel);
     assert_eq!(Channel::remove(&name), Ok(()));
+}
+
+#[test]
+fn message_requeue_preserves_payload_and_publication_order() {
+    let _serial = serial();
+    let name = unique_name("requeue");
+    let channel = create(&name, 4, 16);
+    channel.try_send(b"first").expect("first");
+    channel.try_send(b"second").expect("second");
+
+    let first = channel.try_recv().expect("receive").expect("first message");
+    assert_eq!(&*first, b"first");
+    first.requeue().expect("requeue first");
+
+    // The requeued descriptor is a new tail event.
+    channel.try_send(b"third").expect("third");
+
+    let second = channel
+        .try_recv()
+        .expect("receive")
+        .expect("second message");
+    assert_eq!(&*second, b"second");
+    drop(second);
+
+    let first_again = channel
+        .try_recv()
+        .expect("receive")
+        .expect("requeued message");
+    assert_eq!(&*first_again, b"first");
+    drop(first_again);
+
+    let third = channel.try_recv().expect("receive").expect("third message");
+    assert_eq!(&*third, b"third");
+    drop(third);
+
+    assert!(channel.try_recv().expect("empty receive").is_none());
+
+    // Empty payloads keep their zero length across a requeue.
+    channel.try_send(&[]).expect("empty");
+    let empty = channel
+        .try_recv()
+        .expect("receive empty")
+        .expect("empty message");
+    assert!(empty.is_empty());
+    empty.requeue().expect("requeue empty");
+    let empty_again = channel
+        .try_recv()
+        .expect("receive requeued empty")
+        .expect("empty message");
+    assert!(empty_again.is_empty());
+    empty_again.release().expect("release empty");
+
+    assert_eq!(channel.recycle_failures(), 0);
+    drop(channel);
+    assert_eq!(Channel::remove(&name), Ok(()));
+}
+
+#[test]
+fn requeue_after_retirement_keeps_the_issued_token_usable() {
+    let _serial = serial();
+    let name = unique_name("requeue-retired");
+    let channel = create(&name, 2, 8);
+    channel.try_send(b"late").expect("send");
+    Channel::remove(&name).expect("retire");
+
+    let message = channel
+        .try_recv()
+        .expect("receive after retirement")
+        .expect("pre-retirement message");
+    message.requeue().expect("requeue after retirement");
+
+    let again = channel
+        .try_recv()
+        .expect("receive requeued")
+        .expect("requeued message");
+    assert_eq!(&*again, b"late");
+    again.release().expect("release requeued");
+
+    assert!(matches!(channel.try_recv(), Err(TryRecvError::Removed)));
+    assert_eq!(channel.recycle_failures(), 0);
+    drop(channel);
+    assert_eq!(Channel::remove(&name), Ok(()));
+}
+
+#[test]
+fn remove_if_generation_fences_a_different_generation() {
+    let _serial = serial();
+    let name = unique_name("fenced-remove");
+    let channel = create(&name, 4, 8);
+    let generation = channel.generation();
+
+    // A wrong nonce is rejected and leaves the channel usable.
+    assert_eq!(
+        Channel::remove_if_generation(&name, generation ^ 1),
+        Err(RemoveError::Mismatch)
+    );
+    channel.try_send(b"alive").expect("channel is still live");
+    let message = channel.try_recv().expect("receive").expect("message");
+    assert_eq!(&*message, b"alive");
+    drop(message);
+
+    // The matching nonce retires exactly this generation.
+    assert_eq!(Channel::remove_if_generation(&name, generation), Ok(()));
+    assert_eq!(channel.try_send(b"x"), Err(TrySendError::Removed));
+
+    drop(channel);
+    // Missing is success, matching `Channel::remove`.
+    assert_eq!(Channel::remove_if_generation(&name, generation), Ok(()));
+    assert_eq!(
+        Channel::remove_if_generation("", generation),
+        Err(RemoveError::InvalidName)
+    );
+    assert_eq!(
+        Channel::remove_if_generation("bad/name", generation),
+        Err(RemoveError::InvalidName)
+    );
+}
+
+#[test]
+fn remove_if_generation_fences_a_recreated_channel() {
+    let _serial = serial();
+    let name = unique_name("fenced-recreate");
+    let first = create(&name, 2, 8);
+    let stale = first.generation();
+    drop(first);
+
+    let second = create(&name, 2, 8);
+    let current = second.generation();
+    assert_ne!(stale, current, "a recreated channel gets a fresh nonce");
+
+    assert_eq!(
+        Channel::remove_if_generation(&name, stale),
+        Err(RemoveError::Mismatch)
+    );
+    assert_eq!(Channel::remove_if_generation(&name, current), Ok(()));
+    assert_eq!(second.try_send(b"x"), Err(TrySendError::Removed));
+
+    drop(second);
+    assert_eq!(Channel::remove(&name), Ok(()));
+}
+
+#[test]
+fn atomic_backend_is_reported_consistently() {
+    let backend = atomic_backend();
+    assert_eq!(backend, atomic_backend());
+    // The live-channel tests in this binary need a supported backend.
+    assert_ne!(backend, AtomicBackend::Unavailable);
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(backend, AtomicBackend::X86_64Cmpxchg16b);
+    #[cfg(target_arch = "aarch64")]
+    assert!(matches!(
+        backend,
+        AtomicBackend::Arm64Lse | AtomicBackend::Arm64LlscExperimental
+    ));
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    assert!(matches!(
+        backend,
+        AtomicBackend::Unavailable
+            | AtomicBackend::X86_64Cmpxchg16b
+            | AtomicBackend::Arm64Lse
+            | AtomicBackend::Arm64LlscExperimental
+    ));
 }
 
 #[test]
