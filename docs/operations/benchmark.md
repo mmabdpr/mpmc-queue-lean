@@ -28,6 +28,21 @@ latency/throughput matrix. The protocol and fairness rules are in
 iceoryx2 comparators are built when their local dependencies are available;
 they are not part of the proof or test surface.
 
+## Fluent consumer overhead
+
+```sh
+bazel run -c opt //bench:shm_fluent_bench -- 2
+```
+
+This opt-in microbenchmark pre-fills a real named channel and times only the
+consume side. It compares a raw byte loop, `borrow_ref::operator[]`,
+`borrow_ref::for_each_byte`, and the FNV built-in. On the local macOS M3 Max
+pilot, `for_each_byte` and built-ins were within a few percent of the raw
+equivalent at 1 MiB, while per-byte `operator[]` was scalar and roughly an order of magnitude slower.
+Use built-ins, typed loads, or `for_each_byte` for tight scans. This is
+evidence, not a CI gate; record the compiler, CPU, size, repetitions, and
+payload layout with any result.
+
 ## Large-object streaming
 
 ```sh

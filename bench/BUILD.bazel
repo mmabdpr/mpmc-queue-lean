@@ -82,6 +82,17 @@ cc_test(
 )
 
 cc_binary(
+    name = "shm_fluent_bench",
+    srcs = [
+        "shm/bench_common.h",
+        "shm/fluent_bench.cpp",
+    ],
+    copts = COPTS + ["-O3", "-std=c++20"],
+    tags = ["manual"],
+    deps = ["//bindings/cpp:mpmc_cpp_fluent"],
+)
+
+cc_binary(
     name = "kernel_bench",
     srcs = [
         "shm/bench_common.h",

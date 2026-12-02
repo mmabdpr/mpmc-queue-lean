@@ -20,6 +20,12 @@ anchors are unique per run and cleaned up.
 # C and C++
 bazel test -c opt //bindings/c/... //bindings/cpp/...
 
+# Fluent consumers (C++20 header, Rust, C#)
+bazel test -c opt //bindings/cpp/tests:shm_fluent_cpp \
+  //bindings/cpp/tests:shm_fluent_compile_fail \
+  //bindings/rust:shm_fluent_rust \
+  //bindings/csharp:Mpmc.Lean.Tests
+
 # Rust through Bazel
 bazel test -c opt //bindings/rust/...
 
@@ -35,8 +41,11 @@ tools/test_csharp.sh
 tools/package_smoke.sh
 ```
 
-The C# negative fixture must fail to compile with `CS8352`; a clean build fails
-the check. CI runs formatting and the negative fixture in a separate Linux x64 job; the
+The C# negative fixture compiles three separate cases: a returned scoped
+`ReadOnlySpan<byte>`, a returned scoped `ShmBorrow`, and a captured
+`ShmBorrow`. Each must fail with the expected compiler diagnostic; a clean
+build fails the check. The C++ compile-fail test invokes the matrix `CXX` and
+checks both the negative diagnostic and a positive reference-escape control. CI runs formatting and the negative fixture in a separate Linux x64 job; the
 C# test lanes set `MPMC_CSHARP_STATIC_CHECKS=0` and run the suite only.
 
 Development pushes run the Linux `CI` workflow. Pull requests to `main` and

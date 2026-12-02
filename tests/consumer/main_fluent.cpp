@@ -1,0 +1,79 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * The contents of this file are subject to the Common Public Attribution
+ * License Version 1.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * https://opensource.org/license/cpal-1-0.
+ * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+ * Abdollahpour. See LICENSE and NOTICE.
+ */
+/* Installed-package smoke test for the C++20 fluent interface target. */
+#include <mpmc/shm.hpp>
+#include <mpmc/shm_fluent.hpp>
+
+#include <cstddef>
+#include <cstdio>
+#include <string>
+
+#include <unistd.h>
+
+int main() {
+  namespace fluent = mpmc::shm::fluent;
+  const std::string name =
+      "mpmc-consumer-fluent-" + std::to_string(static_cast<long>(getpid()));
+
+  auto producer = mpmc::shm::channel::connect(
+      name, {4, 64, mpmc::shm::peers::same_uid});
+  auto channel = fluent::channel::connect(
+      name, {4, 64, mpmc::shm::peers::same_uid});
+
+  const std::byte payload[] = {std::byte{0x00}, std::byte{0xff},
+                               std::byte{0x01}, std::byte{0x02}};
+  if (producer.try_send(payload, sizeof(payload)) !=
+      mpmc::shm::status::ok) {
+    std::fputs("consumer-fluent: send failed\n", stderr);
+    return 1;
+  }
+
+  bool seen = false;
+  const auto result =
+      channel.consume().take(1).try_for_each_borrowed(
+          [&](fluent::borrow_ref &borrow) {
+            if (borrow.size() != sizeof(payload) ||
+                borrow[0] != std::byte{0x00} ||
+                borrow[1] != std::byte{0xff}) {
+              return fluent::flow::stop;
+            }
+            seen = true;
+            return fluent::flow::next;
+          });
+  if (!result.ok() || result.receives != 1 || result.releases != 1 ||
+      !seen || channel.outstanding() != 0) {
+    std::fputs("consumer-fluent: terminal failed\n", stderr);
+    return 2;
+  }
+
+  if (producer.try_send("x", 1) != mpmc::shm::status::ok) {
+    std::fputs("consumer-fluent: second send failed\n", stderr);
+    return 3;
+  }
+  const auto second =
+      channel.consume().take(1).try_for_each_borrowed(
+          [](fluent::borrow_ref &borrow) {
+            return borrow.size() == 1
+                       ? fluent::flow::next
+                       : fluent::flow::stop;
+          });
+  if (second.status != fluent::drain_status::completed ||
+      second.releases != 1) {
+    std::fputs("consumer-fluent: reuse failed\n", stderr);
+    return 4;
+  }
+
+  if (fluent::channel::remove(name) != mpmc::shm::status::ok) {
+    std::fputs("consumer-fluent: remove failed\n", stderr);
+    return 5;
+  }
+  std::puts("consumer-fluent: ok");
+  return 0;
+}

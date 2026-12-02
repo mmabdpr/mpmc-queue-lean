@@ -1,6 +1,6 @@
-// This project is intentionally not part of the solution.  It must fail to
-// compile: a scoped span parameter cannot be returned.  This pins the
-// compiler diagnostic that the callback's `scoped` annotation relies on.
+// This project is intentionally not part of the solution.  The negative-case
+// script builds it once per case and requires the matching compiler diagnostic.
+#if MPMC_NEGATIVE_SPAN
 using System;
 
 static class Program
@@ -15,3 +15,35 @@ static class Program
         _ = nameof(Escape);
     }
 }
+#elif MPMC_NEGATIVE_BORROW_RETURN
+using Mpmc.Lean;
+
+static class Program
+{
+    private static ShmBorrow EscapeBorrow(scoped ShmBorrow payload) => payload;
+
+    private static void Main()
+    {
+        _ = nameof(EscapeBorrow);
+    }
+}
+#elif MPMC_NEGATIVE_BORROW_CAPTURE
+using System;
+using Mpmc.Lean;
+
+static class Program
+{
+    private static void CaptureBorrow(scoped ShmBorrow payload)
+    {
+        Func<int> capture = () => payload.Size;
+        _ = capture;
+    }
+
+    private static void Main()
+    {
+        _ = nameof(CaptureBorrow);
+    }
+}
+#else
+#error Define one MPMC_NEGATIVE_* case.
+#endif

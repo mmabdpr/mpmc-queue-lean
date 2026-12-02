@@ -166,6 +166,7 @@ send and receive.
 | `mpmc_shm_try_recv(channel, &message)` | Receive in publication order; `data` is immutable until release. |
 | `mpmc_shm_release(channel, &message)` | Consume the token, then return the slot; failure may leak the slot. |
 | `mpmc_shm_capacity`, `mpmc_shm_slot_size`, `mpmc_shm_generation` | Geometry and generation nonce. |
+| `mpmc_shm_fork_epoch()` | Read-only process epoch pointer for fast fork checks; `NULL` if `pthread_atfork` registration failed. Never write through it. |
 | `mpmc_shm_kernel_abi`, `mpmc_shm_kernel_abi64`, `mpmc_shm_atomic_abi` | ABI fingerprints for this build. |
 | `mpmc_shm_strerror(status)` | Static text for every status; never `NULL`. |
 

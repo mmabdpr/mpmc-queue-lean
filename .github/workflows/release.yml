@@ -206,6 +206,7 @@ jobs:
           headers="$root/mpmc-lean-$VERSION"
           test -f "$headers/include/mpmc.h"
           test -f "$headers/include/mpmc/detail/impl.h"
+          test -f "$headers/include/mpmc/shm_fluent.hpp"
           test -f "$headers/LICENSE"
           test -f "$headers/NOTICE"
           test -f "$headers/CHANGELOG.md"
@@ -219,8 +220,18 @@ jobs:
             tests/consumer/main.c $atomic -o "$root/header-consumer"
           c++ -std=c++17 $extra -I"$headers/include" \
             tests/consumer/main.cpp $atomic -o "$root/header-consumer-cpp"
+          cat >"$root/header-fluent.cpp" <<'EOF'
+          #include <mpmc/shm_fluent.hpp>
+          #include <type_traits>
+          static_assert(!std::is_copy_constructible_v<
+                        mpmc::shm::fluent::borrow_ref>);
+          int main() { return 0; }
+          EOF
+          c++ -std=c++20 $extra -I"$headers/include" \
+            "$root/header-fluent.cpp" -o "$root/header-consumer-fluent"
           "$root/header-consumer"
           "$root/header-consumer-cpp"
+          "$root/header-consumer-fluent"
 
       - name: Upload release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
