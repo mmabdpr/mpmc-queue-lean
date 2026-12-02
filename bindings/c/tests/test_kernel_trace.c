@@ -21,10 +21,46 @@
 
 #include "test_util.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Parse one `name <uint64>` header line.  The grammar is deliberately
+ * strict: an overflowing value, trailing junk, a sign, or a missing separator
+ * is a malformed trace rather than a value to guess at. */
+static int parse_trace_number(const char *line, const char *name,
+                              uint64_t *out) {
+  const size_t name_len = strlen(name);
+  if (strncmp(line, name, name_len) != 0) {
+    return 0;
+  }
+  const char *text = line + name_len;
+  if (*text != ' ' && *text != '\t') {
+    return 0;
+  }
+  while (*text == ' ' || *text == '\t') {
+    ++text;
+  }
+  if (*text == '+' || *text == '-') {
+    return 0;
+  }
+  char *end = NULL;
+  errno = 0;
+  const unsigned long long parsed = strtoull(text, &end, 10);
+  if (errno != 0 || end == text) {
+    return 0;
+  }
+  while (*end == '\r' || *end == '\n') {
+    ++end;
+  }
+  if (*end != '\0') {
+    return 0;
+  }
+  *out = (uint64_t)parsed;
+  return 1;
+}
 
 int main(int argc, char **argv) {
   const char *path = argc > 1 ? argv[1] : "bindings/c/tests/kernel_trace.txt";
@@ -34,30 +70,37 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  unsigned long capacity = 0;
-  unsigned long limit = 0;
+  uint64_t capacity = 0;
+  uint64_t limit = 0;
   char line[256];
   if (fgets(line, sizeof(line), file) == NULL ||
-      sscanf(line, "capacity %lu", &capacity) != 1) {
+      !parse_trace_number(line, "capacity", &capacity)) {
     fprintf(stderr, "trace: missing capacity\n");
     fclose(file);
     return 1;
   }
   if (fgets(line, sizeof(line), file) == NULL ||
-      sscanf(line, "limit %lu", &limit) != 1) {
+      !parse_trace_number(line, "limit", &limit)) {
     fprintf(stderr, "trace: missing limit\n");
     fclose(file);
     return 1;
   }
+  /* calloc(limit + 1, ...) must not wrap and the element count must fit a
+   * size_t on the host. */
+  if (limit > SIZE_MAX / sizeof(uint64_t) - 1) {
+    fprintf(stderr, "trace: limit %" PRIu64 " is too large\n", limit);
+    fclose(file);
+    return 1;
+  }
 
-  mpmc_queue *q = mpmc_new((uint64_t)capacity, (uint64_t)limit);
+  mpmc_queue *q = mpmc_new(capacity, limit);
   CHECK(q != NULL);
   if (q == NULL) {
     fclose(file);
     return 1;
   }
 
-  uint64_t *values = (uint64_t *)calloc(limit + 1, sizeof(uint64_t));
+  uint64_t *values = (uint64_t *)calloc((size_t)limit + 1, sizeof(uint64_t));
   if (values == NULL) {
     fprintf(stderr, "trace: allocation failed\n");
     fclose(file);

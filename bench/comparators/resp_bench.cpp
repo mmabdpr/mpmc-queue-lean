@@ -54,6 +54,11 @@ namespace {
 using u64 = std::uint64_t;
 constexpr std::uint32_t kConsumerFileMagic = 0x52454331u; /* "REC1" */
 
+/* Hard safety bound for a protocol-declared bulk length.  The benchmark
+ * payloads are far smaller than this; the limit keeps a corrupt server reply
+ * from driving an unbounded allocation before the payload is validated. */
+constexpr long long kMaxProtocolBulkBytes = 1LL << 30;
+
 struct options {
   std::string worker;
   std::string socket_path;
@@ -98,6 +103,22 @@ bool parse_u64(const char *text, u64 *out) {
     return false;
   }
   *out = static_cast<u64>(value);
+  return true;
+}
+
+/* Parse a complete signed protocol count.  A partial conversion, trailing
+ * junk, or an overflowing value is a malformed reply, not a length. */
+bool parse_protocol_length(const char *text, long long *out) {
+  if (text == nullptr || *text == '\0') {
+    return false;
+  }
+  char *end = nullptr;
+  errno = 0;
+  const long long value = std::strtoll(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0') {
+    return false;
+  }
+  *out = value;
   return true;
 }
 
@@ -240,7 +261,11 @@ public:
       return true;
     }
     if (line[0] == '$') {
-      const long long length = std::strtoll(line.c_str() + 1, nullptr, 10);
+      long long length = 0;
+      if (!parse_protocol_length(line.c_str() + 1, &length) ||
+          length > kMaxProtocolBulkBytes) {
+        return false;
+      }
       if (length < 0) {
         return true; /* nil */
       }
@@ -267,7 +292,10 @@ public:
     if (!read_line(&line) || line.empty() || line[0] != '*') {
       return false;
     }
-    const long long count = std::strtoll(line.c_str() + 1, nullptr, 10);
+    long long count = 0;
+    if (!parse_protocol_length(line.c_str() + 1, &count)) {
+      return false;
+    }
     if (count < 0) {
       *timeout = true;
       return true;
@@ -290,7 +318,11 @@ public:
     if (!read_line(&line) || line.empty() || line[0] != '$') {
       return false;
     }
-    const long long length = std::strtoll(line.c_str() + 1, nullptr, 10);
+    long long length = 0;
+    if (!parse_protocol_length(line.c_str() + 1, &length) ||
+        length > kMaxProtocolBulkBytes) {
+      return false;
+    }
     if (length < 0) {
       *nil = true;
       return true;

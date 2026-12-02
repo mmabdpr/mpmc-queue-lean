@@ -1755,6 +1755,9 @@ static void test_pin_move_assignment_and_destructor() {
         ch.consume().take(2).for_each_borrowed([&](fluent::borrow_ref &borrow) {
           std::optional<fluent::pinned_borrow> pinned = std::move(borrow).pin();
           CHECK(pinned.has_value());
+          if (!pinned.has_value()) {
+            return fluent::flow::next;
+          }
           if (index == 0) {
             first = std::move(*pinned);
           } else {
@@ -1767,6 +1770,10 @@ static void test_pin_move_assignment_and_destructor() {
     CHECK(result.transfers == 2);
     CHECK(result.releases == 0);
     CHECK(ch.outstanding() == 2);
+    if (!first.has_value() || !second.has_value()) {
+      cleanup(name);
+      return;
+    }
     CHECK(first->valid());
     CHECK(second->valid());
     CHECK(text_of(*first) == "one");
@@ -1815,6 +1822,9 @@ static void test_pinned_cross_thread_release() {
         ch.consume().take(2).for_each_borrowed([&](fluent::borrow_ref &borrow) {
           std::optional<fluent::pinned_borrow> pinned = std::move(borrow).pin();
           CHECK(pinned.has_value());
+          if (!pinned.has_value()) {
+            return fluent::flow::next;
+          }
           if (index == 0) {
             held = std::move(*pinned);
           } else {
@@ -1827,6 +1837,10 @@ static void test_pinned_cross_thread_release() {
     CHECK(held.has_value());
     CHECK(also_held.has_value());
     CHECK(ch.outstanding() == 2);
+    if (!held.has_value() || !also_held.has_value()) {
+      cleanup(name);
+      return;
+    }
 
     shm::status released = shm::status::invalid;
     std::thread worker([first = std::move(*held),
@@ -2007,6 +2021,9 @@ static void test_forked_fails_closed() {
       ch.consume().take(2).for_each_borrowed([&](fluent::borrow_ref &borrow) {
         std::optional<fluent::pinned_borrow> pinned = std::move(borrow).pin();
         CHECK(pinned.has_value());
+        if (!pinned.has_value()) {
+          return fluent::flow::next;
+        }
         if (index == 0) {
           held = std::move(*pinned);
         } else {
@@ -2019,6 +2036,10 @@ static void test_forked_fails_closed() {
   CHECK(result.releases == 0);
   CHECK(held.has_value());
   CHECK(also_held.has_value());
+  if (!held.has_value() || !also_held.has_value()) {
+    cleanup(name);
+    return;
+  }
   CHECK(held->valid());
   CHECK(also_held->valid());
   CHECK(ch.outstanding() == 2);

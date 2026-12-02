@@ -115,7 +115,13 @@ static int child_attach(const char *name, const mpmc_shm_config *cfg,
   mpmc_shm *channel = connect_retry(name, cfg, &status);
   if (channel == NULL) {
     char failed = 0;
-    (void)write(attached_fd, &failed, 1);
+    if (write(attached_fd, &failed, 1) != 1) {
+      /* The parent reads one byte per child; a failed report is an EOF and
+       * therefore a test failure, not a protocol failure. */
+      close(attached_fd);
+      close(release_fd);
+      _exit(15);
+    }
     close(attached_fd);
     close(release_fd);
     _exit(12);

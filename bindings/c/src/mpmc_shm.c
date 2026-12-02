@@ -1190,7 +1190,12 @@ static int mpmc_shm_open_anchor_dir(const char *dir_path) {
 #ifdef MPMC_SHM_TESTING
 /* Managed tests use a separate native test build and an absolute, private,
  * local anchor root so their sidecars stay under the repository.  This code
- * is compiled out of the production object. */
+ * is compiled out of the production object.
+ *
+ * The test anchor comes from the process environment.  It is process-global
+ * and immutable once startup has finished: tests set it before creating any
+ * channel and never call setenv/unsetenv afterwards, so the single-threaded
+ * read here does not race with a later lookup. */
 static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
   const char *root = getenv("MPMC_SHM_TEST_ANCHOR_DIR");
   if (root == NULL || root[0] == '\0') {
@@ -2187,7 +2192,6 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
   uint8_t generation[16];
   memcpy(generation, header->generation, sizeof(generation));
   (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
-  header_map = MAP_FAILED;
 
   void *base = mpmc_shm_map(shm_fd, layout->total_bytes);
   if (base == MAP_FAILED) {
@@ -2363,12 +2367,9 @@ done:
   if (channel == NULL) {
     if (live_fd >= 0) {
       close(live_fd);
-      live_fd = -1;
     }
-  } else {
-    /* Ownership of live_fd moved into the handle. */
-    live_fd = -1;
   }
+  /* On success, ownership of live_fd moved into the handle. */
   if (lock_fd >= 0) {
     (void)flock(lock_fd, LOCK_UN);
     close(lock_fd);

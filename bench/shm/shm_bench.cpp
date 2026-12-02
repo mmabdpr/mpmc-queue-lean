@@ -359,13 +359,37 @@ std::string placement_text(const options &opts, int core) {
   return mpmc_bench::apply_placement(opts.pin, core);
 }
 
+/* Compute `core_base + offset` without signed overflow.  The caller must
+ * report a placement error rather than silently pinning another core. */
+bool placement_core(const options &opts, std::uint64_t offset, int *core) {
+  if (opts.core_base < 0) {
+    return false;
+  }
+  const std::uint64_t base = static_cast<std::uint64_t>(opts.core_base);
+  if (offset > static_cast<std::uint64_t>(INT_MAX) - base) {
+    return false;
+  }
+  *core = static_cast<int>(base + offset);
+  return true;
+}
+
+int report_placement_error(const options &opts, std::uint64_t offset) {
+  std::fprintf(stderr, "shm_bench: core placement %d + %llu exceeds %d\n",
+               opts.core_base, static_cast<unsigned long long>(offset),
+               INT_MAX);
+  return 9;
+}
+
 int worker_producer(const options &opts) {
+  int core = 0;
+  if (!placement_core(opts, opts.index, &core)) {
+    return report_placement_error(opts, opts.index);
+  }
   mpmc_shm *channel = connect_channel(opts.channel, opts.slots, opts.slot_size);
   if (channel == nullptr) {
     return 3;
   }
-  const std::string placement =
-      placement_text(opts, opts.core_base + static_cast<int>(opts.index));
+  const std::string placement = placement_text(opts, core);
   std::fprintf(stderr, "worker producer %u: %s\n", opts.index,
                placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
@@ -400,12 +424,15 @@ struct consumer_file_header {
 };
 
 int worker_consumer(const options &opts) {
+  int core = 0;
+  if (!placement_core(opts, opts.index, &core)) {
+    return report_placement_error(opts, opts.index);
+  }
   mpmc_shm *channel = connect_channel(opts.channel, opts.slots, opts.slot_size);
   if (channel == nullptr) {
     return 3;
   }
-  const std::string placement =
-      placement_text(opts, opts.core_base + static_cast<int>(opts.index));
+  const std::string placement = placement_text(opts, core);
   std::fprintf(stderr, "worker consumer %u: %s\n", opts.index,
                placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
@@ -597,6 +624,10 @@ int worker_ping(const options &opts) {
 }
 
 int worker_pong(const options &opts) {
+  int core = 0;
+  if (!placement_core(opts, 1, &core)) {
+    return report_placement_error(opts, 1);
+  }
   mpmc_shm *request = connect_channel(opts.channel, opts.slots, opts.slot_size);
   mpmc_shm *ack = connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
   if (request == nullptr || ack == nullptr) {
@@ -608,7 +639,7 @@ int worker_pong(const options &opts) {
     }
     return 3;
   }
-  const std::string placement = placement_text(opts, opts.core_base + 1);
+  const std::string placement = placement_text(opts, core);
   std::fprintf(stderr, "worker pong: %s\n", placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
 
@@ -1088,6 +1119,12 @@ run_result run_latency_once(const std::string &self, const options &opts,
                 opts.work_dir.c_str(), rep);
   std::remove(result_path);
 
+  int pong_core = 0;
+  if (!placement_core(opts, 1, &pong_core)) {
+    result.error = "core-base + 1 is out of range";
+    return result;
+  }
+
   std::vector<std::string> ping_args;
   ping_args.push_back("--role=ping");
   ping_args.push_back("--channel=" + request_name);
@@ -1119,7 +1156,7 @@ run_result run_latency_once(const std::string &self, const options &opts,
   pong_args.push_back("--warmup-batches=" +
                       std::to_string(opts.warmup_batches));
   pong_args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
-  pong_args.push_back("--core-base=" + std::to_string(opts.core_base + 1));
+  pong_args.push_back("--core-base=" + std::to_string(pong_core));
 
   std::vector<child_handle> children;
   children.push_back(spawn_worker(self, ping_args));
@@ -1188,12 +1225,16 @@ run_result run_latency_once(const std::string &self, const options &opts,
         }
       }
       std::fclose(file);
-      if (ok != 1 || batch == 0 || batches == 0) {
+      if (ok != 1 || batch == 0 || batches == 0 ||
+          batch > UINT64_MAX / batches) {
         result.error = "invalid latency result";
       } else {
+        /* Positive factors and the division guard above keep this product
+         * nonzero and exact. */
+        const u64 denominator = batch * batches;
         result.seconds = seconds;
         result.half_rtt_ns =
-            seconds * 1e9 / (2.0 * static_cast<double>(batch * batches));
+            seconds * 1e9 / (2.0 * static_cast<double>(denominator));
         result.sample_median_ns = median(samples);
         if (!samples.empty()) {
           result.sample_min_ns =
@@ -1436,9 +1477,20 @@ void parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
     } else if (argument == "--pin") {
       opts->pin = u64_value() != 0;
     } else if (argument == "--core-base") {
-      opts->core_base = static_cast<int>(u64_value());
+      const u64 parsed = u64_value();
+      if (parsed > static_cast<u64>(INT_MAX)) {
+        die("core-base %llu is out of range (max %d)",
+            static_cast<unsigned long long>(parsed), INT_MAX);
+      }
+      opts->core_base = static_cast<int>(parsed);
     } else if (argument == "--index") {
-      opts->index = static_cast<std::uint32_t>(u64_value());
+      const u64 parsed = u64_value();
+      if (parsed > static_cast<u64>(UINT32_MAX)) {
+        die("index %llu is out of range (max %u)",
+            static_cast<unsigned long long>(parsed),
+            static_cast<unsigned>(UINT32_MAX));
+      }
+      opts->index = static_cast<std::uint32_t>(parsed);
     } else if (argument == "--channel") {
       opts->channel = value;
     } else if (argument == "--ack-channel") {

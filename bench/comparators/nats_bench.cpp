@@ -55,6 +55,11 @@ namespace {
 using u64 = std::uint64_t;
 constexpr std::uint32_t kConsumerFileMagic = 0x4e415431u; /* "NAT1" */
 
+/* Hard safety bound for a protocol-declared message size.  The benchmark
+ * payloads are far smaller than this; the limit keeps a corrupt server frame
+ * from driving an unbounded allocation before the payload is validated. */
+constexpr u64 kMaxProtocolBytes = UINT64_C(1) << 30;
+
 struct shared_state {
   std::atomic<u64> published;
   std::atomic<u64> received;
@@ -207,7 +212,11 @@ public:
         if (fields.size() < 4) {
           return -1;
         }
-        const u64 bytes = std::strtoull(fields.back().c_str(), nullptr, 10);
+        u64 bytes = 0;
+        if (!parse_u64(fields.back().c_str(), &bytes) ||
+            bytes > kMaxProtocolBytes) {
+          return -1;
+        }
         out->resize(static_cast<std::size_t>(bytes));
         if (bytes != 0 &&
             !read_exact(out->data(), static_cast<std::size_t>(bytes))) {

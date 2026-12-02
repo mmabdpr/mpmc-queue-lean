@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -250,7 +251,11 @@ int main(int argc, char **argv) {
 
   if (!opts.json.empty()) {
     FILE *file = std::fopen(opts.json.c_str(), "wb");
-    if (file != nullptr) {
+    if (file == nullptr) {
+      std::fprintf(stderr, "kernel_bench: cannot write %s: %s\n",
+                   opts.json.c_str(), std::strerror(errno));
+      return 1;
+    } else {
       std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
       std::fprintf(file, "  \"implementation\": \"mpmc-kernel-inprocess\",\n");
       std::fprintf(file, "  \"label\": \"%s\",\n",
@@ -302,7 +307,18 @@ int main(int argc, char **argv) {
             return failed;
           }());
       std::fprintf(file, "}\n");
-      std::fclose(file);
+      int artifact_error = 0;
+      if (std::ferror(file) != 0) {
+        artifact_error = errno != 0 ? errno : EIO;
+      }
+      if (std::fclose(file) != 0 && artifact_error == 0) {
+        artifact_error = errno != 0 ? errno : EIO;
+      }
+      if (artifact_error != 0) {
+        std::fprintf(stderr, "kernel_bench: failed to write %s: %s\n",
+                     opts.json.c_str(), std::strerror(artifact_error));
+        return 1;
+      }
     }
   }
   return failures == 0 ? 0 : 1;
