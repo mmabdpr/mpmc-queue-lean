@@ -284,19 +284,17 @@ jobs:
 
       - name: Public header warnings
         run: |
-          extra='${{ matrix.arch_flags }}'
+          extra=()
+          read -r -a extra <<< '${{ matrix.arch_flags }}'
           case "$(uname -m)" in
-            x86_64|amd64) extra="$extra -mcx16" ;;
+            x86_64|amd64) extra+=(-mcx16) ;;
           esac
-          # shellcheck disable=SC2086
-          "$CC" -std=c11 $extra -Wall -Wextra -Wpedantic -Werror \
+          "$CC" -std=c11 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -c tests/consumer/main.c -o /dev/null
-          # shellcheck disable=SC2086
-          "$CXX" -std=c++17 $extra -Wall -Wextra -Wpedantic -Werror \
+          "$CXX" -std=c++17 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -c tests/consumer/main.cpp -o /dev/null
-          # shellcheck disable=SC2086
-          "$CXX" -std=c++20 $extra -Wall -Wextra -Wpedantic -Werror \
+          "$CXX" -std=c++20 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -fsyntax-only tests/consumer/main_fluent.cpp
 
@@ -329,14 +327,14 @@ jobs:
           ./build-consumer/mpmc_consumer_fluent
           export PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig"
           pkg-config --cflags --libs mpmc
-          # shellcheck disable=SC2046
+          read -r -a pkg_cflags <<< "$(pkg-config --cflags mpmc)"
+          read -r -a pkg_libs <<< "$(pkg-config --libs mpmc)"
           "$CC" -std=c11 ${{ matrix.arch_flags }} \
-            $(pkg-config --cflags mpmc) tests/consumer/main.c \
-            $(pkg-config --libs mpmc) -o pkg-consumer
-          # shellcheck disable=SC2046
+            "${pkg_cflags[@]}" tests/consumer/main.c \
+            "${pkg_libs[@]}" -o pkg-consumer
           "$CXX" -std=c++17 ${{ matrix.arch_flags }} \
-            $(pkg-config --cflags mpmc) tests/consumer/main.cpp \
-            $(pkg-config --libs mpmc) -o pkg-consumer-cpp
+            "${pkg_cflags[@]}" tests/consumer/main.cpp \
+            "${pkg_libs[@]}" -o pkg-consumer-cpp
           ./pkg-consumer
           ./pkg-consumer-cpp
           cmake -S tests/consumer -B build-consumer-shared \
@@ -450,7 +448,7 @@ jobs:
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml
           cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- --check
-          cargo clippy --release --locked \
+          cargo clippy --release --locked --all-targets \
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- -D warnings -D clippy::undocumented_unsafe_blocks
 

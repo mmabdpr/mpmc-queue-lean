@@ -33,7 +33,8 @@ RUSTDOCFLAGS=-D warnings cargo doc --manifest-path bindings/rust/Cargo.toml \
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
 cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
-cargo clippy --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+cargo clippy --release --all-targets --locked \
+  --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
   -- -D warnings -D clippy::undocumented_unsafe_blocks
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
 cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \

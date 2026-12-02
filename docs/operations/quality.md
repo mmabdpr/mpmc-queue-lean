@@ -163,16 +163,17 @@ The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
 disables were removed; remaining suppressions must be local and justified.
 
-The Rust job runs `cargo fmt` and Clippy for `bindings/rust`, the
+The Rust jobs run `cargo fmt` and Clippy for `bindings/rust`, the
 `examples/rust` manifest, and both comparator crates:
 `bench/comparators/iceoryx2` (standalone comparator) and
 `bench/large_compare/iceoryx2` (large-object comparator adapter). The binding
-crate and the large-object comparator crate run Cargo tests; the examples run
-as Bazel tests. The standalone comparator is built and linted but has no
-runtime tests, and its macOS QoS placement path is not compiled on Linux. The
-comparator crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so their
-commands run on the stable lane only. The examples manifest declares 1.74 and
-Bazel builds it with the pinned 1.74 toolchain.
+crate and both comparator crates run Cargo tests; the examples run as Bazel
+tests and are linted with Cargo. The standalone comparator has no runtime
+tests, so its `cargo test` only builds the binary; the macOS job compiles the
+comparator's QoS placement path, which the Linux lane skips. The comparator
+crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so their commands run
+on the stable lane only. The examples manifest declares 1.74 and Bazel builds
+it with the pinned 1.74 toolchain.
 
 ```sh
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
