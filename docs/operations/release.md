@@ -45,8 +45,9 @@ git push origin "v$version"
 
 The tag starts the release workflow. It checks the tag is annotated and
 reachable from `origin/main`, that all version sources agree, that `CI`,
-`macOS CI`, `Quality`, and `CodeQL` passed for the tagged commit, and that no
-open code-scanning alert's most recent instance is that exact commit at
+`macOS CI`, `Quality`, and `CodeQL` passed for the tagged commit, that the exact
+commit has one successful analysis per CodeQL category, and that no open
+code-scanning alert's most recent instance is that exact commit at
 `refs/heads/main`. It then builds and verifies
 the archives, runs the source archive's Bazel suite and install/consumer checks,
 stages and tests the Rust crate, creates a draft, verifies the draft bytes, and
@@ -95,9 +96,9 @@ Do not publish a crate version that differs from the tagged C/Lean version.
 If verification fails before publication, check for a draft or published
 release. A draft may be replaced by re-running the workflow with the same tag.
 If the source needs a change, update `main`, wait for `CI`, `macOS CI`,
-`Quality`, and `CodeQL`, confirm no open code-scanning alert's most recent
-instance is that exact `main` commit, then delete and recreate the
-unpublished tag.
+`Quality`, and `CodeQL`, confirm the exact `main` commit has one successful
+analysis per category and no open code-scanning alert's most recent instance,
+then delete and recreate the unpublished tag.
 
 A failed `publish` job does not prove the release is unpublished; check
 `gh release view` first. Once published, do not move or reuse the tag; publish a
