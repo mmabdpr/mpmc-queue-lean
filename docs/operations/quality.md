@@ -139,19 +139,19 @@ Annex-K `_s` variants do not exist on Linux or macOS.
 the check are parameter-name and parameter-type filters; there is no
 function-scoped option, and `--verify-config` rejects `IgnoreFunctions` as an
 unknown option. Filtering the ABI parameter names would also suppress
-unrelated findings (it silenced `find_json_bool`, `record_value`, and
-`mpmc_shm_fnv_u64` and exposed new adjacent pairs in the same run), so the
-profile keeps the default options and annotates the existing intentional
-signatures instead. The public 16-byte atomic helpers in
+unrelated findings, so the profile keeps the default options. Every non-ABI
+site was refactored instead of annotated: benchmark, example, test, and
+internal helpers now pass parameter structs or named option objects where two
+adjacent arguments were role-specific, and the fnv and hash helpers use a
+distinct accumulator type. The public 16-byte atomic helpers in
 `bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
 `impl.h` carry narrow `NOLINTBEGIN`/`NOLINTEND` blocks because their argument
 order is the compiled ABI. The generator adds this check to the existing
 NOLINT block it emits around `bindings/c/include/mpmc/detail/kernel.inc`; the
 directives stay outside the digested kernel text, so the kernel digest and the
-shared-memory ABI hash are unchanged. Benchmark, example, test, and internal
-helper signatures whose arguments are role-specific carry line-local
-NOLINTNEXTLINE comments with the call-site invariant. A deliberately swapped
-probe is still reported.
+shared-memory ABI hash are unchanged. Those fixed-ABI and generated blocks are
+the only remaining suppressions for this check. A deliberately swapped probe
+outside them is still reported.
 
 `misc-include-cleaner` is enabled. Genuine missing direct includes were added
 to every first-party source and header that needed one: C `<stdint.h>`,
@@ -165,9 +165,14 @@ includes: even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
 `<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols it declares
 (for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`, `pollfd`,
 `CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the C++
-model does not map the `UINT*_C` macros or placement `new`. Those sites carry
-line-local `NOLINTNEXTLINE(misc-include-cleaner)` comments naming the header
-and symbol the model misses. There is no global exception for the check.
+model does not map the `UINT*_C` macros or placement `new`. The check has
+131 `misc-include-cleaner` NOLINT annotations: 126 `NOLINTNEXTLINE`
+comments, one trailing `NOLINT` in a macro, and two
+`NOLINTBEGIN`/`NOLINTEND` pairs around short local sequences. They name the
+header and symbol the model misses. There is no global exception for the
+check. Remove those suppressions only after the LLVM macOS SDK header model
+maps the named symbols and a full re-run reports no `misc-include-cleaner`
+finding at the site; a pin bump alone is not the removal condition.
 
 `readability-redundant-declaration` is enabled. The macOS SDK
 `<sys/sysctl.h>` redeclaration of `sysctlbyname` is attributed by clang-tidy's
@@ -240,16 +245,17 @@ NOLINT comments stating that ordering. Fatal benchmark and test paths use
 running.
 
 Newer clang-tidy releases also register the taint checks
-(`clang-analyzer-optin.taint.TaintedAlloc` and `TaintedDiv`) and
+(`clang-analyzer-optin.taint.TaintedAlloc` and `TaintedDiv`),
+`misc-use-internal-linkage`, and
 `bugprone-unchecked-string-to-number-conversion`; those names do not exist on
-the pinned LLVM 18, so neither config lists them. The argv-driven fixture
-allocations and benchmark report divisions carry line-local `NOLINT`
-annotations with the bounds evidence instead. The fixed-grammar result parser
-converts with `strto*` and end-pointer plus range checks, so the newer
-conversion check has nothing to report. The newer
-`misc-use-internal-linkage` warning on the exported
-`bindings/c/src/mpmc.c` declarations is a false positive and is suppressed
-with a local block.
+the pinned LLVM 18, so neither config lists them and the sources carry no
+annotations for them. The argv-driven fixture allocations and benchmark
+report divisions keep their explicit overflow/bounds checks, the exported
+`bindings/c/src/mpmc.c` declarations stay as written, and the fixed-grammar
+result parser converts with `strto*` and end-pointer plus range checks. A pin
+bump that starts reporting any of those checks must review the sites and add
+a reasoned, tracked suppression only where the finding is a true fixed-ABI
+exception.
 
 The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`

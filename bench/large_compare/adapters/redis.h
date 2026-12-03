@@ -43,7 +43,7 @@ struct reply_header {
 inline int read_header(socket_reader &reader, std::uint64_t deadline_ns,
                        reply_header &header, std::string &error) {
   std::string line;
-  const int result = reader.read_line(line, 4096, deadline_ns, error);
+  const int result = reader.read_line(line, {4096, deadline_ns}, error);
   if (result != 1) {
     return result;
   }
@@ -270,7 +270,7 @@ public:
     vectors[1].iov_len = static_cast<std::size_t>(framed);
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all(data_.get(), vectors, 3, deadline_ns, error)) {
+    if (!writev_all({data_.get(), vectors, 3, deadline_ns}, error)) {
       set_terminal("Redis LPUSH write failed with a partially written command");
       return -1;
     }
@@ -297,7 +297,7 @@ public:
     if (!data_pending_) {
       const std::string command =
           "*3\r\n$5\r\nBRPOP\r\n" + bulk(opts_.data_key) + bulk(block_timeout_);
-      if (!write_all(data_.get(), command.data(), command.size(), deadline_ns,
+      if (!write_all({data_.get(), command.data(), command.size(), deadline_ns},
                      error)) {
         set_terminal("Redis BRPOP command write failed");
         return -1;
@@ -333,9 +333,9 @@ public:
     return 1;
   }
 
-  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-  int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  int send_ack(const ack_send &request, std::string &error) override {
+    const std::uint64_t bytes = request.bytes;
+    const std::uint64_t deadline_ns = request.deadline_ns;
     if (!check_terminal(error)) {
       return -1;
     }
@@ -354,7 +354,7 @@ public:
     vectors[1].iov_len = sizeof(count);
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all(ack_.get(), vectors, 3, deadline_ns, error)) {
+    if (!writev_all({ack_.get(), vectors, 3, deadline_ns}, error)) {
       set_terminal("Redis ack LPUSH write failed");
       return -1;
     }
@@ -377,7 +377,7 @@ public:
     }
     if (!ack_pending_) {
       const std::string command = "*2\r\n$4\r\nRPOP\r\n" + bulk(opts_.ack_key);
-      if (!write_all(ack_.get(), command.data(), command.size(), deadline_ns,
+      if (!write_all({ack_.get(), command.data(), command.size(), deadline_ns},
                      error)) {
         set_terminal("Redis ack RPOP command write failed");
         return -1;
@@ -466,8 +466,8 @@ private:
       return false;
     }
     ack_.reset(ack_fd);
-    tune_socket_buffers(data_.get(), 4U << 20U, 4U << 20U, data_tuning_);
-    tune_socket_buffers(ack_.get(), 1U << 20U, 1U << 20U, ack_tuning_);
+    tune_socket_buffers({data_.get(), 4U << 20U, 4U << 20U}, data_tuning_);
+    tune_socket_buffers({ack_.get(), 1U << 20U, 1U << 20U}, ack_tuning_);
     buffer_error_ = data_tuning_.error;
     if (!ack_tuning_.error.empty()) {
       if (!buffer_error_.empty()) {
@@ -501,7 +501,7 @@ private:
   bool command_integer(fd_guard &fd, socket_reader &reader,
                        const std::string &command, std::uint64_t deadline_ns,
                        std::string &error) {
-    if (!write_all(fd.get(), command.data(), command.size(), deadline_ns,
+    if (!write_all({fd.get(), command.data(), command.size(), deadline_ns},
                    error)) {
       return false;
     }

@@ -40,7 +40,7 @@ static void test_validation(void) {
   const volatile uint64_t *epoch = mpmc_shm_fork_epoch();
   CHECK(epoch != NULL);
   CHECK(epoch == NULL || *epoch != 0);
-  mpmc_shm_config cfg = mpmc_test_config(4, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "validation");
 
@@ -158,7 +158,7 @@ static void test_validation(void) {
 static void test_basic_and_lifecycle(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "basic");
-  mpmc_shm_config cfg = mpmc_test_config(8, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
 
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
@@ -221,7 +221,7 @@ static void test_basic_and_lifecycle(void) {
 static void test_full_empty_zero_and_tokens(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "full");
-  mpmc_shm_config cfg = mpmc_test_config(4, 32);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 32});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);
@@ -337,7 +337,7 @@ static void test_full_empty_zero_and_tokens(void) {
 static void test_invalid_tokens(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "tokens");
-  mpmc_shm_config cfg = mpmc_test_config(4, 16);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
@@ -398,7 +398,7 @@ static void test_invalid_tokens(void) {
 static void test_wraparound(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "wrap");
-  mpmc_shm_config cfg = mpmc_test_config(8, 16);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 16});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);
@@ -431,9 +431,9 @@ static void test_config_mismatch(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "mismatch");
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm_config cfg4 = mpmc_test_config(4, 64);
-  mpmc_shm_config cfg8 = mpmc_test_config(8, 64);
-  mpmc_shm_config cfg128 = mpmc_test_config(4, 128);
+  mpmc_shm_config cfg4 = mpmc_test_config((mpmc_test_geometry){4, 64});
+  mpmc_shm_config cfg8 = mpmc_test_config((mpmc_test_geometry){8, 64});
+  mpmc_shm_config cfg128 = mpmc_test_config((mpmc_test_geometry){4, 128});
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg4, &err);
   CHECK(ch1 != NULL);
   if (ch1 == NULL) {
@@ -472,7 +472,7 @@ static void test_config_mismatch(void) {
 static void test_two_handles_and_remove_drain(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "drain");
-  mpmc_shm_config cfg = mpmc_test_config(8, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
@@ -551,7 +551,7 @@ static void test_two_handles_and_remove_drain(void) {
 static void test_min_geometry(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-api", "min");
-  mpmc_shm_config cfg = mpmc_test_config(2, 1);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){2, 1});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch != NULL);

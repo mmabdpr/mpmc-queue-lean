@@ -143,9 +143,6 @@ int main(int argc, char **argv) try {
               " values in %.3f s, %.1f M transfers/s, %.2f ns/transfer\n",
               producers, consumers, capacity, total, seconds,
               static_cast<double>(total) / seconds / 1e6,
-              /* Throughput divides by measured time; the taint model follows
-               * the argv-derived count into the arithmetic. */
-              // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedDiv)
               seconds * 1e9 / static_cast<double>(total));
 
   return 0;

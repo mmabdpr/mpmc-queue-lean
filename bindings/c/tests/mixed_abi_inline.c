@@ -18,19 +18,22 @@
 
 #include <stdint.h>
 
-/* Cross-translation-unit hook consumed by test_mixed_abi.c. */
-int mixed_inline_roundtrip(mpmc_queue *q, uint64_t base, uint64_t count);
+/* Cross-translation-unit hook consumed by test_mixed_abi.c.  Keep this layout
+ * in sync with the matching definition in the caller's translation unit. */
+typedef struct mixed_inline_range {
+  uint64_t base;
+  uint64_t count;
+} mixed_inline_range;
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
-int mixed_inline_roundtrip(mpmc_queue *q, uint64_t base, uint64_t count) {
-  for (uint64_t i = 0; i < count; ++i) {
-    if (!mpmc_push(q, base + i)) {
+int mixed_inline_roundtrip(mpmc_queue *q, mixed_inline_range range) {
+  for (uint64_t i = 0; i < range.count; ++i) {
+    if (!mpmc_push(q, range.base + i)) {
       return 1;
     }
   }
-  for (uint64_t i = 0; i < count; ++i) {
+  for (uint64_t i = 0; i < range.count; ++i) {
     uint64_t value = 0;
-    if (!mpmc_pop(q, &value) || value != base + i) {
+    if (!mpmc_pop(q, &value) || value != range.base + i) {
       return 2;
     }
   }

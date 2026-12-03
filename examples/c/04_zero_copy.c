@@ -57,6 +57,11 @@ typedef struct frame_header {
   uint64_t checksum;
 } frame_header;
 
+typedef struct frame_identity {
+  uint64_t sequence;
+  uint64_t checksum;
+} frame_identity;
+
 _Static_assert(sizeof(frame_header) == 32, "frame header must stay 32 bytes");
 _Static_assert(sizeof(frame_header) + FRAME_PAYLOAD <= SLOT_SIZE,
                "frame must fit in one slot");
@@ -80,8 +85,7 @@ static void fill_payload(uint8_t *payload, uint64_t sequence) {
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-static frame_header make_header(uint64_t sequence, uint64_t checksum) {
+static frame_header make_header(frame_identity identity) {
   frame_header header;
   memset(&header, 0, sizeof(header));
   header.magic = FRAME_MAGIC;
@@ -89,8 +93,8 @@ static frame_header make_header(uint64_t sequence, uint64_t checksum) {
   header.width = FRAME_WIDTH;
   header.height = FRAME_HEIGHT;
   header.payload_len = FRAME_PAYLOAD;
-  header.sequence = sequence;
-  header.checksum = checksum;
+  header.sequence = identity.sequence;
+  header.checksum = identity.checksum;
   return header;
 }
 
@@ -146,7 +150,8 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   uint8_t *base = (uint8_t *)buffer;
   uint8_t *payload = base + sizeof(frame_header);
   fill_payload(payload, sequence);
-  frame_header header = make_header(sequence, fnv1a(payload, FRAME_PAYLOAD));
+  frame_header header = make_header((frame_identity){
+      .sequence = sequence, .checksum = fnv1a(payload, FRAME_PAYLOAD)});
   memcpy(base, &header, sizeof(header));
 
   status = mpmc_shm_publish(channel, &ticket,
@@ -240,7 +245,8 @@ static int consume_in_place(mpmc_shm *channel, uint64_t sequence) {
 static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
   uint8_t outgoing[sizeof(frame_header) + FRAME_PAYLOAD];
 
-  frame_header header = make_header(sequence, 0);
+  frame_header header =
+      make_header((frame_identity){.sequence = sequence, .checksum = 0});
   uint8_t *payload = outgoing + sizeof(header);
   fill_payload(payload, sequence);
   header.checksum = fnv1a(payload, FRAME_PAYLOAD);

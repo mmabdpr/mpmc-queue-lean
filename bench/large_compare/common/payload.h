@@ -19,27 +19,41 @@ inline std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
   return stream_id ^ (index * kValuePrime);
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline void record_value(std::uint64_t stream_id, std::uint64_t index,
-                         std::uint64_t *key, std::uint64_t *value,
-                         std::uint64_t *tag, std::uint64_t *check) {
-  *key = index;
-  *value = index * kValuePrime;
-  *tag = stream_id;
-  *check = *key ^ *value;
-}
-// NOLINTEND(bugprone-easily-swappable-parameters)
+struct payload_position {
+  std::uint64_t stream_id;
+  std::uint64_t offset;
+};
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline bool fill_payload(std::uint16_t kind, std::uint64_t stream_id,
-                         std::uint64_t offset, std::uint8_t *data,
-                         std::uint64_t len) {
+struct record_position {
+  std::uint64_t stream_id;
+  std::uint64_t index;
+};
+
+struct record_fields {
+  std::uint64_t key;
+  std::uint64_t value;
+  std::uint64_t tag;
+  std::uint64_t check;
+};
+
+inline record_fields record_value(const record_position &position) {
+  record_fields fields;
+  fields.key = position.index;
+  fields.value = position.index * kValuePrime;
+  fields.tag = position.stream_id;
+  fields.check = fields.key ^ fields.value;
+  return fields;
+}
+
+inline bool fill_payload(std::uint16_t kind, const payload_position &position,
+                         std::uint8_t *data, std::uint64_t len) {
   if (kind == kKindArray) {
     if (len % 8 != 0) {
       return false;
     }
     for (std::uint64_t i = 0; i < len; i += 8) {
-      put_u64(data + i, array_value(stream_id, (offset + i) / 8));
+      put_u64(data + i,
+              array_value(position.stream_id, (position.offset + i) / 8));
     }
     return true;
   }
@@ -48,48 +62,45 @@ inline bool fill_payload(std::uint16_t kind, std::uint64_t stream_id,
       return false;
     }
     for (std::uint64_t i = 0; i < len; i += 32) {
-      std::uint64_t key = 0;
-      std::uint64_t value = 0;
-      std::uint64_t tag = 0;
-      std::uint64_t check = 0;
-      record_value(stream_id, (offset + i) / 32, &key, &value, &tag, &check);
-      put_u64(data + i + 0, key);
-      put_u64(data + i + 8, value);
-      put_u64(data + i + 16, tag);
-      put_u64(data + i + 24, check);
+      const record_fields fields =
+          record_value({position.stream_id, (position.offset + i) / 32});
+      put_u64(data + i + 0, fields.key);
+      put_u64(data + i + 8, fields.value);
+      put_u64(data + i + 16, fields.tag);
+      put_u64(data + i + 24, fields.check);
     }
     return true;
   }
   if (kind == kKindDocument) {
-    document_fill_range(stream_id, offset, data, len);
+    document_fill_range({position.stream_id, position.offset, len}, data);
     return true;
   }
   return false;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
-                          std::uint64_t offset, const std::uint8_t *data,
-                          std::uint64_t len) {
+inline bool check_payload(std::uint16_t kind, const payload_position &position,
+                          const std::uint8_t *data, std::uint64_t len) {
   if (kind == kKindArray) {
     if (len % 8 != 0) {
       return false;
     }
-    const std::uint64_t base = offset / 8;
+    const std::uint64_t base = position.offset / 8;
     std::uint64_t i = 0;
     std::uint64_t diff = 0;
     for (; i + 32 <= len; i += 32) {
       const std::uint64_t index = base + i / 8;
-      diff |= get_u64(data + i + 0) ^ (stream_id ^ (index * kValuePrime));
-      diff |= get_u64(data + i + 8) ^ (stream_id ^ ((index + 1) * kValuePrime));
       diff |=
-          get_u64(data + i + 16) ^ (stream_id ^ ((index + 2) * kValuePrime));
-      diff |=
-          get_u64(data + i + 24) ^ (stream_id ^ ((index + 3) * kValuePrime));
+          get_u64(data + i + 0) ^ (position.stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data + i + 8) ^
+              (position.stream_id ^ ((index + 1) * kValuePrime));
+      diff |= get_u64(data + i + 16) ^
+              (position.stream_id ^ ((index + 2) * kValuePrime));
+      diff |= get_u64(data + i + 24) ^
+              (position.stream_id ^ ((index + 3) * kValuePrime));
     }
     for (; i < len; i += 8) {
       const std::uint64_t index = base + i / 8;
-      diff |= get_u64(data + i) ^ (stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data + i) ^ (position.stream_id ^ (index * kValuePrime));
     }
     return diff == 0;
   }
@@ -98,20 +109,20 @@ inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
       return false;
     }
     for (std::uint64_t i = 0; i < len; i += 32) {
-      std::uint64_t key = 0;
-      std::uint64_t value = 0;
-      std::uint64_t tag = 0;
-      std::uint64_t check = 0;
-      record_value(stream_id, (offset + i) / 32, &key, &value, &tag, &check);
-      if (get_u64(data + i + 0) != key || get_u64(data + i + 8) != value ||
-          get_u64(data + i + 16) != tag || get_u64(data + i + 24) != check) {
+      const record_fields fields =
+          record_value({position.stream_id, (position.offset + i) / 32});
+      if (get_u64(data + i + 0) != fields.key ||
+          get_u64(data + i + 8) != fields.value ||
+          get_u64(data + i + 16) != fields.tag ||
+          get_u64(data + i + 24) != fields.check) {
         return false;
       }
     }
     return true;
   }
   if (kind == kKindDocument) {
-    return document_check_range(stream_id, offset, data, len);
+    return document_check_range({position.stream_id, position.offset, len},
+                                data);
   }
   return false;
 }

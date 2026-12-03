@@ -457,21 +457,25 @@ static int mpmc_shm_nonce_is_zero(const uint8_t nonce[16]) {
  * and the namespace discriminator bytes.
  * TODO(cross-language): publish golden name/hash/ABI vectors for C++, Rust,
  * and the layout model before freezing the ABI. */
-static uint64_t mpmc_shm_fnv_init(void) {
-  return UINT64_C(14695981039346656037);
+typedef struct mpmc_shm_hash {
+  uint64_t value;
+} mpmc_shm_hash;
+
+static mpmc_shm_hash mpmc_shm_fnv_init(void) {
+  return (mpmc_shm_hash){UINT64_C(14695981039346656037)};
 }
 
-static uint64_t mpmc_shm_fnv_bytes(uint64_t h, const void *data, size_t len) {
+static mpmc_shm_hash mpmc_shm_fnv_bytes(mpmc_shm_hash h, const void *data,
+                                        size_t len) {
   const uint8_t *p = (const uint8_t *)data;
   for (size_t i = 0; i < len; ++i) {
-    h ^= (uint64_t)p[i];
-    h *= UINT64_C(1099511628211);
+    h.value ^= (uint64_t)p[i];
+    h.value *= UINT64_C(1099511628211);
   }
   return h;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
-static uint64_t mpmc_shm_fnv_u64(uint64_t h, uint64_t value) {
+static mpmc_shm_hash mpmc_shm_fnv_u64(mpmc_shm_hash h, uint64_t value) {
   uint8_t bytes[8];
   for (unsigned i = 0; i < 8; ++i) {
     bytes[i] = (uint8_t)(value >> (8U * i));
@@ -479,8 +483,7 @@ static uint64_t mpmc_shm_fnv_u64(uint64_t h, uint64_t value) {
   return mpmc_shm_fnv_bytes(h, bytes, sizeof(bytes));
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
-static uint64_t mpmc_shm_fnv_u32(uint64_t h, uint32_t value) {
+static mpmc_shm_hash mpmc_shm_fnv_u32(mpmc_shm_hash h, uint32_t value) {
   uint8_t bytes[4];
   for (unsigned i = 0; i < 4; ++i) {
     bytes[i] = (uint8_t)(value >> (8U * i));
@@ -511,7 +514,7 @@ static uint64_t mpmc_shm_fnv_u32(uint64_t h, uint32_t value) {
  */
 static uint64_t mpmc_shm_kernel_abi_hash(void) {
   static const char domain[] = "mpmc-shm-kernel-abi-v1";
-  uint64_t h =
+  mpmc_shm_hash h =
       mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), domain, sizeof(domain) - 1);
   h = mpmc_shm_fnv_u64(h, MPMC_GENERATED_KERNEL_DIGEST);
   h = mpmc_shm_fnv_u32(h, MPMC_VERSION);
@@ -549,7 +552,7 @@ static uint64_t mpmc_shm_kernel_abi_hash(void) {
   h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, kernel_abi));
   h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, kernel_abi64));
   h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, removed));
-  return h;
+  return h.value;
 }
 
 uint64_t mpmc_shm_kernel_abi64(void) { return mpmc_shm_kernel_abi_hash(); }
@@ -578,11 +581,11 @@ mpmc_shm_atomic_backend mpmc_shm_atomic_backend_class(void) {
 }
 
 static uint64_t mpmc_shm_public_name_hash(const char *name) {
-  return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
+  return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name)).value;
 }
 
 static uint64_t mpmc_shm_live_checksum(const mpmc_shm_live_record *rec) {
-  return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), rec, 32);
+  return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), rec, 32).value;
 }
 
 static int mpmc_shm_live_record_valid(const mpmc_shm_live_record *rec) {
@@ -593,22 +596,26 @@ static int mpmc_shm_live_record_valid(const mpmc_shm_live_record *rec) {
   return rec->checksum == mpmc_shm_live_checksum(rec);
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
+typedef struct live_record_fields {
+  uint32_t state;
+  uint64_t name_hash;
+} live_record_fields;
+
 static void mpmc_shm_live_record_set(mpmc_shm_live_record *rec,
-                                     const uint8_t nonce[16], uint32_t state,
-                                     uint64_t name_hash) {
+                                     const uint8_t nonce[16],
+                                     live_record_fields fields) {
   memset(rec, 0, sizeof(*rec));
   memcpy(rec->nonce, nonce, 16);
-  rec->state = state;
-  rec->name_hash = name_hash;
+  rec->state = fields.state;
+  rec->name_hash = fields.name_hash;
   rec->checksum = mpmc_shm_live_checksum(rec);
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 static uint64_t
 mpmc_shm_recovery_checksum(const mpmc_shm_recovery_witness *witness) {
   return mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), witness,
-                            offsetof(mpmc_shm_recovery_witness, checksum));
+                            offsetof(mpmc_shm_recovery_witness, checksum))
+      .value;
 }
 
 static void mpmc_shm_recovery_witness_set(mpmc_shm_recovery_witness *witness,
@@ -1031,18 +1038,25 @@ static int mpmc_shm_write_exact_at(int fd, const void *buf, size_t len,
   return 1;
 }
 
+typedef struct lock_request {
+  int fd;
+  int operation;
+  uint64_t timeout_ms;
+} lock_request;
+
 /* Return 0, -EWOULDBLOCK/other negative errno for a non-blocking probe, or
- * -ETIMEDOUT after `timeout_ms`. */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
-static int mpmc_shm_lock_timeout(int fd, int operation, uint64_t timeout_ms) {
+ * -ETIMEDOUT after `request.timeout_ms`. */
+static int mpmc_shm_lock_timeout(lock_request request) {
   uint64_t start = mpmc_shm_now_ms();
   for (;;) {
-    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_NB
-    if (flock(fd, (int)((unsigned)operation | (unsigned)LOCK_NB)) == 0) {
+    // NOLINTNEXTLINE(misc-include-cleaner): <sys/file.h> LOCK_NB
+    const unsigned flags = (unsigned)request.operation | (unsigned)LOCK_NB;
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to flock
+    if (flock(request.fd, (int)flags) == 0) {
       return 0;
     }
     if (errno == EINTR) {
-      if (mpmc_shm_now_ms() - start >= timeout_ms) {
+      if (mpmc_shm_now_ms() - start >= request.timeout_ms) {
         return -ETIMEDOUT;
       }
       continue;
@@ -1054,7 +1068,7 @@ static int mpmc_shm_lock_timeout(int fd, int operation, uint64_t timeout_ms) {
     ) {
       return -errno;
     }
-    if (mpmc_shm_now_ms() - start >= timeout_ms) {
+    if (mpmc_shm_now_ms() - start >= request.timeout_ms) {
       return -ETIMEDOUT;
     }
     mpmc_shm_sleep_ms(1);
@@ -1132,15 +1146,19 @@ static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
 /* Revalidate an already-open sidecar against the directory entry after its
  * lock has been acquired (or before an unlink).  A replacement at the same
  * name is a different generation and must not authorize an operation. */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
-static int mpmc_shm_revalidate_sidecar(int fd, int dir_fd, const char *name) {
+typedef struct sidecar_fds {
+  int fd;
+  int dir_fd;
+} sidecar_fds;
+
+static int mpmc_shm_revalidate_sidecar(sidecar_fds fds, const char *name) {
   struct stat fdst;
   struct stat pathst;
-  if (fstat(fd, &fdst) != 0 || !mpmc_shm_file_is_private(&fdst) ||
-      !mpmc_shm_filesystem_is_local(fd)) {
+  if (fstat(fds.fd, &fdst) != 0 || !mpmc_shm_file_is_private(&fdst) ||
+      !mpmc_shm_filesystem_is_local(fds.fd)) {
     return 0;
   }
-  if (fstatat(dir_fd, name, &pathst, AT_SYMLINK_NOFOLLOW) != 0 ||
+  if (fstatat(fds.dir_fd, name, &pathst, AT_SYMLINK_NOFOLLOW) != 0 ||
       !mpmc_shm_file_is_private(&pathst)) {
     return 0;
   }
@@ -1317,7 +1335,8 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   }
   info->anchor_dev = st.st_dev;
   info->anchor_ino = st.st_ino;
-  int lock_status = mpmc_shm_lock_timeout(fd, LOCK_EX, MPMC_SHM_ANCHOR_LOCK_MS);
+  int lock_status = mpmc_shm_lock_timeout(
+      (lock_request){fd, LOCK_EX, MPMC_SHM_ANCHOR_LOCK_MS});
   if (lock_status != 0) {
     close(fd);
     close(dir_fd);
@@ -1389,14 +1408,14 @@ static mpmc_shm_status mpmc_shm_build_names(const char *name,
   }
 
   names->public_hash = mpmc_shm_public_name_hash(name);
-  uint64_t h = mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
+  mpmc_shm_hash h = mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
   h = mpmc_shm_fnv_u64(h, uid);
   h = mpmc_shm_fnv_bytes(h, info->anchor_path, strlen(info->anchor_path));
   h = mpmc_shm_fnv_bytes(h, discriminator, discriminator_len);
-  names->scope_hash = h;
+  names->scope_hash = h.value;
 
   int n = snprintf(names->key, sizeof(names->key), "m%08" PRIx32 "%016" PRIx64,
-                   (uint32_t)uid, h);
+                   (uint32_t)uid, h.value);
   if (n < 0 || (size_t)n >= sizeof(names->key)) {
     return MPMC_SHM_IO;
   }
@@ -1423,9 +1442,9 @@ static int mpmc_shm_read_live_record(int fd, mpmc_shm_live_record *rec) {
 }
 
 static int mpmc_shm_write_live_record(int fd, const uint8_t nonce[16],
-                                      uint32_t state, uint64_t name_hash) {
+                                      live_record_fields fields) {
   mpmc_shm_live_record rec;
-  mpmc_shm_live_record_set(&rec, nonce, state, name_hash);
+  mpmc_shm_live_record_set(&rec, nonce, fields);
   if (!mpmc_shm_write_exact_at(fd, &rec, sizeof(rec), 0) ||
       ftruncate(fd, (off_t)sizeof(rec)) != 0 || fsync(fd) != 0) {
     return 0;
@@ -1452,7 +1471,8 @@ static int mpmc_shm_read_live_record_reader(int fd, mpmc_shm_live_record *rec) {
   if (mpmc_shm_read_live_record(fd, rec)) {
     return 1;
   }
-  if (mpmc_shm_lock_timeout(fd, LOCK_SH, MPMC_SHM_LIVE_RECORD_RETRY_MS) != 0) {
+  if (mpmc_shm_lock_timeout(
+          (lock_request){fd, LOCK_SH, MPMC_SHM_LIVE_RECORD_RETRY_MS}) != 0) {
     return 0;
   }
   return mpmc_shm_read_live_record(fd, rec);
@@ -1889,12 +1909,14 @@ mpmc_shm_create_fresh(int dir_fd, int live_fd, const mpmc_shm_names *names,
   /* The .live record is written once under .live EX before shm_open and is
    * never rewritten while this generation is named.  It is a nonce witness,
    * not ownership evidence, and never authorizes an unlink. */
-  if (!mpmc_shm_write_live_record(live_fd, live_nonce, MPMC_SHM_LIVE_CREATING,
-                                  names->public_hash)) {
+  if (!mpmc_shm_write_live_record(
+          live_fd, live_nonce,
+          (live_record_fields){MPMC_SHM_LIVE_CREATING, names->public_hash})) {
     return MPMC_SHM_IO;
   }
   mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_LIVE_WRITE);
-  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live)) {
+  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                   names->live)) {
     return MPMC_SHM_MISMATCH;
   }
 
@@ -2045,15 +2067,20 @@ rollback:
   return status;
 }
 
-static mpmc_shm_status
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
-mpmc_shm_reclaim_existing(int dir_fd, int shm_fd, uint64_t size,
-                          const mpmc_shm_names *names,
-                          const mpmc_shm_layout *layout, const char *name,
-                          const uint8_t anchor_nonce[16], int live_fd) {
+typedef struct reclaim_fds {
+  int dir_fd;
+  int shm_fd;
+} reclaim_fds;
+
+static mpmc_shm_status mpmc_shm_reclaim_existing(reclaim_fds fds, uint64_t size,
+                                                 const mpmc_shm_names *names,
+                                                 const mpmc_shm_layout *layout,
+                                                 const char *name,
+                                                 const uint8_t anchor_nonce[16],
+                                                 int live_fd) {
   (void)layout;
   void *header_map = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
-                          MAP_SHARED, shm_fd, 0);
+                          MAP_SHARED, fds.shm_fd, 0);
   if (header_map == MAP_FAILED) {
     return MPMC_SHM_IO;
   }
@@ -2083,7 +2110,8 @@ mpmc_shm_reclaim_existing(int dir_fd, int shm_fd, uint64_t size,
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
-  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live)) {
+  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, fds.dir_fd},
+                                   names->live)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
@@ -2115,7 +2143,7 @@ mpmc_shm_reclaim_existing(int dir_fd, int shm_fd, uint64_t size,
   }
 
   /* Never unlink a same-name inode that replaced the one inspected. */
-  if (!mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
+  if (!mpmc_shm_shm_fd_still_named(fds.shm_fd, names->shm)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
@@ -2174,7 +2202,8 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
-  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live)) {
+  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                   names->live)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
@@ -2250,7 +2279,8 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
   }
   /* The .live path must still be the inode whose SH lock we now hold, and the
    * shm object must still be the one inspected at this name. */
-  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names->live) ||
+  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                   names->live) ||
       !mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
     (void)munmap(base, (size_t)layout->total_bytes);
     close(shm_fd);
@@ -2302,8 +2332,9 @@ mpmc_shm_create_or_reclaim(int dir_fd, int live_fd, const mpmc_shm_names *names,
       close(shm_fd);
       return MPMC_SHM_CORRUPT;
     }
-    status = mpmc_shm_reclaim_existing(dir_fd, shm_fd, size, names, layout,
-                                       name, anchor_nonce, live_fd);
+    status =
+        mpmc_shm_reclaim_existing((reclaim_fds){dir_fd, shm_fd}, size, names,
+                                  layout, name, anchor_nonce, live_fd);
     close(shm_fd);
     if (status != MPMC_SHM_OK) {
       return status;
@@ -2364,8 +2395,8 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
     goto done;
   }
   {
-    int lock_status =
-        mpmc_shm_lock_timeout(lock_fd, LOCK_EX, MPMC_SHM_CONNECT_LOCK_MS);
+    int lock_status = mpmc_shm_lock_timeout(
+        (lock_request){lock_fd, LOCK_EX, MPMC_SHM_CONNECT_LOCK_MS});
     if (lock_status != 0) {
       status = mpmc_shm_status_from_errno(-lock_status);
       goto done;
@@ -2375,7 +2406,8 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
    * and resolved before the lock.  A replacement is a different generation;
    * fail closed without touching the shm object. */
   if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-      !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock)) {
+      !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
+                                   names.lock)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
@@ -2462,15 +2494,16 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
     close(dir_fd);
     return;
   }
-  int lock_status =
-      mpmc_shm_lock_timeout(lock_fd, LOCK_EX, MPMC_SHM_CLOSE_LOCK_MS);
+  int lock_status = mpmc_shm_lock_timeout(
+      (lock_request){lock_fd, LOCK_EX, MPMC_SHM_CLOSE_LOCK_MS});
   if (lock_status != 0) {
     close(lock_fd);
     close(dir_fd);
     return;
   }
   if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-      !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, channel->lock_name)) {
+      !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
+                                   channel->lock_name)) {
     (void)flock(lock_fd, LOCK_UN);
     close(lock_fd);
     close(dir_fd);
@@ -2489,7 +2522,8 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
      * lifetime; a replacement at the path is a different generation and is
      * never touched, let alone unlinked. */
     int live_identity_ok =
-        mpmc_shm_revalidate_sidecar(live_fd, dir_fd, channel->live_name) &&
+        mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                    channel->live_name) &&
         fstat(live_fd, &live_stat) == 0 &&
         live_stat.st_dev == channel->live_dev &&
         live_stat.st_ino == channel->live_ino;
@@ -2499,7 +2533,8 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
       /* Revalidate the name after EX: a replacement between the open and the
        * lock must not let this close act on the old generation. */
       struct stat live_after;
-      if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, channel->live_name) ||
+      if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                       channel->live_name) ||
           fstat(live_fd, &live_after) != 0 ||
           live_after.st_dev != channel->live_dev ||
           live_after.st_ino != channel->live_ino) {
@@ -2635,15 +2670,16 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
     goto done;
   }
   {
-    int lock_status =
-        mpmc_shm_lock_timeout(lock_fd, LOCK_EX, MPMC_SHM_REMOVE_LOCK_MS);
+    int lock_status = mpmc_shm_lock_timeout(
+        (lock_request){lock_fd, LOCK_EX, MPMC_SHM_REMOVE_LOCK_MS});
     if (lock_status != 0) {
       status = mpmc_shm_status_from_errno(-lock_status);
       goto done;
     }
   }
   if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-      !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock)) {
+      !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
+                                   names.lock)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }
@@ -2694,7 +2730,8 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
     goto done;
   }
   if (!mpmc_shm_read_live_record_reader(live_fd, &record) ||
-      !mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names.live) ||
+      !mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                   names.live) ||
       record.name_hash != names.public_hash) {
     status = MPMC_SHM_MISMATCH;
     goto done;
@@ -2744,8 +2781,10 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
       /* Revalidate every authority against the just-locked inodes before any
        * mark or unlink.  A replacement is a different generation. */
       if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-          !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock) ||
-          !mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names.live) ||
+          !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
+                                       names.lock) ||
+          !mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                       names.live) ||
           !mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
         status = MPMC_SHM_MISMATCH;
         goto done;
@@ -2758,8 +2797,10 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
       }
     } else if (exclusive == -EWOULDBLOCK) {
       if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-          !mpmc_shm_revalidate_sidecar(lock_fd, dir_fd, names.lock) ||
-          !mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names.live) ||
+          !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
+                                       names.lock) ||
+          !mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                       names.live) ||
           !mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
         status = MPMC_SHM_MISMATCH;
         goto done;
@@ -2857,8 +2898,8 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
     goto done;
   }
   {
-    int lock_status =
-        mpmc_shm_lock_timeout(lock_fd, LOCK_EX, MPMC_SHM_REMOVE_LOCK_MS);
+    int lock_status = mpmc_shm_lock_timeout(
+        (lock_request){lock_fd, LOCK_EX, MPMC_SHM_REMOVE_LOCK_MS});
     if (lock_status != 0) {
       status = mpmc_shm_status_from_errno(-lock_status);
       goto done;
@@ -2883,7 +2924,8 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
       goto done;
     }
   }
-  if (!mpmc_shm_revalidate_sidecar(live_fd, dir_fd, names.live)) {
+  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                   names.live)) {
     status = MPMC_SHM_MISMATCH;
     goto done;
   }

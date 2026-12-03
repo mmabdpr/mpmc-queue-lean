@@ -48,6 +48,11 @@ struct measurement {
   std::uint64_t checksum;
 };
 
+struct scan_parameters {
+  std::uint64_t size;
+  std::uint64_t reps;
+};
+
 std::string make_name(const char *tag) {
   static int counter = 0;
   char buffer[160];
@@ -70,17 +75,15 @@ bool fill(shm::channel &producer, std::uint64_t size) {
   return true;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-measurement raw_scan(shm::channel &consumer, std::uint64_t size,
-                     std::uint64_t reps) {
+measurement raw_scan(shm::channel &consumer, const scan_parameters &params) {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
-  for (std::uint64_t rep = 0; rep < reps; ++rep) {
+  for (std::uint64_t rep = 0; rep < params.reps; ++rep) {
     for (std::uint64_t n = 0; n < kSlots; ++n) {
       shm::message message;
       if (consumer.try_recv(message) != shm::status::ok) {
-        return {"raw-bytes", size, bytes, 0, checksum};
+        return {"raw-bytes", params.size, bytes, 0, checksum};
       }
       const std::uint8_t *data = message.data();
       const std::uint64_t length = message.size();
@@ -89,21 +92,20 @@ measurement raw_scan(shm::channel &consumer, std::uint64_t size,
       }
       bytes += length;
       if (message.release() != shm::status::ok) {
-        return {"raw-bytes", size, bytes, 0, checksum};
+        return {"raw-bytes", params.size, bytes, 0, checksum};
       }
     }
   }
   const std::uint64_t end = mpmc_bench::now_nanos();
-  return {"raw-bytes", size, bytes, end - start, checksum};
+  return {"raw-bytes", params.size, bytes, end - start, checksum};
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-measurement fluent_scan(fluent::channel &consumer, std::uint64_t size,
-                        std::uint64_t reps) {
+measurement fluent_scan(fluent::channel &consumer,
+                        const scan_parameters &params) {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
-  for (std::uint64_t rep = 0; rep < reps; ++rep) {
+  for (std::uint64_t rep = 0; rep < params.reps; ++rep) {
     const fluent::drain_result result =
         consumer.consume().take(kSlots).try_for_each_borrowed(
             [&](fluent::borrow_ref &borrow) {
@@ -115,20 +117,19 @@ measurement fluent_scan(fluent::channel &consumer, std::uint64_t size,
               return fluent::flow::next;
             });
     if (result.status != fluent::drain_status::completed) {
-      return {"fluent-bytes", size, bytes, 0, checksum};
+      return {"fluent-bytes", params.size, bytes, 0, checksum};
     }
   }
   const std::uint64_t end = mpmc_bench::now_nanos();
-  return {"fluent-bytes", size, bytes, end - start, checksum};
+  return {"fluent-bytes", params.size, bytes, end - start, checksum};
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-measurement fluent_visit(fluent::channel &consumer, std::uint64_t size,
-                         std::uint64_t reps) {
+measurement fluent_visit(fluent::channel &consumer,
+                         const scan_parameters &params) {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
-  for (std::uint64_t rep = 0; rep < reps; ++rep) {
+  for (std::uint64_t rep = 0; rep < params.reps; ++rep) {
     const fluent::drain_result result =
         consumer.consume().take(kSlots).try_for_each_borrowed(
             [&](fluent::borrow_ref &borrow) {
@@ -139,24 +140,22 @@ measurement fluent_visit(fluent::channel &consumer, std::uint64_t size,
               return fluent::flow::next;
             });
     if (result.status != fluent::drain_status::completed) {
-      return {"fluent-visit", size, bytes, 0, checksum};
+      return {"fluent-visit", params.size, bytes, 0, checksum};
     }
   }
   const std::uint64_t end = mpmc_bench::now_nanos();
-  return {"fluent-visit", size, bytes, end - start, checksum};
+  return {"fluent-visit", params.size, bytes, end - start, checksum};
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-measurement raw_hash(shm::channel &consumer, std::uint64_t size,
-                     std::uint64_t reps) {
+measurement raw_hash(shm::channel &consumer, const scan_parameters &params) {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
-  for (std::uint64_t rep = 0; rep < reps; ++rep) {
+  for (std::uint64_t rep = 0; rep < params.reps; ++rep) {
     for (std::uint64_t n = 0; n < kSlots; ++n) {
       shm::message message;
       if (consumer.try_recv(message) != shm::status::ok) {
-        return {"raw-hash", size, bytes, 0, checksum};
+        return {"raw-hash", params.size, bytes, 0, checksum};
       }
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
       std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
@@ -169,21 +168,20 @@ measurement raw_hash(shm::channel &consumer, std::uint64_t size,
       checksum += hash;
       bytes += length;
       if (message.release() != shm::status::ok) {
-        return {"raw-hash", size, bytes, 0, checksum};
+        return {"raw-hash", params.size, bytes, 0, checksum};
       }
     }
   }
   const std::uint64_t end = mpmc_bench::now_nanos();
-  return {"raw-hash", size, bytes, end - start, checksum};
+  return {"raw-hash", params.size, bytes, end - start, checksum};
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-measurement fluent_hash(fluent::channel &consumer, std::uint64_t size,
-                        std::uint64_t reps) {
+measurement fluent_hash(fluent::channel &consumer,
+                        const scan_parameters &params) {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
-  for (std::uint64_t rep = 0; rep < reps; ++rep) {
+  for (std::uint64_t rep = 0; rep < params.reps; ++rep) {
     const fluent::drain_result result =
         consumer.consume().take(kSlots).try_for_each_borrowed(
             [&](fluent::borrow_ref &borrow) {
@@ -192,11 +190,11 @@ measurement fluent_hash(fluent::channel &consumer, std::uint64_t size,
               return fluent::flow::next;
             });
     if (result.status != fluent::drain_status::completed) {
-      return {"fluent-hash", size, bytes, 0, checksum};
+      return {"fluent-hash", params.size, bytes, 0, checksum};
     }
   }
   const std::uint64_t end = mpmc_bench::now_nanos();
-  return {"fluent-hash", size, bytes, end - start, checksum};
+  return {"fluent-hash", params.size, bytes, end - start, checksum};
 }
 
 void print(const measurement &row) {
@@ -208,61 +206,62 @@ void print(const measurement &row) {
               row.mode, row.size, row.bytes, row.nanos, gib, row.checksum);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-bool run_size(std::uint64_t size, std::uint64_t reps) {
+bool run_size(const scan_parameters &params) {
   const std::string name = make_name("scan");
   (void)fluent::channel::remove(name);
   try {
-    shm::channel producer = shm::channel::connect(name, config_for(size));
-    shm::channel raw = shm::channel::connect(name, config_for(size));
+    shm::channel producer =
+        shm::channel::connect(name, config_for(params.size));
+    shm::channel raw = shm::channel::connect(name, config_for(params.size));
     fluent::channel fluent_consumer =
-        fluent::channel::connect(name, config_for(size));
+        fluent::channel::connect(name, config_for(params.size));
 
-    if (!fill(producer, size)) {
+    if (!fill(producer, params.size)) {
       return false;
     }
-    print(raw_scan(raw, size, 1));
-    if (!fill(producer, size)) {
+    print(raw_scan(raw, {params.size, 1}));
+    if (!fill(producer, params.size)) {
       return false;
     }
-    print(fluent_scan(fluent_consumer, size, 1));
-    if (!fill(producer, size)) {
+    print(fluent_scan(fluent_consumer, {params.size, 1}));
+    if (!fill(producer, params.size)) {
       return false;
     }
-    print(fluent_visit(fluent_consumer, size, 1));
-    if (!fill(producer, size)) {
+    print(fluent_visit(fluent_consumer, {params.size, 1}));
+    if (!fill(producer, params.size)) {
       return false;
     }
-    print(raw_hash(raw, size, 1));
-    if (!fill(producer, size)) {
+    print(raw_hash(raw, {params.size, 1}));
+    if (!fill(producer, params.size)) {
       return false;
     }
-    print(fluent_hash(fluent_consumer, size, 1));
+    print(fluent_hash(fluent_consumer, {params.size, 1}));
 
-    for (std::uint64_t rep = 1; rep < reps; ++rep) {
-      if (!fill(producer, size)) {
+    for (std::uint64_t rep = 1; rep < params.reps; ++rep) {
+      if (!fill(producer, params.size)) {
         return false;
       }
-      print(raw_scan(raw, size, 1));
-      if (!fill(producer, size)) {
+      print(raw_scan(raw, {params.size, 1}));
+      if (!fill(producer, params.size)) {
         return false;
       }
-      print(fluent_scan(fluent_consumer, size, 1));
-      if (!fill(producer, size)) {
+      print(fluent_scan(fluent_consumer, {params.size, 1}));
+      if (!fill(producer, params.size)) {
         return false;
       }
-      print(fluent_visit(fluent_consumer, size, 1));
-      if (!fill(producer, size)) {
+      print(fluent_visit(fluent_consumer, {params.size, 1}));
+      if (!fill(producer, params.size)) {
         return false;
       }
-      print(raw_hash(raw, size, 1));
-      if (!fill(producer, size)) {
+      print(raw_hash(raw, {params.size, 1}));
+      if (!fill(producer, params.size)) {
         return false;
       }
-      print(fluent_hash(fluent_consumer, size, 1));
+      print(fluent_hash(fluent_consumer, {params.size, 1}));
     }
   } catch (const std::exception &error) {
-    (void)std::fprintf(stderr, "size %" PRIu64 ": %s\n", size, error.what());
+    (void)std::fprintf(stderr, "size %" PRIu64 ": %s\n", params.size,
+                       error.what());
     (void)fluent::channel::remove(name);
     return false;
   }
@@ -280,7 +279,7 @@ int main(int argc, char **argv) try {
   std::puts("mode,size,bytes,nanos,gib_s,checksum");
   for (const std::uint64_t size :
        {UINT64_C(64), UINT64_C(4096), UINT64_C(65536), UINT64_C(1048576)}) {
-    if (!run_size(size, reps)) {
+    if (!run_size({size, reps})) {
       return 1;
     }
   }

@@ -62,6 +62,20 @@ struct run {
   std::string error;
 };
 
+struct document_range {
+  std::uint64_t stream_id;
+  std::uint64_t offset;
+  std::size_t length;
+};
+
+struct header_fields {
+  std::uint64_t offset;
+  std::uint64_t payload;
+  std::uint32_t index;
+  bool last;
+  std::uint64_t checksum;
+};
+
 void fail(run &state, std::string message) {
   const std::lock_guard<std::mutex> lock(state.error_mutex);
   if (!state.failed.exchange(true)) {
@@ -174,37 +188,34 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
-                         std::uint8_t *out, std::size_t len) {
+void document_fill_range(const document_range &range, std::uint8_t *out) {
   std::uint8_t scratch[kDocumentBytes];
   std::size_t done = 0;
-  while (done < len) {
-    const std::uint64_t global = offset + done;
+  while (done < range.length) {
+    const std::uint64_t global = range.offset + done;
     const std::uint64_t record = global / kDocumentBytes;
     const std::size_t within =
         static_cast<std::size_t>(global % kDocumentBytes);
-    const std::size_t take =
-        std::min(len - done, static_cast<std::size_t>(kDocumentBytes - within));
-    document_fill(stream_id, record, scratch);
+    const std::size_t take = std::min(
+        range.length - done, static_cast<std::size_t>(kDocumentBytes - within));
+    document_fill(range.stream_id, record, scratch);
     std::memcpy(out + done, scratch + within, take);
     done += take;
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
-                          const std::uint8_t *data, std::size_t len) {
+bool document_check_range(const document_range &range,
+                          const std::uint8_t *data) {
   std::uint8_t scratch[kDocumentBytes];
   std::size_t done = 0;
-  while (done < len) {
-    const std::uint64_t global = offset + done;
+  while (done < range.length) {
+    const std::uint64_t global = range.offset + done;
     const std::uint64_t record = global / kDocumentBytes;
     const std::size_t within =
         static_cast<std::size_t>(global % kDocumentBytes);
-    const std::size_t take =
-        std::min(len - done, static_cast<std::size_t>(kDocumentBytes - within));
-    document_fill(stream_id, record, scratch);
+    const std::size_t take = std::min(
+        range.length - done, static_cast<std::size_t>(kDocumentBytes - within));
+    document_fill(range.stream_id, record, scratch);
     if (std::memcmp(scratch + within, data + done, take) != 0) {
       return false;
     }
@@ -243,7 +254,7 @@ bool document_conformance() {
   for (const test_case &test : cases) {
     const std::uint8_t *data = nullptr;
     if (test.global) {
-      document_fill_range(test.stream, test.offset, slice, test.len);
+      document_fill_range({test.stream, test.offset, test.len}, slice);
       data = slice;
     } else {
       document_fill(test.stream, test.record, record);
@@ -257,39 +268,37 @@ bool document_conformance() {
   std::uint64_t chunked = hash_update(kHashOffset, first, 13);
   chunked = hash_update(chunked, first + 13, kDocumentBytes - 13);
   std::uint8_t range[1000];
-  document_fill_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
-                      sizeof(range));
+  document_fill_range(
+      {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)}, range);
   if (chunked != UINT64_C(0x327cc9a6152af18d) ||
-      !document_check_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
-                            sizeof(range))) {
+      !document_check_range(
+          {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)}, range)) {
     return false;
   }
   range[0] ^= 1U;
-  if (document_check_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
-                           sizeof(range))) {
+  if (document_check_range(
+          {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)}, range)) {
     return false;
   }
   return wire == UINT64_C(0x34f3b4e52e57f20b) &&
          byte == UINT64_C(0x238fb2d77ea8c547);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-void write_header(std::uint8_t *p, const run &state, std::uint64_t offset,
-                  std::uint64_t payload, std::uint32_t index, bool last,
-                  std::uint64_t checksum) {
+void write_header(std::uint8_t *p, const run &state,
+                  const header_fields &fields) {
   std::memset(p, 0, kHeaderBytes);
   put_u64(p + 0, kMagic);
   put_u32(p + 8, kVersion);
   put_u32(p + 12, static_cast<std::uint32_t>(kHeaderBytes));
   put_u64(p + 16, state.stream_id);
   put_u64(p + 24, state.total);
-  put_u64(p + 32, offset);
-  put_u32(p + 40, static_cast<std::uint32_t>(payload));
-  put_u32(p + 44, index);
+  put_u64(p + 32, fields.offset);
+  put_u32(p + 40, static_cast<std::uint32_t>(fields.payload));
+  put_u32(p + 44, fields.index);
   put_u32(p + 48, static_cast<std::uint32_t>(state.chunk_count));
   p[52] = static_cast<std::uint8_t>(state.kind);
-  p[54] = static_cast<std::uint8_t>(last ? kFlagLast : 0);
-  put_u64(p + 56, checksum);
+  p[54] = static_cast<std::uint8_t>(fields.last ? kFlagLast : 0);
+  put_u64(p + 56, fields.checksum);
 }
 
 bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
@@ -322,7 +331,7 @@ std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
 void fill_payload(const run &state, std::uint8_t *data, std::uint64_t offset,
                   std::size_t len) {
   if (state.kind == kKindDocument) {
-    document_fill_range(state.stream_id, offset, data, len);
+    document_fill_range({state.stream_id, offset, len}, data);
     return;
   }
   if (state.kind == kKindArray) {
@@ -344,7 +353,7 @@ void fill_payload(const run &state, std::uint8_t *data, std::uint64_t offset,
 bool check_payload(const run &state, const std::uint8_t *data,
                    std::uint64_t offset, std::size_t len) {
   if (state.kind == kKindDocument) {
-    return document_check_range(state.stream_id, offset, data, len);
+    return document_check_range({state.stream_id, offset, len}, data);
   }
   if (state.kind == kKindArray) {
     for (std::size_t i = 0; i + 8 <= len; i += 8) {
@@ -445,9 +454,9 @@ void produce(run &state) {
             }
             fill_payload(state, buffer + kHeaderBytes, offset, payload);
             checksum = hash_update(hash, buffer + kHeaderBytes, payload);
-            write_header(buffer, state, offset, payload,
-                         static_cast<std::uint32_t>(index),
-                         index + 1 == state.chunk_count, checksum);
+            write_header(buffer, state,
+                         {offset, payload, static_cast<std::uint32_t>(index),
+                          index + 1 == state.chunk_count, checksum});
             return kHeaderBytes + payload;
           });
       if (status == mpmc::shm::status::no_buffer) {

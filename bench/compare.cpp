@@ -176,27 +176,38 @@ double run_once(int producers, int consumers, u64 per_producer) {
   return static_cast<double>(total) / seconds / 1e6;
 }
 
+struct comparison_setup {
+  int producers;
+  int consumers;
+  u64 per_producer;
+  int rounds;
+  bool print_rounds;
+};
+
+struct comparison_rates {
+  double a;
+  double b;
+};
+
 template <class A, class B>
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-void compare_pair(int producers, int consumers, u64 per_producer, int rounds,
-                  double &a_rate, double &b_rate, bool print_rounds = false) {
+void compare_pair(const comparison_setup &setup, comparison_rates &rates) {
   std::vector<double> a_rates;
   std::vector<double> b_rates;
-  a_rates.reserve(static_cast<std::size_t>(rounds));
-  b_rates.reserve(static_cast<std::size_t>(rounds));
-  for (int r = 0; r < rounds; ++r) {
+  a_rates.reserve(static_cast<std::size_t>(setup.rounds));
+  b_rates.reserve(static_cast<std::size_t>(setup.rounds));
+  for (int r = 0; r < setup.rounds; ++r) {
     // Alternate which queue runs first so slow drift in host load affects
     // both sides roughly equally.
     double a = 0.0;
     double b = 0.0;
     if (r % 2 == 0) {
-      a = run_once<A>(producers, consumers, per_producer);
-      b = run_once<B>(producers, consumers, per_producer);
+      a = run_once<A>(setup.producers, setup.consumers, setup.per_producer);
+      b = run_once<B>(setup.producers, setup.consumers, setup.per_producer);
     } else {
-      b = run_once<B>(producers, consumers, per_producer);
-      a = run_once<A>(producers, consumers, per_producer);
+      b = run_once<B>(setup.producers, setup.consumers, setup.per_producer);
+      a = run_once<A>(setup.producers, setup.consumers, setup.per_producer);
     }
-    if (print_rounds) {
+    if (setup.print_rounds) {
       std::printf("  round %2d: ours %7.1f  reference %7.1f\n", r, a, b);
     }
     a_rates.push_back(a);
@@ -204,13 +215,13 @@ void compare_pair(int producers, int consumers, u64 per_producer, int rounds,
   }
   std::sort(a_rates.begin(), a_rates.end());
   std::sort(b_rates.begin(), b_rates.end());
-  a_rate = a_rates[a_rates.size() / 2];
-  b_rate = b_rates[b_rates.size() / 2];
-  if (print_rounds) {
+  rates.a = a_rates[a_rates.size() / 2];
+  rates.b = b_rates[b_rates.size() / 2];
+  if (setup.print_rounds) {
     std::printf("  ours min/med/max %.1f / %.1f / %.1f\n", a_rates.front(),
-                a_rate, a_rates.back());
+                rates.a, a_rates.back());
     std::printf("  ref  min/med/max %.1f / %.1f / %.1f\n", b_rates.front(),
-                b_rate, b_rates.back());
+                rates.b, b_rates.back());
   }
 }
 
@@ -234,23 +245,22 @@ int main(int argc, char **argv) try {
   std::printf("rounds=%d per_producer=%llu\n", rounds,
               static_cast<unsigned long long>(per));
 
-  auto compare_one = [&](int p, int c, double &a, double &b) {
-    compare_pair<ours, reference>(p, c, per, rounds, a, b, print_rounds);
+  auto compare_one = [&](const comparison_setup &setup,
+                         comparison_rates &rates) {
+    compare_pair<ours, reference>(setup, rates);
   };
   if (only_p > 0 && only_c > 0) {
-    double a = 0.0;
-    double b = 0.0;
-    compare_one(only_p, only_c, a, b);
+    comparison_rates rates{};
+    compare_one({only_p, only_c, per, rounds, print_rounds}, rates);
     std::printf("%dP/%dC  ours %7.1f M/s   reference %7.1f M/s   ratio %.2f\n",
-                only_p, only_c, a, b, a / b);
+                only_p, only_c, rates.a, rates.b, rates.a / rates.b);
     return 0;
   }
   for (auto [p, c] : {std::pair{1, 1}, {2, 2}, {4, 4}, {4, 1}, {1, 4}}) {
-    double a = 0.0;
-    double b = 0.0;
-    compare_one(p, c, a, b);
+    comparison_rates rates{};
+    compare_one({p, c, per, rounds, print_rounds}, rates);
     std::printf("%dP/%dC  ours %7.1f M/s   reference %7.1f M/s   ratio %.2f\n",
-                p, c, a, b, a / b);
+                p, c, rates.a, rates.b, rates.a / rates.b);
   }
   return 0;
 } catch (const std::exception &e) {

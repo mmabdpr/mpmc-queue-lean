@@ -1981,11 +1981,14 @@ static void test_compare() {
     fluent::channel a = fluent::channel::connect(name_a, make_config(8, 16));
     fluent::channel b = fluent::channel::connect(name_b, make_config(8, 16));
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
-    const auto compare_pair = [&](std::string_view left, std::string_view right,
-                                  int expected_sign) {
-      send_text(producer_a, left);
-      send_text(producer_b, right);
+    struct comparison {
+      std::string_view left;
+      std::string_view right;
+      int expected_sign;
+    };
+    const auto compare_pair = [&](const comparison &pair) {
+      send_text(producer_a, pair.left);
+      send_text(producer_b, pair.right);
       const fluent::drain_result outer = a.consume().take(1).for_each_borrowed(
           [&](fluent::borrow_ref &left_borrow) {
             const fluent::drain_result inner =
@@ -1993,9 +1996,9 @@ static void test_compare() {
                     [&](fluent::borrow_ref &right_borrow) {
                       const std::strong_ordering order =
                           left_borrow.compare(right_borrow);
-                      if (expected_sign < 0) {
+                      if (pair.expected_sign < 0) {
                         CHECK(order == std::strong_ordering::less);
-                      } else if (expected_sign > 0) {
+                      } else if (pair.expected_sign > 0) {
                         CHECK(order == std::strong_ordering::greater);
                       } else {
                         CHECK(order == std::strong_ordering::equal);
@@ -2008,9 +2011,9 @@ static void test_compare() {
       CHECK(outer.status == fluent::drain_status::completed);
     };
 
-    compare_pair("abc", "abc", 0);
-    compare_pair("abc", "abd", -1);
-    compare_pair("abcd", "abc", 1);
+    compare_pair({"abc", "abc", 0});
+    compare_pair({"abc", "abd", -1});
+    compare_pair({"abcd", "abc", 1});
 
     /* A pinned handle can compare against a live borrow. */
     send_text(producer_a, "pin-compare");

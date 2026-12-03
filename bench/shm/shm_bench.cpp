@@ -315,14 +315,19 @@ bool ensure_dir(const std::string &path) {
   return false;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-mpmc_shm *connect_channel(const std::string &name, u64 slots, u64 slot_size) {
+struct channel_geometry {
+  u64 slots;
+  u64 slot_size;
+};
+
+mpmc_shm *connect_channel(const std::string &name,
+                          const channel_geometry &geometry) {
   mpmc_shm_config config;
   std::memset(&config, 0, sizeof(config));
   config.size = static_cast<std::uint32_t>(sizeof(config));
   config.peers = MPMC_SHM_PEERS_SAME_UID;
-  config.slots = slots;
-  config.slot_size = slot_size;
+  config.slots = geometry.slots;
+  config.slot_size = geometry.slot_size;
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name.c_str(), &config, &error);
   if (channel == nullptr) {
@@ -340,16 +345,17 @@ void remove_channel(const std::string &name) {
 
 /* Send one message through the configured API.  Returns false on a fatal
  * status; NO_BUFFER is retried with a pause/yield loop. */
-bool send_one(mpmc_shm *channel, const options &opts, std::uint32_t producer,
-              u64 sequence, std::vector<std::uint8_t> *scratch) {
+bool send_one(mpmc_shm *channel, const options &opts,
+              const mpmc_bench::message_identity &identity,
+              std::vector<std::uint8_t> *scratch) {
   const u64 len = opts.payload;
   u64 spins = 0;
   if (opts.api == "send") {
     if (len != 0) {
       if (opts.verify == "full") {
-        mpmc_bench::fill_message(scratch->data(), len, producer, sequence);
+        mpmc_bench::fill_message(scratch->data(), len, identity);
       } else {
-        mpmc_bench::fill_header(scratch->data(), producer, sequence);
+        mpmc_bench::fill_header(scratch->data(), identity);
       }
     }
     for (;;) {
@@ -384,10 +390,10 @@ bool send_one(mpmc_shm *channel, const options &opts, std::uint32_t producer,
       if (len != 0) {
         if (opts.verify == "full") {
           mpmc_bench::fill_message(static_cast<std::uint8_t *>(buffer), len,
-                                   producer, sequence);
+                                   identity);
         } else {
-          mpmc_bench::fill_header(static_cast<std::uint8_t *>(buffer), producer,
-                                  sequence);
+          mpmc_bench::fill_header(static_cast<std::uint8_t *>(buffer),
+                                  identity);
         }
       }
       const mpmc_shm_status published = mpmc_shm_publish(channel, &ticket, len);
@@ -431,7 +437,7 @@ recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
             mpmc_bench::read_message_header(message.data, message.len, &header);
         if (ok && opts.verify == "full") {
           ok = mpmc_bench::verify_message(message.data, message.len,
-                                          header.producer, header.sequence);
+                                          {header.producer, header.sequence});
         }
         if (ok) {
           *producer = header.producer;
@@ -498,7 +504,8 @@ int worker_producer(const options &opts) {
   if (!placement_core(opts, opts.index, &core)) {
     return report_placement_error(opts, opts.index);
   }
-  mpmc_shm *channel = connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *channel =
+      connect_channel(opts.channel, {opts.slots, opts.slot_size});
   if (channel == nullptr) {
     return 3;
   }
@@ -517,7 +524,7 @@ int worker_producer(const options &opts) {
     return 4;
   }
   for (u64 sequence = 0; sequence < opts.messages_per_producer; ++sequence) {
-    if (!send_one(channel, opts, opts.index, sequence, &scratch)) {
+    if (!send_one(channel, opts, {opts.index, sequence}, &scratch)) {
       mpmc_shm_close(channel);
       return 5;
     }
@@ -541,7 +548,8 @@ int worker_consumer(const options &opts) {
   if (!placement_core(opts, opts.index, &core)) {
     return report_placement_error(opts, opts.index);
   }
-  mpmc_shm *channel = connect_channel(opts.channel, opts.slots, opts.slot_size);
+  mpmc_shm *channel =
+      connect_channel(opts.channel, {opts.slots, opts.slot_size});
   if (channel == nullptr) {
     return 3;
   }
@@ -638,8 +646,10 @@ int worker_consumer(const options &opts) {
 
 /* Batched ping-pong.  Two channels: request and acknowledgement. */
 int worker_ping(const options &opts) {
-  mpmc_shm *request = connect_channel(opts.channel, opts.slots, opts.slot_size);
-  mpmc_shm *ack = connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
+  mpmc_shm *request =
+      connect_channel(opts.channel, {opts.slots, opts.slot_size});
+  mpmc_shm *ack =
+      connect_channel(opts.ack_channel, {opts.slots, opts.slot_size});
   if (request == nullptr || ack == nullptr) {
     if (request != nullptr) {
       mpmc_shm_close(request);
@@ -681,7 +691,7 @@ int worker_ping(const options &opts) {
     }
     const u64 base_sequence = sequence;
     for (u64 i = 0; i < opts.batch; ++i) {
-      if (!send_one(request, opts, 0, sequence, &scratch)) {
+      if (!send_one(request, opts, {0, sequence}, &scratch)) {
         failed = true;
         break;
       }
@@ -756,8 +766,10 @@ int worker_pong(const options &opts) {
   if (!placement_core(opts, 1, &core)) {
     return report_placement_error(opts, 1);
   }
-  mpmc_shm *request = connect_channel(opts.channel, opts.slots, opts.slot_size);
-  mpmc_shm *ack = connect_channel(opts.ack_channel, opts.slots, opts.slot_size);
+  mpmc_shm *request =
+      connect_channel(opts.channel, {opts.slots, opts.slot_size});
+  mpmc_shm *ack =
+      connect_channel(opts.ack_channel, {opts.slots, opts.slot_size});
   if (request == nullptr || ack == nullptr) {
     if (request != nullptr) {
       mpmc_shm_close(request);
@@ -798,7 +810,7 @@ int worker_pong(const options &opts) {
       mpmc_shm_close(ack);
       return 7;
     }
-    if (!send_one(ack, opts, 1, sequence, &scratch)) {
+    if (!send_one(ack, opts, {1, sequence}, &scratch)) {
       mpmc_shm_close(request);
       mpmc_shm_close(ack);
       return 8;

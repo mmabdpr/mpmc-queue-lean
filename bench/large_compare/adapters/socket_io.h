@@ -81,17 +81,24 @@ struct socket_tuning {
   std::string error;
 };
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
+struct socket_buffer_request {
+  int fd;
+  int sndbuf;
+  int rcvbuf;
+};
+
+inline void tune_socket_buffers(const socket_buffer_request &request,
                                 socket_tuning &out) {
-  out.sndbuf_requested = sndbuf;
-  out.rcvbuf_requested = rcvbuf;
-  if (sndbuf > 0 &&
-      ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) != 0) {
+  out.sndbuf_requested = request.sndbuf;
+  out.rcvbuf_requested = request.rcvbuf;
+  if (request.sndbuf > 0 &&
+      ::setsockopt(request.fd, SOL_SOCKET, SO_SNDBUF, &request.sndbuf,
+                   sizeof(request.sndbuf)) != 0) {
     out.error = std::string("SO_SNDBUF: ") + error_text(errno);
   }
-  if (rcvbuf > 0 &&
-      ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) != 0) {
+  if (request.rcvbuf > 0 &&
+      ::setsockopt(request.fd, SOL_SOCKET, SO_RCVBUF, &request.rcvbuf,
+                   sizeof(request.rcvbuf)) != 0) {
     if (!out.error.empty()) {
       out.error += "; ";
     }
@@ -99,13 +106,13 @@ inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
   }
   int value = 0;
   socklen_t length = sizeof(value);
-  if (::getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &value, &length) == 0) {
+  if (::getsockopt(request.fd, SOL_SOCKET, SO_SNDBUF, &value, &length) == 0) {
     out.sndbuf = value;
     out.sndbuf_ok = true;
   }
   value = 0;
   length = sizeof(value);
-  if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &value, &length) == 0) {
+  if (::getsockopt(request.fd, SOL_SOCKET, SO_RCVBUF, &value, &length) == 0) {
     out.rcvbuf = value;
     out.rcvbuf_ok = true;
   }
@@ -132,14 +139,19 @@ inline bool enable_tcp_nodelay(int fd, socket_tuning &out, std::string &error) {
   return true;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
+struct poll_request {
+  int fd;
+  short events;
+  std::uint64_t deadline_ns;
+};
+
+inline int wait_fd(const poll_request &request) {
   for (;;) {
     const std::uint64_t now = now_ns();
-    if (now >= deadline_ns) {
+    if (now >= request.deadline_ns) {
       return 0;
     }
-    std::uint64_t remaining = (deadline_ns - now) / UINT64_C(1000000);
+    std::uint64_t remaining = (request.deadline_ns - now) / UINT64_C(1000000);
     if (remaining == 0) {
       remaining = 1;
     }
@@ -147,8 +159,8 @@ inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
       remaining = 100;
     }
     struct pollfd entry;
-    entry.fd = fd;
-    entry.events = events;
+    entry.fd = request.fd;
+    entry.events = request.events;
     entry.revents = 0;
     const int rc = ::poll(&entry, 1, static_cast<int>(remaining));
     if (rc > 0) {
@@ -168,13 +180,19 @@ inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline bool write_all(int fd, const void *data, std::size_t length,
-                      std::uint64_t deadline_ns, std::string &error) {
-  const auto *bytes = static_cast<const std::uint8_t *>(data);
+struct write_request {
+  int fd;
+  const void *data;
+  std::size_t length;
+  std::uint64_t deadline_ns;
+};
+
+inline bool write_all(const write_request &request, std::string &error) {
+  const auto *bytes = static_cast<const std::uint8_t *>(request.data);
   std::size_t done = 0;
-  while (done < length) {
-    const ssize_t written = ::write(fd, bytes + done, length - done);
+  while (done < request.length) {
+    const ssize_t written =
+        ::write(request.fd, bytes + done, request.length - done);
     if (written > 0) {
       done += static_cast<std::size_t>(written);
       continue;
@@ -183,7 +201,7 @@ inline bool write_all(int fd, const void *data, std::size_t length,
       continue;
     }
     if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      const int ready = wait_fd(fd, POLLOUT, deadline_ns);
+      const int ready = wait_fd({request.fd, POLLOUT, request.deadline_ns});
       if (ready == 1) {
         continue;
       }
@@ -196,22 +214,30 @@ inline bool write_all(int fd, const void *data, std::size_t length,
   return true;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline bool writev_all(int fd, struct iovec *vectors, int count,
-                       std::uint64_t deadline_ns, std::string &error) {
+struct writev_request {
+  int fd;
+  struct iovec *vectors;
+  int count;
+  std::uint64_t deadline_ns;
+};
+
+inline bool writev_all(const writev_request &request, std::string &error) {
   int index = 0;
-  while (index < count) {
-    const ssize_t written = ::writev(fd, vectors + index, count - index);
+  while (index < request.count) {
+    const ssize_t written =
+        ::writev(request.fd, request.vectors + index, request.count - index);
     if (written > 0) {
       std::size_t remaining = static_cast<std::size_t>(written);
-      while (index < count && remaining >= vectors[index].iov_len) {
-        remaining -= vectors[index].iov_len;
+      while (index < request.count &&
+             remaining >= request.vectors[index].iov_len) {
+        remaining -= request.vectors[index].iov_len;
         ++index;
       }
-      if (index < count && remaining > 0) {
-        auto *base = static_cast<std::uint8_t *>(vectors[index].iov_base);
-        vectors[index].iov_base = base + remaining;
-        vectors[index].iov_len -= remaining;
+      if (index < request.count && remaining > 0) {
+        auto *base =
+            static_cast<std::uint8_t *>(request.vectors[index].iov_base);
+        request.vectors[index].iov_base = base + remaining;
+        request.vectors[index].iov_len -= remaining;
       }
       continue;
     }
@@ -219,7 +245,7 @@ inline bool writev_all(int fd, struct iovec *vectors, int count,
       continue;
     }
     if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      const int ready = wait_fd(fd, POLLOUT, deadline_ns);
+      const int ready = wait_fd({request.fd, POLLOUT, request.deadline_ns});
       if (ready == 1) {
         continue;
       }
@@ -234,7 +260,7 @@ inline bool writev_all(int fd, struct iovec *vectors, int count,
 
 inline bool finish_connect(int fd, std::uint64_t deadline_ns,
                            std::string &error) {
-  const int ready = wait_fd(fd, POLLOUT, deadline_ns);
+  const int ready = wait_fd({fd, POLLOUT, deadline_ns});
   if (ready != 1) {
     error = ready == 0 ? "connect timed out" : "connect failed";
     return false;
@@ -335,6 +361,11 @@ inline int connect_tcp(const std::string &host, int port, std::string &error) {
   return fd;
 }
 
+struct read_budget {
+  std::size_t max_length;
+  std::uint64_t deadline_ns;
+};
+
 class socket_reader {
 public:
   socket_reader() { buffer_.resize(512); }
@@ -365,8 +396,8 @@ public:
         continue;
       }
       ssize_t got = 0;
-      const int result =
-          read_some(destination + done, length - done, deadline_ns, got, error);
+      const int result = read_some(destination + done,
+                                   {length - done, deadline_ns}, got, error);
       if (result != 1) {
         return result;
       }
@@ -380,15 +411,14 @@ public:
   }
 
   /* 1 = line, 0 = deadline, -1 = fatal. The CRLF is stripped. */
-  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-  int read_line(std::string &line, std::size_t max_length,
-                std::uint64_t deadline_ns, std::string &error) {
+  int read_line(std::string &line, const read_budget &budget,
+                std::string &error) {
     for (;;) {
-      const int scanned = scan_line(line, max_length, error);
+      const int scanned = scan_line(line, budget.max_length, error);
       if (scanned != 0) {
         return scanned;
       }
-      const int result = fill(deadline_ns, error);
+      const int result = fill(budget.deadline_ns, error);
       if (result != 1) {
         return result;
       }
@@ -521,8 +551,9 @@ private:
       return -1;
     }
     ssize_t got = 0;
-    const int result = read_some(buffer_.data() + end_, buffer_.size() - end_,
-                                 deadline_ns, got, error);
+    const int result =
+        read_some(buffer_.data() + end_, {buffer_.size() - end_, deadline_ns},
+                  got, error);
     if (result != 1) {
       return result;
     }
@@ -534,11 +565,10 @@ private:
     return 1;
   }
 
-  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-  int read_some(void *out, std::size_t length, std::uint64_t deadline_ns,
-                ssize_t &got, std::string &error) {
+  int read_some(void *out, const read_budget &budget, ssize_t &got,
+                std::string &error) {
     for (;;) {
-      const ssize_t result = ::read(fd_, out, length);
+      const ssize_t result = ::read(fd_, out, budget.max_length);
       if (result >= 0) {
         got = result;
         return 1;
@@ -547,7 +577,7 @@ private:
         continue;
       }
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        const int ready = wait_fd(fd_, POLLIN, deadline_ns);
+        const int ready = wait_fd({fd_, POLLIN, budget.deadline_ns});
         if (ready == 1) {
           continue;
         }

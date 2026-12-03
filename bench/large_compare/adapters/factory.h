@@ -83,11 +83,11 @@ inline bool cleanup_adapter(const worker_config &config, std::string &error) {
                                 bulk(config.redis_data_key) +
                                 bulk(config.redis_ack_key);
     const std::uint64_t deadline = now_ns() + UINT64_C(5000000000);
-    bool ok = write_all(fd, command.data(), command.size(), deadline, error);
+    bool ok = write_all({fd, command.data(), command.size(), deadline}, error);
     if (ok) {
       socket_reader reader(fd);
       std::string line;
-      const int result = reader.read_line(line, 4096, deadline, error);
+      const int result = reader.read_line(line, {4096, deadline}, error);
       ok = result == 1 && !line.empty() && line[0] == ':';
     }
     ::close(fd);

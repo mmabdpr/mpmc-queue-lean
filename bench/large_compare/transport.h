@@ -22,6 +22,11 @@ struct chunk_view {
   void *token = nullptr;
 };
 
+struct ack_send {
+  std::uint64_t bytes;
+  std::uint64_t deadline_ns;
+};
+
 /*
  * Fill exactly `len` bytes of the destination. The producer owns the header;
  * the callback may update `header.checksum` through its capture before the
@@ -55,8 +60,7 @@ public:
   virtual int release(chunk_view &view, std::string &error) = 0;
 
   /* Consumer -> producer credit return. 1 = queued, 0 = retry, -1 = fatal. */
-  virtual int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
-                       std::string &error) = 0;
+  virtual int send_ack(const ack_send &request, std::string &error) = 0;
 
   /* Producer poll. 1 = one ack, 0 = none, -1 = fatal. */
   virtual int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,

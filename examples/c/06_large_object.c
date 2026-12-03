@@ -59,6 +59,20 @@ typedef struct run {
   char error[256];
 } run;
 
+typedef struct document_range {
+  uint64_t stream_id;
+  uint64_t offset;
+  size_t length;
+} document_range;
+
+typedef struct header_fields {
+  uint64_t offset;
+  uint64_t payload;
+  uint32_t index;
+  int last;
+  uint64_t checksum;
+} header_fields;
+
 static uint64_t monotonic_ms(void) {
   struct timespec ts;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
@@ -174,35 +188,31 @@ static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-static void document_fill_range(uint64_t stream_id, uint64_t offset,
-                                uint8_t *out, size_t len) {
+static void document_fill_range(document_range range, uint8_t *out) {
   uint8_t scratch[DOC_BYTES];
   size_t done = 0;
-  while (done < len) {
-    uint64_t global = offset + done;
+  while (done < range.length) {
+    uint64_t global = range.offset + done;
     uint64_t record = global / DOC_BYTES;
     size_t within = (size_t)(global % DOC_BYTES);
-    size_t take =
-        len - done < DOC_BYTES - within ? len - done : DOC_BYTES - within;
-    document_fill(stream_id, record, scratch);
+    size_t take = range.length - done < DOC_BYTES - within ? range.length - done
+                                                           : DOC_BYTES - within;
+    document_fill(range.stream_id, record, scratch);
     memcpy(out + done, scratch + within, take);
     done += take;
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-static int document_check_range(uint64_t stream_id, uint64_t offset,
-                                const uint8_t *data, size_t len) {
+static int document_check_range(document_range range, const uint8_t *data) {
   uint8_t scratch[DOC_BYTES];
   size_t done = 0;
-  while (done < len) {
-    uint64_t global = offset + done;
+  while (done < range.length) {
+    uint64_t global = range.offset + done;
     uint64_t record = global / DOC_BYTES;
     size_t within = (size_t)(global % DOC_BYTES);
-    size_t take =
-        len - done < DOC_BYTES - within ? len - done : DOC_BYTES - within;
-    document_fill(stream_id, record, scratch);
+    size_t take = range.length - done < DOC_BYTES - within ? range.length - done
+                                                           : DOC_BYTES - within;
+    document_fill(range.stream_id, record, scratch);
     if (memcmp(scratch + within, data + done, take) != 0) {
       return 0;
     }
@@ -240,8 +250,10 @@ static int document_conformance(void) {
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     const uint8_t *data = NULL;
     if (cases[i].global) {
-      document_fill_range(cases[i].stream, cases[i].offset, slice,
-                          cases[i].len);
+      document_fill_range((document_range){.stream_id = cases[i].stream,
+                                           .offset = cases[i].offset,
+                                           .length = cases[i].len},
+                          slice);
       data = slice;
     } else {
       document_fill(cases[i].stream, cases[i].record, record);
@@ -255,18 +267,27 @@ static int document_conformance(void) {
   uint64_t chunked = hash_update(HASH_OFFSET, first, 13);
   chunked = hash_update(chunked, first + 13, DOC_BYTES - 13);
   uint8_t range[1000];
-  document_fill_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
-                      sizeof(range));
+  document_fill_range(
+      (document_range){.stream_id = UINT64_C(0x0123456789abcdef),
+                       .offset = 4096 + 1000,
+                       .length = sizeof(range)},
+      range);
   if (chunked != UINT64_C(0x327cc9a6152af18d) ||
-      !document_check_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
-                            sizeof(range))) {
+      !document_check_range(
+          (document_range){.stream_id = UINT64_C(0x0123456789abcdef),
+                           .offset = 4096 + 1000,
+                           .length = sizeof(range)},
+          range)) {
     (void)fprintf(stderr,
                   "document range or chunked-hash conformance failed\n");
     return 0;
   }
   range[0] ^= 1U;
-  if (document_check_range(UINT64_C(0x0123456789abcdef), 4096 + 1000, range,
-                           sizeof(range))) {
+  if (document_check_range(
+          (document_range){.stream_id = UINT64_C(0x0123456789abcdef),
+                           .offset = 4096 + 1000,
+                           .length = sizeof(range)},
+          range)) {
     (void)fprintf(stderr, "document corruption was accepted\n");
     return 0;
   }
@@ -281,25 +302,22 @@ static int document_conformance(void) {
   return 1;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-static void write_header(uint8_t *p, const run *r, uint64_t offset,
-                         uint64_t payload, uint32_t index, int last,
-                         uint64_t checksum) {
+static void write_header(uint8_t *p, const run *r, header_fields fields) {
   memset(p, 0, HEADER_BYTES);
   put_u64(p + 0, MAGIC);
   put_u32(p + 8, VERSION);
   put_u32(p + 12, HEADER_BYTES);
   put_u64(p + 16, r->stream_id);
   put_u64(p + 24, r->total);
-  put_u64(p + 32, offset);
-  put_u32(p + 40, (uint32_t)payload);
-  put_u32(p + 44, index);
+  put_u64(p + 32, fields.offset);
+  put_u32(p + 40, (uint32_t)fields.payload);
+  put_u32(p + 44, fields.index);
   put_u32(p + 48, (uint32_t)r->chunk_count);
   p[52] = (uint8_t)r->kind;
   p[53] = 0;
-  p[54] = (uint8_t)(last ? FLAG_LAST : 0);
+  p[54] = (uint8_t)(fields.last ? FLAG_LAST : 0);
   p[55] = 0;
-  put_u64(p + 56, checksum);
+  put_u64(p + 56, fields.checksum);
 }
 
 static int read_header(const uint8_t *p, const run *r, uint64_t *offset,
@@ -344,7 +362,10 @@ static int fill_payload(const run *r, uint8_t *data, uint64_t offset,
                         size_t len) {
   size_t i = 0;
   if (r->kind == KIND_DOCUMENT) {
-    document_fill_range(r->stream_id, offset, data, len);
+    document_fill_range((document_range){.stream_id = r->stream_id,
+                                         .offset = offset,
+                                         .length = len},
+                        data);
     return 1;
   }
   if (r->kind == KIND_ARRAY) {
@@ -369,7 +390,10 @@ static int check_payload(const run *r, const uint8_t *data, uint64_t offset,
                          size_t len) {
   size_t i = 0;
   if (r->kind == KIND_DOCUMENT) {
-    return document_check_range(r->stream_id, offset, data, len);
+    return document_check_range((document_range){.stream_id = r->stream_id,
+                                                 .offset = offset,
+                                                 .length = len},
+                                data);
   }
   if (r->kind == KIND_ARRAY) {
     for (; i + 8 <= len; i += 8) {
@@ -500,8 +524,12 @@ static int producer(run *r) {
       return 1;
     }
     hash = hash_update(hash, slot + HEADER_BYTES, (size_t)payload);
-    write_header(slot, r, offset, payload, (uint32_t)index,
-                 index + 1 == r->chunk_count, hash);
+    write_header(slot, r,
+                 (header_fields){.offset = offset,
+                                 .payload = payload,
+                                 .index = (uint32_t)index,
+                                 .last = index + 1 == r->chunk_count,
+                                 .checksum = hash});
     mpmc_shm_status status =
         mpmc_shm_publish(r->channel, &ticket, HEADER_BYTES + payload);
     if (status != MPMC_SHM_OK) {

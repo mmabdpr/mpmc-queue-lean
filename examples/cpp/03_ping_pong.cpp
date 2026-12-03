@@ -62,6 +62,17 @@ struct wire_message {
   char text[32];
 };
 
+struct message_fields {
+  std::uint32_t kind;
+  std::uint64_t sequence;
+  std::uint64_t sender;
+};
+
+struct exchange_channels {
+  mpmc::shm::channel &to_child;
+  mpmc::shm::channel &to_parent;
+};
+
 static_assert(sizeof(wire_message) <= kSlotSize,
               "one ping/pong message must fit one slot");
 
@@ -82,20 +93,17 @@ mpmc::shm::config make_config() {
   return mpmc::shm::config{kSlots, kSlotSize, mpmc::shm::peers::same_uid};
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-wire_message make_message(std::uint32_t kind, std::uint64_t sequence,
-                          std::uint64_t sender) {
+wire_message make_message(const message_fields &fields) {
   wire_message message{};
   message.magic = kMagic;
-  message.kind = kind;
-  message.sequence = sequence;
-  message.sender = sender;
+  message.kind = fields.kind;
+  message.sequence = fields.sequence;
+  message.sender = fields.sender;
   (void)std::snprintf(message.text, sizeof(message.text), "%s-%llu",
-                      kind == kPing ? "ping" : "pong",
-                      static_cast<unsigned long long>(sequence));
+                      fields.kind == kPing ? "ping" : "pong",
+                      static_cast<unsigned long long>(fields.sequence));
   return message;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 bool send_message(mpmc::shm::channel &channel, const wire_message &message,
                   const char *side) {
@@ -164,19 +172,18 @@ bool validate_message(const wire_message &message, std::uint32_t kind,
   return true;
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 bool parent_exchange(
-    mpmc::shm::channel &to_child,
+    const exchange_channels &channels,
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
-    mpmc::shm::channel &to_parent, pid_t child) {
+    pid_t child) {
   const std::uint64_t self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
-    if (!send_message(to_child, make_message(kPing, sequence, self),
+    if (!send_message(channels.to_child, make_message({kPing, sequence, self}),
                       "parent")) {
       return false;
     }
     wire_message pong{};
-    if (!receive_message(to_parent, pong, "parent")) {
+    if (!receive_message(channels.to_parent, pong, "parent")) {
       return false;
     }
     if (pong.sender != static_cast<std::uint64_t>(child)) {
@@ -194,15 +201,12 @@ bool parent_exchange(
   }
   return true;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-bool child_exchange(mpmc::shm::channel &to_child, mpmc::shm::channel &to_parent,
-                    pid_t parent) {
+bool child_exchange(const exchange_channels &channels, pid_t parent) {
   const std::uint64_t self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
     wire_message ping{};
-    if (!receive_message(to_child, ping, "child")) {
+    if (!receive_message(channels.to_child, ping, "child")) {
       return false;
     }
     if (ping.sender != static_cast<std::uint64_t>(parent)) {
@@ -217,14 +221,13 @@ bool child_exchange(mpmc::shm::channel &to_child, mpmc::shm::channel &to_parent,
     if (!validate_message(ping, kPing, sequence, "child")) {
       return false;
     }
-    if (!send_message(to_parent, make_message(kPong, sequence, self),
+    if (!send_message(channels.to_parent, make_message({kPong, sequence, self}),
                       "child")) {
       return false;
     }
   }
   return true;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 // Removes both channel names even when an exception unwinds the parent.  The
 // child never runs this guard: it exits with _Exit and the parent owns
@@ -284,7 +287,7 @@ int main() try {
         up.reset();
         down.emplace(mpmc::shm::channel::connect(to_child, config));
         up.emplace(mpmc::shm::channel::connect(to_parent, config));
-        result = child_exchange(*down, *up, getppid()) ? 0 : 1;
+        result = child_exchange({*down, *up}, getppid()) ? 0 : 1;
       } catch (const std::exception &e) {
         (void)std::fprintf(stderr, "03_ping_pong: child: %s\n", e.what());
         result = 1;
@@ -294,7 +297,7 @@ int main() try {
       std::_Exit(result);
     }
 
-    if (!parent_exchange(*down, *up, child)) {
+    if (!parent_exchange({*down, *up}, child)) {
       ++failures;
       // Do not leave a peer blocked in receive while this run unwinds.
       (void)kill(child, SIGTERM);

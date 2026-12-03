@@ -119,8 +119,8 @@ struct producer_fill_context {
       std::memset(destination, 0, static_cast<std::size_t>(length));
     }
     const std::uint64_t fill_started = now_ns();
-    ok =
-        fill_payload(geo->kind, stream_id, header->offset, destination, length);
+    ok = fill_payload(geo->kind, {stream_id, header->offset}, destination,
+                      length);
     const std::uint64_t fill_done = now_ns();
     if (config->track == "object") {
       hash = hash_update(hash, destination, length);
@@ -219,7 +219,7 @@ inline bool run_producer_stream(transport &channel, control_region &control,
     }
 
     const std::uint64_t payload_len =
-        chunk_payload(geo.total_bytes, geo.chunk_bytes, sent);
+        chunk_payload({geo.total_bytes, geo.chunk_bytes}, sent);
     frame_header header;
     header.stream_id = stream_id;
     header.total_bytes = geo.total_bytes;
@@ -339,7 +339,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
         return false;
       }
       const std::uint64_t check_started = now_ns();
-      valid = check_payload(geo.kind, stream_id, header.offset,
+      valid = check_payload(geo.kind, {stream_id, header.offset},
                             view.data + kHeaderBytes, header.payload_bytes);
       payload_check_elapsed = now_ns() - check_started;
     } else {
@@ -378,7 +378,7 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
 
     /* One cumulative ack per validated and released chunk. */
     for (;;) {
-      const int ack_rc = channel.send_ack(received + 1, deadline, error);
+      const int ack_rc = channel.send_ack({received + 1, deadline}, error);
       if (ack_rc < 0) {
         return false;
       }

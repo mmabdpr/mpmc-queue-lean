@@ -20,11 +20,18 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* Must match the definition in mixed_abi_inline.c. */
+typedef struct mixed_inline_range {
+  uint64_t base;
+  uint64_t count;
+} mixed_inline_range;
+
+extern int mixed_inline_roundtrip(mpmc_queue *q, mixed_inline_range range);
+
 extern mpmc_queue *mixed_lib_create(uint64_t capacity);
 extern void mixed_lib_destroy(mpmc_queue *q);
 extern bool mixed_lib_push(mpmc_queue *q, uint64_t value);
 extern bool mixed_lib_pop(mpmc_queue *q, uint64_t *value);
-extern int mixed_inline_roundtrip(mpmc_queue *q, uint64_t base, uint64_t count);
 
 int main(void) {
   /* Header-created storage, library operations, library destruction. */
@@ -54,7 +61,8 @@ int main(void) {
     (void)fputs("mixed_abi: library create failed\n", stderr);
     return 4;
   }
-  if (mixed_inline_roundtrip(q, 100, 4) != 0) {
+  if (mixed_inline_roundtrip(
+          q, (mixed_inline_range){.base = 100, .count = 4}) != 0) {
     (void)fputs("mixed_abi: header operation on library handle failed\n",
                 stderr);
     mixed_lib_destroy(q);

@@ -54,7 +54,7 @@ static void receive_text(mpmc_shm *channel, const char *expected) {
 static void test_requeue_order_and_payload(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-requeue", "order");
-  mpmc_shm_config cfg = mpmc_test_config(4, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
@@ -115,7 +115,7 @@ static void test_requeue_wrong_owner_and_retired(void) {
   char other_name[64];
   mpmc_test_name(name, sizeof(name), "shm-requeue", "owner");
   mpmc_test_name(other_name, sizeof(other_name), "shm-requeue", "other");
-  mpmc_shm_config cfg = mpmc_test_config(4, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *other = mpmc_shm_connect(other_name, &cfg, &err);
@@ -164,7 +164,7 @@ static void test_requeue_wrong_owner_and_retired(void) {
 static void test_generation_fenced_remove(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-generation", "remove");
-  mpmc_shm_config cfg = mpmc_test_config(4, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *first = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *peer = mpmc_shm_connect(name, &cfg, &err);
@@ -219,7 +219,7 @@ static void test_generation_fenced_remove(void) {
 static void test_crash_after_requeue(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-requeue", "crash");
-  mpmc_shm_config cfg = mpmc_test_config(4, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   CHECK(parent != NULL);
@@ -291,7 +291,7 @@ static uint64_t count_free_slots(mpmc_shm *channel, uint64_t limit) {
 static void test_requeue_accepted_failures(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-requeue", "exhausted");
-  mpmc_shm_config cfg = mpmc_test_config(4, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);

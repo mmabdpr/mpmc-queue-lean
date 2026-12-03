@@ -243,8 +243,8 @@ inline bool document_selftest(std::string &error) {
     std::memset(slice, 0xa5, sizeof(slice));
     const std::uint8_t *data = nullptr;
     if (test.use_global_offset) {
-      document_fill_range(test.stream_id, test.global_offset, slice,
-                          test.length);
+      document_fill_range({test.stream_id, test.global_offset, test.length},
+                          slice);
       data = slice;
     } else {
       document_fill(test.stream_id, test.record_index, record);
@@ -284,24 +284,27 @@ inline bool document_selftest(std::string &error) {
   /* The range validator must reject a byte on either side of a document
    * boundary in the high-offset slice. */
   std::uint8_t a[5000];
-  document_fill_range(UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), a,
-                      5000);
-  if (!expect(document_check_range(UINT64_C(0x0123456789abcdef),
-                                   UINT64_C(4294996091), a, 5000),
-              "high-offset document check", error)) {
+  document_fill_range(
+      {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000}, a);
+  if (!expect(
+          document_check_range(
+              {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000}, a),
+          "high-offset document check", error)) {
     return false;
   }
   a[3972] ^= 1U;
-  if (!expect(!document_check_range(UINT64_C(0x0123456789abcdef),
-                                    UINT64_C(4294996091), a, 5000),
-              "corruption before boundary accepted", error)) {
+  if (!expect(
+          !document_check_range(
+              {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000}, a),
+          "corruption before boundary accepted", error)) {
     return false;
   }
   a[3972] ^= 1U;
   a[3973] ^= 1U;
-  if (!expect(!document_check_range(UINT64_C(0x0123456789abcdef),
-                                    UINT64_C(4294996091), a, 5000),
-              "corruption after boundary accepted", error)) {
+  if (!expect(
+          !document_check_range(
+              {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000}, a),
+          "corruption after boundary accepted", error)) {
     return false;
   }
 
@@ -317,8 +320,8 @@ inline bool document_selftest(std::string &error) {
 
   /* The range helper must agree with a full-record slice at every boundary. */
   std::uint8_t b[5000];
-  document_fill_range(UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), a,
-                      5000);
+  document_fill_range(
+      {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000}, a);
   document_fill(UINT64_C(0x0123456789abcdef), 1048583, record);
   std::memcpy(b, record + 123, 3973);
   document_fill(UINT64_C(0x0123456789abcdef), 1048584, record);
@@ -329,27 +332,27 @@ inline bool document_selftest(std::string &error) {
 
 inline bool payload_selftest(std::string &error) {
   std::uint8_t array[64];
-  if (!expect(fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
+  if (!expect(fill_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0}, array,
                            sizeof(array)),
               "array fill", error)) {
     return false;
   }
   if (!expect_equal(get_u64(array), UINT64_C(0x0123456789abcdef),
                     "array first value", error) ||
-      !expect(check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
-                            sizeof(array)),
+      !expect(check_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
+                            array, sizeof(array)),
               "array check", error) ||
-      !expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
-                             60),
+      !expect(!check_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
+                             array, 60),
               "array misaligned check accepted", error) ||
-      !expect(
-          !fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array, 60),
-          "array misaligned fill accepted", error)) {
+      !expect(!fill_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
+                            array, 60),
+              "array misaligned fill accepted", error)) {
     return false;
   }
   array[0] ^= 1U;
-  if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef), 0, array,
-                             sizeof(array)),
+  if (!expect(!check_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
+                             array, sizeof(array)),
               "array corruption accepted", error)) {
     return false;
   }
@@ -358,19 +361,22 @@ inline bool payload_selftest(std::string &error) {
     for (const std::uint64_t length :
          {UINT64_C(32), UINT64_C(40), UINT64_C(48), UINT64_C(56)}) {
       std::uint8_t tail[64];
-      if (!expect(fill_payload(kKindArray, UINT64_C(0x0123456789abcdef), offset,
-                               tail, length),
+      if (!expect(fill_payload(kKindArray,
+                               {UINT64_C(0x0123456789abcdef), offset}, tail,
+                               length),
                   "array offset fill", error) ||
-          !expect(check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
-                                offset, tail, length),
+          !expect(check_payload(kKindArray,
+                                {UINT64_C(0x0123456789abcdef), offset}, tail,
+                                length),
                   "array offset check", error)) {
         return false;
       }
       for (const std::uint64_t position :
            {UINT64_C(0), (length / 2) & ~UINT64_C(7), length - 8}) {
         tail[position] ^= 1U;
-        if (!expect(!check_payload(kKindArray, UINT64_C(0x0123456789abcdef),
-                                   offset, tail, length),
+        if (!expect(!check_payload(kKindArray,
+                                   {UINT64_C(0x0123456789abcdef), offset}, tail,
+                                   length),
                     "array offset corruption accepted", error)) {
           return false;
         }
@@ -380,10 +386,10 @@ inline bool payload_selftest(std::string &error) {
   }
 
   std::uint8_t records[64];
-  if (!expect(fill_payload(kKindRecords, UINT64_C(0x0123456789abcdef), 0,
+  if (!expect(fill_payload(kKindRecords, {UINT64_C(0x0123456789abcdef), 0},
                            records, sizeof(records)),
               "records fill", error) ||
-      !expect(check_payload(kKindRecords, UINT64_C(0x0123456789abcdef), 0,
+      !expect(check_payload(kKindRecords, {UINT64_C(0x0123456789abcdef), 0},
                             records, sizeof(records)),
               "records check", error)) {
     return false;
@@ -393,7 +399,7 @@ inline bool payload_selftest(std::string &error) {
                     "records tag", error)) {
     return false;
   }
-  if (!expect(!check_payload(kKindRecords, UINT64_C(0x0123456789abcdef), 0,
+  if (!expect(!check_payload(kKindRecords, {UINT64_C(0x0123456789abcdef), 0},
                              records, 60),
               "records misaligned check accepted", error)) {
     return false;
@@ -437,8 +443,8 @@ struct test_socket_pair {
 };
 
 inline bool write_text(int fd, const std::string &text, std::string &error) {
-  return write_all(fd, text.data(), text.size(),
-                   now_ns() + UINT64_C(2000000000), error);
+  return write_all(
+      {fd, text.data(), text.size(), now_ns() + UINT64_C(2000000000)}, error);
 }
 
 inline bool socket_available_selftest(std::string &error) {
@@ -554,7 +560,7 @@ inline bool socket_timeout_selftest(std::string &error) {
   const std::uint64_t started = now_ns();
   std::string line;
   const int line_result =
-      reader.read_line(line, 64, now_ns() + UINT64_C(20000000), error);
+      reader.read_line(line, {64, now_ns() + UINT64_C(20000000)}, error);
   std::uint8_t byte = 0;
   const int exact_result =
       reader.read_exact(&byte, 1, now_ns() + UINT64_C(20000000), error);
@@ -888,19 +894,19 @@ inline bool socket_selftest(std::string &error) {
   const std::string wire =
       ":123\r\n$8\r\nabcdefgh\r\nMSG subj 1 8\r\nABCDEFGH\r\n";
   const std::uint64_t deadline = now_ns() + UINT64_C(2000000000);
-  if (!write_all(fds[1], wire.data(), wire.size(), deadline, error)) {
+  if (!write_all({fds[1], wire.data(), wire.size(), deadline}, error)) {
     ::close(fds[0]);
     ::close(fds[1]);
     return false;
   }
   std::string line;
-  if (reader.read_line(line, 4096, deadline, error) != 1 || line != ":123") {
+  if (reader.read_line(line, {4096, deadline}, error) != 1 || line != ":123") {
     error = "socket_reader integer line mismatch";
     ::close(fds[0]);
     ::close(fds[1]);
     return false;
   }
-  if (reader.read_line(line, 4096, deadline, error) != 1 || line != "$8") {
+  if (reader.read_line(line, {4096, deadline}, error) != 1 || line != "$8") {
     error = "socket_reader bulk header mismatch";
     ::close(fds[0]);
     ::close(fds[1]);
@@ -922,7 +928,7 @@ inline bool socket_selftest(std::string &error) {
     ::close(fds[1]);
     return false;
   }
-  if (reader.read_line(line, 4096, deadline, error) != 1 ||
+  if (reader.read_line(line, {4096, deadline}, error) != 1 ||
       line != "MSG subj 1 8") {
     error = "socket_reader NATS line mismatch";
     ::close(fds[0]);

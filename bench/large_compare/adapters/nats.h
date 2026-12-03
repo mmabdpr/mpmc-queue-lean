@@ -70,10 +70,14 @@ inline bool find_key(const std::string &json, const char *key,
   }
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
+struct json_u64_target {
+  std::uint64_t &value;
+  bool &found;
+};
+
 inline bool find_json_u64(const std::string &json, const char *key,
-                          std::uint64_t &value, bool &found) {
-  found = false;
+                          json_u64_target target) {
+  target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
     return true;
@@ -104,11 +108,10 @@ inline bool find_json_u64(const std::string &json, const char *key,
       *end != '\r') {
     return false;
   }
-  value = parsed;
-  found = true;
+  target.value = parsed;
+  target.found = true;
   return true;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 inline bool find_json_string(const std::string &json, const char *key,
                              std::string &value, bool &found) {
@@ -168,10 +171,14 @@ inline bool find_json_string(const std::string &json, const char *key,
   return false;
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
+struct json_bool_target {
+  bool &value;
+  bool &found;
+};
+
 inline bool find_json_bool(const std::string &json, const char *key,
-                           bool &value, bool &found) {
-  found = false;
+                           json_bool_target target) {
+  target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
     return true;
@@ -189,18 +196,17 @@ inline bool find_json_bool(const std::string &json, const char *key,
     ++position;
   }
   if (json.compare(position, 4, "true") == 0) {
-    value = true;
-    found = true;
+    target.value = true;
+    target.found = true;
     return true;
   }
   if (json.compare(position, 5, "false") == 0) {
-    value = false;
-    found = true;
+    target.value = false;
+    target.found = true;
     return true;
   }
   return false;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 /* Parse an INFO line into optional fields. Missing fields stay unset. */
 inline bool parse_info_line(const std::string &line, info_fields &out,
@@ -210,20 +216,20 @@ inline bool parse_info_line(const std::string &line, info_fields &out,
     return false;
   }
   const std::string json = line.substr(5);
-  if (!find_json_u64(json, "max_payload", out.max_payload,
-                     out.has_max_payload) ||
-      !find_json_u64(json, "max_pending", out.max_pending,
-                     out.has_max_pending) ||
-      !find_json_u64(json, "max_control_line", out.max_control_line,
-                     out.has_max_control_line) ||
+  if (!find_json_u64(json, "max_payload",
+                     {out.max_payload, out.has_max_payload}) ||
+      !find_json_u64(json, "max_pending",
+                     {out.max_pending, out.has_max_pending}) ||
+      !find_json_u64(json, "max_control_line",
+                     {out.max_control_line, out.has_max_control_line}) ||
       !find_json_string(json, "version", out.version, out.has_version) ||
       !find_json_string(json, "server_id", out.server_id, out.has_server_id) ||
       !find_json_string(json, "server_name", out.server_name,
                         out.has_server_name) ||
-      !find_json_bool(json, "auth_required", out.auth_required,
-                      out.has_auth_required) ||
-      !find_json_bool(json, "tls_required", out.tls_required,
-                      out.has_tls_required)) {
+      !find_json_bool(json, "auth_required",
+                      {out.auth_required, out.has_auth_required}) ||
+      !find_json_bool(json, "tls_required",
+                      {out.tls_required, out.has_tls_required})) {
     error = "malformed NATS INFO";
     return false;
   }
@@ -302,7 +308,7 @@ inline int poll_ack(fd_guard &fd, socket_reader &reader,
         return result;
       }
       if (line == "PING") {
-        if (!write_all(fd.get(), "PONG\r\n", 6, deadline_ns, error)) {
+        if (!write_all({fd.get(), "PONG\r\n", 6, deadline_ns}, error)) {
           return -1;
         }
         continue;
@@ -383,8 +389,9 @@ public:
     }
     const std::string subscribe = "SUB " + opts_.ack_subject + " 1\r\n";
     return check_control_line(subscribe, error) &&
-           write_all(ack_.get(), subscribe.data(), subscribe.size(),
-                     now_ns() + deadline_ns(), error) &&
+           write_all({ack_.get(), subscribe.data(), subscribe.size(),
+                      now_ns() + deadline_ns()},
+                     error) &&
            wait_pong(ack_, ack_reader_, now_ns() + deadline_ns(), error);
   }
 
@@ -394,8 +401,9 @@ public:
     }
     const std::string subscribe = "SUB " + opts_.subject + " 1\r\n";
     if (!check_control_line(subscribe, error) ||
-        !write_all(data_.get(), subscribe.data(), subscribe.size(),
-                   now_ns() + deadline_ns(), error) ||
+        !write_all({data_.get(), subscribe.data(), subscribe.size(),
+                    now_ns() + deadline_ns()},
+                   error) ||
         !wait_pong(data_, data_reader_, now_ns() + deadline_ns(), error)) {
       return false;
     }
@@ -436,7 +444,7 @@ public:
     vectors[1].iov_len = static_cast<std::size_t>(framed);
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all(data_.get(), vectors, 3, deadline_ns, error)) {
+    if (!writev_all({data_.get(), vectors, 3, deadline_ns}, error)) {
       set_terminal("NATS PUB write failed");
       return -1;
     }
@@ -459,12 +467,12 @@ public:
     for (;;) {
       std::string line;
       const int result =
-          data_reader_.read_line(line, 65536, deadline_ns, error);
+          data_reader_.read_line(line, {65536, deadline_ns}, error);
       if (result != 1) {
         return result;
       }
       if (line == "PING") {
-        if (!write_all(data_.get(), "PONG\r\n", 6, deadline_ns, error)) {
+        if (!write_all({data_.get(), "PONG\r\n", 6, deadline_ns}, error)) {
           set_terminal(error);
           return -1;
         }
@@ -529,9 +537,9 @@ public:
     return 1;
   }
 
-  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-  int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  int send_ack(const ack_send &request, std::string &error) override {
+    const std::uint64_t bytes = request.bytes;
+    const std::uint64_t deadline_ns = request.deadline_ns;
     if (!check_terminal(error)) {
       return -1;
     }
@@ -554,7 +562,7 @@ public:
     vectors[1].iov_len = sizeof(count);
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all(ack_.get(), vectors, 3, deadline_ns, error)) {
+    if (!writev_all({ack_.get(), vectors, 3, deadline_ns}, error)) {
       set_terminal("NATS ack PUB write failed");
       return -1;
     }
@@ -701,7 +709,7 @@ private:
   bool read_info(socket_reader &reader, std::uint64_t deadline,
                  bool require_payload, std::string &error) {
     std::string line;
-    if (reader.read_line(line, 65536, deadline, error) != 1) {
+    if (reader.read_line(line, {65536, deadline}, error) != 1) {
       return false;
     }
     nats_detail::info_fields fields;
@@ -806,8 +814,8 @@ private:
     }
     ack_.reset(ack_fd);
 
-    tune_socket_buffers(data_.get(), 4U << 20U, 4U << 20U, data_tuning_);
-    tune_socket_buffers(ack_.get(), 1U << 20U, 1U << 20U, ack_tuning_);
+    tune_socket_buffers({data_.get(), 4U << 20U, 4U << 20U}, data_tuning_);
+    tune_socket_buffers({ack_.get(), 1U << 20U, 1U << 20U}, ack_tuning_);
     buffer_error_ = data_tuning_.error;
     if (!ack_tuning_.error.empty()) {
       if (!buffer_error_.empty()) {
@@ -834,20 +842,20 @@ private:
         "CONNECT {\"verbose\":false,\"pedantic\":false,\"name\":"
         "\"large_compare\",\"lang\":\"c\",\"version\":\"1\"}\r\n";
     return check_control_line(connect, error) &&
-           write_all(data_.get(), connect.data(), connect.size(), deadline,
+           write_all({data_.get(), connect.data(), connect.size(), deadline},
                      error) &&
-           write_all(ack_.get(), connect.data(), connect.size(), deadline,
+           write_all({ack_.get(), connect.data(), connect.size(), deadline},
                      error);
   }
 
   bool wait_pong(fd_guard &fd, socket_reader &reader, std::uint64_t deadline,
                  std::string &error) {
-    if (!write_all(fd.get(), "PING\r\n", 6, deadline, error)) {
+    if (!write_all({fd.get(), "PING\r\n", 6, deadline}, error)) {
       return false;
     }
     for (;;) {
       std::string line;
-      const int result = reader.read_line(line, 65536, deadline, error);
+      const int result = reader.read_line(line, {65536, deadline}, error);
       if (result != 1) {
         return false;
       }
@@ -855,7 +863,7 @@ private:
         return true;
       }
       if (line == "PING") {
-        if (!write_all(fd.get(), "PONG\r\n", 6, deadline, error)) {
+        if (!write_all({fd.get(), "PONG\r\n", 6, deadline}, error)) {
           return false;
         }
         continue;
@@ -890,7 +898,7 @@ private:
         return false;
       }
       if (line == "PING") {
-        if (!write_all(fd.get(), "PONG\r\n", 6, deadline, error)) {
+        if (!write_all({fd.get(), "PONG\r\n", 6, deadline}, error)) {
           return false;
         }
         continue;

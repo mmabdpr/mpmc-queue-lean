@@ -118,6 +118,11 @@ struct message_header {
   std::uint32_t tag;
 };
 
+struct message_identity {
+  std::uint32_t producer;
+  std::uint64_t sequence;
+};
+
 /*
  * One deterministic pattern per payload size, generated once per process.
  * Filling and checking then reduce to memcpy/memcmp, so the benchmark
@@ -141,12 +146,11 @@ inline const std::vector<std::uint8_t> &pattern_for(std::uint64_t len) {
   return cached;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline void fill_header(std::uint8_t *destination, std::uint32_t producer,
-                        std::uint64_t sequence) {
+inline void fill_header(std::uint8_t *destination,
+                        const message_identity &identity) {
   message_header header;
-  header.sequence = sequence;
-  header.producer = producer;
+  header.sequence = identity.sequence;
+  header.producer = identity.producer;
   header.tag = kPayloadTag;
   std::memcpy(destination, &header, sizeof(header));
 }
@@ -155,13 +159,12 @@ inline void fill_header(std::uint8_t *destination, std::uint32_t producer,
  * Fill exactly `len` bytes.  The header carries the producer and sequence;
  * the body is the shared pattern.  `len` must be at least the header size.
  */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline void fill_message(std::uint8_t *destination, std::uint64_t len,
-                         std::uint32_t producer, std::uint64_t sequence) {
+                         const message_identity &identity) {
   if (len < sizeof(message_header)) {
     return;
   }
-  fill_header(destination, producer, sequence);
+  fill_header(destination, identity);
   const auto &pattern = pattern_for(len);
   if (!pattern.empty()) {
     std::memcpy(destination + sizeof(message_header), pattern.data(),
@@ -175,17 +178,15 @@ inline void fill_message(std::uint8_t *destination, std::uint64_t len,
  * Returns false on the first mismatch.  A trailing partial word is not used
  * by the benchmark (all payloads are multiples of 8).
  */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool verify_message(const std::uint8_t *source, std::uint64_t len,
-                           std::uint32_t expected_producer,
-                           std::uint64_t expected_sequence) {
+                           const message_identity &expected) {
   if (len < sizeof(message_header)) {
     return false;
   }
   message_header header;
   std::memcpy(&header, source, sizeof(header));
-  if (header.tag != kPayloadTag || header.producer != expected_producer ||
-      header.sequence != expected_sequence) {
+  if (header.tag != kPayloadTag || header.producer != expected.producer ||
+      header.sequence != expected.sequence) {
     return false;
   }
   const auto &pattern = pattern_for(len);

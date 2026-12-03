@@ -43,33 +43,43 @@ typedef struct size_case {
   uint64_t count;
 } size_case;
 
+typedef struct payload_request {
+  uint64_t len;
+  uint64_t sequence;
+} payload_request;
+
+typedef struct consume_spec {
+  uint64_t count;
+  int ready_fd;
+} consume_spec;
+
+typedef struct produce_spec {
+  uint64_t slot_size;
+  uint64_t count;
+} produce_spec;
+
 static uint8_t pattern_byte(uint64_t sequence, uint64_t offset) {
   return (uint8_t)((sequence * UINT64_C(131)) ^ (offset * UINT64_C(17)) ^
                    (offset >> 8U));
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
-static void fill_payload(uint8_t *bytes, uint64_t len, uint64_t sequence) {
-  for (uint64_t i = 0; i < len; ++i) {
-    bytes[i] = pattern_byte(sequence, i);
+static void fill_payload(uint8_t *bytes, payload_request request) {
+  for (uint64_t i = 0; i < request.len; ++i) {
+    bytes[i] = pattern_byte(request.sequence, i);
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
-static int check_payload(const uint8_t *bytes, uint64_t len,
-                         uint64_t sequence) {
-  for (uint64_t i = 0; i < len; ++i) {
-    if (bytes[i] != pattern_byte(sequence, i)) {
+static int check_payload(const uint8_t *bytes, payload_request request) {
+  for (uint64_t i = 0; i < request.len; ++i) {
+    if (bytes[i] != pattern_byte(request.sequence, i)) {
       return 0;
     }
   }
   return 1;
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static int child_consume(mpmc_shm *inherited, const char *name,
-                         const mpmc_shm_config *cfg, uint64_t count,
-                         int ready_fd) {
+                         const mpmc_shm_config *cfg, consume_spec spec) {
   mpmc_shm_close(inherited);
 
   mpmc_shm_status err = MPMC_SHM_OK;
@@ -80,13 +90,13 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     return 1;
   }
   uint8_t ready = 1;
-  if (write(ready_fd, &ready, 1) != 1) {
+  if (write(spec.ready_fd, &ready, 1) != 1) {
     mpmc_shm_close(ch);
     return 1;
   }
-  close(ready_fd);
+  close(spec.ready_fd);
 
-  for (uint64_t i = 0; i < count; ++i) {
+  for (uint64_t i = 0; i < spec.count; ++i) {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
     unsigned long spins = 0;
@@ -109,7 +119,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
       sched_yield();
     }
     if (msg.len != cfg->slot_size ||
-        !check_payload(msg.data, cfg->slot_size, i)) {
+        !check_payload(msg.data, (payload_request){cfg->slot_size, i})) {
       (void)fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
       mpmc_shm_close(ch);
       return 1;
@@ -133,15 +143,12 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_close(ch);
   return 0;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
-static int parent_produce(mpmc_shm *ch, uint8_t *buffer, uint64_t slot_size,
-                          uint64_t count) {
-  for (uint64_t i = 0; i < count; ++i) {
-    fill_payload(buffer, slot_size, i);
+static int parent_produce(mpmc_shm *ch, uint8_t *buffer, produce_spec spec) {
+  for (uint64_t i = 0; i < spec.count; ++i) {
+    fill_payload(buffer, (payload_request){spec.slot_size, i});
     for (;;) {
-      mpmc_shm_status status = mpmc_shm_send(ch, buffer, slot_size);
+      mpmc_shm_status status = mpmc_shm_send(ch, buffer, spec.slot_size);
       if (status == MPMC_SHM_OK) {
         break;
       }
@@ -160,7 +167,8 @@ static void run_case(const size_case *test) {
   char name[96];
   (void)snprintf(name, sizeof(name), "shm-sizes-%ld-%" PRIu64, (long)getpid(),
                  test->slot_size);
-  mpmc_shm_config cfg = mpmc_test_config(16, test->slot_size);
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){16, test->slot_size});
   mpmc_shm_status err = MPMC_SHM_OK;
 
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
@@ -199,7 +207,8 @@ static void run_case(const size_case *test) {
   }
   if (pid == 0) {
     close(ready_pipe[0]);
-    int rc = child_consume(parent, name, &cfg, test->count, ready_pipe[1]);
+    int rc = child_consume(parent, name, &cfg,
+                           (consume_spec){test->count, ready_pipe[1]});
     _exit(rc);
   }
 
@@ -211,7 +220,8 @@ static void run_case(const size_case *test) {
   CHECK(got == 1 && ready == 1);
 
   if (got == 1 && ready == 1) {
-    CHECK(parent_produce(parent, buffer, test->slot_size, test->count) == 0);
+    CHECK(parent_produce(parent, buffer,
+                         (produce_spec){test->slot_size, test->count}) == 0);
   }
 
   int child_status = 0;

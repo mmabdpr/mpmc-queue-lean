@@ -28,6 +28,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -348,20 +349,24 @@ inline std::string row_json(const row &value) {
   return out.str();
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
-                           std::uint64_t window, std::string &error) {
-  (void)window;
+struct mpmc_sizing {
+  std::uint64_t slots;
+  std::uint64_t window;
+};
+
+inline bool preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
+                           std::string &error) {
+  (void)sizing.window;
   /* The library adds alignment, queue metadata, and guards. Page-align each
    * slot and reserve one metadata page per slot plus a fixed headroom. */
   const std::uint64_t slot =
       (geo.chunk_bytes + kHeaderBytes + 4095) & ~UINT64_C(4095);
-  if (slots == 0 || slot > UINT64_MAX / slots) {
+  if (sizing.slots == 0 || slot > UINT64_MAX / sizing.slots) {
     error = "invalid mpmc slot geometry";
     return false;
   }
-  const std::uint64_t data_bytes = slots * slot;
-  const std::uint64_t metadata = slots * 4096;
+  const std::uint64_t data_bytes = sizing.slots * slot;
+  const std::uint64_t metadata = sizing.slots * 4096;
   const std::uint64_t ack_bytes = UINT64_C(64) * 8;
   if (data_bytes > UINT64_MAX - metadata - ack_bytes - (UINT64_C(16) << 20U)) {
     error = "mpmc mapping size overflow";
@@ -388,8 +393,6 @@ inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
       return false;
     }
   }
-#else
-  (void)window;
 #endif
   return true;
 }
@@ -749,7 +752,8 @@ inline bool run_once(const run_config &config, const geometry &geo,
 
   /* Cheap capacity preflight before any artifact or benchmark endpoint exists:
    * a failed preflight must not leave sidecar files behind. */
-  if (config.adapter == "mpmc" && !preflight_mpmc(geo, slots, window, error)) {
+  if (config.adapter == "mpmc" &&
+      !preflight_mpmc(geo, {slots, window}, error)) {
     out.error = error;
     (void)state.finish(out.cleanup_error);
     return false;
@@ -1107,11 +1111,11 @@ inline bool run_once(const run_config &config, const geometry &geo,
   return true;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline bool write_jsonl(const std::string &path, const std::string &line,
+inline bool write_jsonl(const std::string &path, std::string_view line,
                         std::string &error) {
   if (path.empty()) {
-    if (std::fputs(line.c_str(), stdout) < 0 || std::fflush(stdout) != 0) {
+    if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() ||
+        std::fflush(stdout) != 0) {
       error = "could not write result to stdout";
       return false;
     }

@@ -178,11 +178,7 @@ int main(int argc, char **argv) {
   printf("%" PRIu64 "P/%" PRIu64 "C cap %" PRIu64 ": %" PRIu64
          " values in %.3f s, %.1f M transfers/s, %.2f ns/transfer\n",
          producers, consumers, capacity, total, seconds,
-         (double)total / seconds / 1e6,
-         /* Throughput divides by measured time; the taint model follows the
-          * argv-derived count into the arithmetic. */
-         // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedDiv)
-         seconds * 1e9 / (double)total);
+         (double)total / seconds / 1e6, seconds * 1e9 / (double)total);
 
   free((void *)threads);
   free(args);

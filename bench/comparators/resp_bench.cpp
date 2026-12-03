@@ -903,10 +903,13 @@ int worker_producer(const options &opts) {
     for (u64 i = 0; i < batch; ++i) {
       if (opts.payload >= sizeof(mpmc_bench::message_header)) {
         if (opts.verify == "full") {
-          mpmc_bench::fill_message(payload.data(), opts.payload, opts.index,
-                                   sent + i);
+          mpmc_bench::fill_message(
+              payload.data(), opts.payload,
+              {static_cast<std::uint32_t>(opts.index), sent + i});
         } else {
-          mpmc_bench::fill_header(payload.data(), opts.index, sent + i);
+          mpmc_bench::fill_header(
+              payload.data(),
+              {static_cast<std::uint32_t>(opts.index), sent + i});
         }
       }
       append_lpush(&out, opts.list,
@@ -1006,7 +1009,7 @@ int worker_consumer(const options &opts) {
       if (ok && opts.verify == "full") {
         ok = mpmc_bench::verify_message(
             reinterpret_cast<const std::uint8_t *>(message.data()),
-            message.size(), header.producer, header.sequence);
+            message.size(), {header.producer, header.sequence});
       }
       if (!ok || header.producer >= opts.producers ||
           header.sequence >= opts.per_producer) {
@@ -1528,11 +1531,15 @@ run_result run_once(const std::string &self, const options &opts,
   return result;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-options parse(int argc, char **argv, bool *orchestrator, bool *help) {
+struct parse_outputs {
+  bool *orchestrator;
+  bool *help;
+};
+
+options parse(int argc, char **argv, parse_outputs outputs) {
   options opts;
-  *orchestrator = true;
-  *help = false;
+  *outputs.orchestrator = true;
+  *outputs.help = false;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
     std::string value;
@@ -1561,7 +1568,7 @@ options parse(int argc, char **argv, bool *orchestrator, bool *help) {
     };
     if (argument == "--worker") {
       opts.worker = value;
-      *orchestrator = false;
+      *outputs.orchestrator = false;
     } else if (argument == "--role") {
       opts.worker = value;
     } else if (argument == "--socket") {
@@ -1610,7 +1617,7 @@ options parse(int argc, char **argv, bool *orchestrator, bool *help) {
                   "[--consumers N] [--payload N] [--count N] [--reps N] "
                   "[--warmup N] [--window N] [--batch N] [--json FILE]\n");
       /* Help is terminal: `main` returns before starting a benchmark. */
-      *help = true;
+      *outputs.help = true;
       return opts;
     } else {
       die("unknown argument %s", argument.c_str());
@@ -1796,7 +1803,7 @@ int main(int argc, char **argv) try {
   }
   bool orchestrator = true;
   bool help = false;
-  options opts = parse(argc, argv, &orchestrator, &help);
+  options opts = parse(argc, argv, {&orchestrator, &help});
   if (help) {
     return 0;
   }

@@ -120,41 +120,47 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
   }
 }
 
+struct document_range {
+  std::uint64_t stream_id;
+  std::uint64_t offset;
+  std::uint64_t length;
+};
+
 /*
- * Fill `len` bytes at a global object offset. A chunk may start or end in the
- * middle of a document; one document of scratch covers the boundary.
+ * Fill `range.length` bytes at `range.offset`. A chunk may start or end in
+ * the middle of a document; one document of scratch covers the boundary.
  */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
-                                std::uint8_t *out, std::uint64_t len) {
+inline void document_fill_range(const document_range &range,
+                                std::uint8_t *out) {
   std::uint8_t scratch[kDocumentBytes];
   std::uint64_t done = 0;
-  while (done < len) {
-    const std::uint64_t global = offset + done;
+  while (done < range.length) {
+    const std::uint64_t global = range.offset + done;
     const std::uint64_t record_index = global / kDocumentBytes;
     const std::uint64_t within = global % kDocumentBytes;
-    const std::uint64_t take = std::min(len - done, kDocumentBytes - within);
+    const std::uint64_t take =
+        std::min(range.length - done, kDocumentBytes - within);
     if (within == 0 && take == kDocumentBytes) {
-      document_fill(stream_id, record_index, out + done);
+      document_fill(range.stream_id, record_index, out + done);
     } else {
-      document_fill(stream_id, record_index, scratch);
+      document_fill(range.stream_id, record_index, scratch);
       std::memcpy(out + done, scratch + within, static_cast<std::size_t>(take));
     }
     done += take;
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
-                                 const std::uint8_t *data, std::uint64_t len) {
+inline bool document_check_range(const document_range &range,
+                                 const std::uint8_t *data) {
   std::uint8_t scratch[kDocumentBytes];
   std::uint64_t done = 0;
-  while (done < len) {
-    const std::uint64_t global = offset + done;
+  while (done < range.length) {
+    const std::uint64_t global = range.offset + done;
     const std::uint64_t record_index = global / kDocumentBytes;
     const std::uint64_t within = global % kDocumentBytes;
-    const std::uint64_t take = std::min(len - done, kDocumentBytes - within);
-    document_fill(stream_id, record_index, scratch);
+    const std::uint64_t take =
+        std::min(range.length - done, kDocumentBytes - within);
+    document_fill(range.stream_id, record_index, scratch);
     if (within == 0 && take == kDocumentBytes) {
       if (std::memcmp(scratch, data + done, kDocumentBytes) != 0) {
         return false;

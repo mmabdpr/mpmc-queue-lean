@@ -96,32 +96,42 @@ struct oracle_state {
   uint64_t *values;
 };
 
+typedef struct push_operation {
+  uint64_t capacity;
+  uint64_t limit;
+  uint64_t value;
+} push_operation;
+
+typedef struct kernel_observation {
+  mpmc_kernel_status status;
+  uint64_t value;
+  uint64_t sequence;
+} kernel_observation;
+
 /* Compare one observed push result with the model.  Returns NULL after
  * advancing the oracle; otherwise returns an error text and leaves W, R,
  * and values untouched, so the caller can stop at the first divergence. */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
-static const char *oracle_push(struct oracle_state *state, uint64_t capacity,
-                               uint64_t limit, uint64_t value,
-                               mpmc_kernel_status observed,
-                               uint64_t observed_seq) {
+static const char *oracle_push(struct oracle_state *state,
+                               push_operation operation,
+                               kernel_observation observed) {
   mpmc_kernel_status expected;
   uint64_t expected_seq = 0;
-  if (state->w >= limit) {
+  if (state->w >= operation.limit) {
     expected = MPMC_KERNEL_EXHAUSTED;
-  } else if (state->w - state->r >= capacity) {
+  } else if (state->w - state->r >= operation.capacity) {
     expected = MPMC_KERNEL_FULL;
   } else {
     expected = MPMC_KERNEL_OK;
     expected_seq = state->w;
   }
-  if (observed != expected) {
+  if (observed.status != expected) {
     return "push status mismatch";
   }
   if (expected == MPMC_KERNEL_OK) {
-    if (observed_seq != expected_seq) {
+    if (observed.sequence != expected_seq) {
       return "push sequence mismatch";
     }
-    state->values[state->w] = value;
+    state->values[state->w] = operation.value;
     ++state->w;
   }
   return NULL;
@@ -129,10 +139,8 @@ static const char *oracle_push(struct oracle_state *state, uint64_t capacity,
 
 /* Compare one observed pop result with the model.  Same hard-stop contract
  * as `oracle_push`. */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
-                              mpmc_kernel_status observed,
-                              uint64_t observed_value, uint64_t observed_seq) {
+                              kernel_observation observed) {
   mpmc_kernel_status expected;
   uint64_t expected_seq = 0;
   uint64_t expected_value = 0;
@@ -145,14 +153,14 @@ static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
     expected_seq = state->r;
     expected_value = state->values[state->r];
   }
-  if (observed != expected) {
+  if (observed.status != expected) {
     return "pop status mismatch";
   }
   if (expected == MPMC_KERNEL_OK) {
-    if (observed_seq != expected_seq) {
+    if (observed.sequence != expected_seq) {
       return "pop sequence mismatch";
     }
-    if (observed_value != expected_value) {
+    if (observed.value != expected_value) {
       return "pop value mismatch";
     }
     ++state->r;
@@ -168,39 +176,47 @@ static void run_oracle_selftest(void) {
   struct oracle_state state = {0, 0, values};
 
   /* capacity 2, limit 10: the model expects OK, so FULL must be rejected. */
-  CHECK(oracle_push(&state, 2, 10, 7, MPMC_KERNEL_FULL, 0) != NULL);
+  CHECK(oracle_push(&state, (push_operation){2, 10, 7},
+                    (kernel_observation){MPMC_KERNEL_FULL, 0, 0}) != NULL);
   CHECK(state.w == 0);
   CHECK(state.r == 0);
   CHECK(values[0] == 0);
 
   /* A matching OK advances the oracle. */
-  CHECK(oracle_push(&state, 2, 10, 7, MPMC_KERNEL_OK, 0) == NULL);
+  CHECK(oracle_push(&state, (push_operation){2, 10, 7},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 0}) == NULL);
   CHECK(state.w == 1);
   CHECK(values[0] == 7);
 
   /* A wrong sequence must not write the value or advance W. */
-  CHECK(oracle_push(&state, 2, 10, 9, MPMC_KERNEL_OK, 2) != NULL);
+  CHECK(oracle_push(&state, (push_operation){2, 10, 9},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 2}) != NULL);
   CHECK(state.w == 1);
   CHECK(values[1] == 0);
 
   /* A pop status mismatch must not advance R. */
-  CHECK(oracle_pop(&state, 10, MPMC_KERNEL_EMPTY, 0, 0) != NULL);
+  CHECK(oracle_pop(&state, 10, (kernel_observation){MPMC_KERNEL_EMPTY, 0, 0}) !=
+        NULL);
   CHECK(state.r == 0);
 
   /* A wrong popped value must not advance R. */
-  CHECK(oracle_pop(&state, 10, MPMC_KERNEL_OK, 9, 0) != NULL);
+  CHECK(oracle_pop(&state, 10, (kernel_observation){MPMC_KERNEL_OK, 9, 0}) !=
+        NULL);
   CHECK(state.r == 0);
 
   /* A matching pop advances the oracle. */
-  CHECK(oracle_pop(&state, 10, MPMC_KERNEL_OK, 7, 0) == NULL);
+  CHECK(oracle_pop(&state, 10, (kernel_observation){MPMC_KERNEL_OK, 7, 0}) ==
+        NULL);
   CHECK(state.r == 1);
 
   /* The full and exhausted boundaries are checked before any mutation. */
   state.r = 0;
-  CHECK(oracle_push(&state, 1, 10, 11, MPMC_KERNEL_OK, 1) != NULL);
+  CHECK(oracle_push(&state, (push_operation){1, 10, 11},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 1}) != NULL);
   CHECK(state.w == 1);
   state.w = 10;
-  CHECK(oracle_push(&state, 1, 10, 12, MPMC_KERNEL_OK, 10) != NULL);
+  CHECK(oracle_push(&state, (push_operation){1, 10, 12},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 10}) != NULL);
   CHECK(state.w == 10);
 
   /* Complete-decimal operand grammar. */
@@ -242,7 +258,8 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
       const mpmc_kernel_status status = (mpmc_kernel_status)mpmc_kernel_push(
           q, q->capacity, q->mask, q->limit, value, &seq);
       const char *error =
-          oracle_push(state, capacity, limit, value, status, seq);
+          oracle_push(state, (push_operation){capacity, limit, value},
+                      (kernel_observation){status, 0, seq});
       if (error != NULL) {
         (void)fprintf(stderr,
                       "FAIL %s:%d: %s at operation %" PRIu64 " ('%s')\n",
@@ -255,7 +272,8 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
       uint64_t seq = 0;
       const mpmc_kernel_status status = (mpmc_kernel_status)mpmc_kernel_pop(
           q, q->capacity, q->mask, q->limit, &value, &seq);
-      const char *error = oracle_pop(state, limit, status, value, seq);
+      const char *error =
+          oracle_pop(state, limit, (kernel_observation){status, value, seq});
       if (error != NULL) {
         (void)fprintf(stderr,
                       "FAIL %s:%d: %s at operation %" PRIu64 " ('%s')\n",

@@ -273,7 +273,7 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
 int main(void) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGPIPE
   (void)signal(SIGPIPE, SIG_IGN);
-  mpmc_shm_config cfg = mpmc_test_config(8, 64);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
   int iterations = stress_iterations();
   int before = count_open_fds();
   CHECK(before >= 0);

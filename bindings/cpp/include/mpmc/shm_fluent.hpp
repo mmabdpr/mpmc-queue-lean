@@ -389,6 +389,11 @@ inline drain_status map_receive_status(status code) noexcept {
   }
 }
 
+struct channel_extent {
+  std::uint64_t slots;
+  std::uint64_t slot_size;
+};
+
 // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): cache-line atomics.
 struct state {
   mpmc_shm *handle = nullptr;
@@ -402,12 +407,12 @@ struct state {
   alignas(64) std::atomic<std::uint64_t> pinned{0};
   alignas(64) std::atomic<std::uint64_t> recycle_failures{0};
 
-  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): constructor arguments are role-specific; the initializer list names each field
-  state(mpmc_shm *channel_handle, std::uint64_t slots, std::uint64_t bytes,
-        nonce gen, const volatile std::uint64_t *epoch_pointer,
+  state(mpmc_shm *channel_handle, channel_extent extent, nonce gen,
+        const volatile std::uint64_t *epoch_pointer,
         std::uint64_t created_epoch) noexcept
-      : handle(channel_handle), capacity(slots), slot_size(bytes),
-        generation(gen), fork_epoch(epoch_pointer), epoch(created_epoch) {}
+      : handle(channel_handle), capacity(extent.slots),
+        slot_size(extent.slot_size), generation(gen), fork_epoch(epoch_pointer),
+        epoch(created_epoch) {}
 
   ~state() {
     if (handle != nullptr) {
@@ -2115,7 +2120,9 @@ private:
     try {
       const mpmc_shm_nonce raw_generation = mpmc_shm_generation(handle);
       auto made = std::make_shared<detail::state>(
-          handle, mpmc_shm_capacity(handle), mpmc_shm_slot_size(handle),
+          handle,
+          detail::channel_extent{mpmc_shm_capacity(handle),
+                                 mpmc_shm_slot_size(handle)},
           nonce{raw_generation.lo, raw_generation.hi}, epoch, epoch_value);
       return {status::ok, std::move(made)};
     } catch (...) {

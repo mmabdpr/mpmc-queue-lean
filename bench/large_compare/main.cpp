@@ -366,31 +366,37 @@ struct barrier_child_report {
   std::int32_t timed_out;
 };
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-int barrier_child_main(const std::string &path, std::uint32_t count,
-                       std::uint32_t index, std::uint64_t wait_ms, int fd) {
+struct barrier_child_spec {
+  std::uint32_t count;
+  std::uint32_t index;
+  std::uint64_t wait_ms;
+  int fd;
+};
+
+int barrier_child_main(const std::string &path,
+                       const barrier_child_spec &spec) {
   large_compare::external_barrier barrier;
   std::string error;
   barrier_child_report report{};
-  report.index = index;
-  report.opened = barrier.open(path, count, error) ? 1 : 0;
+  report.index = spec.index;
+  report.opened = barrier.open(path, spec.count, error) ? 1 : 0;
   if (report.opened != 0) {
     /* Timestamp before publishing the ready bit, so a parent that observes the
      * bit is guaranteed to record its release after this timestamp. */
     report.ready_ns = large_compare::now_ns();
-    report.marked = barrier.mark_ready(index, error) ? 1 : 0;
+    report.marked = barrier.mark_ready(spec.index, error) ? 1 : 0;
   }
   if (report.opened != 0 && report.marked != 0) {
     const std::uint64_t deadline =
         // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
-        large_compare::now_ns() + wait_ms * UINT64_C(1000000);
+        large_compare::now_ns() + spec.wait_ms * UINT64_C(1000000);
     report.go = barrier.wait_go(deadline, error) ? 1 : 0;
     report.observed_ns = large_compare::now_ns();
     report.aborted = error.find("aborted") != std::string::npos ? 1 : 0;
     report.timed_out = error.find("deadline") != std::string::npos ? 1 : 0;
   }
-  const bool written = write_full(fd, &report, sizeof(report));
-  ::close(fd);
+  const bool written = write_full(spec.fd, &report, sizeof(report));
+  ::close(spec.fd);
   if (!written || report.opened == 0 || report.marked == 0) {
     return 1;
   }
@@ -422,7 +428,7 @@ bool barrier_happy_case() {
     const pid_t pid = ::fork();
     if (pid == 0) {
       ::close(fds[0]);
-      ::_exit(barrier_child_main(path, count, index, 5000, fds[1]));
+      ::_exit(barrier_child_main(path, {count, index, 5000, fds[1]}));
     }
     if (pid < 0) {
       barrier_failure("fork", large_compare::error_text(errno));
@@ -493,7 +499,7 @@ bool barrier_abort_case() {
     const pid_t pid = ::fork();
     if (pid == 0) {
       ::close(fds[0]);
-      ::_exit(barrier_child_main(path, count, index, 5000, fds[1]));
+      ::_exit(barrier_child_main(path, {count, index, 5000, fds[1]}));
     }
     if (pid < 0) {
       barrier_failure("fork abort", large_compare::error_text(errno));
@@ -550,7 +556,7 @@ bool barrier_timeout_case() {
   const pid_t pid = ::fork();
   if (pid == 0) {
     ::close(fds[0]);
-    ::_exit(barrier_child_main(path, 1, 0, 20, fds[1]));
+    ::_exit(barrier_child_main(path, {1, 0, 20, fds[1]}));
   }
   if (pid < 0) {
     barrier_failure("fork timeout", large_compare::error_text(errno));

@@ -115,9 +115,9 @@ public:
     return 1;
   }
 
-  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-  int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  int send_ack(const ack_send &request, std::string &error) override {
+    const std::uint64_t bytes = request.bytes;
+    const std::uint64_t deadline_ns = request.deadline_ns;
     (void)deadline_ns;
     if (!ack_) {
       error = "mpmc ack channel is not open";

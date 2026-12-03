@@ -176,7 +176,7 @@ static int parent_produce(mpmc_shm *ch) {
 int main(void) {
   char name[64];
   (void)snprintf(name, sizeof(name), "shm-proc-%ld", (long)getpid());
-  mpmc_shm_config cfg = mpmc_test_config(8, 128);
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 128});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   if (parent == NULL) {

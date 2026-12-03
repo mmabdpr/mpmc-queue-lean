@@ -128,15 +128,19 @@ inline std::uint64_t next_pow2(std::uint64_t value) {
   return value + 1;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
-inline std::uint64_t chunk_payload(std::uint64_t total, std::uint64_t chunk,
+struct chunk_layout {
+  std::uint64_t total;
+  std::uint64_t chunk;
+};
+
+inline std::uint64_t chunk_payload(const chunk_layout &layout,
                                    std::uint64_t index) {
-  const std::uint64_t offset = index * chunk;
-  if (offset >= total) {
+  const std::uint64_t offset = index * layout.chunk;
+  if (offset >= layout.total) {
     return 0;
   }
-  const std::uint64_t remaining = total - offset;
-  return remaining < chunk ? remaining : chunk;
+  const std::uint64_t remaining = layout.total - offset;
+  return remaining < layout.chunk ? remaining : layout.chunk;
 }
 
 inline const char *kind_name(std::uint16_t kind) {
@@ -284,7 +288,7 @@ inline bool validate_header(const frame_header &header, const geometry &geo,
     return false;
   }
   const std::uint64_t expected =
-      chunk_payload(geo.total_bytes, geo.chunk_bytes, header.chunk_index);
+      chunk_payload({geo.total_bytes, geo.chunk_bytes}, header.chunk_index);
   if (header.payload_bytes != expected) {
     return false;
   }

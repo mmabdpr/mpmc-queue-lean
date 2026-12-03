@@ -31,15 +31,18 @@
     }                                                                          \
   } while (0)
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
-static inline mpmc_shm_config mpmc_test_config(uint64_t slots,
-                                               uint64_t slot_size) {
+typedef struct mpmc_test_geometry {
+  uint64_t slots;
+  uint64_t slot_size;
+} mpmc_test_geometry;
+
+static inline mpmc_shm_config mpmc_test_config(mpmc_test_geometry geometry) {
   mpmc_shm_config cfg;
   memset(&cfg, 0, sizeof(cfg));
   cfg.size = (uint32_t)sizeof(cfg);
   cfg.peers = MPMC_SHM_PEERS_SAME_UID;
-  cfg.slots = slots;
-  cfg.slot_size = slot_size;
+  cfg.slots = geometry.slots;
+  cfg.slot_size = geometry.slot_size;
   return cfg;
 }
 

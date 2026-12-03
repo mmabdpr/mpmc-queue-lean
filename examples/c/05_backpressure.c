@@ -49,6 +49,11 @@ typedef struct payload {
   uint64_t stamp;
 } payload;
 
+typedef struct send_request {
+  uint64_t value;
+  unsigned timeout_ms;
+} send_request;
+
 _Static_assert(sizeof(payload) == SLOT_SIZE, "payload must fill one slot");
 
 static uint64_t now_ms(void) {
@@ -152,13 +157,12 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
 
 /* A retry loop with a deadline.  MPMC_SHM_TIMEOUT is this helper's verdict
  * when its own budget runs out; the library itself never blocks on send. */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
-static mpmc_shm_status send_with_deadline(mpmc_shm *channel, uint64_t value,
-                                          unsigned timeout_ms) {
+static mpmc_shm_status send_with_deadline(mpmc_shm *channel,
+                                          send_request request) {
   payload message;
-  message.sequence = value;
-  message.stamp = value * UINT64_C(1000);
-  const uint64_t deadline = now_ms() + timeout_ms;
+  message.sequence = request.value;
+  message.stamp = request.value * UINT64_C(1000);
+  const uint64_t deadline = now_ms() + request.timeout_ms;
   unsigned attempts = 0;
 
   for (;;) {
@@ -167,7 +171,7 @@ static mpmc_shm_status send_with_deadline(mpmc_shm *channel, uint64_t value,
     if (status != MPMC_SHM_NO_BUFFER) {
       return status;
     }
-    if (now_ms() >= deadline || ++attempts > timeout_ms) {
+    if (now_ms() >= deadline || ++attempts > request.timeout_ms) {
       return MPMC_SHM_TIMEOUT;
     }
     sleep_ms(1);
@@ -264,7 +268,8 @@ int main(void) {
     }
   }
   {
-    mpmc_shm_status status = send_with_deadline(channel, 1000, RETRY_MS);
+    mpmc_shm_status status = send_with_deadline(
+        channel, (send_request){.value = 1000, .timeout_ms = RETRY_MS});
     if (status != MPMC_SHM_TIMEOUT) {
       (void)fprintf(stderr,
                     "05_backpressure: retry loop returned %s, "
