@@ -136,8 +136,16 @@ def _next_significant(chars: list[str], start: int) -> int:
     return index
 
 
+def _previous_significant(chars: list[str], start: int) -> int:
+    """Return the index of the previous non-whitespace character."""
+    index = start - 1
+    while index >= 0 and chars[index] in " \t\r\n":
+        index -= 1
+    return index
+
+
 def _strip_trailing_commas(text: str) -> str:
-    """Blank commas that immediately precede a closing brace or bracket."""
+    """Blank commas that follow a value and precede a closing token."""
     chars = list(text)
     in_string = False
     escaped = False
@@ -156,7 +164,13 @@ def _strip_trailing_commas(text: str) -> str:
         if char != ",":
             continue
         following = _next_significant(chars, index + 1)
-        if following < len(chars) and chars[following] in "}]":
+        previous = _previous_significant(chars, index)
+        if (
+            following < len(chars)
+            and chars[following] in "}]"
+            and previous >= 0
+            and chars[previous] not in "[{,:"
+        ):
             chars[index] = " "
     return "".join(chars)
 
@@ -204,6 +218,8 @@ _JSONC_VALID = """{
 _JSONC_INVALID = {
     "unterminated block comment": '{"key": /* open',
     "double comma": '{"key": 1,,}',
+    "empty array element": "[,]",
+    "missing object value": '{"key": ,}',
     "duplicate key": '{"key": 1, "key": 2}',
     "non-finite number": '{"key": NaN}',
 }
