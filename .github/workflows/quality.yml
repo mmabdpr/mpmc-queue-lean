@@ -14,7 +14,7 @@ on:
       - main
   push:
     branches:
-      - main
+      - '**'
   workflow_dispatch:
 
 permissions:
@@ -29,9 +29,19 @@ concurrency:
 
 jobs:
   source:
-    name: Quality (source and config)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    name: Quality (source and config, ${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+          - name: macOS 15
+            os: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,9 +50,12 @@ jobs:
       - name: Pin Node for Markdown tooling
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          # Exact patch release, verified in the Node 24 LTS line.  Move this
+          # together with the markdown tooling review rather than tracking 24.
+          node-version: '24.23.0'
 
       - name: Install Python venv support
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-venv
@@ -99,3 +112,41 @@ jobs:
         env:
           CLANG_TIDY: clang-tidy-18
         run: python3 tools/clang_tidy.py --jobs 4
+
+  cpp_static_macos:
+    name: C/C++ static analysis (macOS 15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
+
+      - name: Install LLVM 18
+        run: |
+          brew install llvm@18
+          "$(brew --prefix llvm@18)/bin/clang-tidy" --version | sed -n '1p'
+
+      - name: Toolchain
+        run: |
+          "$CC" --version | sed -n '1p'
+          "$CXX" --version | sed -n '1p'
+          bazel --version
+
+      - name: Check formatting
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clang-format"
+          "$RUNNER_TEMP/clang-format/bin/pip" install --disable-pip-version-check \
+            clang-format==18.1.8
+          CLANG_FORMAT="$RUNNER_TEMP/clang-format/bin/clang-format" \
+            tools/clang_format.sh
+
+      - name: Run clang-tidy
+        run: |
+          CLANG_TIDY="$(brew --prefix llvm@18)/bin/clang-tidy" \
+            python3 tools/clang_tidy.py --jobs 4

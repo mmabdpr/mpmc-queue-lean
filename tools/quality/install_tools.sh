@@ -3,7 +3,7 @@
 #
 # The versions here match the checks in tools/quality.sh.  Downloads are
 # verified against the release SHA-256 values; Python and Node packages are
-# pinned by version or lockfile.
+# installed from hash-locked dependency files.
 set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -41,6 +41,27 @@ case "$(uname -s)-$(uname -m)" in
     editorconfig_sha=44efaef3ed14c6ab52eb87481d78e5e5c204796dccf26e2f4598a61ba17f8003
     shellcheck_url=https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.gz
     shellcheck_sha=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+    ;;
+  Linux-aarch64 | Linux-arm64)
+    platform=linux-arm64
+    shfmt_url=https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_arm64
+    shfmt_sha=80d76b688845a088c186a33842ab92678de473535e8c4a52a8777d0c69bd435a
+    actionlint_url=https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    actionlint_sha=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+    zizmor_url=https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-aarch64-unknown-linux-gnu.tar.gz
+    zizmor_sha=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
+    buildifier_url=https://github.com/bazel-contrib/buildtools/releases/download/v10.2.0/buildifier-linux-arm64
+    buildifier_sha=e33b41bdb36eca5dfa69647333f4f148272654b98cddcea12f38fac5ec0a00ff
+    lychee_url=https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-aarch64-unknown-linux-gnu.tar.gz
+    lychee_sha=91a7bd65685da41b90ccb9bc867a3d649a7818042dae04ff405e55a25bddee4c
+    typos_url=https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-aarch64-unknown-linux-musl.tar.gz
+    typos_sha=836dc050ba38f728ec8ed35ecb6d47d2959a8a6a9f22003c2dac0e08e605f7e6
+    taplo_url=https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-aarch64.gz
+    taplo_sha=033681d01eec8376c3fd38fa3703c79316f5e14bb013d859943b60a07bccdcc3
+    editorconfig_url=https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v4.0.2/editorconfig-checker-linux-arm64.tar.gz
+    editorconfig_sha=abad76da8c9950fdc2a314bcd66969172aa823e9c595fa7e3a389a91e34d025e
+    shellcheck_url=https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.gz
+    shellcheck_sha=68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc
     ;;
   Darwin-arm64)
     platform=darwin-arm64
@@ -118,10 +139,7 @@ install_archive "$shellcheck_url" "$shellcheck_sha" shellcheck shellcheck.tar.gz
 
 python3 -m venv "$dest/venv"
 "$dest/venv/bin/pip" install --disable-pip-version-check --no-cache-dir \
-  gersemi==0.29.2 \
-  mypy==2.4.1 \
-  ruff==0.17.6 \
-  yamllint==1.38.0
+  --require-hashes -r "$root/tools/quality/requirements.txt"
 
 mkdir -p "$dest/node"
 cp "$root/tools/quality/package.json" "$root/tools/quality/package-lock.json" "$dest/node/"

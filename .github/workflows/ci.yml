@@ -683,7 +683,7 @@ jobs:
             > "$RUNNER_TEMP/lc-brokers/disconnect.log" 2>&1 &
           runner=$!
           for _ in $(seq 1 100); do
-            if pgrep -f 'large_[c]ompare worker --config' >/dev/null; then
+            if pgrep -f 'large_compare[ ]worker --config' >/dev/null; then
               break
             fi
             sleep 0.05

@@ -65,8 +65,8 @@ buildifier -mode=check -lint=warn "${bazel_files[@]}"
 
 printf '== markdown and text\n'
 markdownlint-cli2 --no-globs "${md_files[@]}"
-lychee --offline --no-progress "${md_files[@]}"
-typos
+lychee --offline --no-progress --include-fragments=anchor-only "${md_files[@]}"
+typos "${tracked_files[@]}"
 # Language formatters own indentation; keep the hygiene checks.
 editorconfig-checker -disable-indent-size -no-color "${tracked_files[@]}"
 
@@ -78,6 +78,9 @@ mypy
 printf '== toml, cmake, and structured config\n'
 taplo fmt --check "${toml_files[@]}"
 taplo lint --no-schema "${toml_files[@]}"
+# The installed CMake package files are shell-expanded heredocs in
+# tools/install.sh, not tracked CMake inputs; gersemi covers the consumer
+# project only.
 gersemi --check --diff --safe tests/consumer/CMakeLists.txt
 python3 tools/check_config.py
 

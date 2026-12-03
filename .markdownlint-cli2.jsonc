@@ -1,13 +1,19 @@
 {
-  // Enable every rule and exclude only deliberate style choices: line length
-  // (MD013), inline HTML (MD033), first-line heading (MD041), and table column
-  // style (MD060) are left to the docs review rather than machine-checked.
+  // Enable every rule and narrow the two policies that do not match the
+  // authored documents. MD013 bounds prose only: tables and code blocks own
+  // their own layout, and headings are already kept short. MD060 requires each
+  // table to be internally consistent instead of forcing one padding style.
   "config": {
     "default": true,
-    "MD013": false,
-    "MD033": false,
-    "MD041": false,
-    "MD060": false
+    "MD013": {
+      "line_length": 160,
+      "tables": false,
+      "code_blocks": false,
+      "headings": false
+    },
+    "MD060": {
+      "style": "consistent"
+    }
   },
   "globs": ["**/*.md"],
   "ignores": [

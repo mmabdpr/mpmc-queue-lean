@@ -13,6 +13,8 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON_SUFFIXES = {".json"}
+# Bazel writes a JSON lockfile whose suffix is not `.json`.
+JSON_FILENAMES = {"MODULE.bazel.lock"}
 TOML_SUFFIXES = {".toml"}
 XML_SUFFIXES = {".csproj", ".props", ".slnx", ".targets", ".xml"}
 
@@ -64,7 +66,7 @@ def main() -> int:
     for path in tracked_files():
         suffix = path.suffix.lower()
         try:
-            if suffix in JSON_SUFFIXES:
+            if suffix in JSON_SUFFIXES or path.name in JSON_FILENAMES:
                 check_json(path)
                 counts["json"] += 1
             elif suffix in TOML_SUFFIXES:

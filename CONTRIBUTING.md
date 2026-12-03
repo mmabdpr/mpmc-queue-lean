@@ -65,6 +65,13 @@ bazel-bin/bench/large_compare/large_compare run \
 - The document reference check must print the aggregate and chunked hashes
   above. The C, C++, Rust, and C# examples run the same golden vectors at
   startup.
+- `tools/quality.sh` runs in CI on Linux x86_64, Linux arm64, and macOS 15.
+  `tools/quality/install_tools.sh` supports those hosts and installs the
+  hash-locked Python requirements with `--require-hashes`.
+- CodeQL covers `c-cpp` (manual Bazel extraction over bindings, examples, and
+  bench targets), `csharp` (manual solution build), `python` (no build), and
+  `actions` (no build). Rust has no CodeQL extractor; Rustfmt, Clippy, and the
+  Rust tests cover it.
 - `//bench/large_compare/...` covers the golden selftest, the barrier and
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
@@ -92,6 +99,11 @@ Follow [`AGENTS.md`](AGENTS.md): work on `dev/<topic>` from current `main`, keep
 the branch green, squash-integrate one reviewed commit, and do not rewrite
 published tags. For consequential changes, use independent read-only review and
 address every material finding before integration.
+
+Push the development branch so `CI`, `macOS CI`, `Quality`, and `CodeQL` run on
+the exact branch head, and open a pull request so they also run against the
+merge result. The merge gate uses the push run for the branch head and the PR
+run for the merge result; record both before integration.
 
 ## Docs style
 

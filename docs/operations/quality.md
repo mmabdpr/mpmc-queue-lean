@@ -1,8 +1,9 @@
 # Source quality
 
-One source/config job and two C/C++ static-analysis lanes (Linux x86_64 and
-native Linux arm64) cover the non-build checks. Build, sanitizer, CBMC, Lean,
-Rust, and .NET checks remain in their existing language jobs.
+The source/config gate runs on Linux x86_64, native Linux arm64, and macOS 15.
+Two Linux C/C++ static-analysis lanes (x86_64 and arm64) and a native macOS lane
+cover clang-tidy. Build, sanitizer, CBMC, Lean, Rust, and .NET checks remain in
+their existing language jobs.
 
 ## Run locally
 
@@ -15,25 +16,31 @@ python3 tools/clang_tidy.py
 
 `install_tools.sh` installs the pinned tools into `.quality-tools/` and verifies
 each release download against its SHA-256. It requires Node 22 or newer for the
-Markdown toolchain and recognizes Linux x86_64 and macOS arm64 hosts only; on
-other hosts, provide the same pinned tools yourself. `quality.sh` checks shell,
-Actions, YAML, Starlark, Markdown, text, Python, TOML, CMake, JSON, and MSBuild
-XML.
+Markdown toolchain and supports Linux x86_64, Linux arm64, and macOS arm64; on
+other hosts, provide the same pinned tools yourself. Python tool versions and
+their transitive dependencies are hash-locked in
+`tools/quality/requirements.txt` and installed with `--require-hashes`.
+`quality.sh` checks shell, Actions, YAML, Starlark, Markdown, text, Python,
+TOML, CMake, JSON (including `MODULE.bazel.lock`), and MSBuild XML.
 
 ## Prerequisites
 
 | Check | Requirement |
 |---|---|
-| Source/config | Node 22 or newer (CI tracks the Node 24 major); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`) |
+| Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`) |
 | C/C++ format | `clang-format` 18.1.8 |
-| C/C++ analysis | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
-| C/C++ host toolchain | `gcc` and `g++` remain installed for Bazel host tools; Clang is the selected compiler |
-| arm64 lane | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain |
+| C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
+| C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Bazelisk 1.31.0 with Bazel 9.3.3 |
+| C/C++ host toolchain | `gcc` and `g++` remain installed for Bazel host tools on Linux; Clang is the selected compiler |
+| arm64 lanes | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain |
 
 The C/C++ scripts use the installed binaries. Set `CC`, `CXX`, `CLANG_TIDY`,
-or `CLANG_FORMAT` to select a different toolchain. A local run analyzes the
-host architecture; the native Linux arm64 lane exists only in CI, so exercise
-architecture-specific changes through that lane or a matching host.
+or `CLANG_FORMAT` to select a different toolchain. The macOS lane runs Apple
+Clang for Bazel compile actions and sets `CLANG_TIDY` to
+`$(brew --prefix llvm@18)/bin/clang-tidy`, so the analyzer and parser stay
+separate. A local run analyzes the host architecture; the native Linux arm64
+lane exists only in CI, so exercise architecture-specific changes through that
+lane or a matching host.
 
 ## Profiles
 
@@ -43,16 +50,16 @@ architecture-specific changes through that lane or a matching host.
 | Actions | actionlint, zizmor | Workflows and composite actions; offline |
 | YAML | yamllint | Syntax, duplicate keys, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
-| Markdown | markdownlint-cli2 | `default: true` with MD013, MD033, MD041, and MD060 disabled |
-| Links | Lychee | Offline, tracked Markdown |
-| Text | typos | Repository dictionary with documented exceptions |
+| Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose at 160 columns and skips tables/code/headings; MD060 requires internally consistent tables |
+| Links | Lychee | Offline tracked Markdown with anchor-only fragment checks |
+| Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
 | Python | Ruff, mypy | Stable Ruff rules; typed JSON/CLI boundaries |
 | TOML | Taplo | Format and schema-free lint |
-| CMake | gersemi | Safe formatting check |
-| JSON/XML | `tools/check_config.py` | Strict JSON, TOML, and MSBuild XML parsing |
+| CMake | gersemi | Safe formatting check for the tracked consumer project |
+| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
-| C/C++ analysis | clang-tidy | Production root profile including explicit public-header TUs; test/benchmark/example/consumer child profile inherits it |
+| C/C++ analysis | clang-tidy | Production root profile including explicit public-header TUs; test/benchmark/example/consumer child profile inherits it; Linux and macOS lanes |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
@@ -93,6 +100,13 @@ and adds no check disables, so the child profile is the root profile.
 `tools/clang_tidy.py` selects the child profile for `bindings/c/tests/`,
 `bindings/cpp/tests/`, `bench/`, `examples/`, and `tests/consumer/`; every
 clang-tidy invocation receives an absolute `--config-file=<path>`.
+
+The macOS lane keeps the same split between producer and analyzer: Bazel
+compile actions use Apple `clang`/`clang++`, and `CLANG_TIDY` points at the
+Homebrew LLVM 18 `clang-tidy`. That is why the lane can parse the Apple SDK
+headers with the compiler that produces the objects while still enforcing the
+pinned LLVM 18 check set. `misc-include-cleaner` remains excluded for the macOS
+SDK header model described below.
 
 The production root profile's named exclusions are:
 
@@ -220,24 +234,24 @@ and formatting pass does not cover them.
 
 ## Coverage
 
-The C/C++ static-analysis matrix runs on hosted Linux x86_64 and native Linux
-arm64 runners. Both lanes select Clang with
+The C/C++ static-analysis matrix runs on hosted Linux x86_64, native Linux
+arm64, and macOS 15. The Linux lanes select Clang with
 `CC=clang-18 CXX=clang++-18 CLANG_TIDY=clang-tidy-18`, so Bazel's compile
 actions never emit GCC-only flags such as `-fno-canonical-system-headers` that
 clang-tidy rejects. The arm64 lane analyzes arm64-only translation units with
 their native Bazel actions. The x86_64 lane still parses the arm64-only
 `bindings/c/tests/test_lse_gate.c` through the explicit
-`MPMC_TEST_LSE_UNAVAILABLE` profile.
+`MPMC_TEST_LSE_UNAVAILABLE` profile. The macOS lane uses Apple Clang for Bazel
+compile actions and the Homebrew LLVM 18 `clang-tidy`, so `__APPLE__` branches
+are analyzed with the native SDK.
 
 Compiler and architecture branches remain covered by the existing C/C++
 matrix; clang-tidy does not prove concurrency or memory-ordering properties.
 clang-tidy analyzes only the default Bazel configuration: it does not build
 `-c opt`/`NDEBUG`, the strict-warning define, or sanitizer configurations, so
-those preprocessor paths are not checked. It also does not analyze
-`__APPLE__`-only branches; the macOS CI lane compiles and tests them. The root
-and child configs are validated with the selected clang-tidy binary in CI; the
-profile is pinned to LLVM/clang-tidy 18, and a pin bump may introduce new
-checks that need review.
+those preprocessor paths are not checked. The root and child configs are
+validated with the selected clang-tidy binary in CI; the profile is pinned to
+LLVM/clang-tidy 18, and a pin bump may introduce new checks that need review.
 `bindings/c` and `bindings/cpp` are header-only at the public surface:
 `bindings/c/include/mpmc.h` and the C++ wrappers are analyzed directly as
 explicit root-profile translation units instead of only through test,
@@ -255,23 +269,44 @@ in `ci.yml` passes `--define=mpmc_strict_warnings=1`, so repository builds
 treat the selected warnings as errors without exporting `-Werror` to downstream
 Bazel consumers.
 
+## CodeQL
+
+CodeQL runs on every branch push and on pull requests targeting `main`. Its
+language matrix covers `c-cpp` (manual Bazel extraction), `csharp` (manual
+solution build), `python` (no build), and `actions` (no build). Rust has no
+CodeQL extractor and remains covered by Rustfmt, Clippy, and the Rust tests.
+
+The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
+`//examples/c/...`, `//examples/cpp/...`, and `//bench/...`. The bench wildcard
+covers the Bazel C++ benchmark targets; `bench/compare.cpp` is not a Bazel
+target, and `//bench:shm_fluent_bench` is tagged `manual`, so neither is in the
+wildcard. C# extraction builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
+`UseSharedCompilation=false` so every compilation is visible to the extractor.
+The release gate requires the four push workflows to succeed for the tagged
+commit and fails on any open code-scanning alert for `refs/heads/main`.
+
 ## Pinning and compatibility lanes
 
 Release tools are pinned to an exact version and verified against a SHA-256:
 ShellCheck, shfmt, actionlint, zizmor, buildifier, Lychee, typos, Taplo, and
-editorconfig-checker. Python tools (gersemi, mypy, Ruff, yamllint) and
-`clang-format` are pinned to exact versions, but pip's transitive dependencies
-are resolved at install time and are not hashed. Markdown tooling uses a
-committed `package-lock.json` and `npm ci`. Bazelisk 1.31.0 and Bazel 9.3.3 are
-pinned exactly; the Bazelisk action installs Bazelisk with `setup-go` `1.27.x`,
-so the Go toolchain itself is a moving compatibility band rather than a hash.
+editorconfig-checker. The installer has pinned Linux x86_64, Linux arm64, and
+macOS arm64 assets for every one of them. Python tools (gersemi, mypy, Ruff,
+yamllint) and their transitive dependencies are locked in
+`tools/quality/requirements.txt` and installed with `--require-hashes`; the
+universal lock covers the CPython 3.11--3.14 wheels used by the supported hosts.
+`clang-format` remains an exact-version pip install. Markdown tooling uses a
+committed `package-lock.json` and `npm ci`. Actions pins Node `24.23.0`.
+Bazelisk 1.31.0 and Bazel 9.3.3 are pinned exactly; the Bazelisk action
+installs Bazelisk with `setup-go` `1.27.x`, so the Go toolchain itself is a
+moving compatibility band rather than a hash.
 
-Compatibility lanes intentionally follow a moving major or feature band: Node
-24 in Actions, the Ubuntu 24.04 apt patch revisions of `clang-18`,
-`clang-tidy-18`, GCC, and `python3-venv`, the Rust `stable` matrix lane (the
-comparator crates need it because `iceoryx2` 0.10.1 requires Rust 1.89), and
-the .NET `11.0.x` feature band. They detect regressions against current
-upstream releases and are not reproducible tool hashes.
+Compatibility lanes intentionally follow a moving feature band: the Ubuntu
+24.04 apt patch revisions of `clang-18`, `clang-tidy-18`, GCC, and
+`python3-venv`; the Homebrew `llvm@18` formula patch revision; the Rust
+`stable` matrix lane (the comparator crates need it because `iceoryx2` 0.10.1
+requires Rust 1.89); and the .NET `11.0.x` feature band. They detect
+regressions against current upstream releases and are not reproducible tool
+hashes.
 
 ## Deferred checks
 
@@ -282,10 +317,17 @@ These checks are deliberately not quality gates:
   this repository does not pin or configure.
 - REUSE or per-file licence-header linting.
 - Commit-message linting.
-- Online external-link checking; Lychee runs offline against tracked Markdown.
+- Online external-link checking; Lychee runs offline against tracked Markdown
+  and checks only local anchor fragments.
 - clang-tidy over non-default Bazel configurations (`-c opt`/`NDEBUG`,
-  strict-warning, and sanitizer builds) and `__APPLE__`-only branches; the
-  macOS CI lane compiles and tests those branches.
+  strict-warning, and sanitizer builds); the macOS lane covers `__APPLE__`
+  branches in the default configuration, not those other configurations.
+- The `mpmcConfig.cmake` and `mpmcConfigVersion.cmake` templates are shell
+  heredocs in `tools/install.sh`, not tracked CMake files. Running gersemi over
+  the raw heredocs would require changing the installer to the formatter's
+  layout and would still see the shell substitutions `$version`, `$cmake_link`,
+  and `$cmake_compile`; gersemi therefore covers only
+  `tests/consumer/CMakeLists.txt`.
 - Lean formatting and Markdown formatting; Markdown linting checks structure
   and does not reformat prose.
 
@@ -305,9 +347,10 @@ channel, ABI, or proof.
   `RUNNER_TEMP`.
 - `editorconfig-checker` disables its indentation-size rule; the language
   formatters own indentation.
-- `.markdownlint-cli2.jsonc` sets `default: true` and disables only MD013
-  (line length), MD033 (inline HTML), MD041 (first-line heading), and MD060
-  (table column style).
+- `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
+  disables. MD013 bounds prose at 160 columns and skips tables, code blocks,
+  and headings; MD060 requires each table to be internally consistent rather
+  than aligned to one padding style.
 - `Mpmc/Codegen.lean` emits one narrow `NOLINTBEGIN`/`NOLINTEND` block around
   the generated kernel text for
   `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`, and
@@ -318,9 +361,15 @@ channel, ABI, or proof.
 
 ## CI gates
 
-The source/config job is `Quality (source and config)`. The C/C++ analysis
-lanes are `C/C++ static analysis (x86_64)` and `C/C++ static analysis (arm64)`.
-Existing `Lean proofs and generated files`, `Rust ...`, and `C# static checks`
-jobs run the language-specific additions. Add the three quality names above to
-the branch ruleset's required checks after the first PR run creates those
-contexts and before that PR is merged.
+The source/config matrix jobs are `Quality (source and config, Linux x86_64)`,
+`Quality (source and config, Linux arm64)`, and
+`Quality (source and config, macOS 15)`. The C/C++ analysis lanes are
+`C/C++ static analysis (x86_64)`, `C/C++ static analysis (arm64)`, and
+`C/C++ static analysis (macOS 15)`. Existing `Lean proofs and generated files`,
+`Rust ...`, and `C# static checks` jobs run the language-specific additions.
+
+Every development-branch push runs `CI`, `macOS CI`, `Quality`, and `CodeQL` on
+the exact branch head; the pull request runs validate the merge result. The
+merge gate records the push run for the branch head and the PR run for the
+merge result. Add the job names above to the branch ruleset's required checks
+after the first PR run creates those contexts and before that PR is merged.

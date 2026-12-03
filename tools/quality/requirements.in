@@ -1,0 +1,9 @@
+# Direct Python tool pins for tools/quality.sh.
+#
+# Regenerate requirements.txt with:
+#   uv pip compile --universal --generate-hashes --python-version 3.12 \
+#     tools/quality/requirements.in -o tools/quality/requirements.txt
+gersemi==0.29.2
+mypy==2.4.1
+ruff==0.17.6
+yamllint==1.38.0
