@@ -36,40 +36,124 @@ for tool in "${required[@]}"; do
   fi
 done
 
-sh_files=()
-while IFS= read -r file; do sh_files+=("$file"); done < <(git ls-files '*.sh')
-md_files=()
-while IFS= read -r file; do md_files+=("$file"); done < <(git ls-files '*.md')
-yml_files=()
-while IFS= read -r file; do yml_files+=("$file"); done < <(git ls-files '*.yml' '*.yaml')
-toml_files=()
-while IFS= read -r file; do toml_files+=("$file"); done < <(git ls-files '*.toml')
-cmake_files=()
-while IFS= read -r file; do cmake_files+=("$file"); done < <(
-  git ls-files | grep -E '(^|/)CMakeLists\.txt$|\.cmake$'
-)
-bazel_files=()
-while IFS= read -r file; do bazel_files+=("$file"); done < <(
-  git ls-files | grep -E '(^|/)(BUILD(\.bazel)?|MODULE\.bazel|WORKSPACE(\.bazel)?|.*\.bzl)$'
-)
+workdir=$(mktemp -d "${TMPDIR:-/tmp}/mpmc-quality.XXXXXX")
+trap 'rm -rf "$workdir"' EXIT
+tracked_list="$workdir/tracked"
+
+# Enumerate once and fail closed.  Process substitution would hide the Git
+# status, and an incomplete list would silently narrow every check below.
+if ! git ls-files -z >"$tracked_list"; then
+  echo "quality: git ls-files failed; refusing to run a partial check" >&2
+  exit 1
+fi
 tracked_files=()
-while IFS= read -r file; do tracked_files+=("$file"); done < <(git ls-files)
+while IFS= read -r -d '' file; do
+  tracked_files+=("$file")
+done <"$tracked_list"
+if ((${#tracked_files[@]} == 0)); then
+  echo "quality: git ls-files returned no tracked files" >&2
+  exit 1
+fi
+
+shell_files=()
+markdown_files=()
+yaml_files=()
+toml_files=()
+cmake_files=()
+bazel_files=()
+for file in "${tracked_files[@]}"; do
+  case "$file" in
+    *.sh | *.bash)
+      shell_files+=("$file")
+      ;;
+    *.md)
+      markdown_files+=("$file")
+      ;;
+    *.yml | *.yaml | .yamllint | .clang-format | .clang-tidy)
+      yaml_files+=("$file")
+      ;;
+    *.toml)
+      toml_files+=("$file")
+      ;;
+  esac
+  base="${file##*/}"
+  case "$base" in
+    CMakeLists.txt | CMakeLists.txt.in | *.cmake | *.cmake.in)
+      cmake_files+=("$file")
+      ;;
+  esac
+  case "$base" in
+    BUILD | BUILD.bazel | MODULE.bazel | WORKSPACE | WORKSPACE.bazel | *.bzl)
+      bazel_files+=("$file")
+      ;;
+  esac
+done
+
+# Sourced shell inputs carry no `.sh` suffix.  Recognise the ShellCheck
+# directive instead of hard-coding one path, then require the inputs this
+# repository is known to source so a deleted directive cannot drop them.
+for file in "${tracked_files[@]}"; do
+  case "$file" in
+    *.sh | *.bash) continue ;;
+  esac
+  if ! first_line=$(head -n 1 -- "$file"); then
+    echo "quality: cannot read tracked file $file" >&2
+    exit 1
+  fi
+  if [[ "$first_line" == '# shellcheck shell='* ]]; then
+    shell_files+=("$file")
+  fi
+done
+required_shell_inputs=(tools/quality/toolchains.env)
+required_yaml_inputs=(.yamllint .clang-format .clang-tidy)
+required_cmake_inputs=(
+  cmake/mpmcConfig.cmake.in
+  cmake/mpmcConfigVersion.cmake.in
+)
+require_input() {
+  local needle="$1" item
+  shift
+  for item in "$@"; do
+    if [[ "$item" == "$needle" ]]; then
+      return 0
+    fi
+  done
+  echo "quality: required input $needle is not covered" >&2
+  return 1
+}
+for required_input in "${required_shell_inputs[@]}"; do
+  require_input "$required_input" "${shell_files[@]}" || exit 1
+done
+for required_input in "${required_yaml_inputs[@]}"; do
+  require_input "$required_input" "${yaml_files[@]}" || exit 1
+done
+for required_input in "${required_cmake_inputs[@]}"; do
+  require_input "$required_input" "${cmake_files[@]}" || exit 1
+done
+
+if ((${#shell_files[@]} == 0 || ${#markdown_files[@]} == 0 ||
+  ${#yaml_files[@]} == 0 || ${#cmake_files[@]} == 0)); then
+  echo "quality: a tracked-file enumeration is empty" >&2
+  exit 1
+fi
 
 printf '== shell\n'
-shellcheck -x "${sh_files[@]}"
-shfmt -d -i 2 -ci "${sh_files[@]}"
+shellcheck -x "${shell_files[@]}"
+shfmt -d -i 2 -ci "${shell_files[@]}"
 
 printf '== actions\n'
 actionlint -no-color -shellcheck "$(command -v shellcheck)"
 zizmor --offline --strict-collection --format plain .github
-yamllint -f parsable "${yml_files[@]}"
+# The extensionless .yamllint, .clang-format, and .clang-tidy files are YAML
+# configuration as well; yamllint parses them with the same strict rules.
+yamllint -f parsable "${yaml_files[@]}"
 
 printf '== starlark\n'
 buildifier -mode=check -lint=warn "${bazel_files[@]}"
 
 printf '== markdown and text\n'
-markdownlint-cli2 --no-globs "${md_files[@]}"
-lychee --offline --no-progress --include-fragments=anchor-only "${md_files[@]}"
+markdownlint-cli2 --no-globs "${markdown_files[@]}"
+lychee --offline --no-progress --include-fragments=anchor-only "${markdown_files[@]}"
 typos "${tracked_files[@]}"
 # Language formatters own indentation; keep the hygiene checks.
 editorconfig-checker -disable-indent-size -no-color "${tracked_files[@]}"
@@ -83,14 +167,11 @@ mypy
 printf '== toml, cmake, and structured config\n'
 taplo fmt --check "${toml_files[@]}"
 taplo lint --no-schema "${toml_files[@]}"
-# The installed CMake package files are shell-expanded heredocs in
-# tools/install.sh, not tracked CMake inputs.  Every tracked CMakeLists.txt
-# and *.cmake file is formatted here.
-if ((${#cmake_files[@]} == 0)); then
-  echo "quality: no tracked CMake inputs found" >&2
-  exit 1
-fi
-gersemi --check --diff --safe "${cmake_files[@]}"
+# Every tracked CMake input and every install template is parsed and checked.
+# The templates keep the generated package layout stable; gersemi's two
+# `# gersemi: off` regions are limited to the fixed-layout property blocks.
+gersemi --check --diff --safe --indent 2 -l 100 \
+  --list-expansion favour-inlining "${cmake_files[@]}"
 python3 tools/check_config.py
 
 printf '== documentation links\n'

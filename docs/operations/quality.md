@@ -10,6 +10,8 @@ their existing language jobs.
 ```sh
 tools/quality/install_tools.sh
 tools/quality.sh
+python3 tools/check_embedded_python.py --selftest
+python3 tools/check_config.py --selftest
 python3 tools/check_codeql_alerts.py --selftest
 tools/clang_format.sh
 python3 tools/clang_tidy.py
@@ -21,9 +23,11 @@ Markdown toolchain and supports Linux x86_64, Linux arm64, and macOS arm64; on
 other hosts, provide the same pinned tools yourself. Python tool versions and
 their transitive dependencies are hash-locked in
 `tools/quality/requirements.txt` and installed with `--require-hashes`.
-`quality.sh` checks shell, Actions, YAML, Starlark, Markdown, text, Python
-(including `PY` heredocs in tracked shell scripts), TOML, every tracked CMake
-input, JSON (including `MODULE.bazel.lock`), JSONC, and MSBuild XML.
+`quality.sh` enumerates every tracked path once and fails if `git ls-files`
+fails or returns nothing. It checks shell, Actions, YAML, Starlark, Markdown,
+text, Python (including `PY` heredocs and `python3 -c` arguments in tracked
+shell inputs and workflows), TOML, every tracked CMake input and install
+template, JSON (including `MODULE.bazel.lock`), JSONC, and MSBuild XML.
 
 ## Prerequisites
 
@@ -48,19 +52,19 @@ lane or a matching host.
 
 | Scope | Tool | Profile |
 | --- | --- | --- |
-| Shell | ShellCheck, shfmt | Tracked shell entry points; 2-space, case-indented |
+| Shell | ShellCheck, shfmt | Every tracked `*.sh`/`*.bash` file plus any non-`.sh` shell input whose first line is `# shellcheck shell=` (including `tools/quality/toolchains.env`); 2-space, case-indented |
 | Actions | actionlint, zizmor | Workflows and composite actions; offline |
-| YAML | yamllint | Syntax, duplicate keys, indentation, whitespace |
+| YAML | yamllint | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files: syntax, duplicate keys, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
 | Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose at 160 columns and skips tables/code/headings; MD060 uses `compact` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight` |
 | Links | Lychee | Offline tracked Markdown with anchor-only fragment checks |
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
 | Python | Ruff, mypy | Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
-| Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc in tracked `*.sh` files with the CPython 3.11 grammar; reports the shell file, heredoc line, and syntax error |
+| Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs and in the `run:` blocks of tracked workflows with the CPython 3.11 grammar; reports the file, job, step, line, and syntax error; runs the pinned Ruff `E`/`F` checks over the same snippets without executing them |
 | TOML | Taplo | Format and schema-free lint |
-| CMake | gersemi | Safe formatting check for every tracked `CMakeLists.txt` and `*.cmake` file |
-| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; the Markdownlint config must keep `default: true` and an explicit valid MD060 style |
+| CMake | gersemi | Safe formatting and parse check for every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file, including the installed-package templates in `cmake/` |
+| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and the `Project`/`Solution` root element of each tracked MSBuild file; no general JSON, TOML, or XML schema is enforced |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
 | C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
@@ -310,6 +314,45 @@ The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
 The negative fixture project is the deliberate exception: it is excluded from
 the solution and built once per negative case by `tools/test_csharp_negative.sh`.
 
+### Structured and embedded inputs
+
+`quality.sh` runs these exact commands for the inputs that do not fit a single
+file suffix:
+
+```sh
+shellcheck -x "${shell_files[@]}"
+shfmt -d -i 2 -ci "${shell_files[@]}"
+yamllint -f parsable "${yaml_files[@]}"
+gersemi --check --diff --safe --indent 2 -l 100 \
+  --list-expansion favour-inlining "${cmake_files[@]}"
+python3 tools/check_embedded_python.py
+python3 tools/check_config.py
+```
+
+`shell_files` contains every tracked `*.sh`/`*.bash` file and every non-`.sh`
+tracked file whose first line is `# shellcheck shell=`. `yaml_files` contains
+every tracked `*.yml`/`*.yaml` file and the exact paths `.yamllint`,
+`.clang-format`, and `.clang-tidy`; yamllint parses the latter three as YAML
+configurations, while clang-format and clang-tidy validate their own semantics
+in the C/C++ lanes. `cmake_files` contains every tracked `CMakeLists.txt`,
+`CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file.
+
+`tools/check_embedded_python.py` extracts `PY` heredocs and single-line
+`python3 -c` arguments from those shell inputs and from the `run:` blocks of
+`.github/workflows/*.yml`, parses each body with the CPython 3.11 grammar, and
+runs `ruff check --isolated --select E,F --target-version py311
+--line-length=100` over it through standard input. It never executes a
+snippet. A snippet whose embedding form requires a relaxed rule carries an
+exact-source Ruff exemption in the tool with a concrete reason; the tool fails
+if an exemption no longer matches a tracked snippet, so a stale suppression
+cannot survive.
+
+`tools/check_config.py` parses every tracked JSON, JSONC, TOML, and MSBuild XML
+file and applies only the targeted checks listed in the table. TOML uses
+`tomllib`; no TOML schema is loaded. XML root-element checks are not a schema:
+they require `Project` for `.csproj`, `.props`, and `.targets`, and `Solution`
+for `.slnx`, but do not validate element names or attributes.
+
 ## Coverage
 
 The C/C++ static-analysis matrix runs on hosted Linux x86_64, native Linux
@@ -460,11 +503,6 @@ These checks are deliberately not quality gates:
 - clang-tidy over the strict-warning and sanitizer configurations. The
   production `-c opt`/`NDEBUG` configuration is analyzed; the macOS lane
   covers `__APPLE__` branches in that configuration.
-- The `mpmcConfig.cmake` and `mpmcConfigVersion.cmake` templates are shell
-  heredocs in `tools/install.sh`, not tracked CMake inputs. Running gersemi over
-  the raw heredocs would require changing the installer to the formatter's
-  layout and would still see the shell substitutions `$version`, `$cmake_link`,
-  and `$cmake_compile`; every tracked CMake input is formatted instead.
 - Lean formatting and Markdown formatting; Markdown linting checks structure
   and does not reformat prose.
 
@@ -490,6 +528,14 @@ channel, ABI, or proof.
   `RUNNER_TEMP`.
 - `editorconfig-checker` disables its indentation-size rule; the language
   formatters own indentation.
+- `cmake/mpmcConfig.cmake.in` wraps its two fixed-layout `set_target_properties`
+  blocks in `# gersemi: off`/`# gersemi: on`. The installer strips those
+  directive lines, so the installed package files stay byte-identical to the
+  previous templates; gersemi still parses and checks the rest of each file.
+- `tools/check_embedded_python.py` carries exact-source Ruff exemptions for the
+  embedded snippets whose host shell entry point or workflow cannot be changed
+  by that tool. Each exemption names the rules, the snippet, and the reason;
+  an unused exemption fails the gate.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
   disables. MD013 bounds prose at 160 columns and skips tables, code blocks,
   and headings; MD060 uses the `compact` style, which requires one space on

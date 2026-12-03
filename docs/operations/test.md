@@ -64,6 +64,9 @@ head and the pull request run for the merge result.
 
 CI also parses every `tools/*.py` with CPython 3.11 in the Lean job, so a
 3.12-only syntax cannot replace the documented Python 3.11 minimum.
+`tools/quality.sh` additionally parses and lints every `PY` heredoc and
+single-line `python3 -c` argument embedded in the tracked shell inputs and
+workflow `run:` blocks; see [source quality](quality.md).
 
 ## Sanitizers
 

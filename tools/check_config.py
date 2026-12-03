@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
-"""Validate authored JSON, JSONC, TOML, and MSBuild XML configuration files."""
+"""Validate authored JSON, JSONC, TOML, and MSBuild XML configuration files.
+
+Parsing is strict where the format allows it: JSON rejects duplicate keys and
+non-finite constants, JSONC blanks comments and trailing commas before the same
+strict parse, and TOML uses the standard library's strict parser.  Targeted
+checks then cover the authored configuration this repository relies on:
+Markdownlint `default`/MD060, the exact .NET SDK pin in every `global.json`, the
+Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and
+the root element of every tracked MSBuild project.  No general JSON, TOML, or
+XML schema is enforced.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +38,19 @@ JSONC_SUFFIXES = {".jsonc"}
 JSON_FILENAMES = {"MODULE.bazel.lock"}
 TOML_SUFFIXES = {".toml"}
 XML_SUFFIXES = {".csproj", ".props", ".slnx", ".targets", ".xml"}
+GLOBAL_JSON = "global.json"
+GLOBAL_SDK_VERSION = "11.0.100"
+GLOBAL_ROLL_FORWARD = "disable"
+QUALITY_PACKAGE = "tools/quality/package.json"
+QUALITY_LOCKFILE = "package-lock.json"
+QUALITY_PACKAGE_NAME = "mpmc-quality-tools"
+MARKDOWNLINT_PACKAGE = "markdownlint-cli2"
+XML_ROOT_ELEMENTS = {
+    ".csproj": "Project",
+    ".props": "Project",
+    ".slnx": "Solution",
+    ".targets": "Project",
+}
 
 
 class ConfigError(ValueError):
@@ -35,15 +58,31 @@ class ConfigError(ValueError):
 
 
 def tracked_files() -> list[Path]:
-    """Return every tracked path as an absolute path under the repository root."""
-    result = subprocess.run(
-        ["git", "ls-files", "-z"],  # noqa: S607 - git is resolved from PATH
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-    )
+    """Return every tracked path as an absolute path under the repository root.
+
+    A failed or empty enumeration is fatal: silently validating fewer files
+    would let an unreadable or unlisted configuration escape the gate.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-z"],  # noqa: S607 - git is resolved from PATH
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+        )
+    except OSError as error:
+        msg = f"cannot run git ls-files: {error}"
+        raise ConfigError(msg) from error
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        msg = f"git ls-files failed ({result.returncode}): {detail}"
+        raise ConfigError(msg)
     names = result.stdout.decode("utf-8").split("\0")
-    return [ROOT / name for name in names if name]
+    paths = [ROOT / name for name in names if name]
+    if not paths:
+        msg = "git ls-files returned no tracked files"
+        raise ConfigError(msg)
+    return paths
 
 
 def reject_constant(value: str) -> None:
@@ -223,9 +262,99 @@ def validate_markdownlint_config(data: object) -> None:
         raise ConfigError(msg)
 
 
+def validate_global_json(data: object, label: str) -> None:
+    """Require the exact .NET SDK pin documented for every `global.json`."""
+    root = _object(data, label)
+    sdk = _object(root.get("sdk"), f"{label} sdk")
+    version = sdk.get("version")
+    if version != GLOBAL_SDK_VERSION:
+        msg = f"{label} sdk.version must be {GLOBAL_SDK_VERSION}; got {version!r}"
+        raise ConfigError(msg)
+    roll_forward = sdk.get("rollForward")
+    if roll_forward != GLOBAL_ROLL_FORWARD:
+        msg = (
+            f"{label} sdk.rollForward must be {GLOBAL_ROLL_FORWARD}; "
+            f"got {roll_forward!r}"
+        )
+        raise ConfigError(msg)
+
+
+def _markdownlint_pin(dependencies: object, label: str) -> str:
+    """Return the Markdownlint pin from one devDependencies object."""
+    deps = _object(dependencies, label)
+    pin = deps.get(MARKDOWNLINT_PACKAGE)
+    if not isinstance(pin, str) or not pin:
+        msg = f"{label} must pin {MARKDOWNLINT_PACKAGE}"
+        raise ConfigError(msg)
+    return pin
+
+
+def _lock_packages(lock: object) -> dict[str, Any]:
+    """Return the `packages` object of one npm lockfile."""
+    root = _object(lock, QUALITY_LOCKFILE)
+    return _object(root.get("packages"), f"{QUALITY_LOCKFILE} packages")
+
+
+def validate_quality_package(data: object, lock: object) -> None:
+    """Require the quality package and its lockfile to agree on the pin."""
+    root = _object(data, QUALITY_PACKAGE)
+    if root.get("name") != QUALITY_PACKAGE_NAME:
+        msg = f"{QUALITY_PACKAGE} name must be {QUALITY_PACKAGE_NAME}"
+        raise ConfigError(msg)
+    if root.get("private") is not True:
+        msg = f"{QUALITY_PACKAGE} must stay private"
+        raise ConfigError(msg)
+    pin = _markdownlint_pin(
+        root.get("devDependencies"), f"{QUALITY_PACKAGE} devDependencies"
+    )
+    packages = _lock_packages(lock)
+    lock_root = _object(packages.get(""), f"{QUALITY_LOCKFILE} root package")
+    lock_pin = _markdownlint_pin(
+        lock_root.get("devDependencies"),
+        f"{QUALITY_LOCKFILE} root devDependencies",
+    )
+    if lock_pin != pin:
+        msg = (
+            f"{QUALITY_LOCKFILE} pins {MARKDOWNLINT_PACKAGE} {lock_pin}, "
+            f"but {QUALITY_PACKAGE} pins {pin}"
+        )
+        raise ConfigError(msg)
+    installed = _object(
+        packages.get(f"node_modules/{MARKDOWNLINT_PACKAGE}"),
+        f"{QUALITY_LOCKFILE} {MARKDOWNLINT_PACKAGE} entry",
+    )
+    installed_version = installed.get("version")
+    if installed_version != pin:
+        msg = (
+            f"{QUALITY_LOCKFILE} installs {MARKDOWNLINT_PACKAGE} "
+            f"{installed_version!r}, but the pin is {pin}"
+        )
+        raise ConfigError(msg)
+
+
+def validate_xml_root(root: ET.Element, label: str, suffix: str) -> None:
+    """Require the known root element for an authored MSBuild file."""
+    expected = XML_ROOT_ELEMENTS.get(suffix)
+    if expected is None:
+        return
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag != expected:
+        msg = f"{label} root element must be {expected}; got {tag}"
+        raise ConfigError(msg)
+
+
 def check_json(path: Path) -> None:
-    """Parse one JSON file strictly, rejecting duplicate keys and constants."""
-    _load_json(path.read_text(encoding="utf-8"))
+    """Parse one JSON file strictly and apply its targeted validation."""
+    data = _load_json(path.read_text(encoding="utf-8"))
+    label = path.name
+    if path.name == GLOBAL_JSON:
+        validate_global_json(data, label)
+    elif path.relative_to(ROOT).as_posix() == QUALITY_PACKAGE:
+        lock_path = path.with_name(QUALITY_LOCKFILE)
+        validate_quality_package(
+            data,
+            _load_json(lock_path.read_text(encoding="utf-8")),
+        )
 
 
 def check_jsonc(path: Path) -> None:
@@ -241,8 +370,9 @@ def check_toml(path: Path) -> None:
 
 
 def check_xml(path: Path) -> None:
-    """Parse one tracked MSBuild XML/XML project file."""
-    ET.parse(path)  # noqa: S314 - tracked project files, not untrusted XML
+    """Parse one tracked MSBuild XML/XML project file and check its root."""
+    root = ET.parse(path).getroot()  # noqa: S314 - tracked project files
+    validate_xml_root(root, path.name, path.suffix.lower())
 
 
 _JSONC_VALID = """{
@@ -278,9 +408,134 @@ _MARKDOWNLINT_INVALID = {
     ),
 }
 
+_GLOBAL_VALID = '{"sdk": {"version": "11.0.100", "rollForward": "disable"}}'
+
+_GLOBAL_INVALID = {
+    "wrong version": '{"sdk": {"version": "11.0.101", "rollForward": "disable"}}',
+    "moving rollForward": (
+        '{"sdk": {"version": "11.0.100", "rollForward": "latestFeature"}}'
+    ),
+    "missing sdk": '{"sdk": false}',
+}
+
+_QUALITY_PACKAGE_VALID = {
+    "name": QUALITY_PACKAGE_NAME,
+    "private": True,
+    "devDependencies": {MARKDOWNLINT_PACKAGE: "0.24.2"},
+}
+_QUALITY_LOCK_VALID = {
+    "packages": {
+        "": {"devDependencies": {MARKDOWNLINT_PACKAGE: "0.24.2"}},
+        f"node_modules/{MARKDOWNLINT_PACKAGE}": {"version": "0.24.2"},
+    }
+}
+
+
+def _quality_fixture(
+    *, package_pin: str = "0.24.2", lock_pin: str = "0.24.2", installed: str = "0.24.2"
+) -> tuple[object, object]:
+    """Return one package/lockfile fixture pair for the self-test."""
+    return (
+        {
+            "name": QUALITY_PACKAGE_NAME,
+            "private": True,
+            "devDependencies": {MARKDOWNLINT_PACKAGE: package_pin},
+        },
+        {
+            "packages": {
+                "": {"devDependencies": {MARKDOWNLINT_PACKAGE: lock_pin}},
+                f"node_modules/{MARKDOWNLINT_PACKAGE}": {"version": installed},
+            },
+        },
+    )
+
+
+def _selftest_global_json() -> list[str]:
+    """Return every failure of the `global.json` validation self-test."""
+    failures: list[str] = []
+    try:
+        validate_global_json(json.loads(_GLOBAL_VALID), GLOBAL_JSON)
+    except (ValueError, ConfigError) as error:
+        failures.append(f"valid global.json rejected: {error}")
+    for label, text in _GLOBAL_INVALID.items():
+        try:
+            validate_global_json(json.loads(text), GLOBAL_JSON)
+        except (ValueError, ConfigError):
+            continue
+        failures.append(f"invalid global.json accepted: {label}")
+    return failures
+
+
+def _selftest_quality_package() -> list[str]:
+    """Return every failure of the quality package validation self-test."""
+    failures: list[str] = []
+    try:
+        validate_quality_package(_QUALITY_PACKAGE_VALID, _QUALITY_LOCK_VALID)
+    except (ValueError, ConfigError) as error:
+        failures.append(f"valid quality package rejected: {error}")
+    invalid_packages = {
+        "lockfile pin mismatch": _quality_fixture(lock_pin="0.24.1"),
+        "installed version mismatch": _quality_fixture(installed="0.24.1"),
+        "moving package pin": _quality_fixture(package_pin="latest"),
+    }
+    for label, (package, lock) in invalid_packages.items():
+        try:
+            validate_quality_package(package, lock)
+        except (ValueError, ConfigError):
+            continue
+        failures.append(f"invalid quality package accepted: {label}")
+    not_private = dict(_QUALITY_PACKAGE_VALID)
+    not_private["private"] = False
+    try:
+        validate_quality_package(not_private, _QUALITY_LOCK_VALID)
+    except (ValueError, ConfigError):
+        pass
+    else:
+        failures.append("non-private quality package accepted")
+    return failures
+
+
+def _selftest_xml_roots() -> list[str]:
+    """Return every failure of the MSBuild root-element validation self-test."""
+    failures: list[str] = []
+    valid = (
+        ('<Project Sdk="Microsoft.NET.Sdk" />', "fixture.csproj", ".csproj"),
+        ("<Solution />", "fixture.slnx", ".slnx"),
+        ('<Project xmlns="urn:example" />', "fixture.props", ".props"),
+    )
+    for text, label, suffix in valid:
+        try:
+            validate_xml_root(
+                ET.fromstring(text),  # noqa: S314 - fixed self-test fixture
+                label,
+                suffix,
+            )
+        except (ValueError, ConfigError) as error:
+            failures.append(f"valid XML root rejected: {error}")
+    invalid = (
+        ("project root with props suffix", "<Target />", ".props"),
+        ("project root with solution suffix", "<Project />", ".slnx"),
+    )
+    for label, text, suffix in invalid:
+        try:
+            validate_xml_root(
+                ET.fromstring(text),  # noqa: S314 - fixed self-test fixture
+                label,
+                suffix,
+            )
+        except ConfigError:
+            continue
+        failures.append(f"invalid XML root accepted: {label}")
+    return failures
+
+
+def _selftest_quality() -> list[str]:
+    """Return every failure of the targeted configuration self-test."""
+    return _selftest_global_json() + _selftest_quality_package() + _selftest_xml_roots()
+
 
 def _selftest_failures() -> list[str]:
-    """Return every failure of the JSONC parser's self-test."""
+    """Return every failure of the configuration self-test."""
     failures: list[str] = []
     try:
         parse_jsonc(_JSONC_VALID)
@@ -304,19 +559,20 @@ def _selftest_failures() -> list[str]:
         except (ValueError, ConfigError):
             continue
         failures.append(f"invalid Markdownlint config accepted: {label}")
+    failures.extend(_selftest_quality())
     return failures
 
 
 def selftest() -> int:
-    """Run the JSONC parser's offline self-test."""
+    """Run the configuration checker's offline self-test."""
     failures = _selftest_failures()
     if failures:
         for failure in failures:
             print(f"selftest: {failure}", file=sys.stderr)
         return 1
     print(
-        "config selftest: ok (JSONC comments, trailing commas, strict "
-        "rejection, Markdownlint MD060 style)"
+        "config selftest: ok (JSONC comments, trailing commas, strict rejection, "
+        "Markdownlint MD060, global.json SDK pin, package lock pin, XML root)"
     )
     return 0
 
@@ -368,7 +624,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--selftest",
         action="store_true",
-        help="run the offline JSONC parser self-test",
+        help="run the offline configuration self-test",
     )
     args = parser.parse_args(argv)
     if args.selftest:
@@ -379,7 +635,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"config: selftest failed: {failure}", file=sys.stderr)
         return 1
 
-    errors, counts = _validate_tracked_files()
+    try:
+        errors, counts = _validate_tracked_files()
+    except ConfigError as error:
+        print(f"config: {error}", file=sys.stderr)
+        return 1
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

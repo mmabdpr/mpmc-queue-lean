@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
-"""Parse-check Python snippets embedded in tracked shell heredocs.
+"""Parse-check and lint Python embedded in tracked shell and workflow files.
 
-Ruff and mypy only inspect ``tools/*.py``, so a syntax error in a
-``python3 - <<'PY'`` snippet would otherwise reach the quality gate unnoticed.
-This tool extracts every ``PY`` heredoc from the tracked ``*.sh`` files,
-parses the body with the CPython 3.11 grammar, and reports the shell file, the
-heredoc start line, and the Python syntax error. It never executes a snippet,
-never requires its runtime arguments, and never writes to the repository.
+Ruff and mypy only inspect ``tools/*.py``, so a syntax error or a name error in
+a shell heredoc or a workflow ``python3 -c`` argument would otherwise reach the
+quality gate unnoticed.  This tool extracts every ``PY`` heredoc and every
+single-line ``python3 -c`` argument from the tracked shell inputs and from the
+``run:`` blocks of the tracked GitHub workflows, parses each body with the
+CPython 3.11 grammar, and runs the pinned Ruff ``E``/``F`` checks over it.  It
+never executes a snippet, never requires its runtime arguments, and never
+writes to the repository.
+
+Workflow diagnostics name the file, job, step, and line.  A snippet that cannot
+satisfy a rule because of its embedding form carries a reviewed, per-snippet
+Ruff exemption with a concrete reason; an unused exemption is an error.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -23,42 +31,189 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURE_VERSION = (3, 11)
+RUFF_LINE_LENGTH = 100
 PY_DELIMITER = "PY"
-SELFTEST_SNIPPETS = 4
+SHELL_SUFFIXES = (".sh", ".bash")
+SHELL_DIRECTIVE = "# shellcheck shell="
+WORKFLOW_PREFIX = ".github/workflows/"
+WORKFLOW_SUFFIXES = (".yml", ".yaml")
+DIGEST_LENGTH = 16
+RUFF_VIOLATIONS = 1
+MIN_QUOTED_LENGTH = 2
 HEREDOC = re.compile(
     r"(?<!<)<<(?P<strip>-?)(?![<])[ \t]*"
     r"(?P<quote>['\"]?)(?P<word>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
 )
+PYTHON_C = re.compile(r"\bpython3(?:\.\d+)?[ \t]+-c(?=[ \t]|$)")
+JOB_KEY = re.compile(
+    r"^  (?P<quote>['\"]?)(?P<name>[A-Za-z0-9_-]+)(?P=quote):\s*(?:#.*)?$"
+)
+RUN_KEY = re.compile(
+    r"^(?P<indent>[ \t]*)run:[ \t]*(?P<value>[|>])[-+]?[ \t]*(?:#.*)?$"
+)
+RUN_INLINE = re.compile(r"^(?P<indent>[ \t]*)run:[ \t]*(?P<value>[^|>].*)$")
+STEP_ITEM = re.compile(r"^(?P<indent>[ \t]*)- (?P<rest>.*)$")
+STEP_NAME = re.compile(r"^[ \t]*name:[ \t]*(?P<name>.+?)[ \t]*$")
+RUFF_MESSAGE = re.compile(
+    r"^embedded_snippet\.py:(?P<line>\d+):(?P<column>\d+): (?P<text>.+)$"
+)
+YAML_QUOTES = "\"'"
 
 
 class SnippetError(ValueError):
-    """An embedded Python heredoc is malformed or cannot be extracted."""
+    """An embedded Python snippet is malformed or cannot be extracted."""
 
 
 @dataclass(frozen=True)
 class Snippet:
-    """One Python heredoc extracted from a tracked shell file."""
+    """One Python snippet extracted from a tracked file."""
 
-    shell: str
+    path: str
     start_line: int
     source: str
+    context: str
+    kind: str
 
     @property
     def location(self) -> str:
-        """Return the shell path and the heredoc start line."""
-        return f"{self.shell}:{self.start_line}"
+        """Return the file, line, and workflow context."""
+        return f"{self.path}:{self.start_line} ({self.context})"
+
+    @property
+    def digest(self) -> str:
+        """Return the stable digest used by the Ruff exemption table."""
+        return hashlib.sha256(self.source.encode("utf-8")).hexdigest()[:DIGEST_LENGTH]
 
 
-def tracked_shell_names() -> list[str]:
-    """Return every tracked shell path relative to the repository root."""
-    result = subprocess.run(
-        ["git", "ls-files", "-z", "*.sh"],  # noqa: S607 - git is resolved from PATH
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-    )
-    names = result.stdout.decode("utf-8").split("\0")
+@dataclass(frozen=True)
+class RuffExemption:
+    """A reviewed reason to relax selected Ruff rules for one snippet."""
+
+    digest: str
+    label: str
+    rules: frozenset[str]
+    reason: str
+
+
+# Every entry below is one exact snippet source.  The digest deliberately
+# replaces the line number: moving a snippet keeps its review, while editing
+# its text requires a fresh review.  These snippets are one-line ``python3 -c``
+# commands or shell heredocs in files this tool does not own, so the E401
+# import form and the E702 semicolon form cannot be rewritten here without
+# changing the workflow or shell entry point.
+RUFF_EXEMPTIONS: tuple[RuffExemption, ...] = (
+    RuffExemption(
+        digest="92fa03e65b64ad62",
+        label="tools/bench_shm.sh PY heredoc, socket readiness probe",
+        rules=frozenset({"E401"}),
+        reason=(
+            "the host shell entry point is not edited by this tool; E401 is "
+            "an import-style rule and the probe passes every other E/F check"
+        ),
+    ),
+    RuffExemption(
+        digest="faab4f6b02ffa3d9",
+        label="tools/bench_shm.sh PY heredoc, iceoryx2 throughput summary",
+        rules=frozenset({"E401"}),
+        reason=(
+            "the host shell entry point is not edited by this tool; E401 is an "
+            "import-style rule and the snippet passes every other E/F check"
+        ),
+    ),
+    RuffExemption(
+        digest="9d7e5d2d26f79b88",
+        label="tools/bench_shm.sh PY heredoc, iceoryx2 latency summary",
+        rules=frozenset({"E401"}),
+        reason=(
+            "the host shell entry point is not edited by this tool; E401 is an "
+            "import-style rule and the snippet passes every other E/F check"
+        ),
+    ),
+    RuffExemption(
+        digest="abc643abb403e47f",
+        label=".github/workflows/ci.yml PY heredoc, invalid-result harness",
+        rules=frozenset({"E401"}),
+        reason=(
+            "the workflow is not edited by this tool; E401 is an import-style rule "
+            "and the generated harness passes every other E/F check"
+        ),
+    ),
+    RuffExemption(
+        digest="83bdda939ad1d17d",
+        label=".github/workflows/ci.yml PY heredoc, NATS readiness probe",
+        rules=frozenset({"E401"}),
+        reason=(
+            "the workflow is not edited by this tool; E401 is an import-style rule "
+            "and the readiness probe passes every other E/F check"
+        ),
+    ),
+    RuffExemption(
+        digest="5db7313b506c7458",
+        label=".github/workflows/ci.yml python3 -c JSON field reader",
+        rules=frozenset({"E401", "E702"}),
+        reason=(
+            "a single -c argument cannot split the import or the two statements "
+            "across lines; the workflow is not edited by this tool"
+        ),
+    ),
+)
+
+
+def _run_git(arguments: list[str]) -> bytes:
+    """Run one read-only Git command and return its standard output."""
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed read-only Git subcommands
+            ["git", *arguments],  # noqa: S607 - git is resolved from PATH
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+        )
+    except OSError as error:
+        msg = f"cannot run git: {error}"
+        raise SnippetError(msg) from error
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        msg = f"git {' '.join(arguments)} failed ({result.returncode}): {detail}"
+        raise SnippetError(msg)
+    return result.stdout
+
+
+def tracked_names() -> list[str]:
+    """Return every tracked path relative to the repository root."""
+    names = _run_git(["ls-files", "-z"]).decode("utf-8").split("\0")
     return [name for name in names if name]
+
+
+def _is_shell_input(name: str) -> bool:
+    """Return whether one tracked non-``.sh`` path is a sourced shell input."""
+    if name.endswith(SHELL_SUFFIXES):
+        return False
+    path = ROOT / name
+    try:
+        with path.open(encoding="utf-8") as handle:
+            first_line = handle.readline()
+    except UnicodeDecodeError:
+        return False
+    except OSError as error:
+        msg = f"cannot read {name}: {error}"
+        raise SnippetError(msg) from error
+    return first_line.startswith(SHELL_DIRECTIVE)
+
+
+def tracked_shell_names(names: list[str]) -> list[str]:
+    """Select tracked shell entry points, including extensionless inputs."""
+    return [
+        name for name in names if name.endswith(SHELL_SUFFIXES) or _is_shell_input(name)
+    ]
+
+
+def tracked_workflow_names(names: list[str]) -> list[str]:
+    """Select every tracked GitHub workflow file."""
+    return [
+        name
+        for name in names
+        if name.startswith(WORKFLOW_PREFIX) and name.endswith(WORKFLOW_SUFFIXES)
+    ]
 
 
 def _advance_quote(char: str, quote: str, *, escaped: bool) -> tuple[str, bool]:
@@ -70,7 +225,7 @@ def _advance_quote(char: str, quote: str, *, escaped: bool) -> tuple[str, bool]:
             return "", False
         still_escaped = not escaped and char == "\\"
         return quote, still_escaped
-    return (char, False) if char in "'\"" else ("", False)
+    return (char, False) if char in YAML_QUOTES else ("", False)
 
 
 def _is_active(line: str, position: int) -> bool:
@@ -86,7 +241,7 @@ def _is_active(line: str, position: int) -> bool:
             if not quote:
                 word_start = False
             continue
-        if char in "'\"":
+        if char in YAML_QUOTES:
             quote = char
         elif char == "#" and word_start:
             return False
@@ -105,11 +260,98 @@ def _is_terminator(line: str, delimiter: str, *, strip_tabs: bool) -> bool:
     return candidate == delimiter
 
 
-def extract_snippets(text: str, shell: str) -> list[Snippet]:
-    """Extract every ``PY`` heredoc body from one shell file's text.
+def _read_single_quoted(line: str, start: int) -> tuple[str, int] | None:
+    """Read one shell single-quoted literal and return its value and end."""
+    value: list[str] = []
+    position = start + 1
+    while position < len(line):
+        if line[position] != "'":
+            value.append(line[position])
+            position += 1
+            continue
+        if line.startswith("'\\''", position):
+            value.append("'")
+            position += 4
+            continue
+        return "".join(value), position + 1
+    return None
+
+
+def _read_double_quoted(line: str, start: int) -> tuple[str, int] | None:
+    """Read one shell double-quoted literal and return its value and end."""
+    value: list[str] = []
+    position = start + 1
+    while position < len(line):
+        char = line[position]
+        if char == '"':
+            end = position + 1
+            if end < len(line) and line[end] in YAML_QUOTES + "\\":
+                msg = (
+                    f"{line!r}: adjacent shell quoting in a python3 -c argument "
+                    "cannot be parsed statically"
+                )
+                raise SnippetError(msg)
+            return "".join(value), end
+        if char in "$`":
+            msg = (
+                f"{line!r}: python3 -c uses shell expansion ({char}); "
+                "use a single-quoted argument"
+            )
+            raise SnippetError(msg)
+        if char == "\\" and position + 1 < len(line):
+            following = line[position + 1]
+            if following in '"\\$`':
+                value.append(following)
+            else:
+                value.extend((char, following))
+            position += 2
+            continue
+        value.append(char)
+        position += 1
+    return None
+
+
+def _python_c_sources(line: str) -> list[str]:
+    """Extract every ``python3 -c`` argument from one shell line."""
+    sources: list[str] = []
+    for match in PYTHON_C.finditer(line):
+        if not _is_active(line, match.start()):
+            continue
+        position = match.end()
+        while position < len(line) and line[position] in " \t":
+            position += 1
+        if position >= len(line) or line[position] not in YAML_QUOTES:
+            msg = (
+                f"{line!r}: python3 -c argument must be a single- or "
+                "double-quoted literal on one line"
+            )
+            raise SnippetError(msg)
+        quote = line[position]
+        parsed = (
+            _read_single_quoted(line, position)
+            if quote == "'"
+            else _read_double_quoted(line, position)
+        )
+        if parsed is None:
+            msg = f"{line!r}: python3 -c argument does not close on one line"
+            raise SnippetError(msg)
+        source, _ = parsed
+        sources.append(source)
+    return sources
+
+
+def extract_snippets(
+    text: str,
+    path: str,
+    context: str,
+    *,
+    line_offset: int = 0,
+) -> list[Snippet]:
+    """Extract every ``PY`` heredoc and ``python3 -c`` argument from ``text``.
 
     Other heredocs of the same command line are skipped as a block so their
-    bodies cannot be mistaken for shell code.
+    bodies cannot be mistaken for shell code.  ``line_offset`` is the number of
+    file lines before the first line of ``text``.
     """
     lines = text.splitlines(keepends=True)
     snippets: list[Snippet] = []
@@ -119,34 +361,230 @@ def extract_snippets(text: str, shell: str) -> list[Snippet]:
         starts = [
             match for match in HEREDOC.finditer(line) if _is_active(line, match.start())
         ]
-        if not starts:
+        if starts:
+            body_start = index + 1
+            for match in starts:
+                delimiter = match.group("word")
+                strip_tabs = match.group("strip") == "-"
+                end = body_start
+                while end < len(lines) and not _is_terminator(
+                    lines[end], delimiter, strip_tabs=strip_tabs
+                ):
+                    end += 1
+                if end == len(lines):
+                    msg = (
+                        f"{path}:{line_offset + index + 1}: "
+                        f"unterminated {delimiter} heredoc"
+                    )
+                    raise SnippetError(msg)
+                if delimiter == PY_DELIMITER:
+                    body = lines[body_start:end]
+                    if strip_tabs:
+                        body = [body_line.lstrip("\t") for body_line in body]
+                    snippets.append(
+                        Snippet(
+                            path=path,
+                            start_line=line_offset + index + 1,
+                            source="".join(body),
+                            context=context,
+                            kind="heredoc",
+                        )
+                    )
+                body_start = end + 1
+            index = body_start
+            continue
+        snippets.extend(
+            Snippet(
+                path=path,
+                start_line=line_offset + index + 1,
+                source=source,
+                context=context,
+                kind="argument",
+            )
+            for source in _python_c_sources(line)
+        )
+        index += 1
+    return snippets
+
+
+def _strip_yaml_scalar(value: str) -> str:
+    """Remove one matching pair of YAML quotes from a scalar value."""
+    scalar = value.strip()
+    if (
+        len(scalar) >= MIN_QUOTED_LENGTH
+        and scalar[0] == scalar[-1]
+        and scalar[0] in YAML_QUOTES
+    ):
+        return scalar[1:-1]
+    return scalar
+
+
+def _dedent_block(body: list[str]) -> str:
+    """Remove a YAML block scalar's content indentation, preserving line count."""
+    content_indent: int | None = None
+    for line in body:
+        if line.strip():
+            content_indent = len(line) - len(line.lstrip(" "))
+            break
+    if content_indent is None:
+        return "".join(body)
+    dedented: list[str] = []
+    for line in body:
+        if not line.strip():
+            dedented.append("\n" if line.endswith("\n") else "")
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent >= content_indent:
+            dedented.append(line[content_indent:])
+        else:
+            dedented.append(line.lstrip(" "))
+    return "".join(dedented)
+
+
+def _block_end(lines: list[str], start: int, run_indent: int) -> int:
+    """Return the first line index after one YAML block scalar."""
+    end = start
+    while end < len(lines):
+        line = lines[end].rstrip("\n")
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+        if stripped and indent <= run_indent:
+            break
+        end += 1
+    return end
+
+
+@dataclass
+class WorkflowCursor:
+    """The job and step context while scanning a workflow's lines."""
+
+    job: str = "<no job>"
+    step: str = "<no step>"
+    step_indent: int = -1
+    in_jobs: bool = False
+
+    def reset_job(self, job: str) -> None:
+        """Start a new job context."""
+        self.job = job
+        self.step = "<no step>"
+        self.step_indent = -1
+
+    def start_step(self, indent: int, rest: str) -> None:
+        """Start a new step context from the list item remainder."""
+        self.step_indent = indent
+        self.step = "<unnamed step>"
+        match = STEP_NAME.match(rest)
+        if match:
+            self.step = _strip_yaml_scalar(match.group("name"))
+
+    @property
+    def context(self) -> str:
+        """Return the reporting context for the current workflow position."""
+        return f'job "{self.job}", step "{self.step}"'
+
+
+def _step_line(cursor: WorkflowCursor, raw: str) -> None:
+    """Update the cursor for a step marker or step name line."""
+    indent = len(raw) - len(raw.lstrip(" "))
+    dash = STEP_ITEM.match(raw)
+    if dash and cursor.step_indent in (-1, indent):
+        cursor.start_step(indent, dash.group("rest"))
+        return
+    match = STEP_NAME.match(raw)
+    if match and cursor.step_indent != -1 and indent == cursor.step_indent + 2:
+        cursor.step = _strip_yaml_scalar(match.group("name"))
+
+
+def _inline_run_snippets(
+    cursor: WorkflowCursor, path: str, line_number: int, value: str
+) -> list[Snippet]:
+    """Return the Python snippets embedded in one inline ``run:`` value."""
+    return [
+        Snippet(
+            path=path,
+            start_line=line_number,
+            source=source,
+            context=cursor.context,
+            kind="argument",
+        )
+        for source in _python_c_sources(value)
+    ]
+
+
+def _block_run_snippets(
+    lines: list[str],
+    path: str,
+    index: int,
+    block: re.Match[str],
+    cursor: WorkflowCursor,
+) -> tuple[list[Snippet], int]:
+    """Extract snippets from one YAML block scalar and return the next index."""
+    run_indent = len(block.group("indent"))
+    body_start = index + 1
+    end = _block_end(lines, body_start, run_indent)
+    body = lines[body_start:end]
+    if block.group("value") == ">":
+        if any("python" in line or "<<" in line for line in body):
+            msg = (
+                f"{path}:{index + 1}: folded run block contains Python; "
+                "use a literal | block so line numbers stay exact"
+            )
+            raise SnippetError(msg)
+        return [], end
+    text = _dedent_block(body)
+    return extract_snippets(
+        text,
+        path,
+        cursor.context,
+        line_offset=body_start,
+    ), end
+
+
+def workflow_snippets(path: str, text: str) -> list[Snippet]:
+    """Extract Python snippets from the ``run:`` blocks of one workflow."""
+    lines = text.splitlines(keepends=True)
+    cursor = WorkflowCursor()
+    snippets: list[Snippet] = []
+    index = 0
+    while index < len(lines):
+        raw = lines[index].rstrip("\n")
+        stripped = raw.strip()
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0 and stripped and not stripped.startswith("#"):
+            cursor.in_jobs = stripped == "jobs:"
+            cursor.reset_job("<no job>")
             index += 1
             continue
-        body_start = index + 1
-        for match in starts:
-            delimiter = match.group("word")
-            strip_tabs = match.group("strip") == "-"
-            end = body_start
-            while end < len(lines) and not _is_terminator(
-                lines[end], delimiter, strip_tabs=strip_tabs
-            ):
-                end += 1
-            if end == len(lines):
-                msg = f"{shell}:{index + 1}: unterminated {delimiter} heredoc"
-                raise SnippetError(msg)
-            if delimiter == PY_DELIMITER:
-                body = lines[body_start:end]
-                if strip_tabs:
-                    body = [text_line.lstrip("\t") for text_line in body]
-                snippets.append(
-                    Snippet(
-                        shell=shell,
-                        start_line=index + 1,
-                        source="".join(body),
-                    )
-                )
-            body_start = end + 1
-        index = body_start
+        if not cursor.in_jobs:
+            index += 1
+            continue
+        job = JOB_KEY.match(raw)
+        if job:
+            cursor.reset_job(job.group("name"))
+            index += 1
+            continue
+        if stripped == "steps:":
+            cursor.reset_job(cursor.job)
+            index += 1
+            continue
+        _step_line(cursor, raw)
+        block = RUN_KEY.match(raw)
+        if block:
+            block_snippets, index = _block_run_snippets(
+                lines,
+                path,
+                index,
+                block,
+                cursor,
+            )
+            snippets.extend(block_snippets)
+            continue
+        inline = RUN_INLINE.match(raw)
+        if inline:
+            snippets.extend(
+                _inline_run_snippets(cursor, path, index + 1, inline.group("value"))
+            )
+        index += 1
     return snippets
 
 
@@ -160,53 +598,183 @@ def syntax_error(snippet: Snippet) -> str | None:
         )
     except SyntaxError as error:
         line = error.lineno if error.lineno is not None else 1
-        shell_line = snippet.start_line + line
         return (
-            f"{snippet.shell}:{shell_line}: python syntax error in "
-            f"heredoc at line {snippet.start_line}: {error.msg}"
+            f"{snippet.path}:{snippet.start_line + line}: python syntax error in "
+            f"{snippet.kind} for {snippet.context} "
+            f"(snippet at line {snippet.start_line}): {error.msg}"
         )
     return None
 
 
-def check_tracked_files() -> int:
-    """Parse every embedded Python snippet and report the aggregate count."""
-    names = tracked_shell_names()
+def _exemption_for(snippet: Snippet) -> RuffExemption | None:
+    """Return the reviewed Ruff exemption for ``snippet``, if any."""
+    for exemption in RUFF_EXEMPTIONS:
+        if exemption.digest == snippet.digest:
+            return exemption
+    return None
+
+
+def _ruff_command(ruff: str, exemption: RuffExemption | None) -> list[str]:
+    """Build the non-mutating Ruff command for one snippet."""
+    command = [
+        ruff,
+        "check",
+        "--isolated",
+        "--no-cache",
+        "--select",
+        "E,F",
+        "--target-version",
+        "py311",
+        f"--line-length={RUFF_LINE_LENGTH}",
+        "--output-format",
+        "concise",
+        "--stdin-filename",
+        "embedded_snippet.py",
+    ]
+    if exemption is not None:
+        command.extend(["--ignore", ",".join(sorted(exemption.rules))])
+    command.append("-")
+    return command
+
+
+def _ruff_messages(output: str) -> list[str]:
+    """Return the Ruff diagnostic lines from concise output."""
+    return [
+        line for line in output.splitlines() if line.startswith("embedded_snippet.py:")
+    ]
+
+
+def _ruff_diagnostic(snippet: Snippet, message: str) -> str:
+    """Translate one Ruff diagnostic into the host file's line numbering."""
+    match = RUFF_MESSAGE.match(message)
+    if match is None:
+        return f"{snippet.location}: {message}"
+    inner_line = int(match.group("line"))
+    offset = inner_line - 1 if snippet.kind == "heredoc" else 0
+    line = snippet.start_line + offset
+    return (
+        f"{snippet.path}:{line}:{match.group('column')} "
+        f"({snippet.context}): {match.group('text')}"
+    )
+
+
+def lint_snippet(snippet: Snippet, ruff: str) -> list[str]:
+    """Run the Ruff ``E``/``F`` checks over one snippet without executing it."""
+    exemption = _exemption_for(snippet)
+    result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
+        _ruff_command(ruff, exemption),
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        input=snippet.source.encode("utf-8"),
+    )
+    if result.returncode == 0:
+        return []
+    messages = _ruff_messages(result.stdout.decode("utf-8", errors="replace"))
+    if result.returncode == RUFF_VIOLATIONS and messages:
+        return [_ruff_diagnostic(snippet, message) for message in messages]
+    detail = result.stderr.decode("utf-8", errors="replace").strip()
+    return [f"{snippet.location}: ruff failed with exit {result.returncode}: {detail}"]
+
+
+def _read_text(path: Path) -> str | None:
+    """Read one tracked UTF-8 file and return ``None`` when it is unreadable."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _collect_snippets(
+    shell_names: list[str],
+    workflow_names: list[str],
+) -> tuple[list[Snippet], list[str]]:
+    """Extract snippets from every tracked shell input and workflow."""
+    snippets: list[Snippet] = []
     errors: list[str] = []
-    snippet_count = 0
-    for name in names:
-        path = ROOT / name
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as error:
-            errors.append(f"{name}: {error}")
+    for name in shell_names:
+        text = _read_text(ROOT / name)
+        if text is None:
+            errors.append(f"{name}: cannot read")
             continue
         try:
-            snippets = extract_snippets(text, name)
+            snippets.extend(extract_snippets(text, name, "shell"))
         except SnippetError as error:
             errors.append(str(error))
+    for name in workflow_names:
+        text = _read_text(ROOT / name)
+        if text is None:
+            errors.append(f"{name}: cannot read")
             continue
-        snippet_count += len(snippets)
-        for snippet in snippets:
-            message = syntax_error(snippet)
-            if message is not None:
-                errors.append(message)
+        try:
+            snippets.extend(workflow_snippets(name, text))
+        except SnippetError as error:
+            errors.append(str(error))
+    return snippets, errors
+
+
+def _snippet_errors(snippets: list[Snippet], ruff: str) -> list[str]:
+    """Return the syntax and Ruff errors for every extracted snippet."""
+    errors: list[str] = []
+    for snippet in snippets:
+        message = syntax_error(snippet)
+        if message is not None:
+            errors.append(message)
+        errors.extend(lint_snippet(snippet, ruff))
+    return errors
+
+
+def _unused_exemption_errors(snippets: list[Snippet]) -> list[str]:
+    """Return one error for every Ruff exemption no longer matching a snippet."""
+    used_digests = {snippet.digest for snippet in snippets}
+    return [
+        f"ruff exemption for {exemption.label} is unused; remove or update it "
+        "after reviewing the snippet"
+        for exemption in RUFF_EXEMPTIONS
+        if exemption.digest not in used_digests
+    ]
+
+
+def check_tracked_files() -> int:
+    """Parse and lint every tracked embedded Python snippet."""
+    ruff = shutil.which("ruff")
+    if ruff is None:
+        print(
+            "embedded-python: ruff not found; run tools/quality/install_tools.sh",
+            file=sys.stderr,
+        )
+        return 1
+    names = tracked_names()
+    shell_names = tracked_shell_names(names)
+    workflow_names = tracked_workflow_names(names)
+    errors: list[str] = []
+    if not shell_names:
+        errors.append("embedded-python: no tracked shell inputs found")
+    if not workflow_names:
+        errors.append("embedded-python: no tracked workflow files found")
+    snippets, extraction_errors = _collect_snippets(shell_names, workflow_names)
+    errors.extend(extraction_errors)
+    errors.extend(_snippet_errors(snippets, ruff))
+    errors.extend(_unused_exemption_errors(snippets))
     if errors:
         print("\n".join(errors), file=sys.stderr)
         print(
-            f"embedded-python: {len(errors)} error(s) in {snippet_count} "
-            f"snippet(s) across {len(names)} shell file(s)",
+            f"embedded-python: {len(errors)} error(s) in {len(snippets)} "
+            f"snippet(s) across {len(shell_names)} shell input(s) and "
+            f"{len(workflow_names)} workflow file(s)",
             file=sys.stderr,
         )
         return 1
     print(
-        f"embedded-python: parsed {snippet_count} snippet(s) "
-        f"from {len(names)} shell file(s)"
+        f"embedded-python: parsed and linted {len(snippets)} snippet(s) across "
+        f"{len(shell_names)} shell input(s) and {len(workflow_names)} "
+        "workflow file(s)"
     )
     return 0
 
 
-def _selftest_failures() -> list[str]:
-    """Return every failure of the heredoc extractor's self-test."""
+def _selftest_shell() -> list[str]:
+    """Return every failure of the shell extractor's self-test."""
     failures: list[str] = []
     good_shell = (
         "  python3 - <<'PY'\n"
@@ -221,13 +789,11 @@ def _selftest_failures() -> list[str]:
         "python3 - <<PY 2>/dev/null\n"
         "print('bare')\n"
         "PY\n"
+        "python3 -c 'import sys; print(\"arg\")' 2>/dev/null\n"
     )
-    snippets = extract_snippets(good_shell, "selftest-good.sh")
-    if len(snippets) != SELFTEST_SNIPPETS:
-        failures.append(
-            f"good fixture produced {len(snippets)} snippets, "
-            f"expected {SELFTEST_SNIPPETS}"
-        )
+    snippets = extract_snippets(good_shell, "selftest-good.sh", "shell")
+    if len(snippets) != 5:  # noqa: PLR2004 - five documented fixture forms
+        failures.append(f"good fixture produced {len(snippets)} snippets, expected 5")
     for snippet in snippets:
         message = syntax_error(snippet)
         if message is not None:
@@ -238,47 +804,152 @@ def _selftest_failures() -> list[str]:
         "not_python = 1\n"
         "PYTHON\n"
         "echo \"<<'PY'\"\n"
+        "# python3 -c 'print(1)'\n"
         "cat <<EOF\n"
         "python3 - <<'PY'\n"
         "print('not scanned')\n"
         "EOF\n"
     )
-    if extract_snippets(ignored_shell, "selftest-ignored.sh"):
+    if extract_snippets(ignored_shell, "selftest-ignored.sh", "shell"):
         failures.append("ignored shell text produced a snippet")
     bad_shell = "python3 - <<'PY'\ndef broken(:\nPY\n"
-    bad_snippets = extract_snippets(bad_shell, "selftest-bad.sh")
+    bad_snippets = extract_snippets(bad_shell, "selftest-bad.sh", "shell")
     if not bad_snippets or syntax_error(bad_snippets[0]) is None:
         failures.append("bad snippet was accepted")
     try:
-        extract_snippets("python3 - <<'PY'\nprint(1)\n", "selftest-open.sh")
+        extract_snippets("python3 - <<'PY'\nprint(1)\n", "selftest-open.sh", "shell")
     except SnippetError:
         pass
     else:
         failures.append("unterminated heredoc was accepted")
+    for quoting in ("python3 -c print(1)\n", 'python3 -c "print(1)\n'):
+        try:
+            extract_snippets(quoting, "selftest-quoting.sh", "shell")
+        except SnippetError:
+            continue
+        failures.append(f"unparsable python3 -c was accepted: {quoting!r}")
     return failures
 
 
+def _selftest_workflow() -> list[str]:
+    """Return every failure of the workflow scanner's self-test."""
+    failures: list[str] = []
+    workflow = (
+        "name: Selftest\n"
+        "on:\n"
+        "  push:\n"
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: First step\n"
+        "        run: |\n"
+        "          python3 - <<'PY'\n"
+        "          print('workflow heredoc')\n"
+        "          PY\n"
+        "\n"
+        "          python3 -c 'print(\"workflow arg\")'\n"
+        "      - uses: actions/checkout@v1\n"
+        "      - name: Second step\n"
+        "        run: python3 -c 'print(\"inline\")'\n"
+    )
+    snippets = workflow_snippets(".github/workflows/selftest.yml", workflow)
+    kinds = [
+        (snippet.start_line, snippet.kind, snippet.context) for snippet in snippets
+    ]
+    expected = [
+        (9, "heredoc", 'job "sample", step "First step"'),
+        (13, "argument", 'job "sample", step "First step"'),
+        (16, "argument", 'job "sample", step "Second step"'),
+    ]
+    if kinds != expected:
+        failures.append(f"workflow fixture produced {kinds!r}, expected {expected!r}")
+    failures.extend(
+        f"valid workflow snippet rejected: {snippet.location}"
+        for snippet in snippets
+        if syntax_error(snippet) is not None
+    )
+    folded = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Folded\n"
+        "        run: >\n"
+        "          python3 -c 'print(1)'\n"
+    )
+    try:
+        workflow_snippets(".github/workflows/folded.yml", folded)
+    except SnippetError:
+        pass
+    else:
+        failures.append("folded run block containing Python was accepted")
+    broken = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Broken step\n"
+        "        run: |\n"
+        "          python3 - <<'PY'\n"
+        "          def broken(:\n"
+        "          PY\n"
+    )
+    broken_snippets = workflow_snippets(".github/workflows/broken.yml", broken)
+    message = syntax_error(broken_snippets[0]) if broken_snippets else None
+    if message is None or 'step "Broken step"' not in message:
+        failures.append("broken workflow snippet did not report its job and step")
+    newer = "type Alias = int\n"
+    snippet = Snippet(
+        path="selftest.py",
+        start_line=1,
+        source=newer,
+        context="selftest",
+        kind="argument",
+    )
+    if syntax_error(snippet) is None:
+        failures.append("Python 3.12 type statement was accepted by the 3.11 gate")
+    return failures
+
+
+def _selftest_exemptions() -> list[str]:
+    """Return every failure of the Ruff exemption table's self-test."""
+    failures: list[str] = []
+    for exemption in RUFF_EXEMPTIONS:
+        if len(exemption.digest) != DIGEST_LENGTH or not all(
+            char in "0123456789abcdef" for char in exemption.digest
+        ):
+            failures.append(f"exemption {exemption.label} has an invalid digest")
+        if not exemption.rules:
+            failures.append(f"exemption {exemption.label} names no rules")
+        if not exemption.reason.strip():
+            failures.append(f"exemption {exemption.label} has no reason")
+    return failures
+
+
+def _selftest_failures() -> list[str]:
+    """Return every failure of the embedded-Python self-test."""
+    return _selftest_shell() + _selftest_workflow() + _selftest_exemptions()
+
+
 def selftest() -> int:
-    """Run the heredoc extractor's offline self-test."""
+    """Run the offline extractor and policy self-test."""
     failures = _selftest_failures()
     if failures:
         for failure in failures:
             print(f"selftest: {failure}", file=sys.stderr)
         return 1
     print(
-        "embedded-python selftest: ok (quoted, bare, tab-stripped, ignored, "
-        "and rejected fixtures)"
+        "embedded-python selftest: ok (shell and workflow heredocs, python3 -c, "
+        "folded blocks, ignored text, 3.11 grammar, and exemption policy)"
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse-check the tracked embedded snippets or run the self-test."""
+    """Parse and lint the tracked snippets or run the self-test."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--selftest",
         action="store_true",
-        help="run the offline heredoc extractor self-test",
+        help="run the offline extractor and policy self-test",
     )
     args = parser.parse_args(argv)
     if args.selftest:
@@ -288,7 +959,11 @@ def main(argv: list[str] | None = None) -> int:
         for failure in failures:
             print(f"embedded-python: selftest failed: {failure}", file=sys.stderr)
         return 1
-    return check_tracked_files()
+    try:
+        return check_tracked_files()
+    except SnippetError as error:
+        print(f"embedded-python: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
