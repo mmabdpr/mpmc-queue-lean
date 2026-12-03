@@ -4,7 +4,7 @@ Every language exposes the same operations under different names. Use this
 matrix to find the name, then open the language page for behavior.
 
 | Operation | C | C++ | Rust | C# |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | Create/destroy queue | `mpmc_create` / `mpmc_destroy` | `mpmc::queue` | `Queue::new` / `Drop` | `new MpmcQueue` / `Dispose` |
 | Push/pop | `mpmc_push` / `mpmc_pop` | `push` / `pop` | `push` / `pop` | `TryPush` / `TryPop` |
 | Connect channel | `mpmc_shm_connect` | `mpmc::shm::channel` | `Channel::connect` | `ShmChannel.Connect` |
@@ -21,7 +21,7 @@ matrix to find the name, then open the language page for behavior.
 ## Pages
 
 | Language | What it adds |
-|---|---|
+| --- | --- |
 | [C](c.md) | Canonical native API and implementation. |
 | [C++](cpp.md) | RAII wrappers and exceptions. |
 | [Rust](rust.md) | Safe ownership and typed `Result` errors. |

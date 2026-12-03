@@ -75,7 +75,7 @@ is explicit and outside the transport guarantee.
 ## Common semantics
 
 | Stage | Contract |
-|---|---|
+| --- | --- |
 | Acquire | One receive acquires exactly one slot. No prefetch. A successful receive is the slot's lease. |
 | Filter | Runs while the slot is held. Rejection releases the slot. A filter exception releases the slot and propagates. |
 | `Take(n)` | Counts messages that pass the preceding conditions. `Take(0)` acquires nothing. |

@@ -16,7 +16,7 @@ Each published message is a 64-byte header followed by `payload_bytes` bytes.
 The header is a fixed encoding, not a native struct.
 
 | Offset | Size | Field | Meaning |
-|---:|---:|---|---|
+| ---: | ---: | --- | --- |
 | 0 | 8 | `magic` | `0x4d504d434c415247` |
 | 8 | 4 | `version` | `1` |
 | 12 | 4 | `header_bytes` | `64` |
@@ -82,7 +82,7 @@ All arithmetic is unsigned 64-bit and wraps modulo 2^64 before each remainder.
 Unused entries and padding are zero.
 
 | Offset | Size | Field |
-|---:|---:|---|
+| ---: | ---: | --- |
 | 0 | 8 | `magic` = `0x31434f44434d504d` (`MPMCDOC1`) |
 | 8 | 8 | `record_index` |
 | 16 | 8 | `stream_id` |

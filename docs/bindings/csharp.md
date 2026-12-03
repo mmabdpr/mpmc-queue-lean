@@ -5,7 +5,7 @@ the shared-memory channel (`ShmChannel`). It is a thin managed layer over the
 native `libmpmc` C ABI.
 
 | | |
-|---|---|
+| --- | --- |
 | Queue | `MpmcQueue`, a bounded non-blocking MPMC queue of `ulong`. |
 | Channel | `ShmChannel`, fixed-size slots shared by same-user processes. |
 | Install | Bazel target `//bindings/csharp:Mpmc.Lean`; local package with `tools/pack_csharp.sh`. |
@@ -106,7 +106,7 @@ A channel is a bounded MPMC FIFO of fixed-size slots. There is no broker,
 daemon, socket, or helper thread.
 
 | Member | Behavior |
-|---|---|
+| --- | --- |
 | `Connect(name, options)` | Create or attach; throws `ShmException` on failure. |
 | `TryConnect(name, options, out channel, out status)` | Native connect failures return `false` and a status; argument and loader/ABI failures can still throw. |
 | `Remove(name)` | Retire the name; returns `ShmStatus`. |
@@ -256,7 +256,7 @@ disposition](../design/disposition.md).
 ## Errors and limits
 
 | Item | Limit or behavior |
-|---|---|
+| --- | --- |
 | Queue/channel slots | Power of two in `[2, 2^24]` |
 | Slot size | 1 byte to `2^30` bytes |
 | Public name | 1..200 UTF-8 bytes; no `/` or NUL; not `.` or `..` |

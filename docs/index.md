@@ -6,7 +6,7 @@ and runs a first queue and channel.
 ## Choose a path
 
 | I want to... | Read |
-|---|---|
+| --- | --- |
 | Use the queue or channel from C | [C binding](bindings/c.md) |
 | Use C++ | [C++ binding](bindings/cpp.md) |
 | Use Rust | [Rust binding](bindings/rust.md) |

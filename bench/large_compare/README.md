@@ -49,7 +49,7 @@ pinned-Linux publication.
 Object track, GiB/s (median completion time; full payload validation):
 
 | Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
-|---|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: |
 | 64 MiB | 1 MiB | 4.14 | 4.17 | 0.057 | 2.48 |
 | 64 MiB | 4 MiB | 3.80 | 3.81 | 0.054 | 2.44 |
 | 256 MiB | 1 MiB | 4.01 | 4.01 | 0.058 | 2.43 |
@@ -61,7 +61,7 @@ Transport track, GiB/s (header/geometry plus payload write and touch; not a
 queue-only measurement):
 
 | Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
-|---|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: |
 | 64 MiB | 1 MiB | 12.38 | 12.45 | 0.057 | 3.35 |
 | 64 MiB | 4 MiB | 12.23 | 12.40 | 0.055 | 3.16 |
 | 256 MiB | 1 MiB | 12.27 | 12.49 | 0.058 | 3.41 |
@@ -82,7 +82,7 @@ one of the twelve object/transport cells is material: 1 GiB/4 MiB Transport,
 where mpmc finished 2.47% sooner; the other eleven are not material.
 
 | Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
-|---|---|---:|---:|---:|---:|---:|---|
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Object | 64 MiB | 1 MiB | 3.885 | 3.866 | +0.01 | [-0.99, 0.73] | no |
 | Object | 64 MiB | 4 MiB | 3.683 | 3.716 | +0.94 | [0.24, 2.94] | no (below 2%) |
 | Object | 256 MiB | 1 MiB | 3.934 | 3.877 | -0.63 | [-2.02, -0.46] | no (below 2%) |
@@ -120,7 +120,7 @@ Object row is also material, and the other five Object rows are not. A negative
 delta means mpmc finished sooner.
 
 | Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
-|---|---|---:|---:|---:|---:|---:|---|
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Object | 64 MiB | 1 MiB | 3.865 | 3.820 | -2.30 | [-2.94, -1.19] | yes |
 | Object | 64 MiB | 4 MiB | 3.704 | 3.716 | +0.77 | [-1.13, 3.28] | no |
 | Object | 256 MiB | 1 MiB | 3.911 | 3.903 | -0.60 | [-1.18, 0.25] | no |
@@ -151,7 +151,7 @@ ranking. The largest observed start skew in this run was 1.342 ms across the
 C++ `started_ns` values; the streams never started at exactly one instant.
 
 | Object | Chunk | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
-|---|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: |
 | 64 MiB | 1 MiB | 15.31 / 43.30 | 15.25 / 36.00 | 0.26 / 0.26 | 2.59 / 2.49 |
 | 64 MiB | 4 MiB | 14.63 / 41.76 | 14.70 / 42.07 | 0.27 / 0.28 | 2.71 / 2.40 |
 | 256 MiB | 1 MiB | 15.50 / 39.98 | 15.52 / 37.18 | 0.26 / 0.27 | 2.59 / 2.49 |
@@ -178,7 +178,7 @@ no warmup. Both tracks tested all four adapters. The whole object is never
 allocated.
 
 | Object | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | 4 GiB | 4.001 / 12.320 | 4.001 / 12.532 | 0.054 / 0.055 | 2.699 / 3.463 |
 | 8 GiB | 4.008 / 12.282 | 4.016 / 12.520 | 0.054 / 0.055 | 2.696 / 3.522 |
 
@@ -198,7 +198,7 @@ with end RSS 48-61 MiB. These are completion-time results, not a ranking.
 256 MiB object, 1P1C, 3 repetitions, `--prezero`; object / transport GiB/s:
 
 | Chunk | mpmc | iceoryx2 | Redis | NATS |
-|---:|---:|---:|---:|---:|
+| ---: | ---: | ---: | ---: | ---: |
 | 8 MiB | 3.792 / 12.007 | 3.830 / 11.683 | 0.052 / 0.052 | 2.292 / 2.760 |
 | 16 MiB | 3.701 / 11.583 | 3.737 / 12.132 | 0.052 / 0.052 | 2.203 / 2.508 |
 
@@ -223,7 +223,7 @@ tree. The digest is the first 16 hex digits
 of SHA-256 over `summary.md`.
 
 | Run | `git_head` | dirty | summary digest |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `core-final` | `106f15d62a` | false | `57f0c13eaec32022` |
 | `paired-final` | `c0271e1ed8` | false | `a9bb6c4b218b4508` |
 | `as-written-final` | `c0271e1ed8` | false | `3f608ec5b93de5d6` |
@@ -259,7 +259,7 @@ materialized.
 Two tracks use the same chunk envelope and admission window:
 
 | Track | Payload validation | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | Transport | Header and chunk geometry only; checksum omitted | Transport plus payload write/touch; not queue-only |
 | Object | Full payload check plus cumulative checksum | Headline end-to-end result |
 
@@ -298,7 +298,7 @@ It is not part of the `mpmc_shm` ABI.
 ### Headline: one object, one producer, one consumer
 
 | Object | Chunk sizes | Implementations |
-|---|---:|---|
+| --- | ---: | --- |
 | 64 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
 | 256 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
 | 1 GiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
@@ -317,7 +317,7 @@ rate.
 ### Chunk-size sensitivity
 
 | Object | Chunk | Scope |
-|---|---:|---|
+| --- | ---: | --- |
 | 256 MiB | 8 MiB | mpmc, iceoryx2, Redis; NATS with `max_payload >= 8 MiB + 64`, labeled tuned |
 | 256 MiB | 16 MiB | mpmc, iceoryx2, Redis; NATS only with a raised, labeled limit |
 
@@ -329,7 +329,7 @@ row with its limit; do not present it as stock NATS.
 ### Four independent streams
 
 | Object per stream | Chunk | Implementations |
-|---|---:|---|
+| --- | ---: | --- |
 | 64 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
 | 256 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
 | 1 GiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
@@ -357,7 +357,7 @@ with iceoryx2.
 ### 4 GiB and 8 GiB
 
 | Object | Chunk | Topology | Scope |
-|---|---:|---|---|
+| --- | ---: | --- | --- |
 | 4 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
 | 8 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
 
@@ -730,7 +730,7 @@ Both adapters pay one full-chunk initialization before fill. Object track
 GiB/s (full payload validation; compute-bound):
 
 | Object | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
-|---|---:|---:|
+| --- | ---: | ---: |
 | 64 MiB | 4.20 / 4.17 | 4.02 / 4.03 |
 | 256 MiB | 4.25 / 4.24 | 4.16 / 4.16 |
 | 1 GiB | 4.26 / 4.26 | 4.13 / 4.16 |
@@ -738,7 +738,7 @@ GiB/s (full payload validation; compute-bound):
 Transport track GiB/s (geometry only):
 
 | Object | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
-|---|---:|---:|
+| --- | ---: | ---: |
 | 64 MiB | 12.64 / 13.17 | 12.74 / 13.08 |
 | 256 MiB | 12.81 / 13.21 | 12.48 / 12.61 |
 | 1 GiB | 12.33 / 12.52 | 12.29 / 12.49 |

@@ -4,7 +4,7 @@ A bounded MPMC queue and a named shared-memory channel for C11, C++17, Rust,
 and C# 15 / .NET 11.
 
 | | |
-|---|---|
+| --- | --- |
 | **Queue** | Bounded FIFO of 64-bit values. Any thread may push or pop; calls never block. |
 | **Channel** | Same-machine, multi-process FIFO of fixed-size byte slots. Zero-copy receive; optional zero-copy send. |
 | **Build** | Bazel. Cargo and the .NET SDK only package the published artifacts. |

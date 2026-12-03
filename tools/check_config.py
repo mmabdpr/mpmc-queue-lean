@@ -16,6 +16,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON_SUFFIXES = {".json"}
+MARKDOWNLINT_CONFIG = ".markdownlint-cli2.jsonc"
+# Markdownlint 0.42.2 accepts only these MD060 styles.  `consistent`, used by
+# earlier revisions of the config, is not a rule value: the rule then disables
+# all three table checks while the quality gate still reports success.
+MD060_STYLES = frozenset({"any", "aligned", "compact", "tight"})
 # JSONC adds comments and trailing commas; both are removed before strict JSON
 # parsing, so duplicate keys and non-finite constants are still rejected.
 JSONC_SUFFIXES = {".jsonc"}
@@ -58,9 +63,9 @@ def reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _load_json(text: str) -> None:
+def _load_json(text: str) -> object:
     """Parse strict JSON, rejecting duplicate keys and non-finite constants."""
-    json.loads(
+    return json.loads(
         text,
         object_pairs_hook=reject_duplicates,
         parse_constant=reject_constant,
@@ -180,9 +185,42 @@ def strip_jsonc(text: str) -> str:
     return _strip_trailing_commas(_strip_comments(text))
 
 
-def parse_jsonc(text: str) -> None:
+def parse_jsonc(text: str) -> object:
     """Parse JSONC after blanking its comments and trailing commas."""
-    _load_json(strip_jsonc(text))
+    return _load_json(strip_jsonc(text))
+
+
+def _object(value: object, label: str) -> dict[str, Any]:
+    """Return ``value`` as a JSON object or fail with the field label."""
+    if not isinstance(value, dict):
+        msg = f"{label} must be a JSON object"
+        raise ConfigError(msg)
+    return value
+
+
+def validate_markdownlint_config(data: object) -> None:
+    """Reject a Markdownlint config that disables or misconfigures MD060.
+
+    The gate cannot treat an unknown style name as "no findings": Markdownlint
+    0.42.2 turns every table check off for a value outside its accepted set.
+    Requiring an explicit valid style makes that failure visible.
+    """
+    root = _object(data, MARKDOWNLINT_CONFIG)
+    config = _object(root.get("config"), f"{MARKDOWNLINT_CONFIG} config")
+    if config.get("default") is not True:
+        msg = f"{MARKDOWNLINT_CONFIG} must keep default: true"
+        raise ConfigError(msg)
+    rule = config.get("MD060")
+    if not isinstance(rule, dict):
+        msg = f"{MARKDOWNLINT_CONFIG} must enable MD060 as an object"
+        raise ConfigError(msg)
+    style = rule.get("style")
+    if style not in MD060_STYLES:
+        options = ", ".join(sorted(MD060_STYLES))
+        msg = (
+            f"{MARKDOWNLINT_CONFIG} MD060.style must be one of {options}; got {style!r}"
+        )
+        raise ConfigError(msg)
 
 
 def check_json(path: Path) -> None:
@@ -192,7 +230,9 @@ def check_json(path: Path) -> None:
 
 def check_jsonc(path: Path) -> None:
     """Parse one JSONC file with comments and trailing commas allowed."""
-    parse_jsonc(path.read_text(encoding="utf-8"))
+    data = parse_jsonc(path.read_text(encoding="utf-8"))
+    if path.name == MARKDOWNLINT_CONFIG:
+        validate_markdownlint_config(data)
 
 
 def check_toml(path: Path) -> None:
@@ -224,6 +264,20 @@ _JSONC_INVALID = {
     "non-finite number": '{"key": NaN}',
 }
 
+_MARKDOWNLINT_VALID = '{"config": {"default": true, "MD060": {"style": "compact"}}}'
+
+_MARKDOWNLINT_INVALID = {
+    "invalid style": (
+        '{"config": {"default": true, "MD060": {"style": "consistent"}}}'
+    ),
+    "disabled rule": '{"config": {"default": true, "MD060": false}}',
+    "missing style": '{"config": {"default": true, "MD060": {}}}',
+    "boolean rule": '{"config": {"default": true, "MD060": true}}',
+    "default not true": (
+        '{"config": {"default": false, "MD060": {"style": "compact"}}}'
+    ),
+}
+
 
 def _selftest_failures() -> list[str]:
     """Return every failure of the JSONC parser's self-test."""
@@ -240,6 +294,16 @@ def _selftest_failures() -> list[str]:
         except ValueError:
             continue
         failures.append(f"invalid JSONC accepted: {label}")
+    try:
+        validate_markdownlint_config(json.loads(_MARKDOWNLINT_VALID))
+    except (ValueError, ConfigError) as error:
+        failures.append(f"valid Markdownlint config rejected: {error}")
+    for label, text in _MARKDOWNLINT_INVALID.items():
+        try:
+            validate_markdownlint_config(json.loads(text))
+        except (ValueError, ConfigError):
+            continue
+        failures.append(f"invalid Markdownlint config accepted: {label}")
     return failures
 
 
@@ -250,7 +314,10 @@ def selftest() -> int:
         for failure in failures:
             print(f"selftest: {failure}", file=sys.stderr)
         return 1
-    print("config selftest: ok (JSONC comments, trailing commas, strict rejection)")
+    print(
+        "config selftest: ok (JSONC comments, trailing commas, strict "
+        "rejection, Markdownlint MD060 style)"
+    )
     return 0
 
 

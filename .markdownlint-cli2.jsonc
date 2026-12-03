@@ -1,8 +1,11 @@
 {
   // Enable every rule and narrow the two policies that do not match the
   // authored documents. MD013 bounds prose only: tables and code blocks own
-  // their own layout, and headings are already kept short. MD060 requires each
-  // table to be internally consistent instead of forcing one padding style.
+  // their own layout, and headings are already kept short. MD060 requires
+  // compact table spacing. Markdownlint 0.42.2 accepts only any, aligned,
+  // compact, and tight; tools/check_config.py rejects anything else, including
+  // a disabled rule, because an unknown style silently disables all table
+  // checks.
   "config": {
     "default": true,
     "MD013": {
@@ -12,7 +15,7 @@
       "headings": false
     },
     "MD060": {
-      "style": "consistent"
+      "style": "compact"
     }
   },
   "globs": ["**/*.md"],

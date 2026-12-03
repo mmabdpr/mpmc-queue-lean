@@ -21,10 +21,12 @@
  * comparison's "ours" side is `mpmc::queue`, which the real `mpmc.h` already
  * defines, so the stub must not redefine it.
  *
- * Nothing here is compiled by Bazel or by the manual benchmark command in
- * bench/compare.cpp; the real build must use the external reference checkout.
- * This file exists solely so `tools/clang_tidy.py` can analyze the comparison
- * program.  Do not add it to a target or to the documented compile line.
+ * Nothing here is linked into a runnable comparison.  The manual
+ * `//bench:compare` library compiles bench/compare.cpp against this interface
+ * only so CodeQL can extract the file; the real benchmark build must use the
+ * external reference checkout.  This file also exists so
+ * `tools/clang_tidy.py` can analyze the comparison program.  Do not use it in
+ * a run or cite its numbers.
  */
 #include <cstddef>
 

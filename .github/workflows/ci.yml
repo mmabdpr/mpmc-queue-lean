@@ -428,6 +428,10 @@ jobs:
         run: |
           rustup toolchain install "$EXPECTED" --profile minimal --no-self-update
           rustup default "$EXPECTED"
+          # The Rustfmt and Clippy components are installed with the toolchain
+          # so every lane is provisioned before its first formatter or linter
+          # use, including a cold runner that starts without either binary.
+          rustup component add --toolchain "$EXPECTED" rustfmt clippy
           for tool in rustc cargo; do
             actual="$("$tool" --version | awk '{print $2}')"
             if [[ "$actual" != "$EXPECTED" ]]; then
@@ -437,6 +441,8 @@ jobs:
           done
           rustc --version
           cargo --version
+          rustfmt --version
+          cargo clippy --version
 
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
@@ -459,7 +465,6 @@ jobs:
       - name: Format, lint, and docs
         if: matrix.name == 'Linux arm64 stable'
         run: |
-          rustup component add rustfmt clippy
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
           git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
           cargo clippy --manifest-path bindings/rust/Cargo.toml \
@@ -487,7 +492,6 @@ jobs:
       - name: Rust examples and comparator quality
         if: matrix.name == 'Linux x86_64 stable'
         run: |
-          rustup component add rustfmt clippy
           cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
           cargo clippy --manifest-path examples/rust/Cargo.toml \
             --all-targets --locked -- -D warnings

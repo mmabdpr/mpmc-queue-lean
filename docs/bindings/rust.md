@@ -4,7 +4,7 @@ The safe Rust binding for the same C queue and shared-memory channel. It
 compiles the production C sources; it is not a second implementation.
 
 | | |
-|---|---|
+| --- | --- |
 | Queue | `mpmc_lean::Queue`, a bounded MPMC FIFO of `u64`. |
 | Channel | `mpmc_lean::shm::Channel`, a named same-machine channel of fixed-size slots. |
 | Install | Cargo package `mpmc-lean`; Bazel target `//bindings/rust:mpmc_lean`. |
@@ -30,7 +30,7 @@ Rust 1.74 or newer (MSRV, edition 2021), a GCC or Clang C11 compiler, and
 pthreads. The target must provide lock-free 16-byte compare-exchange.
 
 | Target | Toolchain |
-|---|---|
+| --- | --- |
 | Linux x86-64 | GCC or Clang with CX16; CI covers both. |
 | Linux arm64 | Clang only. Baseline non-LSE shared memory is supported with no lock-freedom claim. |
 | macOS arm64 | Apple Clang; arm64 is CI-covered. macOS x86-64 is accepted but not CI-covered. |
@@ -147,7 +147,7 @@ disposition](../design/disposition.md).
 ## Queue API
 
 | Item | Behavior |
-|---|---|
+| --- | --- |
 | `Queue::new(capacity)` | Power-of-two capacity in `[2, 2^24]`. |
 | `capacity()` | Fixed slot count. |
 | `push(value)` | `Err(PushError::Full)` if not published. |
@@ -210,7 +210,7 @@ fails closed.
 ### Send and receive
 
 | Call | Behavior |
-|---|---|
+| --- | --- |
 | `try_send(&[u8])` | Copy once. Empty is valid; over `slot_size` is `TooLarge`; no slot is `NoBuffer`. |
 | `send_with(f)` | `f(&mut [u8]) -> (usize, T)` writes into the slot and returns the prefix length and a result. |
 | `try_recv()` | `Ok(None)` when empty, or `Ok(Some(Message))`. |
@@ -259,7 +259,7 @@ All error types are `#[non_exhaustive]`, implement `Display` and `Error`, and
 derive `Debug`, `Clone`, `Copy`, `PartialEq`, and `Eq`.
 
 | Type | Variants |
-|---|---|
+| --- | --- |
 | `CreateError` | `InvalidCapacity(usize)`, `Unavailable` |
 | `PushError` | `Full` |
 | `ConfigError` | `InvalidSlots(u64)`, `InvalidSlotSize(u64)`, `MappingTooLarge` |

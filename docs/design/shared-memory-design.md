@@ -36,7 +36,7 @@ examples, and error mappings. The [C# binding](../bindings/csharp.md#shared-memo
 wraps the same C channel.
 
 | Surface | Shape |
-|---|---|
+| --- | --- |
 | Configuration | Power-of-two `slots` in `[2, 2^24]`, `slot_size` in `[1, 1 GiB]`, and a 64 GiB default mapping cap (compile-time override). Payload length is `0..=slot_size`. |
 | Lifecycle | `connect` creates or attaches one bidirectional handle; `remove` retires the name; `recover` handles the explicit pre-prefix recovery window. `remove` is safe in Rust and has shared-namespace side effects. |
 | Rust | `Config::new(...).trust_peers(Peers::SameUid)` makes trust visible at the call site; without opt-in `connect` returns `TrustNotDeclared`. `Channel` is `Send + Sync` and can be shared with `Arc`. |
@@ -50,7 +50,7 @@ Callers spin or yield; a park helper can be added without an ABI change.
 ## Memory layout and ABI
 
 | Offset from mapping base | Contents |
-|---|---|
+| --- | --- |
 | `0` | 512-byte frozen ownership prefix. |
 | `512` | Versioned channel header; `removed` is at `512 + 384 = 896`, on its own cache line. |
 | `1024` | 64-byte object-bound recovery witness, after the prefix and header struct. |
@@ -92,7 +92,7 @@ Its magic is stored last within the prefix with release ordering; a torn,
 uncommitted prefix reads as no prefix.
 
 | Record | Fields and offsets (relative to record start) |
-|---|---|
+| --- | --- |
 | Ownership prefix | `+0` magic, `+8` version, `+12` prefix size, `+16` name length, `+20` flags, `+24` name (200 bytes), `+224` anchor nonce, `+240` `.live` nonce, `+256` generation, `+272` total extent, `+280` header extent, `+288` reserved tail. |
 | Recovery witness | `+0` magic, `+8` version, `+12` reserved, `+16` `.live` nonce, `+32` anchor nonce, `+48` public-name hash, `+56` checksum. Its location keeps prefix commit from destroying it. |
 
@@ -124,7 +124,7 @@ detects a crash during initialization.
 ### Namespace and anchor
 
 | Item | Rule |
-|---|---|
+| --- | --- |
 | Public name | 1..200 bytes; no `/` or NUL; not `.` or `..`. |
 | Name hash | FNV-1a 64 over public name bytes, UID (8 bytes little-endian), exact anchor-path bytes, and the namespace discriminator. Linux uses boot ID + `/dev/shm` mount identity (`st_dev` and directory inode); macOS uses boot UUID. |
 | POSIX shm name | `/m<uid-hex><hash-hex>`: 8 lowercase UID hex digits and 16 lowercase hash hex digits, 26 bytes total (macOS limit 31). |
@@ -150,7 +150,7 @@ cannot join the scope; an inaccessible home fails closed.
 ### Locks and `.live` authority
 
 | Lock or check | Role |
-|---|---|
+| --- | --- |
 | Namespace `LOCK_EX` | Serializes create, attach, remove, reclaim, and recover. `flock` uses `LOCK_NB` with bounded backoff and handles `EINTR`; namespace release uses explicit `LOCK_UN`. |
 | `.live` `LOCK_SH` | Held for each handle lifetime. Release the handle's lock only by `close()`, never by `LOCK_UN` on its fd. |
 | `.live` `LOCK_EX` | Liveness probe: `EWOULDBLOCK` means holders exist. Exclusive ownership is required for creation, reclaim, or unlink. |
@@ -167,7 +167,7 @@ tear a record rewrite after the prefix commits. A reader retries a short/zero
 record under `LOCK_SH`; an unauthenticated record still fails closed.
 
 | Object state | Authority for `connect`, `remove`, and last close |
-|---|---|
+| --- | --- |
 | No object, any `.live` content | Under EX, `connect` may overwrite the `.live` nonce and create. A crash before `shm_open` or between reclaim unlink and create cannot block creation. |
 | Exact prefix plus matching anchor and `.live` nonces | Proceed with the requested operation's liveness, identity, and readiness checks. When using the ready header, require it to agree with the prefix. |
 | Prefix missing, empty, short, or unauthenticated | No automatic mark or unlink. Use explicit `mpmc_shm_recover` only in its witness window; otherwise manual recovery. An intent record alone cannot distinguish colliding scopes. |
@@ -183,7 +183,7 @@ whose ownership authenticates instead of reopening its messages.
 ### Connect and create
 
 | State or event | Result |
-|---|---|
+| --- | --- |
 | Entry | Validate name/config/trust before opening objects. Acquire namespace `LOCK_EX` with a deadline; no conforming live initializer remains to wait for after acquisition. Open and validate `.live`, then probe EX. |
 | `.live` EX fails (`EWOULDBLOCK`); ready, compatible, not removed | Validate owner, extent, readable header, nonces, exact identity, and geometry/ABI; attach, take `.live` SH, then release namespace EX. |
 | EX fails; ours-magic, version/ABI incompatible | `VersionMismatch`, not retryable `Busy`. |
@@ -197,7 +197,7 @@ whose ownership authenticates instead of reopening its messages.
 Creation ordering, with namespace EX and `.live` EX held:
 
 | Step | Action |
-|---|---|
+| --- | --- |
 | 1. Record and size | Write the diagnostic `.live` record **once**, then `shm_open(O_CREAT\|O_EXCL)` and a single `ftruncate(total)`. |
 | 2. Reserve first page on Linux | `posix_fallocate(fd, 0, 4096)` through the fd **before touching any mapping**; a full `/dev/shm` returns `NoSpace` rather than SIGBUS when writing the witness. |
 | 3. Witness | Map the first-page region and write the 64-byte witness at offset `1024` before committing the prefix. |
@@ -213,7 +213,7 @@ under namespace EX. It never marks or unlinks a wrong-name, foreign-magic,
 or nonce-mismatched object.
 
 | State or event | Result |
-|---|---|
+| --- | --- |
 | No object | `NotFound`; removal is idempotent. |
 | Ready, compatible, authenticated; `.live` EX fails | Set `removed` with a release store; leave the name linked. Even the caller's own handle holds SH and blocks EX. |
 | Ready, compatible, authenticated; `.live` EX succeeds | Set `removed`, then unlink immediately. |
@@ -222,7 +222,7 @@ or nonce-mismatched object.
 | Missing or unauthenticated prefix | Fail closed. Only explicit recovery with an exact witness can unlink a pre-prefix object through the library. |
 
 | Close event | Result |
-|---|---|
+| --- | --- |
 | Try namespace `LOCK_EX` with `LOCK_NB` and a 4 ms retry budget | On timeout, skip cleanup (not an error), close `.live`, unmap, and return. `close`/`Drop` never hangs or panics. |
 | Namespace EX acquired | Close the handle's `.live` SH fd; reopen `.live` with `O_CLOEXEC\|O_NOFOLLOW` and try `LOCK_EX\|LOCK_NB` on the reopened fd. |
 | `.live` EX acquired | Check the reopened `.live` inode and the named shm inode against the handle. Validate prefix and header, including generation/anchor/`.live` nonces; unlink only the handle's own generation. |
@@ -238,7 +238,7 @@ prefix magic, and the exact object-bound witness: checksum and format valid,
 `.live` nonce, anchor nonce, and public-name hash all match.
 
 | Recovery state | Result |
-|---|---|
+| --- | --- |
 | Exact witness, no committed prefix, no holders | Revalidate the named object, then unlink it. This is not an automatic retry of `connect`. |
 | Name absent or `.live` held | `NOT_FOUND` or `BUSY`, respectively. |
 | Witness absent, foreign, or mismatched | `MISMATCH`; leave object in place. No intent-only unlink. |
@@ -263,7 +263,7 @@ prefix magic, and the exact object-bound witness: checksum and format valid,
 ## Send, receive, and handoff
 
 | Operation | Kernel effect and status |
-|---|---|
+| --- | --- |
 | Copy send | Reject `len > slot_size` (`TOO_LARGE`) before reserve/copy. Otherwise reserve, copy at most capacity, and publish; skip `memcpy` for zero length (`NULL/0` is valid in C). |
 | Reserve | Pop freeq: `EMPTY` → `NO_BUFFER`; `EXHAUSTED` propagates. Out-of-range slot → `CORRUPT`; otherwise return ticket, writable slot pointer, and `slot_size`. |
 | Publish | Wrong owner or out-of-range slot → `INVALID`, without consuming the legitimate ticket. An oversized length consumes the ticket, attempts recycle, and returns `TOO_LARGE`. Otherwise push the packed descriptor to dataq; see token disposition for failures. |
@@ -281,7 +281,7 @@ This is not a joint snapshot or a terminal result; final drain requires
 publisher and requeuer quiescence.
 
 | Handoff | Ordering |
-|---|---|
+| --- | --- |
 | Data | Producer payload writes → dataq push (release/seq_cst cell CAS) → dataq pop (acquire/seq_cst) → consumer reads. |
 | Reuse | Consumer's last read → freeq push (release) → freeq pop (acquire) → next producer writes. |
 
@@ -296,7 +296,7 @@ A successful cell CAS transfers ownership even if the process dies before
 observing the result; the free queue's order does not affect the data FIFO.
 
 | Event | Disposition |
-|---|---|
+| --- | --- |
 | Reserve `OK` | `F → R`. |
 | Publish `OK` | `R → D`; consumes the ticket. |
 | Publish `TOO_LARGE` or `EXHAUSTED` | Attempt `R → F`; else `R → L`; consumes the ticket and returns the original status. |
@@ -324,7 +324,7 @@ test-only parameters exercise tiny independent horizons, with
 ## Crash and delivery semantics
 
 | Crash point or event | Result |
-|---|---|
+| --- | --- |
 | After `.live` write, before successful `shm_open` | No new object; next creator can overwrite the record under EX. |
 | After `shm_open`, before a complete witness | Unauthenticated empty/partial object; manual recovery (including death after `ftruncate` or Linux prefix-page reservation if the witness is not yet present). |
 | After the witness, before prefix commit | Explicit recovery only, with the matching witness and creating `.live` record. A lost/rewritten witness requires manual recovery. |
@@ -458,7 +458,7 @@ TCB aligned. Link/disassembly checks rule out fallback to in-process helpers
 or libatomic; they do not establish memory-model correctness.
 
 | Backend | IPC primitives |
-|---|---|
+| --- | --- |
 | x86-64 | `lock cmpxchg16b` for strong whole-pair CAS and 16-byte load; the load is an RMW and requires a writable mapping. |
 | arm64 LSE | `caspal` provides acquire-release pair CAS, with the required SC `dmb ish` barrier; `atomic_abi` identifies the backend sequence. |
 | arm64 baseline | `ldaxp`/`stlxp` retry loop for 16-byte loads and strong CAS. A bare `ldaxp` is not a validated load; accept it (or a CAS mismatch) only after successfully writing back the observed pair. 64-bit hints use `ldaxr`/`stlxr`, with `clrex` on comparison failure. |
@@ -510,7 +510,7 @@ writes back, so two producers on one cell can invalidate each other's pending
 ### Corroboration and regression tests
 
 | Area | Status |
-|---|---|
+| --- | --- |
 | API and geometry | Implemented: trust opt-in, invalid names/configs, min/max geometry, empty/oversized payloads, permission/umask, versioned config, status mapping, ABI mismatch, truncated headers, malformed descriptors. |
 | Single process | Implemented: FIFO, wraparound, full/empty, recycle, cancel, remove/drain, threads/`Arc`, panic/HRTB and zero-copy lifetimes, including forgotten messages. |
 | Cross-process and cross-language | Implemented: separate C, C++, and Rust API tests; N producers/M consumers; per-producer order; exactly-once observation in no-loss tests; body checks over 64 B/4 KiB/1 MiB; layout golden, ABI gate, C++ exception cleanup. Proposed: mixed C/C++/Rust process matrix and shared hash/ABI golden vectors. |

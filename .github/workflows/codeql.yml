@@ -36,6 +36,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The pinned action commit 33d7b85da1a04171e211befe2c739303b9a4c066 is
+        # tag v4.39.3.  At that commit, src/defaults.json sets
+        # "bundleVersion": "codeql-bundle-v2.27.4", so the action SHA pins the
+        # effective bundle; the action downloads the release asset for that
+        # reviewed bundle version.  CodeQL 2.27.4 includes the Rust extractor
+        # (generally available since 2.23.3), which uses build-mode: none.
         include:
           - language: c-cpp
             build-mode: manual
@@ -44,6 +50,8 @@ jobs:
           - language: python
             build-mode: none
           - language: actions
+            build-mode: none
+          - language: rust
             build-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,11 +76,12 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      - name: Install Bazelisk
+      # The composite action installs the pinned Bazelisk binary and exposes
+      # both `bazelisk` and a `bazel` symlink on PATH.  The extraction build and
+      # the inventory query below invoke `bazelisk` explicitly so the effective
+      # executable is the reviewed pin, not a runner-provided download.
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
         if: matrix.language == 'c-cpp'
-        run: |
-          go install github.com/bazelbuild/bazelisk@v1.31.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Check C/C++ toolchain
         if: matrix.language == 'c-cpp'
@@ -87,15 +96,21 @@ jobs:
           CC: clang-18
           CXX: clang++-18
         run: |
-          bazel shutdown
-          bazel build -c dbg \
+          bazelisk shutdown
+          bazelisk build -c dbg \
             --spawn_strategy=local \
             --nouse_action_cache \
             --noremote_accept_cached \
             --noremote_upload_local_results \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
-            //bench/...
+            //bench/... //bench:shm_fluent_bench //bench:compare \
+            //tests/consumer/...
+
+      - name: Check first-party C/C++ inventory
+        if: matrix.language == 'c-cpp'
+        run: |
+          python3 tools/check_codeql_alerts.py --inventory --bazel bazelisk
 
       - name: Build C#
         if: matrix.language == 'csharp'
@@ -112,6 +127,10 @@ jobs:
   alerts:
     name: CodeQL open alerts
     needs: analyze
+    # A skipped required check can satisfy branch protection, so this aggregate
+    # runs after any analysis result except cancellation and decides explicitly
+    # whether the matrix succeeded.
+    if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -122,7 +141,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require zero open alerts for this exact commit
+      - name: Require every analysis job to succeed
+        if: needs.analyze.result != 'success'
+        run: |
+          echo "CodeQL analysis matrix result: ${{ needs.analyze.result }}" >&2
+          exit 1
+
+      - name: Require exact-run analyses and zero open alerts
+        if: needs.analyze.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

@@ -24,9 +24,10 @@
  *   ./mpmc_compare 20 1000000 1 1   # one topology
  *
  * LIMITATION: `bench/reference/mpmc_queue.hpp` is an ANALYSIS-ONLY stub with
- * placeholder bodies, used solely so clang-tidy can parse this file without
- * the external checkout.  It is not the reference implementation, is never
- * part of a Bazel target or the documented compile line, and any run built
+ * placeholder bodies, used solely so clang-tidy and the manual `//bench:compare`
+ * CodeQL extraction library can compile this file without the external
+ * checkout.  It is not the reference implementation, is never part of a
+ * runnable benchmark build or the documented compile line, and any run built
  * against `-I bench/reference` prints numbers that are not measurements of
  * the reference queue.  Do not cite such a run as comparison evidence.
  *

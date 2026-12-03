@@ -55,15 +55,17 @@ publishes.
 ## CodeQL gate
 
 The release check runs `tools/check_codeql_alerts.py` with
-`--ref refs/heads/main --sha <tagged commit>`. It reads the code-scanning
-alerts API for that ref and fails on every open CodeQL alert whose most recent
-instance is the tagged commit, not only on a failed workflow conclusion; a
-failed API call or unusable JSON also fails. An alert left open by an older
-commit does not fail the release, while an alert introduced by the release
-commit does. CodeQL analyzes `c-cpp` (manual Bazel build of the bindings, C/C++
-examples, and bench targets), `csharp` (manual build of the .NET solution),
-`python` (no build), and `actions` (no build). Rust has no CodeQL extractor and
-remains covered by Rustfmt, Clippy, and the Rust tests.
+`--ref refs/heads/main --sha <tagged commit>`, the same checker and category
+list as `codeql.yml`. It first requires one successful code-scanning analysis
+for each category (`c-cpp`, `csharp`, `python`, `actions`, and `rust`) at that
+ref and commit, then fails on every open CodeQL alert whose most recent
+instance is the tagged commit. A missing or failed analysis, a failed API call,
+or unusable JSON also fails, so a zero-alert result is accepted only after the
+exact run's evidence exists. An alert left open by an older commit does not
+fail the release, while an alert introduced by the release commit does. CodeQL
+analyzes `c-cpp` (manual Bazel build of the bindings, C/C++ examples,
+consumers, and bench targets), `csharp` (manual build of the .NET solution),
+`python` (no build), `actions` (no build), and `rust` (no build).
 
 ## Assets
 

@@ -68,7 +68,7 @@ data queue; a valid read token therefore leaves room for its own descriptor.
 `FULL` on this path is corruption.
 
 | Input/outcome | Token | Result |
-|---|---|---|
+| --- | --- | --- |
 | Valid token, push succeeds | consumed | `OK` |
 | Valid token, data horizon exhausted | consumed | `EXHAUSTED`; slot abandoned |
 | Valid token, defensive corrupt length/full | consumed | `CORRUPT`; slot abandoned |
@@ -125,7 +125,7 @@ The new terminals are additive. Existing `for_each`/`try_for_each` behavior is
 unchanged.
 
 | Language | Terminal | Action result |
-|---|---|---|
+| --- | --- | --- |
 | C++20 | `for_each_disposition`, `try_for_each_disposition` | `disposition::ack`, `ack_and_stop`, `requeue` |
 | Rust | `for_each_disposition`, `try_for_each_disposition` | `Disposition::Ack`, `AckAndStop`, `Requeue` |
 | C# 15 | `ForEachDisposition`, `TryForEachDisposition` | `ShmDisposition.Ack`, `AckAndStop`, `Requeue` |
@@ -152,7 +152,7 @@ The action runs while the slot is held. Its borrow scope ends before exactly
 one native disposition.
 
 | Result | Effect |
-|---|---|
+| --- | --- |
 | `Ack` | Release the slot and continue. |
 | `AckAndStop` | Release the slot and stop with `Stopped`. |
 | `Requeue` | Requeue the same token and stop with `Requeued`. |
@@ -196,7 +196,7 @@ transaction or deduplication record.
 The fluent recipes accept a cooperative deadline:
 
 | Language | Builder |
-|---|---|
+| --- | --- |
 | C++20 | `deadline(std::chrono::steady_clock::time_point)`, `timeout(duration)` |
 | Rust | `deadline(std::time::Instant)`, `timeout(Duration)` |
 | C# 15 | `WithTimeout(TimeSpan)` using `Stopwatch` |
@@ -250,7 +250,7 @@ satisfied.
 ## Fault model
 
 | Event | Result |
-|---|---|
+| --- | --- |
 | Consumer dies before `requeue` | Message is lost; the slot leaks for that generation. |
 | Consumer dies after a successful `requeue` push | The descriptor remains queued and can be delivered again. |
 | Producer dies before publish | Its reservation leaks; no partial message is published. |

@@ -5,7 +5,7 @@ Two APIs: `mpmc::queue` in `mpmc.h` for the in-process queue, and
 are thin RAII wrappers over the C implementation.
 
 | | |
-|---|---|
+| --- | --- |
 | Queue | `mpmc::queue`, a bounded MPMC FIFO of `std::uint64_t`. |
 | Channel | `mpmc::shm::channel` with `message` and `send_with` for zero-copy I/O. |
 | Install | `//bindings/cpp:mpmc_cpp`, or `tools/install.sh` for the installed SDK. |
@@ -107,7 +107,7 @@ closes.
 ## Queue API
 
 | Member | Signature |
-|---|---|
+| --- | --- |
 | constructor/destructor | `explicit queue(std::uint64_t capacity)`; `~queue()` |
 | move | `queue(queue&&) noexcept`; `queue& operator=(queue&&) noexcept` |
 | copy | deleted |
@@ -134,7 +134,7 @@ assignment leaves the object usable.
 shared memory and no hot-path allocation.
 
 | Member | Behavior |
-|---|---|
+| --- | --- |
 | `channel::connect(name, config)` | Create or attach; throws `mpmc::shm::error`. |
 | `channel::remove(name)` | Retire the name; returns a status. |
 | `channel::remove_if_generation(name, generation)` | Retire only the given generation; `mismatch` leaves a replacement untouched. |
@@ -283,7 +283,7 @@ The queue constructor throws `std::invalid_argument` or `std::runtime_error`;
 `std::length_error` for an oversized result and propagates callback exceptions.
 
 | Status | Meaning |
-|---|---|
+| --- | --- |
 | `ok`, `empty`, `no_buffer` | Success; no message now; no free slot now (retryable). |
 | `too_large`, `exhausted` | Payload too large; horizon reached (unreachable in practice). |
 | `removed`, `not_found` | Retirement observed; no object for the name. |

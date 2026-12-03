@@ -7,7 +7,7 @@ proof of the C, C++, Rust, or C# code users compile.
 ## Labels
 
 | Label | Meaning |
-|---|---|
+| --- | --- |
 | Source proof, full input domain | CBMC consumes the production source and exhausts the stated input domain. Still subject to CBMC's C semantics and solver. |
 | Source proof, bounded | Exhaustive for every execution within the stated thread, operation, capacity, and unwind bounds. |
 | Bounded concrete source check | One stated concrete schedule or input, with stated bounds. |
@@ -24,7 +24,7 @@ Run `tools/verify_cbmc.sh` with CBMC 6.11.0 or newer. The script uses
 --undefined-shift-check`.
 
 | Artifact | Property | Scope |
-|---|---|---|
+| --- | --- | --- |
 | `mpmc_queue_bytes` | Accepts exactly the power-of-two capacity range; bytes are `384 + 128*capacity` and fit `size_t`. | Full 64-bit capacity input; no loop. |
 | `mpmc_shm_compute_layout` | Geometry, offsets, guards, alignment, non-overlap, total-size bound, and `INT64_MAX`/`SIZE_MAX` containment. | Full 64-bit `slots`/`slot_size` input; no loop. |
 | `mpmc_shm_validate_name` | Accepted names satisfy 1..200 bytes, no `/`, and not `.` or `..`; rejected inputs return `INVALID_NAME`. | All input lengths in a 202-byte buffer, unwind 202. |

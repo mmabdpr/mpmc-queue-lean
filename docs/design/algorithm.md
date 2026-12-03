@@ -8,7 +8,7 @@ not a theorem.
 ## At a glance
 
 | Item | Value |
-|---|---|
+| --- | --- |
 | Slots | `C`, a power of two in `[2, 2^24]` |
 | Payload | One 64-bit word |
 | Publication unit | One 16-byte cell: marker and payload |
@@ -47,7 +47,7 @@ marker = 2 * position + ready     ready in {0, 1}
 ```
 
 | Marker | Meaning |
-|---|---|
+| --- | --- |
 | even | Empty for that position: not published, or consumed and reset. |
 | odd | Published at that position; the payload is the value. |
 
@@ -196,7 +196,7 @@ position `limit - 1` writes `2*(limit - 1 + C)`, which must fit an unsigned
 ## Memory ordering
 
 | Operation | Order | Why |
-|---|---|---|
+| --- | --- | --- |
 | Cell load | seq_cst | SC snapshot; aligns C with the SC proof |
 | Push cell CAS | seq_cst / seq_cst | Publishes payload and readiness as one unit |
 | Pop cell CAS | seq_cst / seq_cst | Consumes and resets; latest reset visible |

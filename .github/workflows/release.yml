@@ -135,12 +135,15 @@ jobs:
             done
           done
 
-      - name: Require no open code-scanning alerts for the release commit
+      - name: Require exact-run analyses and no open alerts for the release commit
         shell: bash
         env:
           COMMIT: ${{ steps.metadata.outputs.commit }}
         run: |
           set -euo pipefail
+          # Same checker and category list as codeql.yml: the release commit
+          # must have one successful analysis per category at refs/heads/main
+          # before a zero-alert result is accepted.
           python3 tools/check_codeql_alerts.py \
             --repo "$GH_REPO" --ref refs/heads/main --sha "$COMMIT"
 

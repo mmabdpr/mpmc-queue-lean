@@ -5,7 +5,7 @@ same-machine channel. Both are plain C11; the channel is compiled into
 `libmpmc`.
 
 | | |
-|---|---|
+| --- | --- |
 | Queue | Bounded MPMC FIFO of 64-bit words. Compiled under Bazel; header-only for direct include or `mpmc_header_only`. |
 | Channel | Bounded MPMC FIFO of fixed-size byte slots shared by processes. No broker or helper thread. |
 | Install | `//bindings/c:mpmc`, or `tools/install.sh` for headers, libraries, and pkg-config/CMake metadata. |
@@ -44,7 +44,7 @@ Bazel does not propagate a library's `copts`, so the queue makes the choice
 explicit:
 
 | Mode | Bazel target | Define | x86-64 flag | Implementation |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | Compiled (recommended) | `//bindings/c:mpmc` | `MPMC_LINKED` | none | `libmpmc` |
 | Header-only | `//bindings/c:mpmc_header_only` | none | `-mcx16` | your translation unit |
 | Direct include | `#include "mpmc.h"` | none | `-mcx16` | your translation unit |
@@ -124,7 +124,7 @@ send/receive example and its build command.
 ## Queue API
 
 | Function | Behavior |
-|---|---|
+| --- | --- |
 | `mpmc_queue *mpmc_create(uint64_t capacity)` | New queue, or `NULL`. |
 | `void mpmc_destroy(mpmc_queue *q)` | Frees the queue; `NULL` is a no-op. |
 | `bool mpmc_push(mpmc_queue *q, uint64_t value)` | `true` if published; `false` if full or the handle is unusable. |
@@ -154,7 +154,7 @@ The channel is same-machine only. A handle is an opaque `mpmc_shm *` and can
 send and receive.
 
 | Function | Behavior |
-|---|---|
+| --- | --- |
 | `mpmc_shm_connect(name, config, error)` | Create or attach; stores the status in `*error`. |
 | `mpmc_shm_close(channel)` | Release a handle; no token or other call may use it concurrently. |
 | `mpmc_shm_remove(name, error)` | Retire the name and unlink when no process holds a live handle. |
@@ -276,7 +276,7 @@ inherited handle and connect again.
 ## Errors and limits
 
 | Item | Rule |
-|---|---|
+| --- | --- |
 | Queue capacity | Power of two in `[2, 2^24]`; one 64-bit payload per slot. |
 | Queue memory | `384 + 128 * capacity` bytes; about 2 GiB at maximum. |
 | Channel slots | Power of two in `[2, 2^24]`; also the in-flight bound. |
@@ -291,7 +291,7 @@ Neither API reports errors through `errno`. `mpmc_create` returns `NULL`;
 optional `error` parameter.
 
 | Status | Meaning | Status | Meaning |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `OK` | Success. | `EMPTY` | No message now; retry. |
 | `NO_BUFFER` | No free slot now; transient. | `TOO_LARGE` | Payload exceeds the slot size. |
 | `EXHAUSTED` | Queue horizon reached; normally unreachable. | `REMOVED` | Retirement observed; sends stop, receives may drain. |

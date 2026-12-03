@@ -4,7 +4,7 @@ Six scenarios, implemented with the same names and behavior in every binding.
 The examples use only the public API.
 
 | # | Scenario | C | C++ | Rust | C# |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | 01 | Bounded FIFO job queue | `c/01_job_queue.c` | `cpp/01_job_queue.cpp` | `rust/01_job_queue.rs` | `csharp/01_job_queue.cs` |
 | 02 | Multi-producer / multi-consumer pool | `c/02_worker_pool.c` | `cpp/02_worker_pool.cpp` | `rust/02_worker_pool.rs` | `csharp/02_worker_pool.cs` |
 | 03 | Two-process ping-pong | `c/03_ping_pong.c` | `cpp/03_ping_pong.cpp` | `rust/03_ping_pong.rs` | `csharp/03_ping_pong.cs` |
@@ -25,7 +25,7 @@ hides the host namespace.
 ## What each one shows
 
 | Example | Lesson |
-|---|---|
+| --- | --- |
 | 01 | Full and empty return values; FIFO order. |
 | 02 | Exactly-once jobs with several producers and consumers. |
 | 03 | Unique names, bounded retry, deadlines, and cleanup on error. |

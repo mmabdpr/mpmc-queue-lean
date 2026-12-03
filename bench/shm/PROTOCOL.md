@@ -9,7 +9,7 @@ use the win/non-inferior verdicts as a release claim.
 ## Endpoints
 
 | Endpoint | Topology | Payloads | Metric |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Throughput, per-byte verified | 1P1C and 4P4C | 64 B, 4 KiB, 1 MiB | delivered msg/s, GiB/s |
 | Throughput, descriptor-only ablation | 1P1C | 64 B, 4 KiB, 1 MiB | msg/s only (0 GiB/s credited) |
 | Control plane only | 1P1C and 4P4C | 0 B | msg/s |

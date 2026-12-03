@@ -7,7 +7,7 @@ need the claim.
 ## Result at a glance
 
 | Claim | Lean theorem/name | File | Scope/hypotheses |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | FIFO: consecutive push/pop positions and values in order | `trace_fifo`; `GPath.fifo`, `initial_fifo` | `Mpmc/Linearizable.lean`; `Mpmc/KernelTrace.lean` | Finite abstract trace from `Inv`, or finite sequentially consistent (SC) kernel schedule under the bounds below; `initial_fifo` starts from the concrete initial state. |
 | Linearizability with real-time order, legal failure observations, and caller-visible outputs | `trace_linearizable`, `initial_linearizable` | `Mpmc/KernelBuild.lean` | Finite SC kernel schedule from the concrete initial state; §§8.3–8.5 give status, coverage, and return provenance. |
 | Cell refinement: exact marker and payload, abstract CAS guards, one abstract action per successful CAS | `Ref`, `push_ref`, `pop_ref`, `helpW_ref`, `helpR_ref` | `Mpmc/Protocol.lean` | Invariant abstract state and matching concrete memory. |
@@ -47,7 +47,7 @@ The theorem inventory below is in `Mpmc/` and is checked by `lake build` with no
 `val : Nat → Option V`.
 
 | `Inv C limit s` field | Meaning |
-|---|---|
+| --- | --- |
 | `hR_le_W` | `R <= W` |
 | `hocc` | `W - R <= C` |
 | `hw_le`, `hW_le_w` | `w <= W <= w + 1` |
@@ -57,7 +57,7 @@ The theorem inventory below is in `Mpmc/` and is checked by `lake build` with no
 | `hval_none` | Every position at or above `W` has none. |
 
 | `Step C limit s a s' r` action | Guard | Effect |
-|---|---|---|
+| --- | --- | --- |
 | `push v` | `w = W`, `W - R < C`, `W < limit` | Append `v` at `W`, advance `W`, return `.pushed W`. |
 | `pop` | `r = R`, `R < W`, `val R = some v` | Advance `R`, return `.popped R v`. |
 | `helpW` | `W = w + 1` | Advance `w`. |
@@ -89,7 +89,7 @@ def slotPos (R j C : Nat) : Nat := j + slotQ R j C * C
 `R <= j`.
 
 | Lemma | Result |
-|---|---|
+| --- | --- |
 | `slotPos_mod` | `slotPos R j C % C = j` for `j < C`. |
 | `slotPos_ge` | `R <= slotPos R j C`. |
 | `slotPos_lt` | `slotPos R j C < R + C`. |
@@ -117,13 +117,13 @@ map supplies its exact payload.
 `m.cells j = viewCell z C s j` for each `j < C`.
 
 | Theorem | Effect |
-|---|---|
+| --- | --- |
 | `push_ref` | Successful push CAS at `s.W % C` writes `fullCell s.W v` and establishes `Ref` for `pushState s v`. |
 | `pop_ref` | Successful pop CAS at `s.R % C` writes `emptyCell z (s.R + C)` and establishes `Ref` for `popState s`. |
 | `helpW_ref`, `helpR_ref` | Advancing the corresponding hint is exactly the `helpW` or `helpR` transition. |
 
 | Guard lemma | Cell at the hint |
-|---|---|
+| --- | --- |
 | `slotPos_push` | At `w = W` and `W - R < C`, slot `W % C` has position `W`. |
 | `slotPos_push_full` | At `w = W` and `W - R = C`, that slot has position `W - C` and is full, so the code returns `FULL`. |
 | `slotPos_self`, `slotPos_succ_self` | At `r = R`, slot `R % C` has position `R`, then `R + C` after consumption. |
@@ -169,7 +169,7 @@ linearization point precedes B's.
 `Kernel.lean` defines the CFG interpreted over `MState`:
 
 | Name | Role |
-|---|---|
+| --- | --- |
 | `Expr` | `u64` variables and parameters (`capacity`, `mask`, `limit`, `value`). |
 | `Op` | Set, cell load/CAS, hint load/CAS, output store. |
 | `Term` | Goto, branch, return, and an unused trap term; push/pop use a `goto` retry fallback. |
@@ -193,7 +193,7 @@ The fixed-fuel runs below assume no interference. The fuel counts are exact for 
 §8 assumes `Inv`, `GRef`, and configuration bounds instead. `scripts/CheckAxioms.lean` audits the theorem axioms.
 
 | Theorem | Hypothesis and result |
-|---|---|
+| --- | --- |
 | `push_success` | `w = W`, `W < limit`, `W - R < C`: `run 5 pushProgram` returns `OK`, publishes at `s.W`, advances the write hint, and leaves the cells of `pushState s v`. The combined post-state is the hint-advanced push state, not `KRef` for the un-advanced `pushState`. |
 | `pop_success` | `r = R`, `R < limit`, `R < W`: `run 5 popProgram` returns `OK`, outputs `val s.R`, advances the read hint, and leaves the cells of `popState s`. The combined post-state is the hint-advanced pop state. |
 | `push_full` | `w = W`, `W < limit`, `W - R = C`: `run 4 pushProgram` returns `FULL` without changing shared state. |
@@ -232,7 +232,7 @@ audited shared-memory backend.
 `bindings/c/tests/test_kernel_trace.c` replays the same eight checked-in traces through the generated C:
 
 | Trace file | Capacity, limit, and workload |
-|---|---|
+| --- | --- |
 | `bindings/c/tests/kernel_trace.txt` | Capacity 4, limit 100000, 5000 operations; heavy wraparound and full/empty. |
 | `bindings/c/tests/kernel_trace_exhaust.txt` | Capacity 8, limit 12, 400 operations; hits `EXHAUSTED`. |
 | `bindings/c/tests/kernel_trace_fuzz_1..6.txt` | Six mixed traces: capacities 2, 4, 16, 64, 256, 1024 and 300–3000 operations. |
@@ -242,7 +242,7 @@ audited shared-memory backend.
 `EventStep z C limit hC s m a r s' m'` composes the per-CAS protocol at the SC shared-memory level:
 
 | Constructor | Shared effect | Abstract action/result |
-|---|---|---|
+| --- | --- | --- |
 | `stutter` | None | `none`, `none` |
 | `push` | `m.cells (h % C) = emptyCell z h` becomes `fullCell h v` | `.push v`, `.pushed h` |
 | `pop` | `m.cells (h % C) = fullCell h p` becomes `emptyCell z (h+C)` | `.pop`, `.popped h p` |
@@ -268,7 +268,7 @@ only `CellRef` and a hint lower bound. Exact hint values are irrelevant to cell 
 ## 7. Progress: finite bound and retry charge (`Mpmc/Potential.lean`, `Mpmc/Progress.lean`)
 
 | Quantity | Proved bound or witness |
-|---|---|
+| --- | --- |
 | `psi s = s.W + s.R + s.w + s.r` | Strictly increases on every non-stutter event (`EventStep.psi_lt`); weakly increases on every event and finite trace (`EventSteps.psi_mono`). |
 | Event count | `as.length ≤ psi s' - psi s` (`EventSteps.length_le_psi`); `GPath.events_bounded` lifts the bound to any finite global kernel path. |
 | `cellClock s = s.W + s.R` | Monotone on every event (`EventStep.cellClock_mono`); strictly increases when a cell marker increases (`EventStep.cellClock_lt_of_cell_marker_lt`). |
@@ -280,7 +280,7 @@ load (`loaded`) and at the attempt (`successes`). A `PendingChain c0 as cN` cons
 successful attempt.
 
 | Lemma | Conditional bound |
-|---|---|
+| --- | --- |
 | `pending_failures_le` | `countFailures as ≤ cN - c0`. |
 | `completed_failures_le` | Same bound including the final successful attempt. |
 | `pending_failures_bounded` | If `cN - c0 ≤ k`, the pending thread has at most `k` failures. |
@@ -308,7 +308,7 @@ prove the only edges to those entries untaken, so all reachable states are cover
 local facts under arbitrary interference; the simulation preserves `SharedRef`.
 
 | Kernel step | Classification |
-|---|---|
+| --- | --- |
 | Cell/hint load, register operation, failed cell/hint CAS | Stutter. |
 | Successful cell CAS | Exactly one push/pop via `pushCas_event_of_success` / `popCas_event_of_success`. |
 | Successful hint CAS | Exactly one helpW/helpR via `pushHint_event_of_success` / `popHint_event_of_success`. |
@@ -329,7 +329,7 @@ to block 0 with a new payload. `GPath.events` composes `gstep_sim` with `EventSt
 trace from the initial abstract state to one still satisfying `GRef`.
 
 | Theorem | Consequence |
-|---|---|
+| --- | --- |
 | `GPath.fifo` | Any finite global path satisfies the `trace_fifo` equations for push/pop labels and pushed/popped values. |
 | `initialGRef` | `initShared` (empty cells, zero hints, C layout parameters) refines `initial UInt64`; workers start idle and enter through `GInvoke`. |
 | `initial_fifo` | FIFO for every finite schedule from the concrete initial state used by `mpmc_create`, with arbitrary interleavings and repeated invocations. |
@@ -368,13 +368,13 @@ local phase and registers. `Align` relates a `BuildState` to a `GState`. The dec
 `Inv`, tagged `Effect`, and post phase, attaching each selected tag to its exact linearization point:
 
 | Lemmas | Exact decision point |
-|---|---|
+| --- | --- |
 | `push_horizon_tag` / `pop_horizon_tag` | Hint test: `EXHAUSTED` at `(9,0)` / `(8,0)`, or stutter to the next test. |
 | `push_load_tag` / `pop_load_tag` | Cell load: `FULL` / `EMPTY` at `(1,2)`, or stutter into the ready path. |
 | `push_cas_tag` / `pop_cas_tag` | Cell CAS: push / pop at `(3,3)` / `(7,3)` with `rOk = 1`, or stutter with `rOk = 0`. |
 
 | Bridge theorem | Result |
-|---|---|
+| --- | --- |
 | `gstep_tag` | Strengthens `gstep_effect` (`Mpmc/KernelEffect.lean`) to give the canonical `StepTag`, `Effect`, and `StepClass`: stutter/help preserves stage, a selected event moves `pre` to the matching outcome stage, and a return carries that stage's canonical status. |
 | `buildScan_step` | Extends `BuildScan` by one entry, preserving `Align`, and adds exactly the tag's client events. |
 | `GPath.buildScanExec` | Builds `Exec`, `BuildScan`, and alignment together over a finite `GPath`, with `st.linOps.map outcomeEvent = previous ++ tags.flatMap clientEvents`. |
@@ -440,7 +440,7 @@ only know the endpoints and need an existential move list.
 ### 9.1 Layout arithmetic
 
 | Constant | Value | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `headerBytes` | `4096` | Channel header/ownership-prefix page. |
 | `dataAlign` | `65536` | Data start alignment. |
 | `slotAlign` | `128` | Slot stride and queue-cell alignment. |
@@ -455,7 +455,7 @@ only know the endpoints and need an existential move list.
 `1 <= slotSize <= 2^30`.
 
 | Quantity | Formula |
-|---|---|
+| --- | --- |
 | `dataOff` | `align_up(4096, 65536)` |
 | `dataBytes` | `slots * align_up(slotSize, 128)` |
 | `queueBytes` | `384 + 128 * slots` |
@@ -464,7 +464,7 @@ only know the endpoints and need an existential move list.
 | `totalBytes` | `freeqOff + queueBytes` |
 
 | Proved property | Lean inventory |
-|---|---|
+| --- | --- |
 | Rounding | `alignUp_mod`, `le_alignUp`, `alignUp_le_add` |
 | Stride and offsets | `slotStride_mod`, `slotStride_ge_slotSize`, `slotStride_le`, `slotStride_pos`, `dataOff_eq`, `dataOff_mod_64k`, `dataqOff_mod_128`, `freeqOff_mod_128`, `totalBytes_mod_128` |
 | Region non-overlap | `header_le_data`, `data_end_le_dataq`, `dataq_end_le_freeq`, `freeq_end_eq_total` |
@@ -498,7 +498,7 @@ ticket store.
 - `dataPushed <= dataLimit` and `freePushed <= freeLimit`.
 
 | Transition | Modeled effect |
-|---|---|
+| --- | --- |
 | `reserve`, `cancel` | Reserve a free id; cancel recycles or leaks. |
 | `publish` | Append, recycle/leak on too-large or exhaustion, or defensive FULL. |
 | `receive` | Pop the head, or defensive corrupt-descriptor leak. |
@@ -608,7 +608,7 @@ The trusted backend in `bindings/c/include/mpmc/detail/atomics.h` is selected on
 behavior are not mechanized. The four hooks use fixed sequences, never runtime libatomic dispatch:
 
 | Backend | Whole-cell CAS and 16-byte load | 64-bit hint CAS |
-|---|---|---|
+| --- | --- | --- |
 | x86-64 | `lock cmpxchg16b` for strong CAS and a compare-against-zero RMW load that leaves a non-zero cell unchanged. | `lock cmpxchgq` |
 | arm64 LSE (`__ARM_FEATURE_ATOMICS`) | `caspal` (acquire-release pair CAS) plus `dmb ish` for seq_cst, for both CAS and the RMW load. | `casal` plus `dmb ish` for seq_cst. |
 | Baseline arm64 | `ldaxp`/`stlxp` CAS; the validated load retries on reservation loss and stores the observed pair back unchanged before accepting it. | `ldaxr`/`stlxr` |
@@ -644,7 +644,7 @@ Lean proves properties of the executable model in `Mpmc/`.
 [Verification operations](../operations/verify.md) gives the separate CBMC 6.11.0 checks on production C and their bounds:
 
 | Check | Scope |
-|---|---|
+| --- | --- |
 | CBMC: `mpmc_queue_bytes` and `mpmc_shm_compute_layout` | Checks the arithmetic over the full 64-bit input domain, subject to CBMC's C semantics and solver. |
 | CBMC: production public-name validator `mpmc_shm_validate_name` | Checks the full public-name length domain. |
 | CBMC: `mpmc_init_in_place` and one generated-kernel FIFO schedule | Checks capacity 2 within explicit unwind bounds. `MPMC_CBMC` models the platform probe and atomic hooks as SC contracts; it does not verify the shipped atomics. |

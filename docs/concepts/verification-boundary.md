@@ -6,7 +6,7 @@ This project separates three kinds of evidence. Do not collapse them into one
 ## Evidence
 
 | Kind | What it covers | Status |
-|---|---|---|
+| --- | --- | --- |
 | Lean model | FIFO and linearizability of the sequentially-consistent kernel-event core; layout arithmetic; an abstract shared-memory slot-ownership/FIFO model. | Machine-checked model, not the printed C. |
 | CBMC | `mpmc_queue_bytes`, the shared-memory layout function, and name validation over their full input domains; bounded capacity-2 initializer and kernel FIFO checks. | Checks the production C source under the stated bounds and `MPMC_CBMC` atomic-hook profile. |
 | Tests and audit | C, C++, Rust, C#, multi-process lifecycle, crash injection, packaging, and the C# lifetime argument. | Evidence, not proof. |

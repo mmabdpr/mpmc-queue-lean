@@ -69,7 +69,7 @@ the guarantee and can cause wrong bytes, corruption, or `SIGBUS`.
 ## Send and receive
 
 | Path | Calls | Ownership |
-|---|---|---|
+| --- | --- | --- |
 | Copy send | `send` | Copies once into a free slot. |
 | Zero-copy send | `try_reserve` → write → `publish` or `cancel` | The ticket is single-use. |
 | Zero-copy receive | `try_recv` → read → `release` | The message token is single-use. |
@@ -86,7 +86,7 @@ binding pages.
 ## Lifecycle
 
 | Operation | Result |
-|---|---|
+| --- | --- |
 | `connect` | Creates a channel or attaches to a compatible live one. |
 | `remove` | Retires the name. Existing handles keep their mapping; the last close or a later connect finishes cleanup. |
 | `remove_if_generation` | Retires only the authenticated generation; a stale supervisor gets `MISMATCH` and leaves a replacement untouched. |
@@ -103,7 +103,7 @@ child may close the inherited handle and connect again.
 ## Limits
 
 | Item | Value |
-|---|---|
+| --- | --- |
 | Slots | Power of two in `[2, 2^24]` |
 | Slot size | `[1, 1 GiB]` |
 | Message length | `0..slot_size`; zero-length messages are valid |

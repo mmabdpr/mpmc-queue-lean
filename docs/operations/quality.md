@@ -28,7 +28,7 @@ input, JSON (including `MODULE.bazel.lock`), JSONC, and MSBuild XML.
 ## Prerequisites
 
 | Check | Requirement |
-|---|---|
+| --- | --- |
 | Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`); the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
 | C/C++ format | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS |
 | C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
@@ -47,12 +47,12 @@ lane or a matching host.
 ## Profiles
 
 | Scope | Tool | Profile |
-|---|---|---|
+| --- | --- | --- |
 | Shell | ShellCheck, shfmt | Tracked shell entry points; 2-space, case-indented |
 | Actions | actionlint, zizmor | Workflows and composite actions; offline |
 | YAML | yamllint | Syntax, duplicate keys, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
-| Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose at 160 columns and skips tables/code/headings; MD060 requires internally consistent tables |
+| Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose at 160 columns and skips tables/code/headings; MD060 uses `compact` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight` |
 | Links | Lychee | Offline tracked Markdown with anchor-only fragment checks |
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
@@ -60,7 +60,7 @@ lane or a matching host.
 | Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc in tracked `*.sh` files with the CPython 3.11 grammar; reports the shell file, heredoc line, and syntax error |
 | TOML | Taplo | Format and schema-free lint |
 | CMake | gersemi | Safe formatting check for every tracked `CMakeLists.txt` and `*.cmake` file |
-| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing |
+| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; the Markdownlint config must keep `default: true` and an explicit valid MD060 style |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
 | C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
@@ -110,8 +110,11 @@ defines as `tools/verify_cbmc.sh`; `__CPROVER__` and a no-op
 `__CPROVER_assume` macro are supplied to the parser. `bench/compare.cpp` is an
 explicit child-profile translation unit parsed against the analysis-only
 reference stub in `bench/reference/`, which supplies only the external
-reference queue's interface and is never part of a build. The coverage audit
-fails when a tracked first-party C/C++ source is not analyzed.
+reference queue's interface and is never part of the benchmark's real build or
+documented compile line. The manual `//bench:compare` library exists only so
+the CodeQL extraction build compiles the source against that stub; it is not a
+runnable comparison. The coverage audit fails when a tracked first-party C/C++
+source is not analyzed.
 Test, benchmark, example, and installed-consumer translation units use
 `tools/quality/clang-tidy-tests.yaml`, which sets `InheritParentConfig: true`
 and adds no check disables, so the child profile is the root profile.
@@ -252,8 +255,11 @@ The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
 disables were removed; remaining suppressions must be local and justified.
 
-The Rust jobs run `cargo fmt` and Clippy for `bindings/rust`, the
-`examples/rust` manifest, and both comparator crates:
+The Rust jobs install the pinned toolchain with `--profile minimal`, then add
+the `rustfmt` and `clippy` components in that same toolchain step, before any
+formatter or linter step runs on a cold runner. The jobs run `cargo fmt` and
+Clippy for `bindings/rust`, the `examples/rust` manifest, and both comparator
+crates:
 `bench/comparators/iceoryx2` (standalone comparator) and
 `bench/large_compare/iceoryx2` (large-object comparator adapter). The binding
 crate and both comparator crates run Cargo tests; the examples run as Bazel
@@ -330,29 +336,42 @@ Bazel consumers.
 
 CodeQL runs on every branch push, on pull requests targeting `main`, weekly on
 a schedule, and on manual dispatch. Its language matrix covers `c-cpp` (manual
-Bazel extraction), `csharp` (manual solution build), `python` (no build), and
-`actions` (no build). Rust has no CodeQL extractor and remains covered by
-Rustfmt, Clippy, and the Rust tests.
+Bazel extraction), `csharp` (manual solution build), `python` (no build),
+`actions` (no build), and `rust` (no build). The pinned CodeQL bundle includes
+the generally available Rust extractor, and `build-mode: none` is its supported
+mode, so the Rust cell needs no Cargo build.
 
 The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
-`//examples/c/...`, `//examples/cpp/...`, and `//bench/...`. The bench wildcard
-covers the Bazel C++ benchmark targets; `bench/compare.cpp` is not a Bazel
-target, and `//bench:shm_fluent_bench` is tagged `manual`, so neither is in the
-wildcard. C# extraction builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
-`UseSharedCompilation=false` so every compilation is visible to the extractor.
+`//examples/c/...`, `//examples/cpp/...`, `//tests/consumer/...`, and
+`//bench/...`, plus the two `manual` targets that the wildcard omits:
+`//bench:shm_fluent_bench` and `//bench:compare`. `//bench:compare` is a
+library target, not a binary: it compiles `bench/compare.cpp` against the
+analysis-only reference stub so CodeQL sees the file without producing a
+runnable program that could be mistaken for comparison evidence. The C/C++
+cell then runs `tools/check_codeql_alerts.py --inventory`, which queries the
+same build graph and fails when a tracked first-party C/C++ file is neither
+covered by a target nor listed in a reasoned exclusion. The only exclusions are
+the five `verification/cbmc` harnesses, which are CBMC proof inputs rather than
+Bazel compile actions. C# extraction builds `bindings/csharp/Mpmc.Lean.slnx`
+with .NET 11 and `UseSharedCompilation=false` so every compilation is visible
+to the extractor.
 
-The `CodeQL open alerts` job depends on every analysis cell and queries the
-code-scanning alerts API after `wait-for-processing: true`. It uses the exact
-event ref and commit: `refs/pull/<number>/merge` and the merge commit for a
-pull request, the branch ref and head commit for a push or dispatch, and the
-default branch for the scheduled run. The gate fails when any open alert's
-most recent instance is that commit, printing number, rule, path, line, and
-URL, and it also fails when the API call or JSON is unusable. The release gate
+The `CodeQL open alerts` job uses `if: always() && !cancelled()`, so a failed
+or skipped analysis cell cannot leave the required check skipped. It fails
+explicitly unless `needs.analyze.result` is `success`, then queries the
+code-scanning analyses API for the event ref and filters the response to the
+exact commit, requiring one successful analysis for each expected category
+(`c-cpp`, `csharp`, `python`, `actions`, `rust`). Only after that evidence is
+present does it query open
+alerts at the same ref and reject an alert whose most recent instance is the
+exact commit, printing number, rule, path, line, and URL. A missing category, a
+failed or displaced analysis, empty evidence, or an unusable API response
+fails the gate, so zero matching alerts is never accepted on the strength of
+an empty or partial result. The ref is `refs/pull/<number>/merge` and the
+merge commit for a pull request, the branch ref and head commit for a push or
+dispatch, and the default branch for the scheduled run. The release gate
 requires the four push workflows to succeed for the tagged commit and applies
-the same checker to that exact commit at `refs/heads/main`. Because the check
-is bound to the exact commit, an alert left open by an older commit does not
-fail a release whose own commit is clean, and an alert introduced by the
-release commit still fails it.
+the same checker and category list to that exact commit at `refs/heads/main`.
 
 ## Pinning and compatibility lanes
 
@@ -371,9 +390,18 @@ architecture's 18.1.8 wheel, verify the reviewed SHA-256 value before
 installing it, and check its `--version`; the macOS lane uses the Homebrew
 `llvm@18` binary, which is also 18.1.8, and checks its `--version` too.
 
-Bazelisk 1.31.0 and Bazel 9.3.3 are pinned exactly; the Bazelisk action
-installs Bazelisk with `setup-go` `1.27.x`, so the Go toolchain itself is a
-moving compatibility band rather than a hash.
+Bazelisk 1.31.0 and Bazel 9.3.3 are pinned exactly; the Bazelisk composite
+action installs Bazelisk with `setup-go` `1.27.x`, so the Go toolchain itself
+is a moving compatibility band rather than a hash. The action exposes both
+`bazelisk` and a `bazel` symlink, and the CodeQL C/C++ cell invokes the
+installed `bazelisk` executable for the extraction build and inventory query.
+
+The CodeQL action is pinned by commit `33d7b85da1a04171e211befe2c739303b9a4c066`,
+which is tag `v4.39.3`. At that commit, `src/defaults.json` selects
+`codeql-bundle-v2.27.4`, so the immutable action SHA pins the effective bundle
+version used by every matrix cell. The bundle release asset is the one named
+by that reviewed version; no separate bundle version or checksum is passed by
+the workflow.
 
 The .NET SDK is pinned to `11.0.100` by the root and `bindings/csharp`
 `global.json` files with `rollForward: "disable"`. Every CI, macOS, and CodeQL
@@ -440,8 +468,10 @@ channel, ABI, or proof.
   formatters own indentation.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
   disables. MD013 bounds prose at 160 columns and skips tables, code blocks,
-  and headings; MD060 requires each table to be internally consistent rather
-  than aligned to one padding style.
+  and headings; MD060 uses the `compact` style, which requires one space on
+  each side of every table pipe. `tools/check_config.py` rejects a disabled
+  MD060 or a style outside the four values accepted by Markdownlint 0.42.2
+  (`any`, `aligned`, `compact`, and `tight`).
 - `Mpmc/Codegen.lean` emits one narrow `NOLINTBEGIN`/`NOLINTEND` block around
   the generated kernel text for
   `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`,

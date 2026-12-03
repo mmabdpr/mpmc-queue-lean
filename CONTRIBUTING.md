@@ -68,10 +68,14 @@ bazel-bin/bench/large_compare/large_compare run \
 - `tools/quality.sh` runs in CI on Linux x86_64, Linux arm64, and macOS 15.
   `tools/quality/install_tools.sh` supports those hosts and installs the
   hash-locked Python requirements with `--require-hashes`.
-- CodeQL covers `c-cpp` (manual Bazel extraction over bindings, examples, and
-  bench targets), `csharp` (manual solution build), `python` (no build), and
-  `actions` (no build). Rust has no CodeQL extractor; Rustfmt, Clippy, and the
-  Rust tests cover it.
+- CodeQL covers `c-cpp` (manual Bazel extraction over bindings, examples,
+  consumers, and bench targets, including the manual `shm_fluent_bench` and
+  `compare` targets), `csharp` (manual solution build), `python` (no build),
+  `actions` (no build), and `rust` (no build, using the Rust extractor in the
+  pinned CodeQL bundle). The C/C++ cell also runs
+  `python3 tools/check_codeql_alerts.py --inventory`; every tracked first-party
+  C/C++ file must be in the extraction build or a reasoned exclusion (the five
+  CBMC harnesses).
 - `//bench/large_compare/...` covers the golden selftest, the barrier and
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.

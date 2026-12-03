@@ -5,7 +5,7 @@ Supported hosts, compilers, and package targets.
 ## Supported hosts
 
 | Host | Queue | Channel | Rust | C# | Notes |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | Linux x86-64, GCC 13+ or Clang 18+ | yes | yes | yes | yes | Needs CX16; GCC may need `-latomic`. |
 | Linux arm64, Clang 18+ | yes | yes | yes | yes | LSE and baseline non-LSE builds. GCC is not supported for the channel. |
 | macOS arm64, Apple Clang | yes | yes | yes | yes | No `libatomic`. |

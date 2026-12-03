@@ -37,7 +37,7 @@ alias; use `mpmc_header_only` for the old behavior.
 ## Build configurations
 
 | Config | Meaning |
-|---|---|
+| --- | --- |
 | `--config=arm64-lse` | Linux arm64 with LSE instructions |
 | `--config=arm64-baseline` | Linux arm64 baseline (non-LSE) |
 | `--config=asan` | AddressSanitizer + UBSan |
@@ -48,7 +48,7 @@ alias; use `mpmc_header_only` for the old behavior.
 ## Layout
 
 | Path | Owns |
-|---|---|
+| --- | --- |
 | `bindings/c/` | Canonical C API, implementation, generated kernel, C tests |
 | `bindings/cpp/` | C++ shared-memory wrapper and tests |
 | `bindings/rust/` | Cargo crate and Rust tests |

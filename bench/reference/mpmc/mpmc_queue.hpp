@@ -13,6 +13,8 @@
  * bench/compare.cpp includes the reference queue as <mpmc/mpmc_queue.hpp>.
  * This forwarding header lets that qualified include resolve under
  * -Ibench/reference.  The stub itself lives one directory up; see
- * bench/reference/mpmc_queue.hpp.  Neither file is part of any real build.
+ * bench/reference/mpmc_queue.hpp.  Neither file is part of the real benchmark
+ * build or its documented compile line; the manual `//bench:compare` library
+ * uses them only to compile bench/compare.cpp for CodeQL extraction.
  */
 #include "../mpmc_queue.hpp" // IWYU pragma: export

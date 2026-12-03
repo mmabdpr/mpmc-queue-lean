@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
 
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("//bindings/c:copts.bzl", "COPTS")
 
 package(default_visibility = ["//visibility:public"])
@@ -144,4 +144,35 @@ cc_test(
     ],
     copts = COPTS + ["-O3"],
     deps = ["//bindings/c:mpmc_header_only"],
+)
+
+# The analysis-only reference stub described by the comments in
+# bench/compare.cpp.  It supplies only the external queue interface, and it is
+# private to this package so no other target can mistake it for the reference
+# implementation.
+cc_library(
+    name = "reference_stub",
+    hdrs = [
+        "reference/mpmc/mpmc_queue.hpp",
+        "reference/mpmc_queue.hpp",
+    ],
+    strip_include_prefix = "reference",
+    visibility = ["//visibility:private"],
+)
+
+# CodeQL-visible compile of the historical comparison.  The external
+# `mpmc-queue` checkout is not vendored, so this target uses the analysis-only
+# stub above.  It is a library, not a binary: it emits the compile action
+# CodeQL needs without producing a runnable program that could be mistaken for
+# comparison evidence.  The target is tagged manual so ordinary wildcard
+# builds stay unchanged.
+cc_library(
+    name = "compare",
+    srcs = ["compare.cpp"],
+    copts = COPTS + ["-std=c++17"],
+    tags = ["manual"],
+    deps = [
+        ":reference_stub",
+        "//bindings/c:mpmc",
+    ],
 )

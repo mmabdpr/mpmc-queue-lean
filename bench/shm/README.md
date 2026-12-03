@@ -7,7 +7,7 @@ The runner is `tools/bench_shm.sh`; the preregistered protocol is
 ## What is measured
 
 | Endpoint | What it does |
-|---|---|
+| --- | --- |
 | Throughput | `P` producers and `C` consumers on one channel. Every message carries `(sequence, producer)`; every body byte is checked. A lost, duplicated, or corrupted message fails the run. |
 | Latency | Closed-loop ping-pong over two unidirectional channels. Serial endpoint uses batch 1; batched endpoint exposes pipelined half-RTT. |
 | Control plane | Payload length 0; only the free/data queue operations run. |
