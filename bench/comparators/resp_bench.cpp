@@ -450,6 +450,11 @@ public:
         if (nil != nullptr) {
           *nil = true;
         }
+        if (bulk != nullptr) {
+          /* A nil reply carries no payload; never leave a previous value in
+           * the caller's buffer. */
+          bulk->clear();
+        }
         return true; /* RESP defines only $-1 as a nil bulk string. */
       }
       if (length < 0 || length > kMaxProtocolBulkBytes) {
@@ -492,6 +497,9 @@ public:
     }
     if (count == -1) {
       *timeout = true;
+      /* A timeout carries no payload; never leave a previous value in the
+       * caller's buffer. */
+      value->clear();
       return true;
     }
     if (count < 0) {
@@ -517,6 +525,9 @@ public:
     }
     if (length == -1) {
       *nil = true;
+      /* A nil reply carries no payload; never leave a previous value in the
+       * caller's buffer. */
+      value->clear();
       return true;
     }
     if (length < 0 || length > kMaxProtocolBulkBytes) {
@@ -530,7 +541,11 @@ public:
     return read_crlf();
   }
 
-  bool command(const std::vector<std::string> &arguments) {
+  /* Sends one command and reads its reply.  Returns false on an I/O or
+   * framing failure; the reply type is left to the caller because each
+   * command has an exact expected reply. */
+  bool command(const std::vector<std::string> &arguments, char *kind,
+               long long *integer) {
     std::string encoded;
     encoded.reserve(64);
     encoded += '*';
@@ -546,12 +561,18 @@ public:
     if (!send(encoded)) {
       return false;
     }
+    return read_reply(kind, integer, nullptr);
+  }
+
+  /* Deletes the benchmark list and requires a non-negative integer reply.  A
+   * failed reset must fail the run: stale entries would corrupt verification. */
+  bool reset_list(const std::string &list) {
     char kind = 0;
-    long long integer = 0;
-    if (!read_reply(&kind, &integer, nullptr)) {
+    long long removed = 0;
+    if (!command({"DEL", list}, &kind, &removed)) {
       return false;
     }
-    return kind != '-';
+    return is_nonnegative_integer_reply(kind, removed);
   }
 
 private:
@@ -696,10 +717,11 @@ int run_selftest() {
            bool nil = true;
            return c.read_lpop(&value, &nil) && !nil && value == "hello";
          }));
-  expect("lpop nil", selftest_parse("$-1\r\n", [](redis_connection &c) {
-           std::string value;
+  expect("lpop nil clears output",
+         selftest_parse("$-1\r\n", [](redis_connection &c) {
+           std::string value = "sentinel";
            bool nil = false;
-           return c.read_lpop(&value, &nil) && nil;
+           return c.read_lpop(&value, &nil) && nil && value.empty();
          }));
   expect("lpop malformed negative",
          selftest_parse("$-2\r\n", [](redis_connection &c) {
@@ -713,10 +735,11 @@ int run_selftest() {
            bool nil = false;
            return !c.read_lpop(&value, &nil);
          }));
-  expect("brpop timeout", selftest_parse("*-1\r\n", [](redis_connection &c) {
-           std::string value;
+  expect("brpop timeout clears output",
+         selftest_parse("*-1\r\n", [](redis_connection &c) {
+           std::string value = "sentinel";
            bool timeout = false;
-           return c.read_brpop(&value, &timeout) && timeout;
+           return c.read_brpop(&value, &timeout) && timeout && value.empty();
          }));
   expect("brpop malformed negative",
          selftest_parse("*-2\r\n", [](redis_connection &c) {
@@ -751,13 +774,37 @@ int run_selftest() {
            const bool ok = c.read_reply(&kind, nullptr, &bulk, &nil);
            return ok && kind == '$' && !nil && bulk.empty();
          }));
-  expect("nil bulk reports nil",
+  expect("nil bulk clears output",
          selftest_parse("$-1\r\n", [](redis_connection &c) {
            char kind = 0;
-           std::string bulk;
+           std::string bulk = "sentinel";
            bool nil = false;
            return c.read_reply(&kind, nullptr, &bulk, &nil) && kind == '$' &&
-                  nil;
+                  nil && bulk.empty();
+         }));
+  expect("reset accepts integer reply",
+         selftest_parse(":0\r\n", [](redis_connection &c) {
+           return c.reset_list("bench");
+         }));
+  expect("reset accepts positive integer reply",
+         selftest_parse(":3\r\n", [](redis_connection &c) {
+           return c.reset_list("bench");
+         }));
+  expect("reset rejects simple string reply",
+         selftest_parse("+OK\r\n", [](redis_connection &c) {
+           return !c.reset_list("bench");
+         }));
+  expect("reset rejects error reply",
+         selftest_parse("-ERR bad\r\n", [](redis_connection &c) {
+           return !c.reset_list("bench");
+         }));
+  expect("reset rejects negative integer reply",
+         selftest_parse(":-1\r\n", [](redis_connection &c) {
+           return !c.reset_list("bench");
+         }));
+  expect("reset rejects bulk reply",
+         selftest_parse("$1\r\n0\r\n", [](redis_connection &c) {
+           return !c.reset_list("bench");
          }));
   expect("brpop rejects integer key",
          selftest_parse("*2\r\n:1\r\n$5\r\nvalue\r\n", [](redis_connection &c) {
@@ -1455,8 +1502,10 @@ run_result run_once(const std::string &self, const options &opts,
 
   {
     redis_connection connection;
-    if (connection.connect_unix(opts.socket_path)) {
-      connection.command({"DEL", opts.list});
+    if (!connection.connect_unix(opts.socket_path) ||
+        !connection.reset_list(opts.list)) {
+      result.error = "redis DEL reset failed";
+      return result;
     }
   }
 

@@ -46,8 +46,6 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/time.h> provides timeval it cannot map
-#include <sys/time.h>
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -65,6 +63,25 @@ constexpr std::uint32_t kConsumerFileMagic = 0x4e415431U; /* "NAT1" */
  * from driving an unbounded allocation before the payload is validated. */
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
 constexpr u64 kMaxProtocolBytes = UINT64_C(1) << 30U;
+
+/* A protocol line (INFO, PING, or a MSG header) is short.  A peer that
+ * streams bytes without a CRLF must not grow the pending buffer without a
+ * bound. */
+constexpr std::size_t kMaxProtocolLineBytes = 8192;
+
+/* How long an idle consumer waits for the next frame before re-checking the
+ * shared completion counter. */
+constexpr int kIdleTimeoutMs = 200;
+
+/* Once a line or payload read has started, it must finish within this
+ * deadline.  Without it a peer that stalls mid-frame would leave the consumer
+ * retrying partial reads until the orchestrator's much longer watchdog fired. */
+constexpr u64 kFrameDeadlineMs = 60000;
+
+/* Protocol read result.  An idle timeout is not an error: the consumer loop
+ * re-checks the shared completion counter and reads again.  EOF and socket
+ * errors are fatal for the row. */
+enum class io_status : std::uint8_t { ok, timeout, eof, error };
 
 struct shared_state {
   std::atomic<u64> published;
@@ -125,6 +142,27 @@ bool parse_u64(const char *text, u64 *out) {
     return false;
   }
   *out = static_cast<u64>(value);
+  return true;
+}
+
+/* MSG byte counts are bare unsigned decimal digits with no sign or
+ * whitespace; `strtoull` would also accept a leading `+` or space. */
+bool parse_msg_bytes(const char *text, u64 *out) {
+  if (text == nullptr || *text == '\0') {
+    return false;
+  }
+  u64 value = 0;
+  for (const char *cursor = text; *cursor != '\0'; ++cursor) {
+    if (*cursor < '0' || *cursor > '9') {
+      return false;
+    }
+    const auto digit = static_cast<u64>(*cursor - '0');
+    if (value > (std::numeric_limits<u64>::max() - digit) / 10) {
+      return false;
+    }
+    value = value * 10 + digit;
+  }
+  *out = value;
   return true;
 }
 
@@ -272,13 +310,8 @@ public:
     int buffer = 4 * 1024 * 1024;
     setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
     setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
-    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/time.h> to timeval
-    struct timeval timeout;
-    timeout.tv_sec = 0;
-    timeout.tv_usec = 200000;
-    setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     std::string line;
-    if (!read_line(&line)) {
+    if (read_line(&line) != io_status::ok) {
       return false;
     }
     if (line.rfind("INFO ", 0) != 0) {
@@ -310,38 +343,80 @@ public:
     return true;
   }
 
-  /* Reads a complete line.  Returns false on timeout with no bytes. */
-  bool read_line(std::string *line) { return read_line_impl(line, true); }
+  /* Test seam: shorten the deadline for one protocol read so `--selftest`
+   * can exercise a stalled partial frame without waiting for the production
+   * bound. */
+  void set_frame_deadline_ms(u64 milliseconds) {
+    frame_deadline_ms_ = milliseconds;
+  }
+
+  /* Reads a complete CRLF-terminated protocol line.  An idle timeout is
+   * reported only when no byte of the line has arrived; a line that stalls
+   * after its first byte is a frame error. */
+  io_status read_line(std::string *line) {
+    line->clear();
+    if (!pending_.empty()) {
+      start_frame();
+    }
+    for (;;) {
+      const std::size_t newline = pending_.find('\n');
+      if (newline != std::string::npos) {
+        if (newline == 0 || pending_[newline - 1] != '\r') {
+          /* NATS line frames end in exactly CRLF.  A bare LF means the
+           * stream is desynchronised and the frame is invalid. */
+          return io_status::error;
+        }
+        if (newline - 1 > kMaxProtocolLineBytes) {
+          return io_status::error;
+        }
+        line->assign(pending_.data(), newline - 1);
+        pending_.erase(0, newline + 1);
+        frame_deadline_ns_ = 0;
+        return io_status::ok;
+      }
+      if (pending_.size() > kMaxProtocolLineBytes) {
+        return io_status::error;
+      }
+      if (begin_ == end_) {
+        const io_status status = fill();
+        if (status != io_status::ok) {
+          return status;
+        }
+      }
+      start_frame();
+      pending_.append(buffer_ + begin_, end_ - begin_);
+      begin_ = end_;
+    }
+  }
 
   /* Reads one protocol frame.  Returns:
    *   1  message in `out`
-   *   0  timeout / no message
-   *  -1  error or server error */
+   *   0  idle timeout with no byte of the next frame received
+   *  -1  EOF, fatal socket error, or server error */
   int read_message(std::string *out) {
     for (;;) {
       std::string line;
-      if (!read_line(&line)) {
+      const io_status status = read_line(&line);
+      if (status == io_status::timeout) {
         return 0;
       }
+      if (status != io_status::ok) {
+        return -1;
+      }
       if (line.rfind("MSG ", 0) == 0) {
-        /* MSG <subject> <sid> [reply] <bytes> */
-        std::vector<std::string> fields;
-        split(line, ' ', &fields);
-        if (fields.size() < 4) {
-          return -1;
-        }
         u64 bytes = 0;
-        if (!parse_u64(fields.back().c_str(), &bytes) ||
-            bytes > kMaxProtocolBytes) {
+        if (!parse_msg_header(line, &bytes)) {
           return -1;
         }
         out->resize(static_cast<std::size_t>(bytes));
         if (bytes != 0 &&
-            !read_exact(out->data(), static_cast<std::size_t>(bytes))) {
+            read_exact(out->data(), static_cast<std::size_t>(bytes)) !=
+                io_status::ok) {
           return -1;
         }
         char crlf[2];
-        if (!read_exact(crlf, 2) || crlf[0] != '\r' || crlf[1] != '\n') {
+        if (read_exact(crlf, 2) != io_status::ok || crlf[0] != '\r' ||
+            crlf[1] != '\n') {
           /* The payload is followed by exactly CRLF.  Any other two bytes
            * mean the stream is desynchronised and the frame is invalid. */
           return -1;
@@ -368,7 +443,7 @@ public:
   bool wait_pong() {
     for (;;) {
       std::string line;
-      if (!read_line(&line)) {
+      if (read_line(&line) != io_status::ok) {
         return false;
       }
       if (line == "PONG") {
@@ -399,40 +474,115 @@ private:
     }
   }
 
-  bool read_line_impl(std::string *line, bool allow_timeout) {
-    for (;;) {
-      const std::size_t newline = pending_.find('\n');
-      if (newline != std::string::npos) {
-        line->assign(pending_.data(), newline);
-        pending_.erase(0, newline + 1);
-        if (!line->empty() && line->back() == '\r') {
-          line->pop_back();
-        }
-        return true;
+  /* MSG <subject> <sid> [reply] <bytes>: exactly four or five non-empty
+   * printable fields with the byte count last.  Extra, empty, or malformed
+   * fields desynchronise the framing and are rejected. */
+  static bool parse_msg_header(const std::string &line, u64 *bytes) {
+    std::vector<std::string> fields;
+    split(line, ' ', &fields);
+    if (fields.size() != 4 && fields.size() != 5) {
+      return false;
+    }
+    for (const std::string &field : fields) {
+      if (field.empty()) {
+        return false;
       }
-      if (begin_ == end_) {
-        const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
-        if (got < 0) {
-          if (errno == EINTR) {
-            continue;
-          }
-          if ((errno == EAGAIN || errno == EWOULDBLOCK) && allow_timeout) {
-            return false;
-          }
+      for (const char c : field) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte <= ' ' || byte == 127) {
           return false;
         }
-        if (got == 0) {
-          return false;
-        }
-        begin_ = 0;
-        end_ = static_cast<std::size_t>(got);
       }
-      pending_.append(buffer_ + begin_, end_ - begin_);
-      begin_ = end_;
+    }
+    if (fields[0] != "MSG") {
+      return false;
+    }
+    u64 parsed = 0;
+    if (!parse_msg_bytes(fields.back().c_str(), &parsed) ||
+        parsed > kMaxProtocolBytes) {
+      return false;
+    }
+    *bytes = parsed;
+    return true;
+  }
+
+  /* Starts the deadline for the current line or payload read. */
+  void start_frame() {
+    if (frame_deadline_ns_ == 0) {
+      frame_deadline_ns_ =
+          mpmc_bench::now_nanos() + frame_deadline_ms_ * UINT64_C(1000000);
     }
   }
 
-  bool read_exact(void *data, std::size_t length) {
+  /* Waits until the socket is readable.  Before a frame starts this is a
+   * bounded idle wait; once a frame has started, reaching the frame deadline
+   * is a fatal frame error instead of another retry. */
+  io_status wait_readable() {
+    for (;;) {
+      int timeout_ms = kIdleTimeoutMs;
+      const bool framed = frame_deadline_ns_ != 0;
+      if (framed) {
+        const u64 now = mpmc_bench::now_nanos();
+        if (now >= frame_deadline_ns_) {
+          return io_status::error;
+        }
+        const u64 remaining_ms = (frame_deadline_ns_ - now + 999999) / 1000000;
+        timeout_ms = static_cast<int>(std::min<u64>(
+            remaining_ms, static_cast<u64>(std::numeric_limits<int>::max())));
+      }
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
+      struct pollfd poller;
+      poller.fd = fd_;
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
+      poller.events = POLLIN;
+      poller.revents = 0;
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to poll
+      const int ready = ::poll(&poller, 1, timeout_ms);
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return io_status::error;
+      }
+      if (ready == 0) {
+        return framed ? io_status::error : io_status::timeout;
+      }
+      /* POLLNVAL and POLLERR also land here; the following read reports the
+       * fatal error. */
+      return io_status::ok;
+    }
+  }
+
+  /* Reads the next available chunk into `buffer_`. */
+  io_status fill() {
+    for (;;) {
+      const io_status status = wait_readable();
+      if (status != io_status::ok) {
+        return status;
+      }
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
+      const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
+      if (got < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+          continue;
+        }
+        return io_status::error;
+      }
+      if (got == 0) {
+        return io_status::eof;
+      }
+      begin_ = 0;
+      end_ = static_cast<std::size_t>(got);
+      return io_status::ok;
+    }
+  }
+
+  /* Reads exactly `length` payload bytes.  A partial payload must finish
+   * within the frame deadline; it is never retried past it. */
+  io_status read_exact(void *data, std::size_t length) {
     auto *out = static_cast<std::uint8_t *>(data);
     std::size_t done = 0;
     while (done < length && !pending_.empty()) {
@@ -441,28 +591,30 @@ private:
       pending_.erase(0, take);
       done += take;
     }
+    if (done == length) {
+      return io_status::ok;
+    }
+    start_frame();
     while (done < length) {
-      if (begin_ != end_) {
-        const std::size_t available = end_ - begin_;
-        const std::size_t take = std::min(available, length - done);
-        std::memcpy(out + done, buffer_ + begin_, take);
-        begin_ += take;
-        done += take;
-        continue;
+      const io_status status = wait_readable();
+      if (status != io_status::ok) {
+        return status;
       }
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
       const ssize_t got = ::read(fd_, out + done, length - done);
       if (got < 0) {
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
           continue;
         }
-        return false;
+        return io_status::error;
       }
       if (got == 0) {
-        return false;
+        return io_status::eof;
       }
       done += static_cast<std::size_t>(got);
     }
-    return true;
+    frame_deadline_ns_ = 0;
+    return io_status::ok;
   }
 
   int fd_ = -1;
@@ -470,6 +622,8 @@ private:
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
   std::string pending_;
+  u64 frame_deadline_ms_ = kFrameDeadlineMs;
+  u64 frame_deadline_ns_ = 0;
 };
 
 /* ------------------------------------------------------------------ */
@@ -502,6 +656,26 @@ template <typename Check> bool selftest_stream(const char *data, Check check) {
   return selftest_stream_bytes(data, std::strlen(data), check);
 }
 
+/* Feed a partial frame without closing the write side, so the parser hits the
+ * shortened frame deadline instead of an EOF. */
+template <typename Check>
+bool selftest_partial_frame(const char *data, u64 deadline_ms, Check check) {
+  int pair[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+    return false;
+  }
+  bool ok = mpmc_bench::write_all(pair[1], data, std::strlen(data));
+  if (ok) {
+    nats_client client(pair[0]);
+    client.set_frame_deadline_ms(deadline_ms);
+    ok = check(client);
+  } else {
+    ::close(pair[0]);
+  }
+  ::close(pair[1]);
+  return ok;
+}
+
 int run_selftest() {
   int failures = 0;
   const auto expect = [&failures](const char *name, bool ok) {
@@ -527,6 +701,44 @@ int run_selftest() {
                std::string message;
                return client.read_message(&message) == 1 && message == "abc";
              }));
+  expect("clean eof", selftest_stream("", [](nats_client &client) {
+           std::string message;
+           return client.read_message(&message) == -1;
+         }));
+  expect("fatal socket error", []() {
+    /* A pipe write end whose read end is closed makes `read` fail with EBADF:
+     * the fatal-error path, not an idle timeout or EOF. */
+    int fds[2] = {-1, -1};
+    if (::pipe(fds) != 0) {
+      return false;
+    }
+    ::close(fds[0]);
+    nats_client client(fds[1]);
+    std::string message;
+    return client.read_message(&message) == -1;
+  }());
+  expect("mid-frame timeout",
+         selftest_partial_frame("MSG bench 1 5\r\nhel", 50,
+                                [](nats_client &client) {
+                                  std::string message;
+                                  return client.read_message(&message) == -1;
+                                }));
+  expect("mid-header timeout",
+         selftest_partial_frame("MSG ben", 50, [](nats_client &client) {
+           std::string message;
+           return client.read_message(&message) == -1;
+         }));
+  expect("bare lf header",
+         selftest_stream("MSG bench 1 5\nhello\r\n", [](nats_client &client) {
+           std::string message;
+           return client.read_message(&message) == -1;
+         }));
+  expect(
+      "msg extra field",
+      selftest_stream("MSG bench 1 _INBOX.1 5 6\r\n", [](nats_client &client) {
+        std::string message;
+        return client.read_message(&message) == -1;
+      }));
   expect("wrong terminator",
          selftest_stream("MSG bench 1 3\r\nabcXY", [](nats_client &client) {
            std::string message;
@@ -701,11 +913,12 @@ int worker_consumer(const options &opts) {
   while (opts.state->received.load(std::memory_order_acquire) < total) {
     const int status = client.read_message(&payload);
     if (status < 0) {
+      (void)std::fprintf(stderr, "nats consumer: read failed\n");
       ++errors;
       break;
     }
     if (status == 0) {
-      continue; /* read timeout: re-check the shared completion count */
+      continue; /* idle timeout: re-check the shared completion count */
     }
     bool ok = payload.size() == opts.payload;
     if (ok && opts.payload != 0) {
