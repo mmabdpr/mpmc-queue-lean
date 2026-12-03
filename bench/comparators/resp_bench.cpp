@@ -84,7 +84,8 @@ struct options {
 };
 
 // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style diagnostic helper
-[[noreturn]] void die(const char *format, ...) {
+__attribute__((noreturn, format(printf, 1, 2))) void die(const char *format,
+                                                         ...) {
   va_list args;
   va_start(args, format);
   (void)std::fprintf(stderr, "resp_bench: ");
@@ -164,6 +165,15 @@ bool parse_protocol_length(const char *text, long long *out) {
   if (text == nullptr || *text == '\0') {
     return false;
   }
+  /* RESP lengths are a bare decimal or `-<decimal>`; strtoll would also
+   * accept leading whitespace and a `+` sign, which are frame junk. */
+  if (text[0] == '-') {
+    if (text[1] < '0' || text[1] > '9') {
+      return false;
+    }
+  } else if (text[0] < '0' || text[0] > '9') {
+    return false;
+  }
   char *end = nullptr;
   errno = 0;
   const long long value = std::strtoll(text, &end, 10);
@@ -172,6 +182,72 @@ bool parse_protocol_length(const char *text, long long *out) {
   }
   *out = value;
   return true;
+}
+
+/* A count-producing command (LPUSH, LLEN) must answer with an integer reply
+ * and a non-negative value.  Treating `+OK`, a bulk string, an array, or a
+ * negative integer as success would hide a protocol or server failure. */
+bool is_nonnegative_integer_reply(char kind, long long value) {
+  return kind == ':' && value >= 0;
+}
+
+/* `warmup + reps` must stay representable so the orchestrator's run loop
+ * cannot wrap, and at least one measured repetition is required. */
+bool measured_run_total(std::uint32_t warmup, std::uint32_t reps,
+                        std::uint32_t *total) {
+  if (reps == 0) {
+    return false;
+  }
+  if (warmup > std::numeric_limits<std::uint32_t>::max() - reps) {
+    return false;
+  }
+  *total = warmup + reps;
+  return true;
+}
+
+/* Checked writer for a requested artifact.  Every formatted write and the
+ * close are recorded so a full disk or a short write fails the process
+ * instead of leaving a partial file that looks like evidence. */
+class artifact_writer {
+public:
+  explicit artifact_writer(FILE *file) : file_(file) {}
+  artifact_writer(const artifact_writer &) = delete;
+  artifact_writer &operator=(const artifact_writer &) = delete;
+  ~artifact_writer() = default;
+
+  // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
+  __attribute__((format(printf, 2, 3))) void write(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    if (std::vfprintf(file_, format, args) < 0) {
+      ok_ = false;
+    }
+    va_end(args);
+  }
+
+  /* Flushes and closes the stream; false if any write or the close failed. */
+  bool finish() {
+    if (std::ferror(file_) != 0) {
+      ok_ = false;
+    }
+    if (std::fclose(file_) != 0) {
+      ok_ = false;
+    }
+    file_ = nullptr;
+    return ok_;
+  }
+
+private:
+  FILE *file_;
+  bool ok_ = true;
+};
+
+/* Writes one complete binary record and folds the result into `ok`. */
+bool write_binary(FILE *file, const void *data, std::size_t size, bool ok) {
+  if (!ok || size == 0) {
+    return ok;
+  }
+  return std::fwrite(data, 1, size, file) == size;
 }
 
 bool ensure_dir(const std::string &path) {
@@ -259,6 +335,11 @@ public:
         end_ = static_cast<std::size_t>(got);
       }
       const char c = buffer_[begin_++];
+      if (c == '\0') {
+        /* A NUL byte cannot appear in a RESP protocol line; accepting it
+         * would let a truncated or desynchronised stream look valid. */
+        return false;
+      }
       if (c == '\r') {
         if (begin_ == end_) {
           const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
@@ -268,10 +349,13 @@ public:
           begin_ = 0;
           end_ = static_cast<std::size_t>(got);
         }
-        if (buffer_[begin_] == '\n') {
-          ++begin_;
-          return true;
+        if (buffer_[begin_] != '\n') {
+          /* A bare CR is not a line terminator and must not be folded into
+           * the line: the frame is malformed. */
+          return false;
         }
+        ++begin_;
+        return true;
       }
       line->push_back(c);
     }
@@ -318,12 +402,18 @@ public:
   }
 
   /* Reads one reply.  Bulk payloads go to `bulk`; integers to `integer`.
-   * `kind` receives the RESP type byte.  Nested arrays are not needed by
-   * this benchmark (BRPOP returns a flat key/value pair). */
-  bool read_reply(char *kind, long long *integer, std::string *bulk) {
+   * `kind` receives the RESP type byte.  `nil` reports a `$-1` nil bulk
+   * string so it cannot be confused with an empty `$0` payload.  Nested
+   * arrays are not needed by this benchmark (BRPOP returns a flat key/value
+   * pair). */
+  bool read_reply(char *kind, long long *integer, std::string *bulk,
+                  bool *nil = nullptr) {
     std::string line;
     if (!read_line(&line) || line.empty()) {
       return false;
+    }
+    if (nil != nullptr) {
+      *nil = false;
     }
     *kind = line[0];
     if (line[0] == '+' || line[0] == '-') {
@@ -349,6 +439,9 @@ public:
         return false;
       }
       if (length == -1) {
+        if (nil != nullptr) {
+          *nil = true;
+        }
         return true; /* RESP defines only $-1 as a nil bulk string. */
       }
       if (length < 0 || length > kMaxProtocolBulkBytes) {
@@ -365,6 +458,18 @@ public:
       return read_crlf();
     }
     return false;
+  }
+
+  /* Reads one bulk-string member.  Nil, integer, simple-string, and error
+   * members are rejected: a two-element BRPOP reply must be exactly two
+   * non-nil bulk strings. */
+  bool read_bulk_member(std::string *out) {
+    char kind = 0;
+    bool nil = false;
+    if (!read_reply(&kind, nullptr, out, &nil)) {
+      return false;
+    }
+    return kind == '$' && !nil;
   }
 
   /* BRPOP returns *2 [key, value] or *-1 on timeout. */
@@ -389,11 +494,7 @@ public:
       return false;
     }
     std::string key;
-    char kind = 0;
-    if (!read_reply(&kind, nullptr, &key)) {
-      return false;
-    }
-    return read_reply(&kind, nullptr, value);
+    return read_bulk_member(&key) && read_bulk_member(value);
   }
 
   /* RPOP returns a bulk string or nil. */
@@ -468,12 +569,13 @@ private:
 
 /* Feed one reply through the parser, then close the write side so a
  * truncated reply hits EOF instead of blocking. */
-template <typename Check> bool selftest_parse(const char *reply, Check check) {
+template <typename Check>
+bool selftest_parse_bytes(const char *reply, std::size_t length, Check check) {
   int pair[2] = {-1, -1};
   if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
     return false;
   }
-  bool ok = mpmc_bench::write_all(pair[1], reply, std::strlen(reply));
+  bool ok = mpmc_bench::write_all(pair[1], reply, length);
   if (ok && ::shutdown(pair[1], SHUT_WR) != 0) {
     ok = false;
   }
@@ -485,6 +587,10 @@ template <typename Check> bool selftest_parse(const char *reply, Check check) {
   }
   ::close(pair[1]);
   return ok;
+}
+
+template <typename Check> bool selftest_parse(const char *reply, Check check) {
+  return selftest_parse_bytes(reply, std::strlen(reply), check);
 }
 
 int run_selftest() {
@@ -618,6 +724,113 @@ int run_selftest() {
                                                !timeout && value == "value";
                                       }));
 
+  expect("bare cr is not a terminator",
+         selftest_parse("+OK\rX", [](redis_connection &c) {
+           char kind = 0;
+           return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("nul in protocol line",
+         selftest_parse_bytes(":12\0\r\n", 6, [](redis_connection &c) {
+           char kind = 0;
+           long long value = 0;
+           return !c.read_reply(&kind, &value, nullptr);
+         }));
+  expect("empty bulk is not nil",
+         selftest_parse("$0\r\n\r\n", [](redis_connection &c) {
+           char kind = 0;
+           std::string bulk = "sentinel";
+           bool nil = true;
+           const bool ok = c.read_reply(&kind, nullptr, &bulk, &nil);
+           return ok && kind == '$' && !nil && bulk.empty();
+         }));
+  expect("nil bulk reports nil",
+         selftest_parse("$-1\r\n", [](redis_connection &c) {
+           char kind = 0;
+           std::string bulk;
+           bool nil = false;
+           return c.read_reply(&kind, nullptr, &bulk, &nil) && kind == '$' &&
+                  nil;
+         }));
+  expect("brpop rejects integer key",
+         selftest_parse("*2\r\n:1\r\n$5\r\nvalue\r\n", [](redis_connection &c) {
+           std::string value;
+           bool timeout = true;
+           return !c.read_brpop(&value, &timeout) && !timeout;
+         }));
+  expect("brpop rejects integer value",
+         selftest_parse("*2\r\n$3\r\nkey\r\n:2\r\n", [](redis_connection &c) {
+           std::string value;
+           bool timeout = true;
+           return !c.read_brpop(&value, &timeout) && !timeout;
+         }));
+  expect(
+      "brpop rejects simple string",
+      selftest_parse("*2\r\n+key\r\n$5\r\nvalue\r\n", [](redis_connection &c) {
+        std::string value;
+        bool timeout = true;
+        return !c.read_brpop(&value, &timeout) && !timeout;
+      }));
+  expect(
+      "brpop rejects nil key",
+      selftest_parse("*2\r\n$-1\r\n$5\r\nvalue\r\n", [](redis_connection &c) {
+        std::string value;
+        bool timeout = true;
+        return !c.read_brpop(&value, &timeout) && !timeout;
+      }));
+  expect("brpop rejects nil value",
+         selftest_parse("*2\r\n$3\r\nkey\r\n$-1\r\n", [](redis_connection &c) {
+           std::string value;
+           bool timeout = true;
+           return !c.read_brpop(&value, &timeout) && !timeout;
+         }));
+  expect("brpop rejects error key",
+         selftest_parse("*2\r\n-ERR bad\r\n$5\r\nvalue\r\n",
+                        [](redis_connection &c) {
+                          std::string value;
+                          bool timeout = true;
+                          return !c.read_brpop(&value, &timeout) && !timeout;
+                        }));
+  expect("brpop rejects error value",
+         selftest_parse("*2\r\n$3\r\nkey\r\n-ERR bad\r\n",
+                        [](redis_connection &c) {
+                          std::string value;
+                          bool timeout = true;
+                          return !c.read_brpop(&value, &timeout) && !timeout;
+                        }));
+  expect("empty integer", selftest_parse(":\r\n", [](redis_connection &c) {
+           char kind = 0;
+           long long value = 0;
+           return !c.read_reply(&kind, &value, nullptr);
+         }));
+  expect("whitespace integer",
+         selftest_parse(": 1\r\n", [](redis_connection &c) {
+           char kind = 0;
+           long long value = 0;
+           return !c.read_reply(&kind, &value, nullptr);
+         }));
+  expect("integer command replies",
+         is_nonnegative_integer_reply(':', 0) &&
+             is_nonnegative_integer_reply(':', 7) &&
+             !is_nonnegative_integer_reply(':', -1) &&
+             !is_nonnegative_integer_reply('+', 0) &&
+             !is_nonnegative_integer_reply('$', 0) &&
+             !is_nonnegative_integer_reply('*', 2) &&
+             !is_nonnegative_integer_reply('-', 0));
+  std::uint32_t run_total = 0;
+  expect("zero measured reps", !measured_run_total(0, 0, &run_total) &&
+                                   !measured_run_total(3, 0, &run_total));
+  expect("legal run total",
+         measured_run_total(0, 1, &run_total) && run_total == 1 &&
+             measured_run_total(2, 5, &run_total) && run_total == 7);
+  expect("run total overflow",
+         !measured_run_total(std::numeric_limits<std::uint32_t>::max(), 1,
+                             &run_total) &&
+             !measured_run_total(1, std::numeric_limits<std::uint32_t>::max(),
+                                 &run_total) &&
+             !measured_run_total(std::numeric_limits<std::uint32_t>::max(),
+                                 std::numeric_limits<std::uint32_t>::max(),
+                                 &run_total));
+
   if (failures != 0) {
     std::printf("resp_bench: selftest failed: %d check(s)\n", failures);
     return 1;
@@ -699,14 +912,17 @@ int worker_producer(const options &opts) {
     for (u64 i = 0; i < batch; ++i) {
       char kind = 0;
       long long integer = 0;
-      if (!connection.read_reply(&kind, &integer, nullptr) || kind == '-') {
+      if (!connection.read_reply(&kind, &integer, nullptr) ||
+          !is_nonnegative_integer_reply(kind, integer)) {
         (void)std::fprintf(stderr, "resp_bench: LPUSH failed\n");
         return 5;
       }
     }
     long long length = 0;
     char kind = 0;
-    if (!connection.read_reply(&kind, &length, nullptr) || kind == '-') {
+    if (!connection.read_reply(&kind, &length, nullptr) ||
+        !is_nonnegative_integer_reply(kind, length)) {
+      (void)std::fprintf(stderr, "resp_bench: LLEN failed\n");
       return 5;
     }
     sent += batch;
@@ -717,7 +933,9 @@ int worker_producer(const options &opts) {
       if (!connection.send(poll)) {
         return 5;
       }
-      if (!connection.read_reply(&kind, &length, nullptr) || kind == '-') {
+      if (!connection.read_reply(&kind, &length, nullptr) ||
+          !is_nonnegative_integer_reply(kind, length)) {
+        (void)std::fprintf(stderr, "resp_bench: LLEN poll failed\n");
         return 5;
       }
       if (exceeds_window(length, opts.window)) {
@@ -858,6 +1076,9 @@ int worker_consumer(const options &opts) {
   if (!opts.bitmap.empty()) {
     FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
     if (file == nullptr) {
+      (void)std::fprintf(stderr, "resp_bench: cannot write bitmap %s: %s\n",
+                         opts.bitmap.c_str(),
+                         mpmc_bench::error_text(errno).c_str());
       return 6;
     }
     consumer_file_header header;
@@ -868,12 +1089,21 @@ int worker_consumer(const options &opts) {
     header.duplicates = duplicates;
     header.errors = errors;
     header.end_time = end_time;
-    (void)std::fwrite(&header, sizeof(header), 1, file);
-    (void)std::fwrite(counts.data(), sizeof(u64), counts.size(), file);
-    if (!bitmap.empty()) {
-      (void)std::fwrite(bitmap.data(), 1, bitmap.size(), file);
+    bool write_ok =
+        std::fwrite(&header, sizeof(header), 1, file) == 1 &&
+        write_binary(file, counts.data(), counts.size() * sizeof(u64), true) &&
+        write_binary(file, bitmap.data(), bitmap.size(), true);
+    if (std::ferror(file) != 0) {
+      write_ok = false;
     }
-    (void)std::fclose(file);
+    if (std::fclose(file) != 0) {
+      write_ok = false;
+    }
+    if (!write_ok) {
+      (void)std::fprintf(stderr, "resp_bench: failed to write bitmap %s\n",
+                         opts.bitmap.c_str());
+      return 6;
+    }
   }
   return (errors == 0 && duplicates == 0) ? 0 : 7;
 }
@@ -1386,6 +1616,12 @@ options parse(int argc, char **argv, bool *orchestrator, bool *help) {
   if (opts.reps == 0) {
     die("--reps must be at least 1");
   }
+  /* Validate the run count once, before any worker starts: an overflowing
+   * `warmup + reps` would otherwise wrap the orchestrator loop. */
+  std::uint32_t run_total = 0;
+  if (!measured_run_total(opts.warmup, opts.reps, &run_total)) {
+    die("--warmup + --reps overflows the run counter");
+  }
   /* 64-bit batch and payload are accepted, but a producer reserves
    * batch * (payload + kFrameOverhead) bytes and that product must not wrap a
    * size_t. */
@@ -1459,45 +1695,50 @@ int run_orchestrator(const options &input) {
       med * static_cast<double>(opts.payload) / 1073741824.0, failures,
       opts.reps);
 
+  bool json_ok = true;
   if (!opts.json.empty()) {
     FILE *file = std::fopen(opts.json.c_str(), "wb");
-    if (file != nullptr) {
-      (void)std::fprintf(file, "{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
-      (void)std::fprintf(file, "  \"implementation\": \"redis\",\n");
-      (void)std::fprintf(file, "  \"server_version\": \"%s\",\n",
-                         mpmc_bench::json_escape(opts.server_version).c_str());
-      (void)std::fprintf(file, "  \"mode\": \"throughput\",\n");
-      (void)std::fprintf(file, "  \"producers\": %u, \"consumers\": %u,\n",
-                         opts.producers, opts.consumers);
-      (void)std::fprintf(file, "  \"payload_bytes\": %llu,\n",
-                         static_cast<unsigned long long>(opts.payload));
-      (void)std::fprintf(file, "  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
-      (void)std::fprintf(file, "  \"window\": %llu,\n",
-                         static_cast<unsigned long long>(opts.window));
-      (void)std::fprintf(file, "  \"batch\": %llu,\n",
-                         static_cast<unsigned long long>(opts.batch));
-      (void)std::fprintf(file, "  \"verify\": \"%s\",\n", opts.verify.c_str());
-      (void)std::fprintf(
-          file, "  \"host\": \"%s\",\n",
+    if (file == nullptr) {
+      (void)std::fprintf(stderr, "resp_bench: cannot write %s: %s\n",
+                         opts.json.c_str(),
+                         mpmc_bench::error_text(errno).c_str());
+      json_ok = false;
+    } else {
+      artifact_writer writer(file);
+      writer.write("{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+      writer.write("  \"implementation\": \"redis\",\n");
+      writer.write("  \"server_version\": \"%s\",\n",
+                   mpmc_bench::json_escape(opts.server_version).c_str());
+      writer.write("  \"mode\": \"throughput\",\n");
+      writer.write("  \"producers\": %u, \"consumers\": %u,\n", opts.producers,
+                   opts.consumers);
+      writer.write("  \"payload_bytes\": %llu,\n",
+                   static_cast<unsigned long long>(opts.payload));
+      writer.write("  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
+      writer.write("  \"window\": %llu,\n",
+                   static_cast<unsigned long long>(opts.window));
+      writer.write("  \"batch\": %llu,\n",
+                   static_cast<unsigned long long>(opts.batch));
+      writer.write("  \"verify\": \"%s\",\n", opts.verify.c_str());
+      writer.write(
+          "  \"host\": \"%s\",\n",
           mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
-      (void)std::fprintf(file, "  \"runs\": [\n");
+      writer.write("  \"runs\": [\n");
       for (std::size_t i = 0; i < runs.size(); ++i) {
         const run_result &run = runs[i];
         const double rate =
             run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
                               : 0.0;
-        (void)std::fprintf(file,
-                           "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
-                           "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
-                           "\"%s\"}%s\n",
-                           i, run.warmup ? "true" : "false",
-                           run.ok ? "true" : "false", run.seconds, rate,
-                           mpmc_bench::json_escape(run.error).c_str(),
-                           i + 1 == runs.size() ? "" : ",");
+        writer.write("    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
+                     "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
+                     "\"%s\"}%s\n",
+                     i, run.warmup ? "true" : "false",
+                     run.ok ? "true" : "false", run.seconds, rate,
+                     mpmc_bench::json_escape(run.error).c_str(),
+                     i + 1 == runs.size() ? "" : ",");
       }
-      (void)std::fprintf(file, "  ],\n");
-      (void)std::fprintf(
-          file,
+      writer.write("  ],\n");
+      writer.write(
           "  \"summary\": {\"msg_per_s_median\": %.9g, "
           "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
           "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
@@ -1513,11 +1754,15 @@ int run_orchestrator(const options &input) {
             }
             return failed;
           }());
-      (void)std::fprintf(file, "}\n");
-      (void)std::fclose(file);
+      writer.write("}\n");
+      if (!writer.finish()) {
+        (void)std::fprintf(stderr, "resp_bench: failed to write %s\n",
+                           opts.json.c_str());
+        json_ok = false;
+      }
     }
   }
-  return failures == 0 ? 0 : 1;
+  return failures == 0 && json_ok ? 0 : 1;
 }
 
 } /* namespace */

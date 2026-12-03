@@ -8,18 +8,27 @@
  * Abdollahpour. See LICENSE and NOTICE.
  */
 /*
- * Same-shape throughput comparison against the C++ reference queue.
+ * Historical same-shape throughput comparison against the external C++
+ * `mpmc-queue` reference checkout.
  *
- * Build with Bazel after adding the reference include path to the target, or
- * compile directly:
+ * The reference queue is not vendored.  A real comparison requires cloning
+ * it and checking out the pinned commit:
+ *
+ *   git clone https://github.com/mmabdpr/mpmc-queue /path/to/mpmc-queue
+ *   git -C /path/to/mpmc-queue checkout \
+ *     0b980ff60ee9164252b3e4ff5a0c5f03a048ef84
  *   c++ -O3 -std=c++17 -I bindings/c/include \
  *     -I /path/to/mpmc-queue/include bench/compare.cpp \
  *     bazel-bin/bindings/c/libmpmc.a -lpthread -o mpmc_compare
  *   ./mpmc_compare 5 2000000
  *   ./mpmc_compare 20 1000000 1 1   # one topology
  *
- * Reference: https://github.com/mmabdpr/mpmc-queue at commit
- * 0b980ff60ee9164252b3e4ff5a0c5f03a048ef84.
+ * LIMITATION: `bench/reference/mpmc_queue.hpp` is an ANALYSIS-ONLY stub with
+ * placeholder bodies, used solely so clang-tidy can parse this file without
+ * the external checkout.  It is not the reference implementation, is never
+ * part of a Bazel target or the documented compile line, and any run built
+ * against `-I bench/reference` prints numbers that are not measurements of
+ * the reference queue.  Do not cite such a run as comparison evidence.
  *
  * Both queues run the same producer/consumer topology, the same value
  * sequence, and the same start barrier.  The numbers are medians of
@@ -38,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -64,6 +74,27 @@ int parse_int(const char *text) {
     std::_Exit(1);
   }
   return static_cast<int>(value);
+}
+
+/* Complete-decimal `uint64_t` parser: empty input, a sign, trailing junk,
+ * and overflow are rejected instead of silently wrapping or truncating. */
+bool parse_u64(const char *text, u64 *out) {
+  if (text == nullptr || *text == '\0') {
+    return false;
+  }
+  u64 value = 0;
+  for (const char *cursor = text; *cursor != '\0'; ++cursor) {
+    if (*cursor < '0' || *cursor > '9') {
+      return false;
+    }
+    const u64 digit = static_cast<u64>(*cursor - '0');
+    if (value > (std::numeric_limits<u64>::max() - digit) / 10) {
+      return false;
+    }
+    value = value * 10 + digit;
+  }
+  *out = value;
+  return true;
 }
 
 struct ours {
@@ -185,7 +216,12 @@ void compare_pair(int producers, int consumers, u64 per_producer, int rounds,
 
 int main(int argc, char **argv) try {
   const int rounds = argc > 1 ? parse_int(argv[1]) : 5;
-  const u64 per = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 2000000;
+  u64 per = 2000000;
+  if (argc > 2 && !parse_u64(argv[2], &per)) {
+    (void)std::fprintf(stderr, "invalid per-producer work value: %s\n",
+                       argv[2]);
+    return 1;
+  }
   const int only_p = argc > 3 ? parse_int(argv[3]) : 0;
   const int only_c = argc > 4 ? parse_int(argv[4]) : 0;
   const bool print_rounds = argc > 5 && parse_int(argv[5]) != 0;

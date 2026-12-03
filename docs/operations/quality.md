@@ -59,7 +59,7 @@ lane or a matching host.
 | CMake | gersemi | Safe formatting check for the tracked consumer project |
 | JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
-| C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; Linux and macOS lanes |
+| C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
@@ -74,7 +74,14 @@ signed-bitwise check). It also enables a selected `readability` subset:
 except `readability-redundant-declaration`, `readability-simplify-boolean-expr`,
 `readability-static-accessed-through-instance`, and
 `readability-uppercase-literal-suffix`. `WarningsAsErrors` is `*`, and the
-header filter covers first-party headers.
+header filter covers first-party headers. POSIX and Darwin feature-test macros
+(`_GNU_SOURCE`, `_DEFAULT_SOURCE`, `_DARWIN_C_SOURCE`, `_POSIX_C_SOURCE`) are
+allowed by name in `bugprone-reserved-identifier`, `cert-dcl37-c`, and
+`cert-dcl51-cpp` instead of disabling those checks.
+`misc-non-private-member-variables-in-classes` enables
+`IgnoreClassesWithAllMemberVariablesBeingPublic`, so intentionally public
+aggregate structs are not reported while classes that mix public and
+non-public state still are.
 
 The root and child profiles keep the whole `concurrency` family, so
 thread-safety checks run on test, benchmark, example, and installed-consumer
@@ -122,25 +129,32 @@ The production root profile's named exclusions are:
   - `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`:
     C11 Annex-K `_s` variants do not exist on Linux or macOS.
 - `bugprone`
-  - `bugprone-easily-swappable-parameters`: adjacent same-typed parameters are
-    the C ABI's shape, not a defect pattern; the `mpmc_*` entry points take
-    handle/value/index-style triples.
-  - `bugprone-reserved-identifier`: POSIX and Darwin feature-test macros must
-    be defined before libc headers.
-- `cert`
-  - `cert-dcl37-c` and `cert-dcl51-cpp`: aliases for the same feature-test
-    macro exception as `bugprone-reserved-identifier`.
+  - `bugprone-easily-swappable-parameters`: a documented global exception, not
+    a claim that the finding is gone. LLVM 18 has no function-level allowlist,
+    and the check flags the intentional C ABI itself, including the
+    generator-emitted `mpmc_kernel_push`/`mpmc_kernel_pop` triples and
+    `mpmc_cas_cell`/`mpmc_init_in_place` in `bindings/c/include/mpmc/detail/`.
+    Silencing each site line-locally would require editing generated kernel IR
+    and public headers outside a benchmark-hardening change and would amount to
+    the same global exception. Genuinely accidental swaps in new code are not
+    detected by this profile.
 - `misc`
-  - `misc-include-cleaner`: the LLVM 18 macOS SDK model cannot see headers
-    reached through another SDK header; `bench/bench_header.c` includes
-    `<time.h>` yet is told no header provides `clock_gettime` or
-    `CLOCK_MONOTONIC`.
-  - `misc-non-private-member-variables-in-classes`: diagnostic, options, and
-    plan structs are intentionally public aggregates.
+  - `misc-include-cleaner`: an absolute false positive in the LLVM 18 macOS SDK
+    header model, which does not map standard C headers to the symbols they
+    provide. `bench/bench_header.c` directly includes `<time.h>` yet is told no
+    header provides `clock_gettime`/`CLOCK_MONOTONIC` (line 75), includes
+    `<pthread.h>` yet is told `pthread_t` is unprovided (line 101), and
+    includes `<stdlib.h>` yet is told `_Exit` is unprovided (line 142). The
+    diagnostic sits on the use site, so suppressing it line-locally would
+    require a NOLINT at every SDK call in the tree; the tool, not the source,
+    is wrong.
 - `readability`
-  - `readability-redundant-declaration`: fires only inside the macOS SDK
-    `<sys/sysctl.h>` (`sysctlbyname`), which cannot be annotated from this
-    tree.
+  - `readability-redundant-declaration`: an absolute false positive on the
+    macOS SDK `<sys/sysctl.h>` declaration of `sysctlbyname` at line 810,
+    which is already declared at
+    `bindings/c/include/mpmc/detail/atomics.h:86`. The SDK header cannot be
+    annotated from this tree, so the check stays disabled rather than claimed
+    clean.
 
 `clang-analyzer-deadcode.DeadStores`,
 `clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are
@@ -247,7 +261,10 @@ arm64, and macOS 15. The Linux lanes select Clang with
 `CC=clang-18 CXX=clang++-18 CLANG_TIDY=clang-tidy-18`, so Bazel's compile
 actions never emit GCC-only flags such as `-fno-canonical-system-headers` that
 clang-tidy rejects. The arm64 lane analyzes arm64-only translation units with
-their native Bazel actions. The x86_64 lane still parses the arm64-only
+their native Bazel actions and runs a second aquery pass with
+`--config=arm64-lse`, so the `-march=armv8.1-a+lse` compile actions are
+analyzed as well; a config-resolution failure on that host is fatal instead of
+silently skipping the LSE profile. The x86_64 lane still parses the arm64-only
 `bindings/c/tests/test_lse_gate.c` through the explicit
 `MPMC_TEST_LSE_UNAVAILABLE` profile. The macOS lane uses Apple Clang for Bazel
 compile actions and the Homebrew LLVM 18 `clang-tidy`, so `__APPLE__` branches

@@ -42,6 +42,11 @@ CHILD_PREFIXES = (
     "tests/consumer/",
 )
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
+# Repository-exact LSE config from `.bazelrc`.  On arm64 Linux the same
+# sources are also compiled with `-march=armv8.1-a+lse`, and those actions
+# must be analyzed so the LSE code paths (atomics and the runtime gate) are
+# not taken on trust.
+LSE_CONFIG = "arm64-lse"
 CONFIG_DIAGNOSTICS = (
     "unknown check",
     "invalid configuration",
@@ -179,22 +184,6 @@ EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "bench/comparators/nats_bench.cpp",
-        (
-            "-std=c++17",
-            "-Ibindings/c/include",
-            "-Ibench/shm",
-        ),
-    ),
-    (
-        "bench/comparators/resp_bench.cpp",
-        (
-            "-std=c++17",
-            "-Ibindings/c/include",
-            "-Ibench/shm",
-        ),
-    ),
-    (
         "bench/shm/fluent_bench.cpp",
         (
             "-std=c++20",
@@ -321,15 +310,42 @@ def substitute(value: str, values: dict[str, str]) -> str:
     return value
 
 
-def compile_actions(execution_root: Path) -> list[TranslationUnit]:
-    query = 'mnemonic("CppCompile", //...)'
+def lse_profile_required() -> bool:
+    """Return True when the host runs Linux on arm64.
+
+    The repository's `arm64-lse` config is an arm64 Linux build profile.  On
+    x86-64 Linux or macOS it would be rejected or analyze irrelevant flags,
+    so the second aquery pass is host-gated.  On a matching host a resolution
+    failure is fatal instead of silently skipping the LSE actions.
+    """
+    return sys.platform.startswith("linux") and platform.machine().lower() in (
+        "aarch64",
+        "arm64",
+    )
+
+
+def aquery_units(execution_root: Path, config: str | None) -> list[TranslationUnit]:
+    """Return first-party compile actions for one Bazel configuration."""
     # Analyze the production configuration: `-c opt` supplies NDEBUG and the
     # optimized code paths.  The strict-warning and sanitizer variants are
     # covered by their own build jobs, not by this static-analysis pass.
-    payload = run_bazel(["aquery", "-c", "opt", "--output=jsonproto", query])
+    query = 'mnemonic("CppCompile", //...)'
+    command = ["aquery", "-c", "opt"]
+    if config is not None:
+        command.append(f"--config={config}")
+    command.extend(["--output=jsonproto", query])
+    try:
+        payload = run_bazel(command)
+    except SystemExit as error:
+        if config is None:
+            raise
+        raise SystemExit(
+            f"clang-tidy: Bazel could not resolve --config={config}; the LSE "
+            "compile actions must be analyzed on an arm64 Linux host"
+        ) from error
     data = json.loads(payload)
     substitutions = placeholders(execution_root)
-    units: dict[tuple[str, tuple[str, ...]], TranslationUnit] = {}
+    units: list[TranslationUnit] = []
     for action in data.get("actions", []):
         arguments = action.get("arguments")
         if not arguments:
@@ -362,8 +378,23 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
         for argument in flags:
             if "__BAZEL_" in argument:
                 raise SystemExit(f"clang-tidy: unresolved Bazel placeholder {argument}")
-        key = (normalized, tuple(flags))
-        units[key] = TranslationUnit(normalized, tuple(flags))
+        units.append(TranslationUnit(normalized, tuple(flags)))
+    if config is not None and not units:
+        raise SystemExit(
+            f"clang-tidy: --config={config} produced no first-party compile "
+            "actions; the LSE profile must be analyzed on this host"
+        )
+    return units
+
+
+def compile_actions(execution_root: Path) -> list[TranslationUnit]:
+    units: dict[tuple[str, tuple[str, ...]], TranslationUnit] = {}
+    configs: list[str | None] = [None]
+    if lse_profile_required():
+        configs.append(LSE_CONFIG)
+    for config in configs:
+        for unit in aquery_units(execution_root, config):
+            units[(unit.source, unit.flags)] = unit
 
     bazel_sources = {unit.source for unit in units.values()}
     for source, profile in EXPLICIT_PROFILES:

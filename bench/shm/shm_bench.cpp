@@ -206,6 +206,51 @@ bool parse_line_double(const char *line, const char *prefix, double *out) {
   return true;
 }
 
+/* Checked writer for a requested artifact.  Every formatted write and the
+ * close are recorded so a full disk or a short write fails the process
+ * instead of leaving a partial file that looks like evidence. */
+class artifact_writer {
+public:
+  explicit artifact_writer(FILE *file) : file_(file) {}
+  artifact_writer(const artifact_writer &) = delete;
+  artifact_writer &operator=(const artifact_writer &) = delete;
+  ~artifact_writer() = default;
+
+  // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
+  __attribute__((format(printf, 2, 3))) void write(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    if (std::vfprintf(file_, format, args) < 0) {
+      ok_ = false;
+    }
+    va_end(args);
+  }
+
+  /* Flushes and closes the stream; false if any write or the close failed. */
+  bool finish() {
+    if (std::ferror(file_) != 0) {
+      ok_ = false;
+    }
+    if (std::fclose(file_) != 0) {
+      ok_ = false;
+    }
+    file_ = nullptr;
+    return ok_;
+  }
+
+private:
+  FILE *file_;
+  bool ok_ = true;
+};
+
+/* Writes one complete binary record and folds the result into `ok`. */
+bool write_binary(FILE *file, const void *data, std::size_t size, bool ok) {
+  if (!ok || size == 0) {
+    return ok;
+  }
+  return std::fwrite(data, 1, size, file) == size;
+}
+
 std::string base36(std::uint64_t value) {
   static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
   if (value == 0) {
@@ -558,14 +603,22 @@ int worker_consumer(const options &opts) {
     header.duplicates = duplicates;
     header.errors = errors;
     header.end_time = end_time;
-    (void)std::fwrite(&header, sizeof(header), 1, file);
-    if (!counts.empty()) {
-      (void)std::fwrite(counts.data(), sizeof(u64), counts.size(), file);
+    bool write_ok =
+        std::fwrite(&header, sizeof(header), 1, file) == 1 &&
+        write_binary(file, counts.data(), counts.size() * sizeof(u64), true) &&
+        write_binary(file, bitmap.data(), bitmap.size(), true);
+    if (std::ferror(file) != 0) {
+      write_ok = false;
     }
-    if (!bitmap.empty()) {
-      (void)std::fwrite(bitmap.data(), 1, bitmap.size(), file);
+    if (std::fclose(file) != 0) {
+      write_ok = false;
     }
-    (void)std::fclose(file);
+    if (!write_ok) {
+      (void)std::fprintf(stderr, "shm_bench: failed to write bitmap %s\n",
+                         opts.bitmap.c_str());
+      mpmc_shm_close(channel);
+      return 6;
+    }
   }
   mpmc_shm_close(channel);
   return (errors == 0 && duplicates == 0) ? 0 : 7;
@@ -663,19 +716,22 @@ int worker_ping(const options &opts) {
                          mpmc_bench::error_text(errno).c_str());
       failed = true;
     } else {
-      (void)std::fprintf(file, "ok 1\n");
-      (void)std::fprintf(file, "seconds %.17g\n",
-                         measured_end - measured_start);
-      (void)std::fprintf(file, "batch %llu\n",
-                         static_cast<unsigned long long>(opts.batch));
-      (void)std::fprintf(file, "batches %llu\n",
-                         static_cast<unsigned long long>(opts.batches));
-      (void)std::fprintf(file, "warmup_batches %llu\n",
-                         static_cast<unsigned long long>(opts.warmup_batches));
+      artifact_writer writer(file);
+      writer.write("ok 1\n");
+      writer.write("seconds %.17g\n", measured_end - measured_start);
+      writer.write("batch %llu\n", static_cast<unsigned long long>(opts.batch));
+      writer.write("batches %llu\n",
+                   static_cast<unsigned long long>(opts.batches));
+      writer.write("warmup_batches %llu\n",
+                   static_cast<unsigned long long>(opts.warmup_batches));
       for (const double sample : samples) {
-        (void)std::fprintf(file, "sample %.17g\n", sample);
+        writer.write("sample %.17g\n", sample);
       }
-      (void)std::fclose(file);
+      if (!writer.finish()) {
+        (void)std::fprintf(stderr, "shm_bench: failed to write result %s\n",
+                           opts.result.c_str());
+        failed = true;
+      }
     }
   }
   mpmc_shm_close(request);
@@ -1259,35 +1315,69 @@ run_result run_latency_once(const std::string &self, const options &opts,
       result.error = "missing latency result";
     } else {
       int ok = 0;
+      bool have_ok = false;
+      bool have_seconds = false;
+      bool have_batch = false;
+      bool have_batches = false;
+      bool have_warmup_batches = false;
+      bool malformed = false;
       double seconds = 0.0;
       u64 batch = 0;
       u64 batches = 0;
+      u64 warmup_batches = 0;
       std::vector<double> samples;
       char line[512];
       while (std::fgets(line, sizeof(line), file) != nullptr) {
         if (parse_line_int(line, "ok ", &ok)) {
+          have_ok = true;
           continue;
         }
         if (parse_line_double(line, "seconds ", &seconds)) {
+          have_seconds = true;
           continue;
         }
         u64 parsed = 0;
         if (parse_line_u64(line, "batch ", &parsed)) {
           batch = parsed;
+          have_batch = true;
           continue;
         }
         if (parse_line_u64(line, "batches ", &parsed)) {
           batches = parsed;
+          have_batches = true;
+          continue;
+        }
+        if (parse_line_u64(line, "warmup_batches ", &parsed)) {
+          warmup_batches = parsed;
+          have_warmup_batches = true;
           continue;
         }
         double sample = 0.0;
         if (parse_line_double(line, "sample ", &sample)) {
           samples.push_back(sample);
+          continue;
+        }
+        /* A line the writer never emits is corrupt evidence, not a field to
+         * ignore: fail the run instead of accepting a truncated record. */
+        malformed = true;
+        break;
+      }
+      bool read_error = std::ferror(file) != 0;
+      if (std::fclose(file) != 0) {
+        read_error = true;
+      }
+      bool samples_valid = !samples.empty();
+      for (const double sample : samples) {
+        if (!std::isfinite(sample) || sample < 0.0) {
+          samples_valid = false;
         }
       }
-      (void)std::fclose(file);
-      if (ok != 1 || batch == 0 || batches == 0 ||
-          batch > UINT64_MAX / batches) {
+      const bool counts_valid = have_batch && have_batches && batch != 0 &&
+                                batches != 0 && batch <= UINT64_MAX / batches;
+      if (read_error || malformed || !have_ok || !have_seconds ||
+          !have_warmup_batches || !counts_valid || ok != 1 ||
+          warmup_batches != opts.warmup_batches || !std::isfinite(seconds) ||
+          seconds <= 0.0 || !samples_valid || samples.size() != batches) {
         result.error = "invalid latency result";
       } else {
         /* Positive factors and the division guard above keep this product
@@ -1297,12 +1387,10 @@ run_result run_latency_once(const std::string &self, const options &opts,
         result.half_rtt_ns =
             seconds * 1e9 / (2.0 * static_cast<double>(denominator));
         result.sample_median_ns = median(samples);
-        if (!samples.empty()) {
-          result.sample_min_ns =
-              *std::min_element(samples.begin(), samples.end());
-          result.sample_max_ns =
-              *std::max_element(samples.begin(), samples.end());
-        }
+        result.sample_min_ns =
+            *std::min_element(samples.begin(), samples.end());
+        result.sample_max_ns =
+            *std::max_element(samples.begin(), samples.end());
         result.ok = true;
       }
     }
@@ -1316,10 +1404,10 @@ run_result run_latency_once(const std::string &self, const options &opts,
 /* ------------------------------------------------------------------ */
 /* JSON summary.                                                       */
 
-void write_json(const options &opts, const std::vector<run_result> &runs,
+bool write_json(const options &opts, const std::vector<run_result> &runs,
                 double quantum_ns) {
   if (opts.json.empty()) {
-    return;
+    return true;
   }
   /* Descriptor-only runs never touched the payload, so they are not
    * credited with delivered bytes. */
@@ -1357,128 +1445,125 @@ void write_json(const options &opts, const std::vector<run_result> &runs,
     (void)std::fprintf(stderr, "shm_bench: cannot write %s: %s\n",
                        opts.json.c_str(),
                        mpmc_bench::error_text(errno).c_str());
-    return;
+    return false;
   }
+  artifact_writer writer(file);
   const u64 process_count =
       opts.mode == "throughput" ? opts.producers + opts.consumers : 2;
-  (void)std::fprintf(file, "{\n");
-  (void)std::fprintf(file, "  \"schema\": \"mpmc-shm-bench/1\",\n");
-  (void)std::fprintf(file, "  \"implementation\": \"mpmc-shm\",\n");
-  (void)std::fprintf(file, "  \"label\": \"%s\",\n",
-                     mpmc_bench::json_escape(opts.label).c_str());
-  (void)std::fprintf(file, "  \"mode\": \"%s\",\n", opts.mode.c_str());
-  (void)std::fprintf(file, "  \"api\": \"%s\",\n", opts.api.c_str());
-  (void)std::fprintf(file, "  \"verify\": \"%s\",\n", opts.verify.c_str());
-  (void)std::fprintf(file, "  \"producers\": %u,\n", opts.producers);
-  (void)std::fprintf(file, "  \"consumers\": %u,\n", opts.consumers);
-  (void)std::fprintf(file, "  \"processes\": %llu,\n",
-                     static_cast<unsigned long long>(process_count));
-  (void)std::fprintf(file, "  \"payload_bytes\": %llu,\n",
-                     static_cast<unsigned long long>(opts.payload));
-  (void)std::fprintf(file, "  \"slots\": %llu,\n",
-                     static_cast<unsigned long long>(opts.slots));
-  (void)std::fprintf(file, "  \"slot_size\": %llu,\n",
-                     static_cast<unsigned long long>(opts.slot_size));
-  (void)std::fprintf(
-      file, "  \"messages_per_producer\": %llu,\n",
-      static_cast<unsigned long long>(opts.messages_per_producer));
-  (void)std::fprintf(file, "  \"batch\": %llu,\n",
-                     static_cast<unsigned long long>(opts.batch));
-  (void)std::fprintf(file, "  \"batches\": %llu,\n",
-                     static_cast<unsigned long long>(opts.batches));
-  (void)std::fprintf(file, "  \"warmup_batches\": %llu,\n",
-                     static_cast<unsigned long long>(opts.warmup_batches));
-  (void)std::fprintf(file, "  \"reps\": %u,\n", opts.reps);
-  (void)std::fprintf(file, "  \"warmup_reps\": %u,\n", opts.warmup);
-  (void)std::fprintf(file, "  \"pinned\": %s,\n", opts.pin ? "true" : "false");
-  (void)std::fprintf(file, "  \"placement\": \"%s\",\n",
-                     mpmc_bench::json_escape(
-                         mpmc_bench::apply_placement(opts.pin, opts.core_base))
-                         .c_str());
-  (void)std::fprintf(
-      file, "  \"host\": \"%s\",\n",
-      mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
-  (void)std::fprintf(file, "  \"cpus\": %d,\n", mpmc_bench::cpu_count());
-  (void)std::fprintf(file, "  \"timer_quantum_ns\": %.3f,\n", quantum_ns);
-  (void)std::fprintf(file, "  \"clock\": \"CLOCK_MONOTONIC\",\n");
+  writer.write("{\n");
+  writer.write("  \"schema\": \"mpmc-shm-bench/1\",\n");
+  writer.write("  \"implementation\": \"mpmc-shm\",\n");
+  writer.write("  \"label\": \"%s\",\n",
+               mpmc_bench::json_escape(opts.label).c_str());
+  writer.write("  \"mode\": \"%s\",\n", opts.mode.c_str());
+  writer.write("  \"api\": \"%s\",\n", opts.api.c_str());
+  writer.write("  \"verify\": \"%s\",\n", opts.verify.c_str());
+  writer.write("  \"producers\": %u,\n", opts.producers);
+  writer.write("  \"consumers\": %u,\n", opts.consumers);
+  writer.write("  \"processes\": %llu,\n",
+               static_cast<unsigned long long>(process_count));
+  writer.write("  \"payload_bytes\": %llu,\n",
+               static_cast<unsigned long long>(opts.payload));
+  writer.write("  \"slots\": %llu,\n",
+               static_cast<unsigned long long>(opts.slots));
+  writer.write("  \"slot_size\": %llu,\n",
+               static_cast<unsigned long long>(opts.slot_size));
+  writer.write("  \"messages_per_producer\": %llu,\n",
+               static_cast<unsigned long long>(opts.messages_per_producer));
+  writer.write("  \"batch\": %llu,\n",
+               static_cast<unsigned long long>(opts.batch));
+  writer.write("  \"batches\": %llu,\n",
+               static_cast<unsigned long long>(opts.batches));
+  writer.write("  \"warmup_batches\": %llu,\n",
+               static_cast<unsigned long long>(opts.warmup_batches));
+  writer.write("  \"reps\": %u,\n", opts.reps);
+  writer.write("  \"warmup_reps\": %u,\n", opts.warmup);
+  writer.write("  \"pinned\": %s,\n", opts.pin ? "true" : "false");
+  writer.write("  \"placement\": \"%s\",\n",
+               mpmc_bench::json_escape(
+                   mpmc_bench::apply_placement(opts.pin, opts.core_base))
+                   .c_str());
+  writer.write("  \"host\": \"%s\",\n",
+               mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
+  writer.write("  \"cpus\": %d,\n", mpmc_bench::cpu_count());
+  writer.write("  \"timer_quantum_ns\": %.3f,\n", quantum_ns);
+  writer.write("  \"clock\": \"CLOCK_MONOTONIC\",\n");
   const std::time_t wall = std::time(nullptr);
-  (void)std::fprintf(file, "  \"wall_time\": %lld,\n",
-                     static_cast<long long>(wall));
-  (void)std::fprintf(file, "  \"runs\": [\n");
+  writer.write("  \"wall_time\": %lld,\n", static_cast<long long>(wall));
+  writer.write("  \"runs\": [\n");
   for (std::size_t i = 0; i < runs.size(); ++i) {
     const run_result &run = runs[i];
-    (void)std::fprintf(file, "    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s", i,
-                       run.warmup ? "true" : "false",
-                       run.ok ? "true" : "false");
-    (void)std::fprintf(file, ", \"seconds\": %.9g, \"messages\": %llu",
-                       run.seconds,
-                       static_cast<unsigned long long>(run.messages));
+    writer.write("    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s", i,
+                 run.warmup ? "true" : "false", run.ok ? "true" : "false");
+    writer.write(", \"seconds\": %.9g, \"messages\": %llu", run.seconds,
+                 static_cast<unsigned long long>(run.messages));
     if (opts.mode == "throughput") {
       const double rate = run.seconds > 0.0
                               ? static_cast<double>(run.messages) / run.seconds
                               : 0.0;
-      (void)std::fprintf(
-          file, ", \"msg_per_s\": %.9g, \"gib_per_s\": %.9g", rate,
-          rate * static_cast<double>(credited_payload) / 1073741824.0);
+      writer.write(", \"msg_per_s\": %.9g, \"gib_per_s\": %.9g", rate,
+                   rate * static_cast<double>(credited_payload) / 1073741824.0);
     } else {
-      (void)std::fprintf(file,
-                         ", \"half_rtt_ns\": %.9g, \"sample_median_ns\": %.9g"
-                         ", \"sample_min_ns\": %.9g, \"sample_max_ns\": %.9g",
-                         run.half_rtt_ns, run.sample_median_ns,
-                         run.sample_min_ns, run.sample_max_ns);
+      writer.write(", \"half_rtt_ns\": %.9g, \"sample_median_ns\": %.9g"
+                   ", \"sample_min_ns\": %.9g, \"sample_max_ns\": %.9g",
+                   run.half_rtt_ns, run.sample_median_ns, run.sample_min_ns,
+                   run.sample_max_ns);
     }
     if (!run.error.empty()) {
-      (void)std::fprintf(file, ", \"error\": \"%s\"",
-                         mpmc_bench::json_escape(run.error).c_str());
+      writer.write(", \"error\": \"%s\"",
+                   mpmc_bench::json_escape(run.error).c_str());
     }
-    (void)std::fprintf(file, "}%s\n", i + 1 == runs.size() ? "" : ",");
+    writer.write("}%s\n", i + 1 == runs.size() ? "" : ",");
   }
-  (void)std::fprintf(file, "  ],\n");
+  writer.write("  ],\n");
   if (opts.mode == "throughput") {
-    (void)std::fprintf(file,
-                       "  \"summary\": {\"msg_per_s_median\": %.9g, "
-                       "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
-                       "\"gib_per_s_median\": %.9g, "
-                       "\"ns_per_message_median\": %.9g, "
-                       "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
-                       median_or_zero(measured_throughput),
-                       min_or_zero(measured_throughput),
-                       max_or_zero(measured_throughput),
-                       median_or_zero(measured_throughput) *
-                           static_cast<double>(credited_payload) / 1073741824.0,
-                       median_or_zero(measured_throughput) > 0.0
-                           ? 1e9 / median_or_zero(measured_throughput)
-                           : 0.0,
-                       measured_throughput.size(), [&runs]() {
-                         std::size_t failed = 0;
-                         for (const run_result &run : runs) {
-                           if (!run.warmup && !run.ok) {
-                             ++failed;
-                           }
-                         }
-                         return failed;
-                       }());
+    writer.write("  \"summary\": {\"msg_per_s_median\": %.9g, "
+                 "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+                 "\"gib_per_s_median\": %.9g, "
+                 "\"ns_per_message_median\": %.9g, "
+                 "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+                 median_or_zero(measured_throughput),
+                 min_or_zero(measured_throughput),
+                 max_or_zero(measured_throughput),
+                 median_or_zero(measured_throughput) *
+                     static_cast<double>(credited_payload) / 1073741824.0,
+                 median_or_zero(measured_throughput) > 0.0
+                     ? 1e9 / median_or_zero(measured_throughput)
+                     : 0.0,
+                 measured_throughput.size(), [&runs]() {
+                   std::size_t failed = 0;
+                   for (const run_result &run : runs) {
+                     if (!run.warmup && !run.ok) {
+                       ++failed;
+                     }
+                   }
+                   return failed;
+                 }());
   } else {
-    (void)std::fprintf(
-        file,
-        "  \"summary\": {\"half_rtt_ns_median\": %.9g, "
-        "\"half_rtt_ns_min\": %.9g, \"half_rtt_ns_max\": %.9g, "
-        "\"batch_median_ns_median\": %.9g, "
-        "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
-        median_or_zero(measured_latency), min_or_zero(measured_latency),
-        max_or_zero(measured_latency), median_or_zero(sample_medians),
-        measured_latency.size(), [&runs]() {
-          std::size_t failed = 0;
-          for (const run_result &run : runs) {
-            if (!run.warmup && !run.ok) {
-              ++failed;
-            }
-          }
-          return failed;
-        }());
+    writer.write("  \"summary\": {\"half_rtt_ns_median\": %.9g, "
+                 "\"half_rtt_ns_min\": %.9g, \"half_rtt_ns_max\": %.9g, "
+                 "\"batch_median_ns_median\": %.9g, "
+                 "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+                 median_or_zero(measured_latency),
+                 min_or_zero(measured_latency), max_or_zero(measured_latency),
+                 median_or_zero(sample_medians), measured_latency.size(),
+                 [&runs]() {
+                   std::size_t failed = 0;
+                   for (const run_result &run : runs) {
+                     if (!run.warmup && !run.ok) {
+                       ++failed;
+                     }
+                   }
+                   return failed;
+                 }());
   }
-  (void)std::fprintf(file, "}\n");
-  (void)std::fclose(file);
+  writer.write("}\n");
+  if (!writer.finish()) {
+    (void)std::fprintf(stderr, "shm_bench: failed to write %s\n",
+                       opts.json.c_str());
+    return false;
+  }
+  return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1742,8 +1827,8 @@ int run_orchestrator(const options &input_opts) {
         failures, opts.reps);
   }
 
-  write_json(opts, runs, quantum_ns);
-  return failures == 0 ? 0 : 1;
+  const bool json_ok = write_json(opts, runs, quantum_ns);
+  return failures == 0 && json_ok ? 0 : 1;
 }
 
 int run_worker(const options &input_opts) {

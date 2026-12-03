@@ -12,8 +12,11 @@ bazel run -c opt //bench:mpmc_bench_header -- 4 4 2000000 1024
 
 Arguments are producers, consumers, operations, and capacity. The first target
 measures the linked library; the second measures the header-only path at the
-caller's optimization level. `bench/compare.cpp` compares against a reference
-implementation when its include directory is supplied.
+caller's optimization level. `bench/compare.cpp` compares against the external
+`mpmc-queue` reference only when a real checkout of that repository is supplied
+on the include path. The `bench/reference/mpmc_queue.hpp` stub is analysis-only,
+has placeholder bodies, and must not be used for a run or cited as comparison
+evidence.
 
 ## Shared-memory channel
 

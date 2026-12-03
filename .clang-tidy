@@ -16,16 +16,17 @@ Checks:
   - "-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
 
   - "bugprone-*"
-  # Adjacent same-typed parameters are the C ABI's shape, not a defect
-  # pattern: mpmc_* entry points take (handle, value, index) style triples.
+  # LLVM 18 has no function-level allowlist for this check, and the flagged
+  # declarations are the intentional C ABI: `mpmc_kernel_push`, `mpmc_cas_cell`,
+  # and `mpmc_init_in_place` take adjacent uint64_t triples, and the public
+  # entry points take handle/value/index-style arguments.  Annotating every
+  # site would require editing generated kernel IR and public headers outside
+  # this profile's ownership and would amount to the same global exception.
+  # This is a documented global exception: the finding is not gone, and new
+  # accidental swaps in this family are not detected.
   - "-bugprone-easily-swappable-parameters"
-  # POSIX and Darwin feature-test macros must be defined before libc headers.
-  - "-bugprone-reserved-identifier"
 
   - "cert-*"
-  # POSIX and Darwin feature-test macros must be defined before libc headers.
-  - "-cert-dcl37-c"
-  - "-cert-dcl51-cpp"
 
   - "concurrency-*"
 
@@ -33,12 +34,16 @@ Checks:
   - "hicpp-signed-bitwise"
 
   - "misc-*"
-  # clang-tidy 18's macOS SDK model cannot see headers pulled in through
-  # another SDK header: bench/bench_header.c includes <time.h> yet is told no
-  # header provides clock_gettime()/CLOCK_MONOTONIC.
+  # LLVM 18's macOS SDK header model does not map standard C headers to the
+  # symbols they provide: `bench/bench_header.c` directly includes <time.h>
+  # yet is told no header provides clock_gettime()/CLOCK_MONOTONIC (line 75),
+  # <pthread.h> yet is told pthread_t is unprovided (line 101), and <stdlib.h>
+  # yet is told _Exit is unprovided (line 142).  The diagnostic is on the use
+  # site, so a line-local NOLINT would have to be repeated at every SDK call
+  # in the tree; the tool, not the source, is wrong.  The check is therefore
+  # disabled with this absolute false-positive rationale rather than claimed
+  # clean.
   - "-misc-include-cleaner"
-  # Diagnostic, options, and plan structs are intentionally public aggregates.
-  - "-misc-non-private-member-variables-in-classes"
 
   - "performance-*"
 
@@ -49,8 +54,11 @@ Checks:
   - "readability-const-return-type"
   - "readability-container-size-empty"
   - "readability-misleading-indentation"
-  # All redundant-* checks except redundant-declaration, which fires only in
-  # the macOS SDK <sys/sysctl.h> and cannot be annotated from this tree.
+  # All redundant-* checks except redundant-declaration.  That check fires on
+  # the macOS SDK declaration at <sys/sysctl.h>:810 for `sysctlbyname`, which
+  # is already declared at bindings/c/include/mpmc/detail/atomics.h:86; the
+  # SDK header cannot be annotated from this tree, so the check stays disabled
+  # with this absolute false-positive rationale.
   - "readability-redundant-*"
   - "-readability-redundant-declaration"
   - "readability-simplify-boolean-expr"
@@ -60,3 +68,14 @@ Checks:
 WarningsAsErrors: '*'
 HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'
 FormatStyle: file
+
+# POSIX and Darwin feature-test macros must be declared before the libc
+# headers whose contents they select, which is the documented use of these
+# reserved names.  They are allowed by name instead of disabling the checks.
+CheckOptions:
+  bugprone-reserved-identifier.AllowedIdentifiers: "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE;_POSIX_C_SOURCE"
+  cert-dcl37-c.AllowedIdentifiers: "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE;_POSIX_C_SOURCE"
+  cert-dcl51-cpp.AllowedIdentifiers: "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE;_POSIX_C_SOURCE"
+  # Diagnostic, options, and plan structs are intentionally public aggregates;
+  # only classes with a mix of public and non-public state are reported.
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
