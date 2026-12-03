@@ -42,7 +42,7 @@ def _record_from_object(name: str, data: object) -> tuple[Record | None, str | N
     implementation = data.get("implementation")
     producers = data.get("producers")
     consumers = data.get("consumers")
-    payload = data.get("payload_bytes")
+    payload = data.get("payload_bytes", 0)
     if not isinstance(mode, str) or not mode:
         return None, f"{name}: missing mode"
     if not isinstance(implementation, str) or not implementation:
