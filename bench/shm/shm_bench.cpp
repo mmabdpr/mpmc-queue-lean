@@ -132,6 +132,28 @@ struct run_result {
   double timer_quantum_ns = 0.0;
 };
 
+/* The count fields a latency record must carry, grouped so the expected
+ * values and the parsed values cannot be swapped positionally. */
+struct latency_shape {
+  u64 batch = 0;
+  u64 batches = 0;
+  u64 warmup_batches = 0;
+};
+
+struct latency_evidence {
+  double seconds = 0.0;
+  latency_shape shape;
+  std::vector<double> samples;
+};
+
+enum class latency_evidence_status : std::uint8_t { ok, missing, invalid };
+
+latency_evidence_status read_latency_evidence(const std::string &path,
+                                              const latency_shape &expected,
+                                              latency_evidence *out);
+bool write_latency_evidence(const std::string &path, const latency_shape &shape,
+                            double seconds, const std::vector<double> &samples);
+
 /* ------------------------------------------------------------------ */
 
 /* The format attribute both documents the contract and lets the compiler
@@ -148,20 +170,6 @@ __attribute__((format(printf, 1, 2))) void die(const char *format, ...) {
   /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio state
    * while the orchestrator's forked workers may still be running. */
   std::_Exit(2);
-}
-
-bool parse_u64(const char *text, u64 *out) {
-  if (text == nullptr || *text == '\0') {
-    return false;
-  }
-  char *end = nullptr;
-  errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 10);
-  if (errno != 0 || end == text || *end != '\0') {
-    return false;
-  }
-  *out = static_cast<u64>(value);
-  return true;
 }
 
 /* Result-file grammar: a literal prefix, one nonempty numeric field, and only
@@ -731,29 +739,10 @@ int worker_ping(const options &opts) {
   const double measured_end = mpmc_bench::now_seconds();
 
   if (!failed && !opts.result.empty()) {
-    FILE *file = std::fopen(opts.result.c_str(), "wb");
-    if (file == nullptr) {
-      (void)std::fprintf(stderr, "shm_bench: cannot write result %s: %s\n",
-                         opts.result.c_str(),
-                         mpmc_bench::error_text(errno).c_str());
+    const latency_shape shape{opts.batch, opts.batches, opts.warmup_batches};
+    if (!write_latency_evidence(opts.result, shape,
+                                measured_end - measured_start, samples)) {
       failed = true;
-    } else {
-      artifact_writer writer(file);
-      writer.write("ok 1\n");
-      writer.write("seconds %.17g\n", measured_end - measured_start);
-      writer.write("batch %llu\n", static_cast<unsigned long long>(opts.batch));
-      writer.write("batches %llu\n",
-                   static_cast<unsigned long long>(opts.batches));
-      writer.write("warmup_batches %llu\n",
-                   static_cast<unsigned long long>(opts.warmup_batches));
-      for (const double sample : samples) {
-        writer.write("sample %.17g\n", sample);
-      }
-      if (!writer.finish()) {
-        (void)std::fprintf(stderr, "shm_bench: failed to write result %s\n",
-                           opts.result.c_str());
-        failed = true;
-      }
     }
   }
   mpmc_shm_close(request);
@@ -1254,6 +1243,326 @@ run_result run_throughput_once(const std::string &self, const options &opts,
   return result;
 }
 
+/* Read the ping worker's latency record.  Every scalar field must appear
+ * exactly once, and `batch`, `batches`, and `warmup_batches` must equal the
+ * values this run requested; a duplicate, unknown, truncated, or mismatched
+ * record is invalid evidence rather than a last-one-wins field. */
+latency_evidence_status read_latency_evidence(const std::string &path,
+                                              const latency_shape &expected,
+                                              latency_evidence *out) {
+  FILE *file = std::fopen(path.c_str(), "rb");
+  if (file == nullptr) {
+    return latency_evidence_status::missing;
+  }
+  int ok = 0;
+  bool have_ok = false;
+  bool have_seconds = false;
+  bool have_batch = false;
+  bool have_batches = false;
+  bool have_warmup_batches = false;
+  bool malformed = false;
+  latency_evidence evidence;
+  char line[512];
+  while (std::fgets(line, sizeof(line), file) != nullptr) {
+    int parsed_ok = 0;
+    if (parse_line_int(line, "ok ", &parsed_ok)) {
+      if (have_ok) {
+        malformed = true;
+        break;
+      }
+      ok = parsed_ok;
+      have_ok = true;
+      continue;
+    }
+    if (parse_line_double(line, "seconds ", &evidence.seconds)) {
+      if (have_seconds) {
+        malformed = true;
+        break;
+      }
+      have_seconds = true;
+      continue;
+    }
+    u64 parsed = 0;
+    if (parse_line_u64(line, "batch ", &parsed)) {
+      if (have_batch) {
+        malformed = true;
+        break;
+      }
+      evidence.shape.batch = parsed;
+      have_batch = true;
+      continue;
+    }
+    if (parse_line_u64(line, "batches ", &parsed)) {
+      if (have_batches) {
+        malformed = true;
+        break;
+      }
+      evidence.shape.batches = parsed;
+      have_batches = true;
+      continue;
+    }
+    if (parse_line_u64(line, "warmup_batches ", &parsed)) {
+      if (have_warmup_batches) {
+        malformed = true;
+        break;
+      }
+      evidence.shape.warmup_batches = parsed;
+      have_warmup_batches = true;
+      continue;
+    }
+    double sample = 0.0;
+    if (parse_line_double(line, "sample ", &sample)) {
+      evidence.samples.push_back(sample);
+      continue;
+    }
+    /* A line the writer never emits is corrupt evidence, not a field to
+     * ignore: fail the run instead of accepting a truncated record. */
+    malformed = true;
+    break;
+  }
+  bool read_error = std::ferror(file) != 0;
+  if (std::fclose(file) != 0) {
+    read_error = true;
+  }
+  bool samples_valid = !evidence.samples.empty();
+  for (const double sample : evidence.samples) {
+    if (!std::isfinite(sample) || sample < 0.0) {
+      samples_valid = false;
+    }
+  }
+  const bool counts_valid =
+      have_batch && have_batches && evidence.shape.batch != 0 &&
+      evidence.shape.batches != 0 &&
+      evidence.shape.batch <= UINT64_MAX / evidence.shape.batches;
+  if (read_error || malformed || !have_ok || !have_seconds ||
+      !have_warmup_batches || !counts_valid || ok != 1 ||
+      evidence.shape.batch != expected.batch ||
+      evidence.shape.batches != expected.batches ||
+      evidence.shape.warmup_batches != expected.warmup_batches ||
+      !std::isfinite(evidence.seconds) || evidence.seconds <= 0.0 ||
+      !samples_valid ||
+      static_cast<u64>(evidence.samples.size()) != evidence.shape.batches) {
+    return latency_evidence_status::invalid;
+  }
+  *out = std::move(evidence);
+  return latency_evidence_status::ok;
+}
+
+/* Write the same record the parser above requires.  A failed open, write, or
+ * close returns false so a worker cannot exit zero without evidence. */
+bool write_latency_evidence(const std::string &path, const latency_shape &shape,
+                            double seconds,
+                            const std::vector<double> &samples) {
+  FILE *file = std::fopen(path.c_str(), "wb");
+  if (file == nullptr) {
+    (void)std::fprintf(stderr, "shm_bench: cannot write result %s: %s\n",
+                       path.c_str(), mpmc_bench::error_text(errno).c_str());
+    return false;
+  }
+  artifact_writer writer(file);
+  writer.write("ok 1\n");
+  writer.write("seconds %.17g\n", seconds);
+  writer.write("batch %llu\n", static_cast<unsigned long long>(shape.batch));
+  writer.write("batches %llu\n",
+               static_cast<unsigned long long>(shape.batches));
+  writer.write("warmup_batches %llu\n",
+               static_cast<unsigned long long>(shape.warmup_batches));
+  for (const double sample : samples) {
+    writer.write("sample %.17g\n", sample);
+  }
+  if (!writer.finish()) {
+    (void)std::fprintf(stderr, "shm_bench: failed to write result %s\n",
+                       path.c_str());
+    return false;
+  }
+  return true;
+}
+
+/* Offline cases for the latency evidence contract and the shared count
+ * parser.  The target runs without a broker or a real benchmark. */
+int run_latency_selftest() {
+  /* The selftest runs before any worker or thread starts; Bazel fixes
+   * TEST_TMPDIR for the whole test process. */
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread or fork
+  const char *temp_root = std::getenv("TEST_TMPDIR");
+  std::string pattern = (temp_root != nullptr && temp_root[0] != '\0')
+                            ? std::string(temp_root) + "/mpmc-latency-XXXXXX"
+                            : std::string("/tmp/mpmc-latency-XXXXXX");
+  std::vector<char> buffer(pattern.begin(), pattern.end());
+  buffer.push_back('\0');
+  char *created = mkdtemp(buffer.data());
+  if (created == nullptr) {
+    (void)std::fprintf(stderr, "shm_bench: selftest cannot create temp dir\n");
+    return 1;
+  }
+  const std::string root(created);
+  std::vector<std::string> files;
+  int failures = 0;
+  const auto expect = [&failures](bool condition, const char *name) {
+    if (!condition) {
+      (void)std::printf("shm_bench: latency selftest FAIL: %s\n", name);
+      ++failures;
+    }
+  };
+  const auto path = [&root, &files](const char *name) {
+    std::string value = root + "/" + name;
+    files.push_back(value);
+    return value;
+  };
+  const auto write_text = [](const std::string &file_path,
+                             const std::string &text) {
+    FILE *file = std::fopen(file_path.c_str(), "wb");
+    if (file == nullptr) {
+      return false;
+    }
+    const bool wrote =
+        std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    const bool closed = std::fclose(file) == 0;
+    return wrote && closed;
+  };
+  const std::string valid = "ok 1\n"
+                            "seconds 0.001\n"
+                            "batch 2\n"
+                            "batches 2\n"
+                            "warmup_batches 1\n"
+                            "sample 10\n"
+                            "sample 11\n";
+  const std::vector<double> samples{10.0, 11.0};
+  const latency_shape shape{2, 2, 1};
+
+  expect(write_latency_evidence(path("written.txt"), shape, 0.001, samples),
+         "write a valid result");
+  latency_evidence parsed;
+  expect(read_latency_evidence(path("written.txt"), shape, &parsed) ==
+             latency_evidence_status::ok,
+         "parse a valid result");
+  expect(parsed.shape.batch == 2 && parsed.shape.batches == 2 &&
+             parsed.shape.warmup_batches == 1,
+         "retain valid scalar fields");
+  expect(parsed.samples.size() == 2, "retain every sample");
+  expect(std::fabs(parsed.seconds - 0.001) < 1e-12, "retain seconds");
+
+  struct duplicate_case {
+    const char *name;
+    const char *line;
+  };
+  const duplicate_case duplicates[] = {
+      {"duplicate ok", "ok 1"},
+      {"duplicate seconds", "seconds 0.002"},
+      {"duplicate batch", "batch 2"},
+      {"duplicate batches", "batches 2"},
+      {"duplicate warmup_batches", "warmup_batches 1"},
+  };
+  for (const duplicate_case &duplicate : duplicates) {
+    const std::string file_path = path(duplicate.name);
+    expect(write_text(file_path, valid + duplicate.line + "\n"),
+           "write a duplicate-field fixture");
+    expect(read_latency_evidence(file_path, shape, &parsed) ==
+               latency_evidence_status::invalid,
+           duplicate.name);
+  }
+
+  const auto write_case = [&](const char *name, const std::string &text) {
+    const std::string file_path = path(name);
+    expect(write_text(file_path, text), name);
+    return file_path;
+  };
+  const std::string wrong_batch =
+      write_case("wrong-batch.txt", "ok 1\nseconds 0.001\nbatch 3\nbatches 2\n"
+                                    "warmup_batches 1\nsample 10\nsample 11\n");
+  expect(read_latency_evidence(wrong_batch, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject a wrong batch");
+  const std::string wrong_batches = write_case(
+      "wrong-batches.txt", "ok 1\nseconds 0.001\nbatch 2\nbatches 3\n"
+                           "warmup_batches 1\nsample 10\nsample 11\n"
+                           "sample 12\n");
+  expect(read_latency_evidence(wrong_batches, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject wrong batches");
+  const std::string wrong_warmup = write_case(
+      "wrong-warmup.txt", "ok 1\nseconds 0.001\nbatch 2\nbatches 2\n"
+                          "warmup_batches 2\nsample 10\nsample 11\n");
+  expect(read_latency_evidence(wrong_warmup, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject wrong warmup_batches");
+  const std::string unknown_row = write_case(
+      "unknown-row.txt", "ok 1\nseconds 0.001\nbatch 2\nbatches 2\n"
+                         "warmup_batches 1\ngarbage\nsample 10\nsample 11\n");
+  expect(read_latency_evidence(unknown_row, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject an unknown row");
+  const std::string missing_field = write_case(
+      "missing-field.txt", "ok 1\nbatch 2\nbatches 2\nwarmup_batches 1\n"
+                           "sample 10\nsample 11\n");
+  expect(read_latency_evidence(missing_field, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject a missing scalar field");
+  const std::string bad_number =
+      write_case("bad-number.txt", "ok 1\nseconds 0.001\nbatch two\nbatches 2\n"
+                                   "warmup_batches 1\nsample 10\nsample 11\n");
+  expect(read_latency_evidence(bad_number, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject a malformed number");
+  const std::string nonfinite =
+      write_case("nonfinite.txt", "ok 1\nseconds nan\nbatch 2\nbatches 2\n"
+                                  "warmup_batches 1\nsample 10\nsample 11\n");
+  expect(read_latency_evidence(nonfinite, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject non-finite seconds");
+  const std::string short_samples = write_case(
+      "short-samples.txt", "ok 1\nseconds 0.001\nbatch 2\nbatches 2\n"
+                           "warmup_batches 1\nsample 10\n");
+  expect(read_latency_evidence(short_samples, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject a truncated sample list");
+  const std::string failed_ok =
+      write_case("failed-ok.txt", "ok 0\nseconds 0.001\nbatch 2\nbatches 2\n"
+                                  "warmup_batches 1\nsample 10\nsample 11\n");
+  expect(read_latency_evidence(failed_ok, shape, &parsed) ==
+             latency_evidence_status::invalid,
+         "reject ok 0");
+  expect(read_latency_evidence(path("absent.txt"), shape, &parsed) ==
+             latency_evidence_status::missing,
+         "report a missing result file");
+
+  const std::string blocker = path("blocker");
+  expect(write_text(blocker, "blocked"), "create the write blocker");
+  expect(!write_latency_evidence(path("blocker/result.txt"), shape, 0.001,
+                                 samples),
+         "reject an unwritable result path");
+
+  u64 parsed_u64 = 0;
+  expect(mpmc_bench::parse_u64("18446744073709551615", &parsed_u64) &&
+             parsed_u64 == UINT64_MAX,
+         "accept the full u64 range");
+  expect(!mpmc_bench::parse_u64("-1", &parsed_u64), "reject a negative count");
+  expect(!mpmc_bench::parse_u64("18446744073709551616", &parsed_u64),
+         "reject u64 overflow");
+  std::uint32_t parsed_u32 = 0;
+  expect(mpmc_bench::parse_u32("4294967295", &parsed_u32) &&
+             parsed_u32 == UINT32_MAX,
+         "accept the full u32 range");
+  expect(!mpmc_bench::parse_u32("4294967296", &parsed_u32),
+         "reject a narrowed count");
+  u64 sum = 0;
+  expect(!mpmc_bench::checked_add_u64(UINT64_MAX, 1, &sum),
+         "reject a wrapping repetition total");
+  expect(mpmc_bench::checked_add_u64(7, 5, &sum) && sum == 12,
+         "add repetition totals");
+
+  for (const std::string &file : files) {
+    (void)std::remove(file.c_str());
+  }
+  (void)::rmdir(root.c_str());
+  if (failures == 0) {
+    std::printf("shm_bench: latency selftest ok\n");
+    return 0;
+  }
+  std::printf("shm_bench: latency selftest failed: %d check(s)\n", failures);
+  return 1;
+}
+
 run_result run_latency_once(const std::string &self, const options &opts,
                             std::uint32_t rep, bool warmup, u64 run_name_tag) {
   run_result result;
@@ -1344,89 +1653,26 @@ run_result run_latency_once(const std::string &self, const options &opts,
     result.error =
         "worker exited with status " + std::to_string(outcome.first_bad);
   } else {
-    FILE *file = std::fopen(result_path, "rb");
-    if (file == nullptr) {
+    latency_evidence evidence;
+    const latency_shape expected{opts.batch, opts.batches, opts.warmup_batches};
+    const latency_evidence_status status =
+        read_latency_evidence(result_path, expected, &evidence);
+    if (status == latency_evidence_status::missing) {
       result.error = "missing latency result";
+    } else if (status == latency_evidence_status::invalid) {
+      result.error = "invalid latency result";
     } else {
-      int ok = 0;
-      bool have_ok = false;
-      bool have_seconds = false;
-      bool have_batch = false;
-      bool have_batches = false;
-      bool have_warmup_batches = false;
-      bool malformed = false;
-      double seconds = 0.0;
-      u64 batch = 0;
-      u64 batches = 0;
-      u64 warmup_batches = 0;
-      std::vector<double> samples;
-      char line[512];
-      while (std::fgets(line, sizeof(line), file) != nullptr) {
-        if (parse_line_int(line, "ok ", &ok)) {
-          have_ok = true;
-          continue;
-        }
-        if (parse_line_double(line, "seconds ", &seconds)) {
-          have_seconds = true;
-          continue;
-        }
-        u64 parsed = 0;
-        if (parse_line_u64(line, "batch ", &parsed)) {
-          batch = parsed;
-          have_batch = true;
-          continue;
-        }
-        if (parse_line_u64(line, "batches ", &parsed)) {
-          batches = parsed;
-          have_batches = true;
-          continue;
-        }
-        if (parse_line_u64(line, "warmup_batches ", &parsed)) {
-          warmup_batches = parsed;
-          have_warmup_batches = true;
-          continue;
-        }
-        double sample = 0.0;
-        if (parse_line_double(line, "sample ", &sample)) {
-          samples.push_back(sample);
-          continue;
-        }
-        /* A line the writer never emits is corrupt evidence, not a field to
-         * ignore: fail the run instead of accepting a truncated record. */
-        malformed = true;
-        break;
-      }
-      bool read_error = std::ferror(file) != 0;
-      if (std::fclose(file) != 0) {
-        read_error = true;
-      }
-      bool samples_valid = !samples.empty();
-      for (const double sample : samples) {
-        if (!std::isfinite(sample) || sample < 0.0) {
-          samples_valid = false;
-        }
-      }
-      const bool counts_valid = have_batch && have_batches && batch != 0 &&
-                                batches != 0 && batch <= UINT64_MAX / batches;
-      if (read_error || malformed || !have_ok || !have_seconds ||
-          !have_warmup_batches || !counts_valid || ok != 1 ||
-          warmup_batches != opts.warmup_batches || !std::isfinite(seconds) ||
-          seconds <= 0.0 || !samples_valid || samples.size() != batches) {
-        result.error = "invalid latency result";
-      } else {
-        /* Positive factors and the division guard above keep this product
-         * nonzero and exact. */
-        const u64 denominator = batch * batches;
-        result.seconds = seconds;
-        result.half_rtt_ns =
-            seconds * 1e9 / (2.0 * static_cast<double>(denominator));
-        result.sample_median_ns = median(samples);
-        result.sample_min_ns =
-            *std::min_element(samples.begin(), samples.end());
-        result.sample_max_ns =
-            *std::max_element(samples.begin(), samples.end());
-        result.ok = true;
-      }
+      /* The parser requires positive factors and a representable product. */
+      const u64 denominator = evidence.shape.batch * evidence.shape.batches;
+      result.seconds = evidence.seconds;
+      result.half_rtt_ns =
+          evidence.seconds * 1e9 / (2.0 * static_cast<double>(denominator));
+      result.sample_median_ns = median(evidence.samples);
+      result.sample_min_ns =
+          *std::min_element(evidence.samples.begin(), evidence.samples.end());
+      result.sample_max_ns =
+          *std::max_element(evidence.samples.begin(), evidence.samples.end());
+      result.ok = true;
     }
   }
 
@@ -1622,7 +1868,14 @@ bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
     }
     const auto u64_value = [&]() -> u64 {
       u64 parsed = 0;
-      if (!parse_u64(value.c_str(), &parsed)) {
+      if (!mpmc_bench::parse_u64(value.c_str(), &parsed)) {
+        die("invalid value for %s: %s", argument.c_str(), value.c_str());
+      }
+      return parsed;
+    };
+    const auto count32_value = [&]() -> std::uint32_t {
+      std::uint32_t parsed = 0;
+      if (!mpmc_bench::parse_u32(value.c_str(), &parsed)) {
         die("invalid value for %s: %s", argument.c_str(), value.c_str());
       }
       return parsed;
@@ -1635,9 +1888,9 @@ bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
     } else if (argument == "--role") {
       opts->worker = value;
     } else if (argument == "--producers") {
-      opts->producers = static_cast<std::uint32_t>(u64_value());
+      opts->producers = count32_value();
     } else if (argument == "--consumers") {
-      opts->consumers = static_cast<std::uint32_t>(u64_value());
+      opts->consumers = count32_value();
     } else if (argument == "--payload") {
       opts->payload = u64_value();
     } else if (argument == "--slots") {
@@ -1654,9 +1907,9 @@ bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
     } else if (argument == "--warmup-batches") {
       opts->warmup_batches = u64_value();
     } else if (argument == "--reps") {
-      opts->reps = static_cast<std::uint32_t>(u64_value());
+      opts->reps = count32_value();
     } else if (argument == "--warmup") {
-      opts->warmup = static_cast<std::uint32_t>(u64_value());
+      opts->warmup = count32_value();
     } else if (argument == "--api") {
       opts->api = value;
     } else if (argument == "--verify") {
@@ -1707,6 +1960,7 @@ bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
           "  --reps N --warmup N --api reserve|send --verify full|descriptor\n"
           "  --pin 0|1\n"
           "  --work-dir DIR --json FILE --label NAME\n"
+          "  --selftest-latency (check latency evidence parsing; no run)\n"
           "worker flags: --role --channel --ack-channel --bitmap --result\n"
           "              --index --quota --per-producer --core-base\n");
       /* Help is terminal: `main` returns before starting a benchmark. */
@@ -1733,6 +1987,11 @@ int run_orchestrator(const options &input_opts) {
   }
   if (opts.verify != "full" && opts.verify != "descriptor") {
     die("unknown verify mode: %s", opts.verify.c_str());
+  }
+  u64 total_runs = 0;
+  if (!mpmc_bench::checked_add_u64(opts.warmup, opts.reps, &total_runs) ||
+      total_runs <= opts.warmup) {
+    die("warmup + reps must include at least one measured run");
   }
   if (opts.mode == "throughput" &&
       (opts.producers == 0 || opts.consumers == 0)) {
@@ -1782,9 +2041,10 @@ int run_orchestrator(const options &input_opts) {
   std::vector<run_result> runs;
   const u64 credited_payload = opts.verify == "full" ? opts.payload : 0;
   const u64 base_tag = static_cast<u64>(getpid()) * 0x10000ULL;
-  for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
+  for (u64 rep = 0; rep < total_runs; ++rep) {
     const bool warmup = rep < opts.warmup;
-    const std::uint32_t measured_rep = warmup ? 0 : rep - opts.warmup;
+    const std::uint32_t measured_rep =
+        warmup ? 0 : static_cast<std::uint32_t>(rep - opts.warmup);
     const u64 tag = base_tag + rep * 0x100ULL;
     run_result result =
         opts.mode == "throughput"
@@ -1798,17 +2058,19 @@ int run_orchestrator(const options &input_opts) {
               ? static_cast<double>(result.messages) / result.seconds
               : 0.0;
       std::printf(
-          "run %u%s: %s %.6f s  %.2f M msg/s  %.2f GiB/s  %.1f ns/msg  %s\n",
-          rep, warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-          result.seconds, rate / 1e6,
+          "run %llu%s: %s %.6f s  %.2f M msg/s  %.2f GiB/s  %.1f ns/msg  %s\n",
+          static_cast<unsigned long long>(rep), warmup ? " (warmup)" : "",
+          result.ok ? "ok" : "FAIL", result.seconds, rate / 1e6,
           rate * static_cast<double>(credited_payload) / 1073741824.0,
           rate > 0.0 ? 1e9 / rate : 0.0,
           result.error.empty() ? "" : result.error.c_str());
     } else {
-      std::printf("run %u%s: %s  half-RTT %.1f ns  batch median %.1f ns  %s\n",
-                  rep, warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-                  result.half_rtt_ns, result.sample_median_ns,
-                  result.error.empty() ? "" : result.error.c_str());
+      std::printf(
+          "run %llu%s: %s  half-RTT %.1f ns  batch median %.1f ns  %s\n",
+          static_cast<unsigned long long>(rep), warmup ? " (warmup)" : "",
+          result.ok ? "ok" : "FAIL", result.half_rtt_ns,
+          result.sample_median_ns,
+          result.error.empty() ? "" : result.error.c_str());
     }
     (void)std::fflush(stdout);
   }
@@ -1896,6 +2158,11 @@ int run_worker(const options &input_opts) {
 } /* namespace */
 
 int main(int argc, char **argv) try {
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--selftest-latency") == 0) {
+      return run_latency_selftest();
+    }
+  }
   options opts = default_options();
   bool orchestrator = true;
   if (!parse_arguments(argc, argv, &opts, &orchestrator)) {

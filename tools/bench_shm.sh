@@ -38,6 +38,11 @@ WORK="$OUT/work"
 SOCKETS="$OUT/sockets"
 mkdir -p "$BUILD" "$OUT" "$LOGS" "$WORK" "$SOCKETS" "$DEPS"
 
+CELL_STATUS="$OUT/cell-status.tsv"
+COMMAND_STATUS="$OUT/command-status.tsv"
+EXPECTED_ARTIFACTS="$OUT/expected-artifacts.txt"
+SETUP_FAILURES=0
+
 REDIS_VERSION="7.4.5"
 NATS_VERSION="v2.15.3"
 REDIS_DIR="$DEPS/redis-$REDIS_VERSION"
@@ -150,11 +155,76 @@ run_cmd() {
     printf '\n'
   } >>"$OUT/commands.txt"
   log "running: $name"
-  (cd "$workdir" && "$@") >"$LOGS/$name.log" 2>&1 || {
-    local rc=$?
-    log "FAILED ($rc): $name (see logs/$name.log)"
-    return $rc
-  }
+  local status=0
+  (cd "$workdir" && "$@") >"$LOGS/$name.log" 2>&1 || status=$?
+  printf '%s\t%s\n' "$status" "$name" >>"$COMMAND_STATUS"
+  if ((status != 0)); then
+    log "FAILED ($status): $name (see logs/$name.log)"
+  fi
+  return "$status"
+}
+
+record_cell() {
+  # record_cell <name> <expected-artifact> <status>
+  local name="$1"
+  local artifact="$2"
+  local status="$3"
+  printf '%s\t%s\t%s\n' "$status" "$name" "$artifact" >>"$CELL_STATUS"
+  if [[ -n "$artifact" ]]; then
+    printf '%s\n' "$(_basename "$artifact")" >>"$EXPECTED_ARTIFACTS"
+  fi
+}
+
+run_cell() {
+  # One requested benchmark cell: run it, retain its status, and do not abort
+  # the matrix so the remaining evidence and a summary are still produced.
+  # run_cell <name> <expected-artifact> <workdir> <command...>
+  local name="$1"
+  local artifact="$2"
+  local workdir="$3"
+  shift 3
+  local status=0
+  run_cmd "$name" "$workdir" "$@" || status=$?
+  record_cell "$name" "$artifact" "$status"
+  return 0
+}
+
+run_group_cell() {
+  # A cell assembled from several commands (the broker comparators): the
+  # group function returns nonzero when any repetition or merge failed.
+  # run_group_cell <name> <expected-artifact> <function> [args...]
+  local name="$1"
+  local artifact="$2"
+  shift 2
+  local status=0
+  "$@" || status=$?
+  record_cell "$name" "$artifact" "$status"
+  return 0
+}
+
+verify_cells() {
+  # Every requested cell must have exited zero and left a nonempty artifact.
+  local failures=0
+  if [[ ! -f "$CELL_STATUS" ]]; then
+    log "FAILED: no benchmark cell status was recorded"
+    return 1
+  fi
+  local status name artifact
+  while IFS=$'\t' read -r status name artifact; do
+    if [[ "$status" != 0 ]]; then
+      log "FAILED cell: $name (status $status)"
+      failures=$((failures + 1))
+    fi
+    if [[ -n "$artifact" && (! -f "$artifact" || ! -s "$artifact") ]]; then
+      log "MISSING artifact: $artifact (cell $name)"
+      failures=$((failures + 1))
+    fi
+  done <"$CELL_STATUS"
+  if ((failures != 0)); then
+    log "FAILED: $failures requested cell(s) failed or left no artifact"
+    return 1
+  fi
+  return 0
 }
 
 build_all() {
@@ -184,10 +254,18 @@ build_all() {
 
   if [[ "$SKIP_IOX2" != 1 ]]; then
     log "building iceoryx2 0.10.1 comparator (.bench/deps)"
+    local status=0
     run_cmd build-iox2 "$ROOT" env \
       CARGO_HOME="$DEPS/cargo-home" CARGO_TARGET_DIR="$DEPS/target" \
-      cargo build --release --manifest-path bench/comparators/iceoryx2/Cargo.toml
-    cp "$DEPS/target/release/iox2_bench" "$BUILD/iox2_bench"
+      cargo build --release --manifest-path bench/comparators/iceoryx2/Cargo.toml ||
+      status=$?
+    if ((status == 0)); then
+      cp "$DEPS/target/release/iox2_bench" "$BUILD/iox2_bench" || status=$?
+    fi
+    if ((status != 0)); then
+      SETUP_FAILURES=$((SETUP_FAILURES + 1))
+      log "FAILED: iceoryx2 was requested but did not build"
+    fi
   fi
 }
 
@@ -292,7 +370,8 @@ run_shm_throughput() {
   local p="$1" c="$2" payload="$3" reps="$4" label="$5"
   local slots=4096 verify="${VERIFY:-full}"
   if [[ "$payload" -ge 1048576 ]]; then slots=256; fi
-  run_cmd "shm-thr-${p}p${c}c-${payload}B-${label}" "$ROOT" \
+  run_cell "shm-thr-${p}p${c}c-${payload}B-${label}" \
+    "$OUT/shm-thr-${p}p${c}c-${payload}B-${label}.json" "$ROOT" \
     "$BUILD/shm_bench" --mode throughput --producers "$p" --consumers "$c" \
     --payload "$payload" --slots "$slots" --verify "$verify" \
     --reps "$reps" --warmup "$WARMUP" --pin 1 \
@@ -302,7 +381,8 @@ run_shm_throughput() {
 
 run_shm_latency() {
   local payload="$1" batch="$2" batches="$3" reps="$4" label="$5"
-  run_cmd "shm-lat-${payload}B-b${batch}-${label}" "$ROOT" \
+  run_cell "shm-lat-${payload}B-b${batch}-${label}" \
+    "$OUT/shm-lat-${payload}B-b${batch}-${label}.json" "$ROOT" \
     "$BUILD/shm_bench" --mode latency --producers 1 --consumers 1 \
     --payload "$payload" --batch "$batch" --batches "$batches" \
     --warmup-batches 100 --reps "$reps" --warmup "$WARMUP" --pin 1 \
@@ -312,7 +392,7 @@ run_shm_latency() {
 
 run_kernel() {
   local p="$1" c="$2" reps="$3"
-  run_cmd "kernel-${p}p${c}c" "$ROOT" \
+  run_cell "kernel-${p}p${c}c" "$OUT/kernel-${p}p${c}c.json" "$ROOT" \
     "$BUILD/kernel_bench" --producers "$p" --consumers "$c" \
     --messages-per-producer 2000000 --slots 4096 \
     --reps "$reps" --warmup "$WARMUP" --pin 1 \
@@ -372,6 +452,7 @@ json.dump({
                 "ns_per_message_median": 1e9 / med if med else 0,
                 "measured_runs": len(values), "failed_runs": int(failed)},
 }, open(out, "w"))
+sys.exit(1 if failed else 0)
 PY
 }
 
@@ -418,13 +499,15 @@ json.dump({
                 "half_rtt_ns_max": max(values),
                 "measured_runs": len(values), "failed_runs": int(failed)},
 }, open(out, "w"))
+sys.exit(1 if failed else 0)
 PY
 }
 
 run_redis() {
   local p="$1" c="$2" payload="$3" count="$4" batch="$5" window="$6" reps="$7"
   local socket="$SOCKETS/redis.sock"
-  run_cmd "redis-${p}p${c}c-${payload}B" "$ROOT" \
+  run_cell "redis-${p}p${c}c-${payload}B" \
+    "$OUT/redis-${p}p${c}c-${payload}B.json" "$ROOT" \
     "$BUILD/resp_bench" --socket "$socket" --payload "$payload" --count "$count" \
     --batch "$batch" --window "$window" --producers "$p" --consumers "$c" \
     --reps "$reps" --warmup "$WARMUP" --verify full \
@@ -434,7 +517,8 @@ run_redis() {
 
 run_nats() {
   local p="$1" c="$2" payload="$3" count="$4" batch="$5" window="$6" reps="$7"
-  run_cmd "nats-${p}p${c}c-${payload}B" "$ROOT" \
+  run_cell "nats-${p}p${c}c-${payload}B" \
+    "$OUT/nats-${p}p${c}c-${payload}B.json" "$ROOT" \
     "$BUILD/nats_bench" --host 127.0.0.1 --port "${NATS_PORT:-14222}" --payload "$payload" \
     --count "$count" --batch "$batch" --window "$window" \
     --producers "$p" --consumers "$c" --reps "$reps" --warmup "$WARMUP" \
@@ -444,83 +528,118 @@ run_nats() {
 }
 
 main() {
+  : >"$CELL_STATUS"
+  : >"$COMMAND_STATUS"
+  printf '%s\n' \
+    "# Requested benchmark artifacts, written before each cell runs." \
+    >"$EXPECTED_ARTIFACTS"
   capture_manifest
   : >"$OUT/commands.txt"
   : >"$OUT/run.log"
 
   build_all
-  ensure_redis && start_redis || true
-  ensure_nats && start_nats || true
+  if [[ "$SKIP_REDIS" != 1 ]]; then
+    if ensure_redis && start_redis; then
+      :
+    else
+      SETUP_FAILURES=$((SETUP_FAILURES + 1))
+      log "FAILED: Redis was requested but is unavailable"
+    fi
+  fi
+  if [[ "$SKIP_NATS" != 1 ]]; then
+    if ensure_nats && start_nats; then
+      :
+    else
+      SETUP_FAILURES=$((SETUP_FAILURES + 1))
+      log "FAILED: NATS was requested but is unavailable"
+    fi
+  fi
 
   # ---------------------------------------------------------------
   # Our channel: full per-byte verification.
   for payload in 64 4096 1048576; do
-    run_shm_throughput 1 1 "$payload" "$REPS" full || true
-    run_shm_throughput 4 4 "$payload" "$REPS" full || true
+    run_shm_throughput 1 1 "$payload" "$REPS" full
+    run_shm_throughput 4 4 "$payload" "$REPS" full
   done
   # Descriptor-only ablation: never credited with delivered bytes.
   for payload in 64 4096 1048576; do
-    VERIFY=descriptor run_shm_throughput 1 1 "$payload" "$REPS" descriptor || true
+    VERIFY=descriptor run_shm_throughput 1 1 "$payload" "$REPS" descriptor
   done
   # Control plane only (zero-length messages).
   for p in 1 4; do
-    run_cmd "shm-thr-${p}p${p}c-control" "$ROOT" \
+    run_cell "shm-thr-${p}p${p}c-control" \
+      "$OUT/shm-thr-${p}p${p}c-control.json" "$ROOT" \
       "$BUILD/shm_bench" --mode throughput --producers "$p" --consumers "$p" \
       --payload 0 --slots 4096 --reps "$REPS" --warmup "$WARMUP" --pin 1 \
       --work-dir "$WORK" --json "$OUT/shm-thr-${p}p${p}c-control.json" \
-      --label "mpmc-shm/control/${p}P${p}C" || true
+      --label "mpmc-shm/control/${p}P${p}C"
   done
   # Latency: serial closed loop is primary; batched is a pipelined sensitivity.
   for payload in 64 4096; do
-    run_shm_latency "$payload" 1 200000 "$REPS" serial || true
-    run_shm_latency "$payload" 32 10000 "$REPS" batched || true
+    run_shm_latency "$payload" 1 200000 "$REPS" serial
+    run_shm_latency "$payload" 32 10000 "$REPS" batched
   done
-  run_shm_latency 1048576 1 2000 "$REPS" serial || true
-  run_shm_latency 1048576 4 1000 "$REPS" batched || true
+  run_shm_latency 1048576 1 2000 "$REPS" serial
+  run_shm_latency 1048576 4 1000 "$REPS" batched
 
-  run_kernel 1 1 "$REPS" || true
-  run_kernel 4 4 "$REPS" || true
+  run_kernel 1 1 "$REPS"
+  run_kernel 4 4 "$REPS"
 
   if [[ "$SKIP_IOX2" != 1 && -x "$BUILD/iox2_bench" ]]; then
     mkdir -p "$DEPS/iox2-run"
     # Throttle to a reasonable pilot count; 1 MiB is bandwidth-bound.
-    run_iox2_throughput 64 1000000 4096 "$REPS"
-    run_iox2_throughput 4096 500000 4096 "$REPS"
-    run_iox2_throughput 1048576 20000 256 "$REPS"
-    run_iox2_latency 64 100000 8 "$REPS"
-    run_iox2_latency 4096 50000 8 "$REPS"
-    run_iox2_latency 1048576 1000 4 "$REPS"
+    run_group_cell "iox2-thr-1p1c-64B" "$OUT/iox2-thr-1p1c-64B.json" \
+      run_iox2_throughput 64 1000000 4096 "$REPS"
+    run_group_cell "iox2-thr-1p1c-4096B" "$OUT/iox2-thr-1p1c-4096B.json" \
+      run_iox2_throughput 4096 500000 4096 "$REPS"
+    run_group_cell "iox2-thr-1p1c-1048576B" "$OUT/iox2-thr-1p1c-1048576B.json" \
+      run_iox2_throughput 1048576 20000 256 "$REPS"
+    run_group_cell "iox2-lat-1p1c-64B" "$OUT/iox2-lat-1p1c-64B.json" \
+      run_iox2_latency 64 100000 8 "$REPS"
+    run_group_cell "iox2-lat-1p1c-4096B" "$OUT/iox2-lat-1p1c-4096B.json" \
+      run_iox2_latency 4096 50000 8 "$REPS"
+    run_group_cell "iox2-lat-1p1c-1048576B" "$OUT/iox2-lat-1p1c-1048576B.json" \
+      run_iox2_latency 1048576 1000 4 "$REPS"
   fi
 
   if [[ "$SKIP_REDIS" != 1 && -n "${REDIS_PID:-}" ]]; then
     # Single-connection Redis tops out near 80 MB/s on this Unix socket;
     # keep the 1 MiB count small so the pilot stays bounded.
-    run_redis 1 1 64 200000 256 65536 "$PILOT_REPS" || true
-    run_redis 4 4 64 100000 256 65536 "$PILOT_REPS" || true
-    run_redis 1 1 4096 50000 64 4096 "$PILOT_REPS" || true
-    run_redis 4 4 4096 20000 64 4096 "$PILOT_REPS" || true
-    run_redis 1 1 1048576 256 4 32 "$PILOT_REPS" || true
-    run_redis 4 4 1048576 128 4 32 "$PILOT_REPS" || true
+    run_redis 1 1 64 200000 256 65536 "$PILOT_REPS"
+    run_redis 4 4 64 100000 256 65536 "$PILOT_REPS"
+    run_redis 1 1 4096 50000 64 4096 "$PILOT_REPS"
+    run_redis 4 4 4096 20000 64 4096 "$PILOT_REPS"
+    run_redis 1 1 1048576 256 4 32 "$PILOT_REPS"
+    run_redis 4 4 1048576 128 4 32 "$PILOT_REPS"
   fi
 
   if [[ "$SKIP_NATS" != 1 && -n "${NATS_PID:-}" ]]; then
-    run_nats 1 1 64 1000000 64 8192 "$PILOT_REPS" || true
-    run_nats 4 4 64 500000 64 8192 "$PILOT_REPS" || true
-    run_nats 1 1 4096 200000 64 4096 "$PILOT_REPS" || true
-    run_nats 4 4 4096 100000 64 4096 "$PILOT_REPS" || true
-    run_nats 1 1 1048576 2000 8 64 "$PILOT_REPS" || true
-    run_nats 4 4 1048576 1000 8 64 "$PILOT_REPS" || true
+    run_nats 1 1 64 1000000 64 8192 "$PILOT_REPS"
+    run_nats 4 4 64 500000 64 8192 "$PILOT_REPS"
+    run_nats 1 1 4096 200000 64 4096 "$PILOT_REPS"
+    run_nats 4 4 4096 100000 64 4096 "$PILOT_REPS"
+    run_nats 1 1 1048576 2000 8 64 "$PILOT_REPS"
+    run_nats 4 4 1048576 1000 8 64 "$PILOT_REPS"
   fi
 
+  local cells_ok=1
+  verify_cells || cells_ok=0
+
+  local summary_status=0
   if python3 "$ROOT/tools/bench_summary.py" "$OUT" >"$OUT/summary.md" \
     2>"$LOGS/summary.log"; then
     log "results in $OUT"
     log "summary: $OUT/summary.md"
   else
-    rc=$?
-    log "FAILED ($rc): summary generation (see logs/summary.log); artifacts kept in $OUT"
-    return "$rc"
+    summary_status=$?
+    log "FAILED ($summary_status): summary generation (see logs/summary.log); artifacts kept in $OUT"
   fi
+
+  if ((SETUP_FAILURES != 0 || cells_ok == 0 || summary_status != 0)); then
+    log "FAILED: benchmark evidence is incomplete; artifacts kept in $OUT"
+    return 1
+  fi
+  return 0
 }
 
 main "$@"

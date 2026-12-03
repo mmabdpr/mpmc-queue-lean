@@ -7,6 +7,11 @@ This is a *pilot* aggregator.  It reports medians/min/max and a descriptive
 verdict using the decision order from docs/design/shared-memory-design.md section 3.
 The final gate still requires the preregistered 30-pair bootstrap/Holm
 analysis; a point-estimate verdict here is clearly labelled provisional.
+
+The runner records each requested artifact in ``expected-artifacts.txt``.
+Malformed records, missing declared artifacts, and a run with no records are
+reported as evidence problems; the summary is still written before the tool
+exits nonzero.
 """
 
 import csv
@@ -24,60 +29,155 @@ MEGA_RATE = 1e6
 KILO_RATE = 1e3
 REQUIRED_ARGUMENTS = 2
 BROKER_IMPLEMENTATIONS = {"redis", "nats"}
+EXPECTED_ARTIFACTS = "expected-artifacts.txt"
+JSON_SUFFIXES = {".json", ".jsonl"}
 
 
-def load(results_dir: str) -> list[Record]:
-    """Load benchmark result files, skipping unreadable or malformed ones."""
+def _record_from_object(name: str, data: object) -> tuple[Record | None, str | None]:
+    """Build one table record and report why a JSON object is not evidence."""
+    if not isinstance(data, dict):
+        return None, f"{name}: top level is not a JSON object"
+    mode = data.get("mode")
+    summary = data.get("summary")
+    implementation = data.get("implementation")
+    producers = data.get("producers")
+    consumers = data.get("consumers")
+    payload = data.get("payload_bytes")
+    if not isinstance(mode, str) or not mode:
+        return None, f"{name}: missing mode"
+    if not isinstance(implementation, str) or not implementation:
+        return None, f"{name}: missing implementation"
+    if not isinstance(summary, dict):
+        return None, f"{name}: missing summary object"
+    if (
+        not isinstance(producers, int)
+        or not isinstance(consumers, int)
+        or not isinstance(payload, int)
+    ):
+        return None, f"{name}: missing producer, consumer, or payload count"
+    record: Record = {
+        "file": name,
+        "impl": implementation,
+        "mode": mode,
+        "p": producers,
+        "c": consumers,
+        "payload": payload,
+        "verify": data.get("verify", "full" if payload else "-"),
+        "batch": data.get("batch"),
+        "reps": data.get("reps") or summary.get("measured_runs"),
+        "failed": summary.get("failed_runs", 0),
+    }
+    if mode == "throughput":
+        record["metric"] = summary.get("msg_per_s_median", 0.0)
+        record["min"] = summary.get("msg_per_s_min", record["metric"])
+        record["max"] = summary.get("msg_per_s_max", record["metric"])
+        record["unit"] = "msg/s"
+        rate = record["metric"]
+        record["gib"] = summary.get(
+            "gib_per_s_median", rate * record["payload"] / 1073741824.0
+        )
+        record["ns"] = summary.get(
+            "ns_per_message_median", 1e9 / rate if rate else None
+        )
+    elif mode == "latency":
+        record["metric"] = summary.get("half_rtt_ns_median", 0.0)
+        record["min"] = summary.get("half_rtt_ns_min", record["metric"])
+        record["max"] = summary.get("half_rtt_ns_max", record["metric"])
+        record["unit"] = "ns"
+        record["gib"] = None
+        record["ns"] = record["metric"]
+    else:
+        record["metric"] = summary.get("msg_per_s_median", 0.0)
+        record["min"] = summary.get("msg_per_s_min", record["metric"])
+        record["max"] = summary.get("msg_per_s_max", record["metric"])
+        record["unit"] = "msg/s"
+        record["gib"] = None
+        record["ns"] = summary.get("ns_per_transfer_median")
+    return record, None
+
+
+def _load_json_file(path: Path) -> tuple[Record | None, str | None]:
+    """Load one JSON result document, reporting unreadable or malformed input."""
+    try:
+        with path.open() as handle:
+            data = json.load(handle)
+    except OSError as error:
+        return None, f"{path.name}: unreadable ({error})"
+    except json.JSONDecodeError as error:
+        return None, f"{path.name}: malformed JSON ({error})"
+    return _record_from_object(path.name, data)
+
+
+def _load_jsonl_file(path: Path, problems: list[str]) -> list[Record]:
+    """Load one record per nonblank JSON line, reporting malformed rows."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        problems.append(f"{path.name}: unreadable ({error})")
+        return []
     records: list[Record] = []
-    results = Path(results_dir)
-    for path in sorted(results.glob("*.json")):
-        try:
-            with path.open() as handle:
-                data = json.load(handle)
-        except (OSError, json.JSONDecodeError):
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
             continue
-        summary = data.get("summary", {})
-        mode = data.get("mode", "?")
-        record: Record = {
-            "file": path.name,
-            "impl": data.get("implementation", "?"),
-            "mode": mode,
-            "p": data.get("producers"),
-            "c": data.get("consumers"),
-            "payload": data.get("payload_bytes", 0),
-            "verify": data.get("verify", "full" if data.get("payload_bytes") else "-"),
-            "batch": data.get("batch"),
-            "reps": data.get("reps") or data.get("measured_runs"),
-            "failed": summary.get("failed_runs", 0),
-        }
-        if mode == "throughput":
-            record["metric"] = summary.get("msg_per_s_median", 0.0)
-            record["min"] = summary.get("msg_per_s_min", record["metric"])
-            record["max"] = summary.get("msg_per_s_max", record["metric"])
-            record["unit"] = "msg/s"
-            rate = record["metric"]
-            record["gib"] = summary.get(
-                "gib_per_s_median", rate * record["payload"] / 1073741824.0
-            )
-            record["ns"] = summary.get(
-                "ns_per_message_median", 1e9 / rate if rate else None
-            )
-        elif mode == "latency":
-            record["metric"] = summary.get("half_rtt_ns_median", 0.0)
-            record["min"] = summary.get("half_rtt_ns_min", record["metric"])
-            record["max"] = summary.get("half_rtt_ns_max", record["metric"])
-            record["unit"] = "ns"
-            record["gib"] = None
-            record["ns"] = record["metric"]
-        else:
-            record["metric"] = summary.get("msg_per_s_median", 0.0)
-            record["min"] = summary.get("msg_per_s_min", record["metric"])
-            record["max"] = summary.get("msg_per_s_max", record["metric"])
-            record["unit"] = "msg/s"
-            record["gib"] = None
-            record["ns"] = summary.get("ns_per_transfer_median")
-        records.append(record)
+        label = f"{path.name}:{number}"
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError as error:
+            problems.append(f"{label}: malformed JSON row ({error})")
+            continue
+        record, problem = _record_from_object(label, data)
+        if problem is not None:
+            problems.append(problem)
+        if record is not None:
+            records.append(record)
     return records
+
+
+def load(results_dir: str) -> tuple[list[Record], list[str]]:
+    """Load result records and report every file that is not valid evidence."""
+    records: list[Record] = []
+    problems: list[str] = []
+    results = Path(results_dir)
+    try:
+        paths = sorted(
+            path
+            for path in results.iterdir()
+            if path.is_file() and path.suffix in JSON_SUFFIXES
+        )
+    except OSError as error:
+        return records, [f"cannot list {results}: {error}"]
+    for path in paths:
+        if path.suffix == ".jsonl":
+            records.extend(_load_jsonl_file(path, problems))
+        else:
+            record, problem = _load_json_file(path)
+            if problem is not None:
+                problems.append(problem)
+            if record is not None:
+                records.append(record)
+    return records, problems
+
+
+def expected_artifacts(results: Path) -> tuple[list[str], list[str]]:
+    """Read the runner's declared artifact names and validate their shape."""
+    path = results / EXPECTED_ARTIFACTS
+    if not path.exists():
+        return [], []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return [], [f"{EXPECTED_ARTIFACTS}: unreadable ({error})"]
+    names: list[str] = []
+    problems: list[str] = []
+    for line in lines:
+        name = line.strip()
+        if not name or name.startswith("#"):
+            continue
+        if "/" in name or "\\" in name or name in {".", ".."}:
+            problems.append(f"{EXPECTED_ARTIFACTS}: invalid artifact name {name!r}")
+            continue
+        names.append(name)
+    return names, problems
 
 
 def find_reference(records: list[Record], record: Record) -> Record | None:
@@ -152,73 +252,8 @@ def rate_text(rate: float) -> str:
     return f"{rate:.0f} msg/s"
 
 
-def main() -> int:
-    """Print the summary table and write `summary.csv` into the results directory."""
-    if len(sys.argv) != REQUIRED_ARGUMENTS:
-        print("usage: bench_summary.py RESULTS_DIR", file=sys.stderr)
-        return 2
-    results_dir = sys.argv[1]
-    records = load(results_dir)
-    records.sort(key=lambda r: (r["mode"], r["impl"], r["payload"], r["p"], r["c"]))
-
-    print("# Benchmark summary\n")
-    print(f"Results: `{Path(results_dir).name}`\n")
-    print(
-        "Verdicts use the design's mutually exclusive order (win, then "
-        "non-inferior, otherwise neither) on point estimates only.  They are "
-        "**provisional**: the final gate requires the preregistered 30-pair "
-        "block bootstrap with Holm adjustment.\n"
-    )
-    print(
-        "| impl | mode | P/C | payload B | verify | median | min | max | "
-        "GiB/s | ns | failed | verdict vs mpmc |"
-    )
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
-    for record in records:
-        reference = find_reference(records, record)
-        metric = record["metric"]
-        if record["mode"].endswith("throughput"):
-            metric_text = rate_text(metric)
-            min_text = rate_text(record["min"])
-            max_text = rate_text(record["max"])
-        else:
-            metric_text = f"{metric:.1f} ns"
-            min_text = f"{record['min']:.1f}"
-            max_text = f"{record['max']:.1f}"
-        gib = f"{record['gib']:.2f}" if record.get("gib") is not None else "-"
-        ns = f"{record['ns']:.1f}" if record.get("ns") else "-"
-        batch = (
-            f" batch {record['batch']}"
-            if record["mode"] == "latency" and record["batch"]
-            else ""
-        )
-        print(
-            f"| {record['impl']} | {record['mode']}{batch} | "
-            f"{record['p']}P/{record['c']}C | {record['payload']} | "
-            f"{record['verify']} | {metric_text} | {min_text} | {max_text} | "
-            f"{gib} | {ns} | {record['failed']} | {verdict(reference, record)} |"
-        )
-
-    print("\n## Notes\n")
-    print(
-        "- Redis/NATS are brokers with different delivery and persistence "
-        "semantics; their 4P4C rows are separate, not the 1P1C headline."
-    )
-    print(
-        "- iceoryx2 is fan-out/SPSC at 1P1C and has no competing-consumer "
-        "4P4C mode, so no iceoryx2 4P4C row exists."
-    )
-    print(
-        "- Descriptor-only rows are never credited with delivered bytes "
-        "(GiB/s is 0 by construction).  They are an ablation, not a win."
-    )
-    print(
-        "- macOS `clock_gettime(CLOCK_MONOTONIC)` on this machine reports "
-        "1 us steps; serial latency is measured over a whole run, and "
-        "per-batch tails are quantized."
-    )
-
-    csv_path = Path(results_dir) / "summary.csv"
+def _write_csv(csv_path: Path, records: list[Record]) -> None:
+    """Write the machine-readable table for every loaded record."""
     with csv_path.open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(
@@ -260,7 +295,116 @@ def main() -> int:
                     verdict(find_reference(records, record), record),
                 ]
             )
+
+
+def _missing_artifact_problems(results: Path, expected: list[str]) -> list[str]:
+    """Return one problem per declared artifact that is absent or empty."""
+    problems: list[str] = []
+    for name in expected:
+        path = results / name
+        if not path.is_file() or path.stat().st_size == 0:
+            problems.append(f"{name}: expected artifact is missing or empty")
+    return problems
+
+
+def _print_table(records: list[Record]) -> None:
+    """Print the Markdown result table."""
+    print(
+        "| impl | mode | P/C | payload B | verify | median | min | max | "
+        "GiB/s | ns | failed | verdict vs mpmc |"
+    )
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for record in records:
+        reference = find_reference(records, record)
+        metric = record["metric"]
+        if record["mode"].endswith("throughput"):
+            metric_text = rate_text(metric)
+            min_text = rate_text(record["min"])
+            max_text = rate_text(record["max"])
+        else:
+            metric_text = f"{metric:.1f} ns"
+            min_text = f"{record['min']:.1f}"
+            max_text = f"{record['max']:.1f}"
+        gib = f"{record['gib']:.2f}" if record.get("gib") is not None else "-"
+        ns = f"{record['ns']:.1f}" if record.get("ns") else "-"
+        batch = (
+            f" batch {record['batch']}"
+            if record["mode"] == "latency" and record["batch"]
+            else ""
+        )
+        print(
+            f"| {record['impl']} | {record['mode']}{batch} | "
+            f"{record['p']}P/{record['c']}C | {record['payload']} | "
+            f"{record['verify']} | {metric_text} | {min_text} | {max_text} | "
+            f"{gib} | {ns} | {record['failed']} | {verdict(reference, record)} |"
+        )
+
+
+def _print_notes() -> None:
+    """Print the interpretation notes that apply to every pilot table."""
+    print("\n## Notes\n")
+    print(
+        "- Redis/NATS are brokers with different delivery and persistence "
+        "semantics; their 4P4C rows are separate, not the 1P1C headline."
+    )
+    print(
+        "- iceoryx2 is fan-out/SPSC at 1P1C and has no competing-consumer "
+        "4P4C mode, so no iceoryx2 4P4C row exists."
+    )
+    print(
+        "- Descriptor-only rows are never credited with delivered bytes "
+        "(GiB/s is 0 by construction).  They are an ablation, not a win."
+    )
+    print(
+        "- macOS `clock_gettime(CLOCK_MONOTONIC)` on this machine reports "
+        "1 us steps; serial latency is measured over a whole run, and "
+        "per-batch tails are quantized."
+    )
+
+
+def main() -> int:
+    """Print the summary table and write `summary.csv` into the results directory."""
+    if len(sys.argv) != REQUIRED_ARGUMENTS:
+        print("usage: bench_summary.py RESULTS_DIR", file=sys.stderr)
+        return 2
+    results_dir = Path(sys.argv[1])
+    if not results_dir.is_dir():
+        print(f"bench_summary: not a directory: {results_dir}", file=sys.stderr)
+        return 1
+
+    records, problems = load(str(results_dir))
+    expected, expected_problems = expected_artifacts(results_dir)
+    problems.extend(expected_problems)
+    problems.extend(_missing_artifact_problems(results_dir, expected))
+    if not records:
+        problems.append("no benchmark records found")
+
+    records.sort(key=lambda r: (r["mode"], r["impl"], r["payload"], r["p"], r["c"]))
+
+    print("# Benchmark summary\n")
+    print(f"Results: `{results_dir.name}`\n")
+    print(
+        "Verdicts use the design's mutually exclusive order (win, then "
+        "non-inferior, otherwise neither) on point estimates only.  They are "
+        "**provisional**: the final gate requires the preregistered 30-pair "
+        "block bootstrap with Holm adjustment.\n"
+    )
+    _print_table(records)
+    _print_notes()
+
+    if problems:
+        print("\n## Evidence problems\n")
+        for problem in problems:
+            print(f"- {problem}")
+
+    csv_path = results_dir / "summary.csv"
+    _write_csv(csv_path, records)
     print(f"\nCSV: `{csv_path}`")
+
+    if problems:
+        for problem in problems:
+            print(f"bench_summary: {problem}", file=sys.stderr)
+        return 1
     return 0
 
 

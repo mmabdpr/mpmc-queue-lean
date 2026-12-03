@@ -69,6 +69,51 @@ inline std::string error_text(int error) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Argument parsing.  `strtoull` accepts a leading sign and whitespace  */
+/* and wraps a negative value to `UINT64_MAX`, so benchmark counts are  */
+/* parsed digit by digit instead.  Overflow rejects the value rather    */
+/* than saturating, and 32-bit fields are range-checked at full range.  */
+
+inline bool parse_u64(const char *text, std::uint64_t *out) {
+  if (text == nullptr || *text == '\0') {
+    return false;
+  }
+  std::uint64_t value = 0;
+  for (const char *cursor = text; *cursor != '\0'; ++cursor) {
+    if (*cursor < '0' || *cursor > '9') {
+      return false;
+    }
+    const auto digit = static_cast<std::uint64_t>(*cursor - '0');
+    if (value > (UINT64_MAX - digit) / 10) {
+      return false;
+    }
+    value = value * 10 + digit;
+  }
+  *out = value;
+  return true;
+}
+
+/* Parse a decimal count into its 32-bit field without narrowing. */
+inline bool parse_u32(const char *text, std::uint32_t *out) {
+  std::uint64_t value = 0;
+  if (!parse_u64(text, &value) || value > UINT32_MAX) {
+    return false;
+  }
+  *out = static_cast<std::uint32_t>(value);
+  return true;
+}
+
+/* Checked unsigned addition for repetition totals; false on wraparound. */
+inline bool checked_add_u64(std::uint64_t left, std::uint64_t right,
+                            std::uint64_t *sum) {
+  if (right > UINT64_MAX - left) {
+    return false;
+  }
+  *sum = left + right;
+  return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Clock.  CLOCK_MONOTONIC is the only clock used for measurement.     */
 
 inline double now_seconds() {

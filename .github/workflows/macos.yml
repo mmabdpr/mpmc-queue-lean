@@ -59,6 +59,8 @@ jobs:
             --test_env=CC="$CC" --test_env=CXX="$CXX" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //bench:shm_latency_selftest \
+            //bench:shm_latency_smoke \
             //bench/large_compare/... \
             --test_output=errors
 

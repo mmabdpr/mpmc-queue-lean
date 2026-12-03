@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: CPAL-1.0
 
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bindings/c:copts.bzl", "COPTS")
 
 package(default_visibility = ["//visibility:public"])
@@ -116,6 +117,33 @@ cc_binary(
     ],
     copts = COPTS + ["-O3"],
     deps = ["//bindings/c:mpmc"],
+)
+
+# Offline latency evidence cases: duplicate/missing/mismatched fields, a
+# malformed row, a missing result, a write failure, and count-range checks.
+cc_test(
+    name = "shm_latency_selftest",
+    size = "small",
+    srcs = [
+        "shm/bench_common.h",
+        "shm/shm_bench.cpp",
+    ],
+    args = ["--selftest-latency"],
+    copts = COPTS + ["-O3"],
+    deps = ["//bindings/c:mpmc"],
+)
+
+# A real but tiny multi-process latency run, plus write-failure and CLI count
+# checks.  It does not need a broker, unlike the hosted comparative smoke.
+sh_test(
+    name = "shm_latency_smoke",
+    size = "small",
+    srcs = ["shm/latency_smoke.sh"],
+    data = [
+        ":kernel_bench",
+        ":shm_bench",
+    ],
+    tags = ["no-sandbox"],
 )
 
 cc_test(

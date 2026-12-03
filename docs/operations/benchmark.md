@@ -29,11 +29,26 @@ source hashes, and dependency hashes, then runs the multi-process
 latency/throughput matrix. The protocol and fairness rules are in
 [`bench/shm/PROTOCOL.md`](../../bench/shm/PROTOCOL.md). Redis, NATS, and
 iceoryx2 comparators are built when their local dependencies are available;
-they are not part of the proof or test surface. Individual pilot rows are
-best-effort: a failed row is logged and counted in the summary, and the matrix
-continues. Summary generation is not optional: if
-`tools/bench_summary.py` fails, the script reports the failure, keeps the
-run artifacts under `.bench/results/` for diagnosis, and exits nonzero.
+they are not part of the proof or test surface. Every requested cell is
+recorded in `cell-status.tsv` and its artifact name in
+`expected-artifacts.txt`. A requested cell that exits nonzero or leaves a
+missing or empty artifact fails the run after the remaining cells and the
+summary are processed; `SKIP_REDIS=1`, `SKIP_NATS=1`, and `SKIP_IOX2=1` are
+the explicit way to omit a family. A build or server-start failure for a
+family that was not skipped also fails the run.
+
+`tools/bench_summary.py` reads the declared artifact list and reports
+malformed JSON/JSONL records, missing or empty declared artifacts, and a run
+with no records. It writes `summary.md` and `summary.csv` and then exits
+nonzero when any of those evidence problems occurred. Summary generation is
+not optional: the runner reports the summarizer's failure and keeps the run
+artifacts under `.bench/results/` for diagnosis.
+
+The latency evidence path can be checked without a broker or a daemon:
+
+```sh
+bazel test -c opt //bench:shm_latency_selftest //bench:shm_latency_smoke
+```
 
 ## Fluent consumer overhead
 

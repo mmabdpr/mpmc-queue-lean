@@ -166,28 +166,36 @@ int main(int argc, char **argv) try {
       value = argv[++i];
     }
     const auto number = [&]() {
-      char *end = nullptr;
-      const unsigned long long parsed = std::strtoull(value.c_str(), &end, 10);
-      if (end == value.c_str() || *end != '\0') {
+      u64 parsed = 0;
+      if (!mpmc_bench::parse_u64(value.c_str(), &parsed)) {
         (void)std::fprintf(stderr, "kernel_bench: bad value for %s\n",
                            argument.c_str());
         /* `_Exit` keeps the fatal path free of `exit`'s process-global
          * cleanup; stderr is unbuffered. */
         std::_Exit(2);
       }
-      return static_cast<u64>(parsed);
+      return parsed;
+    };
+    const auto count32 = [&]() {
+      std::uint32_t parsed = 0;
+      if (!mpmc_bench::parse_u32(value.c_str(), &parsed)) {
+        (void)std::fprintf(stderr, "kernel_bench: bad value for %s\n",
+                           argument.c_str());
+        std::_Exit(2);
+      }
+      return parsed;
     };
     if (argument == "--producers") {
-      opts.producers = static_cast<std::uint32_t>(number());
+      opts.producers = count32();
     } else if (argument == "--consumers") {
-      opts.consumers = static_cast<std::uint32_t>(number());
+      opts.consumers = count32();
     } else if (argument == "--messages-per-producer" ||
                argument == "--messages") {
       opts.messages_per_producer = number();
     } else if (argument == "--reps") {
-      opts.reps = static_cast<std::uint32_t>(number());
+      opts.reps = count32();
     } else if (argument == "--warmup") {
-      opts.warmup = static_cast<std::uint32_t>(number());
+      opts.warmup = count32();
     } else if (argument == "--slots") {
       opts.slots = number();
     } else if (argument == "--pin") {
@@ -212,6 +220,14 @@ int main(int argc, char **argv) try {
         stderr, "kernel_bench: need at least one producer and consumer\n");
     return 2;
   }
+  u64 total_runs = 0;
+  if (!mpmc_bench::checked_add_u64(opts.warmup, opts.reps, &total_runs) ||
+      total_runs <= opts.warmup) {
+    (void)std::fprintf(
+        stderr,
+        "kernel_bench: warmup + reps must include at least one measured run\n");
+    return 2;
+  }
 
   std::printf("kernel_bench: %uP/%uC slots %llu messages/producer %llu\n",
               opts.producers, opts.consumers,
@@ -221,7 +237,7 @@ int main(int argc, char **argv) try {
   std::vector<run_result> runs;
   std::vector<double> rates;
   std::size_t failures = 0;
-  for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
+  for (u64 rep = 0; rep < total_runs; ++rep) {
     const bool warmup = rep < opts.warmup;
     run_result result = run_once(opts, warmup);
     runs.push_back(result);
@@ -230,10 +246,11 @@ int main(int argc, char **argv) try {
             ? static_cast<double>(result.messages) / result.seconds
             : 0.0;
     std::printf(
-        "run %u%s: %s %.6f s  %.2f M transfer/s  %.1f ns/transfer%s%s\n", rep,
-        warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL", result.seconds,
-        rate / 1e6, rate > 0.0 ? 1e9 / rate : 0.0,
-        result.error.empty() ? "" : "  ", result.error.c_str());
+        "run %llu%s: %s %.6f s  %.2f M transfer/s  %.1f ns/transfer%s%s\n",
+        static_cast<unsigned long long>(rep), warmup ? " (warmup)" : "",
+        result.ok ? "ok" : "FAIL", result.seconds, rate / 1e6,
+        rate > 0.0 ? 1e9 / rate : 0.0, result.error.empty() ? "" : "  ",
+        result.error.c_str());
     if (!warmup) {
       if (result.ok) {
         rates.push_back(rate);
