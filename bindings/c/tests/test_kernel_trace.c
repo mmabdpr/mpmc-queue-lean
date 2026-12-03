@@ -250,6 +250,7 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
     if (strncmp(line, "push ", 5) == 0) {
       uint64_t value = 0;
       if (!parse_push_value(line + 5, &value)) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr, "trace: malformed push operand '%s'\n", line);
         ++failures;
         return 1;
@@ -261,6 +262,7 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
           oracle_push(state, (push_operation){capacity, limit, value},
                       (kernel_observation){status, 0, seq});
       if (error != NULL) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr,
                       "FAIL %s:%d: %s at operation %" PRIu64 " ('%s')\n",
                       __FILE__, __LINE__, error, *operations, line);
@@ -275,6 +277,7 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
       const char *error =
           oracle_pop(state, limit, (kernel_observation){status, value, seq});
       if (error != NULL) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr,
                       "FAIL %s:%d: %s at operation %" PRIu64 " ('%s')\n",
                       __FILE__, __LINE__, error, *operations, line);
@@ -282,6 +285,7 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
         return 1;
       }
     } else {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "trace: bad line '%s'\n", line);
       ++failures;
       return 1;
@@ -290,11 +294,13 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
   }
 
   if (ferror(file) != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "trace: read error\n");
     ++failures;
     return 1;
   }
   if (*operations == 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "trace: no operations\n");
     ++failures;
     return 1;
@@ -315,6 +321,7 @@ int main(int argc, char **argv) {
   const char *path = argc > 1 ? argv[1] : "bindings/c/tests/kernel_trace.txt";
   FILE *file = fopen(path, "r");
   if (file == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "trace: cannot open %s\n", path);
     return 1;
   }
@@ -324,12 +331,14 @@ int main(int argc, char **argv) {
   char line[256];
   if (fgets(line, sizeof(line), file) == NULL ||
       !parse_trace_number(line, "capacity", &capacity)) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "trace: missing capacity\n");
     (void)fclose(file);
     return 1;
   }
   if (fgets(line, sizeof(line), file) == NULL ||
       !parse_trace_number(line, "limit", &limit)) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "trace: missing limit\n");
     (void)fclose(file);
     return 1;
@@ -337,6 +346,7 @@ int main(int argc, char **argv) {
   /* calloc(limit + 1, ...) must not wrap and the element count must fit a
    * size_t on the host. */
   if (limit > SIZE_MAX / sizeof(uint64_t) - 1) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "trace: limit %" PRIu64 " is too large\n", limit);
     (void)fclose(file);
     return 1;
@@ -351,6 +361,7 @@ int main(int argc, char **argv) {
 
   uint64_t *values = (uint64_t *)calloc((size_t)limit + 1, sizeof(uint64_t));
   if (values == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "trace: allocation failed\n");
     (void)fclose(file);
     mpmc_destroy(q);
@@ -367,6 +378,7 @@ int main(int argc, char **argv) {
   mpmc_destroy(q);
 
   if (replay_failed != 0 || failures != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "kernel trace: %d failure(s) over %" PRIu64 " operations\n",
                   failures, operations);

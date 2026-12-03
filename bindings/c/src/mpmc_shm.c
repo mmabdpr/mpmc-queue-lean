@@ -604,7 +604,9 @@ typedef struct live_record_fields {
 static void mpmc_shm_live_record_set(mpmc_shm_live_record *rec,
                                      const uint8_t nonce[16],
                                      live_record_fields fields) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(rec, 0, sizeof(*rec));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(rec->nonce, nonce, 16);
   rec->state = fields.state;
   rec->name_hash = fields.name_hash;
@@ -622,10 +624,13 @@ static void mpmc_shm_recovery_witness_set(mpmc_shm_recovery_witness *witness,
                                           const uint8_t live_nonce[16],
                                           const uint8_t anchor_nonce[16],
                                           uint64_t name_hash) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(witness, 0, sizeof(*witness));
   witness->magic = MPMC_SHM_RECOVERY_MAGIC;
   witness->version = MPMC_SHM_RECOVERY_VERSION;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(witness->live_nonce, live_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(witness->anchor_nonce, anchor_nonce, 16);
   witness->name_hash = name_hash;
   witness->checksum = mpmc_shm_recovery_checksum(witness);
@@ -652,6 +657,7 @@ static int mpmc_shm_write_recovery_witness(int fd, const uint8_t live_nonce[16],
   if (map == MAP_FAILED) {
     return 0;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy((uint8_t *)map + MPMC_SHM_RECOVERY_OFFSET, &witness, sizeof(witness));
   (void)munmap(map, map_bytes);
   return 1;
@@ -727,6 +733,7 @@ static mpmc_shm_status mpmc_shm_compute_layout(uint64_t slots,
   }
 
   mpmc_shm_layout l;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&l, 0, sizeof(l));
   l.slots = slots;
   l.slot_size = slot_size;
@@ -831,6 +838,7 @@ static int mpmc_shm_home_directory(char *out, size_t cap) {
         free(buf);
         return 0;
       }
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       memcpy(out, result->pw_dir, len + 1);
       free(buf);
       return 1;
@@ -979,7 +987,9 @@ static int mpmc_shm_namespace_discriminator(uint8_t *out, size_t cap,
   if (need > cap) {
     return 0;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(out, 0, need);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(out, boot, boot_len);
   size_t pos = boot_len;
   out[pos++] = 0;
@@ -1252,6 +1262,7 @@ static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
     if (tmp == NULL || tmp[0] == '\0') {
       return 0;
     }
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     int n = snprintf(out, cap, "%s/mpmc-anchor", tmp);
     if (n < 0 || (size_t)n >= cap) {
       return -1;
@@ -1261,6 +1272,7 @@ static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
   if (root[0] != '/' || strlen(root) >= cap) {
     return -1;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(out, root, strlen(root) + 1);
   return 1;
 }
@@ -1268,6 +1280,7 @@ static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
 
 static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
                                    int *dir_fd_out) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(info, 0, sizeof(*info));
   int test_override = 0;
 #ifdef MPMC_SHM_TESTING
@@ -1283,15 +1296,18 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
       return MPMC_SHM_IO;
     }
 #if defined(__APPLE__)
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     int n = snprintf(info->dir_path, sizeof(info->dir_path),
                      "%s/Library/Application Support/mpmc", home);
 #else
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     int n = snprintf(info->dir_path, sizeof(info->dir_path), "%s/.mpmc", home);
 #endif
     if (n < 0 || (size_t)n >= sizeof(info->dir_path)) {
       return MPMC_SHM_IO;
     }
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   int n = snprintf(info->anchor_path, sizeof(info->anchor_path), "%s/anchor",
                    info->dir_path);
   if (n < 0 || (size_t)n >= sizeof(info->anchor_path)) {
@@ -1384,6 +1400,7 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
 
   (void)flock(fd, LOCK_UN);
   close(fd);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(info->nonce, nonce, sizeof(nonce));
   *dir_fd_out = dir_fd;
   return MPMC_SHM_OK;
@@ -1414,19 +1431,23 @@ static mpmc_shm_status mpmc_shm_build_names(const char *name,
   h = mpmc_shm_fnv_bytes(h, discriminator, discriminator_len);
   names->scope_hash = h.value;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   int n = snprintf(names->key, sizeof(names->key), "m%08" PRIx32 "%016" PRIx64,
                    (uint32_t)uid, h.value);
   if (n < 0 || (size_t)n >= sizeof(names->key)) {
     return MPMC_SHM_IO;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   n = snprintf(names->shm, sizeof(names->shm), "/%s", names->key);
   if (n < 0 || (size_t)n >= sizeof(names->shm)) {
     return MPMC_SHM_IO;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   n = snprintf(names->lock, sizeof(names->lock), "%s.lock", names->key);
   if (n < 0 || (size_t)n >= sizeof(names->lock)) {
     return MPMC_SHM_IO;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   n = snprintf(names->live, sizeof(names->live), "%s.live", names->key);
   if (n < 0 || (size_t)n >= sizeof(names->live)) {
     return MPMC_SHM_IO;
@@ -1684,13 +1705,18 @@ static void mpmc_shm_write_prefix(mpmc_shm_prefix *prefix, const char *name,
                                   const uint8_t generation[16],
                                   const mpmc_shm_layout *layout) {
   size_t name_len = strlen(name);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(prefix, 0, sizeof(*prefix));
   prefix->version = MPMC_SHM_PREFIX_VERSION;
   prefix->prefix_bytes = MPMC_SHM_PREFIX_BYTES;
   prefix->name_len = (uint32_t)name_len;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(prefix->name, name, name_len);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(prefix->anchor_nonce, anchor_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(prefix->live_nonce, live_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(prefix->generation, generation, 16);
   prefix->total_bytes = layout->total_bytes;
   prefix->header_bytes = MPMC_SHM_HEADER_BYTES;
@@ -1739,6 +1765,7 @@ static void mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
                                   const uint8_t generation[16],
                                   const mpmc_shm_layout *layout) {
   size_t name_len = strlen(name);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(header, 0, sizeof(*header));
   header->version = MPMC_SHM_VERSION;
   header->abi = MPMC_SHM_ABI;
@@ -1756,11 +1783,15 @@ static void mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
   header->freeq_off = layout->freeq_off;
   header->dataq_bytes = layout->dataq_bytes;
   header->freeq_bytes = layout->freeq_bytes;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(header->generation, generation, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(header->anchor_nonce, anchor_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(header->live_nonce, live_nonce, 16);
   header->creator_epoch = mpmc_shm_current_epoch();
   header->atomic_abi = mpmc_shm_atomic_abi();
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(header->name, name, name_len);
   __atomic_store_n(&header->removed, 0, __ATOMIC_RELAXED);
   /* magic is published by the creator after the queues are seeded. */
@@ -1801,12 +1832,19 @@ static void mpmc_shm_handle_fill(
    * the attach-only path. */
   channel->epoch = mpmc_shm_current_epoch();
   channel->live_fd = live_fd;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(channel->dir_path, anchor->dir_path, strlen(anchor->dir_path) + 1);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(channel->lock_name, names->lock, sizeof(names->lock));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(channel->live_name, names->live, sizeof(names->live));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(channel->shm_name, names->shm, sizeof(names->shm));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(channel->generation, generation, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(channel->anchor_nonce, anchor_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(channel->live_nonce, live_nonce, 16);
   channel->dir_dev = anchor->dir_dev;
   channel->dir_ino = anchor->dir_ino;
@@ -1841,6 +1879,7 @@ mpmc_shm_initialize_object(uint8_t *base, const mpmc_shm_layout *layout,
                            const char *name, const uint8_t anchor_nonce[16],
                            const uint8_t live_nonce[16],
                            const uint8_t generation[16]) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(base + MPMC_SHM_HEADER_OFFSET, 0, sizeof(mpmc_shm_header));
   mpmc_shm_header *header = (mpmc_shm_header *)(base + MPMC_SHM_HEADER_OFFSET);
   mpmc_shm_write_header(header, name, anchor_nonce, live_nonce, generation,
@@ -1881,7 +1920,9 @@ mpmc_shm_create_fresh(int dir_fd, int live_fd, const mpmc_shm_names *names,
   mpmc_shm_status status = MPMC_SHM_IO;
   uint8_t generation[16];
   uint8_t live_nonce[16];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(generation, 0, sizeof(generation));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(live_nonce, 0, sizeof(live_nonce));
 
   if (!mpmc_shm_random_bytes(live_nonce, sizeof(live_nonce)) ||
@@ -1985,6 +2026,7 @@ mpmc_shm_create_fresh(int dir_fd, int live_fd, const mpmc_shm_names *names,
   }
   /* Preserve the object-bound witness at MPMC_SHM_RECOVERY_OFFSET while
    * zeroing the prefix/header area for the commit. */
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(header_map, 0, MPMC_SHM_RECOVERY_OFFSET);
   mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)header_map;
   mpmc_shm_write_prefix(prefix, name, anchor_nonce, live_nonce, generation,
@@ -2257,6 +2299,7 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
   }
 
   uint8_t generation[16];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(generation, header->generation, sizeof(generation));
   (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
 
@@ -2357,8 +2400,11 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
   int lock_fd = -1;
   int live_fd = -1;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&anchor, 0, sizeof(anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&names, 0, sizeof(names));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&layout, 0, sizeof(layout));
   if (error != NULL) {
     *error = MPMC_SHM_OK;
@@ -2481,8 +2527,11 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
     return;
   }
   mpmc_shm_anchor_info anchor;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&anchor, 0, sizeof(anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(anchor.dir_path, channel->dir_path, strlen(channel->dir_path) + 1);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(anchor.nonce, channel->anchor_nonce, sizeof(anchor.nonce));
   anchor.dir_dev = channel->dir_dev;
   anchor.dir_ino = channel->dir_ino;
@@ -2555,6 +2604,7 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
       int prefix_ok = mpmc_shm_prefix_valid(prefix, channel->map_bytes);
       if (prefix_ok && prefix->name_len <= MPMC_SHM_NAME_MAX) {
         object_name_len = prefix->name_len;
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         memcpy(object_name, prefix->name, object_name_len);
       }
       object_name[object_name_len] = '\0';
@@ -2645,7 +2695,9 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
   void *header_map = MAP_FAILED;
   uint64_t size = 0;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&anchor, 0, sizeof(anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&names, 0, sizeof(names));
   if (error != NULL) {
     *error = MPMC_SHM_OK;
@@ -2873,8 +2925,11 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
   size_t header_map_bytes = 0;
   mpmc_shm_live_record record;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&record, 0, sizeof(record));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&anchor, 0, sizeof(anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&names, 0, sizeof(names));
   if (error != NULL) {
     *error = MPMC_SHM_OK;
@@ -3050,6 +3105,7 @@ mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&ticket, 0, sizeof(ticket));
   mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
@@ -3057,6 +3113,7 @@ mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
     return status;
   }
   if (len != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memcpy(buffer, data, (size_t)len);
   }
   return mpmc_shm_publish(channel, &ticket, len);
@@ -3294,7 +3351,9 @@ mpmc_shm_nonce mpmc_shm_generation(const mpmc_shm *channel) {
   if (!mpmc_shm_handle_valid(channel)) {
     return nonce;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(&nonce.lo, channel->generation, sizeof(nonce.lo));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(&nonce.hi, channel->generation + sizeof(nonce.lo), sizeof(nonce.hi));
   return nonce;
 }
@@ -3407,6 +3466,7 @@ mpmc_shm_status mpmc_shm_test_internal_name(const char *name, char *out,
   mpmc_shm_names names;
   status = mpmc_shm_build_names(name, &anchor, &names);
   if (status == MPMC_SHM_OK) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memcpy(out, names.shm, sizeof(names.shm));
   }
   close(dir_fd);
@@ -3423,8 +3483,11 @@ mpmc_shm_status mpmc_shm_test_sidecar_paths(const mpmc_shm *channel, char *dir,
       live_cap < sizeof(channel->live_name)) {
     return MPMC_SHM_INVALID;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(dir, channel->dir_path, strlen(channel->dir_path) + 1);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(lock, channel->lock_name, sizeof(channel->lock_name));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(live, channel->live_name, sizeof(channel->live_name));
   return MPMC_SHM_OK;
 }

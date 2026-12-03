@@ -68,6 +68,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   }
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     if (mpmc_shm_try_recv(inherited, &msg) != MPMC_SHM_FORKED) {
       return 1;
@@ -81,6 +82,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   }
   {
     mpmc_shm_message fake;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&fake, 0, sizeof(fake));
     fake.owner = inherited;
     fake.slot = 0;
@@ -96,6 +98,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
   if (ch == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "child: connect failed: %s\n",
                   mpmc_shm_strerror(err));
     return 1;
@@ -110,6 +113,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     mpmc_shm_message msg;
     mpmc_shm_status status;
     unsigned spins = 0;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     for (;;) {
       status = mpmc_shm_try_recv(ch, &msg);
@@ -117,12 +121,14 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         break;
       }
       if (status != MPMC_SHM_EMPTY) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
                       mpmc_shm_strerror(status));
         mpmc_shm_close(ch);
         return 1;
       }
       if (++spins > 5000000U) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
         mpmc_shm_close(ch);
         return 1;
@@ -131,6 +137,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     }
     if (msg.len != sizeof(test_message) ||
         !check_message((const test_message *)msg.data, i)) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
       mpmc_shm_release(ch, &msg);
       mpmc_shm_close(ch);
@@ -143,6 +150,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   }
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     if (mpmc_shm_try_recv(ch, &msg) != MPMC_SHM_EMPTY) {
       mpmc_shm_close(ch);
@@ -163,6 +171,7 @@ static int parent_produce(mpmc_shm *ch) {
         break;
       }
       if (status != MPMC_SHM_NO_BUFFER) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr, "parent: send %" PRIu64 " failed: %s\n", i,
                       mpmc_shm_strerror(status));
         return 1;
@@ -175,11 +184,13 @@ static int parent_produce(mpmc_shm *ch) {
 
 int main(void) {
   char name[64];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(name, sizeof(name), "shm-proc-%ld", (long)getpid());
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 128});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   if (parent == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "parent: connect failed: %s\n",
                   mpmc_shm_strerror(err));
     return 1;
@@ -187,6 +198,7 @@ int main(void) {
   void *inherited_buffer = NULL;
   uint64_t inherited_capacity = 0;
   mpmc_shm_ticket inherited_ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&inherited_ticket, 0, sizeof(inherited_ticket));
   if (mpmc_shm_try_reserve(parent, &inherited_buffer, &inherited_capacity,
                            &inherited_ticket) != MPMC_SHM_OK) {
@@ -239,6 +251,7 @@ int main(void) {
   CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_NOT_FOUND);
 
   if (failures != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm process failure(s)\n", failures);
     return 1;
   }

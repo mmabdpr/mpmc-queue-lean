@@ -165,6 +165,7 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
                           size_t live_cap, char *internal,
                           size_t internal_cap) {
   char name[96];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(name, sizeof(name), "shm-stress-%ld-%d", (long)getpid(),
                  iteration);
   mpmc_shm_status err = MPMC_SHM_OK;
@@ -180,7 +181,9 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
   CHECK(mpmc_shm_test_sidecar_paths(creator, sidecar_dir, sidecar_dir_cap,
                                     lock_name, sizeof(lock_name), live_name,
                                     sizeof(live_name)) == MPMC_SHM_OK);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(lock_path, lock_cap, "%s/%s", sidecar_dir, lock_name);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(live_path, live_cap, "%s/%s", sidecar_dir, live_name);
 
   int start_pipe[2];
@@ -291,10 +294,12 @@ int main(void) {
   int after = count_open_fds();
   CHECK(after == before);
   if (after != before) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "fd count changed: %d -> %d\n", before, after);
   }
 
   if (failures != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm lifecycle stress failure(s)\n", failures);
     return 1;
   }

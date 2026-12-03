@@ -43,6 +43,7 @@ typedef struct {
 
 static void validate(worker_arg *arg, uint64_t value) {
   if (value >= arg->total || arg->payload[value] != (value ^ MIXED_MAGIC)) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: payload publication violation\n");
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to abort
     abort();
@@ -51,6 +52,7 @@ static void validate(worker_arg *arg, uint64_t value) {
   const uint64_t done =
       atomic_fetch_add_explicit(arg->consumed, 1, memory_order_acq_rel) + 1;
   if (done > arg->total) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: duplicate consumption\n");
     abort();
   }
@@ -93,10 +95,12 @@ int main(int argc, char **argv) {
   const uint64_t capacity = argc > 3 ? strtoull(argv[3], NULL, 10) : 2;
 
   if (threads == 0 || per_thread == 0 || capacity < 2) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: invalid arguments\n");
     return 1;
   }
   if (threads > UINT64_MAX / per_thread) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: work size overflows\n");
     return 1;
   }
@@ -104,17 +108,20 @@ int main(int argc, char **argv) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   if (threads > 64 || threads > SIZE_MAX / sizeof(pthread_t) ||
       threads > SIZE_MAX / sizeof(worker_arg)) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: thread count too large\n");
     return 1;
   }
 
   const uint64_t total = threads * per_thread;
   if (total > SIZE_MAX / sizeof(uint64_t)) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: work size too large\n");
     return 1;
   }
   mpmc_queue *q = mpmc_create(capacity);
   if (q == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: create failed\n");
     return 1;
   }
@@ -125,6 +132,7 @@ int main(int argc, char **argv) {
   pthread_t *workers = (pthread_t *)calloc((size_t)threads, sizeof(pthread_t));
   worker_arg *args = (worker_arg *)calloc((size_t)threads, sizeof(worker_arg));
   if (payload == NULL || counts == NULL || workers == NULL || args == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "mixed: allocation failed\n");
     free(payload);
     free(counts);
@@ -144,6 +152,7 @@ int main(int argc, char **argv) {
     args[i].counts = counts;
     args[i].consumed = &consumed;
     if (pthread_create(&workers[i], NULL, worker_main, &args[i]) != 0) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "mixed: pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */

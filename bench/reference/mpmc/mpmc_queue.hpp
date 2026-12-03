@@ -8,13 +8,14 @@
  * Abdollahpour. See LICENSE and NOTICE.
  */
 /*
- * ANALYSIS-ONLY SHIM, NOT THE REFERENCE IMPLEMENTATION.
+ * ANALYSIS-ONLY AND UN-LINKABLE SHIM, NOT THE REFERENCE IMPLEMENTATION.
  *
  * bench/compare.cpp includes the reference queue as <mpmc/mpmc_queue.hpp>.
  * This forwarding header lets that qualified include resolve under
- * -Ibench/reference.  The stub itself lives one directory up; see
- * bench/reference/mpmc_queue.hpp.  Neither file is part of the real benchmark
- * build or its documented compile line; the manual `//bench:compare` library
- * uses them only to compile bench/compare.cpp for CodeQL extraction.
+ * -Ibench/reference.  The stub itself lives one directory up and refuses to
+ * compile unless MPMC_REFERENCE_ANALYSIS_ONLY is defined; see
+ * bench/reference/mpmc_queue.hpp.  Only the clang-tidy profile and the
+ * CodeQL-only `//bench:compare` analysis library define that macro.  Neither
+ * file is part of the real benchmark build or its documented compile line.
  */
 #include "../mpmc_queue.hpp" // IWYU pragma: export

@@ -146,10 +146,11 @@ cc_test(
     deps = ["//bindings/c:mpmc_header_only"],
 )
 
-# The analysis-only reference stub described by the comments in
+# The un-linkable analysis-only reference stub described by the comments in
 # bench/compare.cpp.  It supplies only the external queue interface, and it is
 # private to this package so no other target can mistake it for the reference
-# implementation.
+# implementation.  Consumers must define MPMC_REFERENCE_ANALYSIS_ONLY to
+# compile it; nothing here is linked into a runnable binary.
 cc_library(
     name = "reference_stub",
     hdrs = [
@@ -161,15 +162,18 @@ cc_library(
 )
 
 # CodeQL-visible compile of the historical comparison.  The external
-# `mpmc-queue` checkout is not vendored, so this target uses the analysis-only
-# stub above.  It is a library, not a binary: it emits the compile action
-# CodeQL needs without producing a runnable program that could be mistaken for
-# comparison evidence.  The target is tagged manual so ordinary wildcard
-# builds stay unchanged.
+# `mpmc-queue` checkout is not vendored, so this target defines the
+# analysis-only macro and uses the stub above.  It is a library, not a binary:
+# it emits the compile action CodeQL needs without producing a runnable program
+# that could be mistaken for comparison evidence.  The target is tagged manual
+# so ordinary wildcard builds stay unchanged.
 cc_library(
     name = "compare",
     srcs = ["compare.cpp"],
-    copts = COPTS + ["-std=c++17"],
+    copts = COPTS + [
+        "-DMPMC_REFERENCE_ANALYSIS_ONLY=1",
+        "-std=c++17",
+    ],
     tags = ["manual"],
     deps = [
         ":reference_stub",

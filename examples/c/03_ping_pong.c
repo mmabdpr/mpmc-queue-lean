@@ -61,12 +61,14 @@ static const char *error_text(int error, char *buffer, size_t size) {
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
   const char *text = strerror_r(error, buffer, size);
   if (text != buffer) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)snprintf(buffer, size, "%s", text);
   }
   return buffer;
 #else
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <string.h> to strerror_r
   if (strerror_r(error, buffer, size) != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)snprintf(buffer, size, "errno %d", error);
   }
   return buffer;
@@ -112,17 +114,20 @@ static int make_names(char *request, size_t request_capacity, char *reply,
   const uint64_t nonce =
       (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
   char base[96];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   int written = snprintf(base, sizeof(base), "mpmc-pingpong-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
   if (written < 0 || (size_t)written >= sizeof(base)) {
     return -1;
   }
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   written = snprintf(request, request_capacity, "%s-req", base);
   if (written < 0 || (size_t)written >= request_capacity ||
       (size_t)written > MPMC_SHM_NAME_MAX) {
     return -1;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   written = snprintf(reply, reply_capacity, "%s-rsp", base);
   if (written < 0 || (size_t)written >= reply_capacity ||
       (size_t)written > MPMC_SHM_NAME_MAX) {
@@ -133,6 +138,7 @@ static int make_names(char *request, size_t request_capacity, char *reply,
 
 static mpmc_shm_config make_config(void) {
   mpmc_shm_config config;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&config, 0, sizeof(config));
   config.size = (uint32_t)sizeof(config);
   config.slots = 8;
@@ -143,13 +149,17 @@ static mpmc_shm_config make_config(void) {
 
 static void fill_text(uint8_t *text, size_t capacity, const char *word,
                       uint32_t round) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(text, 0, capacity);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf((char *)text, capacity, "%s %u", word, round);
 }
 
 static int check_text(const wire_message *message, const char *word) {
   uint8_t expected[48];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(expected, 0, sizeof(expected));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf((char *)expected, sizeof(expected), "%s %u", word,
                  message->round);
   return memcmp(message->text, expected, sizeof(expected)) == 0;
@@ -164,12 +174,14 @@ static int send_message(mpmc_shm *channel, const wire_message *message,
       return 0;
     }
     if (status != MPMC_SHM_NO_BUFFER) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "%s: send failed: %s\n", role,
                     mpmc_shm_strerror(status));
       return -1;
     }
     sleep_ms(1); /* full: one message is in flight, so this is transient */
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)fprintf(stderr, "%s: send timed out waiting for free capacity\n", role);
   return -1;
 }
@@ -182,20 +194,24 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
 
   for (;;) {
     mpmc_shm_message message;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&message, 0, sizeof(message));
     mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
 
     if (status == MPMC_SHM_OK) {
       int valid = 1;
       if (message.len != (uint64_t)sizeof(*out)) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr, "%s: bad message length %" PRIu64 "\n", role,
                       message.len);
         valid = 0;
       } else {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         memcpy(out, message.data, sizeof(*out));
       }
       status = mpmc_shm_release(channel, &message);
       if (status != MPMC_SHM_OK) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr, "%s: release failed: %s\n", role,
                       mpmc_shm_strerror(status));
         return -1;
@@ -204,6 +220,7 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
         return -1;
       }
       if (out->kind != kind || out->round != round) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         (void)fprintf(stderr, "%s: unexpected message kind %u round %u\n", role,
                       out->kind, out->round);
         return -1;
@@ -212,11 +229,13 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
     }
 
     if (status != MPMC_SHM_EMPTY) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "%s: receive failed: %s\n", role,
                     mpmc_shm_strerror(status));
       return -1;
     }
     if (now_ms() >= deadline || ++attempts > 10000U) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "%s: timed out waiting for %s round %u\n", role,
                     kind == KIND_PING ? "ping" : "pong", round);
       return -1;
@@ -230,12 +249,14 @@ static int child_run(const char *request_name, const char *reply_name,
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *requests = mpmc_shm_connect(request_name, config, &error);
   if (requests == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "pingpong child: connect %s failed: %s\n",
                   request_name, mpmc_shm_strerror(error));
     return 2;
   }
   mpmc_shm *replies = mpmc_shm_connect(reply_name, config, &error);
   if (replies == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "pingpong child: connect %s failed: %s\n", reply_name,
                   mpmc_shm_strerror(error));
     mpmc_shm_close(requests);
@@ -245,6 +266,7 @@ static int child_run(const char *request_name, const char *reply_name,
   int rc = 0;
   for (uint32_t round = 0; round < ROUNDS && rc == 0; ++round) {
     wire_message ping;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&ping, 0, sizeof(ping));
     if (receive_message(requests, KIND_PING, round, &ping, "pingpong child") !=
         0) {
@@ -252,6 +274,7 @@ static int child_run(const char *request_name, const char *reply_name,
       break;
     }
     if (!check_text(&ping, "ping")) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "pingpong child: corrupted ping text in round %u\n",
                     round);
       rc = 3;
@@ -259,6 +282,7 @@ static int child_run(const char *request_name, const char *reply_name,
     }
 
     wire_message pong;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&pong, 0, sizeof(pong));
     pong.kind = KIND_PONG;
     pong.round = round;
@@ -279,6 +303,7 @@ int main(void) {
   char reply_name[128];
   if (make_names(request_name, sizeof(request_name), reply_name,
                  sizeof(reply_name)) != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "03_ping_pong: could not build unique channel names\n");
     return 1;
@@ -288,6 +313,7 @@ int main(void) {
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *requests = mpmc_shm_connect(request_name, &config, &error);
   if (requests == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", request_name,
                   mpmc_shm_strerror(error));
     (void)mpmc_shm_remove(request_name, NULL);
@@ -296,6 +322,7 @@ int main(void) {
   }
   mpmc_shm *replies = mpmc_shm_connect(reply_name, &config, &error);
   if (replies == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "03_ping_pong: connect %s failed: %s\n", reply_name,
                   mpmc_shm_strerror(error));
     mpmc_shm_close(requests);
@@ -308,6 +335,7 @@ int main(void) {
   pid_t pid = fork();
   if (pid < 0) {
     char error_buffer[128];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "03_ping_pong: fork failed: %s\n",
                   error_text(errno, error_buffer, sizeof(error_buffer)));
     mpmc_shm_close(replies);
@@ -327,6 +355,7 @@ int main(void) {
   int rc = 0;
   for (uint32_t round = 0; round < ROUNDS && rc == 0; ++round) {
     wire_message ping;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&ping, 0, sizeof(ping));
     ping.kind = KIND_PING;
     ping.round = round;
@@ -339,6 +368,7 @@ int main(void) {
     }
 
     wire_message pong;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&pong, 0, sizeof(pong));
     if (receive_message(replies, KIND_PONG, round, &pong, "pingpong parent") !=
         0) {
@@ -346,12 +376,14 @@ int main(void) {
       break;
     }
     if (!check_text(&pong, "pong")) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(
           stderr, "pingpong parent: corrupted pong text in round %u\n", round);
       rc = 1;
       break;
     }
     if (pong.sequence != ping.sequence + 1) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "pingpong parent: sequence mismatch in round %u\n",
                     round);
       rc = 1;
@@ -366,10 +398,12 @@ int main(void) {
   } while (waited < 0 && errno == EINTR);
   if (waited != pid) {
     char error_buffer[128];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "03_ping_pong: waitpid failed: %s\n",
                   error_text(errno, error_buffer, sizeof(error_buffer)));
     rc = 1;
   } else if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "pingpong parent: child exited with status %d\n",
                   WIFEXITED(child_status) ? WEXITSTATUS(child_status) : -1);
     rc = 1;

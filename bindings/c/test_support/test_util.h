@@ -26,11 +26,18 @@ static inline void mpmc_test_require_write(int result) {
   }
 }
 
+/* One reporting call site keeps the Annex-K exemption auditable and local. */
+static inline void mpmc_test_fail(const char *file, int line,
+                                  const char *condition) {
+  mpmc_test_require_write(
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      fprintf(stderr, "FAIL %s:%d: %s\n", file, line, condition));
+}
+
 #define CHECK(cond)                                                            \
   do {                                                                         \
     if (!(cond)) {                                                             \
-      mpmc_test_require_write(                                                 \
-          fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond));     \
+      mpmc_test_fail(__FILE__, __LINE__, #cond);                               \
       ++failures;                                                              \
     }                                                                          \
   } while (0)

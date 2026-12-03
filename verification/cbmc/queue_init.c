@@ -34,6 +34,7 @@ int main(void) {
   mpmc_queue *q = (mpmc_queue *)malloc(bytes);
   __CPROVER_assume(q != NULL);
   __CPROVER_assume(((uintptr_t)q & 127U) == 0);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(q, 0xA5, bytes);
   int initialized = mpmc_init_in_place(q, CAPACITY, 100);
   assert(initialized);

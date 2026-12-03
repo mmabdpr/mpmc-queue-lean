@@ -100,6 +100,7 @@ int main(void) {
   const uint64_t published =
       atomic_load_explicit(&successes, memory_order_acquire);
   if (published != LIMIT) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "exhaustion: published %llu, expected %d\n",
                   (unsigned long long)published, LIMIT);
     free(counts);
@@ -115,6 +116,7 @@ int main(void) {
     }
     if (value >= total_attempts ||
         atomic_load_explicit(counts + value, memory_order_relaxed) != 1) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       (void)fprintf(stderr, "exhaustion: bad drained value\n");
       free(counts);
       mpmc_destroy(q);

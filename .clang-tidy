@@ -12,8 +12,10 @@ Checks:
   - "clang-diagnostic-*"
 
   - "clang-analyzer-*"
-  # C11 Annex-K `_s` variants do not exist on Linux or macOS.
-  - "-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
+  # `security.insecureAPI.DeprecatedOrUnsafeBufferHandling` stays enabled.
+  # Its only suggested replacement is a C11 Annex-K `_s` function, which does
+  # not exist on Linux or macOS, so each occurrence is silenced at its own line
+  # with a reasoned NOLINT instead of a profile-wide exclusion.
 
   - "bugprone-*"
 

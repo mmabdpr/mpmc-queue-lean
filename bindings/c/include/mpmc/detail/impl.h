@@ -215,6 +215,7 @@ static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
     return 0;
   }
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   MPMC_MEMSET(q, 0, MPMC_HEADER_BYTES);
   q->version = MPMC_VERSION;
   q->cell_bytes = (uint32_t)sizeof(mpmc_cell);

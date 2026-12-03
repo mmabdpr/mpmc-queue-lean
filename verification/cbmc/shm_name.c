@@ -18,10 +18,12 @@ int main(void) {
   assert(mpmc_shm_test_validate_name("") == MPMC_SHM_INVALID_NAME);
   {
     char name200[201];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(name200, 'a', 200);
     name200[200] = '\0';
     assert(mpmc_shm_test_validate_name(name200) == MPMC_SHM_OK);
     char name201[202];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(name201, 'a', 201);
     name201[201] = '\0';
     assert(mpmc_shm_test_validate_name(name201) == MPMC_SHM_INVALID_NAME);

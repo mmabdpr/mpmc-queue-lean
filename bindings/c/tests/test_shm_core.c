@@ -67,6 +67,7 @@ static void test_two_mappings(void) {
   CHECK(mpmc_shm_send(ch1, "from-one", 8) == MPMC_SHM_OK);
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(ch2, &msg) == MPMC_SHM_OK);
     uintptr_t data = (uintptr_t)msg.data;
@@ -77,6 +78,7 @@ static void test_two_mappings(void) {
   CHECK(mpmc_shm_send(ch2, "from-two", 8) == MPMC_SHM_OK);
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(ch1, &msg) == MPMC_SHM_OK);
     uintptr_t data = (uintptr_t)msg.data;
@@ -106,6 +108,7 @@ static void test_corrupt_descriptor(void) {
                                                 UINT64_C(0)) == 0);
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_CORRUPT);
     CHECK(msg.owner == NULL);
@@ -116,6 +119,7 @@ static void test_corrupt_descriptor(void) {
                                                 UINT64_C(0xFFFFFF)) == 0);
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_CORRUPT);
   }
@@ -124,9 +128,11 @@ static void test_corrupt_descriptor(void) {
   /* The queue kernel itself is still healthy. */
   {
     char payload[32];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(payload, 0x5a, sizeof(payload));
     CHECK(mpmc_shm_send(ch, payload, sizeof(payload)) == MPMC_SHM_OK);
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_OK);
     CHECK(msg.len == sizeof(payload));
@@ -182,6 +188,7 @@ static void test_manual_recovery_prefix(void) {
   if (ch != NULL) {
     CHECK(mpmc_shm_send(ch, "recovered", 9) == MPMC_SHM_OK);
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_OK);
     CHECK(msg.len == 9 && memcmp(msg.data, "recovered", 9) == 0);
@@ -250,7 +257,9 @@ static void test_sidecar_lifecycle(void) {
                                     sizeof(live_name)) == MPMC_SHM_OK);
   char lock_path[4200];
   char live_path[4200];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(lock_path, sizeof(lock_path), "%s/%s", dir, lock_name);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(live_path, sizeof(live_path), "%s/%s", dir, live_name);
 
   struct stat st;
@@ -308,6 +317,7 @@ static void test_crash_reclaim_and_remove(void) {
     }
     close(generation_pipe[1]);
     mpmc_shm_nonce child_generation;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&child_generation, 0, sizeof(child_generation));
     CHECK(read(generation_pipe[0], &child_generation,
                sizeof(child_generation)) == (ssize_t)sizeof(child_generation));
@@ -326,6 +336,7 @@ static void test_crash_reclaim_and_remove(void) {
               generation.hi != child_generation.hi);
         CHECK(mpmc_shm_send(ch, "ok", 2) == MPMC_SHM_OK);
         mpmc_shm_message msg;
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         memset(&msg, 0, sizeof(msg));
         CHECK(mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_OK);
         CHECK(msg.len == 2 && memcmp(msg.data, "ok", 2) == 0);
@@ -360,6 +371,7 @@ static void test_live_record_replacement(void) {
                                     sizeof(lock_name), live_name,
                                     sizeof(live_name)) == MPMC_SHM_OK);
   char live_path[4200];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(live_path, sizeof(live_path), "%s/%s", dir, live_name);
   CHECK(truncate(live_path, 0) == 0);
 
@@ -384,6 +396,7 @@ static void test_live_record_replacement(void) {
   (void)unlink(live_path);
   {
     char lock_path[4200];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)snprintf(lock_path, sizeof(lock_path), "%s/%s", dir, lock_name);
     (void)unlink(lock_path);
   }
@@ -406,7 +419,9 @@ static int prepare_sidecars(const char *name, const mpmc_shm_config *cfg,
                                        sizeof(lock_name), live_name,
                                        sizeof(live_name)) == MPMC_SHM_OK;
   if (ok) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)snprintf(lock_path, lock_cap, "%s/%s", dir, lock_name);
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)snprintf(live_path, live_cap, "%s/%s", dir, live_name);
   }
   mpmc_shm_close(ch);
@@ -463,6 +478,7 @@ static void test_recovery_requires_bound_witness(void) {
     CHECK(map != MAP_FAILED);
     if (map != MAP_FAILED) {
       /* Destroy the object-bound witness, not the prefix. */
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       memset((uint8_t *)map + 1024, 0, 8);
       (void)munmap(map, 1088);
     }
@@ -501,6 +517,7 @@ static void test_creator_crash_points(void) {
 
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     char name[96];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)snprintf(name, sizeof(name), "shm-core-crash-%ld-%d", (long)getpid(),
                    cases[i].point);
     char internal[40];
@@ -569,6 +586,7 @@ static void test_creator_crash_points(void) {
       if (ch != NULL) {
         CHECK(mpmc_shm_send(ch, "reclaimed", 9) == MPMC_SHM_OK);
         mpmc_shm_message msg;
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         memset(&msg, 0, sizeof(msg));
         CHECK(mpmc_shm_try_recv(ch, &msg) == MPMC_SHM_OK);
         CHECK(msg.len == 9 && memcmp(msg.data, "reclaimed", 9) == 0);
@@ -609,7 +627,9 @@ static void test_live_replaced_new_generation(void) {
                                     sizeof(live_name)) == MPMC_SHM_OK);
   char lock_path[4200];
   char live_path[4200];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(lock_path, sizeof(lock_path), "%s/%s", dir, lock_name);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   (void)snprintf(live_path, sizeof(live_path), "%s/%s", dir, live_name);
   mpmc_shm_nonce gen1 = mpmc_shm_generation(ch1);
 
@@ -652,6 +672,7 @@ static void test_live_replaced_new_generation(void) {
   close(ready_pipe[1]);
   close(done_pipe[0]);
   mpmc_shm_nonce gen2;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&gen2, 0, sizeof(gen2));
   CHECK(read(ready_pipe[0], &gen2, sizeof(gen2)) == (ssize_t)sizeof(gen2));
   close(ready_pipe[0]);
@@ -715,6 +736,7 @@ static void test_excl_eexist_hook(void) {
     void *foreign = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(foreign != MAP_FAILED);
     if (foreign != MAP_FAILED) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       memcpy(foreign, "FOREIGN", 7);
       (void)munmap(foreign, 4096);
     }
@@ -883,6 +905,7 @@ int main(void) {
   test_allocation_rollback();
   test_abi_gate();
   if (failures != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm core failure(s)\n", failures);
     return 1;
   }

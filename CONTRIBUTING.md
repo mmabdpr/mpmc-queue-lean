@@ -68,6 +68,12 @@ bazel-bin/bench/large_compare/large_compare run \
 - `tools/quality.sh` runs in CI on Linux x86_64, Linux arm64, and macOS 15.
   `tools/quality/install_tools.sh` supports those hosts and installs the
   hash-locked Python requirements with `--require-hashes`.
+- `python3 tools/clang_tidy.py` self-tests the enabled Annex-K
+  `DeprecatedOrUnsafeBufferHandling` check (one probe must report it, one
+  line-local suppression must not), then fails when a tracked first-party
+  source or header has no compile action, explicit profile, header profile,
+  include path, or reasoned exclusion. A successful run prints the source and
+  header coverage counts.
 - CodeQL covers `c-cpp` (manual Bazel extraction over bindings, examples,
   consumers, and bench targets, including the manual `shm_fluent_bench` and
   `compare` targets), `csharp` (manual solution build), `python` (no build),

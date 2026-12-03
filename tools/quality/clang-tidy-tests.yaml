@@ -12,3 +12,8 @@ InheritParentConfig: true
 # one setup-time environment or private-directory access with a line-local
 # `NOLINTNEXTLINE(concurrency-mt-unsafe)` only when no worker thread or process
 # can perform that access concurrently.
+
+# `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling` also
+# stays enabled.  Its only replacement is a C11 Annex-K `_s` function, which
+# Linux and macOS do not provide, so a C11 call site is silenced with a
+# reasoned line-local NOLINT instead of a profile exclusion.

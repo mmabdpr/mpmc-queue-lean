@@ -10,6 +10,12 @@ benchmark, example, and installed-consumer sources use a child profile that
 inherits it unchanged, so they are held to the same checks.  The tool never
 writes a repository compile database and ignores generated/external
 translation units.
+
+The coverage audit does not trust the translation-unit count.  Every tracked
+first-party source must have a compile action or a reasoned exclusion, and
+every tracked header must either have an explicit header profile or be reached
+through the include graph of an analyzed unit.  Public installed headers are
+additionally required to be reachable from an explicit header profile.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +52,7 @@ CHILD_PREFIXES = (
     "tests/consumer/",
 )
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
+HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".inc"}
 # Repository-exact LSE config from `.bazelrc`.  On arm64 Linux the same
 # sources are also compiled with `-march=armv8.1-a+lse`, and those actions
 # must be analyzed so the LSE code paths (atomics and the runtime gate) are
@@ -54,6 +62,19 @@ CONFIG_DIAGNOSTICS = (
     "unknown check",
     "invalid configuration",
     "config-file",
+)
+ANALYZER_CHECK = "clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
+# Every header installed by tools/install.sh.  These are the headers a
+# downstream consumer can include directly, so each one must be covered by an
+# explicit header profile or by the include graph rooted at one.
+PUBLIC_HEADERS = (
+    "bindings/c/include/mpmc.h",
+    "bindings/c/include/mpmc/shm.h",
+    "bindings/c/include/mpmc/detail/atomics.h",
+    "bindings/c/include/mpmc/detail/impl.h",
+    "bindings/c/include/mpmc/detail/kernel.inc",
+    "bindings/cpp/include/mpmc/shm.hpp",
+    "bindings/cpp/include/mpmc/shm_fluent.hpp",
 )
 
 
@@ -196,12 +217,14 @@ EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     # Historical comparison against the external C++ reference queue.  It is
-    # not a Bazel target; bench/reference/ holds the analysis-only stub for
-    # that queue's public interface.  The stub is never part of a real build.
+    # not a Bazel target in the default build; bench/reference/ holds the
+    # analysis-only, un-linkable stub for that queue's public interface.  The
+    # analysis-only macro is defined here and only in the CodeQL target.
     (
         "bench/compare.cpp",
         (
             "-std=c++17",
+            "-DMPMC_REFERENCE_ANALYSIS_ONLY=1",
             "-Ibindings/c/include",
             "-Ibindings/cpp/include",
             "-Ibench/reference",
@@ -232,11 +255,10 @@ EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
-# Every tracked first-party C/C++ source is analyzed either through a Bazel
-# compile action, an explicit profile, or a documented exclusion.  The coverage
-# audit below fails when a source is in none of those sets, so a new exclusion
-# must be added deliberately and justified here.
-EXCLUDED: set[str] = set()
+# Tracked first-party C/C++ paths that are deliberately not analyzed.  Every
+# entry needs a non-empty reason; the coverage audit fails on an unreasoned or
+# stale entry.  Prefer an explicit profile over an exclusion.
+EXCLUDED: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
@@ -245,6 +267,7 @@ class TranslationUnit:
 
     source: str
     flags: tuple[str, ...]
+    headers: tuple[str, ...] = ()
 
 
 def config_for(source: str) -> Path:
@@ -368,10 +391,52 @@ def _compile_flags(
     return flags
 
 
+def _artifact_paths(data: dict[str, Any]) -> dict[int, str]:
+    """Return Bazel artifact ids mapped to repository-relative paths."""
+    fragments = {fragment["id"]: fragment for fragment in data.get("pathFragments", [])}
+    resolved: dict[int, str] = {}
+
+    def fragment_path(fragment_id: int) -> str:
+        if fragment_id not in resolved:
+            fragment = fragments[fragment_id]
+            parent = fragment.get("parentId")
+            prefix = f"{fragment_path(parent)}/" if parent is not None else ""
+            resolved[fragment_id] = prefix + fragment.get("label", "")
+        return resolved[fragment_id]
+
+    return {
+        artifact["id"]: fragment_path(artifact["pathFragmentId"])
+        for artifact in data.get("artifacts", [])
+        if "pathFragmentId" in artifact
+    }
+
+
+def _action_inputs(
+    data: dict[str, Any], action: dict[str, Any], artifacts: dict[int, str]
+) -> set[str]:
+    """Return every input path of one Bazel action."""
+    depsets = {depset["id"]: depset for depset in data.get("depSetOfFiles", [])}
+    seen: set[int] = set()
+    pending = list(action.get("inputDepSetIds", []))
+    artifact_ids: set[int] = set()
+    while pending:
+        depset_id = pending.pop()
+        if depset_id in seen:
+            continue
+        seen.add(depset_id)
+        depset = depsets.get(depset_id)
+        if depset is None:
+            continue
+        artifact_ids.update(depset.get("directArtifactIds", []))
+        pending.extend(depset.get("transitiveDepSetIds", []))
+    return {artifacts[item] for item in artifact_ids if item in artifacts}
+
+
 def _action_units(
     data: dict[str, Any], substitutions: dict[str, str]
 ) -> list[TranslationUnit]:
     """Return first-party translation units from one aquery JSON payload."""
+    artifacts = _artifact_paths(data)
     units: list[TranslationUnit] = []
     for action in data.get("actions", []):
         arguments = action.get("arguments")
@@ -386,7 +451,18 @@ def _action_units(
             if "__BAZEL_" in argument:
                 msg = f"clang-tidy: unresolved Bazel placeholder {argument}"
                 raise SystemExit(msg)
-        units.append(TranslationUnit(source, tuple(flags)))
+        # Bazel reports the header closure of the action, including headers
+        # reached through `_virtual_includes` paths.  Keep first-party source
+        # paths only; generated and external paths are not tracked headers.
+        headers = tuple(
+            sorted(
+                path.removeprefix("./")
+                for path in _action_inputs(data, action, artifacts)
+                if not path.startswith(("/", "bazel-out/", "external/"))
+                and Path(path).suffix in HEADER_SUFFIXES
+            )
+        )
+        units.append(TranslationUnit(source, tuple(flags), headers))
     return units
 
 
@@ -441,38 +517,166 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
             continue
         units[(source, profile)] = TranslationUnit(source, profile)
 
-    tracked_result = subprocess.run(
-        [  # noqa: S607 - git is resolved from PATH
-            "git",
-            "ls-files",
-            "-z",
-            "--",
-            "*.c",
-            "*.cpp",
-            "*.cc",
-            "*.cxx",
-        ],
+    return sorted(units.values(), key=lambda unit: (unit.source, unit.flags))
+
+
+def tracked_c_family(suffixes: set[str]) -> list[str]:
+    """Return every tracked C/C++ file with one of the given suffixes."""
+    patterns = [f"*{suffix}" for suffix in sorted(suffixes)]
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["git", "ls-files", "-z", "--", *patterns],  # noqa: S607
         cwd=ROOT,
         check=True,
         capture_output=True,
     )
-    tracked = [entry.decode() for entry in tracked_result.stdout.split(b"\0") if entry]
+    files = [entry.decode() for entry in result.stdout.split(b"\0") if entry]
     # Archive extraction on some hosts creates AppleDouble sidecars (`._name`)
     # that are not tracked source.  Ignore them in the coverage audit.
-    tracked = [source for source in tracked if not Path(source).name.startswith("._")]
-    covered = {unit.source for unit in units.values()}
-    missing = sorted(
-        source
-        for source in tracked
-        if source.startswith(PREFIXES)
-        and source not in covered
-        and source not in EXCLUDED
-    )
-    if missing:
-        msg = f"clang-tidy: unprofiled first-party sources: {missing}"
+    return [path for path in files if not Path(path).name.startswith("._")]
+
+
+INCLUDE_OPTIONS = ("-I", "-isystem", "-iquote", "-idirafter")
+INCLUDE_LINE = re.compile(r'^\s*#\s*include\s*(?:<([^>"]+)>|"([^"]+)")', re.MULTILINE)
+
+
+def _include_roots(flags: tuple[str, ...]) -> tuple[str, ...]:
+    """Return the repository-relative include search roots in one profile."""
+    roots: list[str] = []
+    index = 0
+    while index < len(flags):
+        argument = flags[index]
+        value: str | None = None
+        for option in INCLUDE_OPTIONS:
+            if argument == option:
+                value = flags[index + 1] if index + 1 < len(flags) else ""
+                index += 1
+                break
+            if argument.startswith(option):
+                value = argument[len(option) :]
+                break
+        if value and not value.startswith("/"):
+            roots.append(value)
+        index += 1
+    return tuple(dict.fromkeys(roots))
+
+
+def _includes(source: str) -> list[tuple[str, str]]:
+    """Return `(angle, quoted)` include spellings from one source file."""
+    try:
+        text = (ROOT / source).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return INCLUDE_LINE.findall(text)
+
+
+def _reachable_headers(
+    starts: set[str],
+    roots_by_source: dict[str, tuple[str, ...]],
+    known_headers: set[str],
+) -> set[str]:
+    """Return tracked headers reachable through the include graph.
+
+    A quoted include is resolved relative to the including file and then
+    against every search root of the unit that owns the include chain; an
+    angle include uses only the search roots.  Only repository-relative roots
+    can resolve a tracked header, so Bazel output roots are ignored.
+    """
+    pending = [(source, roots_by_source.get(source, ())) for source in sorted(starts)]
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    reached: set[str] = set()
+    while pending:
+        source, roots = pending.pop()
+        key = (source, roots)
+        if key in seen:
+            continue
+        seen.add(key)
+        for angle, quoted in _includes(source):
+            include = angle or quoted
+            candidates: list[str] = []
+            if quoted:
+                candidates.append(
+                    posixpath.normpath(
+                        posixpath.join(posixpath.dirname(source), include)
+                    )
+                )
+            candidates.extend(
+                posixpath.normpath(posixpath.join(root, include)) for root in roots
+            )
+            for candidate in candidates:
+                if candidate in known_headers:
+                    reached.add(candidate)
+                    pending.append((candidate, roots))
+                    break
+    return reached
+
+
+def coverage_audit(units: list[TranslationUnit]) -> str:
+    """Fail on an unprofiled source or header; return the coverage summary.
+
+    Sources and headers are audited separately.  A source needs a Bazel compile
+    action, an explicit profile, or a reasoned exclusion.  A header needs an
+    explicit header profile, a reasoned exclusion, or membership in the include
+    graph of an analyzed unit.  Public installed headers are additionally
+    required to be reached from an explicit header profile, so they are never
+    covered only by a test translation unit that happens to include them.
+    """
+    sources = set(tracked_c_family(SOURCE_SUFFIXES))
+    headers = set(tracked_c_family(HEADER_SUFFIXES))
+    for path, reason in EXCLUDED.items():
+        if not reason.strip():
+            msg = f"clang-tidy: exclusion {path} has no reason"
+            raise SystemExit(msg)
+        if path not in sources and path not in headers:
+            msg = f"clang-tidy: exclusion {path} is not a tracked C/C++ file"
+            raise SystemExit(msg)
+
+    analyzed_sources = {unit.source for unit in units}
+    covered_sources = sources & analyzed_sources
+    missing_sources = sorted(sources - covered_sources - set(EXCLUDED))
+    if missing_sources:
+        msg = f"clang-tidy: unprofiled first-party sources: {missing_sources}"
         raise SystemExit(msg)
 
-    return sorted(units.values(), key=lambda unit: (unit.source, unit.flags))
+    roots_by_source: dict[str, tuple[str, ...]] = {}
+    for unit in units:
+        previous = roots_by_source.get(unit.source, ())
+        roots_by_source[unit.source] = tuple(
+            dict.fromkeys((*previous, *_include_roots(unit.flags)))
+        )
+    reached = _reachable_headers(analyzed_sources, roots_by_source, headers)
+    input_headers = {header for unit in units for header in unit.headers}
+    header_profiles = {
+        unit.source
+        for unit in units
+        if Path(unit.source).suffix in HEADER_SUFFIXES and unit.source in headers
+    }
+    covered_headers = headers & (analyzed_sources | reached | input_headers)
+    missing_headers = sorted(headers - covered_headers - set(EXCLUDED))
+    if missing_headers:
+        msg = f"clang-tidy: unprofiled first-party headers: {missing_headers}"
+        raise SystemExit(msg)
+
+    public_reached = header_profiles | _reachable_headers(
+        header_profiles, roots_by_source, headers
+    )
+    missing_public = [
+        header for header in PUBLIC_HEADERS if header not in public_reached
+    ]
+    if missing_public:
+        msg = (
+            "clang-tidy: public headers not covered by an explicit header "
+            f"profile or its include graph: {missing_public}"
+        )
+        raise SystemExit(msg)
+
+    excluded_sources = sorted(path for path in EXCLUDED if path in sources)
+    excluded_headers = sorted(path for path in EXCLUDED if path in headers)
+    return (
+        f"coverage: sources {len(covered_sources)}/{len(sources)} covered, "
+        f"{len(excluded_sources)} excluded; headers {len(covered_headers)}/"
+        f"{len(headers)} covered, {len(excluded_headers)} excluded "
+        f"({len(PUBLIC_HEADERS)} public, header-profile rooted)"
+    )
 
 
 FIRST_PARTY_PREFIXES = ("bindings/", "examples/", "bench/", "verification/", "tests/")
@@ -647,6 +851,76 @@ def run_tidy(
     return unit, returncode, output
 
 
+# The self-test deliberately declares the checked function itself, without a
+# libc header.  Apple SDK and glibc `_FORTIFY_SOURCE` builds rewrite the real
+# `memcpy` name into a macro or builtin, so a libc-based fixture would not
+# exercise the check on every host.
+SELFTEST_HEADER = (
+    "#include <stddef.h>\n\n"
+    "void *memcpy(void *destination, const void *source, size_t count);\n\n"
+)
+SELFTEST_CALL = (
+    "  (void)memcpy(destination, source, count);"
+    " // NOLINT(misc-include-cleaner): fixture\n"
+)
+SELFTEST_UNSAFE = (
+    SELFTEST_HEADER
+    + "void analyzer_probe(void *destination, const void *source, size_t count) {\n"
+    + SELFTEST_CALL
+    + "}\n"
+)
+SELFTEST_SUPPRESSED = (
+    SELFTEST_HEADER
+    + "void analyzer_probe(void *destination, const void *source, size_t count) {\n"
+    + "  // NOLINTNEXTLINE("
+    + ANALYZER_CHECK
+    + "): self-test of the line-local Annex-K exemption\n"
+    + SELFTEST_CALL
+    + "}\n"
+)
+
+
+def run_selftest(tidy: str) -> None:
+    """Prove the Annex-K check is active and a line-local NOLINT is honored."""
+    with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-selftest-") as tmp:
+        directory = Path(tmp)
+        cases = (
+            ("unsafe.c", SELFTEST_UNSAFE, True),
+            ("suppressed.c", SELFTEST_SUPPRESSED, False),
+        )
+        for name, contents, expect_finding in cases:
+            source = directory / name
+            source.write_text(contents, encoding="utf-8")
+            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                [
+                    tidy,
+                    f"--config-file={ROOT_CONFIG}",
+                    "--quiet",
+                    str(source),
+                    "--",
+                    "-std=c11",
+                ],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            output = result.stdout + result.stderr
+            reported = ANALYZER_CHECK in output
+            if expect_finding and not (reported and result.returncode != 0):
+                msg = (
+                    "clang-tidy: self-test did not report the active "
+                    f"{ANALYZER_CHECK} check:\n{output}"
+                )
+                raise SystemExit(msg)
+            if not expect_finding and (reported or result.returncode != 0):
+                msg = (
+                    "clang-tidy: self-test line-local suppression failed for "
+                    f"{ANALYZER_CHECK}:\n{output}"
+                )
+                raise SystemExit(msg)
+
+
 def main() -> int:
     """Validate the profiles, analyze every translation unit, and report failures."""
     parser = argparse.ArgumentParser()
@@ -667,11 +941,15 @@ def main() -> int:
         verify_config(args.tidy, config)
         print(f"clang-tidy: configuration {relative(config)} is valid")
 
+    run_selftest(args.tidy)
+    print(f"clang-tidy: self-test: {ANALYZER_CHECK} is active and suppressed")
+
     execution_root = Path(run_bazel(["info", "execution_root"]).strip())
     units = compile_actions(execution_root)
     if not units:
         print("clang-tidy: no first-party C/C++ compile actions found", file=sys.stderr)
         return 1
+    coverage = coverage_audit(units)
 
     line_filter = first_party_line_filter()
     failures: list[tuple[TranslationUnit, str]] = []
@@ -696,6 +974,7 @@ def main() -> int:
         )
         return 1
 
+    print(f"clang-tidy: {coverage}")
     print(f"clang-tidy: {len(units)} translation units passed")
     return 0
 

@@ -49,6 +49,7 @@
 int main(void) {
   mpmc_queue *queue = mpmc_create(CAPACITY);
   if (queue == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "01_job_queue: mpmc_create(%" PRIu64
                   ") failed (invalid capacity or out of memory)\n",
@@ -59,10 +60,12 @@ int main(void) {
   /* Fill exactly to capacity. */
   for (uint64_t i = 0; i < CAPACITY; ++i) {
     if (!mpmc_push(queue, i)) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       FAIL("push failed before capacity %" PRIu64 " was reached", CAPACITY);
     }
   }
   if (mpmc_push(queue, CAPACITY)) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     FAIL("push into a full queue succeeded");
   }
 
@@ -70,9 +73,11 @@ int main(void) {
   for (uint64_t i = 0; i < CAPACITY; ++i) {
     uint64_t value = UINT64_MAX;
     if (!mpmc_pop(queue, &value)) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       FAIL("pop failed at index %" PRIu64, i);
     }
     if (value != i) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       FAIL("FIFO mismatch: expected %" PRIu64 ", got %" PRIu64, i, value);
     }
   }
@@ -81,9 +86,11 @@ int main(void) {
   {
     uint64_t value = UINT64_MAX;
     if (mpmc_pop(queue, &value)) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       FAIL("pop from an empty queue succeeded");
     }
     if (value != UINT64_MAX) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
       FAIL("failed pop modified the output value");
     }
   }
@@ -94,15 +101,18 @@ int main(void) {
     const uint64_t base = (uint64_t)round * CAPACITY;
     for (uint64_t i = 0; i < CAPACITY; ++i) {
       if (!mpmc_push(queue, base + i)) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         FAIL("round %u: push failed at index %" PRIu64, round, i);
       }
     }
     for (uint64_t i = 0; i < CAPACITY; ++i) {
       uint64_t value = UINT64_MAX;
       if (!mpmc_pop(queue, &value)) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         FAIL("round %u: pop failed at index %" PRIu64, round, i);
       }
       if (value != base + i) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
         FAIL("round %u: expected %" PRIu64 ", got %" PRIu64, round, base + i,
              value);
       }

@@ -107,14 +107,24 @@ header-only implementation carry `-mcx16`; arm64 hosts do not receive the flag.
 The five `verification/cbmc` harnesses are explicit root-profile translation
 units parsed with the same include roots and `MPMC_SHM_TESTING`/`MPMC_CBMC`
 defines as `tools/verify_cbmc.sh`; `__CPROVER__` and a no-op
-`__CPROVER_assume` macro are supplied to the parser. `bench/compare.cpp` is an
-explicit child-profile translation unit parsed against the analysis-only
-reference stub in `bench/reference/`, which supplies only the external
-reference queue's interface and is never part of the benchmark's real build or
-documented compile line. The manual `//bench:compare` library exists only so
-the CodeQL extraction build compiles the source against that stub; it is not a
-runnable comparison. The coverage audit fails when a tracked first-party C/C++
-source is not analyzed.
+`__CPROVER_assume` macro are supplied to the parser. `bench/compare.cpp` is
+analyzed against the analysis-only, un-linkable reference stub in
+`bench/reference/`. That stub refuses to compile unless
+`MPMC_REFERENCE_ANALYSIS_ONLY` is defined; only the clang-tidy profile and the
+manual `//bench:compare` library define it. The library exists only so the
+CodeQL extraction build compiles the source against the stub; it is not a
+runnable comparison. A real comparison requires the pinned external
+`mpmc-queue` checkout and its include directory, as documented in
+`bench/compare.cpp`.
+
+The coverage audit enumerates every tracked first-party C/C++ source and every
+tracked header. A source must have a Bazel compile action, an explicit profile,
+or a reasoned exclusion. A header must have an explicit header profile, a
+reasoned exclusion, or membership in the include closure of an analyzed unit,
+using both the textual include graph and the header inputs Bazel reports for
+each action. The installed public headers must additionally be reached from an
+explicit header profile, so a test translation unit cannot be their only
+coverage. Every successful run prints the source and header coverage counts.
 Test, benchmark, example, and installed-consumer translation units use
 `tools/quality/clang-tidy-tests.yaml`, which sets `InheritParentConfig: true`
 and adds no check disables, so the child profile is the root profile.
@@ -131,9 +141,15 @@ every gap is annotated at its first-party use site with a reasoned NOLINT
 rather than by disabling the check. The macOS lane therefore runs the same
 profile as the Linux lanes.
 
-The production root profile's only named check exclusion is
-`clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`: C11
-Annex-K `_s` variants do not exist on Linux or macOS.
+The production root profile enables
+`clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling` with the
+rest of the `clang-analyzer-*` family. Its only suggested replacement is a C11
+Annex-K `_s` function, which does not exist on Linux or macOS, so each C11 call
+site carries a line-local
+`NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling)`
+exemption with that reason. The tool's self-test compiles one probe that must
+report the check and one line-local suppression that must not, so the check
+cannot silently disappear.
 
 `bugprone-easily-swappable-parameters` is enabled. LLVM 18's only options for
 the check are parameter-name and parameter-type filters; there is no
@@ -331,9 +347,10 @@ harnesses, the historical comparison, and those public headers. The CBMC
 harnesses use CBMC's nondeterministic input model, so their
 uninitialized-input reads carry line-local NOLINTs and
 `tools/verify_cbmc.sh` remains the semantic gate. The historical
-`bench/compare.cpp` is analyzed through the clearly marked analysis-only stub
-in `bench/reference/`, which is not part of the benchmark build or its
-documented compile line. The C/C++ build matrix
+`bench/compare.cpp` is analyzed through the clearly marked, un-linkable
+analysis-only stub in `bench/reference/`, which refuses to compile without the
+analysis-only macro and is not part of the benchmark build or its documented
+compile line. The C/C++ build matrix
 in `ci.yml` passes `--define=mpmc_strict_warnings=1`, so repository builds
 treat the selected warnings as errors without exporting `-Werror` to downstream
 Bazel consumers.
@@ -351,8 +368,9 @@ The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
 `//examples/c/...`, `//examples/cpp/...`, `//tests/consumer/...`, and
 `//bench/...`, plus the two `manual` targets that the wildcard omits:
 `//bench:shm_fluent_bench` and `//bench:compare`. `//bench:compare` is a
-library target, not a binary: it compiles `bench/compare.cpp` against the
-analysis-only reference stub so CodeQL sees the file without producing a
+library target, not a binary: it defines `MPMC_REFERENCE_ANALYSIS_ONLY` and
+compiles `bench/compare.cpp` against the un-linkable analysis-only stub so
+CodeQL sees the file without producing a
 runnable program that could be mistaken for comparison evidence. The C/C++
 cell then runs `tools/check_codeql_alerts.py --inventory`, which queries the
 same build graph and fails when a tracked first-party C/C++ file is neither
