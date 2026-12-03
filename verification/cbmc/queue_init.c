@@ -32,7 +32,7 @@ int main(void) {
   size_t bytes = MPMC_HEADER_BYTES + CAPACITY * MPMC_SLOT_BYTES;
   mpmc_queue *q = (mpmc_queue *)malloc(bytes);
   __CPROVER_assume(q != NULL);
-  __CPROVER_assume(((uintptr_t)q & 127u) == 0);
+  __CPROVER_assume(((uintptr_t)q & 127U) == 0);
   memset(q, 0xA5, bytes);
   int initialized = mpmc_init_in_place(q, CAPACITY, 100);
   assert(initialized);
@@ -48,7 +48,7 @@ int main(void) {
   assert(q->write_index == 0);
   assert(q->read_index == 0);
   for (uint64_t j = 0; j < CAPACITY; ++j) {
-    assert(mpmc_slots(q)[j].value.marker == (j << 1));
+    assert(mpmc_slots(q)[j].value.marker == (j << 1U));
     assert(mpmc_slots(q)[j].value.payload == 0);
   }
   free(q);

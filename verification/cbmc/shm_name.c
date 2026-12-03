@@ -37,6 +37,7 @@ int main(void) {
   }
 
   uint64_t len = 0;
+  // NOLINTNEXTLINE(clang-analyzer-core.UndefinedBinaryOperatorResult): CBMC.
   while (len <= MPMC_SHM_NAME_MAX && name[len] != '\0') {
     assert(name[len] != '/');
     ++len;

@@ -59,7 +59,7 @@ lane or a matching host.
 | CMake | gersemi | Safe formatting check for the tracked consumer project |
 | JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
-| C/C++ analysis | clang-tidy | Production root profile including explicit public-header TUs; test/benchmark/example/consumer child profile inherits it; Linux and macOS lanes |
+| C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; Linux and macOS lanes |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
@@ -94,6 +94,14 @@ C++17 header, plus `bindings/cpp/include/mpmc/shm.hpp` and
 `bindings/cpp/include/mpmc/shm_fluent.hpp` as C++ header units. On x86-64
 (`x86_64`/`amd64`) those profiles and the installed consumers that include the
 header-only implementation carry `-mcx16`; arm64 hosts do not receive the flag.
+The five `verification/cbmc` harnesses are explicit root-profile translation
+units parsed with the same include roots and `MPMC_SHM_TESTING`/`MPMC_CBMC`
+defines as `tools/verify_cbmc.sh`; `__CPROVER__` and a no-op
+`__CPROVER_assume` macro are supplied to the parser. `bench/compare.cpp` is an
+explicit child-profile translation unit parsed against the analysis-only
+reference stub in `bench/reference/`, which supplies only the external
+reference queue's interface and is never part of a build. The coverage audit
+fails when a tracked first-party C/C++ source is not analyzed.
 Test, benchmark, example, and installed-consumer translation units use
 `tools/quality/clang-tidy-tests.yaml`, which sets `InheritParentConfig: true`
 and adds no check disables, so the child profile is the root profile.
@@ -247,9 +255,10 @@ are analyzed with the native SDK.
 
 Compiler and architecture branches remain covered by the existing C/C++
 matrix; clang-tidy does not prove concurrency or memory-ordering properties.
-clang-tidy analyzes only the default Bazel configuration: it does not build
-`-c opt`/`NDEBUG`, the strict-warning define, or sanitizer configurations, so
-those preprocessor paths are not checked. The root and child configs are
+clang-tidy analyzes the Bazel `-c opt` configuration, so production `NDEBUG`
+and optimized preprocessor paths are checked. The strict-warning and sanitizer
+configurations remain covered by their own build jobs, not by clang-tidy. The
+root and child configs are
 validated with the selected clang-tidy binary in CI; the profile is pinned to
 LLVM/clang-tidy 18, and a pin bump may introduce new checks that need review.
 `bindings/c` and `bindings/cpp` are header-only at the public surface:
@@ -260,11 +269,14 @@ and again as a C++17 header; `shm.hpp` is parsed as C++17 and `shm_fluent.hpp`
 as C++20. The header-only profiles and the installed consumers that include
 them pass `-mcx16` on x86-64 and omit it on arm64. The script covers Bazel
 compile actions plus explicit profiles for the installed consumers, the
-standalone comparison benchmarks, the architecture-gated C test, and those
-public headers. CBMC
-harnesses are checked by `tools/verify_cbmc.sh`, not clang-tidy, because they use CBMC's
-nondeterministic input model. The historical `bench/compare.cpp` requires an
-external reference checkout and is explicitly excluded. The C/C++ build matrix
+standalone comparison benchmarks, the architecture-gated C test, the five CBMC
+harnesses, the historical comparison, and those public headers. The CBMC
+harnesses use CBMC's nondeterministic input model, so their
+uninitialized-input reads carry line-local NOLINTs and
+`tools/verify_cbmc.sh` remains the semantic gate. The historical
+`bench/compare.cpp` is analyzed through the clearly marked analysis-only stub
+in `bench/reference/`, which is not part of the benchmark build or its
+documented compile line. The C/C++ build matrix
 in `ci.yml` passes `--define=mpmc_strict_warnings=1`, so repository builds
 treat the selected warnings as errors without exporting `-Werror` to downstream
 Bazel consumers.
@@ -319,9 +331,9 @@ These checks are deliberately not quality gates:
 - Commit-message linting.
 - Online external-link checking; Lychee runs offline against tracked Markdown
   and checks only local anchor fragments.
-- clang-tidy over non-default Bazel configurations (`-c opt`/`NDEBUG`,
-  strict-warning, and sanitizer builds); the macOS lane covers `__APPLE__`
-  branches in the default configuration, not those other configurations.
+- clang-tidy over the strict-warning and sanitizer configurations. The
+  production `-c opt`/`NDEBUG` configuration is analyzed; the macOS lane
+  covers `__APPLE__` branches in that configuration.
 - The `mpmcConfig.cmake` and `mpmcConfigVersion.cmake` templates are shell
   heredocs in `tools/install.sh`, not tracked CMake files. Running gersemi over
   the raw heredocs would require changing the installer to the formatter's
@@ -356,6 +368,9 @@ channel, ABI, or proof.
   `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`, and
   `misc-const-correctness`. The directives live outside the digested text, so
   the kernel digest and shm ABI hash are unchanged.
+- `verification/cbmc` harnesses leave their proof inputs uninitialized by
+  design, so the analyzer's uninitialized-value findings on those reads carry
+  line-local `NOLINT`s. `tools/verify_cbmc.sh` remains their semantic gate.
 - C# keeps only the `NoWarn` entries that the recommended SDK profile cannot
   satisfy without changing the public API or a test fixture.
 

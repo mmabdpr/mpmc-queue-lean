@@ -13,17 +13,18 @@
 int main(void) {
   mpmc_shm_test_layout witness;
   assert(mpmc_shm_test_compute_layout(2, 1, &witness) == MPMC_SHM_OK);
-  assert(witness.slot_stride == 128u);
-  assert(witness.data_off == 65536u);
-  assert(witness.dataq_off == 67840u);
-  assert(witness.freeq_off == 70528u);
-  assert(witness.total_bytes == 71168u);
+  assert(witness.slot_stride == 128U);
+  assert(witness.data_off == 65536U);
+  assert(witness.dataq_off == 67840U);
+  assert(witness.freeq_off == 70528U);
+  assert(witness.total_bytes == 71168U);
   assert(mpmc_shm_test_compute_layout(3, 1, &witness) ==
          MPMC_SHM_INVALID_CONFIG);
 
   uint64_t slots;
   uint64_t slot_size;
   mpmc_shm_test_layout out;
+  // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): CBMC input model.
   mpmc_shm_status status = mpmc_shm_test_compute_layout(slots, slot_size, &out);
   if (status != MPMC_SHM_OK) {
     assert(status == MPMC_SHM_INVALID_CONFIG);
@@ -36,24 +37,24 @@ int main(void) {
   assert(out.slots == slots);
   assert(out.slot_size == slot_size);
   assert(out.slot_stride >= slot_size);
-  assert(out.slot_stride % 128u == 0);
-  assert(out.slot_stride == ((slot_size + 127u) / 128u) * 128u);
-  assert(out.data_off == 65536u);
-  assert(out.data_off % 128u == 0);
+  assert(out.slot_stride % 128U == 0);
+  assert(out.slot_stride == ((slot_size + 127U) / 128U) * 128U);
+  assert(out.data_off == 65536U);
+  assert(out.data_off % 128U == 0);
   assert(out.dataq_off > out.data_off);
-  assert(out.dataq_off % 128u == 0);
-  assert(out.data_off + slots * out.slot_stride + 2048u <= out.dataq_off);
+  assert(out.dataq_off % 128U == 0);
+  assert(out.data_off + slots * out.slot_stride + 2048U <= out.dataq_off);
   assert(out.dataq_off ==
-         ((out.data_off + slots * out.slot_stride + 127u) / 128u) * 128u +
-             2048u);
+         ((out.data_off + slots * out.slot_stride + 127U) / 128U) * 128U +
+             2048U);
   assert(out.dataq_bytes ==
          (uint64_t)MPMC_HEADER_BYTES + slots * (uint64_t)MPMC_SLOT_BYTES);
   assert(out.freeq_bytes == out.dataq_bytes);
   assert(out.freeq_off > out.dataq_off + out.dataq_bytes);
-  assert(out.freeq_off % 128u == 0);
-  assert(out.dataq_off + out.dataq_bytes + 2048u <= out.freeq_off);
+  assert(out.freeq_off % 128U == 0);
+  assert(out.dataq_off + out.dataq_bytes + 2048U <= out.freeq_off);
   assert(out.freeq_off ==
-         ((out.dataq_off + out.dataq_bytes + 127u) / 128u) * 128u + 2048u);
+         ((out.dataq_off + out.dataq_bytes + 127U) / 128U) * 128U + 2048U);
   assert(out.total_bytes == out.freeq_off + out.freeq_bytes);
   assert(out.dataq_off + out.dataq_bytes <= out.freeq_off);
   assert(out.freeq_off + out.freeq_bytes <= out.total_bytes);

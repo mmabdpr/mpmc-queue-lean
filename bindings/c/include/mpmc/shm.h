@@ -78,7 +78,7 @@ extern "C" {
 
 /* Public names are 1..MPMC_SHM_NAME_MAX bytes, without '/' or NUL, and are
  * not exactly '.' or '..'. */
-#define MPMC_SHM_NAME_MAX 200u
+#define MPMC_SHM_NAME_MAX 200U
 
 /* Capacity is a power of two in [2, 2^24].  Slot size is in [1, 1 GiB]. */
 #define MPMC_SHM_MAX_SLOTS (UINT64_C(1) << 24U)

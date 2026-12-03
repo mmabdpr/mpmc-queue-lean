@@ -33,8 +33,8 @@ int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 #define CAPACITY 2
 
 int main(void) {
-  const uint64_t v0 = 0x1111111111111111u;
-  const uint64_t v1 = 0x2222222222222222u;
+  const uint64_t v0 = 0x1111111111111111U;
+  const uint64_t v1 = 0x2222222222222222U;
   uint64_t out = 0;
   uint64_t seq = 0;
   static _Alignas(128) unsigned char

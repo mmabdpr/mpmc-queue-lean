@@ -43,7 +43,7 @@
 
 #if defined(__x86_64__)
 #define MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B 1
-#define MPMC_ATOMIC_BACKEND_ID 1u
+#define MPMC_ATOMIC_BACKEND_ID 1U
 #define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 1U)
 #elif defined(__aarch64__)
 #if defined(__GNUC__) && !defined(__clang__)
@@ -52,25 +52,25 @@
 #endif
 #if defined(__ARM_FEATURE_ATOMICS)
 #define MPMC_ATOMIC_BACKEND_ARM64_LSE 1
-#define MPMC_ATOMIC_BACKEND_ID 2u
+#define MPMC_ATOMIC_BACKEND_ID 2U
 #define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 2U)
 #else
 #define MPMC_ATOMIC_BACKEND_ARM64_BASELINE 1
-#define MPMC_ATOMIC_BACKEND_ID 3u
+#define MPMC_ATOMIC_BACKEND_ID 3U
 #define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 3U)
 #endif
 #else
 #error "MPMC shared-memory atomics are implemented only for x86-64 and arm64"
 #endif
 #else
-#define MPMC_ATOMIC_BACKEND_ID 0u
+#define MPMC_ATOMIC_BACKEND_ID 0U
 #define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 0U)
 #endif /* MPMC_SHM_ATOMICS */
 
 #if defined(__x86_64__)
 #include <cpuid.h>
 #ifndef bit_CMPXCHG16B
-#define bit_CMPXCHG16B (1u << 13)
+#define bit_CMPXCHG16B (1U << 13)
 #endif
 #endif
 

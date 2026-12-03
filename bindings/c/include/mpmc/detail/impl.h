@@ -44,8 +44,8 @@
 
 #define MPMC_MAGIC UINT64_C(0x4d504d434c45414e) /* "MPMCLEAN" */
 /* Layout/ABI version, independent of the release version. */
-#define MPMC_VERSION 1u
-#define MPMC_ABI_TAG 1u
+#define MPMC_VERSION 1U
+#define MPMC_ABI_TAG 1U
 #define MPMC_HEADER_BYTES 384U
 #define MPMC_SLOT_BYTES 128U
 

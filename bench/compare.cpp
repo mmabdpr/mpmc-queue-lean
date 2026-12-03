@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -53,6 +54,16 @@ inline void spin_pause() {
 #elif defined(__x86_64__)
   asm volatile("pause" ::: "memory");
 #endif
+}
+
+int parse_int(const char *text) {
+  char *end = nullptr;
+  const long value = std::strtol(text, &end, 10);
+  if (end == text || *end != '\0' || value < INT_MIN || value > INT_MAX) {
+    (void)std::fprintf(stderr, "invalid integer argument: %s\n", text);
+    std::_Exit(1);
+  }
+  return static_cast<int>(value);
 }
 
 struct ours {
@@ -75,8 +86,8 @@ double run_once(int producers, int consumers, u64 per_producer) {
   if (producers <= 0 || consumers <= 0 ||
       per_producer > UINT64_MAX / static_cast<u64>(producers) ||
       producers > INT_MAX - consumers) {
-    std::fprintf(stderr, "invalid topology or work size\n");
-    std::exit(1);
+    (void)std::fprintf(stderr, "invalid topology or work size\n");
+    std::_Exit(1);
   }
   Q q(4096);
   const u64 total = per_producer * static_cast<u64>(producers);
@@ -91,12 +102,14 @@ double run_once(int producers, int consumers, u64 per_producer) {
   for (int p = 0; p < producers; ++p) {
     threads.emplace_back([&, p] {
       ready.fetch_add(1, std::memory_order_release);
-      while (!start.load(std::memory_order_acquire))
+      while (!start.load(std::memory_order_acquire)) {
         spin_pause();
+      }
       for (u64 i = 0; i < per_producer; ++i) {
         const u64 value = static_cast<u64>(p) * per_producer + i;
-        while (!q.push(value))
+        while (!q.push(value)) {
           spin_pause();
+        }
       }
     });
   }
@@ -104,24 +117,28 @@ double run_once(int producers, int consumers, u64 per_producer) {
     const u64 count = per_consumer + (c < static_cast<int>(remainder) ? 1 : 0);
     threads.emplace_back([&, count] {
       ready.fetch_add(1, std::memory_order_release);
-      while (!start.load(std::memory_order_acquire))
+      while (!start.load(std::memory_order_acquire)) {
         spin_pause();
+      }
       u64 value = 0;
       for (u64 i = 0; i < count; ++i) {
-        while (!q.pop(value))
+        while (!q.pop(value)) {
           spin_pause();
+        }
       }
     });
   }
 
-  while (ready.load(std::memory_order_acquire) !=
-         static_cast<u64>(producers + consumers)) {
+  const u64 expected =
+      static_cast<u64>(producers) + static_cast<u64>(consumers);
+  while (ready.load(std::memory_order_acquire) != expected) {
     spin_pause();
   }
   const auto begin = clock_type::now();
   start.store(true, std::memory_order_release);
-  for (auto &t : threads)
+  for (auto &t : threads) {
     t.join();
+  }
   const auto end = clock_type::now();
   const double seconds = std::chrono::duration<double>(end - begin).count();
   return static_cast<double>(total) / seconds / 1e6;
@@ -139,7 +156,7 @@ void compare_pair(int producers, int consumers, u64 per_producer, int rounds,
     // both sides roughly equally.
     double a = 0.0;
     double b = 0.0;
-    if ((r & 1) == 0) {
+    if (r % 2 == 0) {
       a = run_once<A>(producers, consumers, per_producer);
       b = run_once<B>(producers, consumers, per_producer);
     } else {
@@ -166,14 +183,14 @@ void compare_pair(int producers, int consumers, u64 per_producer, int rounds,
 
 } // namespace
 
-int main(int argc, char **argv) {
-  const int rounds = argc > 1 ? std::atoi(argv[1]) : 5;
+int main(int argc, char **argv) try {
+  const int rounds = argc > 1 ? parse_int(argv[1]) : 5;
   const u64 per = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 2000000;
-  const int only_p = argc > 3 ? std::atoi(argv[3]) : 0;
-  const int only_c = argc > 4 ? std::atoi(argv[4]) : 0;
-  const bool print_rounds = argc > 5 && std::atoi(argv[5]) != 0;
+  const int only_p = argc > 3 ? parse_int(argv[3]) : 0;
+  const int only_c = argc > 4 ? parse_int(argv[4]) : 0;
+  const bool print_rounds = argc > 5 && parse_int(argv[5]) != 0;
   if (rounds <= 0 || per == 0) {
-    std::fprintf(stderr, "rounds and work must be positive\n");
+    (void)std::fprintf(stderr, "rounds and work must be positive\n");
     return 1;
   }
   std::printf("rounds=%d per_producer=%llu\n", rounds,
@@ -197,4 +214,11 @@ int main(int argc, char **argv) {
     std::printf("%dP/%dC  ours %7.1f M/s   reference %7.1f M/s   ratio %.2f\n",
                 p, c, a, b, a / b);
   }
+  return 0;
+} catch (const std::exception &e) {
+  (void)std::fprintf(stderr, "compare: uncaught exception: %s\n", e.what());
+  return 1;
+} catch (...) {
+  (void)std::fprintf(stderr, "compare: uncaught unknown exception\n");
+  return 1;
 }

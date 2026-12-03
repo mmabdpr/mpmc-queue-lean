@@ -2,7 +2,13 @@
 #include <assert.h>
 
 int main(void) {
+  /*
+   * CBMC models an uninitialized local as a nondeterministic input, so this
+   * harness explores every capacity.  The analyzer necessarily reports the
+   * first read as uninitialized; that is the intended CBMC input model.
+   */
   uint64_t cap;
+  // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): CBMC input model.
   size_t bytes = mpmc_queue_bytes(cap);
   if (cap < 2 || cap > MPMC_MAX_CAPACITY || (cap & (cap - 1)) != 0) {
     assert(bytes == 0);

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run clang-tidy on every first-party Bazel C/C++ compile action.
 
-Bazel's own action arguments are used, so target-local defines, include paths,
-language standards, and architecture flags match the real build.  Production
-sources use the strict root `.clang-tidy`; test, benchmark, example, and
-installed-consumer sources use a child profile that inherits it unchanged, so
-they are held to the same checks.  The tool never writes a repository compile
-database and ignores generated/external translation units.
+Bazel's `-c opt` action arguments are used, so target-local defines, include
+paths, language standards, and architecture flags match the production
+(NDEBUG) build.  Production sources use the strict root `.clang-tidy`; test,
+benchmark, example, and installed-consumer sources use a child profile that
+inherits it unchanged, so they are held to the same checks.  The tool never
+writes a repository compile database and ignores generated/external
+translation units.
 """
 
 from __future__ import annotations
@@ -71,6 +72,61 @@ EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "-std=c11",
             "-DMPMC_TEST_LSE_UNAVAILABLE=1",
             "-Ibindings/c/include",
+        ),
+    ),
+    # Source-level CBMC harnesses are not Bazel targets.  They are parsed with
+    # the include roots and defines used by tools/verify_cbmc.sh.  The harness
+    # inputs are intentionally nondeterministic, so the only suppressions in
+    # these files are line-local NOLINTs for CBMC's uninitialized-input model.
+    (
+        "verification/cbmc/queue_bytes.c",
+        (
+            "-std=c11",
+            "-Ibindings/c/include",
+            "-Ibindings/c/src",
+        ),
+    ),
+    (
+        "verification/cbmc/shm_layout.c",
+        (
+            "-std=c11",
+            "-Ibindings/c/include",
+            "-Ibindings/c/src",
+            "-Ibindings/c/test_support",
+            "-DMPMC_SHM_TESTING=1",
+        ),
+    ),
+    (
+        "verification/cbmc/shm_name.c",
+        (
+            "-std=c11",
+            "-Ibindings/c/include",
+            "-Ibindings/c/src",
+            "-Ibindings/c/test_support",
+            "-DMPMC_SHM_TESTING=1",
+        ),
+    ),
+    (
+        "verification/cbmc/queue_init.c",
+        (
+            "-std=c11",
+            "-Ibindings/c/include",
+            "-Ibindings/c/src",
+            "-DMPMC_CBMC=1",
+            # CBMC predefines __CPROVER__; atomics.h rejects MPMC_CBMC
+            # without it.  The assume hook is a no-op for the parser.
+            "-D__CPROVER__=1",
+            "-D__CPROVER_assume(x)=((void)(x))",
+        ),
+    ),
+    (
+        "verification/cbmc/kernel_fifo.c",
+        (
+            "-std=c11",
+            "-Ibindings/c/include",
+            "-Ibindings/c/src",
+            "-DMPMC_CBMC=1",
+            "-D__CPROVER__=1",
         ),
     ),
     # The public C header is also a standalone header-only TU: every installed
@@ -145,6 +201,18 @@ EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "-Ibench/shm",
         ),
     ),
+    # Historical comparison against the external C++ reference queue.  It is
+    # not a Bazel target; bench/reference/ holds the analysis-only stub for
+    # that queue's public interface.  The stub is never part of a real build.
+    (
+        "bench/compare.cpp",
+        (
+            "-std=c++17",
+            "-Ibindings/c/include",
+            "-Ibindings/cpp/include",
+            "-Ibench/reference",
+        ),
+    ),
     # Installed consumers include the header-only public C and C++ surfaces, so
     # they need the CX16 target on x86-64.  The FFI consumer declares its own
     # ABI and includes no mpmc header.
@@ -170,18 +238,11 @@ EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
-# CBMC harnesses deliberately use nondeterministic/uninitialized inputs and
-# CBMC builtins.  Their gate is tools/verify_cbmc.sh, which models those
-# semantics; clang-tidy cannot.  This historical comparison file includes a
-# sibling repository's header and is documented as a manual, external build.
-EXCLUDED = {
-    "bench/compare.cpp": "requires an external reference checkout",
-    "verification/cbmc/kernel_fifo.c": "CBMC harness",
-    "verification/cbmc/queue_bytes.c": "CBMC harness",
-    "verification/cbmc/queue_init.c": "CBMC harness",
-    "verification/cbmc/shm_layout.c": "CBMC harness",
-    "verification/cbmc/shm_name.c": "CBMC harness",
-}
+# Every tracked first-party C/C++ source is analyzed either through a Bazel
+# compile action, an explicit profile, or a documented exclusion.  The coverage
+# audit below fails when a source is in none of those sets, so a new exclusion
+# must be added deliberately and justified here.
+EXCLUDED: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -258,7 +319,10 @@ def substitute(value: str, values: dict[str, str]) -> str:
 
 def compile_actions(execution_root: Path) -> list[TranslationUnit]:
     query = 'mnemonic("CppCompile", //...)'
-    payload = run_bazel(["aquery", "--output=jsonproto", query])
+    # Analyze the production configuration: `-c opt` supplies NDEBUG and the
+    # optimized code paths.  The strict-warning and sanitizer variants are
+    # covered by their own build jobs, not by this static-analysis pass.
+    payload = run_bazel(["aquery", "-c", "opt", "--output=jsonproto", query])
     data = json.loads(payload)
     substitutions = placeholders(execution_root)
     units: dict[tuple[str, tuple[str, ...]], TranslationUnit] = {}
