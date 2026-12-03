@@ -1,0 +1,5 @@
+# Keep the installed-package templates aligned with the bytes tools/install.sh
+# renders: the generated CMake package has 2-space indentation and its longest
+# line is 84 columns.
+indent: 2
+line_length: 100

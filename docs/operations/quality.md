@@ -323,8 +323,7 @@ file suffix:
 shellcheck -x "${shell_files[@]}"
 shfmt -d -i 2 -ci "${shell_files[@]}"
 yamllint -f parsable "${yaml_files[@]}"
-gersemi --check --diff --safe --indent 2 -l 100 \
-  --list-expansion favour-inlining "${cmake_files[@]}"
+gersemi --check --diff --safe "${cmake_files[@]}"
 python3 tools/check_embedded_python.py
 python3 tools/check_config.py
 ```
@@ -335,7 +334,9 @@ every tracked `*.yml`/`*.yaml` file and the exact paths `.yamllint`,
 `.clang-format`, and `.clang-tidy`; yamllint parses the latter three as YAML
 configurations, while clang-format and clang-tidy validate their own semantics
 in the C/C++ lanes. `cmake_files` contains every tracked `CMakeLists.txt`,
-`CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file.
+`CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file. `cmake/.gersemirc` sets
+the 2-space indentation and 100-column line length that keep the install
+templates aligned with the bytes the installer renders.
 
 `tools/check_embedded_python.py` extracts `PY` heredocs and single-line
 `python3 -c` arguments from those shell inputs and from the `run:` blocks of
