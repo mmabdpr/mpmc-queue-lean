@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Rust binding
 
 The safe Rust binding for the same C queue and shared-memory channel. It

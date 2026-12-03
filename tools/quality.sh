@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 # Run the pinned source-quality checks that do not require a compiler.
 #
 # Install the tools once with tools/quality/install_tools.sh.  The check
@@ -16,11 +18,13 @@ fi
 required=(
   actionlint
   buildifier
+  cargo-audit
   editorconfig-checker
   gersemi
   lychee
   markdownlint-cli2
   mypy
+  reuse
   ruff
   shellcheck
   shfmt
@@ -35,6 +39,12 @@ for tool in "${required[@]}"; do
     exit 1
   fi
 done
+
+cargo_audit_version=$(cargo-audit --version)
+if [[ "$cargo_audit_version" != 'cargo-audit 0.23.0' ]]; then
+  echo "quality: cargo-audit reported '$cargo_audit_version', expected 0.23.0" >&2
+  exit 1
+fi
 
 workdir=$(mktemp -d "${TMPDIR:-/tmp}/mpmc-quality.XXXXXX")
 trap 'rm -rf "$workdir"' EXIT
@@ -61,6 +71,7 @@ yaml_files=()
 toml_files=()
 cmake_files=()
 bazel_files=()
+cargo_lockfiles=()
 for file in "${tracked_files[@]}"; do
   case "$file" in
     *.sh | *.bash)
@@ -74,6 +85,9 @@ for file in "${tracked_files[@]}"; do
       ;;
     *.toml)
       toml_files+=("$file")
+      ;;
+    *Cargo.lock)
+      cargo_lockfiles+=("$file")
       ;;
   esac
   base="${file##*/}"
@@ -110,6 +124,12 @@ required_cmake_inputs=(
   cmake/mpmcConfig.cmake.in
   cmake/mpmcConfigVersion.cmake.in
 )
+required_cargo_lockfiles=(
+  bindings/rust/Cargo.lock
+  examples/rust/Cargo.lock
+  bench/large_compare/iceoryx2/Cargo.lock
+  bench/comparators/iceoryx2/Cargo.lock
+)
 require_input() {
   local needle="$1" item
   shift
@@ -130,10 +150,36 @@ done
 for required_input in "${required_cmake_inputs[@]}"; do
   require_input "$required_input" "${cmake_files[@]}" || exit 1
 done
+for required_input in "${required_cargo_lockfiles[@]}"; do
+  require_input "$required_input" "${cargo_lockfiles[@]}" || exit 1
+done
 
 if ((${#shell_files[@]} == 0 || ${#markdown_files[@]} == 0 ||
-  ${#yaml_files[@]} == 0 || ${#cmake_files[@]} == 0)); then
+  ${#yaml_files[@]} == 0 || ${#cmake_files[@]} == 0 ||
+  ${#cargo_lockfiles[@]} == 0)); then
   echo "quality: a tracked-file enumeration is empty" >&2
+  exit 1
+fi
+
+printf '== dependency advisories\n'
+# cargo-audit 0.23.0 reads the lockfile instead of resolving it and has no
+# `--locked` option.  Pin the gate to the committed lockfiles with `--file`,
+# fail on RustSec warnings as well as vulnerabilities, and then compare the
+# lockfile digests: an audit must never rewrite the file it inspects.
+lockfile_digest() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${cargo_lockfiles[@]}"
+  else
+    shasum -a 256 "${cargo_lockfiles[@]}"
+  fi
+}
+lockfile_digests_before=$(lockfile_digest)
+for lockfile in "${cargo_lockfiles[@]}"; do
+  cargo-audit audit --file "$lockfile" --deny warnings
+done
+lockfile_digests_after=$(lockfile_digest)
+if [[ "$lockfile_digests_before" != "$lockfile_digests_after" ]]; then
+  echo "quality: cargo audit changed a tracked Cargo.lock" >&2
   exit 1
 fi
 
@@ -153,10 +199,17 @@ buildifier -mode=check -lint=warn "${bazel_files[@]}"
 
 printf '== markdown and text\n'
 markdownlint-cli2 --no-globs "${markdown_files[@]}"
+# Online external-link checking stays out of the required gate: remote link
+# state is unbounded and transient, so a network timeout would fail unrelated
+# changes.  The tracked Markdown is still checked offline, including local
+# anchors, against the repository's own files.
 lychee --offline --no-progress --include-fragments=anchor-only "${markdown_files[@]}"
 typos "${tracked_files[@]}"
 # Language formatters own indentation; keep the hygiene checks.
 editorconfig-checker -disable-indent-size -no-color "${tracked_files[@]}"
+
+printf '== licensing\n'
+reuse lint
 
 printf '== python\n'
 python3 tools/check_embedded_python.py

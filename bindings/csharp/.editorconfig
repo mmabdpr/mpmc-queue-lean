@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
 # C# analysis settings for the .NET bindings.  The repository root owns the
 # cross-language formatting rules; this file only promotes the IDE0005
 # (unnecessary using directive) rule from its suggestion default so that

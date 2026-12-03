@@ -1,5 +1,6 @@
 /-
   Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+  SPDX-License-Identifier: CPAL-1.0
   The contents of this file are subject to the Common Public Attribution
   License Version 1.0 (the "License"); you may not use this file except in
   compliance with the License. You may obtain a copy of the License at
@@ -355,7 +356,11 @@ theorem pop_ref {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
     · simp [Mem.setCell, hj, hm.2.2 j hjC]
       exact (viewCell_pop_other h hC hjC hj).symm
 
-theorem helpW_ref {C : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+-- `limit` is unused here, but it is part of the published binder list: callers
+-- pass it by name, so keep the source-compatible signature and suppress the
+-- unused-variable linter for this declaration only.
+set_option linter.unusedVariables false in
+theorem helpW_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
     Ref z C { s with w := s.w + 1 } { m with w := s.w + 1 } := by
   refine ⟨?_, ?_, ?_⟩
   · simp
@@ -363,7 +368,8 @@ theorem helpW_ref {C : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
   · intro j hjC
     simpa [viewCell] using hm.2.2 j hjC
 
-theorem helpR_ref {C : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+set_option linter.unusedVariables false in
+theorem helpR_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
     Ref z C { s with r := s.r + 1 } { m with r := s.r + 1 } := by
   refine ⟨?_, ?_, ?_⟩
   · simp [hm.1]

@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
+ */
+/*
  * Source-level CBMC harness for the in-place initializer.  The capacity and
  * loop bound are fixed.  The `MPMC_CBMC` profile models the platform
  * capability probe as true; this is a bounded check of the exact shipped

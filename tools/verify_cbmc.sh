@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 # Source-level CBMC checks for the shipped C queue and shared-memory layout.
 #
 # These are not unit tests: CBMC consumes the production headers and

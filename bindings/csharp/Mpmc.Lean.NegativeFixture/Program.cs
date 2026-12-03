@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+// SPDX-License-Identifier: CPAL-1.0
 // This project is intentionally not part of the solution.  The negative-case
 // script builds it once per case and requires the matching compiler diagnostic.
 #if MPMC_NEGATIVE_SPAN

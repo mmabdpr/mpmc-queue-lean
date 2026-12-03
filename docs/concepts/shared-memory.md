@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Shared-memory channel
 
 A named, same-machine FIFO of fixed-size byte slots. Producers and consumers

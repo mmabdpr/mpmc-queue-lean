@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Tests
 
 Run the full Bazel suite, then the binding-specific, sanitizer, and proof

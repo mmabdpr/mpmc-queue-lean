@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Large-object stream
 
 The channel carries one fixed-size slot per message. A 4 GiB or 8 GiB object

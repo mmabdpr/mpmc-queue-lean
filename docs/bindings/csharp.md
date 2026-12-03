@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # C# binding
 
 `Mpmc.Lean` is the safe C# 15 / .NET 11 binding for the queue (`MpmcQueue`) and

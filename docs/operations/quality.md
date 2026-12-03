@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Source quality
 
 The source/config gate runs on Linux x86_64, native Linux arm64, and macOS 15.
@@ -24,16 +29,20 @@ other hosts, provide the same pinned tools yourself. Python tool versions and
 their transitive dependencies are hash-locked in
 `tools/quality/requirements.txt` and installed with `--require-hashes`.
 `quality.sh` enumerates every tracked path once and fails if `git ls-files`
-fails or returns nothing. It checks shell, Actions, YAML, Starlark, Markdown,
-text, Python (including `PY` heredocs and `python3 -c` arguments in tracked
-shell inputs and workflows), TOML, every tracked CMake input and install
-template, JSON (including `MODULE.bazel.lock`), JSONC, and MSBuild XML.
+fails or returns nothing. It runs the Rust advisory and REUSE gates, then checks
+shell, Actions, YAML, Starlark, Markdown, text, Python (including `PY` heredocs
+and `python3 -c` arguments in tracked shell inputs and workflows), TOML, every
+tracked CMake input and install template, JSON (including
+`MODULE.bazel.lock`), JSONC, and MSBuild XML.
 
 ## Prerequisites
 
 | Check | Requirement |
 | --- | --- |
 | Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`); the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
+| Dependency advisories | `cargo-audit` 0.23.0, installed from the SHA-256-verified release asset; RustSec advisory database network access; no Rust compiler |
+| Licensing | REUSE 6.3.0 from the hash-locked Python requirements |
+| NuGet audit | .NET SDK 11.0.100; `NuGetAudit`, `NuGetAuditMode=all`, and `NU1901`--`NU1904` as errors in `bindings/csharp/Directory.Build.props` |
 | C/C++ format | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS |
 | C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
 | C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Bazelisk 1.31.0 with Bazel 9.3.3 |
@@ -57,7 +66,8 @@ lane or a matching host.
 | YAML | yamllint | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files: syntax, duplicate keys, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
 | Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose at 160 columns and skips tables/code/headings; MD060 uses `compact` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight` |
-| Links | Lychee | Offline tracked Markdown with anchor-only fragment checks |
+| Links | Lychee | Offline tracked Markdown with anchor-only fragment checks; online external links are excluded because remote state is unbounded and transient |
+| Licensing | REUSE | Every tracked file must resolve copyright and `CPAL-1.0` data, including generated files mapped in `REUSE.toml` |
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
 | Python | Ruff, mypy | Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
@@ -67,7 +77,8 @@ lane or a matching host.
 | JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and the `Project`/`Solution` root element of each tracked MSBuild file; no general JSON, TOML, or XML schema is enforced |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
 | C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
-| C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
+| C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1901`--`NU1904` as errors |
+| Dependency advisories | cargo-audit | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail |
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
 
@@ -354,6 +365,69 @@ file and applies only the targeted checks listed in the table. TOML uses
 they require `Project` for `.csproj`, `.props`, and `.targets`, and `Solution`
 for `.slnx`, but do not validate element names or attributes.
 
+## Dependency and licence audits
+
+`tools/quality.sh` runs the dependency-advisory and licensing gates before the
+formatting and language checks.
+
+### Rust advisory gate
+
+`cargo-audit` is pinned to `0.23.0`. `tools/quality/install_tools.sh`
+downloads the release asset for Linux x86_64, Linux arm64, or macOS arm64,
+verifies its SHA-256, installs it as `cargo-audit`, and asserts
+`cargo-audit --version` is exactly `cargo-audit 0.23.0`. The gate enumerates
+every tracked `Cargo.lock` from `git ls-files`; the four required lockfiles are
+`bindings/rust/Cargo.lock`, `examples/rust/Cargo.lock`,
+`bench/large_compare/iceoryx2/Cargo.lock`, and
+`bench/comparators/iceoryx2/Cargo.lock`. A missing required lockfile fails the
+gate; any additional tracked `Cargo.lock` is audited as well. Each file is
+audited with:
+
+```sh
+cargo-audit audit --file <lockfile> --deny warnings
+```
+
+`--deny warnings` makes RustSec warnings, unmaintained/unsound advisories, and
+yanked crates fail as well as vulnerabilities. `cargo-audit 0.23.0` has no
+`--locked` option and audits the lockfile directly instead of resolving it;
+`quality.sh` records a SHA-256 digest of all audited lockfiles before and after
+the loop and fails if the audit changed any of them, which is the same
+no-rewrite guarantee a Cargo `--locked` invocation gives. The RustSec advisory
+database is fetched at run time, so this required gate needs outbound network
+access; it does not need a Rust compiler.
+
+### NuGet audit
+
+`bindings/csharp/Directory.Build.props` enables `NuGetAudit`, sets
+`NuGetAuditMode=all` so direct and transitive packages are audited, uses
+`NuGetAuditLevel=low`, and appends `NU1901`, `NU1902`, `NU1903`, and `NU1904`
+to `WarningsAsErrors`. No `NuGetAuditSources` override is set, so every
+configured package source supplies vulnerability data. The C# build and quality
+paths restore `bindings/csharp/Mpmc.Lean.slnx` before formatting, the negative
+fixture, and packaging; a restore-time advisory therefore fails the same path
+that builds the library instead of remaining advisory output. The negative
+fixture also rejects a mixed build in which an expected compiler diagnostic is
+accompanied by any NuGet, MSBuild, warning, or non-`CS` diagnostic.
+
+### REUSE licensing
+
+`reuse` is pinned to `6.3.0` in `tools/quality/requirements.in` and
+`tools/quality/requirements.txt` is hash-locked. `quality.sh` runs:
+
+```sh
+reuse lint
+```
+
+Every tracked file must carry copyright and `CPAL-1.0` information, either
+inline (the normal case) or through `REUSE.toml`/`.license` metadata. The
+`LICENSES/CPAL-1.0.txt` text is tracked. Generated output (`Cargo.lock`,
+`MODULE.bazel.lock`, `lake-manifest.json`, the uv and npm lockfiles, and the
+generated kernel include and trace vectors) and machine-read single-token files
+(`.bazelversion`, `lean-toolchain`) are the only `REUSE.toml` annotations;
+JSON configuration uses per-file `.license` sidecars. First-party source,
+documentation, and configuration files carry inline SPDX headers rather than a
+blanket mapping.
+
 ## Coverage
 
 The C/C++ static-analysis matrix runs on hosted Linux x86_64, native Linux
@@ -444,14 +518,14 @@ the same checker and category list to that exact commit at `refs/heads/main`.
 ## Pinning and compatibility lanes
 
 Release tools are pinned to an exact version and verified against a SHA-256:
-ShellCheck, shfmt, actionlint, zizmor, buildifier, Lychee, typos, Taplo, and
-editorconfig-checker. The installer has pinned Linux x86_64, Linux arm64, and
-macOS arm64 assets for every one of them. Python tools (gersemi, mypy, Ruff,
-yamllint) and their transitive dependencies are locked in
-`tools/quality/requirements.txt` and installed with `--require-hashes`; the
-universal lock covers the CPython 3.11--3.14 wheels used by the supported hosts.
-Markdown tooling uses a committed `package-lock.json` and `npm ci`. Actions
-pins Node `24.23.0`.
+ShellCheck, shfmt, actionlint, zizmor, buildifier, Lychee, typos, Taplo,
+editorconfig-checker, and cargo-audit. The installer has pinned Linux x86_64,
+Linux arm64, and macOS arm64 assets for every one of them. Python tools
+(gersemi, mypy, REUSE, Ruff, yamllint) and their transitive dependencies are
+locked in `tools/quality/requirements.txt` and installed with
+`--require-hashes`; the universal lock covers the CPython 3.11--3.14 wheels used
+by the supported hosts. Markdown tooling uses a committed `package-lock.json`
+and `npm ci`. Actions pins Node `24.23.0`.
 
 `clang-format` is 18.1.8 on every host. The Linux lanes download the
 architecture's 18.1.8 wheel, verify the reviewed SHA-256 value before
@@ -494,13 +568,11 @@ compatibility band as well.
 
 These checks are deliberately not quality gates:
 
-- Dependency advisories: `cargo audit`/`cargo deny`. NuGet audit is not a
-  separate gate; it is whatever the SDK does during `dotnet restore`, which
-  this repository does not pin or configure.
-- REUSE or per-file licence-header linting.
 - Commit-message linting.
-- Online external-link checking; Lychee runs offline against tracked Markdown
-  and checks only local anchor fragments.
+- Online external-link checking. Remote link state is unbounded, controlled by
+  third parties, and frequently rate-limited, so a network failure would make
+  an unrelated change unmergeable. Lychee still runs offline against tracked
+  Markdown and checks every local anchor fragment.
 - clang-tidy over the strict-warning and sanitizer configurations. The
   production `-c opt`/`NDEBUG` configuration is analyzed; the macOS lane
   covers `__APPLE__` branches in that configuration.
@@ -561,8 +633,10 @@ The source/config matrix jobs are `Quality (source and config, Linux x86_64)`,
 `Quality (source and config, Linux arm64)`, and
 `Quality (source and config, macOS 15)`. The C/C++ analysis lanes are
 `C/C++ static analysis (x86_64)`, `C/C++ static analysis (arm64)`, and
-`C/C++ static analysis (macOS 15)`. Existing `Lean proofs and generated files`,
-`Rust ...`, and `C# static checks` jobs run the language-specific additions.
+`C/C++ static analysis (macOS 15)`. The source/config job also runs the Rust
+advisory audit and the REUSE licence lint. Existing `Lean proofs and generated
+files`, `Rust ...`, and `C# static checks` jobs run the language-specific
+additions; every C# restore path applies the NuGet audit settings.
 
 Every development-branch push runs `CI`, `macOS CI`, `Quality`, and `CodeQL` on
 the exact branch head; the pull request runs validate the merge result. The

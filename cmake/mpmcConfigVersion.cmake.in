@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 set(PACKAGE_VERSION "@MPMC_VERSION@")
 string(REPLACE "." ";" _mpmc_version_parts "${PACKAGE_VERSION}")
 list(GET _mpmc_version_parts 0 _mpmc_version_major)

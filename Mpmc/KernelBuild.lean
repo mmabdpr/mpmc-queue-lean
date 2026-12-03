@@ -1,5 +1,6 @@
 /-
   Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+  SPDX-License-Identifier: CPAL-1.0
   The contents of this file are subject to the Common Public Attribution
   License Version 1.0 (the "License"); you may not use this file except in
   compliance with the License. You may obtain a copy of the License at
@@ -137,8 +138,12 @@ def pushStage (C : Nat) (loc : Local) : Stage :=
   | .returned _ => .done
   | _ => .pre
 
+-- The `C` argument is part of the published stage API even though the pop
+-- program does not read it.  Keep the original binder name for source
+-- compatibility and suppress the unused-variable linter for this declaration.
+set_option linter.unusedVariables false in
 /-- The stage of a pop thread. -/
-def popStage (_C : Nat) (loc : Local) : Stage :=
+def popStage (C : Nat) (loc : Local) : Stage :=
   match loc.phase with
   | .running 1 2 =>
       if (loc.regs rMarker).toNat / 2 = (loc.regs rHint).toNat ∧
@@ -239,11 +244,15 @@ def PopSelected (loc : Local) : Prop :=
 
 /-! ## The scan alignment state -/
 
+-- `n` is part of the published binder list and callers pass it by name; the
+-- predicate itself does not need the thread count.  Keep the source-compatible
+-- signature with a declaration-local linter suppression.
+set_option linter.unusedVariables false in
 /-- The register link between a successful outcome and the kernel local:
 `rHint` holds the publication/consumption position and `rPayload` the popped
 value.  These are exactly the registers that the success-path output stores
 copy into `out0`/`out1`. -/
-def OutcomeRegs (o : OpOutcome) (loc : Local) : Prop :=
+def OutcomeRegs {n : Nat} (o : OpOutcome) (loc : Local) : Prop :=
   match o with
   | .success (.push _) (.pushed h) => loc.regs rHint = UInt64.ofNat h
   | .success .pop (.popped h p) => loc.regs rHint = UInt64.ofNat h ∧ loc.regs rPayload = p
@@ -255,10 +264,14 @@ def OutcomeKind (kind : Kind) : OpOutcome → Prop
   | .success .pop _ => kind = .pop
   | _ => True
 
+-- `limit` remains in the published binder list for source compatibility even
+-- though the alignment relation does not inspect it; suppress the unused
+-- variable warning for this declaration only.
+set_option linter.unusedVariables false in
 /-- A `BuildState` phase agrees with the kernel's local stage and, when the
 operation is already linearized, the local stage is the one recorded in the
 outcome. -/
-def AlignThread {n : Nat} (C _limit : Nat) (kind : Fin n → Kind)
+def AlignThread {n : Nat} (C limit : Nat) (kind : Fin n → Kind)
     (g : GState n) (st : BuildState n) (i : Fin n) : Prop :=
   match st.phase i with
   | .idle =>
@@ -270,7 +283,7 @@ def AlignThread {n : Nat} (C _limit : Nat) (kind : Fin n → Kind)
       threadStage C (kind i) (g.locals i) = .pre
   | .linearized o =>
       threadStage C (kind i) (g.locals i) = stageOfOutcome o.outcome ∧
-      OutcomeKind (kind i) o.outcome ∧ OutcomeRegs o.outcome (g.locals i)
+      OutcomeKind (kind i) o.outcome ∧ OutcomeRegs (n := n) o.outcome (g.locals i)
 
 /-- The global scan alignment: every thread's scan phase matches its kernel
 stage, and the scan state is well formed. -/
@@ -2950,8 +2963,8 @@ theorem OutcomeRegs.step {n C limit : Nat} {kind : Fin n → Kind}
     {o : OpOutcome}
     (hkind : OutcomeKind (kind i) o)
     (hstage : threadStage C (kind i) (g.locals i) = stageOfOutcome o)
-    (hregs : OutcomeRegs o (g.locals i)) :
-    OutcomeRegs o (g'.locals i) := by
+    (hregs : OutcomeRegs (n := n) o (g.locals i)) :
+    OutcomeRegs (n := n) o (g'.locals i) := by
   cases o with
   | success a r =>
       cases a with
@@ -3650,7 +3663,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
       refine ⟨st.advance, BuildScan.stutterStep (i := i) (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
       simp only [AlignThread, BuildState.advance_phase, hph]
-      exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step hg hstep hkindO hstageO hregsO⟩
+      exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
       · simp [BuildState.advance_linOps, StepTag.clientEvents]
       · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
     · -- help
@@ -3659,14 +3672,14 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inl rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
         simp only [AlignThread, BuildState.advance_phase, hph]
-        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step hg hstep hkindO hstageO hregsO⟩
+        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
         · simp [BuildState.advance_linOps, StepTag.clientEvents]
         · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
       · rw [hhelp]
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inr rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
         simp only [AlignThread, BuildState.advance_phase, hph]
-        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step hg hstep hkindO hstageO hregsO⟩
+        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
         · simp [BuildState.advance_linOps, StepTag.clientEvents]
         · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
     · exfalso; rw [hstageO] at hpre; exact stageOfOutcome_ne_pre o.outcome hpre

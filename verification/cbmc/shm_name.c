@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
+ */
+/*
  * Source-level CBMC harness for the production public-channel-name
  * validator.  The harness buffer is 202 bytes: the validator reads at most
  * name[0..200] and requires a terminating NUL for an accepted name.

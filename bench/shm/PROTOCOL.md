@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Shared-memory benchmark protocol (pilot revision)
 
 Status: fixed before the pilot in `.bench/results/` was run; not a release

@@ -1,5 +1,6 @@
 /-
   Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+  SPDX-License-Identifier: CPAL-1.0
   The contents of this file are subject to the Common Public Attribution
   License Version 1.0 (the "License"); you may not use this file except in
   compliance with the License. You may obtain a copy of the License at
@@ -305,7 +306,7 @@ theorem push_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
       · intro j; rfl
     have hhr : Ref 0 C { pushState s st.params.value with w := s.w + 1 } m4 := by
       simpa [hm4, pushState] using
-        helpW_ref (z := (0 : UInt64)) (s := pushState s st.params.value) (m := m3) hpr
+        helpW_ref (limit := limit) (z := (0 : UInt64)) (s := pushState s st.params.value) (m := m3) hpr
     simpa [m4, toMem, pushState, viewCell] using hhr.2.2
   · -- published sequence
     simp [st4, hk.hw, hw]
@@ -449,7 +450,7 @@ theorem pop_success {C limit k : Nat} {s : AbsState UInt64} {st : MState}
       · intro j; rfl
     have hhr : Ref 0 C { popState s with r := s.r + 1 } m4 := by
       simpa [hm4, popState] using
-        helpR_ref (z := (0 : UInt64)) (s := popState s) (m := m3) hpr
+        helpR_ref (limit := limit) (z := (0 : UInt64)) (s := popState s) (m := m3) hpr
     simpa [m4, toMem, popState, viewCell] using hhr.2.2
   · -- payload output
     simp [st4, hpayload]

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Shared-memory benchmark harness
 
 Multi-process benchmark for `mpmc_shm`, plus an in-process kernel ablation.

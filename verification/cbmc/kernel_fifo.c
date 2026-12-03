@@ -1,4 +1,8 @@
 /*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
+ */
+/*
  * Source-level CBMC harness for the generated C kernel and the in-place
  * initializer.  The values, operation sequence, capacity, and loop unwind
  * bound are fixed.  The `MPMC_CBMC` verification profile models the platform

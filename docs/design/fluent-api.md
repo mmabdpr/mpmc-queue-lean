@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Fluent zero-copy consumers
 
 Status: implemented for the additive 0.2.0 release and extended by the

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Contributing
 
 Contributions are accepted under CPAL-1.0. By submitting a change you agree it
@@ -67,7 +72,10 @@ bazel-bin/bench/large_compare/large_compare run \
   startup.
 - `tools/quality.sh` runs in CI on Linux x86_64, Linux arm64, and macOS 15.
   `tools/quality/install_tools.sh` supports those hosts and installs the
-  hash-locked Python requirements with `--require-hashes`.
+  hash-locked Python requirements with `--require-hashes`. It also audits every
+  tracked `Cargo.lock` with pinned `cargo-audit` 0.23.0 and runs the pinned
+  REUSE 6.3.0 licence lint. Every C# restore path applies `NuGetAudit` over all
+  direct and transitive packages and treats `NU1901`--`NU1904` as errors.
 - `python3 tools/clang_tidy.py` self-tests the enabled Annex-K
   `DeprecatedOrUnsafeBufferHandling` check (one probe must report it, one
   line-local suppression must not), then fails when a tracked first-party

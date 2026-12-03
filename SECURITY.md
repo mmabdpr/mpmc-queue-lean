@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Security policy
 
 `mpmc-lean` ships a bounded MPMC queue and a same-machine shared-memory

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Shared-memory multi-process design
 
 - A channel is a named, same-machine, bounded MPMC FIFO of fixed-size byte slots.

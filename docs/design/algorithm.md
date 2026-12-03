@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Algorithm
 
 A bounded MPMC queue in the cell/marker family. The proof and pseudocode use a

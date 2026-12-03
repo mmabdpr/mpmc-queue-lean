@@ -7,7 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
-#![allow(missing_docs)]
+//! Integration tests for the shared-memory Rust API.
 
 use std::env;
 use std::fs;

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # mpmc-lean
 
 A bounded MPMC queue and a named shared-memory channel for C11, C++17, Rust,

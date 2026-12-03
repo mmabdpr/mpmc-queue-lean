@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Queue
 
 A bounded multi-producer/multi-consumer FIFO of 64-bit values. Any number of

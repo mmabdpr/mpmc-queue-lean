@@ -35,9 +35,9 @@ allowed=(
   'CS9108|CS8175'
 )
 regions=(
-  '4 17'
-  '19 29'
-  '31 46'
+  '6 19'
+  '21 31'
+  '33 48'
 )
 descriptions=(
   'scoped ReadOnlySpan return'
@@ -72,52 +72,73 @@ region_for_define() {
   ' "$fixture_source"
 }
 
-# Print "path<TAB>line<TAB>column<TAB>code" for each compiler error.
+# Print "path<TAB>line<TAB>column<TAB>severity<TAB>code" for every compiler or
+# restore diagnostic.  Unlocated diagnostics use an empty path and 0/0.  Both
+# `error` and `warning` severities are captured, because `-warnaserror` should
+# have converted every warning to an error and a surviving warning is therefore
+# just as unexpected as an unrelated error.
 parse_diagnostics() {
-  local log="$1" out="$2" line
+  local log="$1" out="$2" line diagnostic
   : >"$out"
   while IFS= read -r line; do
-    if [[ "$line" =~ ^(.*)\(([0-9]+),([0-9]+)\):\ error\ (CS[0-9]{4}): ]]; then
-      printf '%s\t%s\t%s\t%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" \
-        "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" >>"$out"
+    diagnostic="${line#"${line%%[![:space:]]*}"}"
+    if [[ "$diagnostic" =~ ^(.*)\(([0-9]+),([0-9]+)(,[0-9]+,[0-9]+)?\):\ (error|warning)\ ([A-Za-z][A-Za-z0-9]*[0-9]+): ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" \
+        "${BASH_REMATCH[3]}" "${BASH_REMATCH[5]}" "${BASH_REMATCH[6]}" >>"$out"
+    elif [[ "$diagnostic" =~ ^(.*):\ (error|warning)\ ([A-Za-z][A-Za-z0-9]*[0-9]+): ]]; then
+      printf '\t0\t0\t%s\t%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" >>"$out"
+    elif [[ "$diagnostic" =~ ^(error|warning)\ ([A-Za-z][A-Za-z0-9]*[0-9]+): ]]; then
+      printf '\t0\t0\t%s\t%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >>"$out"
     fi
   done <"$log"
 }
 
 # check_diagnostics CASE ALLOWED START END DIAGNOSTICS
 #
-# Every parsed compiler error must use the allowed code.  At least one must
-# name the fixture's Program.cs on a line inside START..END.
+# Every diagnostic, located or not, must be an error with one of the allowed
+# codes at the fixture's Program.cs inside START..END.  A build that also
+# reports an MSBuild/NuGet error, a warning, a diagnostic from the referenced
+# project, or an expected code outside the active region is rejected even when
+# the expected diagnostic is present.
 check_diagnostics() {
   local case_name="$1" expected_codes="$2" start="$3" end="$4"
   local diagnostics="$5"
-  local count codes unexpected path line column code
+  local count path line column severity code
   count=$(wc -l <"$diagnostics" | tr -d ' ')
   if [[ "$count" -eq 0 ]]; then
     printf 'negative case %s failed without a compiler diagnostic\n' \
       "$case_name" >&2
     return 1
   fi
-  codes=$(cut -f4 "$diagnostics" | sort -u)
-  unexpected=$(grep -Ev "^(${expected_codes})$" <<<"$codes" || true)
-  if [[ -n "$unexpected" ]]; then
-    printf 'negative case %s reported unrelated compiler errors: %s\n' \
-      "$case_name" "$(tr '\n' ' ' <<<"$unexpected")" >&2
-    return 1
-  fi
-  while IFS=$'\t' read -r path line column code; do
-    if [[ "$code" =~ ^(${expected_codes})$ ]] &&
-      [[ "$path" == "$fixture_source" || "$path" == *"/${fixture_source}" ]] &&
-      [[ "$line" -ge "$start" && "$line" -le "$end" ]]; then
-      printf 'negative case %s: %s(%s,%s) %s\n' \
-        "$case_name" "$path" "$line" "$column" "$code"
-      return 0
+  while IFS=$'\t' read -r path line column severity code; do
+    if [[ "$severity" != error ]]; then
+      printf 'negative case %s reported an unexpected %s %s: %s\n' \
+        "$case_name" "$severity" "$code" "$path" >&2
+      return 1
     fi
+    if [[ ! "$code" =~ ^(${expected_codes})$ ]]; then
+      printf 'negative case %s reported unrelated diagnostic %s at %s:%s:%s\n' \
+        "$case_name" "$code" "$path" "$line" "$column" >&2
+      return 1
+    fi
+    if [[ -z "$path" ]]; then
+      printf 'negative case %s reported unlocated diagnostic %s\n' \
+        "$case_name" "$code" >&2
+      return 1
+    fi
+    if [[ "$path" != "$fixture_source" && "$path" != *"/${fixture_source}" ]]; then
+      printf 'negative case %s reported %s outside the fixture: %s\n' \
+        "$case_name" "$code" "$path" >&2
+      return 1
+    fi
+    if [[ "$line" -lt "$start" || "$line" -gt "$end" ]]; then
+      printf 'negative case %s reported %s at %s:%s outside %s-%s\n' \
+        "$case_name" "$code" "$path" "$line" "$start" "$end" >&2
+      return 1
+    fi
+    printf 'negative case %s: %s(%s,%s) %s\n' \
+      "$case_name" "$path" "$line" "$column" "$code"
   done <"$diagnostics"
-  printf 'negative case %s did not report %s in %s:%s-%s\n' \
-    "$case_name" "$expected_codes" "$fixture_source" "$start" "$end" >&2
-  sed -n '1,20p' "$diagnostics" >&2
-  return 1
 }
 
 # Prove the parser rejects the cases that must fail before building anything.
@@ -127,8 +148,8 @@ selftest_parser() {
   mkdir -p "$dir"
 
   region=$(region_for_define MPMC_NEGATIVE_SPAN)
-  if [[ -z "$region" || "$region" != '4 17' ]]; then
-    printf 'fixture parser self-test: SPAN region is %s, expected 4 17\n' \
+  if [[ -z "$region" || "$region" != '6 19' ]]; then
+    printf 'fixture parser self-test: SPAN region is %s, expected 6 19\n' \
       "$region" >&2
     return 1
   fi
@@ -150,6 +171,46 @@ selftest_parser() {
   parse_diagnostics "$dir/unrelated.log" "$diagnostics"
   if check_diagnostics SPAN 'CS8352' "$start" "$end" "$diagnostics" 2>/dev/null; then
     printf 'fixture parser self-test: referenced-project error was accepted\n' >&2
+    return 1
+  fi
+
+  {
+    printf '%s(10,16): error CS8352: expected diagnostic\n' "$fixture_source"
+    printf 'MSBUILD : error MSB1009: Project file does not exist.\n'
+  } >"$dir/mixed-unlocated.log"
+  parse_diagnostics "$dir/mixed-unlocated.log" "$diagnostics"
+  if check_diagnostics SPAN 'CS8352' "$start" "$end" "$diagnostics" 2>/dev/null; then
+    printf 'fixture parser self-test: mixed unlocated error was accepted\n' >&2
+    return 1
+  fi
+
+  {
+    printf '%s(10,16): error CS8352: expected diagnostic\n' "$fixture_source"
+    printf '%s(10,16): error NU1903: unrelated advisory\n' "$fixture_source"
+  } >"$dir/mixed-non-cs.log"
+  parse_diagnostics "$dir/mixed-non-cs.log" "$diagnostics"
+  if check_diagnostics SPAN 'CS8352' "$start" "$end" "$diagnostics" 2>/dev/null; then
+    printf 'fixture parser self-test: mixed non-CS error was accepted\n' >&2
+    return 1
+  fi
+
+  {
+    printf '%s(10,16): error CS8352: expected diagnostic\n' "$fixture_source"
+    printf 'CSC : error CS0006: Metadata file could not be found\n'
+  } >"$dir/mixed-unlocated-cs.log"
+  parse_diagnostics "$dir/mixed-unlocated-cs.log" "$diagnostics"
+  if check_diagnostics SPAN 'CS8352' "$start" "$end" "$diagnostics" 2>/dev/null; then
+    printf 'fixture parser self-test: mixed unlocated CS error was accepted\n' >&2
+    return 1
+  fi
+
+  {
+    printf '%s(10,16): error CS8352: expected diagnostic\n' "$fixture_source"
+    printf '%s(10,16): warning CS8618: surviving warning\n' "$fixture_source"
+  } >"$dir/mixed-warning.log"
+  parse_diagnostics "$dir/mixed-warning.log" "$diagnostics"
+  if check_diagnostics SPAN 'CS8352' "$start" "$end" "$diagnostics" 2>/dev/null; then
+    printf 'fixture parser self-test: mixed warning was accepted\n' >&2
     return 1
   fi
 

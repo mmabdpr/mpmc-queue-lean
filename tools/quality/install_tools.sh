@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 # Install the pinned source-quality tools into .quality-tools/.
 #
 # The versions here match the checks in tools/quality.sh.  Downloads are
@@ -41,6 +43,8 @@ case "$(uname -s)-$(uname -m)" in
     editorconfig_sha=44efaef3ed14c6ab52eb87481d78e5e5c204796dccf26e2f4598a61ba17f8003
     shellcheck_url=https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.gz
     shellcheck_sha=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+    cargo_audit_url=https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+    cargo_audit_sha=b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
     ;;
   Linux-aarch64 | Linux-arm64)
     platform=linux-arm64
@@ -62,6 +66,8 @@ case "$(uname -s)-$(uname -m)" in
     editorconfig_sha=abad76da8c9950fdc2a314bcd66969172aa823e9c595fa7e3a389a91e34d025e
     shellcheck_url=https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.gz
     shellcheck_sha=68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc
+    cargo_audit_url=https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-aarch64-unknown-linux-gnu-v0.23.0.tgz
+    cargo_audit_sha=00eff3158429b9629abe8748e971f29f99ee53d4cff54a25072cbb15167bdda8
     ;;
   Darwin-arm64)
     platform=darwin-arm64
@@ -83,6 +89,8 @@ case "$(uname -s)-$(uname -m)" in
     editorconfig_sha=ff59f57717d95fc62b8e372c8051dbbb766f7d660942409a85d027b0feb2422c
     shellcheck_url=https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.gz
     shellcheck_sha=339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f
+    cargo_audit_url=https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-aarch64-apple-darwin-v0.23.0.tgz
+    cargo_audit_sha=84101204e5b8013c9a8d7251766aebdef3e7fa1a3ef040cde44d65b48b8c4056
     ;;
   *)
     echo "install_tools: unsupported host $(uname -s)-$(uname -m)" >&2
@@ -136,6 +144,13 @@ gunzip -c "$tmp/taplo.gz" >"$bin/taplo"
 chmod 0755 "$bin/taplo"
 install_archive "$editorconfig_url" "$editorconfig_sha" editorconfig-checker editorconfig-checker.tar.gz
 install_archive "$shellcheck_url" "$shellcheck_sha" shellcheck shellcheck.tar.gz
+install_archive "$cargo_audit_url" "$cargo_audit_sha" cargo-audit cargo-audit.tar.gz
+cargo_audit_version=$("$bin/cargo-audit" --version)
+if [ "$cargo_audit_version" != 'cargo-audit 0.23.0' ]; then
+  echo "install_tools: cargo-audit reported '$cargo_audit_version', expected 0.23.0" >&2
+  exit 1
+fi
+echo "cargo-audit: pinned $cargo_audit_version"
 
 python3 -m venv "$dest/venv"
 "$dest/venv/bin/pip" install --disable-pip-version-check --no-cache-dir \

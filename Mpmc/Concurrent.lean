@@ -1,5 +1,6 @@
 /-
   Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+  SPDX-License-Identifier: CPAL-1.0
   The contents of this file are subject to the Common Public Attribution
   License Version 1.0 (the "License"); you may not use this file except in
   compliance with the License. You may obtain a copy of the License at
@@ -253,14 +254,14 @@ theorem EventStep.ref {z : V} {C limit : Nat} {hC : 0 < C}
       have hsw : h = s.w := by omega
       subst h
       rw [hmw]
-      exact helpW_ref (z := z) (s := s) (m := m) hm
+      exact helpW_ref (limit := limit) (z := z) (s := s) (m := m) hm
   | helpR hi hm hr hR =>
       rename_i h
       have hmr : m.r = s.r := hm.2.1
       have hsr : h = s.r := by omega
       subst h
       rw [hmr]
-      exact helpR_ref (z := z) (s := s) (m := m) hm
+      exact helpR_ref (limit := limit) (z := z) (s := s) (m := m) hm
 
 /-- Every event leaves every cell marker at least as large as before. -/
 theorem EventStep.cell_marker_mono {z : V} {C limit : Nat} {hC : 0 < C}

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 # Direct Python tool pins for tools/quality.sh.
 #
 # Regenerate requirements.txt with:
@@ -5,5 +7,6 @@
 #     tools/quality/requirements.in -o tools/quality/requirements.txt
 gersemi==0.29.2
 mypy==2.4.1
+reuse==6.3.0
 ruff==0.17.6
 yamllint==1.38.0

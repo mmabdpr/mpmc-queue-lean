@@ -1,3 +1,7 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
 <Project>
 
   <PropertyGroup>
@@ -13,6 +17,14 @@
          the same analysis independent of the installed SDK default. -->
     <AnalysisLevel>11.0-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- Audit every direct and transitive package from the configured package
+         sources during restore, and make all four NuGet audit severities hard
+         errors.  The CI and packaging paths restore this tree before building,
+         so an advisory fails the C# build instead of remaining a warning. -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
   </PropertyGroup>
 
 </Project>

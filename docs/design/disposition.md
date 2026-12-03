@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Cooperative disposition, deadlines, and fenced retirement
 
 Status: additive 0.3.0 design. The fixed-slot kernel ABI and mapping layout are

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
+ */
 #include "mpmc/detail/impl.h"
 #include "mpmc/shm.h"
 #include "shm_test_hooks.h"

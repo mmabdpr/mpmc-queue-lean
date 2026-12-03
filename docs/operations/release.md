@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Release
 
 Releases are built and published by `.github/workflows/release.yml` from
@@ -52,6 +57,15 @@ code-scanning alert's most recent instance is that exact commit at
 the archives, runs the source archive's Bazel suite and install/consumer checks,
 stages and tests the Rust crate, creates a draft, verifies the draft bytes, and
 publishes.
+
+## Dependency and licence gates
+
+The `Quality` workflow runs the pinned Rust advisory audit and the REUSE licence
+lint, and every C# restore path applies the NuGet audit settings with
+`NU1901`--`NU1904` as errors. These checks are part of the `Quality` result the
+release workflow requires, so a release cannot bypass a vulnerability, a
+missing SPDX header, or a NuGet advisory. See
+[Source quality](quality.md#dependency-and-licence-audits).
 
 ## CodeQL gate
 
