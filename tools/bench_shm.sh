@@ -512,9 +512,15 @@ main() {
     run_nats 4 4 1048576 1000 8 64 "$PILOT_REPS" || true
   fi
 
-  python3 "$ROOT/tools/bench_summary.py" "$OUT" >"$OUT/summary.md" || true
-  log "results in $OUT"
-  log "summary: $OUT/summary.md"
+  if python3 "$ROOT/tools/bench_summary.py" "$OUT" >"$OUT/summary.md" \
+    2>"$LOGS/summary.log"; then
+    log "results in $OUT"
+    log "summary: $OUT/summary.md"
+  else
+    rc=$?
+    log "FAILED ($rc): summary generation (see logs/summary.log); artifacts kept in $OUT"
+    return "$rc"
+  fi
 }
 
 main "$@"

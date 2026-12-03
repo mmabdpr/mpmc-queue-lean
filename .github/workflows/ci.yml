@@ -38,6 +38,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Python 3.11 compatibility
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+
+      - name: Parse the Python tools with 3.11
+        run: |
+          python3 --version | grep -q '^Python 3\.11\.'
+          python3 -m compileall -q tools
+
       - name: Install elan
         env:
           GH_TOKEN: ${{ github.token }}

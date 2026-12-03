@@ -27,6 +27,7 @@ SKIP_PREFIXES = ("http://", "https://", "mailto:", "#")
 
 
 def headings(path: Path) -> list[str]:
+    """Return the level-two headings of one Markdown document in order."""
     return [
         line[3:].strip()
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -35,6 +36,7 @@ def headings(path: Path) -> list[str]:
 
 
 def local_links(path: Path) -> list[tuple[str, Path]]:
+    """Return relative link targets and their resolved paths for one document."""
     links = []
     text = path.read_text(encoding="utf-8")
     # Fenced code samples can contain C++ lambdas such as `[&](...)`.
@@ -48,6 +50,11 @@ def local_links(path: Path) -> list[tuple[str, Path]]:
 
 
 def main() -> int:
+    """Check every binding document's headings and every local documentation link.
+
+    Prints one diagnostic per violation to stderr and returns 0 when the
+    contract and the links are consistent, 1 otherwise.
+    """
     failed = False
     for name in BINDINGS:
         path = ROOT / "docs" / "bindings" / f"{name}.md"

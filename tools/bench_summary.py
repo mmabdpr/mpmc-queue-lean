@@ -13,16 +13,21 @@ import csv
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeAlias
 
-type Record = dict[str, Any]
+Record: TypeAlias = dict[str, Any]
 
 DELTA = 0.10  # declared in bench/shm/PROTOCOL.md
 MARGIN = {64: 0.97, 4096: 0.98, 1048576: 0.97}
 LATENCY_MARGIN = 0.03  # upper bound <= 1.03
+MEGA_RATE = 1e6
+KILO_RATE = 1e3
+REQUIRED_ARGUMENTS = 2
+BROKER_IMPLEMENTATIONS = {"redis", "nats"}
 
 
 def load(results_dir: str) -> list[Record]:
+    """Load benchmark result files, skipping unreadable or malformed ones."""
     records: list[Record] = []
     results = Path(results_dir)
     for path in sorted(results.glob("*.json")):
@@ -76,6 +81,7 @@ def load(results_dir: str) -> list[Record]:
 
 
 def find_reference(records: list[Record], record: Record) -> Record | None:
+    """Return the matching mpmc-shm row for a non-mpmc record, if one exists."""
     if record["impl"] == "mpmc-shm":
         return None
     for candidate in records:
@@ -92,23 +98,25 @@ def find_reference(records: list[Record], record: Record) -> Record | None:
     return None
 
 
-def verdict(reference: Record | None, record: Record) -> str:
-    if record["impl"] in ("redis", "nats"):
-        return "separate (broker; no verdict)"
-    if record.get("failed", 0) or (
-        reference is not None and reference.get("failed", 0)
-    ):
-        return "failed pair (no verdict)"
-    if reference is None or reference["metric"] <= 0 or record["metric"] <= 0:
-        return "n/a"
-    payload = record["payload"]
-    if record["mode"].endswith("throughput"):
-        ratio = reference["metric"] / record["metric"]
-        if ratio >= 1.0 + DELTA:
-            return "win (provisional)"
-        if ratio >= MARGIN.get(payload, 0.97):
-            return "non-inferior (provisional)"
-        return "neither"
+def _pair_failed(reference: Record | None, record: Record) -> bool:
+    """Return True when either side of the pair reported a failed run."""
+    return bool(record.get("failed", 0)) or (
+        reference is not None and bool(reference.get("failed", 0))
+    )
+
+
+def _throughput_verdict(reference: Record, record: Record) -> str:
+    """Return the provisional verdict for one throughput pair."""
+    ratio = reference["metric"] / record["metric"]
+    if ratio >= 1.0 + DELTA:
+        return "win (provisional)"
+    if ratio >= MARGIN.get(record["payload"], 0.97):
+        return "non-inferior (provisional)"
+    return "neither"
+
+
+def _latency_verdict(reference: Record, record: Record) -> str:
+    """Return the provisional verdict for one latency pair."""
     ratio = reference["metric"] / record["metric"]
     if ratio <= 1.0 - DELTA:
         return "win (provisional)"
@@ -117,16 +125,36 @@ def verdict(reference: Record | None, record: Record) -> str:
     return "neither"
 
 
+def verdict(reference: Record | None, record: Record) -> str:
+    """Return the descriptive verdict for one record against its mpmc reference.
+
+    Brokers have no verdict, failed pairs are excluded, and a missing or
+    non-positive rate is `n/a`; the remaining throughput and latency pairs use
+    the design's mutually exclusive win/non-inferior/neither order.
+    """
+    if record["impl"] in BROKER_IMPLEMENTATIONS:
+        return "separate (broker; no verdict)"
+    if _pair_failed(reference, record):
+        return "failed pair (no verdict)"
+    if reference is None or reference["metric"] <= 0 or record["metric"] <= 0:
+        return "n/a"
+    if record["mode"].endswith("throughput"):
+        return _throughput_verdict(reference, record)
+    return _latency_verdict(reference, record)
+
+
 def rate_text(rate: float) -> str:
-    if rate >= 1e6:
-        return f"{rate / 1e6:.3f} M msg/s"
-    if rate >= 1e3:
-        return f"{rate / 1e3:.1f} k msg/s"
+    """Format one message rate with a unit that keeps the mantissa small."""
+    if rate >= MEGA_RATE:
+        return f"{rate / MEGA_RATE:.3f} M msg/s"
+    if rate >= KILO_RATE:
+        return f"{rate / KILO_RATE:.1f} k msg/s"
     return f"{rate:.0f} msg/s"
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
+    """Print the summary table and write `summary.csv` into the results directory."""
+    if len(sys.argv) != REQUIRED_ARGUMENTS:
         print("usage: bench_summary.py RESULTS_DIR", file=sys.stderr)
         return 2
     results_dir = sys.argv[1]

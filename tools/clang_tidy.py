@@ -23,6 +23,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_CONFIG = ROOT / ".clang-tidy"
@@ -238,6 +239,8 @@ EXCLUDED: set[str] = set()
 
 @dataclass(frozen=True)
 class TranslationUnit:
+    """One source path and the compiler flags used to analyze it."""
+
     source: str
     flags: tuple[str, ...]
 
@@ -248,6 +251,7 @@ def config_for(source: str) -> Path:
 
 
 def relative(path: Path) -> str:
+    """Return a repository-relative path, or the original path when outside it."""
     try:
         return str(path.relative_to(ROOT))
     except ValueError:
@@ -270,12 +274,12 @@ def verify_config(tidy: str, config: Path) -> None:
     )
     output = (result.stdout + result.stderr).strip()
     if result.returncode != 0 or result.stderr.strip():
-        raise SystemExit(
-            f"clang-tidy: invalid configuration {relative(config)}:\n{output}"
-        )
+        msg = f"clang-tidy: invalid configuration {relative(config)}:\n{output}"
+        raise SystemExit(msg)
 
 
 def run_bazel(arguments: list[str]) -> str:
+    """Run one Bazel query command from the repository root and return stdout."""
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
         ["bazel", *arguments],  # noqa: S607 - bazel is resolved from PATH
         cwd=ROOT,
@@ -290,6 +294,7 @@ def run_bazel(arguments: list[str]) -> str:
 
 
 def command_output(command: list[str]) -> str:
+    """Run one helper command and return its stripped stdout."""
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
         command, check=True, capture_output=True, text=True
     )
@@ -297,6 +302,7 @@ def command_output(command: list[str]) -> str:
 
 
 def placeholders(execution_root: Path) -> dict[str, str]:
+    """Return the Bazel action placeholders that need host-specific values."""
     values = {"__BAZEL_EXECUTION_ROOT__": str(execution_root)}
     if sys.platform == "darwin":
         values["__BAZEL_XCODE_SDKROOT__"] = command_output(["xcrun", "--show-sdk-path"])
@@ -305,6 +311,7 @@ def placeholders(execution_root: Path) -> dict[str, str]:
 
 
 def substitute(value: str, values: dict[str, str]) -> str:
+    """Replace every Bazel placeholder in `value` with its host value."""
     for key, replacement in values.items():
         value = value.replace(key, replacement)
     return value
@@ -324,6 +331,63 @@ def lse_profile_required() -> bool:
     )
 
 
+def _first_party_source(arguments: list[str]) -> tuple[str, int] | None:
+    """Return the normalized first-party source and its `-c` argument index."""
+    try:
+        source_index = arguments.index("-c")
+        source = arguments[source_index + 1]
+    except (ValueError, IndexError):
+        return None
+    normalized = source.removeprefix("./")
+    if (
+        not normalized.startswith(PREFIXES)
+        or Path(normalized).suffix not in SOURCE_SUFFIXES
+    ):
+        return None
+    return normalized, source_index
+
+
+def _compile_flags(
+    arguments: list[str], source_index: int, substitutions: dict[str, str]
+) -> list[str]:
+    """Return the action arguments except the source, `-c`, and `-o` output."""
+    flags: list[str] = []
+    skip_next = False
+    for index, argument in enumerate(arguments[1:], start=1):
+        if index in (source_index, source_index + 1):
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        if argument == "-o":
+            skip_next = True
+            continue
+        flags.append(substitute(argument, substitutions))
+    return flags
+
+
+def _action_units(
+    data: dict[str, Any], substitutions: dict[str, str]
+) -> list[TranslationUnit]:
+    """Return first-party translation units from one aquery JSON payload."""
+    units: list[TranslationUnit] = []
+    for action in data.get("actions", []):
+        arguments = action.get("arguments")
+        if not arguments:
+            continue
+        parsed = _first_party_source(arguments)
+        if parsed is None:
+            continue
+        source, source_index = parsed
+        flags = _compile_flags(arguments, source_index, substitutions)
+        for argument in flags:
+            if "__BAZEL_" in argument:
+                msg = f"clang-tidy: unresolved Bazel placeholder {argument}"
+                raise SystemExit(msg)
+        units.append(TranslationUnit(source, tuple(flags)))
+    return units
+
+
 def aquery_units(execution_root: Path, config: str | None) -> list[TranslationUnit]:
     """Return first-party compile actions for one Bazel configuration."""
     # Analyze the production configuration: `-c opt` supplies NDEBUG and the
@@ -339,55 +403,24 @@ def aquery_units(execution_root: Path, config: str | None) -> list[TranslationUn
     except SystemExit as error:
         if config is None:
             raise
-        raise SystemExit(
+        msg = (
             f"clang-tidy: Bazel could not resolve --config={config}; the LSE "
             "compile actions must be analyzed on an arm64 Linux host"
-        ) from error
-    data = json.loads(payload)
+        )
+        raise SystemExit(msg) from error
     substitutions = placeholders(execution_root)
-    units: list[TranslationUnit] = []
-    for action in data.get("actions", []):
-        arguments = action.get("arguments")
-        if not arguments:
-            continue
-        try:
-            source_index = arguments.index("-c")
-            source = arguments[source_index + 1]
-        except (ValueError, IndexError):
-            continue
-        normalized = source.removeprefix("./")
-        if (
-            not normalized.startswith(PREFIXES)
-            or Path(normalized).suffix not in SOURCE_SUFFIXES
-        ):
-            continue
-
-        flags: list[str] = []
-        skip_next = False
-        for index, argument in enumerate(arguments[1:], start=1):
-            if index in (source_index, source_index + 1):
-                continue
-            if skip_next:
-                skip_next = False
-                continue
-            if argument == "-o":
-                skip_next = True
-                continue
-            flags.append(substitute(argument, substitutions))
-
-        for argument in flags:
-            if "__BAZEL_" in argument:
-                raise SystemExit(f"clang-tidy: unresolved Bazel placeholder {argument}")
-        units.append(TranslationUnit(normalized, tuple(flags)))
+    units = _action_units(json.loads(payload), substitutions)
     if config is not None and not units:
-        raise SystemExit(
+        msg = (
             f"clang-tidy: --config={config} produced no first-party compile "
             "actions; the LSE profile must be analyzed on this host"
         )
+        raise SystemExit(msg)
     return units
 
 
 def compile_actions(execution_root: Path) -> list[TranslationUnit]:
+    """Return every analyzed translation unit, including explicit profiles."""
     units: dict[tuple[str, tuple[str, ...]], TranslationUnit] = {}
     configs: list[str | None] = [None]
     if lse_profile_required():
@@ -399,7 +432,8 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
     bazel_sources = {unit.source for unit in units.values()}
     for source, profile in EXPLICIT_PROFILES:
         if not (ROOT / source).is_file():
-            raise SystemExit(f"clang-tidy: missing explicit source {source}")
+            msg = f"clang-tidy: missing explicit source {source}"
+            raise SystemExit(msg)
         if source in bazel_sources:
             # A native Bazel action already exists for this architecture.
             continue
@@ -433,7 +467,8 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
         and source not in EXCLUDED
     )
     if missing:
-        raise SystemExit(f"clang-tidy: unprofiled first-party sources: {missing}")
+        msg = f"clang-tidy: unprofiled first-party sources: {missing}"
+        raise SystemExit(msg)
 
     return sorted(units.values(), key=lambda unit: (unit.source, unit.flags))
 
@@ -499,6 +534,7 @@ def localize_flags(flags: tuple[str, ...], execution_root: Path) -> tuple[str, .
 def run_tidy(
     tidy: str, execution_root: Path, unit: TranslationUnit
 ) -> tuple[TranslationUnit, int, str]:
+    """Run clang-tidy on one translation unit and return its exit status/output."""
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
         [
             tidy,
@@ -522,6 +558,7 @@ def run_tidy(
 
 
 def main() -> int:
+    """Validate the profiles, analyze every translation unit, and report failures."""
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--jobs",

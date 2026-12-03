@@ -1,6 +1,7 @@
 [tool.ruff]
-# Ubuntu 24.04 CI provides Python 3.12; do not rely on a newer runner default.
-target-version = "py312"
+# Ubuntu 24.04 CI ships Python 3.12, but the operator docs and the quality
+# tooling require the Python tools to stay runnable on 3.11.
+target-version = "py311"
 line-length = 88
 extend-exclude = [".bench", ".lake", "bazel-*", "build-*", "stage*", "target"]
 
@@ -12,34 +13,10 @@ ignore = [
   # These are command-line tools: writing to stdout/stderr is their output
   # channel, not diagnostic logging.
   "T20",
-  # Subjective size thresholds do not identify defects, and the large-compare
-  # readers are parsers whose branch counts follow the result-file grammars.
-  "C901",
-  "PLR0911",
-  "PLR0912",
-  "PLR0913",
-  "PLR0915",
-  "PLR0917",
-  "PLR2004",
   # The formatter owns trailing-comma placement and single-line string
   # joining; these rules conflict with its output.
   "COM812",
   "ISC001",
-  # These are standalone CLI tools, not an importable library: every module
-  # has a usage or usage-error path that states its purpose, and the helper
-  # functions are internal to the script.  A docstring on each helper would be
-  # boilerplate that repeats the signature.
-  "D",
-  # Exception messages are operator-facing output.  EM101/EM102/TRY003 ask for
-  # a different message-construction style; rewriting them would change the
-  # text users and logs already match on, which is behavior, not a lint fix.
-  "EM",
-  "TRY003",
-  # Boolean arguments are the natural shape of these switches in the internal
-  # helpers, and several call sites mirror the CLI flag they implement.
-  # Forcing keyword-only arguments would churn every helper signature without
-  # removing a defect.
-  "FBT",
 ]
 
 [tool.ruff.format]
@@ -47,5 +24,5 @@ quote-style = "double"
 
 [tool.mypy]
 files = ["tools"]
-python_version = "3.12"
+python_version = "3.11"
 strict = true

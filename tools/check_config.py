@@ -21,7 +21,12 @@ TOML_SUFFIXES = {".toml"}
 XML_SUFFIXES = {".csproj", ".props", ".slnx", ".targets", ".xml"}
 
 
+class ConfigError(ValueError):
+    """A tracked configuration file is malformed or ambiguous."""
+
+
 def tracked_files() -> list[Path]:
+    """Return every tracked path as an absolute path under the repository root."""
     result = subprocess.run(
         ["git", "ls-files", "-z"],  # noqa: S607 - git is resolved from PATH
         cwd=ROOT,
@@ -33,19 +38,24 @@ def tracked_files() -> list[Path]:
 
 
 def reject_constant(value: str) -> None:
-    raise ValueError(f"non-finite JSON number: {value}")
+    """Reject a non-finite JSON constant such as `NaN` or `Infinity`."""
+    msg = f"non-finite JSON number: {value}"
+    raise ConfigError(msg)
 
 
 def reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object while rejecting duplicate keys."""
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
+            msg = f"duplicate JSON key: {key}"
+            raise ConfigError(msg)
         result[key] = value
     return result
 
 
 def check_json(path: Path) -> None:
+    """Parse one JSON file strictly, rejecting duplicate keys and constants."""
     text = path.read_text(encoding="utf-8")
     json.loads(
         text,
@@ -55,14 +65,21 @@ def check_json(path: Path) -> None:
 
 
 def check_toml(path: Path) -> None:
+    """Parse one TOML file with the standard library parser."""
     tomllib.loads(path.read_text(encoding="utf-8"))
 
 
 def check_xml(path: Path) -> None:
+    """Parse one tracked MSBuild XML/XML project file."""
     ET.parse(path)  # noqa: S314 - tracked project files, not untrusted XML
 
 
 def main() -> int:
+    """Validate every tracked configuration file and print per-type counts.
+
+    Returns 1 after printing all violations to stderr, 0 when every tracked
+    JSON, TOML, and MSBuild XML file parses.
+    """
     errors: list[str] = []
     counts = {"json": 0, "toml": 0, "xml": 0}
     for path in tracked_files():

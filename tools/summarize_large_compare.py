@@ -33,16 +33,23 @@ import math
 import random
 import statistics
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, TypeAlias, cast
 
 # Parsed JSON rows are validated field by field at their boundary, so their
 # values stay dynamic while the container shape is fixed.
-type JsonObject = dict[str, Any]
+JsonObject: TypeAlias = dict[str, Any]
 
 GIB = 1 << 30
 BOOTSTRAP_SEED = 0x4C434F4D50
 BOOTSTRAP_ROUNDS = 10000
+MIN_BOOTSTRAP_SAMPLES = 11
+MATERIAL_PERCENT = 2.0
+FOUR_STREAMS = 4
+SELFTEST_REPS = 12
+SELFTEST_MPMC_SLOTS = 4
+SELFTEST_ICEORYX_SLOTS = 3
 
 # Run-specific endpoint names are unique per attempt (a nonce is appended), so
 # they must not split otherwise identical groups. Server limits, versions,
@@ -172,6 +179,7 @@ PAIRED_FIELDS = [
 
 
 def load(path: Path) -> list[JsonObject]:
+    """Load a JSONL file, rejecting non-object rows and non-finite constants."""
     rows: list[JsonObject] = []
     with path.open(encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
@@ -186,23 +194,28 @@ def load(path: Path) -> list[JsonObject]:
                     ),
                 )
             except (json.JSONDecodeError, ValueError) as error:
-                raise SystemExit(f"{path}:{number}: {error}") from error
+                msg = f"{path}:{number}: {error}"
+                raise SystemExit(msg) from error
             if not isinstance(parsed, dict):
-                raise SystemExit(f"{path}:{number}: row is not a JSON object")
+                msg = f"{path}:{number}: row is not a JSON object"
+                raise SystemExit(msg)
             rows.append(parsed)
     return rows
 
 
 def median(values: list[float]) -> float | None:
+    """Return the median of `values`, or None for an empty list."""
     return float(statistics.median(values)) if values else None
 
 
 def median_or_none(values: list[float]) -> float | None:
+    """Return the median of the non-zero values, or None when there are none."""
     filtered = [value for value in values if value]
     return median(filtered)
 
 
 def fmt(value: object, digits: int = 3) -> str:
+    """Format a metric for a table: N/A, a fixed float, or its string form."""
     if value is None:
         return "N/A"
     if isinstance(value, float):
@@ -211,6 +224,7 @@ def fmt(value: object, digits: int = 3) -> str:
 
 
 def parse_stream_id(value: object) -> int | None:
+    """Return a stream id parsed from an int or a numeric string, else None."""
     if isinstance(value, int):
         return value
     if isinstance(value, str):
@@ -222,6 +236,7 @@ def parse_stream_id(value: object) -> int | None:
 
 
 def config_signature(row: JsonObject) -> str:
+    """Return a stable JSON signature of the row's non-volatile configuration."""
     config = row.get("config")
     if not isinstance(config, dict):
         return ""
@@ -232,6 +247,7 @@ def config_signature(row: JsonObject) -> str:
 
 
 def group_key(row: JsonObject) -> tuple[Any, ...]:
+    """Return the grouping key that keeps incomparable rows apart."""
     return (
         row.get("adapter"),
         row.get("kind"),
@@ -250,6 +266,7 @@ def group_key(row: JsonObject) -> tuple[Any, ...]:
 
 
 def row_role(row: JsonObject) -> str:
+    """Return `single`, `component`, or `aggregate` for one result row."""
     if bool(row.get("aggregate", False)):
         return "aggregate"
     try:
@@ -262,6 +279,7 @@ def row_role(row: JsonObject) -> str:
 
 
 def summarize_group(key: tuple[Any, ...], members: list[JsonObject]) -> JsonObject:
+    """Return the summary row for one group of measured rows."""
     passes = [row for row in members if row.get("status") == "pass"]
     fails = len(members) - len(passes)
     times = [float(row["completion_ns"]) for row in passes if row.get("completion_ns")]
@@ -338,6 +356,7 @@ def summarize_group(key: tuple[Any, ...], members: list[JsonObject]) -> JsonObje
 
 
 def summarize(rows: list[JsonObject]) -> tuple[JsonObject, list[str]]:
+    """Split rows into single, aggregate, and component summaries plus errors."""
     measured = [
         row for row in rows if not row.get("warmup") and row.get("status") != "skip"
     ]
@@ -428,84 +447,96 @@ def summarize(rows: list[JsonObject]) -> tuple[JsonObject, list[str]]:
     }, errors
 
 
+def _pair_cell(row: JsonObject) -> tuple[Any, ...] | None:
+    """Return the pairing key for a comparable single-stream row, or None."""
+    if row.get("warmup") or row.get("status") != "pass":
+        return None
+    if row_role(row) != "single":
+        return None
+    if row.get("adapter") not in ("mpmc", "iceoryx2"):
+        return None
+    # The physical ring capacity is adapter-specific: mpmc uses
+    # max(2, nextpow2(window + 1)) slots while iceoryx2 may reserve a
+    # different number. It is not a comparable cell attribute and must not
+    # be part of the pairing key.
+    return (
+        row.get("kind"),
+        row.get("track"),
+        row.get("bytes"),
+        row.get("chunk"),
+        row.get("window", 0),
+        bool(row.get("prezero", False)),
+        row.get("rep", 0),
+    )
+
+
+def _paired_row(
+    key: tuple[Any, ...], mpmc: JsonObject, iceoryx: JsonObject
+) -> JsonObject | None:
+    """Return one paired-delta row, or None when the two rows do not pair."""
+    # The key already carries prezero; this is a defensive check so a
+    # future key change cannot silently mix the matched-zero control with
+    # an unmatched run.
+    if bool(mpmc.get("prezero", False)) != bool(iceoryx.get("prezero", False)):
+        return None
+    # A pair is only comparable when both adapters received the same
+    # deterministic payload stream. Compare numerically: C++ and Rust may
+    # emit the same id with different zero padding.
+    mpmc_stream = parse_stream_id(mpmc.get("stream_id"))
+    iceoryx_stream = parse_stream_id(iceoryx.get("stream_id"))
+    if mpmc_stream is None or iceoryx_stream is None:
+        return None
+    if mpmc_stream != iceoryx_stream:
+        return None
+    mpmc_ms = float(mpmc["completion_ns"]) / 1e6
+    iceoryx_ms = float(iceoryx["completion_ns"]) / 1e6
+    if mpmc_ms <= 0 or iceoryx_ms <= 0:
+        return None
+    return {
+        "kind": key[0],
+        "track": key[1],
+        "bytes": key[2],
+        "chunk": key[3],
+        "window": key[4],
+        "prezero": key[5],
+        "rep": key[6],
+        "slots_mpmc": mpmc.get("slots", 0),
+        "slots_iceoryx2": iceoryx.get("slots", 0),
+        "prezero_mpmc": bool(mpmc.get("prezero", False)),
+        "prezero_iceoryx2": bool(iceoryx.get("prezero", False)),
+        "config_mpmc": config_signature(mpmc),
+        "config_iceoryx2": config_signature(iceoryx),
+        "delta_ms": mpmc_ms - iceoryx_ms,
+        "ratio": mpmc_ms / iceoryx_ms,
+        "percent": (mpmc_ms - iceoryx_ms) / iceoryx_ms * 100.0,
+        "mpmc_ms": mpmc_ms,
+        "iceoryx_ms": iceoryx_ms,
+    }
+
+
 def pair_rows(rows: list[JsonObject]) -> list[JsonObject]:
-    """Paired mpmc-vs-iceoryx2 1P1C statistics."""
+    """Return paired mpmc-vs-iceoryx2 1P1C statistics."""
     cells: dict[tuple[Any, ...], dict[str, list[JsonObject]]] = {}
     for row in rows:
-        if row.get("warmup") or row.get("status") != "pass":
-            continue
-        if row_role(row) != "single":
-            continue
-        if row.get("adapter") not in ("mpmc", "iceoryx2"):
-            continue
-        # The physical ring capacity is adapter-specific: mpmc uses
-        # max(2, nextpow2(window + 1)) slots while iceoryx2 may reserve a
-        # different number. It is not a comparable cell attribute and must not
-        # be part of the pairing key.
-        key = (
-            row.get("kind"),
-            row.get("track"),
-            row.get("bytes"),
-            row.get("chunk"),
-            row.get("window", 0),
-            bool(row.get("prezero", False)),
-            row.get("rep", 0),
-        )
-        cells.setdefault(key, {}).setdefault(row["adapter"], []).append(row)
+        key = _pair_cell(row)
+        if key is not None:
+            cells.setdefault(key, {}).setdefault(str(row["adapter"]), []).append(row)
 
-    output = []
+    output: list[JsonObject] = []
     for key, adapters in sorted(cells.items(), key=lambda item: str(item[0])):
         mpmc_rows = adapters.get("mpmc", [])
         iceoryx_rows = adapters.get("iceoryx2", [])
         if len(mpmc_rows) != 1 or len(iceoryx_rows) != 1:
             continue
-        mpmc = mpmc_rows[0]
-        iceoryx = iceoryx_rows[0]
-        # The key already carries prezero; this is a defensive check so a
-        # future key change cannot silently mix the matched-zero control with
-        # an unmatched run.
-        if bool(mpmc.get("prezero", False)) != bool(iceoryx.get("prezero", False)):
-            continue
-        # A pair is only comparable when both adapters received the same
-        # deterministic payload stream. Compare numerically: C++ and Rust may
-        # emit the same id with different zero padding.
-        mpmc_stream = parse_stream_id(mpmc.get("stream_id"))
-        iceoryx_stream = parse_stream_id(iceoryx.get("stream_id"))
-        if mpmc_stream is None or iceoryx_stream is None:
-            continue
-        if mpmc_stream != iceoryx_stream:
-            continue
-        mpmc_ms = float(mpmc["completion_ns"]) / 1e6
-        iceoryx_ms = float(iceoryx["completion_ns"]) / 1e6
-        if mpmc_ms <= 0 or iceoryx_ms <= 0:
-            continue
-        output.append(
-            {
-                "kind": key[0],
-                "track": key[1],
-                "bytes": key[2],
-                "chunk": key[3],
-                "window": key[4],
-                "prezero": key[5],
-                "rep": key[6],
-                "slots_mpmc": mpmc.get("slots", 0),
-                "slots_iceoryx2": iceoryx.get("slots", 0),
-                "prezero_mpmc": bool(mpmc.get("prezero", False)),
-                "prezero_iceoryx2": bool(iceoryx.get("prezero", False)),
-                "config_mpmc": config_signature(mpmc),
-                "config_iceoryx2": config_signature(iceoryx),
-                "delta_ms": mpmc_ms - iceoryx_ms,
-                "ratio": mpmc_ms / iceoryx_ms,
-                "percent": (mpmc_ms - iceoryx_ms) / iceoryx_ms * 100.0,
-                "mpmc_ms": mpmc_ms,
-                "iceoryx_ms": iceoryx_ms,
-            }
-        )
+        paired = _paired_row(key, mpmc_rows[0], iceoryx_rows[0])
+        if paired is not None:
+            output.append(paired)
     return output
 
 
 def bootstrap_ci(values: list[float]) -> tuple[float, float] | None:
-    if len(values) < 11:
+    """Return the fixed-seed 95% bootstrap interval of the median, or None."""
+    if len(values) < MIN_BOOTSTRAP_SAMPLES:
         return None
     rng = random.Random(BOOTSTRAP_SEED)  # noqa: S311 - resampling, not crypto
     medians = []
@@ -520,6 +551,7 @@ def bootstrap_ci(values: list[float]) -> tuple[float, float] | None:
 
 
 def paired_summary(pairs: list[JsonObject]) -> list[JsonObject]:
+    """Return one paired-delta statistics row per comparable configuration."""
     groups: dict[tuple[Any, ...], list[JsonObject]] = {}
     for pair in pairs:
         groups.setdefault(
@@ -550,8 +582,8 @@ def paired_summary(pairs: list[JsonObject]) -> list[JsonObject]:
         ci_low_percent = percent_interval[0] if percent_interval else None
         ci_high_percent = percent_interval[1] if percent_interval else None
         material = "no"
-        if n < 11:
-            reason = "n<11: no bootstrap CI"
+        if n < MIN_BOOTSTRAP_SAMPLES:
+            reason = f"n<{MIN_BOOTSTRAP_SAMPLES}: no bootstrap CI"
         elif percent_interval is None:
             reason = "no bootstrap CI"
         elif (
@@ -560,7 +592,7 @@ def paired_summary(pairs: list[JsonObject]) -> list[JsonObject]:
             and (ci_low_percent <= 0.0 <= ci_high_percent)
         ):
             reason = "95% CI of the paired percentage includes zero"
-        elif median_percent is None or abs(median_percent) < 2.0:
+        elif median_percent is None or abs(median_percent) < MATERIAL_PERCENT:
             reason = "median paired percentage is below the 2% threshold"
         else:
             material = "yes"
@@ -614,11 +646,13 @@ def paired_summary(pairs: list[JsonObject]) -> list[JsonObject]:
 
 
 def expected_window(bytes_: int, chunk: int) -> int:
+    """Return the credit window the harness derives for a byte/chunk geometry."""
     chunks = (bytes_ + chunk - 1) // chunk
     return min(8, max(2, chunks // 4), chunks)
 
 
 def plan_key(row: JsonObject) -> tuple[Any, ...]:
+    """Return the plan-cell key for a plan or result row."""
     return (
         row.get("adapter"),
         row.get("kind"),
@@ -632,6 +666,7 @@ def plan_key(row: JsonObject) -> tuple[Any, ...]:
 
 
 def result_plan_key(row: JsonObject) -> tuple[Any, ...] | None:
+    """Return the plan-cell key a measured result row satisfies, if any."""
     streams = int(row.get("streams", 1) or 1)
     if streams == 1:
         if row_role(row) != "single":
@@ -668,36 +703,34 @@ def _int_field(row: JsonObject, field: str) -> int | None:
         return None
 
 
-def four_stream_errors(rows: list[JsonObject]) -> list[str]:
-    """Require every aggregate to match exactly four validated components."""
-    errors: list[str] = []
+def _row_flag_problem(row: JsonObject) -> str | None:
+    """Return the error for an invalid role-flag row, or None when it is valid."""
+    label = row.get("label", "<unlabelled>")
+    for flag in ("aggregate", "component"):
+        if flag in row and not isinstance(row[flag], bool):
+            return f"{label}: {flag} is not boolean"
+    if row.get("aggregate") and row.get("component"):
+        return f"{label}: both aggregate and component flags are set"
+    if "streams" in row:
+        value = row["streams"]
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f"{label}: streams is not an integer"
+    return None
+
+
+def _collect_components(
+    rows: list[JsonObject],
+) -> tuple[dict[str, list[JsonObject]], list[str]]:
+    """Group component rows by label after rejecting invalid row flags."""
     components: dict[str, list[JsonObject]] = {}
+    errors: list[str] = []
     for row in rows:
         if row.get("status") == "skip" and row.get("scope") == "adapter":
             continue
-        for flag in ("aggregate", "component"):
-            if flag in row and not isinstance(row[flag], bool):
-                errors.append(
-                    f"{row.get('label', '<unlabelled>')}: {flag} is not boolean"
-                )
-                break
-        else:
-            flag = ""
-        if flag:
+        problem = _row_flag_problem(row)
+        if problem is not None:
+            errors.append(problem)
             continue
-        if row.get("aggregate") and row.get("component"):
-            errors.append(
-                f"{row.get('label', '<unlabelled>')}: both aggregate and "
-                "component flags are set"
-            )
-            continue
-        if "streams" in row:
-            value = row["streams"]
-            if not isinstance(value, int) or isinstance(value, bool):
-                errors.append(
-                    f"{row.get('label', '<unlabelled>')}: streams is not an integer"
-                )
-                continue
         if row_role(row) != "component":
             continue
         label = row.get("label")
@@ -705,207 +738,335 @@ def four_stream_errors(rows: list[JsonObject]) -> list[str]:
             errors.append("component row has no string label")
             continue
         components.setdefault(label, []).append(row)
+    return components, errors
 
+
+def _aggregate_components(
+    label: str, components: dict[str, list[JsonObject]]
+) -> tuple[list[JsonObject] | None, list[str], list[str]]:
+    """Match one aggregate label to exactly four single component rows.
+
+    Returns (group, expected labels, errors). `group` is None when the rows
+    cannot form a usable four-stream group.
+    """
+    prefix = f"{label}-s"
+    expected = [f"{prefix}{index}" for index in range(FOUR_STREAMS)]
+    related = sorted(key for key in components if key.startswith(prefix))
+    if related != expected:
+        return (
+            None,
+            expected,
+            [f"{label}: aggregate components are {related}, expected {expected}"],
+        )
+    group: list[JsonObject] = []
+    errors: list[str] = []
+    for component_label in expected:
+        values = components[component_label]
+        if len(values) != 1:
+            errors.append(
+                f"{component_label}: {len(values)} component rows; expected exactly one"
+            )
+            break
+        group.append(values[0])
+    if len(group) != FOUR_STREAMS:
+        return None, expected, errors
+    return group, expected, errors
+
+
+def _aggregate_metadata_errors(aggregate: JsonObject, label: str) -> list[str]:
+    """Return errors in the aggregate row's own role and identity fields."""
+    errors: list[str] = []
+    if aggregate.get("status") not in ("pass", "fail"):
+        errors.append(f"{label}: invalid aggregate status")
+    if aggregate.get("component"):
+        errors.append(f"{label}: aggregate is also marked component")
+    if aggregate.get("run_id") != f"{label}-aggregate":
+        errors.append(f"{label}: aggregate run_id does not match its label")
+    if (
+        aggregate.get("streams") != FOUR_STREAMS
+        or aggregate.get("stream_count") != FOUR_STREAMS
+    ):
+        errors.append(f"{label}: aggregate is not a four-stream row")
+    if aggregate.get("stream_index") is not None:
+        errors.append(f"{label}: aggregate has a stream_index")
+    if aggregate.get("warmup") not in (True, False):
+        errors.append(f"{label}: aggregate warmup flag is not boolean")
+    return errors
+
+
+def _component_geometry(group: list[JsonObject]) -> tuple[int, int, int, int] | None:
+    """Return (bytes, chunk, chunks, window) from the first component row."""
+    cbytes = _int_field(group[0], "bytes")
+    chunk = _int_field(group[0], "chunk")
+    if cbytes is None or cbytes <= 0 or chunk is None or chunk <= 0:
+        return None
+    chunks = (cbytes + chunk - 1) // chunk
+    return cbytes, chunk, chunks, expected_window(cbytes, chunk)
+
+
+def _single_component_errors(
+    label: str,
+    aggregate: JsonObject,
+    component: JsonObject,
+    index: int,
+    geometry: tuple[int, int, int, int],
+) -> list[str]:
+    """Return errors in one component row's identity and geometry fields."""
+    cbytes, chunk, chunks, window = geometry
+    errors: list[str] = []
+    if component.get("stream_index") != index:
+        errors.append(
+            f"{label}: stream {index} reports "
+            f"stream_index={component.get('stream_index')}"
+        )
+    if (
+        component.get("aggregate") is not False
+        or component.get("component") is not True
+    ):
+        errors.append(f"{label}: stream {index} does not have the component role")
+    if (
+        component.get("streams") != FOUR_STREAMS
+        or component.get("stream_count") != FOUR_STREAMS
+    ):
+        errors.append(f"{label}: stream {index} is not four-stream")
+    if component.get("warmup") != aggregate.get("warmup"):
+        errors.append(f"{label}: stream {index} warmup flag differs")
+    for field, expected_value in (
+        ("adapter", aggregate.get("adapter")),
+        ("kind", aggregate.get("kind")),
+        ("track", aggregate.get("track")),
+        ("chunk", chunk),
+        ("chunks", chunks),
+        ("window", window),
+        ("prezero", aggregate.get("prezero")),
+        ("rep", aggregate.get("rep")),
+    ):
+        if component.get(field) != expected_value:
+            errors.append(
+                f"{label}: stream {index} {field}="
+                f"{component.get(field)!r} expected {expected_value!r}"
+            )
+    if _int_field(component, "bytes") != cbytes:
+        errors.append(f"{label}: stream {index} byte count differs")
+    component_slots = _int_field(component, "slots")
+    if component_slots is None or component_slots <= 0:
+        errors.append(f"{label}: stream {index} slots are invalid")
+    return errors
+
+
+def _component_identity_errors(
+    label: str,
+    aggregate: JsonObject,
+    group: list[JsonObject],
+    geometry: tuple[int, int, int, int],
+) -> list[str]:
+    """Return errors in every component row's identity and geometry fields."""
+    errors: list[str] = []
+    for index, component in enumerate(group):
+        errors.extend(
+            _single_component_errors(label, aggregate, component, index, geometry)
+        )
+    return errors
+
+
+def _component_timing_errors(label: str, group: list[JsonObject]) -> list[str]:
+    """Return errors in a component row's completion time consistency."""
+    errors: list[str] = []
+    for index, component in enumerate(group):
+        c_start = _int_field(component, "started_ns")
+        c_finish = _int_field(component, "finished_ns")
+        c_completion = _int_field(component, "completion_ns")
+        if (
+            c_start is not None
+            and c_finish is not None
+            and c_completion is not None
+            and c_completion != c_finish - c_start
+        ):
+            errors.append(
+                f"{label}: stream {index} completion_ns is not finished_ns-started_ns"
+            )
+    return errors
+
+
+def _aggregate_geometry_errors(
+    label: str,
+    aggregate: JsonObject,
+    group: list[JsonObject],
+    geometry: tuple[int, int, int, int],
+) -> list[str]:
+    """Return errors in the aggregate row's geometry and byte totals."""
+    cbytes, chunk, chunks, window = geometry
+    errors: list[str] = []
+    if _int_field(aggregate, "bytes") != FOUR_STREAMS * cbytes:
+        errors.append(f"{label}: aggregate bytes are not four objects")
+    if aggregate.get("per_stream_bytes") not in (None, cbytes):
+        errors.append(f"{label}: per_stream_bytes differs from components")
+    if _int_field(aggregate, "chunk") != chunk:
+        errors.append(f"{label}: aggregate chunk differs")
+    if _int_field(aggregate, "chunks") != chunks:
+        errors.append(f"{label}: aggregate chunks differ")
+    if _int_field(aggregate, "window") != window:
+        errors.append(f"{label}: aggregate window differs")
+    slots = _int_field(aggregate, "slots")
+    if slots is None or slots <= 0:
+        errors.append(f"{label}: aggregate slots are invalid")
+    if any(component.get("slots") != aggregate.get("slots") for component in group):
+        errors.append(f"{label}: component slots differ from the aggregate")
+    return errors
+
+
+def _stream_id_errors(
+    aggregate: JsonObject, label: str, group: list[JsonObject]
+) -> list[str]:
+    """Return errors in the aggregate/component deterministic stream ids."""
+    errors: list[str] = []
+    try:
+        base = parse_stream_id(aggregate.get("stream_id"))
+    except (TypeError, ValueError):
+        base = None
+    if base is None:
+        return [f"{label}: aggregate stream_id is invalid"]
+    warmup_xor = FOUR_WARMUP_XOR if aggregate.get("warmup") else 0
+    for index, component in enumerate(group):
+        raw = parse_stream_id(component.get("stream_id"))
+        expected_id = (base + index) & 0xFFFFFFFFFFFFFFFF
+        if expected_id == 0:
+            expected_id = 1
+        expected_id ^= warmup_xor
+        if raw != expected_id:
+            errors.append(
+                f"{label}: stream {index} stream_id={raw} expected {expected_id}"
+            )
+    return errors
+
+
+def _component_pass_timing(
+    group: list[JsonObject],
+) -> tuple[list[int], list[int]] | None:
+    """Return component start/finish timestamps, or None when they are invalid."""
+    starts = [_int_field(component, "started_ns") for component in group]
+    finishes = [_int_field(component, "finished_ns") for component in group]
+    if any(value is None or value <= 0 for value in starts + finishes):
+        return None
+    # The check above rejects None, so these filters drop nothing; they give
+    # the comparisons and arithmetic a precise non-optional type.
+    return (
+        [value for value in starts if value is not None],
+        [value for value in finishes if value is not None],
+    )
+
+
+def _component_duration_errors(
+    label: str,
+    group: list[JsonObject],
+    starts: list[int],
+    finishes: list[int],
+) -> list[str]:
+    """Return errors in each passing component's positive completion time."""
+    errors: list[str] = []
+    for index, component in enumerate(group):
+        duration = _int_field(component, "completion_ns")
+        if duration is None or duration <= 0:
+            errors.append(f"{label}: stream {index} completion_ns is not positive")
+        elif duration != finishes[index] - starts[index]:
+            errors.append(
+                f"{label}: stream {index} completion_ns is not finished_ns-started_ns"
+            )
+    return errors
+
+
+def _aggregate_makespan_errors(
+    aggregate: JsonObject,
+    label: str,
+    starts: list[int],
+    finishes: list[int],
+) -> list[str]:
+    """Return errors in the aggregate's start, finish, skew, and makespan."""
+    errors: list[str] = []
+    started = min(starts)
+    finished = max(finishes)
+    completion = finished - started
+    skew = max(starts) - min(starts)
+    reported_skew = _int_field(aggregate, "start_skew_ns")
+    if reported_skew is not None and reported_skew != skew:
+        errors.append(f"{label}: aggregate start_skew_ns is inconsistent")
+    if _int_field(aggregate, "started_ns") != started:
+        errors.append(f"{label}: aggregate started_ns is not min(started_ns)")
+    if _int_field(aggregate, "finished_ns") != finished:
+        errors.append(f"{label}: aggregate finished_ns is not max(finished_ns)")
+    if _int_field(aggregate, "completion_ns") != completion:
+        errors.append(f"{label}: aggregate completion_ns is not makespan")
+    return errors
+
+
+def _aggregate_gib_errors(aggregate: JsonObject, label: str) -> list[str]:
+    """Return errors in the aggregate's reported GiB/s."""
+    aggregate_bytes = _int_field(aggregate, "bytes")
+    completion = _int_field(aggregate, "completion_ns")
+    if aggregate_bytes is None or aggregate_bytes <= 0 or not completion:
+        return [f"{label}: aggregate bytes are invalid"]
+    gib = aggregate_bytes / (completion * 1e-9 * GIB)
+    reported = aggregate.get("gib_s")
+    if (
+        not isinstance(reported, (int, float))
+        or isinstance(reported, bool)
+        or not math.isfinite(reported)
+        or abs(reported - gib) > max(1e-9, gib * 1e-6)
+    ):
+        return [f"{label}: aggregate GiB/s does not match its makespan"]
+    return []
+
+
+def _aggregate_pass_errors(
+    aggregate: JsonObject, label: str, group: list[JsonObject]
+) -> list[str]:
+    """Return errors in a passing aggregate's component timing and throughput."""
+    allowed = ("pass", "warmup") if aggregate.get("warmup") else ("pass",)
+    if any(component.get("status") not in allowed for component in group):
+        return [f"{label}: a passing aggregate has a non-passing component"]
+    timing = _component_pass_timing(group)
+    if timing is None:
+        return [f"{label}: component timestamps are invalid"]
+    starts, finishes = timing
+    if any(finish <= start for start, finish in zip(starts, finishes, strict=True)):
+        return [f"{label}: component finish is not after start"]
+    errors = _component_duration_errors(label, group, starts, finishes)
+    errors.extend(_aggregate_makespan_errors(aggregate, label, starts, finishes))
+    errors.extend(_aggregate_gib_errors(aggregate, label))
+    return errors
+
+
+def four_stream_errors(rows: list[JsonObject]) -> list[str]:
+    """Require every aggregate to match exactly four validated components."""
+    components, errors = _collect_components(rows)
     used: set[str] = set()
     seen_aggregates: set[str] = set()
     aggregates = [row for row in rows if row_role(row) == "aggregate"]
     for aggregate in aggregates:
         label = aggregate.get("label")
-        if isinstance(label, str):
-            if label in seen_aggregates:
-                errors.append(f"{label}: duplicate aggregate label")
-                continue
-            seen_aggregates.add(label)
         if not isinstance(label, str):
             errors.append("aggregate row has no string label")
             continue
-        prefix = f"{label}-s"
-        expected = [f"{prefix}{index}" for index in range(4)]
-        related = sorted(key for key in components if key.startswith(prefix))
-        if related != expected:
-            errors.append(
-                f"{label}: aggregate components are {related}, expected {expected}"
-            )
+        if label in seen_aggregates:
+            errors.append(f"{label}: duplicate aggregate label")
             continue
-        group = []
-        for component_label in expected:
-            values = components[component_label]
-            if len(values) != 1:
-                errors.append(
-                    f"{component_label}: {len(values)} component rows; "
-                    "expected exactly one"
-                )
-                break
-            group.append(values[0])
-        if len(group) != 4:
+        seen_aggregates.add(label)
+        group, expected, group_errors = _aggregate_components(label, components)
+        errors.extend(group_errors)
+        if group is None:
             continue
         used.update(expected)
-
-        if aggregate.get("status") not in ("pass", "fail"):
-            errors.append(f"{label}: invalid aggregate status")
-        if aggregate.get("component"):
-            errors.append(f"{label}: aggregate is also marked component")
-        if aggregate.get("run_id") != f"{label}-aggregate":
-            errors.append(f"{label}: aggregate run_id does not match its label")
-        if aggregate.get("streams") != 4 or aggregate.get("stream_count") != 4:
-            errors.append(f"{label}: aggregate is not a four-stream row")
-        if aggregate.get("stream_index") is not None:
-            errors.append(f"{label}: aggregate has a stream_index")
-        if aggregate.get("warmup") not in (True, False):
-            errors.append(f"{label}: aggregate warmup flag is not boolean")
-
-        cbytes = _int_field(group[0], "bytes")
-        chunk = _int_field(group[0], "chunk")
-        if cbytes is None or cbytes <= 0 or chunk is None or chunk <= 0:
+        errors.extend(_aggregate_metadata_errors(aggregate, label))
+        geometry = _component_geometry(group)
+        if geometry is None:
             errors.append(f"{label}: component bytes/chunk are invalid")
             continue
-        chunks = (cbytes + chunk - 1) // chunk
-        window = expected_window(cbytes, chunk)
-        for index, component in enumerate(group):
-            if component.get("stream_index") != index:
-                errors.append(
-                    f"{label}: stream {index} reports "
-                    f"stream_index={component.get('stream_index')}"
-                )
-            if (
-                component.get("aggregate") is not False
-                or component.get("component") is not True
-            ):
-                errors.append(
-                    f"{label}: stream {index} does not have the component role"
-                )
-            if component.get("streams") != 4 or component.get("stream_count") != 4:
-                errors.append(f"{label}: stream {index} is not four-stream")
-            if component.get("warmup") != aggregate.get("warmup"):
-                errors.append(f"{label}: stream {index} warmup flag differs")
-            for field, expected_value in (
-                ("adapter", aggregate.get("adapter")),
-                ("kind", aggregate.get("kind")),
-                ("track", aggregate.get("track")),
-                ("chunk", chunk),
-                ("chunks", chunks),
-                ("window", window),
-                ("prezero", aggregate.get("prezero")),
-                ("rep", aggregate.get("rep")),
-            ):
-                if component.get(field) != expected_value:
-                    errors.append(
-                        f"{label}: stream {index} {field}="
-                        f"{component.get(field)!r} expected {expected_value!r}"
-                    )
-            if _int_field(component, "bytes") != cbytes:
-                errors.append(f"{label}: stream {index} byte count differs")
-            component_slots = _int_field(component, "slots")
-            if component_slots is None or component_slots <= 0:
-                errors.append(f"{label}: stream {index} slots are invalid")
-            c_start = _int_field(component, "started_ns")
-            c_finish = _int_field(component, "finished_ns")
-            c_completion = _int_field(component, "completion_ns")
-            if (
-                c_start is not None
-                and c_finish is not None
-                and c_completion is not None
-                and c_completion != c_finish - c_start
-            ):
-                errors.append(
-                    f"{label}: stream {index} completion_ns is not "
-                    "finished_ns-started_ns"
-                )
-        if _int_field(aggregate, "bytes") != 4 * cbytes:
-            errors.append(f"{label}: aggregate bytes are not four objects")
-        if aggregate.get("per_stream_bytes") not in (None, cbytes):
-            errors.append(f"{label}: per_stream_bytes differs from components")
-        if _int_field(aggregate, "chunk") != chunk:
-            errors.append(f"{label}: aggregate chunk differs")
-        if _int_field(aggregate, "chunks") != chunks:
-            errors.append(f"{label}: aggregate chunks differ")
-        if _int_field(aggregate, "window") != window:
-            errors.append(f"{label}: aggregate window differs")
-        slots = _int_field(aggregate, "slots")
-        if slots is None or slots <= 0:
-            errors.append(f"{label}: aggregate slots are invalid")
-        if any(component.get("slots") != aggregate.get("slots") for component in group):
-            errors.append(f"{label}: component slots differ from the aggregate")
-
-        try:
-            base = parse_stream_id(aggregate.get("stream_id"))
-        except (TypeError, ValueError):
-            base = None
-        if base is None:
-            errors.append(f"{label}: aggregate stream_id is invalid")
-        else:
-            warmup_xor = FOUR_WARMUP_XOR if aggregate.get("warmup") else 0
-            for index, component in enumerate(group):
-                raw = parse_stream_id(component.get("stream_id"))
-                expected_id = (base + index) & 0xFFFFFFFFFFFFFFFF
-                if expected_id == 0:
-                    expected_id = 1
-                expected_id ^= warmup_xor
-                if raw != expected_id:
-                    errors.append(
-                        f"{label}: stream {index} stream_id={raw} "
-                        f"expected {expected_id}"
-                    )
-
+        errors.extend(_component_identity_errors(label, aggregate, group, geometry))
+        errors.extend(_component_timing_errors(label, group))
+        errors.extend(_aggregate_geometry_errors(label, aggregate, group, geometry))
+        errors.extend(_stream_id_errors(aggregate, label, group))
         if aggregate.get("status") == "pass":
-            allowed = ("pass", "warmup") if aggregate.get("warmup") else ("pass",)
-            if any(component.get("status") not in allowed for component in group):
-                errors.append(
-                    f"{label}: a passing aggregate has a non-passing component"
-                )
-                continue
-            starts = [_int_field(component, "started_ns") for component in group]
-            finishes = [_int_field(component, "finished_ns") for component in group]
-            if any(value is None or value <= 0 for value in starts + finishes):
-                errors.append(f"{label}: component timestamps are invalid")
-                continue
-            # The check above rejects None, so these filters drop nothing; they
-            # give the comparisons and arithmetic a precise non-optional type.
-            start_values = [value for value in starts if value is not None]
-            finish_values = [value for value in finishes if value is not None]
-            if any(
-                finish <= start
-                for start, finish in zip(start_values, finish_values, strict=True)
-            ):
-                errors.append(f"{label}: component finish is not after start")
-                continue
-            for index, component in enumerate(group):
-                duration = _int_field(component, "completion_ns")
-                if duration is None or duration <= 0:
-                    errors.append(
-                        f"{label}: stream {index} completion_ns is not positive"
-                    )
-                elif duration != finish_values[index] - start_values[index]:
-                    errors.append(
-                        f"{label}: stream {index} completion_ns is not "
-                        "finished_ns-started_ns"
-                    )
-            started = min(start_values)
-            finished = max(finish_values)
-            completion = finished - started
-            skew = max(start_values) - min(start_values)
-            reported_skew = _int_field(aggregate, "start_skew_ns")
-            if reported_skew is not None and reported_skew != skew:
-                errors.append(f"{label}: aggregate start_skew_ns is inconsistent")
-            if _int_field(aggregate, "started_ns") != started:
-                errors.append(f"{label}: aggregate started_ns is not min(started_ns)")
-            if _int_field(aggregate, "finished_ns") != finished:
-                errors.append(f"{label}: aggregate finished_ns is not max(finished_ns)")
-            if _int_field(aggregate, "completion_ns") != completion:
-                errors.append(f"{label}: aggregate completion_ns is not makespan")
-            aggregate_bytes = _int_field(aggregate, "bytes")
-            if aggregate_bytes is None or aggregate_bytes <= 0:
-                errors.append(f"{label}: aggregate bytes are invalid")
-                continue
-            gib = aggregate_bytes / (completion * 1e-9 * (1 << 30))
-            reported = aggregate.get("gib_s")
-            if (
-                not isinstance(reported, (int, float))
-                or isinstance(reported, bool)
-                or not math.isfinite(reported)
-                or abs(reported - gib) > max(1e-9, gib * 1e-6)
-            ):
-                errors.append(f"{label}: aggregate GiB/s does not match its makespan")
+            errors.extend(_aggregate_pass_errors(aggregate, label, group))
 
     errors.extend(
         f"component {label} has no matching aggregate"
@@ -914,64 +1075,97 @@ def four_stream_errors(rows: list[JsonObject]) -> list[str]:
     return errors
 
 
-def reconcile_plan(rows: list[JsonObject], plan_rows: list[JsonObject]) -> JsonObject:
-    measured = [
-        row for row in rows if not row.get("warmup") and row.get("status") != "skip"
-    ]
-    planned = {plan_key(row): row for row in plan_rows}
-    if len(planned) != len(plan_rows):
-        duplicate_plan = [
-            plan
-            for plan in plan_rows
-            if sum(1 for other in plan_rows if plan_key(other) == plan_key(plan)) > 1
-        ]
-    else:
-        duplicate_plan = []
+def _duplicate_plan_rows(plan_rows: list[JsonObject]) -> list[JsonObject]:
+    """Return plan rows whose cell key appears more than once."""
+    counts: dict[tuple[Any, ...], int] = {}
+    for plan in plan_rows:
+        key = plan_key(plan)
+        counts[key] = counts.get(key, 0) + 1
+    return [plan for plan in plan_rows if counts[plan_key(plan)] > 1]
+
+
+def _measured_by_plan(
+    measured: list[JsonObject],
+) -> dict[tuple[Any, ...], list[JsonObject]]:
+    """Group measured rows by the plan key they satisfy."""
     seen: dict[tuple[Any, ...], list[JsonObject]] = {}
     for row in measured:
         key = result_plan_key(row)
         if key is not None:
             seen.setdefault(key, []).append(row)
-    missing = []
-    mismatched = []
-    invalid = []
-    duplicates = []
+    return seen
+
+
+def _geometry_matches(plan: JsonObject, row: JsonObject) -> bool:
+    """Return True when the result geometry and prezero mode match the plan."""
+    row_bytes = row.get("bytes")
+    if int(row.get("streams", 1) or 1) != 1:
+        row_bytes = row.get("per_stream_bytes", row_bytes)
+    row_chunk = row.get("chunk")
+    if row_bytes is None or row_chunk is None:
+        return False
+    try:
+        window = expected_window(int(row_bytes), int(row_chunk))
+    except (TypeError, ValueError):
+        return False
+    plan_window = plan.get("window")
+    return not (
+        row.get("window") != window
+        or (plan_window is not None and plan_window != window)
+        or bool(row.get("prezero", False)) != bool(plan.get("prezero", False))
+    )
+
+
+def _reconcile_plan_cell(
+    key: tuple[Any, ...],
+    plan: JsonObject,
+    seen: dict[tuple[Any, ...], list[JsonObject]],
+) -> tuple[str, object] | None:
+    """Classify one planned cell against the measured results."""
+    if key not in seen:
+        return "missing", plan
+    rows = seen[key]
+    if len(rows) != 1:
+        return "duplicates", len(rows)
+    row = rows[0]
+    if not _geometry_matches(plan, row):
+        return "invalid", row
+    expected = plan.get("status")
+    actual = "pass" if row.get("status") == "pass" else "fail"
+    if expected in ("pass", "fail") and expected != actual:
+        return "mismatched", actual
+    return None
+
+
+def reconcile_plan(rows: list[JsonObject], plan_rows: list[JsonObject]) -> JsonObject:
+    """Reconcile measured rows with the plan and report every discrepancy."""
+    measured = [
+        row for row in rows if not row.get("warmup") and row.get("status") != "skip"
+    ]
+    planned = {plan_key(row): row for row in plan_rows}
+    duplicate_plan = (
+        _duplicate_plan_rows(plan_rows) if len(planned) != len(plan_rows) else []
+    )
+    seen = _measured_by_plan(measured)
+    missing: list[JsonObject] = []
+    mismatched: list[tuple[JsonObject, object]] = []
+    invalid: list[tuple[JsonObject, JsonObject]] = []
+    duplicates: list[tuple[JsonObject, int]] = []
     for key, plan in planned.items():
         if plan.get("status") == "skip":
             continue
-        if key not in seen:
+        result = _reconcile_plan_cell(key, plan, seen)
+        if result is None:
+            continue
+        kind, payload = result
+        if kind == "missing":
             missing.append(plan)
-            continue
-        rows = seen[key]
-        if len(rows) != 1:
-            duplicates.append((plan, len(rows)))
-            continue
-        row = rows[0]
-        row_bytes = row.get("bytes")
-        if int(row.get("streams", 1) or 1) != 1:
-            row_bytes = row.get("per_stream_bytes", row_bytes)
-        row_chunk = row.get("chunk")
-        if row_bytes is None or row_chunk is None:
-            invalid.append((plan, row))
-            continue
-        try:
-            window = expected_window(int(row_bytes), int(row_chunk))
-        except (TypeError, ValueError):
-            invalid.append((plan, row))
-            continue
-        plan_window = plan.get("window")
-        plan_prezero = bool(plan.get("prezero", False))
-        if (
-            row.get("window") != window
-            or (plan_window is not None and plan_window != window)
-            or bool(row.get("prezero", False)) != plan_prezero
-        ):
-            invalid.append((plan, row))
-            continue
-        expected = plan.get("status")
-        actual = "pass" if row.get("status") == "pass" else "fail"
-        if expected in ("pass", "fail") and expected != actual:
-            mismatched.append((plan, actual))
+        elif kind == "duplicates":
+            duplicates.append((plan, cast("int", payload)))
+        elif kind == "invalid":
+            invalid.append((plan, cast("JsonObject", payload)))
+        else:
+            mismatched.append((plan, payload))
     unplanned = [values[0] for key, values in seen.items() if key not in planned]
     skipped = [plan for plan in plan_rows if plan.get("status") == "skip"]
     return {
@@ -987,6 +1181,7 @@ def reconcile_plan(rows: list[JsonObject], plan_rows: list[JsonObject]) -> JsonO
 
 
 def write_csv(path: Path, fieldnames: list[str], rows: list[JsonObject]) -> None:
+    """Write summary rows as a CSV with the requested field order."""
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
@@ -995,6 +1190,7 @@ def write_csv(path: Path, fieldnames: list[str], rows: list[JsonObject]) -> None
 
 
 def markdown_table(handle: TextIO, columns: list[str], rows: list[JsonObject]) -> None:
+    """Write one Markdown table with escaped cell values."""
     handle.write("| " + " | ".join(columns) + " |\n")
     handle.write("|" + "---|" * len(columns) + "\n")
     for row in rows:
@@ -1005,16 +1201,189 @@ def markdown_table(handle: TextIO, columns: list[str], rows: list[JsonObject]) -
         handle.write("| " + " | ".join(values) + " |\n")
 
 
+def _write_single_section(handle: TextIO, rows: list[JsonObject]) -> None:
+    """Write the 1P1C single-stream table or its empty marker."""
+    handle.write("## 1P1C single-stream\n\n")
+    if not rows:
+        handle.write("No single-stream measured rows.\n")
+        return
+    markdown_table(
+        handle,
+        [
+            "adapter",
+            "kind",
+            "track",
+            "bytes",
+            "chunk",
+            "window",
+            "slots",
+            "prezero",
+            "reps",
+            "fails",
+            "median_ms",
+            "gib_s",
+            "server_cpu_ms",
+            "server_rss_end_mib",
+            "payload_bound",
+            "config",
+        ],
+        rows,
+    )
+
+
+def _write_aggregate_section(handle: TextIO, rows: list[JsonObject]) -> None:
+    """Write the four-stream aggregate table or its empty marker."""
+    handle.write("\n## Four independent streams (aggregate)\n\n")
+    handle.write(
+        "Each row is four independent 1P1C streams started behind one "
+        "barrier. `makespan_ms = max(finished_ns) - min(started_ns)`; "
+        "`bytes` is four objects and `aggregate_gib_s` uses that "
+        "makespan. `chunks`, `window`, and `slots` are per stream; "
+        "`per_stream_*` repeats them explicitly. Component rows below are "
+        "grouped by `stream_index` and are not a ranking.\n\n"
+    )
+    if not rows:
+        handle.write("No four-stream aggregate rows.\n")
+        return
+    markdown_table(
+        handle,
+        [
+            "adapter",
+            "kind",
+            "track",
+            "bytes",
+            "chunk",
+            "window",
+            "slots",
+            "prezero",
+            "reps",
+            "fails",
+            "makespan_ms",
+            "aggregate_gib_s",
+            "start_skew_ms",
+            "max_start_skew_ms",
+            "release_to_start_ms",
+            "server_cpu_ms",
+            "server_rss_end_mib",
+            "config",
+        ],
+        rows,
+    )
+
+
+def _write_component_section(handle: TextIO, rows: list[JsonObject]) -> None:
+    """Write the four-stream component table or its empty marker."""
+    handle.write("\n## Four-stream per-stream components (not for ranking)\n\n")
+    if not rows:
+        handle.write("No four-stream component rows.\n")
+        return
+    markdown_table(
+        handle,
+        [
+            "adapter",
+            "kind",
+            "track",
+            "bytes",
+            "chunk",
+            "window",
+            "slots",
+            "streams",
+            "stream_index",
+            "reps",
+            "fails",
+            "median_ms",
+            "gib_s",
+            "config",
+        ],
+        rows,
+    )
+
+
+def _write_paired_section(handle: TextIO, rows: list[JsonObject]) -> None:
+    """Write the paired mpmc-vs-iceoryx2 table or its empty marker."""
+    handle.write("\n## Paired mpmc vs iceoryx2 (1P1C)\n\n")
+    handle.write(
+        "Delta is `mpmc_ms - iceoryx2_ms` (negative means mpmc finished "
+        "sooner); ratio is `mpmc_ms / iceoryx2_ms` (below 1 means mpmc "
+        "faster); percent is the per-pair relative effect. Pairs match "
+        "kind/track/bytes/chunk/window/prezero/rep and stream id; physical "
+        "ring slots are adapter-specific and are reported separately, "
+        "never used to split a comparable cell. Bootstrap 95% intervals "
+        "of the paired delta and paired percentage are shown only with "
+        "n >= 11 and a fixed seed. `material` is `yes` only when the "
+        "median paired percentage is at least 2% and its interval excludes "
+        "zero; otherwise the row is provisional, not material.\n\n"
+    )
+    if not rows:
+        handle.write("No matching paired cells.\n")
+        return
+    markdown_table(
+        handle,
+        [
+            "kind",
+            "track",
+            "bytes",
+            "chunk",
+            "window",
+            "slots_mpmc",
+            "slots_iceoryx2",
+            "n",
+            "median_delta_ms",
+            "median_ratio",
+            "median_delta_percent",
+            "ci_low_ms",
+            "ci_high_ms",
+            "ci_low_percent",
+            "ci_high_percent",
+            "material",
+            "reason",
+        ],
+        rows,
+    )
+
+
+def _write_reconciliation(handle: TextIO, reconciliation: JsonObject) -> None:
+    """Write the plan-reconciliation section of the Markdown summary."""
+    handle.write("\n## Plan reconciliation\n\n")
+    handle.write(
+        f"Planned cells: {len(reconciliation['planned'])}; "
+        f"skipped: {len(reconciliation['skipped'])}; "
+        f"missing: {len(reconciliation['missing'])}; "
+        f"status mismatches: {len(reconciliation['mismatched'])}; "
+        f"unplanned measured rows: "
+        f"{len(reconciliation['unplanned'])}.\n\n"
+    )
+    handle.writelines(
+        f"- missing: {plan.get('cell_id', plan_key(plan))}\n"
+        for plan in reconciliation["missing"]
+    )
+    handle.writelines(
+        f"- plan/result mismatch: "
+        f"{plan.get('cell_id', plan_key(plan))}: "
+        f"plan={plan.get('status')} result={actual}\n"
+        for plan, actual in reconciliation["mismatched"]
+    )
+    handle.writelines(
+        f"- unplanned measured row: {row.get('run_id', result_plan_key(row))}\n"
+        for row in reconciliation["unplanned"]
+    )
+    skipped_reasons: dict[str, int] = {}
+    for plan in reconciliation["skipped"]:
+        reason = str(plan.get("reason", "skipped"))
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+    handle.writelines(
+        f"- skipped {count} cell(s): {reason}\n"
+        for reason, count in sorted(skipped_reasons.items())
+    )
+
+
 def write_markdown(
     path: Path,
     summary: JsonObject,
     paired: list[JsonObject],
     reconciliation: JsonObject | None,
 ) -> None:
-    single = summary["single"]
-    aggregate = summary["aggregate"]
-    component = summary["component"]
-    errors = summary["errors"]
+    """Write the complete Markdown summary with its tables and errors."""
     with path.open("w", encoding="utf-8") as handle:
         handle.write("# Large-object comparison summary\n\n")
         handle.write(
@@ -1030,239 +1399,140 @@ def write_markdown(
             "run (macOS `phys_footprint`; Linux `VmRSS`, an end sample). They "
             "are different estimators and are named separately.\n\n"
         )
-        handle.write("## 1P1C single-stream\n\n")
-        if single:
-            markdown_table(
-                handle,
-                [
-                    "adapter",
-                    "kind",
-                    "track",
-                    "bytes",
-                    "chunk",
-                    "window",
-                    "slots",
-                    "prezero",
-                    "reps",
-                    "fails",
-                    "median_ms",
-                    "gib_s",
-                    "server_cpu_ms",
-                    "server_rss_end_mib",
-                    "payload_bound",
-                    "config",
-                ],
-                single,
-            )
-        else:
-            handle.write("No single-stream measured rows.\n")
-        handle.write("\n## Four independent streams (aggregate)\n\n")
-        handle.write(
-            "Each row is four independent 1P1C streams started behind one "
-            "barrier. `makespan_ms = max(finished_ns) - min(started_ns)`; "
-            "`bytes` is four objects and `aggregate_gib_s` uses that "
-            "makespan. `chunks`, `window`, and `slots` are per stream; "
-            "`per_stream_*` repeats them explicitly. Component rows below are "
-            "grouped by `stream_index` and are not a ranking.\n\n"
-        )
-        if aggregate:
-            markdown_table(
-                handle,
-                [
-                    "adapter",
-                    "kind",
-                    "track",
-                    "bytes",
-                    "chunk",
-                    "window",
-                    "slots",
-                    "prezero",
-                    "reps",
-                    "fails",
-                    "makespan_ms",
-                    "aggregate_gib_s",
-                    "start_skew_ms",
-                    "max_start_skew_ms",
-                    "release_to_start_ms",
-                    "server_cpu_ms",
-                    "server_rss_end_mib",
-                    "config",
-                ],
-                aggregate,
-            )
-        else:
-            handle.write("No four-stream aggregate rows.\n")
-        handle.write("\n## Four-stream per-stream components (not for ranking)\n\n")
-        if component:
-            markdown_table(
-                handle,
-                [
-                    "adapter",
-                    "kind",
-                    "track",
-                    "bytes",
-                    "chunk",
-                    "window",
-                    "slots",
-                    "streams",
-                    "stream_index",
-                    "reps",
-                    "fails",
-                    "median_ms",
-                    "gib_s",
-                    "config",
-                ],
-                component,
-            )
-        else:
-            handle.write("No four-stream component rows.\n")
-        handle.write("\n## Paired mpmc vs iceoryx2 (1P1C)\n\n")
-        handle.write(
-            "Delta is `mpmc_ms - iceoryx2_ms` (negative means mpmc finished "
-            "sooner); ratio is `mpmc_ms / iceoryx2_ms` (below 1 means mpmc "
-            "faster); percent is the per-pair relative effect. Pairs match "
-            "kind/track/bytes/chunk/window/prezero/rep and stream id; physical "
-            "ring slots are adapter-specific and are reported separately, "
-            "never used to split a comparable cell. Bootstrap 95% intervals "
-            "of the paired delta and paired percentage are shown only with "
-            "n >= 11 and a fixed seed. `material` is `yes` only when the "
-            "median paired percentage is at least 2% and its interval excludes "
-            "zero; otherwise the row is provisional, not material.\n\n"
-        )
-        if paired:
-            markdown_table(
-                handle,
-                [
-                    "kind",
-                    "track",
-                    "bytes",
-                    "chunk",
-                    "window",
-                    "slots_mpmc",
-                    "slots_iceoryx2",
-                    "n",
-                    "median_delta_ms",
-                    "median_ratio",
-                    "median_delta_percent",
-                    "ci_low_ms",
-                    "ci_high_ms",
-                    "ci_low_percent",
-                    "ci_high_percent",
-                    "material",
-                    "reason",
-                ],
-                paired,
-            )
-        else:
-            handle.write("No matching paired cells.\n")
+        _write_single_section(handle, summary["single"])
+        _write_aggregate_section(handle, summary["aggregate"])
+        _write_component_section(handle, summary["component"])
+        _write_paired_section(handle, paired)
         if reconciliation is not None:
-            handle.write("\n## Plan reconciliation\n\n")
-            handle.write(
-                f"Planned cells: {len(reconciliation['planned'])}; "
-                f"skipped: {len(reconciliation['skipped'])}; "
-                f"missing: {len(reconciliation['missing'])}; "
-                f"status mismatches: {len(reconciliation['mismatched'])}; "
-                f"unplanned measured rows: "
-                f"{len(reconciliation['unplanned'])}.\n\n"
-            )
-            for plan in reconciliation["missing"]:
-                handle.write(f"- missing: {plan.get('cell_id', plan_key(plan))}\n")
-            for plan, actual in reconciliation["mismatched"]:
-                handle.write(
-                    f"- plan/result mismatch: "
-                    f"{plan.get('cell_id', plan_key(plan))}: "
-                    f"plan={plan.get('status')} result={actual}\n"
-                )
-            for row in reconciliation["unplanned"]:
-                handle.write(
-                    f"- unplanned measured row: "
-                    f"{row.get('run_id', result_plan_key(row))}\n"
-                )
-            skipped_reasons: dict[str, int] = {}
-            for plan in reconciliation["skipped"]:
-                reason = str(plan.get("reason", "skipped"))
-                skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
-            for reason, count in sorted(skipped_reasons.items()):
-                handle.write(f"- skipped {count} cell(s): {reason}\n")
-        if errors:
+            _write_reconciliation(handle, reconciliation)
+        if summary["errors"]:
             handle.write("\n## Failures and skips\n\n")
-            for error in errors:
+            for error in summary["errors"]:
                 handle.write(f"- {error}\n")
 
 
-def summarizer_selftest() -> int:
-    """Regression check for the paired-cell key.
+@dataclass(frozen=True)
+class SelfTestCell:
+    """One synthetic row for the paired-cell regression check."""
 
-    mpmc and iceoryx2 reserve different physical slot counts for the same
-    credit window. The pair must still form, and a cell whose two rows carry
-    different prezero modes must not pair.
-    """
+    adapter: str
+    slots: int
+    prezero: bool
+    rep: int
+    ms: float
+    window: int = 2
+
+
+def _append_selftest_row(rows: list[JsonObject], cell: SelfTestCell) -> None:
+    """Append one synthetic passing row for the paired-cell regression check."""
+    rows.append(
+        {
+            "adapter": cell.adapter,
+            "family": "shared-memory",
+            "kind": "document",
+            "track": "object",
+            "bytes": 8388608,
+            "chunk": 1048576,
+            "chunks": 8,
+            "window": cell.window,
+            "slots": cell.slots,
+            "prezero": cell.prezero,
+            "rep": cell.rep,
+            "stream_id": (
+                f"0x{0x1000 + cell.rep:016x}"
+                if cell.adapter == "iceoryx2"
+                else f"0x{0x1000 + cell.rep:x}"
+            ),
+            "warmup": False,
+            "status": "pass",
+            "completion_ns": int(cell.ms * 1e6),
+            "config": {
+                "adapter_specific": cell.adapter,
+                "service": f"service-{cell.rep}",
+                "ack_service": f"ack-service-{cell.rep}",
+            },
+        }
+    )
+
+
+def _selftest_pairs_errors() -> list[str]:
+    """Return paired-cell regression failures for slots, prezero, and the CI."""
     rows: list[JsonObject] = []
-
-    def add(
-        adapter: str, slots: int, prezero: bool, rep: int, ms: float, window: int = 2
-    ) -> None:
-        rows.append(
-            {
-                "adapter": adapter,
-                "family": "shared-memory",
-                "kind": "document",
-                "track": "object",
-                "bytes": 8388608,
-                "chunk": 1048576,
-                "chunks": 8,
-                "window": window,
-                "slots": slots,
-                "prezero": prezero,
-                "rep": rep,
-                "stream_id": (
-                    f"0x{0x1000 + rep:016x}"
-                    if adapter == "iceoryx2"
-                    else f"0x{0x1000 + rep:x}"
-                ),
-                "warmup": False,
-                "status": "pass",
-                "completion_ns": int(ms * 1e6),
-                "config": {
-                    "adapter_specific": adapter,
-                    "service": f"service-{rep}",
-                    "ack_service": f"ack-service-{rep}",
-                },
-            }
+    for rep in range(SELFTEST_REPS):
+        _append_selftest_row(
+            rows,
+            SelfTestCell(
+                "mpmc",
+                SELFTEST_MPMC_SLOTS,
+                prezero=False,
+                rep=rep,
+                ms=100.0 + rep * 0.1,
+            ),
         )
-
-    for rep in range(12):
-        add("mpmc", 4, False, rep, 100.0 + rep * 0.1)
-        add("iceoryx2", 3, False, rep, 110.0 + rep * 0.1)
-    for rep in range(12):
-        add("mpmc", 4, True, rep, 300.0, window=4)
-        add("iceoryx2", 3, False, rep, 310.0, window=4)
+        _append_selftest_row(
+            rows,
+            SelfTestCell(
+                "iceoryx2",
+                SELFTEST_ICEORYX_SLOTS,
+                prezero=False,
+                rep=rep,
+                ms=110.0 + rep * 0.1,
+            ),
+        )
+    for rep in range(SELFTEST_REPS):
+        _append_selftest_row(
+            rows,
+            SelfTestCell(
+                "mpmc",
+                SELFTEST_MPMC_SLOTS,
+                prezero=True,
+                rep=rep,
+                ms=300.0,
+                window=4,
+            ),
+        )
+        _append_selftest_row(
+            rows,
+            SelfTestCell(
+                "iceoryx2",
+                SELFTEST_ICEORYX_SLOTS,
+                prezero=False,
+                rep=rep,
+                ms=310.0,
+                window=4,
+            ),
+        )
 
     pairs = pair_rows(rows)
     stats = paired_summary(pairs)
-    if len(pairs) != 12:
-        print(f"selftest: expected 12 pairs, got {len(pairs)}", file=sys.stderr)
-        return 1
+    errors: list[str] = []
+    if len(pairs) != SELFTEST_REPS:
+        errors.append(f"expected {SELFTEST_REPS} pairs, got {len(pairs)}")
     if len(stats) != 1:
-        print(f"selftest: expected 1 paired group, got {len(stats)}", file=sys.stderr)
-        return 1
+        errors.append(f"expected 1 paired group, got {len(stats)}")
+        return errors
     group = stats[0]
-    if group["n"] != 12 or group["slots_mpmc"] != 4 or group["slots_iceoryx2"] != 3:
-        print(f"selftest: wrong paired group: {group}", file=sys.stderr)
-        return 1
+    if (
+        group["n"] != SELFTEST_REPS
+        or group["slots_mpmc"] != SELFTEST_MPMC_SLOTS
+        or group["slots_iceoryx2"] != SELFTEST_ICEORYX_SLOTS
+    ):
+        errors.append(f"wrong paired group: {group}")
     if group["prezero_mpmc"] is not False:
-        print("selftest: paired group mixed prezero modes", file=sys.stderr)
-        return 1
+        errors.append("paired group mixed prezero modes")
     if (
         group["ci_low_ms"] is None
         or group["ci_high_ms"] is None
         or group["ci_low_percent"] is None
         or group["ci_high_percent"] is None
     ):
-        print("selftest: n=12 did not produce a bootstrap CI", file=sys.stderr)
-        return 1
+        errors.append(f"n={SELFTEST_REPS} did not produce a bootstrap CI")
+    return errors
 
-    plan_row = {
+
+def _selftest_reconcile_errors() -> list[str]:
+    """Return plan-reconciliation failures for duplicate and wrong-window rows."""
+    plan_row: JsonObject = {
         "adapter": "mpmc",
         "kind": "document",
         "track": "object",
@@ -1274,7 +1544,7 @@ def summarizer_selftest() -> int:
         "streams": 1,
         "status": "pass",
     }
-    result_row = {
+    result_row: JsonObject = {
         "adapter": "mpmc",
         "family": "shared-memory",
         "kind": "document",
@@ -1291,18 +1561,22 @@ def summarizer_selftest() -> int:
         "warmup": False,
         "completion_ns": 1000000,
     }
+    errors: list[str] = []
     duplicate = reconcile_plan([result_row, result_row], [plan_row])
     if len(duplicate["duplicates"]) != 1:
-        print("selftest: duplicate measured result was accepted", file=sys.stderr)
-        return 1
+        errors.append("duplicate measured result was accepted")
     wrong_window = dict(result_row)
     wrong_window["window"] = 4
     invalid = reconcile_plan([wrong_window], [plan_row])
     if len(invalid["invalid"]) != 1:
-        print("selftest: wrong-window result was accepted", file=sys.stderr)
-        return 1
+        errors.append("wrong-window result was accepted")
+    return errors
+
+
+def _four_stream_fixture() -> tuple[JsonObject, list[JsonObject]]:
+    """Return the valid aggregate and component rows for the four-stream check."""
     base_id = 0x2000
-    aggregate_row = {
+    aggregate: JsonObject = {
         "schema": "large_compare/1",
         "run_id": "synthetic-four-aggregate",
         "label": "synthetic-four",
@@ -1326,11 +1600,11 @@ def summarizer_selftest() -> int:
         "started_ns": 1000,
         "finished_ns": 3003,
         "completion_ns": 2003,
-        "gib_s": (4 * 8388608) / (2003 * 1e-9 * (1 << 30)),
+        "gib_s": (4 * 8388608) / (2003 * 1e-9 * GIB),
         "rep": 0,
         "stream_id": f"0x{base_id:016x}",
     }
-    component_rows = [
+    components: list[JsonObject] = [
         {
             "schema": "large_compare/1",
             "label": f"synthetic-four-s{index}",
@@ -1356,30 +1630,34 @@ def summarizer_selftest() -> int:
             "stream_id": f"0x{base_id + index:016x}",
             "rep": 0,
         }
-        for index in range(4)
+        for index in range(FOUR_STREAMS)
     ]
-    valid_four = [aggregate_row, *component_rows]
+    return aggregate, components
+
+
+def _selftest_four_errors() -> list[str]:
+    """Return four-stream validation failures for each tampered fixture case."""
+    aggregate, components = _four_stream_fixture()
+    valid_four = [aggregate, *components]
+    errors: list[str] = []
     if four_stream_errors(valid_four):
-        print(
-            "selftest: valid four-stream group rejected: "
-            f"{four_stream_errors(valid_four)}",
-            file=sys.stderr,
+        errors.append(
+            f"valid four-stream group rejected: {four_stream_errors(valid_four)}"
         )
-        return 1
     for name, changed in (
         ("missing component", valid_four[:-1]),
-        ("wrong aggregate bytes", [dict(aggregate_row, bytes=1), *component_rows]),
+        ("wrong aggregate bytes", [dict(aggregate, bytes=1), *components]),
         (
             "negative completion",
-            [dict(aggregate_row, completion_ns=-1), *component_rows],
+            [dict(aggregate, completion_ns=-1), *components],
         ),
-        ("invalid seed", [dict(aggregate_row, stream_id="0x1"), *component_rows]),
-        ("invalid aggregate bytes", [dict(aggregate_row, bytes=None), *component_rows]),
+        ("invalid seed", [dict(aggregate, stream_id="0x1"), *components]),
+        ("invalid aggregate bytes", [dict(aggregate, bytes=None), *components]),
         (
             "orphan component",
             [
-                aggregate_row,
-                *component_rows,
+                aggregate,
+                *components,
                 {
                     "label": "orphan-component",
                     "adapter": "mpmc",
@@ -1392,17 +1670,37 @@ def summarizer_selftest() -> int:
         ),
     ):
         if not four_stream_errors(changed):
-            print(f"selftest: four-stream {name} was accepted", file=sys.stderr)
-            return 1
+            errors.append(f"four-stream {name} was accepted")
+    return errors
+
+
+def summarizer_selftest() -> int:
+    """Run the paired-cell, reconciliation, and four-stream regression checks.
+
+    mpmc and iceoryx2 reserve different physical slot counts for the same
+    credit window. The pair must still form, and a cell whose two rows carry
+    different prezero modes must not pair. Returns 0 when every check passes.
+    """
+    errors = [
+        *_selftest_pairs_errors(),
+        *_selftest_reconcile_errors(),
+        *_selftest_four_errors(),
+    ]
+    if errors:
+        for error in errors:
+            print(f"selftest: {error}", file=sys.stderr)
+        return 1
     print(
-        "summarizer selftest: ok; paired group n=12 with slots 4 vs 3, "
+        f"summarizer selftest: ok; paired group n={SELFTEST_REPS} with slots "
+        f"{SELFTEST_MPMC_SLOTS} vs {SELFTEST_ICEORYX_SLOTS}, "
         "unpadded stream id paired, prezero-mismatch excluded, duplicate and "
         "wrong-window results rejected, four-stream tampering rejected"
     )
     return 0
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """Return the summarizer's argument parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jsonl", type=Path, nargs="?")
     parser.add_argument("--csv", type=Path, default=None)
@@ -1414,70 +1712,75 @@ def main() -> int:
         action="store_true",
         help="run the paired-cell regression check and exit",
     )
-    args = parser.parse_args()
-    if args.selftest:
-        return summarizer_selftest()
-    if args.jsonl is None:
-        parser.error("jsonl is required unless --selftest is used")
-    rows = load(args.jsonl)
+    return parser
 
+
+def load_plan(args: argparse.Namespace) -> list[JsonObject] | None:
+    """Load the explicit plan or the sibling plan.jsonl, when present."""
     plan_path = args.plan
     if plan_path is None:
-        candidate = args.jsonl.parent / "plan.jsonl"
-        if candidate.exists():
-            plan_path = candidate
-    plan_rows = load(plan_path) if plan_path is not None else None
+        candidate = Path(args.jsonl).parent / "plan.jsonl"
+        plan_path = candidate if candidate.exists() else None
+    if plan_path is None:
+        return None
+    return load(Path(plan_path))
 
-    structure_errors = four_stream_errors(rows)
-    if structure_errors:
-        for error in structure_errors:
-            print(error, file=sys.stderr)
-        return 1
-    summary, errors = summarize(rows)
-    paired = paired_summary(pair_rows(rows))
-    reconciliation = reconcile_plan(rows, plan_rows) if plan_rows is not None else None
-    if reconciliation is not None:
-        for plan in reconciliation["missing"]:
-            errors.append(
-                f"missing planned cell: {plan.get('cell_id', plan_key(plan))}"
-            )
-        for plan, actual in reconciliation["mismatched"]:
-            errors.append(
-                f"plan/result mismatch: "
-                f"{plan.get('cell_id', plan_key(plan))}: "
-                f"plan={plan.get('status')} result={actual}"
-            )
-        for plan, count in reconciliation["duplicates"]:
-            errors.append(
-                f"duplicate measured rows for planned cell "
-                f"{plan.get('cell_id', plan_key(plan))}: {count}"
-            )
-        for plan, row in reconciliation["invalid"]:
-            errors.append(
-                f"result geometry/configuration mismatch for planned cell "
-                f"{plan.get('cell_id', plan_key(plan))}: "
-                f"window={row.get('window')} prezero={row.get('prezero')}"
-            )
-        for plan in reconciliation["duplicate_plan"]:
-            errors.append(
-                f"duplicate plan entry: {plan.get('cell_id', plan_key(plan))}"
-            )
-        if reconciliation["unplanned"]:
-            errors.append(
-                f"{len(reconciliation['unplanned'])} measured row(s) have no plan entry"
-            )
-        skipped_count = len(reconciliation["skipped"])
-        if skipped_count:
-            errors.append(f"{skipped_count} planned cell(s) skipped")
-    elif summary["skips"]:
-        errors.append(f"{len(summary['skips'])} row(s) skipped")
 
+def append_reconciliation_errors(errors: list[str], reconciliation: JsonObject) -> None:
+    """Append one error message per plan-reconciliation discrepancy."""
+    errors.extend(
+        f"missing planned cell: {plan.get('cell_id', plan_key(plan))}"
+        for plan in reconciliation["missing"]
+    )
+    errors.extend(
+        f"plan/result mismatch: "
+        f"{plan.get('cell_id', plan_key(plan))}: "
+        f"plan={plan.get('status')} result={actual}"
+        for plan, actual in reconciliation["mismatched"]
+    )
+    errors.extend(
+        f"duplicate measured rows for planned cell "
+        f"{plan.get('cell_id', plan_key(plan))}: {count}"
+        for plan, count in reconciliation["duplicates"]
+    )
+    errors.extend(
+        f"result geometry/configuration mismatch for planned cell "
+        f"{plan.get('cell_id', plan_key(plan))}: "
+        f"window={row.get('window')} prezero={row.get('prezero')}"
+        for plan, row in reconciliation["invalid"]
+    )
+    errors.extend(
+        f"duplicate plan entry: {plan.get('cell_id', plan_key(plan))}"
+        for plan in reconciliation["duplicate_plan"]
+    )
+    if reconciliation["unplanned"]:
+        errors.append(
+            f"{len(reconciliation['unplanned'])} measured row(s) have no plan entry"
+        )
+    skipped_count = len(reconciliation["skipped"])
+    if skipped_count:
+        errors.append(f"{skipped_count} planned cell(s) skipped")
+
+
+def write_outputs(
+    args: argparse.Namespace,
+    summary: JsonObject,
+    paired: list[JsonObject],
+    reconciliation: JsonObject | None,
+) -> None:
+    """Write the requested CSV, paired, Markdown, or stdout artifacts."""
     if args.csv:
         write_csv(args.csv, FIELDS, summary["single"])
-        aggregate_csv = args.csv.with_name("summary-four-stream.csv")
-        write_csv(aggregate_csv, AGGREGATE_FIELDS, summary["aggregate"])
-        component_csv = args.csv.with_name("summary-four-stream-components.csv")
-        write_csv(component_csv, COMPONENT_FIELDS, summary["component"])
+        write_csv(
+            args.csv.with_name("summary-four-stream.csv"),
+            AGGREGATE_FIELDS,
+            summary["aggregate"],
+        )
+        write_csv(
+            args.csv.with_name("summary-four-stream-components.csv"),
+            COMPONENT_FIELDS,
+            summary["component"],
+        )
     paired_path = args.paired_csv
     if paired_path is None and args.md is not None:
         paired_path = args.md.parent / "paired.csv"
@@ -1490,6 +1793,33 @@ def main() -> int:
         writer.writeheader()
         for row in summary["single"]:
             writer.writerow({field: fmt(row.get(field)) for field in FIELDS})
+
+
+def main() -> int:
+    """Summarize the input JSONL, reconcile its plan, and write artifacts."""
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.selftest:
+        return summarizer_selftest()
+    if args.jsonl is None:
+        parser.error("jsonl is required unless --selftest is used")
+    rows = load(args.jsonl)
+    plan_rows = load_plan(args)
+
+    structure_errors = four_stream_errors(rows)
+    if structure_errors:
+        for error in structure_errors:
+            print(error, file=sys.stderr)
+        return 1
+    summary, errors = summarize(rows)
+    paired = paired_summary(pair_rows(rows))
+    reconciliation = reconcile_plan(rows, plan_rows) if plan_rows is not None else None
+    if reconciliation is not None:
+        append_reconciliation_errors(errors, reconciliation)
+    elif summary["skips"]:
+        errors.append(f"{len(summary['skips'])} row(s) skipped")
+
+    write_outputs(args, summary, paired, reconciliation)
     for error in errors:
         print(error, file=sys.stderr)
     if not summary["single"] and not summary["aggregate"]:

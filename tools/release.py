@@ -35,6 +35,8 @@ HEADER_PATHS = (
     "SECURITY.md",
     "docs",
 )
+# Both Mpmc.Lean library targets in bindings/csharp/BUILD.bazel carry a version.
+CSHARP_LIBRARY_TARGETS = 2
 
 
 class ReleaseError(RuntimeError):
@@ -62,7 +64,8 @@ def _git(*arguments: str) -> str:
 def _tag_version(tag: str) -> str:
     match = STABLE_TAG.fullmatch(tag)
     if match is None:
-        raise ReleaseError("tag must have the form vMAJOR.MINOR.PATCH")
+        msg = "tag must have the form vMAJOR.MINOR.PATCH"
+        raise ReleaseError(msg)
     return ".".join(match.groups())
 
 
@@ -71,9 +74,11 @@ def _tag_commit(tag: str) -> str:
     try:
         tag_type = _git("cat-file", "-t", reference)
     except ReleaseError as error:
-        raise ReleaseError(f"tag {tag} does not exist") from error
+        msg = f"tag {tag} does not exist"
+        raise ReleaseError(msg) from error
     if tag_type != "tag":
-        raise ReleaseError(f"tag {tag} must be annotated")
+        msg = f"tag {tag} must be annotated"
+        raise ReleaseError(msg)
     return _git("rev-parse", f"{reference}^{{commit}}")
 
 
@@ -93,7 +98,8 @@ def _require_on_main(commit: str) -> None:
         text=True,
     )
     if completed.returncode == 1:
-        raise ReleaseError(f"tag commit {commit} is not reachable from origin/main")
+        msg = f"tag commit {commit} is not reachable from origin/main"
+        raise ReleaseError(msg)
     if completed.returncode != 0:
         detail = completed.stderr.strip() or (
             "fetch origin/main before validating the release"
@@ -108,14 +114,16 @@ def _commit_file(commit: str, path: str) -> str:
 def _module_version(module: str) -> str:
     block = re.search(r"module\s*\((.*?)\n\)", module, re.DOTALL)
     if block is None:
-        raise ReleaseError("MODULE.bazel must contain one module() block")
+        msg = "MODULE.bazel must contain one module() block"
+        raise ReleaseError(msg)
     matches: list[str] = re.findall(
         r'^[ \t]*version[ \t]*=[ \t]*"(\d+\.\d+\.\d+)"[ \t]*,?[ \t]*$',
         block.group(1),
         re.MULTILINE,
     )
     if len(matches) != 1:
-        raise ReleaseError("MODULE.bazel module() must contain exactly one version")
+        msg = "MODULE.bazel module() must contain exactly one version"
+        raise ReleaseError(msg)
     return matches[0]
 
 
@@ -126,7 +134,8 @@ def _lake_version(lakefile: str) -> str:
         re.MULTILINE,
     )
     if len(matches) != 1:
-        raise ReleaseError('lakefile.toml must contain exactly one version = "X.Y.Z"')
+        msg = 'lakefile.toml must contain exactly one version = "X.Y.Z"'
+        raise ReleaseError(msg)
     return matches[0]
 
 
@@ -137,9 +146,8 @@ def _cargo_version(manifest: str) -> str:
         re.MULTILINE,
     )
     if len(matches) != 1:
-        raise ReleaseError(
-            'Cargo.toml must contain exactly one package version = "X.Y.Z"'
-        )
+        msg = 'Cargo.toml must contain exactly one package version = "X.Y.Z"'
+        raise ReleaseError(msg)
     return matches[0]
 
 
@@ -150,15 +158,15 @@ def _changelog_section(changelog: str, version: str) -> str:
     )
     matches = list(heading.finditer(changelog))
     if len(matches) != 1:
-        raise ReleaseError(
-            f"CHANGELOG.md must contain exactly one ## {version} section"
-        )
+        msg = f"CHANGELOG.md must contain exactly one ## {version} section"
+        raise ReleaseError(msg)
     start = matches[0].end()
     following = re.search(r"^## ", changelog[start:], re.MULTILINE)
     end = start + following.start() if following is not None else len(changelog)
     body = changelog[start:end].strip()
     if not body:
-        raise ReleaseError(f"CHANGELOG.md section ## {version} is empty")
+        msg = f"CHANGELOG.md section ## {version} is empty"
+        raise ReleaseError(msg)
     return body
 
 
@@ -168,9 +176,8 @@ def _bazel_c_version(build: str) -> str:
         build,
     )
     if len(matches) != 1:
-        raise ReleaseError(
-            "bindings/c/BUILD.bazel must contain exactly one -current_version,X.Y.Z"
-        )
+        msg = "bindings/c/BUILD.bazel must contain exactly one -current_version,X.Y.Z"
+        raise ReleaseError(msg)
     return matches[0]
 
 
@@ -180,11 +187,12 @@ def _bazel_csharp_versions(build: str) -> list[str]:
         build,
         re.MULTILINE,
     )
-    if len(matches) != 2:
-        raise ReleaseError(
+    if len(matches) != CSHARP_LIBRARY_TARGETS:
+        msg = (
             "bindings/csharp/BUILD.bazel must contain the version for both "
             "Mpmc.Lean library targets"
         )
+        raise ReleaseError(msg)
     return matches
 
 
@@ -194,14 +202,21 @@ def _csharp_version(project: str) -> str:
         project,
     )
     if len(matches) != 1:
-        raise ReleaseError(
+        msg = (
             "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj must contain "
             "exactly one <Version>X.Y.Z</Version>"
         )
+        raise ReleaseError(msg)
     return matches[0]
 
 
 def validate_tag(tag: str) -> tuple[str, str]:
+    """Validate a release tag and return its numeric version and commit hash.
+
+    Raises ReleaseError when the tag is not a stable semantic version, is not
+    an annotated tag, is unreachable from origin/main, or disagrees with any
+    version declaration or the CHANGELOG.
+    """
     version = _tag_version(tag)
     commit = _tag_commit(tag)
     _require_on_main(commit)
@@ -209,45 +224,44 @@ def validate_tag(tag: str) -> tuple[str, str]:
     module_version = _module_version(_commit_file(commit, "MODULE.bazel"))
     lake_version = _lake_version(_commit_file(commit, "lakefile.toml"))
     if module_version != version:
-        raise ReleaseError(
-            f"MODULE.bazel version is {module_version}, expected {version}"
-        )
+        msg = f"MODULE.bazel version is {module_version}, expected {version}"
+        raise ReleaseError(msg)
     if lake_version != version:
-        raise ReleaseError(
-            f"lakefile.toml version is {lake_version}, expected {version}"
-        )
+        msg = f"lakefile.toml version is {lake_version}, expected {version}"
+        raise ReleaseError(msg)
     cargo_manifest = _commit_file(commit, "bindings/rust/Cargo.toml")
     cargo_version = _cargo_version(cargo_manifest)
     if cargo_version != version:
-        raise ReleaseError(
-            f"bindings/rust/Cargo.toml version is {cargo_version}, expected {version}"
-        )
+        msg = f"bindings/rust/Cargo.toml version is {cargo_version}, expected {version}"
+        raise ReleaseError(msg)
     csharp_project = _commit_file(commit, "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj")
     csharp_version = _csharp_version(csharp_project)
     if csharp_version != version:
-        raise ReleaseError(
-            f"C# package version is {csharp_version}, expected {version}"
-        )
+        msg = f"C# package version is {csharp_version}, expected {version}"
+        raise ReleaseError(msg)
     c_build_version = _bazel_c_version(_commit_file(commit, "bindings/c/BUILD.bazel"))
     if c_build_version != version:
-        raise ReleaseError(
+        msg = (
             f"bindings/c/BUILD.bazel -current_version is "
             f"{c_build_version}, expected {version}"
         )
+        raise ReleaseError(msg)
     build_versions = _bazel_csharp_versions(
         _commit_file(commit, "bindings/csharp/BUILD.bazel")
     )
     for build_version in build_versions:
         if build_version != version:
-            raise ReleaseError(
+            msg = (
                 "bindings/csharp/BUILD.bazel version is "
                 f"{build_version}, expected {version}"
             )
+            raise ReleaseError(msg)
     _changelog_section(_commit_file(commit, "CHANGELOG.md"), version)
     return version, commit
 
 
 def release_notes(tag: str) -> str:
+    """Return the release-notes body for a validated tag."""
     version, commit = validate_tag(tag)
     body = _changelog_section(_commit_file(commit, "CHANGELOG.md"), version)
     has_cargo = True
@@ -414,6 +428,7 @@ def _run_bytes(command: list[str]) -> bytes:
 
 
 def package_release(tag: str, destination: str) -> None:
+    """Write the source, headers, and checksum archives for a validated tag."""
     version, commit = validate_tag(tag)
     dist = Path(destination).resolve()
     dist.mkdir(parents=True, exist_ok=True)
@@ -436,18 +451,20 @@ def package_release(tag: str, destination: str) -> None:
 
 
 def check_publication_checkout(tag: str) -> None:
+    """Require HEAD to be the validated tag commit with a clean working tree."""
     version, commit = validate_tag(tag)
     try:
         _commit_file(commit, "bindings/rust/Cargo.toml")
     except ReleaseError as error:
-        raise ReleaseError(f"tag {tag} has no bindings/rust/Cargo.toml") from error
+        msg = f"tag {tag} has no bindings/rust/Cargo.toml"
+        raise ReleaseError(msg) from error
     head = _git("rev-parse", "HEAD")
     if head != commit:
-        raise ReleaseError(f"HEAD is {head}, expected tagged commit {commit}")
+        msg = f"HEAD is {head}, expected tagged commit {commit}"
+        raise ReleaseError(msg)
     if _git("status", "--porcelain"):
-        raise ReleaseError(
-            "working tree is not clean; commit or discard changes before publishing"
-        )
+        msg = "working tree is not clean; commit or discard changes before publishing"
+        raise ReleaseError(msg)
     print(
         f"publication checkout is clean: {tag} at {commit} ({version})",
         file=sys.stderr,
@@ -497,10 +514,12 @@ def _dispatch(arguments: argparse.Namespace) -> None:
     elif arguments.command == "publish-check":
         check_publication_checkout(arguments.tag)
     else:
-        raise ReleaseError(f"unknown command: {arguments.command}")
+        msg = f"unknown command: {arguments.command}"
+        raise ReleaseError(msg)
 
 
 def main() -> int:
+    """Dispatch the release subcommand and map ReleaseError to exit status 1."""
     arguments = _build_parser().parse_args()
     try:
         _dispatch(arguments)

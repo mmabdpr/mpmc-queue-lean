@@ -77,7 +77,8 @@ bazel-bin/bench/large_compare/large_compare run \
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
   The macOS job adds the two-process iceoryx2 odd-tail smoke above.
 - The C# check builds `bindings/csharp/Mpmc.Lean.slnx`, which includes
-  `bench/csharp/Mpmc.Lean.Benchmarks.csproj`, with the SDK's recommended
+  `bench/csharp/Mpmc.Lean.Benchmarks.csproj` and
+  `../../examples/csharp/Mpmc.Lean.Examples.csproj`, with the SDK's recommended
   analyzers and IDE0005. It runs the NUnit suite, `dotnet format`, and the
   scoped-span negative fixture. `tools/package_smoke.sh` checks the production
   package separately.

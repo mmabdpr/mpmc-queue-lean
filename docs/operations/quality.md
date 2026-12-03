@@ -27,7 +27,7 @@ TOML, CMake, JSON (including `MODULE.bazel.lock`), and MSBuild XML.
 
 | Check | Requirement |
 |---|---|
-| Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`) |
+| Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`); the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
 | C/C++ format | `clang-format` 18.1.8 |
 | C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
 | C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Bazelisk 1.31.0 with Bazel 9.3.3 |
@@ -54,7 +54,7 @@ lane or a matching host.
 | Links | Lychee | Offline tracked Markdown with anchor-only fragment checks |
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
-| Python | Ruff, mypy | Ruff `ALL` with justified, reason-bearing ignores; mypy `strict` |
+| Python | Ruff, mypy | Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
 | TOML | Taplo | Format and schema-free lint |
 | CMake | gersemi | Safe formatting check for the tracked consumer project |
 | JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), TOML, and MSBuild XML parsing |
@@ -165,13 +165,13 @@ fixed-register stores. Public ABI enums (`mpmc_kernel_status`,
 carry line-local `performance-enum-size` NOLINTs because their widths are part
 of the compiled ABI. The two cache-line-isolated atomics in
 `mpmc::shm::fluent::detail::state` carry a line-local
-`clang-analyzer-optin.performance.Padding` NOLINT, and the benchmark parser
-aggregate was reordered to remove accidental padding. LLVM 18 clang-tidy
-registers no assembler check (`--list-checks` contains neither
-`hicpp-no-assembler` nor `portability-no-assembler`), so the former
-`-*no-assembler` glob matched nothing and no site annotation is needed; the
-audited inline asm remains confined to `mpmc/detail/atomics.h` and the
-benchmark spin pause.
+`clang-analyzer-optin.performance.Padding` NOLINT. LLVM 18 clang-tidy does
+register `hicpp-no-assembler` (`--list-checks` contains it; there is no
+`portability-no-assembler` check). The root profile enables only
+`hicpp-signed-bitwise` from the `hicpp` family, so the assembler check is not
+enabled and no site annotation is needed; the audited inline asm remains
+confined to `mpmc/detail/atomics.h` and the benchmark spin pause. If a future
+profile enables the `hicpp` family, those sites will need review.
 
 `hicpp-signed-bitwise` is enabled, and its findings were fixed rather than
 excluded: shift counts and masks are explicitly unsigned at the reporting site,
@@ -182,10 +182,12 @@ The child profile inherits the root profile unchanged; it does not disable a
 check or a check family. Findings that belong to fixtures and CLI entry points
 are handled at the reporting line:
 
-- The C and C++ test harnesses route diagnostic writes through a checked
-  helper that aborts when the write fails; `CHECK` then increments the failure
-  count and aborts, so a failed prerequisite leaves later optional access
-  unreachable.
+- The C test harness routes diagnostic writes through
+  `mpmc_test_require_write`, which aborts when the write fails; `CHECK` then
+  increments the per-translation-unit failure counter and continues, so the
+  test returns nonzero after reporting every failed condition. The C++ harness
+  adds `std::abort()` after incrementing, so a failed C++ check stops at its
+  first failed prerequisite.
 - The benchmark printf-style `die` helpers carry a line-local
   `cert-dcl50-cpp` NOLINT because they intentionally mirror `printf`.
 - C fixtures cast `pthread_t` containers explicitly when passing them to
@@ -249,10 +251,11 @@ cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
 ```
 
 The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
-`bench/csharp/Mpmc.Lean.Benchmarks.csproj`, so the existing C# build and
-`dotnet format` commands cover the benchmark project. The `examples/csharp`
-targets are Bazel-only and are not part of that solution, so the SDK analyzer
-and formatting pass does not cover them.
+`bench/csharp/Mpmc.Lean.Benchmarks.csproj` and
+`../../examples/csharp/Mpmc.Lean.Examples.csproj`, so the existing C# build and
+`dotnet format` commands cover both the benchmark project and the C# examples.
+The negative fixture project is the deliberate exception: it is excluded from
+the solution and built once per negative case by `tools/test_csharp_negative.sh`.
 
 ## Coverage
 
@@ -370,11 +373,12 @@ channel, ABI, or proof.
 
 - `_typos.toml` accepts Lean hypothesis names, benchmark labels, test vectors,
   and the verbatim `declatory` spelling in CPAL-1.0.
-- `pyproject.toml` runs Ruff with `select = ["ALL"]`. The global ignores are
-  CLI output (`T20`), subjective size/magic-value thresholds, rules the
-  formatter owns, and docstring/exception-message/boolean-argument style for
-  the standalone `tools/` scripts. Every remaining suppression is a line-local
-  `# noqa` with a stated reason; mypy runs `strict` without ignores.
+- `pyproject.toml` runs Ruff with `select = ["ALL"]`. The only global ignores
+  are CLI output (`T20`) and the two rules the formatter owns (`COM812`,
+  `ISC001`); docstring, exception-message, boolean-argument, complexity, and
+  magic-value findings were fixed in the tools rather than ignored. Every
+  remaining suppression is a line-local `# noqa` with a stated reason; mypy
+  runs `strict` with `python_version = "3.11"` and no ignores.
 - `.yamllint` disables document-start and line-length policy, and checks
   `truthy` keys as strings because GitHub's `on:` is a trigger, not a boolean.
 - zizmor's `self-repository` inline ignores remain until actionlint supports

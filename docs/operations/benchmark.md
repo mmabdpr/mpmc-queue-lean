@@ -29,7 +29,11 @@ source hashes, and dependency hashes, then runs the multi-process
 latency/throughput matrix. The protocol and fairness rules are in
 [`bench/shm/PROTOCOL.md`](../../bench/shm/PROTOCOL.md). Redis, NATS, and
 iceoryx2 comparators are built when their local dependencies are available;
-they are not part of the proof or test surface.
+they are not part of the proof or test surface. Individual pilot rows are
+best-effort: a failed row is logged and counted in the summary, and the matrix
+continues. Summary generation is not optional: if
+`tools/bench_summary.py` fails, the script reports the failure, keeps the
+run artifacts under `.bench/results/` for diagnosis, and exits nonzero.
 
 ## Fluent consumer overhead
 

@@ -41,16 +41,24 @@ tools/test_csharp.sh
 tools/package_smoke.sh
 ```
 
-The C# negative fixture compiles three separate cases: a returned scoped
-`ReadOnlySpan<byte>`, a returned scoped `ShmBorrow`, and a captured
-`ShmBorrow`. Each must fail with the expected compiler diagnostic; a clean
-build fails the check. The C++ compile-fail test invokes the matrix `CXX` and
-checks both the negative diagnostic and a positive reference-escape control. CI runs formatting and the negative fixture in a separate Linux x64 job; the
-C# test lanes set `MPMC_CSHARP_STATIC_CHECKS=0` and run the suite only.
+The C# negative fixture first compiles a positive control without a negative
+define, then builds three negative cases: a returned scoped
+`ReadOnlySpan<byte>` (CS8352), a returned scoped `ShmBorrow` (CS8352), and a
+captured `ShmBorrow` (CS9108 or CS8175). Each negative build must fail with
+only the expected compiler diagnostic; a clean build or an unrelated error
+fails the check. The C++ compile-fail test invokes the matrix `CXX` and checks
+both the negative diagnostic and a positive reference-escape control.
+`tools/test_csharp_static.sh` runs the solution build, `dotnet format`, the
+negative fixture, and the publish analysis in a separate Linux x64 job; the C#
+test lanes set `MPMC_CSHARP_STATIC_CHECKS=0` and run the suite only.
 
-Development pushes run the Linux `CI` workflow. Pull requests to `main` and
-`main` pushes also run `.github/workflows/macos.yml`; that macOS result is a
-merge gate, not a per-push job.
+Every development-branch push runs `CI`, `macOS CI`, `Quality`, and `CodeQL`.
+Pull requests targeting `main` run the same four workflows, and CodeQL also
+runs on a weekly schedule. The merge gate records the push run for the branch
+head and the pull request run for the merge result.
+
+CI also parses every `tools/*.py` with CPython 3.11 in the Lean job, so a
+3.12-only syntax cannot replace the documented Python 3.11 minimum.
 
 ## Sanitizers
 
