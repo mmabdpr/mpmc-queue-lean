@@ -53,6 +53,7 @@ _Static_assert(sizeof(payload) == SLOT_SIZE, "payload must fill one slot");
 
 static uint64_t now_ms(void) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
     return 0;
   }
@@ -64,11 +65,13 @@ static void sleep_ms(long milliseconds) {
   struct timespec delay;
   delay.tv_sec = milliseconds / 1000;
   delay.tv_nsec = (milliseconds % 1000) * 1000000L;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to nanosleep
   (void)nanosleep(&delay, NULL);
 }
 
 static int make_name(char *out, size_t capacity) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
   if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
     return -1;
   }
@@ -149,6 +152,7 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
 
 /* A retry loop with a deadline.  MPMC_SHM_TIMEOUT is this helper's verdict
  * when its own budget runs out; the library itself never blocks on send. */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 static mpmc_shm_status send_with_deadline(mpmc_shm *channel, uint64_t value,
                                           unsigned timeout_ms) {
   payload message;

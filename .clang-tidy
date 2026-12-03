@@ -16,15 +16,6 @@ Checks:
   - "-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
 
   - "bugprone-*"
-  # LLVM 18 has no function-level allowlist for this check, and the flagged
-  # declarations are the intentional C ABI: `mpmc_kernel_push`, `mpmc_cas_cell`,
-  # and `mpmc_init_in_place` take adjacent uint64_t triples, and the public
-  # entry points take handle/value/index-style arguments.  Annotating every
-  # site would require editing generated kernel IR and public headers outside
-  # this profile's ownership and would amount to the same global exception.
-  # This is a documented global exception: the finding is not gone, and new
-  # accidental swaps in this family are not detected.
-  - "-bugprone-easily-swappable-parameters"
 
   - "cert-*"
 
@@ -34,16 +25,6 @@ Checks:
   - "hicpp-signed-bitwise"
 
   - "misc-*"
-  # LLVM 18's macOS SDK header model does not map standard C headers to the
-  # symbols they provide: `bench/bench_header.c` directly includes <time.h>
-  # yet is told no header provides clock_gettime()/CLOCK_MONOTONIC (line 75),
-  # <pthread.h> yet is told pthread_t is unprovided (line 101), and <stdlib.h>
-  # yet is told _Exit is unprovided (line 142).  The diagnostic is on the use
-  # site, so a line-local NOLINT would have to be repeated at every SDK call
-  # in the tree; the tool, not the source, is wrong.  The check is therefore
-  # disabled with this absolute false-positive rationale rather than claimed
-  # clean.
-  - "-misc-include-cleaner"
 
   - "performance-*"
 
@@ -54,13 +35,11 @@ Checks:
   - "readability-const-return-type"
   - "readability-container-size-empty"
   - "readability-misleading-indentation"
-  # All redundant-* checks except redundant-declaration.  That check fires on
-  # the macOS SDK declaration at <sys/sysctl.h>:810 for `sysctlbyname`, which
-  # is already declared at bindings/c/include/mpmc/detail/atomics.h:86; the
-  # SDK header cannot be annotated from this tree, so the check stays disabled
-  # with this absolute false-positive rationale.
+  # Every redundant-* check.  `readability-redundant-declaration` is filtered
+  # to first-party files by tools/clang_tidy.py, so the macOS SDK
+  # <sys/sysctl.h> redeclaration of `sysctlbyname` is not reported while
+  # first-party redundant declarations still are.
   - "readability-redundant-*"
-  - "-readability-redundant-declaration"
   - "readability-simplify-boolean-expr"
   - "readability-static-accessed-through-instance"
   - "readability-uppercase-literal-suffix"

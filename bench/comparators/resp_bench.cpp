@@ -29,26 +29,33 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <climits>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <limits>
+#include <limits.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace {
 
@@ -308,6 +315,7 @@ public:
   bool send_bytes(const char *data, std::size_t length) {
     std::size_t done = 0;
     while (done < length) {
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
       const ssize_t written = ::write(fd_, data + done, length - done);
       if (written < 0) {
         if (errno == EINTR) {
@@ -1116,7 +1124,9 @@ std::string self_path() {
 #if defined(__APPLE__)
   std::uint32_t size = sizeof(buffer);
   if (_NSGetExecutablePath(buffer, &size) == 0) {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <limits.h> to PATH_MAX
     char resolved[PATH_MAX];
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to realpath
     if (realpath(buffer, resolved) != nullptr) {
       return std::string(resolved);
     }
@@ -1137,16 +1147,20 @@ std::string self_path() {
 }
 
 struct child_handle {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = -1;
   int ready_fd = -1;
   int start_fd = -1;
 };
 
 void set_cloexec(int fd) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD
   const int flags = fcntl(fd, F_GETFD);
   if (flags >= 0) {
+    // NOLINTBEGIN(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC
     fcntl(fd, F_SETFD,
           static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
+    // NOLINTEND(misc-include-cleaner)
   }
 }
 
@@ -1208,10 +1222,13 @@ child_handle spawn_worker(const std::string &self,
 }
 
 bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
   struct pollfd poller;
   poller.fd = fd;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
   poller.events = POLLIN;
   poller.revents = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to poll
   const int ready = poll(&poller, 1, timeout_ms);
   if (ready <= 0) {
     return false;
@@ -1252,6 +1269,7 @@ bool wait_children(std::vector<child_handle> *children, int timeout_ms,
     if (!killed && mpmc_bench::now_nanos() >= deadline) {
       for (std::size_t i = 0; i < children->size(); ++i) {
         if (!reaped[i]) {
+          // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGKILL
           kill((*children)[i].pid, SIGKILL);
           waitpid((*children)[i].pid, nullptr, 0);
         }
@@ -1510,6 +1528,7 @@ run_result run_once(const std::string &self, const options &opts,
   return result;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 options parse(int argc, char **argv, bool *orchestrator, bool *help) {
   options opts;
   *orchestrator = true;

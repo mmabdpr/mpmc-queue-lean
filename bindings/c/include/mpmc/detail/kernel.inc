@@ -16,7 +16,7 @@
 
 #define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(3337966274801312337)
 
-// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness): generated kernel IR
+// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters): generated kernel IR
 static inline uint64_t mpmc_kernel_push(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t value, uint64_t *out0) {
   uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0;
   goto L0;
@@ -97,6 +97,6 @@ L8:
 L9:
   goto L0;
 }
-// NOLINTEND(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness)
+// NOLINTEND(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters)
 
 #endif /* MPMC_LEAN_KERNEL_INC */

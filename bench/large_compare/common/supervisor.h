@@ -348,6 +348,7 @@ inline std::string row_json(const row &value) {
   return out.str();
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool preflight_mpmc(const geometry &geo, std::uint64_t slots,
                            std::uint64_t window, std::string &error) {
   (void)window;
@@ -1106,6 +1107,7 @@ inline bool run_once(const run_config &config, const geometry &geo,
   return true;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool write_jsonl(const std::string &path, const std::string &line,
                         std::string &error) {
   if (path.empty()) {

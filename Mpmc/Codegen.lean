@@ -131,12 +131,13 @@ def banner : String :=
     are emitted around, not inside, `kernelText` so the kernel digest and the
     shm ABI hash stay unchanged.  A C++ translation unit that includes the
     generated header sees machine-written `static` helpers and `_cell` copies
-    that trip style checks; the algorithm text is not hand-editable. -/
+    that trip style checks, and its kernel entry points keep the fixed ABI
+    parameter order; the algorithm text is not hand-editable. -/
 def kernelSuppressionBegin : String :=
-  "// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness): generated kernel IR\n"
+  "// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters): generated kernel IR\n"
 
 def kernelSuppressionEnd : String :=
-  "// NOLINTEND(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness)\n"
+  "// NOLINTEND(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters)\n"
 
 def digestDefine : String :=
   "#define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(" ++

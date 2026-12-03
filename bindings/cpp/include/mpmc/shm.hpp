@@ -38,7 +38,7 @@
  * See docs/concepts/shared-memory.md.
  */
 
-#include "mpmc/shm.h"
+#include "mpmc/shm.h" // IWYU pragma: export
 
 #include <atomic>
 #include <cstddef>

@@ -128,6 +128,7 @@ inline std::uint64_t next_pow2(std::uint64_t value) {
   return value + 1;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline std::uint64_t chunk_payload(std::uint64_t total, std::uint64_t chunk,
                                    std::uint64_t index) {
   const std::uint64_t offset = index * chunk;

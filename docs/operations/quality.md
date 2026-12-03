@@ -73,8 +73,8 @@ The clang-tidy root profile enables `clang-diagnostic`, every check in the
 signed-bitwise check). It also enables a selected `readability` subset:
 `readability-braces-around-statements`,
 `readability-const-return-type`, `readability-container-size-empty`,
-`readability-misleading-indentation`, the `readability-redundant-*` checks
-except `readability-redundant-declaration`, `readability-simplify-boolean-expr`,
+`readability-misleading-indentation`, the full `readability-redundant-*`
+family, `readability-simplify-boolean-expr`,
 `readability-static-accessed-through-instance`, and
 `readability-uppercase-literal-suffix`. `WarningsAsErrors` is `*`, and the
 header filter covers first-party headers. POSIX and Darwin feature-test macros
@@ -123,41 +123,62 @@ The macOS lane keeps the same split between producer and analyzer: Bazel
 compile actions use Apple `clang`/`clang++`, and `CLANG_TIDY` points at the
 Homebrew LLVM 18 `clang-tidy`. That is why the lane can parse the Apple SDK
 headers with the compiler that produces the objects while still enforcing the
-pinned LLVM 18 check set. `misc-include-cleaner` remains excluded for the macOS
-SDK header model described below.
+pinned LLVM 18 check set. The LLVM 18 macOS SDK header model has known gaps;
+every gap is annotated at its first-party use site with a reasoned NOLINT
+rather than by disabling the check. The macOS lane therefore runs the same
+profile as the Linux lanes.
 
-The production root profile's named exclusions are:
+The production root profile's only named check exclusion is
+`clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`: C11
+Annex-K `_s` variants do not exist on Linux or macOS.
 
-- `clang-analyzer`
-  - `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`:
-    C11 Annex-K `_s` variants do not exist on Linux or macOS.
-- `bugprone`
-  - `bugprone-easily-swappable-parameters`: a documented global exception, not
-    a claim that the finding is gone. LLVM 18 has no function-level allowlist,
-    and the check flags the intentional C ABI itself, including the
-    generator-emitted `mpmc_kernel_push`/`mpmc_kernel_pop` triples and
-    `mpmc_cas_cell`/`mpmc_init_in_place` in `bindings/c/include/mpmc/detail/`.
-    Silencing each site line-locally would require editing generated kernel IR
-    and public headers outside a benchmark-hardening change and would amount to
-    the same global exception. Genuinely accidental swaps in new code are not
-    detected by this profile.
-- `misc`
-  - `misc-include-cleaner`: an absolute false positive in the LLVM 18 macOS SDK
-    header model, which does not map standard C headers to the symbols they
-    provide. `bench/bench_header.c` directly includes `<time.h>` yet is told no
-    header provides `clock_gettime`/`CLOCK_MONOTONIC` (line 75), includes
-    `<pthread.h>` yet is told `pthread_t` is unprovided (line 101), and
-    includes `<stdlib.h>` yet is told `_Exit` is unprovided (line 142). The
-    diagnostic sits on the use site, so suppressing it line-locally would
-    require a NOLINT at every SDK call in the tree; the tool, not the source,
-    is wrong.
-- `readability`
-  - `readability-redundant-declaration`: an absolute false positive on the
-    macOS SDK `<sys/sysctl.h>` declaration of `sysctlbyname` at line 810,
-    which is already declared at
-    `bindings/c/include/mpmc/detail/atomics.h:86`. The SDK header cannot be
-    annotated from this tree, so the check stays disabled rather than claimed
-    clean.
+`bugprone-easily-swappable-parameters` is enabled. LLVM 18's only options for
+the check are parameter-name and parameter-type filters; there is no
+function-scoped option, and `--verify-config` rejects `IgnoreFunctions` as an
+unknown option. Filtering the ABI parameter names would also suppress
+unrelated findings (it silenced `find_json_bool`, `record_value`, and
+`mpmc_shm_fnv_u64` and exposed new adjacent pairs in the same run), so the
+profile keeps the default options and annotates the existing intentional
+signatures instead. The public 16-byte atomic helpers in
+`bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
+`impl.h` carry narrow `NOLINTBEGIN`/`NOLINTEND` blocks because their argument
+order is the compiled ABI. The generator adds this check to the existing
+NOLINT block it emits around `bindings/c/include/mpmc/detail/kernel.inc`; the
+directives stay outside the digested kernel text, so the kernel digest and the
+shared-memory ABI hash are unchanged. Benchmark, example, test, and internal
+helper signatures whose arguments are role-specific carry line-local
+NOLINTNEXTLINE comments with the call-site invariant. A deliberately swapped
+probe is still reported.
+
+`misc-include-cleaner` is enabled. Genuine missing direct includes were added
+to every first-party source and header that needed one: C `<stdint.h>`,
+`<stddef.h>`, and `<assert.h>`, the C++ standard headers (`<cstdint>`,
+`<cstddef>`, `<exception>`, `<utility>`, `<system_error>`, `<ratio>`,
+`<algorithm>`, `<sys/time.h>`, `<sched.h>`, and `<mach-o/dyld.h>`), and the
+project headers that declare the symbols each translation unit uses. The
+remaining diagnostics are the LLVM 18 macOS SDK model gap, not missing
+includes: even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
+`<sys/stat.h>`, `<signal.h>`, `<poll.h>`, `<time.h>`, `<pthread.h>`,
+`<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols it declares
+(for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`, `pollfd`,
+`CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the C++
+model does not map the `UINT*_C` macros or placement `new`. Those sites carry
+line-local `NOLINTNEXTLINE(misc-include-cleaner)` comments naming the header
+and symbol the model misses. There is no global exception for the check.
+
+`readability-redundant-declaration` is enabled. The macOS SDK
+`<sys/sysctl.h>` redeclaration of `sysctlbyname` is attributed by clang-tidy's
+line filter to the first-party declaration at
+`bindings/c/include/mpmc/detail/atomics.h`, so `tools/clang_tidy.py` passes a
+`--line-filter` generated from every tracked first-party C/C++/`.inc` file and
+excludes that one anchor declaration line. The filter keeps every other line
+of every first-party source and header, including the dotted spelling of
+quoted `..` includes (clang-tidy matches diagnostic paths literally), so
+first-party redundant declarations are still reported while the SDK
+diagnostic is not. The entries are repository-relative and match the absolute
+paths clang-tidy prints as a suffix, so the same filter works on macOS and
+Linux. A deliberately redundant first-party declaration probe is still
+reported.
 
 `clang-analyzer-deadcode.DeadStores`,
 `clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are
@@ -202,8 +223,9 @@ are handled at the reporting line:
   result use an explicit `(void)` cast, the CERT ERR33-C acknowledgement.
 - Generated kernel IR: `Mpmc/Codegen.lean` wraps the generated text in a
   narrow `NOLINTBEGIN`/`NOLINTEND` for the style checks that machine-written
-  `static` helpers and cell copies trip. The directives are emitted outside the
-  digested kernel text, so the kernel digest and shm ABI hash are unchanged.
+  `static` helpers and cell copies trip, and for the kernel's fixed ABI
+  parameter order. The directives are emitted outside the digested kernel
+  text, so the kernel digest and shm ABI hash are unchanged.
 
 The child profile does not disable thread-safety checks. The shm lifecycle
 stress test reads its iteration count from the environment before forking its
@@ -422,9 +444,10 @@ channel, ABI, or proof.
   than aligned to one padding style.
 - `Mpmc/Codegen.lean` emits one narrow `NOLINTBEGIN`/`NOLINTEND` block around
   the generated kernel text for
-  `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`, and
-  `misc-const-correctness`. The directives live outside the digested text, so
-  the kernel digest and shm ABI hash are unchanged.
+  `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`,
+  `misc-const-correctness`, and `bugprone-easily-swappable-parameters`. The
+  directives live outside the digested text, so the kernel digest and shm ABI
+  hash are unchanged.
 - `verification/cbmc` harnesses leave their proof inputs uninitialized by
   design, so the analyzer's uninitialized-value findings on those reads carry
   line-local `NOLINT`s. `tools/verify_cbmc.sh` remains their semantic gate.

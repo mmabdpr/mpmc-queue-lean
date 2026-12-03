@@ -21,7 +21,9 @@
  * continuing would hide the first divergence behind a later, unrelated one.
  */
 #include "mpmc.h"
+#include "mpmc/detail/impl.h"
 
+#include <stdint.h>
 #include "test_util.h"
 
 #include <errno.h>
@@ -97,6 +99,7 @@ struct oracle_state {
 /* Compare one observed push result with the model.  Returns NULL after
  * advancing the oracle; otherwise returns an error text and leaves W, R,
  * and values untouched, so the caller can stop at the first divergence. */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static const char *oracle_push(struct oracle_state *state, uint64_t capacity,
                                uint64_t limit, uint64_t value,
                                mpmc_kernel_status observed,
@@ -126,6 +129,7 @@ static const char *oracle_push(struct oracle_state *state, uint64_t capacity,
 
 /* Compare one observed pop result with the model.  Same hard-stop contract
  * as `oracle_push`. */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
                               mpmc_kernel_status observed,
                               uint64_t observed_value, uint64_t observed_seq) {

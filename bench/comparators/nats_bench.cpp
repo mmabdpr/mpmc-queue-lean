@@ -26,18 +26,19 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <climits>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <fcntl.h>
 #include <limits>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+// NOLINTNEXTLINE(misc-include-cleaner): placement new is declared by <new>
 #include <new>
 #include <poll.h>
 #include <signal.h>
@@ -45,6 +46,9 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/time.h> provides timeval it cannot map
+#include <sys/time.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <thread>
@@ -59,6 +63,7 @@ constexpr std::uint32_t kConsumerFileMagic = 0x4e415431U; /* "NAT1" */
 /* Hard safety bound for a protocol-declared message size.  The benchmark
  * payloads are far smaller than this; the limit keeps a corrupt server frame
  * from driving an unbounded allocation before the payload is validated. */
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
 constexpr u64 kMaxProtocolBytes = UINT64_C(1) << 30U;
 
 struct shared_state {
@@ -267,6 +272,7 @@ public:
     int buffer = 4 * 1024 * 1024;
     setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
     setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/time.h> to timeval
     struct timeval timeout;
     timeout.tv_sec = 0;
     timeout.tv_usec = 200000;
@@ -291,6 +297,7 @@ public:
   bool send_bytes(const char *data, std::size_t length) {
     std::size_t done = 0;
     while (done < length) {
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
       const ssize_t written = ::write(fd_, data + done, length - done);
       if (written < 0) {
         if (errno == EINTR) {
@@ -777,6 +784,7 @@ int worker_consumer(const options &opts) {
 /* Orchestration.                                                      */
 
 struct child_handle {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = -1;
   int ready_fd = -1;
   int start_fd = -1;
@@ -804,6 +812,7 @@ child_handle spawn(const options &opts, bool producer, std::uint32_t index,
       dup2(start_pipe[0], 4);
       close(start_pipe[0]);
     }
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_SETFD
     fcntl(3, F_SETFD, 0);
     fcntl(4, F_SETFD, 0);
     options child = opts;
@@ -823,10 +832,13 @@ child_handle spawn(const options &opts, bool producer, std::uint32_t index,
 }
 
 bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
   struct pollfd poller;
   poller.fd = fd;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
   poller.events = POLLIN;
   poller.revents = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to poll
   const int ready = poll(&poller, 1, timeout_ms);
   if (ready <= 0) {
     return false;
@@ -862,6 +874,7 @@ bool wait_children(std::vector<child_handle> *children, int timeout_ms,
     if (remaining != 0 && mpmc_bench::now_nanos() >= deadline) {
       for (std::size_t i = 0; i < children->size(); ++i) {
         if (!reaped[i]) {
+          // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGKILL
           kill((*children)[i].pid, SIGKILL);
           waitpid((*children)[i].pid, nullptr, 0);
         }
@@ -1105,6 +1118,7 @@ run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
   return result;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 options parse(int argc, char **argv, bool *orchestrator, bool *help) {
   options opts;
   *orchestrator = true;

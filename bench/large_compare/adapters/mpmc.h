@@ -115,6 +115,7 @@ public:
     return 1;
   }
 
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
   int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
                std::string &error) override {
     (void)deadline_ns;

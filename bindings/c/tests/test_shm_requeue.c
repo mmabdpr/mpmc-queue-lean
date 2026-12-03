@@ -23,7 +23,11 @@
 #include "mpmc/shm.h"
 
 #include "shm_test_hooks.h"
+#include <stdint.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include "test_shm_util.h"
+#include "test_util.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -225,6 +229,7 @@ static void test_crash_after_requeue(void) {
   send_text(parent, "first");
   send_text(parent, "second");
 
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t child = fork();
   CHECK(child >= 0);
   if (child == 0) {

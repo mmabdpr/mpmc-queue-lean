@@ -17,6 +17,8 @@
  * section.  This is evidence, not a CI performance gate.
  */
 #include "bench_common.h"
+#include <cstdlib>
+#include <exception>
 #include "mpmc/shm.hpp"
 #include "mpmc/shm_fluent.hpp"
 
@@ -68,6 +70,7 @@ bool fill(shm::channel &producer, std::uint64_t size) {
   return true;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 measurement raw_scan(shm::channel &consumer, std::uint64_t size,
                      std::uint64_t reps) {
   const std::uint64_t start = mpmc_bench::now_nanos();
@@ -94,6 +97,7 @@ measurement raw_scan(shm::channel &consumer, std::uint64_t size,
   return {"raw-bytes", size, bytes, end - start, checksum};
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 measurement fluent_scan(fluent::channel &consumer, std::uint64_t size,
                         std::uint64_t reps) {
   const std::uint64_t start = mpmc_bench::now_nanos();
@@ -118,6 +122,7 @@ measurement fluent_scan(fluent::channel &consumer, std::uint64_t size,
   return {"fluent-bytes", size, bytes, end - start, checksum};
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 measurement fluent_visit(fluent::channel &consumer, std::uint64_t size,
                          std::uint64_t reps) {
   const std::uint64_t start = mpmc_bench::now_nanos();
@@ -141,6 +146,7 @@ measurement fluent_visit(fluent::channel &consumer, std::uint64_t size,
   return {"fluent-visit", size, bytes, end - start, checksum};
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 measurement raw_hash(shm::channel &consumer, std::uint64_t size,
                      std::uint64_t reps) {
   const std::uint64_t start = mpmc_bench::now_nanos();
@@ -152,6 +158,7 @@ measurement raw_hash(shm::channel &consumer, std::uint64_t size,
       if (consumer.try_recv(message) != shm::status::ok) {
         return {"raw-hash", size, bytes, 0, checksum};
       }
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
       std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
       const std::uint8_t *data = message.data();
       const std::uint64_t length = message.size();
@@ -170,6 +177,7 @@ measurement raw_hash(shm::channel &consumer, std::uint64_t size,
   return {"raw-hash", size, bytes, end - start, checksum};
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 measurement fluent_hash(fluent::channel &consumer, std::uint64_t size,
                         std::uint64_t reps) {
   const std::uint64_t start = mpmc_bench::now_nanos();
@@ -200,6 +208,7 @@ void print(const measurement &row) {
               row.mode, row.size, row.bytes, row.nanos, gib, row.checksum);
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 bool run_size(std::uint64_t size, std::uint64_t reps) {
   const std::string name = make_name("scan");
   (void)fluent::channel::remove(name);

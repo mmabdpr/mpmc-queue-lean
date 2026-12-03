@@ -61,6 +61,7 @@ typedef struct run {
 
 static uint64_t monotonic_ms(void) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
     return 0;
   }
@@ -173,6 +174,7 @@ static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 static void document_fill_range(uint64_t stream_id, uint64_t offset,
                                 uint8_t *out, size_t len) {
   uint8_t scratch[DOC_BYTES];
@@ -189,6 +191,7 @@ static void document_fill_range(uint64_t stream_id, uint64_t offset,
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 static int document_check_range(uint64_t stream_id, uint64_t offset,
                                 const uint8_t *data, size_t len) {
   uint8_t scratch[DOC_BYTES];
@@ -278,6 +281,7 @@ static int document_conformance(void) {
   return 1;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 static void write_header(uint8_t *p, const run *r, uint64_t offset,
                          uint64_t payload, uint32_t index, int last,
                          uint64_t checksum) {
@@ -633,6 +637,7 @@ int main(int argc, char **argv) {
   }
 
   struct timespec now;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
   (void)clock_gettime(CLOCK_REALTIME, &now);
   r.stream_id = ((uint64_t)(uint32_t)getpid() << 32U) ^ (uint64_t)now.tv_sec ^
                 ((uint64_t)now.tv_nsec << 17U);
@@ -653,6 +658,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   pthread_t consumer;
   if (pthread_create(&consumer, NULL, consumer_main, &r) != 0) {
     (void)fprintf(stderr, "could not create consumer thread\n");

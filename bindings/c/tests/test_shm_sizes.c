@@ -24,7 +24,10 @@
 
 #include "mpmc/shm.h"
 
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include "test_shm_util.h"
+#include "test_util.h"
 
 #include <inttypes.h>
 #include <sched.h>
@@ -45,12 +48,14 @@ static uint8_t pattern_byte(uint64_t sequence, uint64_t offset) {
                    (offset >> 8U));
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static void fill_payload(uint8_t *bytes, uint64_t len, uint64_t sequence) {
   for (uint64_t i = 0; i < len; ++i) {
     bytes[i] = pattern_byte(sequence, i);
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static int check_payload(const uint8_t *bytes, uint64_t len,
                          uint64_t sequence) {
   for (uint64_t i = 0; i < len; ++i) {
@@ -61,6 +66,7 @@ static int check_payload(const uint8_t *bytes, uint64_t len,
   return 1;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static int child_consume(mpmc_shm *inherited, const char *name,
                          const mpmc_shm_config *cfg, uint64_t count,
                          int ready_fd) {
@@ -127,7 +133,9 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_close(ch);
   return 0;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static int parent_produce(mpmc_shm *ch, uint8_t *buffer, uint64_t slot_size,
                           uint64_t count) {
   for (uint64_t i = 0; i < count; ++i) {
@@ -178,6 +186,7 @@ static void run_case(const size_case *test) {
     (void)mpmc_shm_remove(name, NULL);
     return;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid < 0) {
@@ -196,6 +205,7 @@ static void run_case(const size_case *test) {
 
   close(ready_pipe[1]);
   uint8_t ready = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
   ssize_t got = read(ready_pipe[0], &ready, 1);
   close(ready_pipe[0]);
   CHECK(got == 1 && ready == 1);

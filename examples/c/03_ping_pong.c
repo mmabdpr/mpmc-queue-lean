@@ -44,6 +44,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -63,6 +65,7 @@ static const char *error_text(int error, char *buffer, size_t size) {
   }
   return buffer;
 #else
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <string.h> to strerror_r
   if (strerror_r(error, buffer, size) != 0) {
     (void)snprintf(buffer, size, "errno %d", error);
   }
@@ -84,6 +87,7 @@ _Static_assert(sizeof(wire_message) == SLOT_SIZE,
 
 static uint64_t now_ms(void) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
     return 0;
   }
@@ -95,6 +99,7 @@ static void sleep_ms(long milliseconds) {
   struct timespec delay;
   delay.tv_sec = milliseconds / 1000;
   delay.tv_nsec = (milliseconds % 1000) * 1000000L;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to nanosleep
   (void)nanosleep(&delay, NULL);
 }
 
@@ -299,6 +304,7 @@ int main(void) {
     return 1;
   }
 
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = fork();
   if (pid < 0) {
     char error_buffer[128];

@@ -24,7 +24,10 @@
 
 #include "mpmc/shm.h"
 
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include "test_shm_util.h"
+#include "test_util.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -197,6 +200,7 @@ int main(void) {
     mpmc_shm_close(parent);
     return 1;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = fork();
   if (pid < 0) {
     close(ready_pipe[0]);
@@ -215,6 +219,7 @@ int main(void) {
 
   close(ready_pipe[1]);
   uint8_t ready = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
   ssize_t got = read(ready_pipe[0], &ready, 1);
   close(ready_pipe[0]);
   CHECK(got == 1 && ready == 1);

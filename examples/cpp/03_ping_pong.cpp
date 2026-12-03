@@ -34,8 +34,11 @@
 #include <cstring>
 #include <exception>
 #include <optional>
+#include <signal.h>
 #include <stdexcept>
 #include <string>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include <thread>
 #include <unistd.h>
 #include <sys/wait.h>
@@ -79,6 +82,7 @@ mpmc::shm::config make_config() {
   return mpmc::shm::config{kSlots, kSlotSize, mpmc::shm::peers::same_uid};
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 wire_message make_message(std::uint32_t kind, std::uint64_t sequence,
                           std::uint64_t sender) {
   wire_message message{};
@@ -91,6 +95,7 @@ wire_message make_message(std::uint32_t kind, std::uint64_t sequence,
                       static_cast<unsigned long long>(sequence));
   return message;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 bool send_message(mpmc::shm::channel &channel, const wire_message &message,
                   const char *side) {
@@ -159,8 +164,11 @@ bool validate_message(const wire_message &message, std::uint32_t kind,
   return true;
 }
 
-bool parent_exchange(mpmc::shm::channel &to_child,
-                     mpmc::shm::channel &to_parent, pid_t child) {
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
+bool parent_exchange(
+    mpmc::shm::channel &to_child,
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
+    mpmc::shm::channel &to_parent, pid_t child) {
   const std::uint64_t self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
     if (!send_message(to_child, make_message(kPing, sequence, self),
@@ -186,7 +194,9 @@ bool parent_exchange(mpmc::shm::channel &to_child,
   }
   return true;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 bool child_exchange(mpmc::shm::channel &to_child, mpmc::shm::channel &to_parent,
                     pid_t parent) {
   const std::uint64_t self = static_cast<std::uint64_t>(getpid());
@@ -214,6 +224,7 @@ bool child_exchange(mpmc::shm::channel &to_child, mpmc::shm::channel &to_parent,
   }
   return true;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 // Removes both channel names even when an exception unwinds the parent.  The
 // child never runs this guard: it exits with _Exit and the parent owns

@@ -15,4 +15,4 @@
  * -Ibench/reference.  The stub itself lives one directory up; see
  * bench/reference/mpmc_queue.hpp.  Neither file is part of any real build.
  */
-#include "../mpmc_queue.hpp"
+#include "../mpmc_queue.hpp" // IWYU pragma: export

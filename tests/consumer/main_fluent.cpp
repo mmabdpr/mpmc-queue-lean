@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <string>
 
 #include <unistd.h>

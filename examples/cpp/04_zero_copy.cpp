@@ -62,6 +62,7 @@ static_assert(sizeof(frame_header) == 40,
 static_assert(kSlotSize >= sizeof(frame_header) + std::size_t{64} * 36,
               "the largest example frame must fit one slot");
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 std::uint32_t fnv1a(const std::uint8_t *data, std::size_t size,
                     std::uint32_t hash) {
   for (std::size_t i = 0; i < size; ++i) {
@@ -70,6 +71,7 @@ std::uint32_t fnv1a(const std::uint8_t *data, std::size_t size,
   }
   return hash;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 std::uint8_t payload_byte(std::uint32_t frame_id, std::size_t offset) {
   const std::uint32_t mixed =
@@ -77,6 +79,7 @@ std::uint8_t payload_byte(std::uint32_t frame_id, std::size_t offset) {
   return static_cast<std::uint8_t>(mixed & 0xFFU);
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 void fill_payload(std::uint8_t *payload, std::size_t size,
                   std::uint32_t frame_id) {
   for (std::size_t i = 0; i < size; ++i) {
@@ -94,6 +97,7 @@ std::uint32_t frame_checksum(const frame_header &header,
   return fnv1a(payload, header.payload_bytes, hash);
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 frame_header make_header(std::uint32_t frame_id, std::uint32_t width,
                          std::uint32_t height) {
   frame_header header{};
@@ -110,6 +114,7 @@ frame_header make_header(std::uint32_t frame_id, std::uint32_t width,
   return header;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 bool validate_contents(const frame_header &header, const std::uint8_t *payload,
                        std::uint64_t available, std::uint32_t frame_id,
                        std::uint32_t width, std::uint32_t height,
@@ -163,6 +168,7 @@ bool validate_contents(const frame_header &header, const std::uint8_t *payload,
   }
   return true;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 bool validate_message(const mpmc::shm::message &message, std::uint32_t frame_id,
                       std::uint32_t width, std::uint32_t height,

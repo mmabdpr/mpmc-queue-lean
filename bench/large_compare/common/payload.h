@@ -19,6 +19,7 @@ inline std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
   return stream_id ^ (index * kValuePrime);
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline void record_value(std::uint64_t stream_id, std::uint64_t index,
                          std::uint64_t *key, std::uint64_t *value,
                          std::uint64_t *tag, std::uint64_t *check) {
@@ -27,7 +28,9 @@ inline void record_value(std::uint64_t stream_id, std::uint64_t index,
   *tag = stream_id;
   *check = *key ^ *value;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool fill_payload(std::uint16_t kind, std::uint64_t stream_id,
                          std::uint64_t offset, std::uint8_t *data,
                          std::uint64_t len) {
@@ -64,6 +67,7 @@ inline bool fill_payload(std::uint16_t kind, std::uint64_t stream_id,
   return false;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
                           std::uint64_t offset, const std::uint8_t *data,
                           std::uint64_t len) {

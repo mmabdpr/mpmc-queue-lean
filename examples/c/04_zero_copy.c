@@ -80,6 +80,7 @@ static void fill_payload(uint8_t *payload, uint64_t sequence) {
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 static frame_header make_header(uint64_t sequence, uint64_t checksum) {
   frame_header header;
   memset(&header, 0, sizeof(header));
@@ -95,6 +96,7 @@ static frame_header make_header(uint64_t sequence, uint64_t checksum) {
 
 static int make_name(char *out, size_t capacity) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
   if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
     return -1;
   }

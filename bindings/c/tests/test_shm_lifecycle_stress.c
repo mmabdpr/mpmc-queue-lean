@@ -31,7 +31,10 @@
 #include "mpmc/shm.h"
 
 #include "shm_test_hooks.h"
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include "test_shm_util.h"
+#include "test_util.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -82,6 +85,7 @@ static int count_open_fds(void) {
     return -1;
   }
   int count = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <dirent.h> to dirent
   struct dirent *entry;
   /* Parent-only descriptor census: each call opens a private DIR stream and
    * no other thread or process iteration shares it. */
@@ -186,6 +190,7 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
   CHECK(pipe(attached_pipe) == 0);
   CHECK(pipe(release_pipe) == 0);
 
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t children[STRESS_CHILDREN];
   int spawned = 0;
   for (int i = 0; i < STRESS_CHILDREN; ++i) {
@@ -251,6 +256,7 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
 
   /* Idempotent cleanup, then verify nothing about this round persists. */
   (void)mpmc_shm_remove(name, NULL);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
   int fd = shm_open(internal, O_RDWR, 0);
   CHECK(fd < 0);
   if (fd >= 0) {
@@ -265,6 +271,7 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
 }
 
 int main(void) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGPIPE
   (void)signal(SIGPIPE, SIG_IGN);
   mpmc_shm_config cfg = mpmc_test_config(8, 64);
   int iterations = stress_iterations();

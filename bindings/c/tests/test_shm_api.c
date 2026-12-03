@@ -21,7 +21,9 @@
 
 #include "mpmc/shm.h"
 
+#include <stdint.h>
 #include "test_shm_util.h"
+#include "test_util.h"
 
 #include <inttypes.h>
 #include <stdio.h>

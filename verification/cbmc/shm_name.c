@@ -3,7 +3,6 @@
  * validator.  The harness buffer is 202 bytes: the validator reads at most
  * name[0..200] and requires a terminating NUL for an accepted name.
  */
-#include "mpmc/detail/impl.h"
 #include "mpmc/shm.h"
 #include "shm_test_hooks.h"
 

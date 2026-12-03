@@ -9,22 +9,32 @@
  *   large_compare run --adapter mpmc --bytes 64M --chunk 4M ...
  */
 
+#include "common/barrier.h"
+#include "common/frame.h"
 #include "common/selftest.h"
+#include "common/stats.h"
 #include "common/supervisor.h"
 #include "common/worker.h"
 #include "common/worker_config.h"
 
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <string>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include <sys/wait.h>
+#include <system_error>
 #include <unistd.h>
 #include <vector>
 
@@ -36,10 +46,12 @@ namespace {
 
 std::string executable_path(const char *argv0) {
 #if defined(__APPLE__)
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <limits.h> to PATH_MAX
   char buffer[PATH_MAX];
   std::uint32_t size = sizeof(buffer);
   if (_NSGetExecutablePath(buffer, &size) == 0) {
     char resolved[PATH_MAX];
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to realpath
     if (realpath(buffer, resolved) != nullptr) {
       return std::string(resolved);
     }
@@ -253,6 +265,7 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
         error = "invalid --server-pid";
         return false;
       }
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
       config.server_pid = static_cast<pid_t>(parsed);
     } else if (std::strcmp(argv[i], "--help") == 0) {
       usage();
@@ -294,6 +307,7 @@ bool write_full(int fd, const void *data, std::size_t size) {
   const char *bytes = static_cast<const char *>(data);
   std::size_t written = 0;
   while (written < size) {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
     const ssize_t result = ::write(fd, bytes + written, size - written);
     if (result < 0) {
       if (errno == EINTR) {
@@ -352,6 +366,7 @@ struct barrier_child_report {
   std::int32_t timed_out;
 };
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 int barrier_child_main(const std::string &path, std::uint32_t count,
                        std::uint32_t index, std::uint64_t wait_ms, int fd) {
   large_compare::external_barrier barrier;
@@ -367,6 +382,7 @@ int barrier_child_main(const std::string &path, std::uint32_t count,
   }
   if (report.opened != 0 && report.marked != 0) {
     const std::uint64_t deadline =
+        // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
         large_compare::now_ns() + wait_ms * UINT64_C(1000000);
     report.go = barrier.wait_go(deadline, error) ? 1 : 0;
     report.observed_ns = large_compare::now_ns();
@@ -822,11 +838,14 @@ bool run_stream_smoke(const std::string &self_path) {
 } // namespace
 
 int main(int argc, char **argv) try {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to sigset_t
   sigset_t empty_mask;
   sigemptyset(&empty_mask);
   /* `pthread_sigmask` is the thread-safe form of `sigprocmask`; this runs on
    * the main thread before any worker is created. */
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIG_SETMASK
   (void)::pthread_sigmask(SIG_SETMASK, &empty_mask, nullptr);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGPIPE
   (void)std::signal(SIGPIPE, SIG_IGN);
   if (argc < 2) {
     usage();
@@ -959,7 +978,9 @@ int main(int argc, char **argv) try {
     }
     (void)std::signal(SIGINT, on_signal);
     (void)std::signal(SIGTERM, on_signal);
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGHUP
     (void)std::signal(SIGHUP, on_signal);
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGQUIT
     (void)std::signal(SIGQUIT, on_signal);
     if (!large_compare::run_supervisor(config, error)) {
       (void)std::fprintf(stderr, "large_compare run: %s\n", error.c_str());

@@ -124,6 +124,7 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
  * Fill `len` bytes at a global object offset. A chunk may start or end in the
  * middle of a document; one document of scratch covers the boundary.
  */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
                                 std::uint8_t *out, std::uint64_t len) {
   std::uint8_t scratch[kDocumentBytes];
@@ -143,6 +144,7 @@ inline void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
                                  const std::uint8_t *data, std::uint64_t len) {
   std::uint8_t scratch[kDocumentBytes];

@@ -20,9 +20,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/wait.h> provides waitpid it cannot map
 #include <sys/wait.h>
 #include <type_traits>
 #include <unistd.h>

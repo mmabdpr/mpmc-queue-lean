@@ -176,6 +176,7 @@ double run_once(int producers, int consumers, u64 per_producer) {
 }
 
 template <class A, class B>
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 void compare_pair(int producers, int consumers, u64 per_producer, int rounds,
                   double &a_rate, double &b_rate, bool print_rounds = false) {
   std::vector<double> a_rates;

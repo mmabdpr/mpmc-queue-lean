@@ -81,6 +81,7 @@ struct socket_tuning {
   std::string error;
 };
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
                                 socket_tuning &out) {
   out.sndbuf_requested = sndbuf;
@@ -131,6 +132,7 @@ inline bool enable_tcp_nodelay(int fd, socket_tuning &out, std::string &error) {
   return true;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
   for (;;) {
     const std::uint64_t now = now_ns();
@@ -166,6 +168,7 @@ inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool write_all(int fd, const void *data, std::size_t length,
                       std::uint64_t deadline_ns, std::string &error) {
   const auto *bytes = static_cast<const std::uint8_t *>(data);
@@ -193,6 +196,7 @@ inline bool write_all(int fd, const void *data, std::size_t length,
   return true;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool writev_all(int fd, struct iovec *vectors, int count,
                        std::uint64_t deadline_ns, std::string &error) {
   int index = 0;
@@ -376,6 +380,7 @@ public:
   }
 
   /* 1 = line, 0 = deadline, -1 = fatal. The CRLF is stripped. */
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
   int read_line(std::string &line, std::size_t max_length,
                 std::uint64_t deadline_ns, std::string &error) {
     for (;;) {
@@ -529,6 +534,7 @@ private:
     return 1;
   }
 
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
   int read_some(void *out, std::size_t length, std::uint64_t deadline_ns,
                 ssize_t &got, std::string &error) {
     for (;;) {

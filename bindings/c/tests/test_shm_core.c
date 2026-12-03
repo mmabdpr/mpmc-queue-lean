@@ -22,7 +22,10 @@
 #include "mpmc/shm.h"
 
 #include "shm_test_hooks.h"
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include "test_shm_util.h"
+#include "test_util.h"
 
 #include <fcntl.h>
 #include <errno.h>
@@ -138,6 +141,7 @@ static void test_manual_recovery_prefix(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-core", "prefix");
   mpmc_shm_config cfg = mpmc_test_config(4, 16);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
@@ -164,6 +168,7 @@ static void test_manual_recovery_prefix(void) {
         MPMC_SHM_OK);
   CHECK(internal[0] == '/');
   {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
     int fd = shm_open(internal, O_RDWR, 0);
     CHECK(fd >= 0);
     if (fd >= 0) {
@@ -194,6 +199,7 @@ static void test_excl_collision(void) {
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
 
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_CREAT
   int fd = shm_open(internal, O_RDWR | O_CREAT | O_EXCL, 0600);
   CHECK(fd >= 0);
   if (fd < 0) {
@@ -293,6 +299,7 @@ static void test_crash_reclaim_and_remove(void) {
       }
       mpmc_shm_nonce generation = mpmc_shm_generation(ch);
       if (write(generation_pipe[1], &generation, sizeof(generation)) !=
+          // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
           (ssize_t)sizeof(generation)) {
         _exit(2);
       }

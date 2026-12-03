@@ -110,7 +110,7 @@ static_assert(MPMC_ALIGNOF(mpmc_slot) == MPMC_SLOT_BYTES,
  * `__atomic` wrappers, or the audited inline IPC backend.  The generated
  * kernel calls only these four hooks.
  */
-#include "atomics.h"
+#include "atomics.h" // IWYU pragma: export
 
 typedef struct mpmc_queue mpmc_queue;
 
@@ -192,6 +192,7 @@ static inline size_t mpmc_queue_bytes(uint64_t capacity) {
  * Returns 1 on success and 0 for an invalid geometry or a platform without
  * lock-free 16-byte atomics, matching mpmc_new()'s validation.
  */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): public in-place initialization ABI parameter order
 static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
                                      uint64_t limit) {
   if (q == NULL) {
@@ -316,6 +317,6 @@ static inline uint64_t mpmc_size_approx_internal(const mpmc_queue *q) {
  * The generated hot loops.  They use the layout and atomic helpers above;
  * the public header and the C ABI translation unit both include this file.
  */
-#include "kernel.inc"
+#include "kernel.inc" // IWYU pragma: export
 
 #endif /* MPMC_DETAIL_IMPL_H */

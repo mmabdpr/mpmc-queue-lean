@@ -280,6 +280,7 @@ inline std::uint8_t byte_value(std::byte value) noexcept {
 inline std::uint64_t hash_bytes(const std::byte *data,
                                 std::size_t size) noexcept {
   /* FNV-1a 64-bit. */
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
   std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
   for (std::size_t i = 0; i < size; ++i) {
     hash ^= byte_value(data[i]);
@@ -293,6 +294,7 @@ constexpr std::array<std::uint32_t, 256> make_crc_table() noexcept {
   for (std::uint32_t index = 0; index < 256; ++index) {
     std::uint32_t value = index;
     for (int bit = 0; bit < 8; ++bit) {
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT32_C
       const std::uint32_t mask = UINT32_C(0) - (value & UINT32_C(1));
       value = (value >> 1U) ^ (UINT32_C(0xedb88320) & mask);
     }
@@ -400,6 +402,7 @@ struct state {
   alignas(64) std::atomic<std::uint64_t> pinned{0};
   alignas(64) std::atomic<std::uint64_t> recycle_failures{0};
 
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): constructor arguments are role-specific; the initializer list names each field
   state(mpmc_shm *channel_handle, std::uint64_t slots, std::uint64_t bytes,
         nonce gen, const volatile std::uint64_t *epoch_pointer,
         std::uint64_t created_epoch) noexcept

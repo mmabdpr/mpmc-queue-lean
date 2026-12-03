@@ -44,6 +44,7 @@ typedef struct {
 static void validate(worker_arg *arg, uint64_t value) {
   if (value >= arg->total || arg->payload[value] != (value ^ MIXED_MAGIC)) {
     (void)fprintf(stderr, "mixed: payload publication violation\n");
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to abort
     abort();
   }
   atomic_fetch_add_explicit(arg->counts + value, 1, memory_order_relaxed);
@@ -100,6 +101,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   if (threads > 64 || threads > SIZE_MAX / sizeof(pthread_t) ||
       threads > SIZE_MAX / sizeof(worker_arg)) {
     (void)fprintf(stderr, "mixed: thread count too large\n");
@@ -147,6 +149,7 @@ int main(int argc, char **argv) {
       (void)fprintf(stderr, "mixed: pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to _Exit
       _Exit(1);
     }
   }

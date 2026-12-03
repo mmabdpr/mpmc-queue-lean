@@ -14,7 +14,9 @@
  * library; it proves that the four public functions are self-contained.
  */
 #include "mpmc.h"
+#include "mpmc/detail/impl.h"
 
+#include <stdint.h>
 #include "test_util.h"
 
 #include <stdio.h>

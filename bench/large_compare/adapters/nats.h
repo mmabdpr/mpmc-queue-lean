@@ -70,6 +70,7 @@ inline bool find_key(const std::string &json, const char *key,
   }
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool find_json_u64(const std::string &json, const char *key,
                           std::uint64_t &value, bool &found) {
   found = false;
@@ -107,6 +108,7 @@ inline bool find_json_u64(const std::string &json, const char *key,
   found = true;
   return true;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 inline bool find_json_string(const std::string &json, const char *key,
                              std::string &value, bool &found) {
@@ -166,6 +168,7 @@ inline bool find_json_string(const std::string &json, const char *key,
   return false;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool find_json_bool(const std::string &json, const char *key,
                            bool &value, bool &found) {
   found = false;
@@ -197,6 +200,7 @@ inline bool find_json_bool(const std::string &json, const char *key,
   }
   return false;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 /* Parse an INFO line into optional fields. Missing fields stay unset. */
 inline bool parse_info_line(const std::string &line, info_fields &out,
@@ -525,6 +529,7 @@ public:
     return 1;
   }
 
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
   int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
                std::string &error) override {
     if (!check_terminal(error)) {

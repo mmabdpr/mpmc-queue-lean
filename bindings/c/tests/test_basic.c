@@ -8,7 +8,9 @@
  * Abdollahpour. See LICENSE and NOTICE.
  */
 #include "mpmc.h"
+#include "mpmc/detail/impl.h"
 
+#include <stdint.h>
 #include "test_util.h"
 
 #include <stdio.h>

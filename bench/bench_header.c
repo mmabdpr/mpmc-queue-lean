@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -72,6 +73,7 @@ static void *run_worker(void *arg) {
 
 static double now_seconds(void) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
@@ -98,6 +100,7 @@ int main(int argc, char **argv) {
   const uint64_t thread_count = producers + consumers;
   if (thread_count > (uint64_t)INT_MAX ||
       // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
       thread_count > SIZE_MAX / sizeof(pthread_t) ||
       thread_count > SIZE_MAX / sizeof(worker)) {
     (void)fprintf(stderr, "thread count too large\n");
@@ -139,6 +142,7 @@ int main(int argc, char **argv) {
       (void)fprintf(stderr, "pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to _Exit
       _Exit(1);
     }
     ++n;

@@ -14,12 +14,12 @@
  * recipe/pinned lifetime beyond the channel object, removed/forked failure,
  * callback exception cleanup, and cross-thread pinned destruction.
  */
+#include "mpmc/shm.h"
+#include "mpmc/shm.hpp"
 #include "mpmc/shm_fluent.hpp"
 
 #include <array>
-#include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <cstdint>
@@ -27,11 +27,15 @@
 #include <compare>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <optional>
+#include <ratio>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -252,6 +256,7 @@ template <typename Borrow> static std::string text_of(const Borrow &borrow) {
 }
 
 static std::uint64_t fnv1a(std::span<const std::byte> bytes) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
   std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
   for (const std::byte value : bytes) {
     hash ^= std::to_integer<std::uint8_t>(value);
@@ -261,6 +266,7 @@ static std::uint64_t fnv1a(std::span<const std::byte> bytes) {
 }
 
 static std::uint32_t crc32_ref(std::span<const std::byte> bytes) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT32_C
   std::uint32_t crc = UINT32_C(0xffffffff);
   for (const std::byte value : bytes) {
     crc ^= std::to_integer<std::uint8_t>(value);
@@ -1399,6 +1405,7 @@ static void test_disposition_requeue_failure_after_fork() {
         fluent::channel::connect(name, make_config(4, 32));
     send_text(producer, "fork-fail");
 
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
     pid_t pid = -1;
     const fluent::drain_result result =
         ch.consume().take(1).for_each_disposition(
@@ -1974,6 +1981,7 @@ static void test_compare() {
     fluent::channel a = fluent::channel::connect(name_a, make_config(8, 16));
     fluent::channel b = fluent::channel::connect(name_b, make_config(8, 16));
 
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
     const auto compare_pair = [&](std::string_view left, std::string_view right,
                                   int expected_sign) {
       send_text(producer_a, left);
@@ -2327,6 +2335,7 @@ static void test_typed_loads() {
             [&](fluent::borrow_ref &borrow) {
               CHECK(borrow.load_le<std::uint32_t>(0) == UINT32_C(0x04030201));
               CHECK(borrow.load_be<std::uint32_t>(0) == UINT32_C(0x01020304));
+              // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT16_C
               CHECK(borrow.load<std::uint16_t>(2) == UINT16_C(0x0403));
               bool threw = false;
               try {

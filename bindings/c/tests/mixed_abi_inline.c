@@ -21,6 +21,7 @@
 /* Cross-translation-unit hook consumed by test_mixed_abi.c. */
 int mixed_inline_roundtrip(mpmc_queue *q, uint64_t base, uint64_t count);
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 int mixed_inline_roundtrip(mpmc_queue *q, uint64_t base, uint64_t count) {
   for (uint64_t i = 0; i < count; ++i) {
     if (!mpmc_push(q, base + i)) {

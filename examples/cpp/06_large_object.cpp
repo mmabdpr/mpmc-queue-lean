@@ -15,6 +15,7 @@
 
 #include "mpmc/shm.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -23,15 +24,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 
 constexpr std::uint64_t kHeaderBytes = 64;
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
 constexpr std::uint64_t kMagic = UINT64_C(0x4d504d434c415247);
 constexpr std::uint32_t kVersion = 1;
 constexpr std::uint16_t kKindArray = 1;
@@ -170,6 +174,7 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
                          std::uint8_t *out, std::size_t len) {
   std::uint8_t scratch[kDocumentBytes];
@@ -187,6 +192,7 @@ void document_fill_range(std::uint64_t stream_id, std::uint64_t offset,
   }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 bool document_check_range(std::uint64_t stream_id, std::uint64_t offset,
                           const std::uint8_t *data, std::size_t len) {
   std::uint8_t scratch[kDocumentBytes];
@@ -267,6 +273,7 @@ bool document_conformance() {
          byte == UINT64_C(0x238fb2d77ea8c547);
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): example helper parameters are role-specific; call sites pass named values
 void write_header(std::uint8_t *p, const run &state, std::uint64_t offset,
                   std::uint64_t payload, std::uint32_t index, bool last,
                   std::uint64_t checksum) {

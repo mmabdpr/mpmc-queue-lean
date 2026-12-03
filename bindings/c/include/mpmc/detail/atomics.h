@@ -201,6 +201,7 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
   return *p;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
                                      uint64_t dm, uint64_t dp, int ok,
                                      int fail) {
@@ -223,6 +224,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
   }
   return 0;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 #elif !defined(MPMC_SHM_ATOMICS)
 
@@ -243,6 +245,7 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
   return value;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
                                      uint64_t dm, uint64_t dp, int ok,
                                      int fail) {
@@ -258,6 +261,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
              ? 1
              : 0;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 #elif defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
 
@@ -296,6 +300,7 @@ static inline mpmc_cell mpmc_load_cell(mpmc_cell *p, int order) {
   return value;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
                                      uint64_t dm, uint64_t dp, int ok,
                                      int fail) {
@@ -324,6 +329,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
   (void)order;
   return success ? 1 : 0;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 #elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
 
@@ -365,6 +371,7 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
   return value;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
                                      uint64_t dm, uint64_t dp, int ok,
                                      int fail) {
@@ -402,6 +409,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
   }
   return observed == expected ? 1 : 0;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 #elif defined(MPMC_ATOMIC_BACKEND_ARM64_BASELINE)
 
@@ -443,6 +451,7 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
   return value;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
                                      uint64_t dm, uint64_t dp, int ok,
                                      int fail) {
@@ -506,6 +515,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
   }
   return success;
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 #endif /* backend */
 

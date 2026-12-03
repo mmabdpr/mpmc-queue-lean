@@ -34,16 +34,16 @@
 #define CAPACITY UINT64_C(1024)
 #define EXTRA_ROUNDS 4u
 
-#define FAIL(...)                                                              \
-  do {                                                                         \
-    if (fprintf(stderr, "01_job_queue: " __VA_ARGS__) < 0) {                   \
-      abort();                                                                 \
-    }                                                                          \
-    if (fputc('\n', stderr) == EOF) {                                          \
-      abort();                                                                 \
-    }                                                                          \
-    mpmc_destroy(queue);                                                       \
-    return 1;                                                                  \
+#define FAIL(...)                                                                                   \
+  do {                                                                                              \
+    if (fprintf(stderr, "01_job_queue: " __VA_ARGS__) < 0) {                                        \
+      abort(); /* NOLINT(misc-include-cleaner): macOS SDK model does not map <stdlib.h> to abort */ \
+    }                                                                                               \
+    if (fputc('\n', stderr) == EOF) {                                                               \
+      abort();                                                                                      \
+    }                                                                                               \
+    mpmc_destroy(queue);                                                                            \
+    return 1;                                                                                       \
   } while (0)
 
 int main(void) {

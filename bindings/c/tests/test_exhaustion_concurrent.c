@@ -17,6 +17,7 @@
 #endif
 
 #include "mpmc.h"
+#include "mpmc/detail/impl.h"
 
 #include <pthread.h>
 #include <sched.h>
@@ -76,6 +77,7 @@ int main(void) {
     return 1;
   }
   _Atomic uint64_t successes = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   pthread_t threads[THREADS];
   push_arg args[THREADS];
   for (uint64_t i = 0; i < THREADS; ++i) {
@@ -87,6 +89,7 @@ int main(void) {
       (void)fputs("exhaustion: pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started pushers are still running. */
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to _Exit
       _Exit(1);
     }
   }

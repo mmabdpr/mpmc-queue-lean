@@ -53,17 +53,27 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
+#include <limits.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string>
 #include <sys/stat.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
+
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace {
 
@@ -102,6 +112,7 @@ struct options {
 };
 
 struct child_handle {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = -1;
   int ready_fd = -1;
   int start_fd = -1;
@@ -304,6 +315,7 @@ bool ensure_dir(const std::string &path) {
   return false;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 mpmc_shm *connect_channel(const std::string &name, u64 slots, u64 slot_size) {
   mpmc_shm_config config;
   std::memset(&config, 0, sizeof(config));
@@ -805,7 +817,9 @@ std::string self_path() {
 #if defined(__APPLE__)
   std::uint32_t size = sizeof(buffer);
   if (_NSGetExecutablePath(buffer, &size) == 0) {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <limits.h> to PATH_MAX
     char resolved[PATH_MAX];
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to realpath
     if (realpath(buffer, resolved) != nullptr) {
       return std::string(resolved);
     }
@@ -826,10 +840,13 @@ std::string self_path() {
 }
 
 void set_cloexec(int fd) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD
   const int flags = fcntl(fd, F_GETFD);
   if (flags >= 0) {
+    // NOLINTBEGIN(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC
     fcntl(fd, F_SETFD,
           static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
+    // NOLINTEND(misc-include-cleaner)
   }
 }
 
@@ -896,11 +913,14 @@ child_handle spawn_worker(const std::string &self,
 }
 
 bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
   struct pollfd poller;
   poller.fd = fd;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
   poller.events = POLLIN;
   poller.revents = 0;
   for (;;) {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to poll
     const int ready = poll(&poller, 1, timeout_ms);
     if (ready < 0) {
       if (errno == EINTR) {
@@ -914,6 +934,7 @@ bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
       (void)std::fprintf(stderr, "shm_bench: poll fd %d timed out\n", fd);
       return false;
     }
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
     const ssize_t got = read(fd, byte, 1);
     if (got < 0 && errno == EINTR) {
       continue;
@@ -966,6 +987,7 @@ wait_outcome wait_children(std::vector<child_handle> *children,
     if (mpmc_bench::now_nanos() >= deadline) {
       for (std::size_t i = 0; i < children->size(); ++i) {
         if (!reaped[i]) {
+          // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGKILL
           kill((*children)[i].pid, SIGKILL);
           waitpid((*children)[i].pid, nullptr, 0);
         }
@@ -1687,6 +1709,7 @@ bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
 int run_orchestrator(const options &input_opts) {
   options opts = input_opts;
   const std::string self = self_path();
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <unistd.h> to X_OK
   if (self.empty() || access(self.c_str(), X_OK) != 0) {
     die("cannot locate own executable");
   }

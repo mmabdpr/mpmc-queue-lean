@@ -57,6 +57,7 @@ static const char *error_text(int error, char *buffer, size_t size) {
   }
   return buffer;
 #else
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <string.h> to strerror_r
   if (strerror_r(error, buffer, size) != 0) {
     (void)snprintf(buffer, size, "errno %d", error);
   }
@@ -128,6 +129,7 @@ static void *consumer_main(void *opaque) {
   }
 }
 
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
 static void join_all(pthread_t *threads, unsigned count) {
   for (unsigned i = 0; i < count; ++i) {
     (void)pthread_join(threads[i], NULL);

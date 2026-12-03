@@ -31,6 +31,7 @@
     }                                                                          \
   } while (0)
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper parameters are role-specific; call sites pass named values
 static inline mpmc_shm_config mpmc_test_config(uint64_t slots,
                                                uint64_t slot_size) {
   mpmc_shm_config cfg;

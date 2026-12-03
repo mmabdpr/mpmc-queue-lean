@@ -15,6 +15,7 @@
  * check the internal geometry explicitly.
  */
 #include "mpmc.h"
+#include "mpmc/detail/impl.h"
 
 #include <stddef.h>
 #include <stdint.h>

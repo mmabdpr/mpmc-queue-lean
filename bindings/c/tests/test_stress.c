@@ -16,6 +16,7 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,6 +71,7 @@ static void *consumer_main(void *opaque) {
     if (mpmc_pop(arg->q, &value)) {
       if (value >= arg->total) {
         (void)fprintf(stderr, "consumer: value out of range\n");
+        // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to abort
         abort();
       }
       if (arg->payload[value] != (value ^ UINT64_C(0x9e3779b97f4a7c15))) {
@@ -112,6 +114,7 @@ static void *consumer_main(void *opaque) {
 
 static double now_seconds(void) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
@@ -131,6 +134,7 @@ int main(int argc, char **argv) {
     (void)fprintf(stderr, "stress: work size overflows\n");
     return 1;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   if (producers > SIZE_MAX / sizeof(pthread_t) ||
       consumers > SIZE_MAX / sizeof(pthread_t) ||
       producers > SIZE_MAX / sizeof(producer_arg) ||
@@ -152,6 +156,7 @@ int main(int argc, char **argv) {
   }
 
   _Atomic uint32_t *counts =
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stddef.h> to size_t
       (_Atomic uint32_t *)calloc((size_t)total, sizeof(*counts));
   if (counts == NULL) {
     (void)fprintf(stderr, "stress: allocation failed\n");
@@ -210,6 +215,7 @@ int main(int argc, char **argv) {
       (void)fprintf(stderr, "stress: pthread_create failed\n");
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started producers are still running. */
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to _Exit
       _Exit(1);
     }
   }

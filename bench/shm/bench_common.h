@@ -141,6 +141,7 @@ inline const std::vector<std::uint8_t> &pattern_for(std::uint64_t len) {
   return cached;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline void fill_header(std::uint8_t *destination, std::uint32_t producer,
                         std::uint64_t sequence) {
   message_header header;
@@ -154,6 +155,7 @@ inline void fill_header(std::uint8_t *destination, std::uint32_t producer,
  * Fill exactly `len` bytes.  The header carries the producer and sequence;
  * the body is the shared pattern.  `len` must be at least the header size.
  */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline void fill_message(std::uint8_t *destination, std::uint64_t len,
                          std::uint32_t producer, std::uint64_t sequence) {
   if (len < sizeof(message_header)) {
@@ -173,6 +175,7 @@ inline void fill_message(std::uint8_t *destination, std::uint64_t len,
  * Returns false on the first mismatch.  A trailing partial word is not used
  * by the benchmark (all payloads are multiples of 8).
  */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): benchmark helper parameters are role-specific; call sites pass named values
 inline bool verify_message(const std::uint8_t *source, std::uint64_t len,
                            std::uint32_t expected_producer,
                            std::uint64_t expected_sequence) {

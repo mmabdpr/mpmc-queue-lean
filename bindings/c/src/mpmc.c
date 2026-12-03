@@ -20,6 +20,8 @@
 #include "mpmc/detail/impl.h"
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 /* `mpmc.h` declares these only when MPMC_LINKED is set; this translation unit
  * is also compiled into the shared objects without that define, so repeat the

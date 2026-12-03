@@ -68,6 +68,7 @@
 #define MPMC_SHM_ATOMICS 1
 #include "mpmc/detail/impl.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -75,12 +76,16 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/file.h> provides flock/LOCK_* it cannot map
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -121,6 +126,7 @@ static uint64_t mpmc_shm_test_release_attempt_count;
  */
 #define MPMC_SHM_ATOMIC_ABI MPMC_ATOMIC_BACKEND_BITSET
 
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <assert.h> to static_assert
 static_assert(MPMC_SHM_KERNEL_ABI_SCHEME == 1U,
               "kernel ABI scheme is part of the frozen header format");
 #if defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
@@ -301,7 +307,9 @@ typedef struct mpmc_shm_anchor_info {
   char dir_path[MPMC_SHM_PATH_MAX];
   char anchor_path[MPMC_SHM_PATH_MAX];
   uint8_t nonce[16];
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to dev_t
   dev_t dir_dev;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ino_t
   ino_t dir_ino;
   dev_t anchor_dev;
   ino_t anchor_ino;
@@ -347,6 +355,7 @@ struct mpmc_shm {
 
 static uint64_t mpmc_shm_now_ms(void) {
   struct timespec ts;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
     return 0;
   }
@@ -361,6 +370,7 @@ static void mpmc_shm_sleep_ms(unsigned ms) {
   /* A signal may shorten the sleep.  The bounded lock loop rechecks its
    * deadline, so there is no benefit in restarting an interrupted sleep
    * forever. */
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to nanosleep
   (void)nanosleep(&ts, NULL);
 }
 
@@ -408,11 +418,13 @@ static int mpmc_shm_mul_u64(uint64_t a, uint64_t b, uint64_t *out) {
 
 static int mpmc_shm_random_bytes(void *out, size_t len) {
   uint8_t *p = (uint8_t *)out;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to open
   int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   if (fd < 0) {
     return 0;
   }
   while (len != 0) {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
     ssize_t n = read(fd, p, len);
     if (n < 0) {
       if (errno == EINTR) {
@@ -458,6 +470,7 @@ static uint64_t mpmc_shm_fnv_bytes(uint64_t h, const void *data, size_t len) {
   return h;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
 static uint64_t mpmc_shm_fnv_u64(uint64_t h, uint64_t value) {
   uint8_t bytes[8];
   for (unsigned i = 0; i < 8; ++i) {
@@ -466,6 +479,7 @@ static uint64_t mpmc_shm_fnv_u64(uint64_t h, uint64_t value) {
   return mpmc_shm_fnv_bytes(h, bytes, sizeof(bytes));
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
 static uint64_t mpmc_shm_fnv_u32(uint64_t h, uint32_t value) {
   uint8_t bytes[4];
   for (unsigned i = 0; i < 4; ++i) {
@@ -579,6 +593,7 @@ static int mpmc_shm_live_record_valid(const mpmc_shm_live_record *rec) {
   return rec->checksum == mpmc_shm_live_checksum(rec);
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
 static void mpmc_shm_live_record_set(mpmc_shm_live_record *rec,
                                      const uint8_t nonce[16], uint32_t state,
                                      uint64_t name_hash) {
@@ -588,6 +603,7 @@ static void mpmc_shm_live_record_set(mpmc_shm_live_record *rec,
   rec->name_hash = name_hash;
   rec->checksum = mpmc_shm_live_checksum(rec);
 }
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 static uint64_t
 mpmc_shm_recovery_checksum(const mpmc_shm_recovery_witness *witness) {
@@ -973,6 +989,7 @@ static int mpmc_shm_namespace_discriminator(uint8_t *out, size_t cap,
 #endif
 }
 
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to off_t
 static int mpmc_shm_read_exact_at(int fd, void *buf, size_t len, off_t off) {
   uint8_t *p = (uint8_t *)buf;
   while (len != 0) {
@@ -1016,9 +1033,11 @@ static int mpmc_shm_write_exact_at(int fd, const void *buf, size_t len,
 
 /* Return 0, -EWOULDBLOCK/other negative errno for a non-blocking probe, or
  * -ETIMEDOUT after `timeout_ms`. */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
 static int mpmc_shm_lock_timeout(int fd, int operation, uint64_t timeout_ms) {
   uint64_t start = mpmc_shm_now_ms();
   for (;;) {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_NB
     if (flock(fd, (int)((unsigned)operation | (unsigned)LOCK_NB)) == 0) {
       return 0;
     }
@@ -1062,10 +1081,12 @@ static int mpmc_shm_try_lock(int fd, int operation) {
 }
 
 static int mpmc_shm_try_lock_exclusive(int fd) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_EX
   return mpmc_shm_try_lock(fd, LOCK_EX);
 }
 
 static int mpmc_shm_try_lock_shared(int fd) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_SH
   return mpmc_shm_try_lock(fd, LOCK_SH);
 }
 
@@ -1075,6 +1096,7 @@ static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
   }
   for (unsigned attempt = 0; attempt < MPMC_SHM_SIDECAR_RETRIES; ++attempt) {
     int fd =
+        // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
         openat(dir_fd, name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) {
       return -errno;
@@ -1090,6 +1112,7 @@ static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
       return -EPERM;
     }
     struct stat again;
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
     if (fstatat(dir_fd, name, &again, AT_SYMLINK_NOFOLLOW) != 0) {
       int error = errno;
       close(fd);
@@ -1109,6 +1132,7 @@ static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
 /* Revalidate an already-open sidecar against the directory entry after its
  * lock has been acquired (or before an unlink).  A replacement at the same
  * name is a different generation and must not authorize an operation. */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
 static int mpmc_shm_revalidate_sidecar(int fd, int dir_fd, const char *name) {
   struct stat fdst;
   struct stat pathst;
@@ -1168,6 +1192,7 @@ static int mpmc_shm_revalidate_anchor(const mpmc_shm_anchor_info *info,
 }
 
 static int mpmc_shm_open_anchor_dir(const char *dir_path) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_DIRECTORY
   int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if (dir_fd < 0) {
     return -errno;
@@ -1306,6 +1331,7 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   if (fstatat(dir_fd, "anchor", &anchor_again, AT_SYMLINK_NOFOLLOW) != 0 ||
       !mpmc_shm_file_is_private(&anchor_again) ||
       anchor_again.st_dev != st.st_dev || anchor_again.st_ino != st.st_ino) {
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
     (void)flock(fd, LOCK_UN);
     close(fd);
     close(dir_fd);
@@ -1444,6 +1470,7 @@ static int mpmc_shm_validate_shm_fd(int fd, uint64_t *size_out) {
 #if defined(__APPLE__)
   /* macOS POSIX shm descriptors report permission bits with no S_IFREG
    * type and st_nlink == 0.  The owner-bit check is the available guard. */
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFMT
   if (!S_ISREG(st.st_mode) && (st.st_mode & S_IFMT) != 0) {
     return MPMC_SHM_PERMISSION;
   }
@@ -1476,10 +1503,12 @@ static void *mpmc_shm_map(int fd, uint64_t bytes) {
  * fcntl on every platform.  The resulting descriptor has the same
  * close-on-exec guarantee the design requires. */
 static int mpmc_shm_set_cloexec(int fd) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl
   int flags = fcntl(fd, F_GETFD);
   if (flags < 0) {
     return 0;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_SETFD
   return fcntl(fd, F_SETFD, (int)((unsigned)flags | (unsigned)FD_CLOEXEC)) == 0;
 }
 
@@ -1521,6 +1550,7 @@ static int mpmc_shm_create_exclusive(const char *name) {
     return -1;
   }
 #endif
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_EXCL
   int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
   if (fd >= 0 && !mpmc_shm_set_cloexec(fd)) {
     int error = errno;
@@ -1654,6 +1684,7 @@ static void mpmc_shm_write_prefix(mpmc_shm_prefix *prefix, const char *name,
  * __aarch64_ldadd8_relax helper).  The child therefore observes a new epoch
  * and inherited handles remain stale. */
 static volatile uint64_t mpmc_shm_process_epoch = 1;
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_once_t
 static pthread_once_t mpmc_shm_atfork_once = PTHREAD_ONCE_INIT;
 static int mpmc_shm_atfork_error = 0;
 
@@ -2015,6 +2046,7 @@ rollback:
 }
 
 static mpmc_shm_status
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper parameters are role-specific; call sites use named locals
 mpmc_shm_reclaim_existing(int dir_fd, int shm_fd, uint64_t size,
                           const mpmc_shm_names *names,
                           const mpmc_shm_layout *layout, const char *name,

@@ -18,6 +18,8 @@ import argparse
 import json
 import os
 import platform
+import posixpath
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -475,6 +477,93 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
 
 FIRST_PARTY_PREFIXES = ("bindings/", "examples/", "bench/", "verification/", "tests/")
 GENERATED_PREFIXES = ("external/", "bazel-out/")
+FILTER_SUFFIXES = (
+    "*.c",
+    "*.cc",
+    "*.cpp",
+    "*.cxx",
+    "*.h",
+    "*.hh",
+    "*.hpp",
+    "*.hxx",
+    "*.inc",
+)
+QUOTED_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+# clang-tidy applies the line filter to every location of a diagnostic,
+# including the "previously declared here" note.  The macOS SDK <sys/sysctl.h>
+# redeclaration of sysctlbyname is therefore allowed by the first-party
+# declaration below; excluding that one line filters the SDK diagnostic while
+# the rest of the file stays analyzable.
+FILTER_ANCHORS = {
+    "bindings/c/include/mpmc/detail/atomics.h": re.compile(
+        r"^\s*extern int sysctlbyname\("
+    ),
+}
+
+
+def tracked_first_party_files() -> list[str]:
+    """Return every tracked first-party C/C++ source and header."""
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["git", "ls-files", "-z", "--", *FILTER_SUFFIXES],  # noqa: S607
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+    files = [entry.decode() for entry in result.stdout.split(b"\0") if entry]
+    return [
+        path
+        for path in files
+        if path.startswith(FIRST_PARTY_PREFIXES)
+        and not Path(path).name.startswith("._")
+    ]
+
+
+def first_party_line_filter() -> str:
+    """Return the clang-tidy line filter for every first-party file.
+
+    The filter is an allowlist of repository-relative paths.  clang-tidy
+    matches a path when the diagnostic path ends with the filter entry, so a
+    relative entry also covers the absolute path clang-tidy prints.  Quoted
+    includes that contain `..` are kept as written because clang-tidy does not
+    normalize the diagnostic path (for example
+    `bench/comparators/../shm/bench_common.h`).
+    """
+    files = tracked_first_party_files()
+    names = set(files)
+    excluded: dict[str, set[int]] = {}
+    for source in files:
+        text = (ROOT / source).read_text(encoding="utf-8", errors="replace")
+        anchor = FILTER_ANCHORS.get(source)
+        if anchor is not None:
+            excluded[source] = {
+                index
+                for index, line in enumerate(text.splitlines(), start=1)
+                if anchor.search(line)
+            }
+        for include in QUOTED_INCLUDE.findall(text):
+            if ".." not in include:
+                continue
+            candidate = posixpath.join(posixpath.dirname(source), include)
+            if candidate.startswith(FIRST_PARTY_PREFIXES):
+                names.add(candidate)
+    entries = [
+        {"name": name, "lines": _filter_ranges(excluded.get(name, set()))}
+        for name in sorted(names)
+    ]
+    return json.dumps(entries, separators=(",", ":"))
+
+
+def _filter_ranges(excluded: set[int]) -> list[list[int]]:
+    """Return whole-file line ranges with the excluded lines removed."""
+    ranges: list[list[int]] = []
+    start = 1
+    for line in sorted(excluded):
+        if start <= line - 1:
+            ranges.append([start, line - 1])
+        start = line + 1
+    if start <= 2**31 - 1:
+        ranges.append([start, 2**31 - 1])
+    return ranges
 
 
 def localize_flag(value: str, execution_root: Path) -> str:
@@ -532,13 +621,14 @@ def localize_flags(flags: tuple[str, ...], execution_root: Path) -> tuple[str, .
 
 
 def run_tidy(
-    tidy: str, execution_root: Path, unit: TranslationUnit
+    tidy: str, execution_root: Path, unit: TranslationUnit, line_filter: str
 ) -> tuple[TranslationUnit, int, str]:
     """Run clang-tidy on one translation unit and return its exit status/output."""
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
         [
             tidy,
             f"--config-file={config_for(unit.source)}",
+            f"--line-filter={line_filter}",
             unit.source,
             "--",
             *localize_flags(unit.flags, execution_root),
@@ -583,10 +673,12 @@ def main() -> int:
         print("clang-tidy: no first-party C/C++ compile actions found", file=sys.stderr)
         return 1
 
+    line_filter = first_party_line_filter()
     failures: list[tuple[TranslationUnit, str]] = []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         pending = [
-            pool.submit(run_tidy, args.tidy, execution_root, unit) for unit in units
+            pool.submit(run_tidy, args.tidy, execution_root, unit, line_filter)
+            for unit in units
         ]
         for future in as_completed(pending):
             unit, returncode, output = future.result()
