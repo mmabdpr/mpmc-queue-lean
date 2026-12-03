@@ -10,6 +10,7 @@ their existing language jobs.
 ```sh
 tools/quality/install_tools.sh
 tools/quality.sh
+python3 tools/check_codeql_alerts.py --selftest
 tools/clang_format.sh
 python3 tools/clang_tidy.py
 ```
@@ -28,11 +29,11 @@ TOML, CMake, JSON (including `MODULE.bazel.lock`), and MSBuild XML.
 | Check | Requirement |
 |---|---|
 | Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`); the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
-| C/C++ format | `clang-format` 18.1.8 |
+| C/C++ format | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS |
 | C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
 | C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Bazelisk 1.31.0 with Bazel 9.3.3 |
 | C/C++ host toolchain | `gcc` and `g++` remain installed for Bazel host tools on Linux; Clang is the selected compiler |
-| arm64 lanes | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain |
+| arm64 lanes | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain, and their exact versions are asserted against `tools/quality/toolchains.env` |
 
 The C/C++ scripts use the installed binaries. Set `CC`, `CXX`, `CLANG_TIDY`,
 or `CLANG_FORMAT` to select a different toolchain. The macOS lane runs Apple
@@ -236,8 +237,8 @@ tests and are linted with Cargo. The standalone comparator has no runtime
 tests, so its `cargo test` only builds the binary; the macOS job compiles the
 comparator's QoS placement path, which the Linux lane skips. The comparator
 crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so their commands run
-on the stable lane only. The examples manifest declares 1.74 and Bazel builds
-it with the pinned 1.74 toolchain.
+on the pinned 1.89.0 lanes only. The examples manifest declares 1.74 and Bazel
+builds it with the pinned 1.74 toolchain.
 
 ```sh
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
@@ -303,10 +304,11 @@ Bazel consumers.
 
 ## CodeQL
 
-CodeQL runs on every branch push and on pull requests targeting `main`. Its
-language matrix covers `c-cpp` (manual Bazel extraction), `csharp` (manual
-solution build), `python` (no build), and `actions` (no build). Rust has no
-CodeQL extractor and remains covered by Rustfmt, Clippy, and the Rust tests.
+CodeQL runs on every branch push, on pull requests targeting `main`, weekly on
+a schedule, and on manual dispatch. Its language matrix covers `c-cpp` (manual
+Bazel extraction), `csharp` (manual solution build), `python` (no build), and
+`actions` (no build). Rust has no CodeQL extractor and remains covered by
+Rustfmt, Clippy, and the Rust tests.
 
 The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
 `//examples/c/...`, `//examples/cpp/...`, and `//bench/...`. The bench wildcard
@@ -314,8 +316,19 @@ covers the Bazel C++ benchmark targets; `bench/compare.cpp` is not a Bazel
 target, and `//bench:shm_fluent_bench` is tagged `manual`, so neither is in the
 wildcard. C# extraction builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
 `UseSharedCompilation=false` so every compilation is visible to the extractor.
-The release gate requires the four push workflows to succeed for the tagged
-commit and fails on any open code-scanning alert for `refs/heads/main`.
+
+The `CodeQL open alerts` job depends on every analysis cell and queries the
+code-scanning alerts API after `wait-for-processing: true`. It uses the exact
+event ref and commit: `refs/pull/<number>/merge` and the merge commit for a
+pull request, the branch ref and head commit for a push or dispatch, and the
+default branch for the scheduled run. The gate fails when any open alert's
+most recent instance is that commit, printing number, rule, path, line, and
+URL, and it also fails when the API call or JSON is unusable. The release gate
+requires the four push workflows to succeed for the tagged commit and applies
+the same checker to that exact commit at `refs/heads/main`. Because the check
+is bound to the exact commit, an alert left open by an older commit does not
+fail a release whose own commit is clean, and an alert introduced by the
+release commit still fails it.
 
 ## Pinning and compatibility lanes
 
@@ -326,20 +339,36 @@ macOS arm64 assets for every one of them. Python tools (gersemi, mypy, Ruff,
 yamllint) and their transitive dependencies are locked in
 `tools/quality/requirements.txt` and installed with `--require-hashes`; the
 universal lock covers the CPython 3.11--3.14 wheels used by the supported hosts.
-`clang-format` remains an exact-version pip install. Markdown tooling uses a
-committed `package-lock.json` and `npm ci`. Actions pins Node `24.23.0`.
+Markdown tooling uses a committed `package-lock.json` and `npm ci`. Actions
+pins Node `24.23.0`.
+
+`clang-format` is 18.1.8 on every host. The Linux lanes download the
+architecture's 18.1.8 wheel, verify the reviewed SHA-256 value before
+installing it, and check its `--version`; the macOS lane uses the Homebrew
+`llvm@18` binary, which is also 18.1.8, and checks its `--version` too.
+
 Bazelisk 1.31.0 and Bazel 9.3.3 are pinned exactly; the Bazelisk action
 installs Bazelisk with `setup-go` `1.27.x`, so the Go toolchain itself is a
 moving compatibility band rather than a hash.
 
-Compatibility lanes intentionally follow a moving feature band: the Ubuntu
-24.04 apt patch revisions of `clang-18`, `clang-tidy-18`, GCC, and
-`python3-venv`; the Homebrew `llvm@18` formula patch revision; and the Rust
-`stable` matrix lane (the comparator crates need it because `iceoryx2` 0.10.1
-requires Rust 1.89). They detect regressions against current upstream releases
-and are not reproducible tool hashes. The .NET SDK is not in that list: the
-CI, macOS, and CodeQL jobs install the exact `11.0.100` SDK, the same version
-this checkout builds with.
+The .NET SDK is pinned to `11.0.100` by the root and `bindings/csharp`
+`global.json` files with `rollForward: "disable"`. Every CI, macOS, and CodeQL
+job that runs .NET asserts `dotnet --version` equals that exact SDK before any
+restore or build; `setup-dotnet` is not the only guarantee. The Rust lanes
+whose required-check names remain `... stable` install the exact `1.89.0`
+release (the comparator crates require Rust 1.89 because `iceoryx2` 0.10.1
+needs it) and assert both `rustc --version` and `cargo --version`; the MSRV
+lane remains exact `1.74.0`.
+
+The apt, Homebrew, and macOS-runner packages are not reproducible downloads.
+`tools/quality/toolchains.env` records the exact version each toolchain step
+expects, and `require_version` fails the step when the tool reports anything
+else: Ubuntu 24.04 `clang-18`/`clang-tidy-18` 18.1.3, GCC 13.3.0, Python
+3.12.3, Homebrew `llvm@18` 18.1.8, and Apple Clang 17.0.0 from the `macos-15`
+runner image. These are version-checked compatibility lanes, not pinned or
+hash-verified artifacts: an apt or runner-image update fails the job instead of
+silently changing the compiler. `setup-go` `1.27.x` remains a moving
+compatibility band as well.
 
 ## Deferred checks
 
@@ -412,6 +441,8 @@ The source/config matrix jobs are `Quality (source and config, Linux x86_64)`,
 
 Every development-branch push runs `CI`, `macOS CI`, `Quality`, and `CodeQL` on
 the exact branch head; the pull request runs validate the merge result. The
-merge gate records the push run for the branch head and the PR run for the
-merge result. Add the job names above to the branch ruleset's required checks
-after the first PR run creates those contexts and before that PR is merged.
+`CodeQL open alerts` job runs after every analysis cell and gates the exact
+event commit. The merge gate records the push run for the branch head and the
+PR run for the merge result. Add the job names above to the branch ruleset's
+required checks after the first PR run creates those contexts and before that
+PR is merged.

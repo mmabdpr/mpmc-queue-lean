@@ -185,8 +185,17 @@ jobs:
 
       - name: Toolchain
         run: |
-          "$CC" --version | sed -n '1p'
-          "$CXX" --version | sed -n '1p'
+          source tools/quality/toolchains.env
+          case "$CC" in
+            gcc-13) compiler_version="$GCC_VERSION" ;;
+            clang-18) compiler_version="$CLANG_VERSION" ;;
+            *)
+              echo "unsupported compiler $CC" >&2
+              exit 1
+              ;;
+          esac
+          require_version "$CC" "$compiler_version" "$("$CC" --version)"
+          require_version "$CXX" "$compiler_version" "$("$CXX" --version)"
           bazel --version
 
       - name: Build and test
@@ -399,12 +408,12 @@ jobs:
           - name: Linux x86_64 stable
             os: ubuntu-24.04
             cc: clang-18
-            toolchain: stable
+            toolchain: 1.89.0
             bazel: true
           - name: Linux arm64 stable
             os: ubuntu-24.04-arm
             cc: clang-18
-            toolchain: stable
+            toolchain: 1.89.0
             bazel: true
     env:
       CC: ${{ matrix.cc }}
@@ -414,10 +423,18 @@ jobs:
           persist-credentials: false
 
       - name: Rust toolchain
+        env:
+          EXPECTED: ${{ matrix.toolchain }}
         run: |
-          rustup toolchain install "${{ matrix.toolchain }}" \
-            --profile minimal --no-self-update
-          rustup default "${{ matrix.toolchain }}"
+          rustup toolchain install "$EXPECTED" --profile minimal --no-self-update
+          rustup default "$EXPECTED"
+          for tool in rustc cargo; do
+            actual="$("$tool" --version | awk '{print $2}')"
+            if [[ "$actual" != "$EXPECTED" ]]; then
+              echo "$tool version $actual does not match pinned $EXPECTED" >&2
+              exit 1
+            fi
+          done
           rustc --version
           cargo --version
 
@@ -428,7 +445,7 @@ jobs:
           bazel test -c opt //bindings/rust/... --test_output=errors
 
       - name: Rust examples
-        if: matrix.toolchain == 'stable'
+        if: matrix.name == 'Linux x86_64 stable'
         run: |
           bazel test -c opt //examples/rust/... --test_output=errors
 
@@ -464,8 +481,9 @@ jobs:
             -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       # Comparator crates pin iceoryx2 0.10.1, which requires Rust 1.89, so
-      # this step runs on stable only.  The examples manifest declares 1.74 and
-      # Bazel's pinned 1.74 toolchain already builds it; Clippy runs on stable.
+      # this step runs on the pinned 1.89.0 lanes only.  The examples manifest
+      # declares 1.74 and Bazel's pinned 1.74 toolchain already builds it;
+      # Clippy runs on 1.89.0.
       - name: Rust examples and comparator quality
         if: matrix.name == 'Linux x86_64 stable'
         run: |
@@ -522,6 +540,11 @@ jobs:
         with:
           dotnet-version: '11.0.100'
 
+      - name: Check .NET SDK
+        run: |
+          source tools/quality/toolchains.env
+          require_version dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version)"
+
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Build and test
@@ -551,6 +574,11 @@ jobs:
         with:
           dotnet-version: '11.0.100'
 
+      - name: Check .NET SDK
+        run: |
+          source tools/quality/toolchains.env
+          require_version dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version)"
+
       - name: Formatting and scoped-span fixture
         run: tools/test_csharp_static.sh
 
@@ -578,6 +606,12 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
+
+      - name: Toolchain
+        run: |
+          source tools/quality/toolchains.env
+          require_version "$CC" "$CLANG_VERSION" "$("$CC" --version)"
+          require_version "$CXX" "$CLANG_VERSION" "$("$CXX" --version)"
 
       - name: Sanitizer tests
         run: |

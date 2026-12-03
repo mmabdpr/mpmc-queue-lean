@@ -47,8 +47,9 @@ jobs:
 
       - name: Toolchain
         run: |
-          "$CC" --version | sed -n '1p'
-          "$CXX" --version | sed -n '1p'
+          source tools/quality/toolchains.env
+          require_version "$CC" "$APPLE_CLANG_VERSION" "$("$CC" --version)"
+          require_version "$CXX" "$APPLE_CLANG_VERSION" "$("$CXX" --version)"
           bazel --version
 
       - name: Build and test
@@ -151,17 +152,23 @@ jobs:
     timeout-minutes: 10
     env:
       CC: clang
+      RUST_VERSION: '1.89.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Toolchain
+        run: |
+          source tools/quality/toolchains.env
+          require_version "$CC" "$APPLE_CLANG_VERSION" "$("$CC" --version)"
+
       - name: Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
-          rustc --version
-          cargo --version
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
+          require_version rustc "$RUST_VERSION" "$(rustc --version)"
+          require_version cargo "$RUST_VERSION" "$(cargo --version)"
 
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
@@ -238,6 +245,12 @@ jobs:
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '11.0.100'
+
+      - name: Check .NET SDK
+        run: |
+          source tools/quality/toolchains.env
+          require_version dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version)"
+          require_version "$CC" "$APPLE_CLANG_VERSION" "$("$CC" --version)"
 
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 

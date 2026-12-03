@@ -56,6 +56,12 @@ jobs:
         with:
           dotnet-version: '11.0.100'
 
+      - name: Check .NET SDK
+        if: matrix.language == 'csharp'
+        run: |
+          source tools/quality/toolchains.env
+          require_version dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version)"
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
@@ -67,6 +73,13 @@ jobs:
         run: |
           go install github.com/bazelbuild/bazelisk@v1.31.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Check C/C++ toolchain
+        if: matrix.language == 'c-cpp'
+        run: |
+          source tools/quality/toolchains.env
+          require_version clang-18 "$CLANG_VERSION" "$(clang-18 --version)"
+          require_version clang++-18 "$CLANG_VERSION" "$(clang++-18 --version)"
 
       - name: Build C and C++
         if: matrix.language == 'c-cpp'
@@ -94,3 +107,27 @@ jobs:
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: /language:${{ matrix.language }}
+          wait-for-processing: true
+
+  alerts:
+    name: CodeQL open alerts
+    needs: analyze
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require zero open alerts for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 tools/check_codeql_alerts.py \
+            --repo "$REPO" --ref "$REF" --sha "$SHA"

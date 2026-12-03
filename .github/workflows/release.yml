@@ -135,22 +135,14 @@ jobs:
             done
           done
 
-      - name: Require no open code-scanning alerts on main
+      - name: Require no open code-scanning alerts for the release commit
         shell: bash
+        env:
+          COMMIT: ${{ steps.metadata.outputs.commit }}
         run: |
           set -euo pipefail
-          alerts="$(gh api --paginate \
-            -H 'Accept: application/vnd.github+json' \
-            "repos/$GH_REPO/code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100" \
-            | jq -s 'add // []')"
-          count="$(jq 'length' <<<"$alerts")"
-          if [[ "$count" -ne 0 ]]; then
-            jq '.[] | {number, rule: .rule.id, path: .most_recent_instance.location.path, line: .most_recent_instance.location.start_line, url: .html_url}' \
-              <<<"$alerts" >&2
-            echo "::error::$count open code-scanning alert(s) on refs/heads/main." >&2
-            exit 1
-          fi
-          echo "No open code-scanning alerts on refs/heads/main."
+          python3 tools/check_codeql_alerts.py \
+            --repo "$GH_REPO" --ref refs/heads/main --sha "$COMMIT"
 
       - name: Build release notes and archives
         shell: bash

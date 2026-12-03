@@ -41,13 +41,18 @@ tools/test_csharp.sh
 tools/package_smoke.sh
 ```
 
-The C# negative fixture first compiles a positive control without a negative
-define, then builds three negative cases: a returned scoped
-`ReadOnlySpan<byte>` (CS8352), a returned scoped `ShmBorrow` (CS8352), and a
-captured `ShmBorrow` (CS9108 or CS8175). Each negative build must fail with
-only the expected compiler diagnostic; a clean build or an unrelated error
-fails the check. The C++ compile-fail test invokes the matrix `CXX` and checks
-both the negative diagnostic and a positive reference-escape control.
+The C# negative fixture first runs an offline parser self-test, then compiles a
+positive control without a negative define, then builds three negative cases: a
+returned scoped `ReadOnlySpan<byte>` (CS8352), a returned scoped `ShmBorrow`
+(CS8352), and a captured `ShmBorrow` (CS9108 or CS8175). Diagnostics are parsed
+with file, line, and column. Each negative build must report an allowed
+compiler code at the fixture's `Program.cs` on a line inside that case's
+preprocessor region, and every parsed compiler error in the build must use an
+allowed code, including errors from the referenced project or generated files.
+A clean build, an unrelated diagnostic, or a build that fails only with
+MSBuild/NETSDK errors fails the check. The C++ compile-fail test invokes the
+matrix `CXX` and checks both the negative diagnostic and a positive
+reference-escape control.
 `tools/test_csharp_static.sh` runs the solution build, `dotnet format`, the
 negative fixture, and the publish analysis in a separate Linux x64 job; the C#
 test lanes set `MPMC_CSHARP_STATIC_CHECKS=0` and run the suite only.
