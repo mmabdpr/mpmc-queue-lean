@@ -47,7 +47,7 @@ shared-memory protocol, its proofs, and its trusted computing base remain the on
 | --- | --- |
 | Target framework | `net11.0` |
 | Language version | `15.0`, explicit, so `union`/`closed` stay available for future result types without silently changing the language mode |
-| SDK | .NET 11.0.100, roll-forward `latestFeature` within .NET 11 |
+| SDK | .NET 11.0.100, `rollForward: disable` |
 | Package / namespace | `Mpmc.Lean`; version aligned with the native release version |
 | Native library | `mpmc` (`libmpmc.dylib` or `libmpmc.so`) |
 | Unsupported RIDs | Windows and others fail at first native use; the managed assembly can still be loaded |

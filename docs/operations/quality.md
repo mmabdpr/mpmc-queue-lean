@@ -21,8 +21,9 @@ Markdown toolchain and supports Linux x86_64, Linux arm64, and macOS arm64; on
 other hosts, provide the same pinned tools yourself. Python tool versions and
 their transitive dependencies are hash-locked in
 `tools/quality/requirements.txt` and installed with `--require-hashes`.
-`quality.sh` checks shell, Actions, YAML, Starlark, Markdown, text, Python,
-TOML, CMake, JSON (including `MODULE.bazel.lock`), and MSBuild XML.
+`quality.sh` checks shell, Actions, YAML, Starlark, Markdown, text, Python
+(including `PY` heredocs in tracked shell scripts), TOML, every tracked CMake
+input, JSON (including `MODULE.bazel.lock`), JSONC, and MSBuild XML.
 
 ## Prerequisites
 
@@ -56,9 +57,10 @@ lane or a matching host.
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
 | Python | Ruff, mypy | Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
+| Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc in tracked `*.sh` files with the CPython 3.11 grammar; reports the shell file, heredoc line, and syntax error |
 | TOML | Taplo | Format and schema-free lint |
-| CMake | gersemi | Safe formatting check for the tracked consumer project |
-| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), TOML, and MSBuild XML parsing |
+| CMake | gersemi | Safe formatting check for every tracked `CMakeLists.txt` and `*.cmake` file |
+| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
 | C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build |
@@ -385,11 +387,10 @@ These checks are deliberately not quality gates:
   production `-c opt`/`NDEBUG` configuration is analyzed; the macOS lane
   covers `__APPLE__` branches in that configuration.
 - The `mpmcConfig.cmake` and `mpmcConfigVersion.cmake` templates are shell
-  heredocs in `tools/install.sh`, not tracked CMake files. Running gersemi over
+  heredocs in `tools/install.sh`, not tracked CMake inputs. Running gersemi over
   the raw heredocs would require changing the installer to the formatter's
   layout and would still see the shell substitutions `$version`, `$cmake_link`,
-  and `$cmake_compile`; gersemi therefore covers only
-  `tests/consumer/CMakeLists.txt`.
+  and `$cmake_compile`; every tracked CMake input is formatted instead.
 - Lean formatting and Markdown formatting; Markdown linting checks structure
   and does not reformat prose.
 

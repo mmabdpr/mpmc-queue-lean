@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
-"""Validate authored JSON, TOML, and MSBuild XML configuration files."""
+"""Validate authored JSON, JSONC, TOML, and MSBuild XML configuration files."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -15,6 +16,9 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON_SUFFIXES = {".json"}
+# JSONC adds comments and trailing commas; both are removed before strict JSON
+# parsing, so duplicate keys and non-finite constants are still rejected.
+JSONC_SUFFIXES = {".jsonc"}
 # Bazel writes a JSON lockfile whose suffix is not `.json`.
 JSON_FILENAMES = {"MODULE.bazel.lock"}
 TOML_SUFFIXES = {".toml"}
@@ -54,14 +58,127 @@ def reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def check_json(path: Path) -> None:
-    """Parse one JSON file strictly, rejecting duplicate keys and constants."""
-    text = path.read_text(encoding="utf-8")
+def _load_json(text: str) -> None:
+    """Parse strict JSON, rejecting duplicate keys and non-finite constants."""
     json.loads(
         text,
         object_pairs_hook=reject_duplicates,
         parse_constant=reject_constant,
     )
+
+
+def _blank(chars: list[str], start: int, end: int) -> None:
+    """Replace characters with spaces while preserving line breaks."""
+    for index in range(start, end):
+        if chars[index] not in "\r\n":
+            chars[index] = " "
+
+
+def _comment_end(text: str, start: int) -> int:
+    """Return the offset just past the block comment starting at ``start``."""
+    end = text.find("*/", start)
+    if end < 0:
+        msg = "unterminated JSONC block comment"
+        raise ConfigError(msg)
+    return end + 2
+
+
+def _blank_comment(chars: list[str], text: str, start: int) -> int | None:
+    """Blank a comment at ``start`` and return its end offset, if any."""
+    if chars[start] != "/" or start + 1 >= len(chars):
+        return None
+    following = chars[start + 1]
+    if following == "/":
+        end = start + 2
+        while end < len(chars) and chars[end] not in "\r\n":
+            end += 1
+    elif following == "*":
+        end = _comment_end(text, start + 2)
+    else:
+        return None
+    _blank(chars, start, end)
+    return end
+
+
+def _strip_comments(text: str) -> str:
+    """Blank JSONC comments while preserving offsets and newlines."""
+    chars = list(text)
+    index = 0
+    in_string = False
+    escaped = False
+    while index < len(chars):
+        char = chars[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+        else:
+            comment_end = _blank_comment(chars, text, index)
+            if comment_end is not None:
+                index = comment_end
+                continue
+        index += 1
+    return "".join(chars)
+
+
+def _next_significant(chars: list[str], start: int) -> int:
+    """Return the index of the next non-whitespace character."""
+    index = start
+    while index < len(chars) and chars[index] in " \t\r\n":
+        index += 1
+    return index
+
+
+def _strip_trailing_commas(text: str) -> str:
+    """Blank commas that immediately precede a closing brace or bracket."""
+    chars = list(text)
+    in_string = False
+    escaped = False
+    for index, char in enumerate(chars):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+            continue
+        if char != ",":
+            continue
+        following = _next_significant(chars, index + 1)
+        if following < len(chars) and chars[following] in "}]":
+            chars[index] = " "
+    return "".join(chars)
+
+
+def strip_jsonc(text: str) -> str:
+    """Blank JSONC comments and trailing commas, preserving line and column."""
+    return _strip_trailing_commas(_strip_comments(text))
+
+
+def parse_jsonc(text: str) -> None:
+    """Parse JSONC after blanking its comments and trailing commas."""
+    _load_json(strip_jsonc(text))
+
+
+def check_json(path: Path) -> None:
+    """Parse one JSON file strictly, rejecting duplicate keys and constants."""
+    _load_json(path.read_text(encoding="utf-8"))
+
+
+def check_jsonc(path: Path) -> None:
+    """Parse one JSONC file with comments and trailing commas allowed."""
+    parse_jsonc(path.read_text(encoding="utf-8"))
 
 
 def check_toml(path: Path) -> None:
@@ -74,41 +191,120 @@ def check_xml(path: Path) -> None:
     ET.parse(path)  # noqa: S314 - tracked project files, not untrusted XML
 
 
-def main() -> int:
+_JSONC_VALID = """{
+  // A line comment with braces {} and brackets [].
+  "url": "https://example.invalid//path",
+  /* A block comment
+     spanning two lines. */
+  "list": [1, 2, 3,],
+  "object": {"key": "value",},
+}
+"""
+
+_JSONC_INVALID = {
+    "unterminated block comment": '{"key": /* open',
+    "double comma": '{"key": 1,,}',
+    "duplicate key": '{"key": 1, "key": 2}',
+    "non-finite number": '{"key": NaN}',
+}
+
+
+def _selftest_failures() -> list[str]:
+    """Return every failure of the JSONC parser's self-test."""
+    failures: list[str] = []
+    try:
+        parse_jsonc(_JSONC_VALID)
+        if "https://example.invalid//path" not in strip_jsonc(_JSONC_VALID):
+            failures.append("comment stripping altered a JSON string")
+    except ValueError as error:
+        failures.append(f"valid JSONC rejected: {error}")
+    for label, text in _JSONC_INVALID.items():
+        try:
+            parse_jsonc(text)
+        except ValueError:
+            continue
+        failures.append(f"invalid JSONC accepted: {label}")
+    return failures
+
+
+def selftest() -> int:
+    """Run the JSONC parser's offline self-test."""
+    failures = _selftest_failures()
+    if failures:
+        for failure in failures:
+            print(f"selftest: {failure}", file=sys.stderr)
+        return 1
+    print("config selftest: ok (JSONC comments, trailing commas, strict rejection)")
+    return 0
+
+
+def _check_file(path: Path, counts: dict[str, int]) -> str | None:
+    """Validate one tracked file and return its violation, if any."""
+    suffix = path.suffix.lower()
+    try:
+        if suffix in JSON_SUFFIXES or path.name in JSON_FILENAMES:
+            check_json(path)
+            counts["json"] += 1
+        elif suffix in JSONC_SUFFIXES:
+            check_jsonc(path)
+            counts["jsonc"] += 1
+        elif suffix in TOML_SUFFIXES:
+            check_toml(path)
+            counts["toml"] += 1
+        elif suffix in XML_SUFFIXES:
+            check_xml(path)
+            counts["xml"] += 1
+    except (
+        OSError,
+        ValueError,
+        tomllib.TOMLDecodeError,
+        ET.ParseError,
+    ) as error:
+        return f"{path.relative_to(ROOT)}: {error}"
+    return None
+
+
+def _validate_tracked_files() -> tuple[list[str], dict[str, int]]:
+    """Validate every tracked input and return violations and type counts."""
+    counts = {"json": 0, "jsonc": 0, "toml": 0, "xml": 0}
+    errors: list[str] = []
+    for path in tracked_files():
+        error = _check_file(path, counts)
+        if error is not None:
+            errors.append(error)
+    return errors, counts
+
+
+def main(argv: list[str] | None = None) -> int:
     """Validate every tracked configuration file and print per-type counts.
 
     Returns 1 after printing all violations to stderr, 0 when every tracked
-    JSON, TOML, and MSBuild XML file parses.
+    JSON, JSONC, TOML, and MSBuild XML file parses.
     """
-    errors: list[str] = []
-    counts = {"json": 0, "toml": 0, "xml": 0}
-    for path in tracked_files():
-        suffix = path.suffix.lower()
-        try:
-            if suffix in JSON_SUFFIXES or path.name in JSON_FILENAMES:
-                check_json(path)
-                counts["json"] += 1
-            elif suffix in TOML_SUFFIXES:
-                check_toml(path)
-                counts["toml"] += 1
-            elif suffix in XML_SUFFIXES:
-                check_xml(path)
-                counts["xml"] += 1
-        except (
-            OSError,
-            ValueError,
-            tomllib.TOMLDecodeError,
-            ET.ParseError,
-        ) as error:
-            errors.append(f"{path.relative_to(ROOT)}: {error}")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="run the offline JSONC parser self-test",
+    )
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    failures = _selftest_failures()
+    if failures:
+        for failure in failures:
+            print(f"config: selftest failed: {failure}", file=sys.stderr)
+        return 1
 
+    errors, counts = _validate_tracked_files()
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
 
     print(
         "config: validated "
-        f"{counts['json']} JSON, {counts['toml']} TOML, {counts['xml']} XML files"
+        f"{counts['json']} JSON, {counts['jsonc']} JSONC, "
+        f"{counts['toml']} TOML, {counts['xml']} XML files"
     )
     return 0
 

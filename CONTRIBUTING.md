@@ -92,7 +92,8 @@ bazel-bin/bench/large_compare/large_compare run \
   covers the crate's MSRV and packaging. The `examples/rust` manifest also
   declares 1.74 and Bazel builds it with that toolchain. Both comparator
   crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so their Cargo
-  checks run only on the stable lane.
+  checks run only on the pinned Rust 1.89.0 lanes, whose check names still
+  contain `stable`.
 
 ## Branches and reviews
 

@@ -44,6 +44,10 @@ yml_files=()
 while IFS= read -r file; do yml_files+=("$file"); done < <(git ls-files '*.yml' '*.yaml')
 toml_files=()
 while IFS= read -r file; do toml_files+=("$file"); done < <(git ls-files '*.toml')
+cmake_files=()
+while IFS= read -r file; do cmake_files+=("$file"); done < <(
+  git ls-files | grep -E '(^|/)CMakeLists\.txt$|\.cmake$'
+)
 bazel_files=()
 while IFS= read -r file; do bazel_files+=("$file"); done < <(
   git ls-files | grep -E '(^|/)(BUILD(\.bazel)?|MODULE\.bazel|WORKSPACE(\.bazel)?|.*\.bzl)$'
@@ -71,6 +75,7 @@ typos "${tracked_files[@]}"
 editorconfig-checker -disable-indent-size -no-color "${tracked_files[@]}"
 
 printf '== python\n'
+python3 tools/check_embedded_python.py
 ruff check tools
 ruff format --check tools
 mypy
@@ -79,9 +84,13 @@ printf '== toml, cmake, and structured config\n'
 taplo fmt --check "${toml_files[@]}"
 taplo lint --no-schema "${toml_files[@]}"
 # The installed CMake package files are shell-expanded heredocs in
-# tools/install.sh, not tracked CMake inputs; gersemi covers the consumer
-# project only.
-gersemi --check --diff --safe tests/consumer/CMakeLists.txt
+# tools/install.sh, not tracked CMake inputs.  Every tracked CMakeLists.txt
+# and *.cmake file is formatted here.
+if ((${#cmake_files[@]} == 0)); then
+  echo "quality: no tracked CMake inputs found" >&2
+  exit 1
+fi
+gersemi --check --diff --safe "${cmake_files[@]}"
 python3 tools/check_config.py
 
 printf '== documentation links\n'
