@@ -28,7 +28,6 @@
 #include <map>
 #include <sstream>
 #include <string>
-#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1111,22 +1110,26 @@ inline bool run_once(const run_config &config, const geometry &geo,
   return true;
 }
 
-inline bool write_jsonl(const std::string &path, std::string_view line,
-                        std::string &error) {
-  if (path.empty()) {
-    if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() ||
+struct jsonl_record {
+  const std::string &path;
+  const std::string &line;
+};
+
+inline bool write_jsonl(const jsonl_record &record, std::string &error) {
+  if (record.path.empty()) {
+    if (std::fputs(record.line.c_str(), stdout) < 0 ||
         std::fflush(stdout) != 0) {
       error = "could not write result to stdout";
       return false;
     }
     return true;
   }
-  std::ofstream out(path, std::ios::app);
+  std::ofstream out(record.path, std::ios::app);
   if (!out) {
     error = "could not open the JSONL result file";
     return false;
   }
-  out << line;
+  out << record.line;
   out.flush();
   if (!out) {
     error = "could not write the JSONL result";
@@ -1215,7 +1218,7 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
       measured_times.push_back(result.completion_ns);
     }
     const std::string line = row_json(result);
-    if (!write_jsonl(config.jsonl_path, line, error)) {
+    if (!write_jsonl({config.jsonl_path, line}, error)) {
       return false;
     }
     if (g_supervisor_interrupted != 0) {
