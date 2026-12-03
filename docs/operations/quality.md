@@ -54,7 +54,7 @@ lane or a matching host.
 | Links | Lychee | Offline tracked Markdown with anchor-only fragment checks |
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
-| Python | Ruff, mypy | Stable Ruff rules; typed JSON/CLI boundaries |
+| Python | Ruff, mypy | Ruff `ALL` with justified, reason-bearing ignores; mypy `strict` |
 | TOML | Taplo | Format and schema-free lint |
 | CMake | gersemi | Safe formatting check for the tracked consumer project |
 | JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), TOML, and MSBuild XML parsing |
@@ -314,11 +314,12 @@ moving compatibility band rather than a hash.
 
 Compatibility lanes intentionally follow a moving feature band: the Ubuntu
 24.04 apt patch revisions of `clang-18`, `clang-tidy-18`, GCC, and
-`python3-venv`; the Homebrew `llvm@18` formula patch revision; the Rust
+`python3-venv`; the Homebrew `llvm@18` formula patch revision; and the Rust
 `stable` matrix lane (the comparator crates need it because `iceoryx2` 0.10.1
-requires Rust 1.89); and the .NET `11.0.x` feature band. They detect
-regressions against current upstream releases and are not reproducible tool
-hashes.
+requires Rust 1.89). They detect regressions against current upstream releases
+and are not reproducible tool hashes. The .NET SDK is not in that list: the
+CI, macOS, and CodeQL jobs install the exact `11.0.100` SDK, the same version
+this checkout builds with.
 
 ## Deferred checks
 
@@ -352,6 +353,11 @@ channel, ABI, or proof.
 
 - `_typos.toml` accepts Lean hypothesis names, benchmark labels, test vectors,
   and the verbatim `declatory` spelling in CPAL-1.0.
+- `pyproject.toml` runs Ruff with `select = ["ALL"]`. The global ignores are
+  CLI output (`T20`), subjective size/magic-value thresholds, rules the
+  formatter owns, and docstring/exception-message/boolean-argument style for
+  the standalone `tools/` scripts. Every remaining suppression is a line-local
+  `# noqa` with a stated reason; mypy runs `strict` without ignores.
 - `.yamllint` disables document-start and line-length policy, and checks
   `truthy` keys as strings because GitHub's `on:` is a trigger, not a boolean.
 - zizmor's `self-repository` inline ignores remain until actionlint supports

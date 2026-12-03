@@ -40,10 +40,10 @@ def local_links(path: Path) -> list[tuple[str, Path]]:
     # Fenced code samples can contain C++ lambdas such as `[&](...)`.
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
     for target in LINK.findall(text):
-        target = target.split("#", 1)[0]
-        if not target or target.startswith(SKIP_PREFIXES):
+        link_target = target.split("#", 1)[0]
+        if not link_target or link_target.startswith(SKIP_PREFIXES):
             continue
-        links.append((target, (path.parent / target).resolve()))
+        links.append((link_target, (path.parent / link_target).resolve()))
     return links
 
 

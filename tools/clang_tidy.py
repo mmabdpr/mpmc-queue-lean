@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 """Run clang-tidy on every first-party Bazel C/C++ compile action.
 
 Bazel's `-c opt` action arguments are used, so target-local defines, include
@@ -270,7 +272,7 @@ def verify_config(tidy: str, config: Path) -> None:
     inheritance from the analyzed path, so run from the repository root.  Any
     warning, error, or nonzero status is a configuration failure.
     """
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
         [tidy, "--verify-config", f"--config-file={config}"],
         cwd=ROOT,
         check=False,
@@ -285,8 +287,8 @@ def verify_config(tidy: str, config: Path) -> None:
 
 
 def run_bazel(arguments: list[str]) -> str:
-    result = subprocess.run(
-        ["bazel", *arguments],
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["bazel", *arguments],  # noqa: S607 - bazel is resolved from PATH
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -299,7 +301,9 @@ def run_bazel(arguments: list[str]) -> str:
 
 
 def command_output(command: list[str]) -> str:
-    result = subprocess.run(command, check=True, capture_output=True, text=True)
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        command, check=True, capture_output=True, text=True
+    )
     return result.stdout.strip()
 
 
@@ -335,7 +339,7 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
             source = arguments[source_index + 1]
         except (ValueError, IndexError):
             continue
-        normalized = source[2:] if source.startswith("./") else source
+        normalized = source.removeprefix("./")
         if (
             not normalized.startswith(PREFIXES)
             or Path(normalized).suffix not in SOURCE_SUFFIXES
@@ -371,7 +375,16 @@ def compile_actions(execution_root: Path) -> list[TranslationUnit]:
         units[(source, profile)] = TranslationUnit(source, profile)
 
     tracked_result = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.c", "*.cpp", "*.cc", "*.cxx"],
+        [  # noqa: S607 - git is resolved from PATH
+            "git",
+            "ls-files",
+            "-z",
+            "--",
+            "*.c",
+            "*.cpp",
+            "*.cc",
+            "*.cxx",
+        ],
         cwd=ROOT,
         check=True,
         capture_output=True,
@@ -455,7 +468,7 @@ def localize_flags(flags: tuple[str, ...], execution_root: Path) -> tuple[str, .
 def run_tidy(
     tidy: str, execution_root: Path, unit: TranslationUnit
 ) -> tuple[TranslationUnit, int, str]:
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
         [
             tidy,
             f"--config-file={config_for(unit.source)}",
@@ -517,7 +530,8 @@ def main() -> int:
         print(output, file=sys.stderr)
     if failures:
         print(
-            f"clang-tidy: {len(failures)} of {len(units)} translation units reported findings",
+            f"clang-tidy: {len(failures)} of {len(units)} translation units "
+            "reported findings",
             file=sys.stderr,
         )
         return 1

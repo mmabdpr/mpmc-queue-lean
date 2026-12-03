@@ -34,7 +34,11 @@ import random
 import statistics
 import sys
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
+
+# Parsed JSON rows are validated field by field at their boundary, so their
+# values stay dynamic while the container shape is fixed.
+type JsonObject = dict[str, Any]
 
 GIB = 1 << 30
 BOOTSTRAP_SEED = 0x4C434F4D50
@@ -167,16 +171,16 @@ PAIRED_FIELDS = [
 ]
 
 
-def load(path: Path) -> list[dict]:
-    rows = []
+def load(path: Path) -> list[JsonObject]:
+    rows: list[JsonObject] = []
     with path.open(encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
-            line = line.strip()
-            if not line:
+            stripped = line.strip()
+            if not stripped:
                 continue
             try:
                 parsed = json.loads(
-                    line,
+                    stripped,
                     parse_constant=lambda value: (_ for _ in ()).throw(
                         ValueError(f"non-finite JSON constant {value}")
                     ),
@@ -217,7 +221,7 @@ def parse_stream_id(value: object) -> int | None:
     return None
 
 
-def config_signature(row: dict) -> str:
+def config_signature(row: JsonObject) -> str:
     config = row.get("config")
     if not isinstance(config, dict):
         return ""
@@ -227,7 +231,7 @@ def config_signature(row: dict) -> str:
     return json.dumps(stable, sort_keys=True, separators=(",", ":"))
 
 
-def group_key(row: dict) -> tuple:
+def group_key(row: JsonObject) -> tuple[Any, ...]:
     return (
         row.get("adapter"),
         row.get("kind"),
@@ -245,7 +249,7 @@ def group_key(row: dict) -> tuple:
     )
 
 
-def row_role(row: dict) -> str:
+def row_role(row: JsonObject) -> str:
     if bool(row.get("aggregate", False)):
         return "aggregate"
     try:
@@ -257,7 +261,7 @@ def row_role(row: dict) -> str:
     return "single"
 
 
-def summarize_group(key: tuple, members: list[dict]) -> dict:
+def summarize_group(key: tuple[Any, ...], members: list[JsonObject]) -> JsonObject:
     passes = [row for row in members if row.get("status") == "pass"]
     fails = len(members) - len(passes)
     times = [float(row["completion_ns"]) for row in passes if row.get("completion_ns")]
@@ -280,7 +284,7 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
             if row.get("started_ns") and row.get("barrier_go_ns")
         ]
     )
-    row = {
+    return {
         "adapter": key[0],
         "family": first.get("family", ""),
         "kind": key[1],
@@ -331,22 +335,21 @@ def summarize_group(key: tuple, members: list[dict]) -> dict:
         "payload_bound": "N/A",
         "config": key[11],
     }
-    return row
 
 
-def summarize(rows: list[dict]) -> tuple[dict, list[str]]:
+def summarize(rows: list[JsonObject]) -> tuple[JsonObject, list[str]]:
     measured = [
         row for row in rows if not row.get("warmup") and row.get("status") != "skip"
     ]
     failures = [row for row in rows if row.get("status") == "fail"]
     skips = [row for row in rows if row.get("status") == "skip"]
-    groups: dict[tuple, list[dict]] = {}
+    groups: dict[tuple[Any, ...], list[JsonObject]] = {}
     for row in measured:
         groups.setdefault(group_key(row), []).append(row)
 
-    single: list[dict] = []
-    aggregate: list[dict] = []
-    component: list[dict] = []
+    single: list[JsonObject] = []
+    aggregate: list[JsonObject] = []
+    component: list[JsonObject] = []
     errors: list[str] = []
     for key, members in sorted(groups.items(), key=lambda item: str(item[0])):
         role = row_role(members[0])
@@ -409,12 +412,12 @@ def summarize(rows: list[dict]) -> tuple[dict, list[str]]:
             "yes" if min(fill_rate, validate_rate) < 3.0 * base else "no"
         )
 
-    for row in failures:
-        if row.get("warmup"):
-            errors.append(
-                f"{row.get('adapter')} {row.get('kind')} {row.get('track')} "
-                f"warmup failed: {row.get('error', 'failed')}"
-            )
+    errors.extend(
+        f"{row.get('adapter')} {row.get('kind')} {row.get('track')} "
+        f"warmup failed: {row.get('error', 'failed')}"
+        for row in failures
+        if row.get("warmup")
+    )
     return {
         "single": single,
         "aggregate": aggregate,
@@ -425,9 +428,9 @@ def summarize(rows: list[dict]) -> tuple[dict, list[str]]:
     }, errors
 
 
-def pair_rows(rows: list[dict]) -> list[dict]:
+def pair_rows(rows: list[JsonObject]) -> list[JsonObject]:
     """Paired mpmc-vs-iceoryx2 1P1C statistics."""
-    cells: dict[tuple, dict[str, list[dict]]] = {}
+    cells: dict[tuple[Any, ...], dict[str, list[JsonObject]]] = {}
     for row in rows:
         if row.get("warmup") or row.get("status") != "pass":
             continue
@@ -504,7 +507,7 @@ def pair_rows(rows: list[dict]) -> list[dict]:
 def bootstrap_ci(values: list[float]) -> tuple[float, float] | None:
     if len(values) < 11:
         return None
-    rng = random.Random(BOOTSTRAP_SEED)
+    rng = random.Random(BOOTSTRAP_SEED)  # noqa: S311 - resampling, not crypto
     medians = []
     count = len(values)
     for _ in range(BOOTSTRAP_ROUNDS):
@@ -516,8 +519,8 @@ def bootstrap_ci(values: list[float]) -> tuple[float, float] | None:
     return medians[low_index], medians[high_index]
 
 
-def paired_summary(pairs: list[dict]) -> list[dict]:
-    groups: dict[tuple, list[dict]] = {}
+def paired_summary(pairs: list[JsonObject]) -> list[JsonObject]:
+    groups: dict[tuple[Any, ...], list[JsonObject]] = {}
     for pair in pairs:
         groups.setdefault(
             (
@@ -612,10 +615,10 @@ def paired_summary(pairs: list[dict]) -> list[dict]:
 
 def expected_window(bytes_: int, chunk: int) -> int:
     chunks = (bytes_ + chunk - 1) // chunk
-    return min(min(8, max(2, chunks // 4)), chunks)
+    return min(8, max(2, chunks // 4), chunks)
 
 
-def plan_key(row: dict) -> tuple:
+def plan_key(row: JsonObject) -> tuple[Any, ...]:
     return (
         row.get("adapter"),
         row.get("kind"),
@@ -628,7 +631,7 @@ def plan_key(row: dict) -> tuple:
     )
 
 
-def result_plan_key(row: dict) -> tuple | None:
+def result_plan_key(row: JsonObject) -> tuple[Any, ...] | None:
     streams = int(row.get("streams", 1) or 1)
     if streams == 1:
         if row_role(row) != "single":
@@ -655,7 +658,7 @@ def result_plan_key(row: dict) -> tuple | None:
 FOUR_WARMUP_XOR = 0x5BD1E9955BD1E995
 
 
-def _int_field(row: dict, field: str) -> int | None:
+def _int_field(row: JsonObject, field: str) -> int | None:
     value = row.get(field)
     if value is None or isinstance(value, bool):
         return None
@@ -665,10 +668,10 @@ def _int_field(row: dict, field: str) -> int | None:
         return None
 
 
-def four_stream_errors(rows: list[dict]) -> list[str]:
+def four_stream_errors(rows: list[JsonObject]) -> list[str]:
     """Require every aggregate to match exactly four validated components."""
     errors: list[str] = []
-    components: dict[str, list[dict]] = {}
+    components: dict[str, list[JsonObject]] = {}
     for row in rows:
         if row.get("status") == "skip" and row.get("scope") == "adapter":
             continue
@@ -904,12 +907,14 @@ def four_stream_errors(rows: list[dict]) -> list[str]:
             ):
                 errors.append(f"{label}: aggregate GiB/s does not match its makespan")
 
-    for label in sorted(set(components) - used):
-        errors.append(f"component {label} has no matching aggregate")
+    errors.extend(
+        f"component {label} has no matching aggregate"
+        for label in sorted(set(components) - used)
+    )
     return errors
 
 
-def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
+def reconcile_plan(rows: list[JsonObject], plan_rows: list[JsonObject]) -> JsonObject:
     measured = [
         row for row in rows if not row.get("warmup") and row.get("status") != "skip"
     ]
@@ -922,7 +927,7 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
         ]
     else:
         duplicate_plan = []
-    seen: dict[tuple, list[dict]] = {}
+    seen: dict[tuple[Any, ...], list[JsonObject]] = {}
     for row in measured:
         key = result_plan_key(row)
         if key is not None:
@@ -981,7 +986,7 @@ def reconcile_plan(rows: list[dict], plan_rows: list[dict]) -> dict:
     }
 
 
-def write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
+def write_csv(path: Path, fieldnames: list[str], rows: list[JsonObject]) -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
@@ -989,7 +994,7 @@ def write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
             writer.writerow({field: fmt(row.get(field)) for field in fieldnames})
 
 
-def markdown_table(handle: TextIO, columns: list[str], rows: list[dict]) -> None:
+def markdown_table(handle: TextIO, columns: list[str], rows: list[JsonObject]) -> None:
     handle.write("| " + " | ".join(columns) + " |\n")
     handle.write("|" + "---|" * len(columns) + "\n")
     for row in rows:
@@ -1002,9 +1007,9 @@ def markdown_table(handle: TextIO, columns: list[str], rows: list[dict]) -> None
 
 def write_markdown(
     path: Path,
-    summary: dict,
-    paired: list[dict],
-    reconciliation: dict | None,
+    summary: JsonObject,
+    paired: list[JsonObject],
+    reconciliation: JsonObject | None,
 ) -> None:
     single = summary["single"]
     aggregate = summary["aggregate"]
@@ -1192,7 +1197,7 @@ def summarizer_selftest() -> int:
     credit window. The pair must still form, and a cell whose two rows carry
     different prezero modes must not pair.
     """
-    rows: list[dict] = []
+    rows: list[JsonObject] = []
 
     def add(
         adapter: str, slots: int, prezero: bool, rep: int, ms: float, window: int = 2
@@ -1325,56 +1330,56 @@ def summarizer_selftest() -> int:
         "rep": 0,
         "stream_id": f"0x{base_id:016x}",
     }
-    component_rows = []
-    for index in range(4):
-        component_rows.append(
-            {
-                "schema": "large_compare/1",
-                "label": f"synthetic-four-s{index}",
-                "adapter": "mpmc",
-                "kind": "document",
-                "track": "object",
-                "prezero": False,
-                "bytes": 8388608,
-                "chunk": 1048576,
-                "chunks": 8,
-                "window": 2,
-                "slots": 4,
-                "streams": 4,
-                "stream_count": 4,
-                "stream_index": index,
-                "aggregate": False,
-                "component": True,
-                "status": "pass",
-                "warmup": False,
-                "started_ns": 1000 + index,
-                "finished_ns": 3000 + index,
-                "completion_ns": 2000,
-                "stream_id": f"0x{base_id + index:016x}",
-                "rep": 0,
-            }
-        )
-    valid_four = [aggregate_row] + component_rows
+    component_rows = [
+        {
+            "schema": "large_compare/1",
+            "label": f"synthetic-four-s{index}",
+            "adapter": "mpmc",
+            "kind": "document",
+            "track": "object",
+            "prezero": False,
+            "bytes": 8388608,
+            "chunk": 1048576,
+            "chunks": 8,
+            "window": 2,
+            "slots": 4,
+            "streams": 4,
+            "stream_count": 4,
+            "stream_index": index,
+            "aggregate": False,
+            "component": True,
+            "status": "pass",
+            "warmup": False,
+            "started_ns": 1000 + index,
+            "finished_ns": 3000 + index,
+            "completion_ns": 2000,
+            "stream_id": f"0x{base_id + index:016x}",
+            "rep": 0,
+        }
+        for index in range(4)
+    ]
+    valid_four = [aggregate_row, *component_rows]
     if four_stream_errors(valid_four):
         print(
-            f"selftest: valid four-stream group rejected: {four_stream_errors(valid_four)}",
+            "selftest: valid four-stream group rejected: "
+            f"{four_stream_errors(valid_four)}",
             file=sys.stderr,
         )
         return 1
     for name, changed in (
         ("missing component", valid_four[:-1]),
-        ("wrong aggregate bytes", [dict(aggregate_row, bytes=1)] + component_rows),
+        ("wrong aggregate bytes", [dict(aggregate_row, bytes=1), *component_rows]),
         (
             "negative completion",
-            [dict(aggregate_row, completion_ns=-1)] + component_rows,
+            [dict(aggregate_row, completion_ns=-1), *component_rows],
         ),
-        ("invalid seed", [dict(aggregate_row, stream_id="0x1")] + component_rows),
-        ("invalid aggregate bytes", [dict(aggregate_row, bytes=None)] + component_rows),
+        ("invalid seed", [dict(aggregate_row, stream_id="0x1"), *component_rows]),
+        ("invalid aggregate bytes", [dict(aggregate_row, bytes=None), *component_rows]),
         (
             "orphan component",
-            [aggregate_row]
-            + component_rows
-            + [
+            [
+                aggregate_row,
+                *component_rows,
                 {
                     "label": "orphan-component",
                     "adapter": "mpmc",
@@ -1382,7 +1387,7 @@ def summarizer_selftest() -> int:
                     "track": "object",
                     "streams": 4,
                     "status": "pass",
-                }
+                },
             ],
         ),
     ):

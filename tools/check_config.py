@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 """Validate authored JSON, TOML, and MSBuild XML configuration files."""
 
 from __future__ import annotations
@@ -7,9 +9,9 @@ import json
 import subprocess
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON_SUFFIXES = {".json"}
@@ -21,7 +23,7 @@ XML_SUFFIXES = {".csproj", ".props", ".slnx", ".targets", ".xml"}
 
 def tracked_files() -> list[Path]:
     result = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", "ls-files", "-z"],  # noqa: S607 - git is resolved from PATH
         cwd=ROOT,
         check=True,
         capture_output=True,
@@ -57,7 +59,7 @@ def check_toml(path: Path) -> None:
 
 
 def check_xml(path: Path) -> None:
-    ElementTree.parse(path)
+    ET.parse(path)  # noqa: S314 - tracked project files, not untrusted XML
 
 
 def main() -> int:
@@ -79,7 +81,7 @@ def main() -> int:
             OSError,
             ValueError,
             tomllib.TOMLDecodeError,
-            ElementTree.ParseError,
+            ET.ParseError,
         ) as error:
             errors.append(f"{path.relative_to(ROOT)}: {error}")
 

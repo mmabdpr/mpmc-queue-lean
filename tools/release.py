@@ -42,13 +42,12 @@ class ReleaseError(RuntimeError):
 
 
 def _run(command: list[str]) -> str:
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
         command,
         cwd=ROOT,
         check=False,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
     )
     if completed.returncode != 0:
         message = (completed.stderr or "").strip() or (completed.stdout or "").strip()
@@ -79,8 +78,8 @@ def _tag_commit(tag: str) -> str:
 
 
 def _require_on_main(commit: str) -> None:
-    completed = subprocess.run(
-        [
+    completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [  # noqa: S607 - git is resolved from PATH
             "git",
             "merge-base",
             "--is-ancestor",
@@ -110,7 +109,7 @@ def _module_version(module: str) -> str:
     block = re.search(r"module\s*\((.*?)\n\)", module, re.DOTALL)
     if block is None:
         raise ReleaseError("MODULE.bazel must contain one module() block")
-    matches = re.findall(
+    matches: list[str] = re.findall(
         r'^[ \t]*version[ \t]*=[ \t]*"(\d+\.\d+\.\d+)"[ \t]*,?[ \t]*$',
         block.group(1),
         re.MULTILINE,
@@ -121,7 +120,7 @@ def _module_version(module: str) -> str:
 
 
 def _lake_version(lakefile: str) -> str:
-    matches = re.findall(
+    matches: list[str] = re.findall(
         r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$',
         lakefile,
         re.MULTILINE,
@@ -132,7 +131,7 @@ def _lake_version(lakefile: str) -> str:
 
 
 def _cargo_version(manifest: str) -> str:
-    matches = re.findall(
+    matches: list[str] = re.findall(
         r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$',
         manifest,
         re.MULTILINE,
@@ -164,7 +163,7 @@ def _changelog_section(changelog: str, version: str) -> str:
 
 
 def _bazel_c_version(build: str) -> str:
-    matches = re.findall(
+    matches: list[str] = re.findall(
         r"-current_version,(\d+\.\d+\.\d+)",
         build,
     )
@@ -176,7 +175,7 @@ def _bazel_c_version(build: str) -> str:
 
 
 def _bazel_csharp_versions(build: str) -> list[str]:
-    matches = re.findall(
+    matches: list[str] = re.findall(
         r'^[ \t]*version[ \t]*=[ \t]*"(\d+\.\d+\.[0-9]+)"',
         build,
         re.MULTILINE,
@@ -190,7 +189,7 @@ def _bazel_csharp_versions(build: str) -> list[str]:
 
 
 def _csharp_version(project: str) -> str:
-    matches = re.findall(
+    matches: list[str] = re.findall(
         r"<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>",
         project,
     )
@@ -288,7 +287,8 @@ def release_notes(tag: str) -> str:
         "```\n\n"
         "The headers archive is self-contained: add its `include/` directory to\n"
         "the compiler include path. The C++ wrappers need C++17; the optional\n"
-        "fluent consumer needs C++20; the C API needs C11. Link with pthreads. On x86-64, pass `-mcx16` and link\n"
+        "fluent consumer needs C++20; the C API needs C11. Link with pthreads. "
+        "On x86-64, pass `-mcx16` and link\n"
         "`-latomic` if the toolchain requires them. The shared-memory channel\n"
         "supports Linux x86-64/aarch64 and macOS arm64; Linux arm64 requires\n"
         "Clang, and the baseline non-LSE path is experimental.\n\n"
@@ -352,7 +352,7 @@ def _extract_git(commit: str, path: str, destination: Path) -> None:
         try:
             archive.extractall(destination, filter="data")
         except TypeError:
-            archive.extractall(destination)
+            archive.extractall(destination)  # noqa: S202 - own git archive
 
 
 def _headers_archive(commit: str, output: Path, prefix: str) -> None:
@@ -384,29 +384,28 @@ def _headers_archive(commit: str, output: Path, prefix: str) -> None:
             info.mode = 0o755 if info.isdir() else 0o644
             return info
 
-        with output.open("wb") as raw:
-            with gzip.GzipFile(
-                filename="", mode="wb", fileobj=raw, mtime=0
-            ) as compressed:
-                with tarfile.open(
-                    fileobj=compressed,
-                    mode="w",
-                    format=tarfile.USTAR_FORMAT,
-                ) as archive:
-                    archive.add(
-                        staging,
-                        arcname=prefix,
-                        filter=normalize,
-                    )
+        with (
+            output.open("wb") as raw,
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed,
+            tarfile.open(
+                fileobj=compressed,
+                mode="w",
+                format=tarfile.USTAR_FORMAT,
+            ) as archive,
+        ):
+            archive.add(
+                staging,
+                arcname=prefix,
+                filter=normalize,
+            )
 
 
 def _run_bytes(command: list[str]) -> bytes:
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
         command,
         cwd=ROOT,
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
     )
     if completed.returncode != 0:
         message = (completed.stderr or b"").decode("utf-8", "replace").strip()
@@ -484,23 +483,27 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _dispatch(arguments: argparse.Namespace) -> None:
+    if arguments.command == "check":
+        version, commit = validate_tag(arguments.tag)
+        print(f"tag {arguments.tag} -> {commit} ({version})", file=sys.stderr)
+        print(version)
+    elif arguments.command == "notes":
+        output = Path(arguments.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(release_notes(arguments.tag).encode("utf-8"))
+    elif arguments.command == "package":
+        package_release(arguments.tag, arguments.destination)
+    elif arguments.command == "publish-check":
+        check_publication_checkout(arguments.tag)
+    else:
+        raise ReleaseError(f"unknown command: {arguments.command}")
+
+
 def main() -> int:
     arguments = _build_parser().parse_args()
     try:
-        if arguments.command == "check":
-            version, commit = validate_tag(arguments.tag)
-            print(f"tag {arguments.tag} -> {commit} ({version})", file=sys.stderr)
-            print(version)
-        elif arguments.command == "notes":
-            output = Path(arguments.output)
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(release_notes(arguments.tag).encode("utf-8"))
-        elif arguments.command == "package":
-            package_release(arguments.tag, arguments.destination)
-        elif arguments.command == "publish-check":
-            check_publication_checkout(arguments.tag)
-        else:
-            raise ReleaseError(f"unknown command: {arguments.command}")
+        _dispatch(arguments)
     except ReleaseError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

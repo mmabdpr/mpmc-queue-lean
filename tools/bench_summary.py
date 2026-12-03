@@ -10,28 +10,31 @@ analysis; a point-estimate verdict here is clearly labelled provisional.
 """
 
 import csv
-import glob
 import json
-import os
 import sys
+from pathlib import Path
+from typing import Any
+
+type Record = dict[str, Any]
 
 DELTA = 0.10  # declared in bench/shm/PROTOCOL.md
 MARGIN = {64: 0.97, 4096: 0.98, 1048576: 0.97}
 LATENCY_MARGIN = 0.03  # upper bound <= 1.03
 
 
-def load(results_dir):
-    records = []
-    for path in sorted(glob.glob(os.path.join(results_dir, "*.json"))):
+def load(results_dir: str) -> list[Record]:
+    records: list[Record] = []
+    results = Path(results_dir)
+    for path in sorted(results.glob("*.json")):
         try:
-            with open(path) as handle:
+            with path.open() as handle:
                 data = json.load(handle)
         except (OSError, json.JSONDecodeError):
             continue
         summary = data.get("summary", {})
         mode = data.get("mode", "?")
-        record = {
-            "file": os.path.basename(path),
+        record: Record = {
+            "file": path.name,
             "impl": data.get("implementation", "?"),
             "mode": mode,
             "p": data.get("producers"),
@@ -72,7 +75,7 @@ def load(results_dir):
     return records
 
 
-def find_reference(records, record):
+def find_reference(records: list[Record], record: Record) -> Record | None:
     if record["impl"] == "mpmc-shm":
         return None
     for candidate in records:
@@ -89,7 +92,7 @@ def find_reference(records, record):
     return None
 
 
-def verdict(reference, record):
+def verdict(reference: Record | None, record: Record) -> str:
     if record["impl"] in ("redis", "nats"):
         return "separate (broker; no verdict)"
     if record.get("failed", 0) or (
@@ -114,7 +117,7 @@ def verdict(reference, record):
     return "neither"
 
 
-def rate_text(rate):
+def rate_text(rate: float) -> str:
     if rate >= 1e6:
         return f"{rate / 1e6:.3f} M msg/s"
     if rate >= 1e3:
@@ -122,7 +125,7 @@ def rate_text(rate):
     return f"{rate:.0f} msg/s"
 
 
-def main():
+def main() -> int:
     if len(sys.argv) != 2:
         print("usage: bench_summary.py RESULTS_DIR", file=sys.stderr)
         return 2
@@ -131,7 +134,7 @@ def main():
     records.sort(key=lambda r: (r["mode"], r["impl"], r["payload"], r["p"], r["c"]))
 
     print("# Benchmark summary\n")
-    print(f"Results: `{os.path.basename(results_dir)}`\n")
+    print(f"Results: `{Path(results_dir).name}`\n")
     print(
         "Verdicts use the design's mutually exclusive order (win, then "
         "non-inferior, otherwise neither) on point estimates only.  They are "
@@ -139,7 +142,8 @@ def main():
         "block bootstrap with Holm adjustment.\n"
     )
     print(
-        "| impl | mode | P/C | payload B | verify | median | min | max | GiB/s | ns | failed | verdict vs mpmc |"
+        "| impl | mode | P/C | payload B | verify | median | min | max | "
+        "GiB/s | ns | failed | verdict vs mpmc |"
     )
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for record in records:
@@ -186,8 +190,8 @@ def main():
         "per-batch tails are quantized."
     )
 
-    csv_path = os.path.join(results_dir, "summary.csv")
-    with open(csv_path, "w", newline="") as handle:
+    csv_path = Path(results_dir) / "summary.csv"
+    with csv_path.open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(
             [

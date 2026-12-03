@@ -134,17 +134,17 @@ def lock_sidecar(path: Path) -> tuple[int | None, str]:
             os.close(file_descriptor)
             return None, f"{path}: not owned by the current user"
         try:
-            current = os.stat(path, follow_symlinks=False)
+            current = path.stat(follow_symlinks=False)
         except OSError as error:
             os.close(file_descriptor)
             return None, f"stat {path}: {error}"
         if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
             os.close(file_descriptor)
             return None, f"{path}: path changed after open"
-        return file_descriptor, ""
     except OSError as error:
         os.close(file_descriptor)
         return None, f"lock {path}: {error}"
+    return file_descriptor, ""
 
 
 def inspect_pair(anchor: Path, key: str, shm_open: ShmOpen) -> SidecarStatus:
@@ -251,7 +251,7 @@ def main() -> int:
         return 1
 
     try:
-        entries = sorted(os.listdir(anchor))
+        entries = sorted(entry.name for entry in anchor.iterdir())
     except OSError as error:
         print(f"error: cannot list {anchor}: {error}", file=sys.stderr)
         return 1

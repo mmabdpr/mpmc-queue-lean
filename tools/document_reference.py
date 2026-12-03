@@ -162,7 +162,7 @@ def golden() -> tuple[int, int]:
         data = document(stream, record)[begin:end]
         aggregate_wire = hash_wire(data, aggregate_wire)
         aggregate_byte = hash_byte(data, aggregate_byte)
-    name, stream, record, begin, end, _whole = cross_4g_slice()
+    _name, stream, record, begin, end, _whole = cross_4g_slice()
     data = document_slice(stream, record * DOC_BYTES + begin, end - begin)
     aggregate_wire = hash_wire(data, aggregate_wire)
     aggregate_byte = hash_byte(data, aggregate_byte)

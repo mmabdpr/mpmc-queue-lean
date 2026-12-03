@@ -46,9 +46,14 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO, TextIO
+from typing import Any, BinaryIO, TextIO
+
+# Parsed JSON rows are field-checked at their boundary, so their values stay
+# dynamic while the container shape is fixed.
+type JsonObject = dict[str, Any]
 
 SIZES = ["64M", "256M", "1G"]
 LARGE_SIZES = ["4G", "8G"]
@@ -112,7 +117,7 @@ def cell_seed(
     """Adapter- and PID-independent seed for a paired cell."""
     key = f"large_compare|{bytes_}|{chunk}|{kind}|{track}|{int(prezero)}|{rep}"
     value = fnv1a64(key)
-    return value if value else 1
+    return value or 1
 
 
 WARMUP_SEED_XOR = 0x5BD1E9955BD1E995
@@ -120,7 +125,7 @@ WARMUP_SEED_XOR = 0x5BD1E9955BD1E995
 
 def stream_seed(base: int, index: int) -> int:
     value = (base + index) & 0xFFFFFFFFFFFFFFFF
-    return value if value else 1
+    return value or 1
 
 
 def measured_or_warmup_seed(base: int, index: int, warmup: bool) -> int:
@@ -145,7 +150,7 @@ def parse_stream_id(value: object) -> int | None:
 
 def command_output(command: list[str], timeout: float = 10.0) -> str | None:
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
             command,
             capture_output=True,
             text=True,
@@ -192,7 +197,7 @@ def redis_command(
         return None
 
 
-def redis_environment(socket_path: str) -> dict:
+def redis_environment(socket_path: str) -> JsonObject:
     result: dict[str, object] = {
         "socket": socket_path or "N/A",
         "version": "N/A",
@@ -226,7 +231,7 @@ def redis_environment(socket_path: str) -> dict:
     return result
 
 
-def nats_environment(host: str, port: int) -> dict:
+def nats_environment(host: str, port: int) -> JsonObject:
     result: dict[str, object] = {
         "host": host,
         "port": port,
@@ -288,14 +293,14 @@ def environment(
     nats_host: str,
     nats_port: int,
     harness: Path,
-    iceoryx_build: dict,
-) -> dict:
+    iceoryx_build: JsonObject,
+) -> JsonObject:
     git_head = command_output(["git", "rev-parse", "HEAD"])
     git_status_text: str | None = None
     git_status_ok = False
     try:
         probe = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain"],  # noqa: S607 - git is on PATH
             capture_output=True,
             text=True,
             check=False,
@@ -311,9 +316,9 @@ def environment(
         cpu_model = (
             command_output(["sysctl", "-n", "machdep.cpu.brand_string"]) or "N/A"
         )
-    elif os.path.exists("/proc/cpuinfo"):
+    elif Path("/proc/cpuinfo").exists():
         try:
-            with open("/proc/cpuinfo", encoding="utf-8") as handle:
+            with Path("/proc/cpuinfo").open(encoding="utf-8") as handle:
                 for line in handle:
                     if line.startswith("model name"):
                         cpu_model = line.split(":", 1)[1].strip()
@@ -329,20 +334,18 @@ def environment(
         pass
     affinity: object = "N/A"
     if hasattr(os, "sched_getaffinity"):
-        try:
+        with suppress(OSError):
             affinity = sorted(os.sched_getaffinity(0))
-        except OSError:
-            pass
     cc = os.environ.get("CC", "cc")
     try:
         cc_command = shlex.split(cc)
     except ValueError:
         cc_command = ["cc"]
-    cc_version = command_output(cc_command + ["--version"])
+    cc_version = command_output([*cc_command, "--version"])
     if cc_version is None:
         cc_version = command_output(["cc", "--version"])
     env = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "platform": platform.platform(),
         "machine": platform.machine(),
         "processor": platform.processor(),
@@ -373,17 +376,18 @@ def environment(
             if key.startswith(("MPMC_", "LARGE_", "BAZEL_", "CC", "CXX"))
         },
     }
-    if os.path.exists("/proc/meminfo"):
+    if Path("/proc/meminfo").exists():
         try:
-            with open("/proc/meminfo", encoding="utf-8") as handle:
+            with Path("/proc/meminfo").open(encoding="utf-8") as handle:
                 for line in handle:
                     if line.startswith("MemTotal:"):
                         env["mem_total"] = line.split()[1] + " kB"
                         break
         except OSError:
             pass
-    if os.path.isdir("/dev/shm"):
-        stats = os.statvfs("/dev/shm")
+    dev_shm = Path("/dev/shm")  # noqa: S108 - fixed shared-memory mount
+    if dev_shm.is_dir():
+        stats = os.statvfs(dev_shm)
         env["dev_shm_bytes"] = stats.f_bavail * stats.f_frsize
     return env
 
@@ -394,7 +398,9 @@ def build_harness(out_dir: Path) -> Path:
     with log_path.open("w", encoding="utf-8") as log:
         log.write("# " + shlex.join(command) + "\n")
         log.flush()
-        result = subprocess.run(command, stdout=log, stderr=log, check=False)
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            command, stdout=log, stderr=log, check=False
+        )
     if result.returncode != 0:
         raise SystemExit("could not build the comparison harness")
     path = Path("bazel-bin/bench/large_compare/large_compare")
@@ -403,7 +409,9 @@ def build_harness(out_dir: Path) -> Path:
     return path.resolve()
 
 
-def build_iceoryx2(out_dir: Path, no_build: bool = False) -> tuple[Path | None, dict]:
+def build_iceoryx2(
+    out_dir: Path, no_build: bool = False
+) -> tuple[Path | None, JsonObject]:
     manifest = "bench/large_compare/iceoryx2/Cargo.toml"
     command = ["cargo", "build", "--release", "--locked", "--manifest-path", manifest]
     binary = Path("bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
@@ -428,7 +436,9 @@ def build_iceoryx2(out_dir: Path, no_build: bool = False) -> tuple[Path | None, 
         with log_path.open("w", encoding="utf-8") as log:
             log.write("# " + shlex.join(command) + "\n")
             log.flush()
-            result = subprocess.run(command, stdout=log, stderr=log, check=False)
+            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                command, stdout=log, stderr=log, check=False
+            )
     except FileNotFoundError:
         record["status"] = "cargo not found"
         return None, record
@@ -449,7 +459,7 @@ def append_command(path: Path, command: list[str]) -> None:
         handle.write(shlex.join(command) + "\n")
 
 
-def read_appended(path: Path, offset: int) -> list[dict]:
+def read_appended(path: Path, offset: int) -> list[JsonObject]:
     if not path.exists():
         return []
     with path.open("rb") as handle:
@@ -505,7 +515,7 @@ def expected_geometry(bytes_: int, chunk: int) -> tuple[int, int]:
 
 
 def row_identity_problems(
-    row: dict,
+    row: JsonObject,
     adapter: str,
     kind: str,
     track: str,
@@ -564,7 +574,7 @@ def base_row(
     seed: int,
     label: str,
     error: str,
-) -> dict:
+) -> JsonObject:
     chunks = (bytes_ + chunk - 1) // chunk
     window = credit_window(chunks)
     return {
@@ -594,7 +604,7 @@ def base_row(
     }
 
 
-def append_validated_rows(path: Path, rows: list[dict]) -> None:
+def append_validated_rows(path: Path, rows: list[JsonObject]) -> None:
     """Append only validated rows, with signals blocked during the write."""
     old_mask = None
     if hasattr(signal, "pthread_sigmask"):
@@ -656,14 +666,15 @@ def run_row(
         f"--label={label}",
         f"--rep-index={rep}",
         f"--stream-id={seed_hex(seed)}",
-    ] + extra_args
+        *extra_args,
+    ]
     append_command(commands, command)
     print(f"==> {label}", flush=True)
     started = time.monotonic()
     with log_path.open("a", encoding="utf-8") as log:
         log.write("# " + shlex.join(command) + "\n")
         log.flush()
-        processes: list[subprocess.Popen] = []
+        processes: list[subprocess.Popen[bytes]] = []
         try:
             process = spawn_tracked(command, log, log, processes)
             returncode = process.wait()
@@ -719,7 +730,7 @@ def run_row(
             )
         )
     for row in measured:
-        if row.get("status") not in ("pass",):
+        if row.get("status") != "pass":
             problems.append(f"measured status is {row.get('status')!r}")
         if row.get("error"):
             problems.append(f"measured error is {row.get('error')!r}")
@@ -730,9 +741,11 @@ def run_row(
             or completion <= 0
         ):
             problems.append("measured completion_ns is not a positive integer")
-    for row in warmups:
-        if row.get("status") not in ("pass", "warmup"):
-            problems.append(f"warmup status is {row.get('status')!r}")
+    problems.extend(
+        f"warmup status is {row.get('status')!r}"
+        for row in warmups
+        if row.get("status") not in ("pass", "warmup")
+    )
     if problems:
         reason = "row contract: " + "; ".join(problems)
         if attempt_jsonl.exists():
@@ -781,22 +794,20 @@ def barrier_create(path: Path, count: int) -> tuple[mmap.mmap, BinaryIO]:
         mapping.flush()
     except BaseException:
         handle.close()
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        with suppress(OSError):
+            path.unlink()
         raise
     return mapping, handle
 
 
 def barrier_value(mapping: mmap.mmap, offset: int, fmt: str) -> int:
-    return struct.unpack_from(fmt, mapping, offset)[0]
+    return int(struct.unpack_from(fmt, mapping, offset)[0])
 
 
 def barrier_command(harness: Path, path: Path, count: int, op: str) -> int | None:
     """Use the harness's atomic barrier transition, never a Python store."""
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
             [
                 str(harness),
                 "barrier",
@@ -829,8 +840,8 @@ def spawn_tracked(
     command: list[str],
     stdout: TextIO,
     stderr: TextIO,
-    processes: list[subprocess.Popen],
-) -> subprocess.Popen:
+    processes: list[subprocess.Popen[bytes]],
+) -> subprocess.Popen[bytes]:
     """Spawn without allowing a signal to leave an unregistered child."""
     blocked = {signal.SIGINT, signal.SIGTERM}
     old_mask = None
@@ -843,12 +854,12 @@ def spawn_tracked(
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
     try:
-        process = subprocess.Popen(
+        process = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
             command,
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
-            preexec_fn=restore,
+            preexec_fn=restore,  # noqa: PLW1509 - restores the child signal mask
         )
         processes.append(process)
         return process
@@ -857,7 +868,7 @@ def spawn_tracked(
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
-def terminate_group(processes: list[subprocess.Popen]) -> None:
+def terminate_group(processes: list[subprocess.Popen[bytes]]) -> None:
     """Block a second interrupt while the supervisor is retired."""
     old_mask = None
     if hasattr(signal, "pthread_sigmask"):
@@ -871,39 +882,31 @@ def terminate_group(processes: list[subprocess.Popen]) -> None:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
-def terminate_group_unmasked(processes: list[subprocess.Popen]) -> None:
+def terminate_group_unmasked(processes: list[subprocess.Popen[bytes]]) -> None:
     """Let each supervisor retire endpoints, then force the process group."""
     for process in processes:
         if process.poll() is None:
-            try:
+            with suppress(ProcessLookupError, PermissionError):
                 os.kill(process.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                pass
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
         if all(process.poll() is not None for process in processes):
             break
         time.sleep(0.02)
     for process in processes:
-        try:
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         if all(process.poll() is not None for process in processes):
             break
         time.sleep(0.02)
     for process in processes:
-        try:
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
     for process in processes:
-        try:
+        with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
 
 
 def stream_command(
@@ -918,7 +921,6 @@ def stream_command(
     count: int,
     barrier_path: Path,
     seed: int,
-    prezero: bool,
     deadline_ms: int,
     reps: int,
     warmup: int,
@@ -946,7 +948,8 @@ def stream_command(
         f"--jsonl={jsonl}",
         f"--artifacts={artifacts}",
         f"--label={label}",
-    ] + extra_args
+        *extra_args,
+    ]
 
 
 def aggregate_row(
@@ -960,11 +963,11 @@ def aggregate_row(
     rep: int,
     label: str,
     base_seed: int,
-    rows: list[dict],
+    rows: list[JsonObject],
     warmup: bool,
     failure: str,
     go_ns: int = 0,
-) -> dict:
+) -> JsonObject:
     chunks = (bytes_ + chunk - 1) // chunk
     window = credit_window(chunks)
     slots = slots_for(window)
@@ -1054,7 +1057,7 @@ def synthetic_component(
     error: str,
     prezero: bool,
     warmup: bool,
-) -> dict:
+) -> JsonObject:
     row = base_row(adapter, kind, track, bytes_, chunk, rep, seed, label, error)
     if adapter == "iceoryx2":
         row["slots"] = row["window"] + 1
@@ -1088,7 +1091,7 @@ def run_four_stream_attempt(
     out_dir: Path,
     commands: Path,
     extra_args: list[str],
-) -> tuple[bool, dict, list[dict]]:
+) -> tuple[bool, JsonObject, list[JsonObject]]:
     """Run one four-stream attempt and return (passed, aggregate, components)."""
     bytes_ = parse_size(size)
     chunk_bytes = parse_size(chunk)
@@ -1098,7 +1101,7 @@ def run_four_stream_attempt(
     attempt_dir.mkdir(parents=True, exist_ok=True)
     barrier_path = attempt_dir / "barrier.bin"
     mapping, handle = barrier_create(barrier_path, 4)
-    processors: list[subprocess.Popen] = []
+    processors: list[subprocess.Popen[bytes]] = []
     logs: list[TextIO] = []
     jsonls = [attempt_dir / f"stream{index}.jsonl" for index in range(4)]
     for path in jsonls:
@@ -1124,7 +1127,6 @@ def run_four_stream_attempt(
                 4,
                 barrier_path,
                 seed,
-                prezero,
                 deadline_ms,
                 0 if warmup else 1,
                 1 if warmup else 0,
@@ -1165,12 +1167,17 @@ def run_four_stream_attempt(
             else:
                 try:
                     released_ns = barrier_command(harness, barrier_path, 4, "go")
-                    if released_ns is None:
-                        raise RuntimeError("barrier go did not report a timestamp")
-                    go_ns = released_ns
-                    released = True
                 except (OSError, RuntimeError) as error:
                     failure = f"start barrier release failed: {error}"
+                else:
+                    if released_ns is None:
+                        failure = (
+                            "start barrier release failed: "
+                            "barrier go did not report a timestamp"
+                        )
+                    else:
+                        go_ns = released_ns
+                        released = True
         if not failure and not exited:
             deadline = time.monotonic() + (deadline_ms / 1000.0) + 60.0
             while True:
@@ -1192,10 +1199,8 @@ def run_four_stream_attempt(
                     break
                 time.sleep(0.005)
         elif failure and not released:
-            try:
+            with suppress(OSError, RuntimeError, subprocess.SubprocessError):
                 barrier_command(harness, barrier_path, 4, "abort")
-            except (OSError, RuntimeError, subprocess.SubprocessError):
-                pass
         terminate_group(processors)
         for process in processors:
             if process.returncode not in (0, None) and not failure:
@@ -1205,25 +1210,21 @@ def run_four_stream_attempt(
     finally:
         try:
             if not released and any(process.poll() is None for process in processors):
-                try:
+                with suppress(OSError, RuntimeError, subprocess.SubprocessError):
                     barrier_command(harness, barrier_path, 4, "abort")
-                except (OSError, RuntimeError, subprocess.SubprocessError):
-                    pass
         finally:
             terminate_group(processors)
             for log_handle in logs:
-                try:
+                with suppress(OSError):
                     log_handle.close()
-                except OSError:
-                    pass
             mapping.close()
             handle.close()
 
-    rows: list[dict] = []
+    rows: list[JsonObject] = []
     for index, path in enumerate(jsonls):
         appended = read_appended(path, 0)
         reason = ""
-        row: dict
+        row: JsonObject
         if len(appended) != 1:
             reason = f"stream {index} wrote {len(appended)} rows; expected exactly one"
             row = synthetic_component(
@@ -1339,13 +1340,13 @@ def run_four_stream_attempt(
     return aggregate["status"] == "pass", aggregate, rows
 
 
-def append_jsonl(path: Path, rows: list[dict]) -> None:
+def append_jsonl(path: Path, rows: list[JsonObject]) -> None:
     append_validated_rows(path, rows)
 
 
 def plan_key(
     adapter: str, kind: str, track: str, bytes_: int, chunk: int, rep: int, streams: int
-) -> tuple:
+) -> tuple[str, str, str, int, int, int, int]:
     return (adapter, kind, track, bytes_, chunk, rep, streams)
 
 
@@ -1359,8 +1360,8 @@ def build_plan(
     streams: int,
     prezero: bool,
     skip_reasons: dict[str, str],
-) -> list[dict]:
-    plan = []
+) -> list[JsonObject]:
+    plan: list[JsonObject] = []
     for adapter in adapters:
         for size in sizes:
             chunk_list = ["4M"] if size in LARGE_SIZES else chunks
@@ -1400,7 +1401,7 @@ def build_plan(
     return plan
 
 
-def write_plan(path: Path, plan: list[dict]) -> None:
+def write_plan(path: Path, plan: list[JsonObject]) -> None:
     with path.open("w", encoding="utf-8") as handle:
         for row in plan:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
@@ -1412,8 +1413,10 @@ def _interrupt(signum: int, _frame: object) -> None:
 
 def acquire_runner_lock() -> int:
     """Refuse overlapping matrices; concurrent runs contaminate timing."""
-    lock_dir = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
-    path = os.path.join(lock_dir, f"mpmc-large-compare-{os.getuid()}.lock")
+    lock_dir = Path("/tmp")  # noqa: S108 - fixed lock path shared by all runs
+    if not lock_dir.is_dir():
+        lock_dir = Path(tempfile.gettempdir())
+    path = lock_dir / f"mpmc-large-compare-{os.getuid()}.lock"
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
@@ -1517,7 +1520,7 @@ def main() -> int:
         except ValueError as error:
             raise SystemExit(str(error)) from error
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir = (args.out / f"{stamp}-{os.getpid()}").resolve()
     for sub in ("logs", "histograms", "runs"):
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
@@ -1538,7 +1541,7 @@ def main() -> int:
     plan_path = out_dir / "plan.jsonl"
 
     iceoryx_binary = None
-    iceoryx_build: dict = {"status": "not requested"}
+    iceoryx_build: JsonObject = {"status": "not requested"}
     if "iceoryx2" in adapters:
         iceoryx_binary, iceoryx_build = build_iceoryx2(out_dir, args.no_build)
     env = environment(
@@ -1563,7 +1566,10 @@ def main() -> int:
                 f"streams={args.streams}",
                 f"barrier_timeout_s={args.barrier_timeout_s}",
                 f"iceoryx2_build={iceoryx_build.get('status', '')}",
-                f"four_stream_warmup={'separate' if args.warmup else 'per-worker pre-touch'}",
+                (
+                    "four_stream_warmup="
+                    f"{'separate' if args.warmup else 'per-worker pre-touch'}"
+                ),
             ]
         )
         + "\n",
@@ -1715,7 +1721,7 @@ def main() -> int:
                                             extra,
                                         )
                                     )
-                                    append_jsonl(jsonl, [warm_row] + warm_rows)
+                                    append_jsonl(jsonl, [warm_row, *warm_rows])
                                     if not warm_passed:
                                         failures += 1
                                 passed, row, rows = run_four_stream_attempt(
@@ -1735,7 +1741,7 @@ def main() -> int:
                                     commands,
                                     extra,
                                 )
-                                append_jsonl(jsonl, [row] + rows)
+                                append_jsonl(jsonl, [row, *rows])
                                 if not passed:
                                     failures += 1
                             planned = plan_index.get(key)
@@ -1755,7 +1761,7 @@ def main() -> int:
     summary_csv = out_dir / "summary.csv"
     summary_md = out_dir / "summary.md"
     paired_csv = out_dir / "paired.csv"
-    summary = subprocess.run(
+    summary = subprocess.run(  # noqa: S603 - fixed argv, no shell
         [
             sys.executable,
             str(Path(__file__).resolve().parent / "summarize_large_compare.py"),
@@ -1782,7 +1788,7 @@ def main() -> int:
         with cleanup_log.open("w", encoding="utf-8") as log:
             log.write("# " + shlex.join(cleanup_command) + "\n")
             log.flush()
-            cleanup = subprocess.run(
+            cleanup = subprocess.run(  # noqa: S603 - fixed argv, no shell
                 cleanup_command, stdout=log, stderr=log, check=False
             )
         cleanup_ok = cleanup.returncode == 0
