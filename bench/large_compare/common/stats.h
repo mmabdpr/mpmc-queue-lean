@@ -99,7 +99,7 @@ inline auto self_usage() -> usage {
 }
 
 #if defined(__linux__)
-inline bool read_linux_pid_usage(pid_t pid, usage &out) {
+inline auto read_linux_pid_usage(pid_t pid, usage &out) -> bool {
   std::array<char, 64> path{};
   std::snprintf(path.data(), path.size(), "/proc/%ld/stat",
                 static_cast<long>(pid));

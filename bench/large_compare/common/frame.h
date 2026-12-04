@@ -89,14 +89,14 @@ inline void put_u64(std::uint8_t *p, std::uint64_t value) {
   put_u32(p + 4, static_cast<std::uint32_t>(value >> 32));
 }
 
-inline std::uint32_t get_u32(const std::uint8_t *p) {
+inline auto get_u32(const std::uint8_t *p) -> std::uint32_t {
   return static_cast<std::uint32_t>(p[0]) |
          (static_cast<std::uint32_t>(p[1]) << 8) |
          (static_cast<std::uint32_t>(p[2]) << 16) |
          (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
-inline std::uint64_t get_u64(const std::uint8_t *p) {
+inline auto get_u64(const std::uint8_t *p) -> std::uint64_t {
   return static_cast<std::uint64_t>(get_u32(p)) |
          (static_cast<std::uint64_t>(get_u32(p + 4)) << 32);
 }
