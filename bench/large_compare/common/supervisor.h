@@ -608,10 +608,16 @@ public:
   }
 };
 
-inline auto run_once(const run_config &config, const geometry &geo,
-                     std::uint64_t window, std::uint64_t slots, bool warmup,
-                     std::uint32_t rep, std::uint64_t sequence, row &out,
-                     std::string &error) -> bool {
+struct credit_settings {
+  std::uint64_t window;
+  std::uint64_t slots;
+};
+
+inline auto fill_row_metadata(row &out, const run_config &config,
+                              const geometry &geo,
+                              const credit_settings &credits, bool warmup,
+                              std::uint32_t rep,
+                              std::uint64_t sequence) -> std::uint64_t {
   out.adapter = config.adapter;
   out.family = config.adapter == "mpmc" || config.adapter == "iceoryx2"
                    ? "shared-memory"
@@ -622,8 +628,8 @@ inline auto run_once(const run_config &config, const geometry &geo,
   out.bytes = geo.total_bytes;
   out.chunk = geo.chunk_bytes;
   out.chunks = geo.chunk_count;
-  out.window = window;
-  out.slots = slots;
+  out.window = credits.window;
+  out.slots = credits.slots;
   out.rep = config.rep_index + rep;
   out.warmup = warmup;
   out.label = config.label;
@@ -635,25 +641,24 @@ inline auto run_once(const run_config &config, const geometry &geo,
    * the publisher loan capacity as `slots` and the surrounding pool terms.
    * Worker-reported values replace these after the run when stats exist. */
   const bool iceoryx = config.adapter == "iceoryx2";
-  out.slots = iceoryx ? window + 1 : slots;
+  out.slots = iceoryx ? credits.window + 1 : credits.slots;
   if (iceoryx) {
-    out.subscriber_slots = std::max<std::uint64_t>(window, 2);
+    out.subscriber_slots = std::max<std::uint64_t>(credits.window, 2);
     /* iceoryx2 0.10 pool samples per data segment:
      * max_subscribers * (buffer slots + 2 borrowed) + history + publisher
      * loans, with one subscriber, no history, and window + 1 loans. */
-    out.pool_slots = out.subscriber_slots + 2 + window + 1;
+    out.pool_slots = out.subscriber_slots + 2 + credits.window + 1;
     out.initial_slice_bytes = geo.chunk_bytes + kHeaderBytes;
   } else if (config.adapter == "mpmc") {
-    out.pool_slots = slots;
+    out.pool_slots = credits.slots;
   }
 
-  std::uint64_t measured_stream = 0;
   std::uint64_t warmup_stream = 0;
   if (config.stream_id != 0) {
     /* A runner-supplied seed pairs the measured streams and never mixes in
      * the PID. The endpoint pre-touch uses the same seed XOR the fixed
      * constant. */
-    measured_stream = config.stream_id;
+    const std::uint64_t measured_stream = config.stream_id;
     warmup_stream = config.stream_id ^ kStreamWarmupXor;
     out.stream_id = warmup ? warmup_stream : measured_stream;
   } else {
@@ -671,77 +676,98 @@ inline auto run_once(const run_config &config, const geometry &geo,
                       warmup ? "warmup" : "measured",
                       static_cast<unsigned long long>(out.stream_id));
   out.run_id = run_id.data();
+  return warmup_stream;
+}
 
+struct attempt_names {
+  std::string data;
+  std::string ack;
+  std::string control;
+  std::string redis_data;
+  std::string redis_ack;
+  std::string nats_subject;
+  std::string nats_ack_subject;
+  std::string iceoryx_service;
+  std::string iceoryx_ack_service;
+};
+
+inline auto isolated_name(const std::string &prefix,
+                          const std::string &fallback,
+                          std::uint64_t nonce) -> std::string {
+  return prefix.empty() ? fallback : prefix + "-" + std::to_string(nonce);
+}
+
+inline auto make_attempt_names(const run_config &config,
+                               std::uint64_t sequence) -> attempt_names {
   const std::uint64_t nonce = now_ns() ^
                               (static_cast<std::uint64_t>(::getpid()) << 32U) ^
                               (sequence * kValuePrime);
   const std::string data_name =
       "lc-" + std::to_string(static_cast<std::int64_t>(::getpid())) + "-" +
       std::to_string(nonce);
-  const std::string ack_name = data_name + "-ack";
-  const std::string control_name = control_unique_name(nonce);
-
-  attempt state;
-  external_barrier barrier;
-  if (!config.barrier_file.empty()) {
-    if (!barrier.open(config.barrier_file, config.stream_count, error)) {
-      out.error = "external barrier: " + error;
-      return false;
-    }
-  }
-  /* Until go is observed, any failure aborts sibling streams. */
-  barrier_abort_guard barrier_guard(barrier);
+  attempt_names names;
+  names.data = data_name;
+  names.ack = data_name + "-ack";
+  names.control = control_unique_name(nonce);
   /* Explicit endpoint names are prefixes; the attempt nonce keeps concurrent
    * runs isolated. */
-  const auto isolated = [&](const std::string &prefix,
-                            const std::string &fallback) {
-    return prefix.empty() ? fallback : prefix + "-" + std::to_string(nonce);
-  };
-  const std::string redis_data = isolated(config.redis_data_key, data_name);
-  const std::string redis_ack = isolated(config.redis_ack_key, ack_name);
-  const std::string nats_subject = isolated(config.nats_subject, data_name);
-  const std::string nats_ack_subject =
-      isolated(config.nats_ack_subject, ack_name);
-  const std::string iceoryx_service =
-      isolated(config.iceoryx_service, data_name);
-  const std::string iceoryx_ack_service =
-      isolated(config.iceoryx_ack_service, ack_name);
+  names.redis_data = isolated_name(config.redis_data_key, names.data, nonce);
+  names.redis_ack = isolated_name(config.redis_ack_key, names.ack, nonce);
+  names.nats_subject = isolated_name(config.nats_subject, names.data, nonce);
+  names.nats_ack_subject =
+      isolated_name(config.nats_ack_subject, names.ack, nonce);
+  names.iceoryx_service =
+      isolated_name(config.iceoryx_service, names.data, nonce);
+  names.iceoryx_ack_service =
+      isolated_name(config.iceoryx_ack_service, names.ack, nonce);
+  return names;
+}
 
-  state.base.adapter = config.adapter;
-  state.base.producer = false;
-  state.base.run_id = out.run_id;
-  state.base.control_name = control_name;
-  state.base.data_name =
-      config.adapter == "iceoryx2" ? iceoryx_service : data_name;
-  state.base.ack_name =
-      config.adapter == "iceoryx2" ? iceoryx_ack_service : ack_name;
-  state.base.redis_socket = config.redis_socket;
-  state.base.redis_data_key = redis_data;
-  state.base.redis_ack_key = redis_ack;
-  state.base.nats_host = config.nats_host;
-  state.base.nats_port = config.nats_port;
-  state.base.nats_subject = nats_subject;
-  state.base.nats_ack_subject = nats_ack_subject;
-  state.base.iceoryx_service = iceoryx_service;
-  state.base.iceoryx_ack_service = iceoryx_ack_service;
-  state.base.bytes = geo.total_bytes;
-  state.base.chunk = geo.chunk_bytes;
-  state.base.stream_id = out.stream_id;
-  state.base.window = window;
-  state.base.slots = out.slots;
-  state.base.kind = geo.kind;
-  state.base.track = config.track;
-  state.base.prezero = config.prezero;
-  state.base.first_touch = out.first_touch;
-  state.base.deadline_ms = config.deadline_ms;
+inline void configure_worker_base(worker_config &base, const run_config &config,
+                                  const geometry &geo,
+                                  const credit_settings &credits,
+                                  const row &out, const attempt_names &names,
+                                  std::uint64_t warmup_stream) {
+  base.adapter = config.adapter;
+  base.producer = false;
+  base.run_id = out.run_id;
+  base.control_name = names.control;
+  base.data_name =
+      config.adapter == "iceoryx2" ? names.iceoryx_service : names.data;
+  base.ack_name =
+      config.adapter == "iceoryx2" ? names.iceoryx_ack_service : names.ack;
+  base.redis_socket = config.redis_socket;
+  base.redis_data_key = names.redis_data;
+  base.redis_ack_key = names.redis_ack;
+  base.nats_host = config.nats_host;
+  base.nats_port = config.nats_port;
+  base.nats_subject = names.nats_subject;
+  base.nats_ack_subject = names.nats_ack_subject;
+  base.iceoryx_service = names.iceoryx_service;
+  base.iceoryx_ack_service = names.iceoryx_ack_service;
+  base.bytes = geo.total_bytes;
+  base.chunk = geo.chunk_bytes;
+  base.stream_id = out.stream_id;
+  base.window = credits.window;
+  base.slots = out.slots;
+  base.kind = geo.kind;
+  base.track = config.track;
+  base.prezero = config.prezero;
+  base.first_touch = out.first_touch;
+  base.deadline_ms = config.deadline_ms;
 
   /* Pre-touch every physical slot and wrap the ring once. This is endpoint
    * setup, separate from any full warmup repetition row. The count stays
    * 2 * ring slots for every adapter; it is not a page-coverage claim. */
-  const std::uint64_t warmup_chunks = std::max<std::uint64_t>(2, 2 * slots);
-  state.base.warmup_bytes = warmup_chunks * geo.chunk_bytes;
-  state.base.warmup_stream_id = warmup_stream;
+  const std::uint64_t warmup_chunks =
+      std::max<std::uint64_t>(2, 2 * credits.slots);
+  base.warmup_bytes = warmup_chunks * geo.chunk_bytes;
+  base.warmup_stream_id = warmup_stream;
+}
 
+inline auto prepare_attempt(attempt &state, const run_config &config,
+                            const geometry &geo, const credit_settings &credits,
+                            row &out, std::string &error) -> bool {
   state.spawn_path =
       config.adapter == "iceoryx2" ? config.iceoryx_binary : config.self_path;
   state.spawn_worker_subcommand = config.adapter != "iceoryx2";
@@ -755,7 +781,7 @@ inline auto run_once(const run_config &config, const geometry &geo,
   /* Cheap capacity preflight before any artifact or benchmark endpoint exists:
    * a failed preflight must not leave sidecar files behind. */
   if (config.adapter == "mpmc" &&
-      !preflight_mpmc(geo, {slots, window}, error)) {
+      !preflight_mpmc(geo, {credits.slots, credits.window}, error)) {
     out.error = error;
     (void)state.finish(out.cleanup_error);
     return false;
@@ -787,7 +813,8 @@ inline auto run_once(const run_config &config, const geometry &geo,
     return false;
   }
 
-  if (!state.control.create(control_name, geo.chunk_count, window, error)) {
+  if (!state.control.create(state.base.control_name, geo.chunk_count,
+                            credits.window, error)) {
     out.error = error;
     return false;
   }
@@ -806,147 +833,172 @@ inline auto run_once(const run_config &config, const geometry &geo,
     (void)state.finish(out.cleanup_error);
     return false;
   }
+  return true;
+}
 
+inline auto check_worker_health(attempt &state, std::string &error,
+                                const char *exited_message) -> bool {
+  if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
+    error = "waitpid failed";
+    return false;
+  }
+  if (state.control.has_error(true)) {
+    error = state.control.error_text(true);
+    return false;
+  }
+  if (state.control.has_error(false)) {
+    error = state.control.error_text(false);
+    return false;
+  }
+  if (state.exited(0) || state.exited(1)) {
+    error = exited_message;
+    return false;
+  }
+  return true;
+}
+
+inline auto poll_ready_workers(attempt &state, const external_barrier &barrier,
+                               std::string &error) -> bool {
+  if (g_supervisor_interrupted != 0) {
+    error = "interrupted";
+    return false;
+  }
+  if (barrier.valid() && !barrier.go() && barrier.aborted()) {
+    error = "external barrier aborted by a peer stream";
+    return false;
+  }
+  return check_worker_health(state, error,
+                             "worker exited before the start barrier");
+}
+
+inline auto wait_for_workers_ready(attempt &state,
+                                   const external_barrier &barrier,
+                                   const run_config &config, bool &ready,
+                                   std::string &error) -> bool {
   const std::uint64_t ready_deadline =
       now_ns() + config.deadline_ms * UINT64_C(1000000);
-  bool ready = false;
+  ready = false;
   while (now_ns() < ready_deadline) {
-    if (g_supervisor_interrupted != 0) {
-      error = "interrupted";
-      break;
-    }
-    if (barrier.valid() && !barrier.go() && barrier.aborted()) {
-      error = "external barrier aborted by a peer stream";
-      break;
-    }
-    if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
-      error = "waitpid failed";
-      break;
-    }
-    if (state.control.has_error(true)) {
-      error = state.control.error_text(true);
-      break;
-    }
-    if (state.control.has_error(false)) {
-      error = state.control.error_text(false);
-      break;
-    }
-    if (state.exited(0) || state.exited(1)) {
-      error = "worker exited before the start barrier";
-      break;
+    if (!poll_ready_workers(state, barrier, error)) {
+      return false;
     }
     if (state.control.both_ready()) {
       ready = true;
-      break;
+      return true;
     }
     ::usleep(200);
   }
-  if (!ready && error.empty()) {
-    error = "workers did not become ready";
+  return true;
+}
+
+inline auto poll_barrier_workers(attempt &state, std::uint64_t &polls,
+                                 std::string &error) -> bool {
+  if ((polls++ & 0xffU) != 0) {
+    return true;
   }
-  if (!ready) {
-    out.error = error;
+  if (g_supervisor_interrupted != 0) {
+    error = "interrupted";
+    return false;
+  }
+  return check_worker_health(state, error,
+                             "worker exited before the external start barrier");
+}
+
+inline auto start_with_barrier(attempt &state, external_barrier &barrier,
+                               barrier_abort_guard &guard,
+                               const run_config &config, row &out,
+                               std::string &error,
+                               usage &server_before) -> bool {
+  const std::uint64_t barrier_ready_ns = now_ns();
+  if (!barrier.mark_ready(config.stream_index, error)) {
+    out.error = "external barrier: " + error;
     state.control.request_abort();
     (void)state.finish(out.cleanup_error);
     return false;
   }
-
-  usage server_before;
-
-  if (barrier.valid()) {
-    const std::uint64_t barrier_ready_ns = now_ns();
-    if (!barrier.mark_ready(config.stream_index, error)) {
-      out.error = "external barrier: " + error;
-      state.control.request_abort();
-      (void)state.finish(out.cleanup_error);
-      return false;
-    }
-    const std::uint64_t barrier_deadline =
-        now_ns() + config.deadline_ms * UINT64_C(1000000);
-    std::uint64_t barrier_polls = 0;
-    const bool started =
-        barrier.wait_go(barrier_deadline, error, [&](std::string &poll_error) {
-          /* Sample the forked workers without spinning on waitpid. */
-          if ((barrier_polls++ & 0xffU) != 0) {
-            return true;
-          }
-          if (g_supervisor_interrupted != 0) {
-            poll_error = "interrupted";
-            return false;
-          }
-          if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
-            poll_error = "waitpid failed";
-            return false;
-          }
-          if (state.control.has_error(true)) {
-            poll_error = state.control.error_text(true);
-            return false;
-          }
-          if (state.control.has_error(false)) {
-            poll_error = state.control.error_text(false);
-            return false;
-          }
-          if (state.exited(0) || state.exited(1)) {
-            poll_error = "worker exited before the external start barrier";
-            return false;
-          }
-          return true;
-        });
-    if (!started) {
-      const std::uint64_t failed_ns = now_ns();
-      out.barrier_wait_ns =
-          failed_ns >= barrier_ready_ns ? failed_ns - barrier_ready_ns : 0;
-      out.error = "external barrier: " + error;
-      state.control.request_abort();
-      (void)state.finish(out.cleanup_error);
-      return false;
-    }
-    const std::uint64_t started_ns = now_ns();
-    out.started_ns = started_ns;
+  const std::uint64_t barrier_deadline =
+      now_ns() + config.deadline_ms * UINT64_C(1000000);
+  std::uint64_t barrier_polls = 0;
+  const bool started =
+      barrier.wait_go(barrier_deadline, error, [&](std::string &poll_error) {
+        return poll_barrier_workers(state, barrier_polls, poll_error);
+      });
+  if (!started) {
+    const std::uint64_t failed_ns = now_ns();
     out.barrier_wait_ns =
-        started_ns >= barrier_ready_ns ? started_ns - barrier_ready_ns : 0;
-    /* Sample the broker after go, so one stream's warmup or barrier wait is
-     * not charged to another stream's measured interval. */
-    server_before =
-        config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
-    state.control.release_start(started_ns);
-    barrier_guard.release();
-  } else {
+        failed_ns >= barrier_ready_ns ? failed_ns - barrier_ready_ns : 0;
+    out.error = "external barrier: " + error;
+    state.control.request_abort();
+    (void)state.finish(out.cleanup_error);
+    return false;
+  }
+  const std::uint64_t started_ns = now_ns();
+  out.started_ns = started_ns;
+  out.barrier_wait_ns =
+      started_ns >= barrier_ready_ns ? started_ns - barrier_ready_ns : 0;
+  /* Sample the broker after go, so one stream's warmup or barrier wait is
+   * not charged to another stream's measured interval. */
+  server_before =
+      config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
+  state.control.release_start(started_ns);
+  guard.release();
+  return true;
+}
+
+inline auto start_workers(attempt &state, external_barrier &barrier,
+                          barrier_abort_guard &guard, const run_config &config,
+                          row &out, std::string &error,
+                          usage &server_before) -> bool {
+  if (!barrier.valid()) {
     server_before =
         config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
     state.control.release_start(now_ns());
+    return true;
   }
+  return start_with_barrier(state, barrier, guard, config, out, error,
+                            server_before);
+}
 
+inline auto poll_transfer(attempt &state, bool &both_exited,
+                          std::string &error) -> bool {
+  if (g_supervisor_interrupted != 0) {
+    error = "interrupted";
+    return false;
+  }
+  if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
+    error = "waitpid failed";
+    return false;
+  }
+  if (state.control.has_error(true)) {
+    error = state.control.error_text(true);
+    return false;
+  }
+  if (state.control.has_error(false)) {
+    error = state.control.error_text(false);
+    return false;
+  }
+  if (state.exited(0) && !state.exit_ok(0)) {
+    error = "consumer exited with a failure status";
+    return false;
+  }
+  if (state.exited(1) && !state.exit_ok(1)) {
+    error = "producer exited with a failure status";
+    return false;
+  }
+  if (state.exited(0) && state.exited(1)) {
+    both_exited = true;
+    return false;
+  }
+  return true;
+}
+
+inline void wait_for_transfer(attempt &state, const run_config &config,
+                              std::string &error, bool &both_exited) {
   const std::uint64_t transfer_deadline =
       now_ns() + config.deadline_ms * UINT64_C(1000000);
-  bool both_exited = false;
+  both_exited = false;
   while (now_ns() < transfer_deadline) {
-    if (g_supervisor_interrupted != 0) {
-      error = "interrupted";
-      break;
-    }
-    if (!state.reap_nonblocking(0) || !state.reap_nonblocking(1)) {
-      error = "waitpid failed";
-      break;
-    }
-    if (state.control.has_error(true)) {
-      error = state.control.error_text(true);
-      break;
-    }
-    if (state.control.has_error(false)) {
-      error = state.control.error_text(false);
-      break;
-    }
-    if (state.exited(0) && !state.exit_ok(0)) {
-      error = "consumer exited with a failure status";
-      break;
-    }
-    if (state.exited(1) && !state.exit_ok(1)) {
-      error = "producer exited with a failure status";
-      break;
-    }
-    if (state.exited(0) && state.exited(1)) {
-      both_exited = true;
+    if (!poll_transfer(state, both_exited, error)) {
       break;
     }
     ::usleep(500);
@@ -954,35 +1006,34 @@ inline auto run_once(const run_config &config, const geometry &geo,
   if (!both_exited && error.empty()) {
     error = "transfer deadline exceeded";
   }
+}
 
-  const usage server_after =
-      config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
-  if (server_after.valid && server_before.valid &&
-      server_after.cpu_ns >= server_before.cpu_ns) {
-    out.server_cpu_ns = server_after.cpu_ns - server_before.cpu_ns;
-    out.server_rss_bytes = server_after.rss_bytes;
-  }
+struct run_timestamps {
+  std::uint64_t barrier_start;
+  std::uint64_t producer_start;
+  std::uint64_t consumer_start;
+  std::uint64_t producer_done;
+  std::uint64_t consumer_done;
+};
 
+inline auto read_run_timestamps(attempt &state, row &out) -> run_timestamps {
+  const run_timestamps timestamps{
+      state.control.start_ns(), state.control.worker_start_ns(true),
+      state.control.worker_start_ns(false), state.control.done_ns(true),
+      state.control.done_ns(false)};
   /* Absolute timestamps are recorded even on a failure path so a failed row
    * still describes the real geometry and the real start/finish interval. */
-  const std::uint64_t barrier_start = state.control.start_ns();
-  const std::uint64_t producer_start = state.control.worker_start_ns(true);
-  const std::uint64_t consumer_start = state.control.worker_start_ns(false);
-  const std::uint64_t producer_done = state.control.done_ns(true);
-  const std::uint64_t consumer_done = state.control.done_ns(false);
-  out.started_ns = barrier_start;
-  out.finished_ns = consumer_done;
-  if (barrier_start != 0 && consumer_done >= barrier_start) {
-    out.completion_ns = consumer_done - barrier_start;
+  out.started_ns = timestamps.barrier_start;
+  out.finished_ns = timestamps.consumer_done;
+  if (timestamps.barrier_start != 0 &&
+      timestamps.consumer_done >= timestamps.barrier_start) {
+    out.completion_ns = timestamps.consumer_done - timestamps.barrier_start;
   }
+  return timestamps;
+}
 
-  if (!both_exited) {
-    out.error = error;
-    state.control.request_abort();
-    (void)state.finish(out.cleanup_error);
-    return false;
-  }
-
+inline void set_outcome_error(row &out, attempt &state, const geometry &geo,
+                              const run_timestamps &timestamps) {
   const bool producer_error = state.control.has_error(true);
   const bool consumer_error = state.control.has_error(false);
   const std::string producer_text =
@@ -1003,101 +1054,188 @@ inline auto run_once(const run_config &config, const geometry &geo,
   } else if (state.control.load(kCtlProducerAcks, __ATOMIC_ACQUIRE) !=
              geo.chunk_count) {
     out.error = "producer did not drain every ack";
-  } else if (barrier_start == 0 || producer_start == 0 ||
-             producer_done < producer_start || consumer_done < barrier_start) {
+  } else if (timestamps.barrier_start == 0 || timestamps.producer_start == 0 ||
+             timestamps.producer_done < timestamps.producer_start ||
+             timestamps.consumer_done < timestamps.barrier_start) {
     out.error = "timestamps are missing or out of order";
   }
+}
 
-  if (!out.error.empty()) {
-    (void)state.finish(out.cleanup_error);
-    return false;
-  }
-
-  out.producer_ns = producer_done - producer_start;
-  out.consumer_ns =
-      consumer_done >= consumer_start ? consumer_done - consumer_start : 0;
-  out.ack_drain_ns =
-      producer_done > consumer_done ? producer_done - consumer_done : 0;
+inline void set_derived_timings(row &out, const geometry &geo,
+                                const run_timestamps &timestamps) {
+  out.producer_ns = timestamps.producer_done - timestamps.producer_start;
+  out.consumer_ns = timestamps.consumer_done >= timestamps.consumer_start
+                        ? timestamps.consumer_done - timestamps.consumer_start
+                        : 0;
+  out.ack_drain_ns = timestamps.producer_done > timestamps.consumer_done
+                         ? timestamps.producer_done - timestamps.consumer_done
+                         : 0;
   out.gib_s = gib_per_second(geo.total_bytes, out.completion_ns);
+}
 
+inline void attach_transport_config(row &out, const std::string &config) {
+  out.config = config;
+  const std::uint64_t reported_slots = json_number_field(out.config, "slots");
+  if (reported_slots != 0) {
+    out.slots = reported_slots;
+  }
+  const std::uint64_t reported_subscriber_slots =
+      json_number_field(out.config, "subscriber_slots");
+  if (reported_subscriber_slots != 0) {
+    out.subscriber_slots = reported_subscriber_slots;
+  }
+  const std::uint64_t reported_pool_slots =
+      json_number_field(out.config, "pool_slots");
+  if (reported_pool_slots != 0) {
+    out.pool_slots = reported_pool_slots;
+  }
+  const std::uint64_t reported_initial_slice =
+      json_number_field(out.config, "initial_slice_bytes");
+  if (reported_initial_slice != 0) {
+    out.initial_slice_bytes = reported_initial_slice;
+  }
+  const std::string reported_first_touch =
+      json_string_field(out.config, "first_touch");
+  if (!reported_first_touch.empty()) {
+    out.first_touch = reported_first_touch;
+  }
+}
+
+inline void attach_producer_stats(row &out, const stat_summary &stats) {
+  out.producer_cpu_ns = stats.number("cpu_ns");
+  out.producer_rss_bytes = stats.number("rss_bytes");
+  out.fill_p50_ns = stats.number("fill_p50_ns");
+  out.fill_p99_ns = stats.number("fill_p99_ns");
+  out.fill_max_ns = stats.number("fill_max_ns");
+  out.hash_p50_ns = stats.number("hash_p50_ns");
+  out.hash_p99_ns = stats.number("hash_p99_ns");
+  out.hash_max_ns = stats.number("hash_max_ns");
+  out.send_p50_ns = stats.number("send_p50_ns");
+  out.send_p99_ns = stats.number("send_p99_ns");
+  out.send_max_ns = stats.number("send_max_ns");
+  const std::string transport_config = stats.text("transport_config");
+  if (!transport_config.empty()) {
+    attach_transport_config(out, transport_config);
+  }
+}
+
+inline void attach_consumer_stats(row &out, const stat_summary &stats) {
+  out.consumer_cpu_ns = stats.number("cpu_ns");
+  out.consumer_rss_bytes = stats.number("rss_bytes");
+  out.consumer_hash_p50_ns = stats.number("hash_p50_ns");
+  out.consumer_hash_p99_ns = stats.number("hash_p99_ns");
+  out.consumer_hash_max_ns = stats.number("hash_max_ns");
+  out.validate_p50_ns = stats.number("validate_p50_ns");
+  out.validate_p99_ns = stats.number("validate_p99_ns");
+  out.validate_max_ns = stats.number("validate_max_ns");
+  out.payload_check_p50_ns = stats.number("payload_check_p50_ns");
+  out.payload_check_p99_ns = stats.number("payload_check_p99_ns");
+  out.payload_check_max_ns = stats.number("payload_check_max_ns");
+  out.payload_check_samples = stats.number("payload_check_samples");
+  out.payload_check_retained = stats.number("payload_check_retained");
+  out.latency_p50_ns = stats.number("latency_p50_ns");
+  out.latency_p99_ns = stats.number("latency_p99_ns");
+  out.latency_max_ns = stats.number("latency_max_ns");
+  out.validated_latency_p50_ns = stats.number("validated_latency_p50_ns");
+  out.validated_latency_p99_ns = stats.number("validated_latency_p99_ns");
+  out.latency_samples = stats.number("latency_samples");
+  out.latency_retained = stats.number("latency_retained");
+  out.missing_timestamps = stats.number("missing_timestamps");
+}
+
+inline void attach_worker_stats(row &out, const attempt &state,
+                                std::uint64_t chunk_count, bool warmup) {
   const stat_summary producer_stats = read_stat_summary(state.stats_paths[1]);
   const stat_summary consumer_stats = read_stat_summary(state.stats_paths[0]);
   if (!producer_stats.present || !consumer_stats.present) {
     out.error = "worker stats are missing";
   }
   if (producer_stats.present) {
-    out.producer_cpu_ns = producer_stats.number("cpu_ns");
-    out.producer_rss_bytes = producer_stats.number("rss_bytes");
-    out.fill_p50_ns = producer_stats.number("fill_p50_ns");
-    out.fill_p99_ns = producer_stats.number("fill_p99_ns");
-    out.fill_max_ns = producer_stats.number("fill_max_ns");
-    out.hash_p50_ns = producer_stats.number("hash_p50_ns");
-    out.hash_p99_ns = producer_stats.number("hash_p99_ns");
-    out.hash_max_ns = producer_stats.number("hash_max_ns");
-    out.send_p50_ns = producer_stats.number("send_p50_ns");
-    out.send_p99_ns = producer_stats.number("send_p99_ns");
-    out.send_max_ns = producer_stats.number("send_max_ns");
-    const std::string transport_config =
-        producer_stats.text("transport_config");
-    if (!transport_config.empty()) {
-      out.config = transport_config;
-      const std::uint64_t reported_slots =
-          json_number_field(out.config, "slots");
-      if (reported_slots != 0) {
-        out.slots = reported_slots;
-      }
-      const std::uint64_t reported_subscriber_slots =
-          json_number_field(out.config, "subscriber_slots");
-      if (reported_subscriber_slots != 0) {
-        out.subscriber_slots = reported_subscriber_slots;
-      }
-      const std::uint64_t reported_pool_slots =
-          json_number_field(out.config, "pool_slots");
-      if (reported_pool_slots != 0) {
-        out.pool_slots = reported_pool_slots;
-      }
-      const std::uint64_t reported_initial_slice =
-          json_number_field(out.config, "initial_slice_bytes");
-      if (reported_initial_slice != 0) {
-        out.initial_slice_bytes = reported_initial_slice;
-      }
-      const std::string reported_first_touch =
-          json_string_field(out.config, "first_touch");
-      if (!reported_first_touch.empty()) {
-        out.first_touch = reported_first_touch;
-      }
-    }
+    attach_producer_stats(out, producer_stats);
   }
   if (consumer_stats.present) {
-    out.consumer_cpu_ns = consumer_stats.number("cpu_ns");
-    out.consumer_rss_bytes = consumer_stats.number("rss_bytes");
-    out.consumer_hash_p50_ns = consumer_stats.number("hash_p50_ns");
-    out.consumer_hash_p99_ns = consumer_stats.number("hash_p99_ns");
-    out.consumer_hash_max_ns = consumer_stats.number("hash_max_ns");
-    out.validate_p50_ns = consumer_stats.number("validate_p50_ns");
-    out.validate_p99_ns = consumer_stats.number("validate_p99_ns");
-    out.validate_max_ns = consumer_stats.number("validate_max_ns");
-    out.payload_check_p50_ns = consumer_stats.number("payload_check_p50_ns");
-    out.payload_check_p99_ns = consumer_stats.number("payload_check_p99_ns");
-    out.payload_check_max_ns = consumer_stats.number("payload_check_max_ns");
-    out.payload_check_samples = consumer_stats.number("payload_check_samples");
-    out.payload_check_retained =
-        consumer_stats.number("payload_check_retained");
-    out.latency_p50_ns = consumer_stats.number("latency_p50_ns");
-    out.latency_p99_ns = consumer_stats.number("latency_p99_ns");
-    out.latency_max_ns = consumer_stats.number("latency_max_ns");
-    out.validated_latency_p50_ns =
-        consumer_stats.number("validated_latency_p50_ns");
-    out.validated_latency_p99_ns =
-        consumer_stats.number("validated_latency_p99_ns");
-    out.latency_samples = consumer_stats.number("latency_samples");
-    out.latency_retained = consumer_stats.number("latency_retained");
-    out.missing_timestamps = consumer_stats.number("missing_timestamps");
+    attach_consumer_stats(out, consumer_stats);
   }
   if (!warmup &&
-      (out.missing_timestamps != 0 || out.latency_samples != geo.chunk_count)) {
+      (out.missing_timestamps != 0 || out.latency_samples != chunk_count)) {
     out.error = "per-chunk timestamps are incomplete";
   }
+}
+
+inline auto run_once(const run_config &config, const geometry &geo,
+                     std::uint64_t window, std::uint64_t slots, bool warmup,
+                     std::uint32_t rep, std::uint64_t sequence, row &out,
+                     std::string &error) -> bool {
+  const credit_settings credits{window, slots};
+  const std::uint64_t warmup_stream =
+      fill_row_metadata(out, config, geo, credits, warmup, rep, sequence);
+  const attempt_names names = make_attempt_names(config, sequence);
+
+  attempt state;
+  configure_worker_base(state.base, config, geo, credits, out, names,
+                        warmup_stream);
+
+  external_barrier barrier;
+  if (!config.barrier_file.empty()) {
+    if (!barrier.open(config.barrier_file, config.stream_count, error)) {
+      out.error = "external barrier: " + error;
+      return false;
+    }
+  }
+  /* Until go is observed, any failure aborts sibling streams. */
+  barrier_abort_guard barrier_guard(barrier);
+
+  if (!prepare_attempt(state, config, geo, credits, out, error)) {
+    return false;
+  }
+
+  bool ready = false;
+  if (!wait_for_workers_ready(state, barrier, config, ready, error)) {
+    ready = false;
+  }
+  if (!ready && error.empty()) {
+    error = "workers did not become ready";
+  }
+  if (!ready) {
+    out.error = error;
+    state.control.request_abort();
+    (void)state.finish(out.cleanup_error);
+    return false;
+  }
+
+  usage server_before;
+  if (!start_workers(state, barrier, barrier_guard, config, out, error,
+                     server_before)) {
+    return false;
+  }
+
+  bool both_exited = false;
+  wait_for_transfer(state, config, error, both_exited);
+  const usage server_after =
+      config.server_pid > 0 ? pid_usage(config.server_pid) : usage{};
+  if (server_after.valid && server_before.valid &&
+      server_after.cpu_ns >= server_before.cpu_ns) {
+    out.server_cpu_ns = server_after.cpu_ns - server_before.cpu_ns;
+    out.server_rss_bytes = server_after.rss_bytes;
+  }
+
+  const run_timestamps timestamps = read_run_timestamps(state, out);
+
+  if (!both_exited) {
+    out.error = error;
+    state.control.request_abort();
+    (void)state.finish(out.cleanup_error);
+    return false;
+  }
+
+  set_outcome_error(out, state, geo, timestamps);
+  if (!out.error.empty()) {
+    (void)state.finish(out.cleanup_error);
+    return false;
+  }
+
+  set_derived_timings(out, geo, timestamps);
+  attach_worker_stats(out, state, geo.chunk_count, warmup);
   if (!out.error.empty()) {
     (void)state.finish(out.cleanup_error);
     return false;
@@ -1147,10 +1285,7 @@ inline auto write_jsonl(const jsonl_record &record,
   return true;
 }
 
-inline auto run_supervisor(const run_config &input,
-                           std::string &error) -> bool {
-  (void)std::signal(SIGCHLD, SIG_DFL);
-  run_config config = input;
+inline void ensure_artifact_directory(run_config &config) {
   if (config.artifact_dir.empty()) {
     std::error_code ignored;
     const std::filesystem::path base =
@@ -1168,7 +1303,11 @@ inline auto run_supervisor(const run_config &input,
     (void)std::fprintf(stderr, "large_compare: artifacts=%s\n",
                        config.artifact_dir.c_str());
   }
-  geometry geo;
+}
+
+inline auto prepare_run_geometry(const run_config &config, geometry &geo,
+                                 credit_settings &credits,
+                                 std::string &error) -> bool {
   if (!make_geometry(config.bytes, config.chunk, config.kind, geo, error)) {
     return false;
   }
@@ -1185,23 +1324,59 @@ inline auto run_supervisor(const run_config &input,
     error = "external barrier is single-use; run one measured row per process";
     return false;
   }
-  const std::uint64_t window = config.window_override != 0
-                                   ? config.window_override
-                                   : credit_window(geo.chunk_count);
-  if (window == 0 || window > 64 || window > geo.chunk_count) {
+  credits.window = config.window_override != 0 ? config.window_override
+                                               : credit_window(geo.chunk_count);
+  if (credits.window == 0 || credits.window > 64 ||
+      credits.window > geo.chunk_count) {
     error = "invalid credit window";
     return false;
   }
-  const std::uint64_t slots =
+  credits.slots =
       config.slots_override != 0
           ? config.slots_override
-          : std::max<std::uint64_t>(2, next_pow2(window + 1));
+          : std::max<std::uint64_t>(2, next_pow2(credits.window + 1));
+  return true;
+}
 
-  std::uint64_t sequence = 0;
-  std::vector<std::uint64_t> measured_times;
+struct run_progress {
   std::uint32_t measured_passes = 0;
+  std::vector<std::uint64_t> measured_times;
   bool any_failure = false;
+};
 
+inline auto run_repetition(const run_config &config, const geometry &geo,
+                           const credit_settings &credits, bool warmup,
+                           std::uint32_t measured_rep, std::uint64_t sequence,
+                           run_progress &progress, std::string &error) -> bool {
+  row result;
+  std::string row_error;
+  const bool succeeded =
+      run_once(config, geo, credits.window, credits.slots, warmup, measured_rep,
+               sequence, result, row_error);
+  if (!succeeded && result.error.empty()) {
+    result.error = row_error;
+  }
+  if (!succeeded) {
+    progress.any_failure = true;
+  } else if (!warmup) {
+    ++progress.measured_passes;
+    progress.measured_times.push_back(result.completion_ns);
+  }
+  const std::string line = row_json(result);
+  if (!write_jsonl({config.jsonl_path, line}, error)) {
+    return false;
+  }
+  if (!succeeded) {
+    error = result.error.empty() ? "run failed" : result.error;
+  }
+  return true;
+}
+
+inline auto run_repetitions(const run_config &config, const geometry &geo,
+                            const credit_settings &credits,
+                            run_progress &progress,
+                            std::string &error) -> bool {
+  std::uint64_t sequence = 0;
   for (std::uint32_t rep = 0; rep < config.warmup_reps + config.reps; ++rep) {
     if (g_supervisor_interrupted != 0) {
       error = "interrupted";
@@ -1209,43 +1384,44 @@ inline auto run_supervisor(const run_config &input,
     }
     const bool warmup = rep < config.warmup_reps;
     const std::uint32_t measured_rep = warmup ? rep : rep - config.warmup_reps;
-    row result;
-    std::string row_error;
-    const bool succeeded =
-        run_once(config, geo, window, slots, warmup, measured_rep, sequence++,
-                 result, row_error);
-    if (!succeeded && result.error.empty()) {
-      result.error = row_error;
-    }
-    if (!succeeded) {
-      any_failure = true;
-    } else if (!warmup) {
-      ++measured_passes;
-      measured_times.push_back(result.completion_ns);
-    }
-    const std::string line = row_json(result);
-    if (!write_jsonl({config.jsonl_path, line}, error)) {
+    if (!run_repetition(config, geo, credits, warmup, measured_rep, sequence++,
+                        progress, error)) {
       return false;
     }
     if (g_supervisor_interrupted != 0) {
       error = "interrupted";
       return false;
     }
-    if (!succeeded) {
-      error = result.error.empty() ? "run failed" : result.error;
-    }
+  }
+  return true;
+}
+
+inline auto run_supervisor(const run_config &input,
+                           std::string &error) -> bool {
+  (void)std::signal(SIGCHLD, SIG_DFL);
+  run_config config = input;
+  ensure_artifact_directory(config);
+
+  geometry geo;
+  credit_settings credits{};
+  if (!prepare_run_geometry(config, geo, credits, error)) {
+    return false;
   }
 
-  if (config.reps > 0 && measured_passes == 0) {
+  run_progress progress;
+  if (!run_repetitions(config, geo, credits, progress, error)) {
+    return false;
+  }
+  if (config.reps > 0 && progress.measured_passes == 0) {
     if (error.empty()) {
       error = "no measured run passed";
     }
     return false;
   }
-  if (any_failure && error.empty()) {
+  if (progress.any_failure && error.empty()) {
     error = "at least one measured run failed";
   }
-  return !any_failure;
+  return !progress.any_failure;
 }
 
 } // namespace large_compare

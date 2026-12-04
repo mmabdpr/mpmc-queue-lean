@@ -295,65 +295,102 @@ struct ack_state {
  * 1 = one ack, 0 = no complete ack available right now, -1 = fatal.
  * Partial lines/bodies stay in the reader and in `state`.
  */
+enum class ack_line_status : std::int8_t {
+  no_data = 0,
+  ready = 1,
+  consumed = 2,
+  failed = -1,
+};
+
+inline auto read_ack_header(fd_guard &guard, socket_reader &reader,
+                            const std::string &subject, const std::string &sid,
+                            ack_state &state, std::uint64_t deadline_ns,
+                            std::string &error) -> ack_line_status {
+  std::string line;
+  const int result = reader.read_line_available(line, 65536, error);
+  if (result == 0) {
+    return ack_line_status::no_data;
+  }
+  if (result < 0) {
+    return ack_line_status::failed;
+  }
+  if (line == "PING") {
+    if (!write_all({guard.get(), "PONG\r\n", 6, deadline_ns}, error)) {
+      return ack_line_status::failed;
+    }
+    return ack_line_status::consumed;
+  }
+  if (line.rfind("+OK", 0) == 0 || line == "PONG" ||
+      line.rfind("INFO", 0) == 0) {
+    return ack_line_status::consumed;
+  }
+  if (!line.empty() && line[0] == '-') {
+    error = line;
+    return ack_line_status::failed;
+  }
+  if (line.rfind("MSG ", 0) != 0) {
+    error = "unexpected NATS ack line: " + line;
+    return ack_line_status::failed;
+  }
+  std::uint64_t length = 0;
+  if (!parse_msg_line(line, subject, sid, length, error)) {
+    return ack_line_status::failed;
+  }
+  if (length != 8) {
+    error = "NATS ack has the wrong size";
+    return ack_line_status::failed;
+  }
+  state.body_pending = true;
+  state.payload_filled = 0;
+  state.crlf_filled = 0;
+  return ack_line_status::ready;
+}
+
+inline auto read_ack_body(socket_reader &reader, ack_state &state,
+                          std::string &error) -> int {
+  if (state.payload_filled < sizeof(state.payload)) {
+    const int body =
+        reader.read_exact_available(state.payload.data(), state.payload.size(),
+                                    state.payload_filled, error);
+    if (body != 1) {
+      return body;
+    }
+  }
+  if (state.crlf_filled < sizeof(state.crlf)) {
+    const int tail = reader.read_exact_available(
+        state.crlf.data(), state.crlf.size(), state.crlf_filled, error);
+    if (tail != 1) {
+      return tail;
+    }
+    if (state.crlf[0] != '\r' || state.crlf[1] != '\n') {
+      error = "NATS ack is missing CRLF";
+      return -1;
+    }
+  }
+  return 1;
+}
+
 inline auto poll_ack(fd_guard &guard, socket_reader &reader,
                      const std::string &subject, const std::string &sid,
                      ack_state &state, std::uint64_t &bytes,
                      std::uint64_t deadline_ns, std::string &error) -> int {
   for (;;) {
     if (!state.body_pending) {
-      std::string line;
-      const int result = reader.read_line_available(line, 65536, error);
-      if (result != 1) {
-        return result;
+      const ack_line_status line = read_ack_header(guard, reader, subject, sid,
+                                                   state, deadline_ns, error);
+      if (line == ack_line_status::failed) {
+        return -1;
       }
-      if (line == "PING") {
-        if (!write_all({guard.get(), "PONG\r\n", 6, deadline_ns}, error)) {
-          return -1;
-        }
+      if (line == ack_line_status::no_data) {
+        return 0;
+      }
+      if (line == ack_line_status::consumed) {
         continue;
       }
-      if (line.rfind("+OK", 0) == 0 || line == "PONG" ||
-          line.rfind("INFO", 0) == 0) {
-        continue;
-      }
-      if (!line.empty() && line[0] == '-') {
-        error = line;
-        return -1;
-      }
-      if (line.rfind("MSG ", 0) != 0) {
-        error = "unexpected NATS ack line: " + line;
-        return -1;
-      }
-      std::uint64_t length = 0;
-      if (!parse_msg_line(line, subject, sid, length, error)) {
-        return -1;
-      }
-      if (length != 8) {
-        error = "NATS ack has the wrong size";
-        return -1;
-      }
-      state.body_pending = true;
-      state.payload_filled = 0;
-      state.crlf_filled = 0;
     }
-    if (state.payload_filled < sizeof(state.payload)) {
-      const int body = reader.read_exact_available(state.payload.data(),
-                                                   state.payload.size(),
-                                                   state.payload_filled, error);
-      if (body != 1) {
-        return body;
-      }
-    }
-    if (state.crlf_filled < sizeof(state.crlf)) {
-      const int tail = reader.read_exact_available(
-          state.crlf.data(), state.crlf.size(), state.crlf_filled, error);
-      if (tail != 1) {
-        return tail;
-      }
-      if (state.crlf[0] != '\r' || state.crlf[1] != '\n') {
-        error = "NATS ack is missing CRLF";
-        return -1;
-      }
+    const int body = read_ack_body(reader, state, error);
+    if (body != 1) {
+      return body;
     }
     bytes = get_u64(state.payload.data());
     state = ack_state{};
@@ -467,68 +504,18 @@ public:
     }
     for (;;) {
       std::string line;
-      const int result =
-          data_reader_.read_line(line, {65536, deadline_ns}, error);
-      if (result != 1) {
-        return result;
+      const message_line_status status =
+          read_message_line(line, deadline_ns, error);
+      if (status == message_line_status::failed) {
+        return -1;
       }
-      if (line == "PING") {
-        if (!write_all({data_.get(), "PONG\r\n", 6, deadline_ns}, error)) {
-          set_terminal(error);
-          return -1;
-        }
+      if (status == message_line_status::no_data) {
+        return 0;
+      }
+      if (status == message_line_status::consumed) {
         continue;
       }
-      if (line.rfind("+OK", 0) == 0 || line == "PONG") {
-        continue;
-      }
-      if (line.rfind("INFO ", 0) == 0) {
-        if (!apply_info(line, error) || !check_open_limits(error)) {
-          set_terminal(error);
-          return -1;
-        }
-        continue;
-      }
-      if (!line.empty() && line[0] == '-') {
-        error = line;
-        set_terminal(error);
-        return -1;
-      }
-      if (line.rfind("MSG ", 0) != 0) {
-        error = "unexpected NATS line: " + line;
-        set_terminal(error);
-        return -1;
-      }
-      std::uint64_t length = 0;
-      if (!nats_detail::parse_msg_line(line, opts_.subject, "1", length,
-                                       error)) {
-        set_terminal(error);
-        return -1;
-      }
-      if (length < kHeaderBytes || length > frame_.size()) {
-        error = "NATS message has an invalid length";
-        set_terminal(error);
-        return -1;
-      }
-      const int body = data_reader_.read_exact(
-          frame_.data(), static_cast<std::size_t>(length), deadline_ns, error);
-      if (body == 0) {
-        error = "NATS message body timed out";
-        set_terminal(error);
-        return -1;
-      }
-      if (body < 0) {
-        set_terminal(error);
-        return -1;
-      }
-      if (!consume_crlf(data_reader_, deadline_ns, error)) {
-        set_terminal(error);
-        return -1;
-      }
-      view.data = frame_.data();
-      view.size = length;
-      view.token = nullptr;
-      return 1;
+      return read_message_body(line, view, deadline_ns, error);
     }
   }
 
@@ -633,6 +620,86 @@ public:
   }
 
 private:
+  enum class message_line_status : std::int8_t {
+    no_data = 0,
+    ready = 1,
+    consumed = 2,
+    failed = -1,
+  };
+
+  auto read_message_line(std::string &line, std::uint64_t deadline_ns,
+                         std::string &error) -> message_line_status {
+    const int result =
+        data_reader_.read_line(line, {65536, deadline_ns}, error);
+    if (result == 0) {
+      return message_line_status::no_data;
+    }
+    if (result < 0) {
+      return message_line_status::failed;
+    }
+    if (line == "PING") {
+      if (!write_all({data_.get(), "PONG\r\n", 6, deadline_ns}, error)) {
+        set_terminal(error);
+        return message_line_status::failed;
+      }
+      return message_line_status::consumed;
+    }
+    if (line.rfind("+OK", 0) == 0 || line == "PONG") {
+      return message_line_status::consumed;
+    }
+    if (line.rfind("INFO ", 0) == 0) {
+      if (!apply_info(line, error) || !check_open_limits(error)) {
+        set_terminal(error);
+        return message_line_status::failed;
+      }
+      return message_line_status::consumed;
+    }
+    if (!line.empty() && line[0] == '-') {
+      error = line;
+      set_terminal(error);
+      return message_line_status::failed;
+    }
+    if (line.rfind("MSG ", 0) != 0) {
+      error = "unexpected NATS line: " + line;
+      set_terminal(error);
+      return message_line_status::failed;
+    }
+    return message_line_status::ready;
+  }
+
+  auto read_message_body(const std::string &line, chunk_view &view,
+                         std::uint64_t deadline_ns, std::string &error) -> int {
+    std::uint64_t length = 0;
+    if (!nats_detail::parse_msg_line(line, opts_.subject, "1", length, error)) {
+      set_terminal(error);
+      return -1;
+    }
+    if (length < kHeaderBytes || length > frame_.size()) {
+      error = "NATS message has an invalid length";
+      set_terminal(error);
+      return -1;
+    }
+    const int body = data_reader_.read_exact(
+        frame_.data(), static_cast<std::size_t>(length), deadline_ns, error);
+    if (body == 0) {
+      error = "NATS message body timed out";
+      set_terminal(error);
+      return -1;
+    }
+    if (body < 0) {
+      set_terminal(error);
+      return -1;
+    }
+    if (!consume_crlf(data_reader_, deadline_ns, error)) {
+      set_terminal(error);
+      return -1;
+    }
+    view.data = frame_.data();
+    view.size = length;
+    view.token = nullptr;
+    return 1;
+  }
+
   struct limits {
     std::uint64_t max_payload = 0;
     std::uint64_t max_pending = 0;

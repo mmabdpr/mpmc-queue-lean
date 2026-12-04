@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <string>
 
 namespace large_compare {
@@ -135,150 +136,422 @@ struct producer_fill_context {
   }
 };
 
+struct producer_state {
+  transport &channel;
+  control_region &control;
+  const worker_config &config;
+  const geometry &geo;
+  std::uint64_t stream_id;
+  bool measured;
+  worker_result &result;
+  std::string &error;
+  std::uint64_t sent = 0;
+  std::uint64_t acked = 0;
+  std::uint64_t checks = 0;
+  std::uint64_t deadline = 0;
+  producer_fill_context fill_context;
+
+  producer_state(transport &channel, control_region &control,
+                 const worker_config &config, const geometry &geo,
+                 std::uint64_t stream_id, bool measured, worker_result &result,
+                 std::string &error)
+      : channel(channel), control(control), config(config), geo(geo),
+        stream_id(stream_id), measured(measured), result(result), error(error) {
+    deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
+    fill_context.config = &config;
+    fill_context.control = &control;
+    fill_context.geo = &geo;
+    fill_context.stream_id = stream_id;
+  }
+};
+
+inline void refresh_deadline(producer_state &state) {
+  state.deadline = now_ns() + state.config.deadline_ms * UINT64_C(1000000);
+}
+
+enum class ack_step : std::uint8_t { retry, done, failed };
+
+inline auto apply_ack(producer_state &state, std::uint64_t count,
+                      bool blocking) -> ack_step {
+  if (count == 0) {
+    state.error = "zero ack count";
+    return ack_step::failed;
+  }
+  if (count <= state.acked) {
+    /* A duplicate is harmless, but it must not bypass liveness. */
+    if (!worker_alive(state.control, state.deadline, state.checks,
+                      state.error)) {
+      return ack_step::failed;
+    }
+    return ack_step::retry;
+  }
+  if (count > state.sent) {
+    state.error = "ack received for an unsent chunk";
+    return ack_step::failed;
+  }
+  if (count != state.acked + 1) {
+    state.error = "ack gap";
+    return ack_step::failed;
+  }
+  state.acked = count;
+  if (state.measured) {
+    state.result.acked = state.acked;
+  }
+  /* Match the Rust worker: any validated chunk renews the deadline, whether
+   * the poll was blocking or non-blocking. */
+  refresh_deadline(state);
+  return blocking ? ack_step::done : ack_step::retry;
+}
+
+inline auto poll_acks(producer_state &state, bool blocking) -> bool {
+  for (;;) {
+    std::uint64_t count = 0;
+    const int status =
+        state.channel.poll_ack(count, state.deadline, state.error);
+    if (status < 0) {
+      return false;
+    }
+    if (status == 1) {
+      const ack_step step = apply_ack(state, count, blocking);
+      if (step == ack_step::failed) {
+        return false;
+      }
+      if (step == ack_step::done) {
+        return true;
+      }
+      continue;
+    }
+    if (!blocking) {
+      return true;
+    }
+    if (!worker_alive(state.control, state.deadline, state.checks,
+                      state.error)) {
+      return false;
+    }
+    spin_pause();
+  }
+}
+
+inline auto make_chunk_header(const producer_state &state,
+                              std::uint64_t payload_len) -> frame_header {
+  frame_header header{};
+  header.stream_id = state.stream_id;
+  header.total_bytes = state.geo.total_bytes;
+  header.offset = state.sent * state.geo.chunk_bytes;
+  header.payload_bytes = static_cast<std::uint32_t>(payload_len);
+  header.chunk_index = static_cast<std::uint32_t>(state.sent);
+  header.chunk_count = static_cast<std::uint32_t>(state.geo.chunk_count);
+  header.kind = state.geo.kind;
+  header.flags = state.sent + 1 == state.geo.chunk_count
+                     ? static_cast<std::uint16_t>(kFlagLast)
+                     : 0;
+  header.checksum = 0;
+  return header;
+}
+
+enum class send_step : std::uint8_t { retry, sent, failed };
+
+inline auto send_chunk(producer_state &state) -> send_step {
+  const std::uint64_t payload_len =
+      chunk_payload({state.geo.total_bytes, state.geo.chunk_bytes}, state.sent);
+  frame_header header = make_chunk_header(state, payload_len);
+  state.fill_context.begin(header, state.sent);
+
+  const std::uint64_t send_started = now_ns();
+  const fill_fn fill = std::ref(state.fill_context);
+  const int status = state.channel.send(header, payload_len, fill,
+                                        state.deadline, state.error);
+  const std::uint64_t send_elapsed = now_ns() - send_started;
+  if (status < 0) {
+    return send_step::failed;
+  }
+  if (!state.fill_context.ok) {
+    state.error = "payload fill rejected the chunk geometry";
+    return send_step::failed;
+  }
+  if (status == 0) {
+    /* No slot: the callback was not called, so no state was committed. */
+    if (!worker_alive(state.control, state.deadline, state.checks,
+                      state.error)) {
+      return send_step::failed;
+    }
+    if (!poll_acks(state, false)) {
+      return send_step::failed;
+    }
+    spin_pause();
+    return send_step::retry;
+  }
+  if (state.measured) {
+    state.result.fill_ns.add(state.fill_context.fill_ns);
+    state.result.hash_ns.add(state.fill_context.hash_ns);
+    const std::uint64_t overhead =
+        state.fill_context.fill_ns + state.fill_context.hash_ns;
+    state.result.send_ns.add(send_elapsed > overhead ? send_elapsed - overhead
+                                                     : 0);
+  }
+  ++state.sent;
+  if (state.measured) {
+    state.result.sent = state.sent;
+  }
+  if (!poll_acks(state, false)) {
+    return send_step::failed;
+  }
+  return send_step::sent;
+}
+
+inline auto wait_for_window(producer_state &state) -> bool {
+  while (state.sent - state.acked >= state.config.window) {
+    if (!poll_acks(state, true)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline auto drain_acks(producer_state &state) -> bool {
+  while (state.acked < state.geo.chunk_count) {
+    if (!poll_acks(state, true)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline auto run_producer_stream(transport &channel, control_region &control,
                                 const worker_config &config,
                                 const geometry &geo, std::uint64_t stream_id,
                                 bool measured, worker_result &result,
                                 std::string &error) -> bool {
-  const std::uint64_t window = config.window;
-  std::uint64_t sent = 0;
-  std::uint64_t acked = 0;
-  std::uint64_t checks = 0;
-  std::uint64_t deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
-
-  producer_fill_context fill_context;
-  fill_context.config = &config;
-  fill_context.control = &control;
-  fill_context.geo = &geo;
-  fill_context.stream_id = stream_id;
-  const fill_fn fill = [&fill_context](std::uint8_t *destination,
-                                       std::uint64_t length) {
-    fill_context(destination, length);
-  };
-
-  const auto poll_acks = [&](bool blocking) -> bool {
-    for (;;) {
-      std::uint64_t count = 0;
-      const int status = channel.poll_ack(count, deadline, error);
-      if (status < 0) {
-        return false;
-      }
-      if (status == 1) {
-        if (count == 0) {
-          error = "zero ack count";
-          return false;
-        }
-        if (count <= acked) {
-          /* A duplicate is harmless, but it must not bypass liveness. */
-          if (!worker_alive(control, deadline, checks, error)) {
-            return false;
-          }
-          continue;
-        }
-        if (count > sent) {
-          error = "ack received for an unsent chunk";
-          return false;
-        }
-        if (count != acked + 1) {
-          error = "ack gap";
-          return false;
-        }
-        acked = count;
-        if (measured) {
-          result.acked = acked;
-        }
-        /* Match the Rust worker: any validated chunk renews the deadline,
-         * whether the poll was blocking or non-blocking. */
-        deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
-        if (!blocking) {
-          continue;
-        }
-        return true;
-      }
-      if (!blocking) {
-        return true;
-      }
-      if (!worker_alive(control, deadline, checks, error)) {
-        return false;
-      }
-      spin_pause();
-    }
-  };
-
-  while (sent < geo.chunk_count) {
-    while (sent - acked >= window) {
-      if (!poll_acks(true)) {
-        return false;
-      }
+  producer_state state{channel,   control,  config, geo,
+                       stream_id, measured, result, error};
+  while (state.sent < geo.chunk_count) {
+    if (!wait_for_window(state)) {
+      return false;
     }
 
     /* Matched with the Rust adapter: sampled liveness outside the measured
      * send interval, once per chunk attempt. */
-    if (!worker_alive(control, deadline, checks, error)) {
+    if (!worker_alive(control, state.deadline, state.checks, error)) {
       return false;
     }
 
-    const std::uint64_t payload_len =
-        chunk_payload({geo.total_bytes, geo.chunk_bytes}, sent);
-    frame_header header;
-    header.stream_id = stream_id;
-    header.total_bytes = geo.total_bytes;
-    header.offset = sent * geo.chunk_bytes;
-    header.payload_bytes = static_cast<std::uint32_t>(payload_len);
-    header.chunk_index = static_cast<std::uint32_t>(sent);
-    header.chunk_count = static_cast<std::uint32_t>(geo.chunk_count);
-    header.kind = geo.kind;
-    header.flags =
-        sent + 1 == geo.chunk_count ? static_cast<std::uint16_t>(kFlagLast) : 0;
-    header.checksum = 0;
-    fill_context.begin(header, sent);
-
-    const std::uint64_t send_started = now_ns();
-    const int status = channel.send(header, payload_len, fill, deadline, error);
-    const std::uint64_t send_elapsed = now_ns() - send_started;
-    if (status < 0) {
-      return false;
-    }
-    if (!fill_context.ok) {
-      error = "payload fill rejected the chunk geometry";
-      return false;
-    }
-    if (status == 0) {
-      /* No slot: the callback was not called, so no state was committed. */
-      if (!worker_alive(control, deadline, checks, error)) {
-        return false;
-      }
-      if (!poll_acks(false)) {
-        return false;
-      }
-      spin_pause();
-      continue;
-    }
-    if (measured) {
-      result.fill_ns.add(fill_context.fill_ns);
-      result.hash_ns.add(fill_context.hash_ns);
-      const std::uint64_t overhead =
-          fill_context.fill_ns + fill_context.hash_ns;
-      result.send_ns.add(send_elapsed > overhead ? send_elapsed - overhead : 0);
-    }
-    ++sent;
-    if (measured) {
-      result.sent = sent;
-    }
-    if (!poll_acks(false)) {
+    const send_step step = send_chunk(state);
+    if (step == send_step::failed) {
       return false;
     }
   }
 
   /* Keep the endpoint alive and drain every credit return. */
-  while (acked < geo.chunk_count) {
-    if (!poll_acks(true)) {
-      return false;
-    }
+  if (!drain_acks(state)) {
+    return false;
   }
   if (measured) {
-    result.acked = acked;
+    result.acked = state.acked;
   }
+  return true;
+}
+
+struct consumer_state {
+  transport &channel;
+  control_region &control;
+  const worker_config &config;
+  const geometry &geo;
+  std::uint64_t stream_id;
+  bool measured;
+  worker_result &result;
+  std::string &error;
+  std::uint64_t received = 0;
+  std::uint64_t hash = kHashOffset;
+  std::uint64_t touch = 0;
+  std::uint64_t checks = 0;
+  std::uint64_t deadline = 0;
+
+  consumer_state(transport &channel, control_region &control,
+                 const worker_config &config, const geometry &geo,
+                 std::uint64_t stream_id, bool measured, worker_result &result,
+                 std::string &error)
+      : channel(channel), control(control), config(config), geo(geo),
+        stream_id(stream_id), measured(measured), result(result), error(error) {
+    deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
+  }
+};
+
+struct received_chunk {
+  chunk_view view;
+  std::uint64_t index = 0;
+  std::uint64_t received_at = 0;
+  std::uint64_t elapsed = 0;
+};
+
+enum class receive_step : std::uint8_t { retry, received, failed };
+
+inline auto receive_chunk(consumer_state &state,
+                          received_chunk &chunk) -> receive_step {
+  chunk.index = state.received;
+  const std::uint64_t receive_started = now_ns();
+  const int status =
+      state.channel.receive(chunk.view, state.deadline, state.error);
+  chunk.elapsed = now_ns() - receive_started;
+  if (status < 0) {
+    return receive_step::failed;
+  }
+  if (status == 0) {
+    if (!worker_alive(state.control, state.deadline, state.checks,
+                      state.error)) {
+      return receive_step::failed;
+    }
+    spin_pause();
+    return receive_step::retry;
+  }
+  chunk.received_at = now_ns();
+  return receive_step::received;
+}
+
+inline auto validate_chunk(consumer_state &state, const chunk_view &view,
+                           std::uint64_t received,
+                           frame_header &header) -> bool {
+  if (view.size < kHeaderBytes) {
+    state.error = "short framed chunk";
+    return false;
+  }
+  if (!decode_header(view.data, header) ||
+      view.size != kHeaderBytes + header.payload_bytes ||
+      !validate_header(header, state.geo, state.stream_id) ||
+      header.chunk_index != received) {
+    state.error = "invalid chunk header or frame size";
+    return false;
+  }
+  if (state.config.track == "transport" && header.checksum != 0) {
+    state.error = "transport chunk carries a nonzero checksum";
+    return false;
+  }
+  return true;
+}
+
+struct payload_measurement {
+  bool valid = true;
+  std::uint64_t hash_elapsed = 0;
+  std::uint64_t payload_check_elapsed = 0;
+};
+
+inline auto measure_payload(consumer_state &state, const chunk_view &view,
+                            const frame_header &header) -> payload_measurement {
+  payload_measurement measurement;
+  if (state.config.track == "object") {
+    const std::uint64_t hash_started = now_ns();
+    state.hash =
+        hash_update(state.hash, view.data + kHeaderBytes, header.payload_bytes);
+    measurement.hash_elapsed = now_ns() - hash_started;
+    if (state.hash != header.checksum) {
+      state.error = "cumulative checksum mismatch";
+      measurement.valid = false;
+      return measurement;
+    }
+    const std::uint64_t check_started = now_ns();
+    measurement.valid =
+        check_payload(state.geo.kind, {state.stream_id, header.offset},
+                      view.data + kHeaderBytes, header.payload_bytes);
+    measurement.payload_check_elapsed = now_ns() - check_started;
+    return measurement;
+  }
+  const std::uint64_t check_started = now_ns();
+  state.touch ^= touch_payload(view.data + kHeaderBytes, header.payload_bytes);
+  measurement.payload_check_elapsed = now_ns() - check_started;
+  return measurement;
+}
+
+inline void record_latency(consumer_state &state, const received_chunk &chunk,
+                           std::uint64_t validate_finished) {
+  const std::uint64_t published =
+      control_load(state.control.published_slot(chunk.index), __ATOMIC_ACQUIRE);
+  if (published != 0 && chunk.received_at >= published) {
+    if (state.measured) {
+      state.result.latency_ns.add(chunk.received_at - published);
+      if (validate_finished >= published) {
+        state.result.validated_latency_ns.add(validate_finished - published);
+      }
+    }
+    return;
+  }
+  if (state.measured) {
+    ++state.result.missing_timestamps;
+  }
+}
+
+inline auto release_chunk(consumer_state &state,
+                          received_chunk &chunk) -> bool {
+  if (state.channel.release(chunk.view, state.error) < 0) {
+    return false;
+  }
+  if (state.measured && chunk.index + 1 == state.geo.chunk_count) {
+    /* Object completion is the final validation and release, before the
+     * credit return. Ack drain is measured separately. */
+    state.result.done_ns = now_ns();
+  }
+  return true;
+}
+
+inline auto acknowledge_chunk(consumer_state &state,
+                              const received_chunk &chunk) -> bool {
+  for (;;) {
+    const int ack_rc =
+        state.channel.send_ack({chunk.index + 1, state.deadline}, state.error);
+    if (ack_rc < 0) {
+      return false;
+    }
+    if (ack_rc == 1) {
+      return true;
+    }
+    if (!worker_alive(state.control, state.deadline, state.checks,
+                      state.error)) {
+      return false;
+    }
+    spin_pause();
+  }
+}
+
+inline void account_chunk(consumer_state &state, const received_chunk &chunk,
+                          const payload_measurement &measurement,
+                          std::uint64_t validate_elapsed) {
+  if (!state.measured) {
+    return;
+  }
+  state.result.receive_ns.add(chunk.elapsed);
+  state.result.hash_ns.add(measurement.hash_elapsed);
+  state.result.validate_ns.add(validate_elapsed);
+  state.result.payload_check_ns.add(measurement.payload_check_elapsed);
+}
+
+inline auto finish_chunk(consumer_state &state, received_chunk &chunk) -> bool {
+  frame_header header{};
+  if (!validate_chunk(state, chunk.view, chunk.index, header)) {
+    return false;
+  }
+
+  const std::uint64_t validate_started = now_ns();
+  const payload_measurement measurement =
+      measure_payload(state, chunk.view, header);
+  const std::uint64_t validate_finished = now_ns();
+  const std::uint64_t validate_elapsed = validate_finished - validate_started;
+  if (!measurement.valid) {
+    return false;
+  }
+
+  record_latency(state, chunk, validate_finished);
+  if (!release_chunk(state, chunk)) {
+    return false;
+  }
+  if (!acknowledge_chunk(state, chunk)) {
+    return false;
+  }
+  account_chunk(state, chunk, measurement, validate_elapsed);
+  ++state.received;
+  if (state.measured) {
+    state.result.received = state.received;
+    state.result.payload_bytes += header.payload_bytes;
+    state.result.touch ^= state.touch;
+  }
+  state.deadline = now_ns() + state.config.deadline_ms * UINT64_C(1000000);
   return true;
 }
 
@@ -287,125 +560,22 @@ inline auto run_consumer_stream(transport &channel, control_region &control,
                                 const geometry &geo, std::uint64_t stream_id,
                                 bool measured, worker_result &result,
                                 std::string &error) -> bool {
-  std::uint64_t received = 0;
-  std::uint64_t hash = kHashOffset;
-  std::uint64_t touch = 0;
-  std::uint64_t checks = 0;
-  std::uint64_t deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
-
-  while (received < geo.chunk_count) {
-    chunk_view view;
-    const std::uint64_t receive_started = now_ns();
-    const int status = channel.receive(view, deadline, error);
-    const std::uint64_t receive_elapsed = now_ns() - receive_started;
-    if (status < 0) {
+  consumer_state state{channel,   control,  config, geo,
+                       stream_id, measured, result, error};
+  while (state.received < geo.chunk_count) {
+    received_chunk chunk;
+    const receive_step step = receive_chunk(state, chunk);
+    if (step == receive_step::failed) {
       return false;
     }
-    if (status == 0) {
-      if (!worker_alive(control, deadline, checks, error)) {
-        return false;
-      }
-      spin_pause();
+    if (step == receive_step::retry) {
       continue;
     }
-    const std::uint64_t received_at = now_ns();
-    if (view.size < kHeaderBytes) {
-      error = "short framed chunk";
+    if (!finish_chunk(state, chunk)) {
       return false;
     }
-    frame_header header;
-    if (!decode_header(view.data, header) ||
-        view.size != kHeaderBytes + header.payload_bytes ||
-        !validate_header(header, geo, stream_id) ||
-        header.chunk_index != received) {
-      error = "invalid chunk header or frame size";
-      return false;
-    }
-    if (config.track == "transport" && header.checksum != 0) {
-      error = "transport chunk carries a nonzero checksum";
-      return false;
-    }
-
-    const std::uint64_t validate_started = now_ns();
-    std::uint64_t hash_elapsed = 0;
-    std::uint64_t payload_check_elapsed = 0;
-    bool valid = true;
-    if (config.track == "object") {
-      const std::uint64_t hash_started = now_ns();
-      hash = hash_update(hash, view.data + kHeaderBytes, header.payload_bytes);
-      hash_elapsed = now_ns() - hash_started;
-      if (hash != header.checksum) {
-        error = "cumulative checksum mismatch";
-        return false;
-      }
-      const std::uint64_t check_started = now_ns();
-      valid = check_payload(geo.kind, {stream_id, header.offset},
-                            view.data + kHeaderBytes, header.payload_bytes);
-      payload_check_elapsed = now_ns() - check_started;
-    } else {
-      const std::uint64_t check_started = now_ns();
-      touch ^= touch_payload(view.data + kHeaderBytes, header.payload_bytes);
-      payload_check_elapsed = now_ns() - check_started;
-    }
-    const std::uint64_t validate_finished = now_ns();
-    const std::uint64_t validate_elapsed = validate_finished - validate_started;
-    if (!valid) {
-      error = "payload validation failed";
-      return false;
-    }
-
-    const std::uint64_t published =
-        control_load(control.published_slot(received), __ATOMIC_ACQUIRE);
-    if (published != 0 && received_at >= published) {
-      if (measured) {
-        result.latency_ns.add(received_at - published);
-        if (validate_finished >= published) {
-          result.validated_latency_ns.add(validate_finished - published);
-        }
-      }
-    } else if (measured) {
-      ++result.missing_timestamps;
-    }
-
-    if (channel.release(view, error) < 0) {
-      return false;
-    }
-    if (measured && received + 1 == geo.chunk_count) {
-      /* Object completion is the final validation and release, before the
-       * credit return. Ack drain is measured separately. */
-      result.done_ns = now_ns();
-    }
-
-    /* One cumulative ack per validated and released chunk. */
-    for (;;) {
-      const int ack_rc = channel.send_ack({received + 1, deadline}, error);
-      if (ack_rc < 0) {
-        return false;
-      }
-      if (ack_rc == 1) {
-        break;
-      }
-      if (!worker_alive(control, deadline, checks, error)) {
-        return false;
-      }
-      spin_pause();
-    }
-
-    if (measured) {
-      result.receive_ns.add(receive_elapsed);
-      result.hash_ns.add(hash_elapsed);
-      result.validate_ns.add(validate_elapsed);
-      result.payload_check_ns.add(payload_check_elapsed);
-    }
-    ++received;
-    if (measured) {
-      result.received = received;
-      result.payload_bytes += header.payload_bytes;
-      result.touch ^= touch;
-    }
-    deadline = now_ns() + config.deadline_ms * UINT64_C(1000000);
   }
-  control_store(control.word(kCtlTouchSink), touch, __ATOMIC_RELAXED);
+  control_store(control.word(kCtlTouchSink), state.touch, __ATOMIC_RELAXED);
   return true;
 }
 

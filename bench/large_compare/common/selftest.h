@@ -742,158 +742,155 @@ inline auto nats_info_selftest(std::string &error) -> bool {
                 "a quoted key was mistaken for max_payload", error);
 }
 
-inline auto redis_reply_selftest(std::string &error) -> bool {
-  {
-    test_socket_pair pair;
-    if (!pair.open(error)) {
-      return false;
-    }
-    socket_reader reader(pair.fds[0]);
-    std::string body;
-    for (std::size_t i = 0; i < 64; ++i) {
-      body.push_back(static_cast<char>(i));
-    }
-    const std::string header = "*2\r\n$3\r\nkey\r\n$64\r\n";
-    if (!write_text(pair.fds[1], header + body.substr(0, 17), error) ||
-        !write_text(pair.fds[1], body.substr(17) + "\r\n", error)) {
-      return false;
-    }
-    std::array<std::uint8_t, 128> frame{};
-    std::int64_t length = 0;
-    std::string local;
-    const int result = redis_detail::read_brpop_reply(
-        reader, frame.data(), frame.size(), now_ns() + UINT64_C(2000000000),
-        length, local);
-    if (!expect(result == 1, "split Redis BRPOP reply did not parse", error) ||
-        !expect(length == 64, "Redis BRPOP length mismatch", error) ||
-        !expect(std::memcmp(frame.data(), body.data(), body.size()) == 0,
-                "Redis BRPOP body mismatch", error)) {
-      return false;
-    }
+inline auto redis_split_reply_selftest(std::string &error) -> bool {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
   }
-  {
-    test_socket_pair pair;
-    if (!pair.open(error)) {
-      return false;
-    }
-    socket_reader reader(pair.fds[0]);
-    if (!write_text(pair.fds[1], "*-1\r\n", error)) {
-      return false;
-    }
-    std::array<std::uint8_t, 16> frame{};
-    std::int64_t length = 0;
-    std::string local;
-    if (!expect(redis_detail::read_brpop_reply(
+  socket_reader reader(pair.fds[0]);
+  std::string body;
+  for (std::size_t index = 0; index < 64; ++index) {
+    body.push_back(static_cast<char>(index));
+  }
+  const std::string header = "*2\r\n$3\r\nkey\r\n$64\r\n";
+  if (!write_text(pair.fds[1], header + body.substr(0, 17), error) ||
+      !write_text(pair.fds[1], body.substr(17) + "\r\n", error)) {
+    return false;
+  }
+  std::array<std::uint8_t, 128> frame{};
+  std::int64_t length = 0;
+  std::string local;
+  const int result = redis_detail::read_brpop_reply(
+      reader, frame.data(), frame.size(), now_ns() + UINT64_C(2000000000),
+      length, local);
+  return expect(result == 1, "split Redis BRPOP reply did not parse", error) &&
+         expect(length == 64, "Redis BRPOP length mismatch", error) &&
+         expect(std::memcmp(frame.data(), body.data(), body.size()) == 0,
+                "Redis BRPOP body mismatch", error);
+}
+
+inline auto redis_nil_reply_selftest(std::string &error) -> bool {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
+  }
+  socket_reader reader(pair.fds[0]);
+  if (!write_text(pair.fds[1], "*-1\r\n", error)) {
+    return false;
+  }
+  std::array<std::uint8_t, 16> frame{};
+  std::int64_t length = 0;
+  std::string local;
+  return expect(redis_detail::read_brpop_reply(
                     reader, frame.data(), frame.size(),
                     now_ns() + UINT64_C(2000000000), length, local) == 0,
-                "Redis nil BRPOP reply was not reported as empty", error)) {
-      return false;
-    }
+                "Redis nil BRPOP reply was not reported as empty", error);
+}
+
+inline auto redis_partial_reply_selftest(std::string &error) -> bool {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
   }
-  {
-    test_socket_pair pair;
-    if (!pair.open(error)) {
-      return false;
-    }
-    socket_reader reader(pair.fds[0]);
-    if (!write_text(pair.fds[1], "*2\r\n", error)) {
-      return false;
-    }
-    std::array<std::uint8_t, 16> frame{};
-    std::int64_t length = 0;
-    std::string local;
-    const int timed_out = redis_detail::read_brpop_reply(
-        reader, frame.data(), frame.size(), now_ns() + UINT64_C(20000000),
-        length, local);
-    if (!expect(timed_out == -2,
-                "partial Redis reply was not distinguished from nil", error)) {
-      return false;
-    }
+  socket_reader reader(pair.fds[0]);
+  if (!write_text(pair.fds[1], "*2\r\n", error)) {
+    return false;
   }
-  {
-    test_socket_pair pair;
-    if (!pair.open(error)) {
-      return false;
-    }
-    socket_reader reader(pair.fds[0]);
-    std::array<std::uint8_t, 8> payload{};
-    put_u64(payload.data(), UINT64_C(0x1122334455667788));
-    if (!write_text(pair.fds[1], "$8\r\n", error) ||
-        !write_text(pair.fds[1],
-                    std::string(reinterpret_cast<char *>(payload.data()), 8) +
-                        "\r\n",
-                    error)) {
-      return false;
-    }
-    std::array<std::uint8_t, 8> out{};
-    std::string local;
-    if (!expect(redis_detail::read_ack_reply(reader, out.data(),
+  std::array<std::uint8_t, 16> frame{};
+  std::int64_t length = 0;
+  std::string local;
+  const int timed_out = redis_detail::read_brpop_reply(
+      reader, frame.data(), frame.size(), now_ns() + UINT64_C(20000000), length,
+      local);
+  return expect(timed_out == -2,
+                "partial Redis reply was not distinguished from nil", error);
+}
+
+inline auto redis_ack_reply_selftest(std::string &error) -> bool {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
+  }
+  socket_reader reader(pair.fds[0]);
+  std::array<std::uint8_t, 8> payload{};
+  put_u64(payload.data(), UINT64_C(0x1122334455667788));
+  if (!write_text(pair.fds[1], "$8\r\n", error) ||
+      !write_text(pair.fds[1],
+                  std::string(reinterpret_cast<char *>(payload.data()), 8) +
+                      "\r\n",
+                  error)) {
+    return false;
+  }
+  std::array<std::uint8_t, 8> out{};
+  std::string local;
+  return expect(redis_detail::read_ack_reply(reader, out.data(),
                                              now_ns() + UINT64_C(2000000000),
                                              local) == 1,
-                "Redis ack reply did not parse", error) ||
-        !expect(get_u64(out.data()) == UINT64_C(0x1122334455667788),
-                "Redis ack value mismatch", error)) {
-      return false;
-    }
+                "Redis ack reply did not parse", error) &&
+         expect(get_u64(out.data()) == UINT64_C(0x1122334455667788),
+                "Redis ack value mismatch", error);
+}
+
+inline auto redis_nil_ack_selftest(std::string &error) -> bool {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
   }
-  {
-    test_socket_pair pair;
-    if (!pair.open(error)) {
-      return false;
-    }
-    socket_reader reader(pair.fds[0]);
-    if (!write_text(pair.fds[1], "$-1\r\n", error)) {
-      return false;
-    }
-    std::array<std::uint8_t, 8> out{};
-    std::string local;
-    if (!expect(redis_detail::read_ack_reply(reader, out.data(),
+  socket_reader reader(pair.fds[0]);
+  if (!write_text(pair.fds[1], "$-1\r\n", error)) {
+    return false;
+  }
+  std::array<std::uint8_t, 8> out{};
+  std::string local;
+  return expect(redis_detail::read_ack_reply(reader, out.data(),
                                              now_ns() + UINT64_C(2000000000),
                                              local) == 0,
-                "Redis nil ack reply was not reported as empty", error)) {
-      return false;
-    }
+                "Redis nil ack reply was not reported as empty", error);
+}
+
+inline auto redis_error_reply_selftest(std::string &error) -> bool {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
   }
-  {
-    test_socket_pair pair;
-    if (!pair.open(error)) {
-      return false;
-    }
-    socket_reader reader(pair.fds[0]);
-    if (!write_text(pair.fds[1], "-ERR boom\r\n", error)) {
-      return false;
-    }
-    std::array<std::uint8_t, 8> out{};
-    std::string local;
-    if (!expect(redis_detail::read_ack_reply(reader, out.data(),
+  socket_reader reader(pair.fds[0]);
+  if (!write_text(pair.fds[1], "-ERR boom\r\n", error)) {
+    return false;
+  }
+  std::array<std::uint8_t, 8> out{};
+  std::string local;
+  return expect(redis_detail::read_ack_reply(reader, out.data(),
                                              now_ns() + UINT64_C(2000000000),
                                              local) == -1,
-                "Redis error reply was accepted", error) ||
-        !expect(local.find("ERR boom") != std::string::npos,
-                "Redis error text was lost", error)) {
-      return false;
-    }
+                "Redis error reply was accepted", error) &&
+         expect(local.find("ERR boom") != std::string::npos,
+                "Redis error text was lost", error);
+}
+
+inline auto redis_malformed_reply_selftest(std::string &error) -> bool {
+  test_socket_pair pair;
+  if (!pair.open(error)) {
+    return false;
   }
-  {
-    test_socket_pair pair;
-    if (!pair.open(error)) {
-      return false;
-    }
-    socket_reader reader(pair.fds[0]);
-    if (!write_text(pair.fds[1], "*3\r\n", error)) {
-      return false;
-    }
-    std::array<std::uint8_t, 16> frame{};
-    std::int64_t length = 0;
-    std::string local;
-    if (!expect(redis_detail::read_brpop_reply(
+  socket_reader reader(pair.fds[0]);
+  if (!write_text(pair.fds[1], "*3\r\n", error)) {
+    return false;
+  }
+  std::array<std::uint8_t, 16> frame{};
+  std::int64_t length = 0;
+  std::string local;
+  return expect(redis_detail::read_brpop_reply(
                     reader, frame.data(), frame.size(),
                     now_ns() + UINT64_C(2000000000), length, local) == -1,
-                "malformed Redis array was accepted", error)) {
-      return false;
-    }
-  }
-  return true;
+                "malformed Redis array was accepted", error);
+}
+
+inline auto redis_reply_selftest(std::string &error) -> bool {
+  return redis_split_reply_selftest(error) && redis_nil_reply_selftest(error) &&
+         redis_partial_reply_selftest(error) &&
+         redis_ack_reply_selftest(error) && redis_nil_ack_selftest(error) &&
+         redis_error_reply_selftest(error) &&
+         redis_malformed_reply_selftest(error);
 }
 
 inline auto socket_selftest(std::string &error) -> bool {
