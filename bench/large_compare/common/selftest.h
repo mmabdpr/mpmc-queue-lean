@@ -22,9 +22,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-namespace large_compare {
-
-namespace selftest_detail {
+namespace large_compare::selftest_detail {
 
 inline bool expect(bool condition, const char *what, std::string &error) {
   if (condition) {
@@ -979,8 +977,6 @@ inline bool run_selftest(std::string &error) {
   return redis_reply_selftest(error);
 }
 
-} // namespace selftest_detail
-
-} // namespace large_compare
+} // namespace large_compare::selftest_detail
 
 #endif /* LARGE_COMPARE_COMMON_SELFTEST_H */

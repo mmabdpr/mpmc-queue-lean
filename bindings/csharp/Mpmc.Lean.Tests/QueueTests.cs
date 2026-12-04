@@ -5,8 +5,10 @@ using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies the managed queue FIFO, capacity, concurrency, and disposal contract.</summary>
 public sealed class QueueTests
 {
+    /// <summary>Verifies invalid capacities are rejected.</summary>
     [TestCase(0)]
     [TestCase(1)]
     [TestCase(3)]
@@ -16,6 +18,7 @@ public sealed class QueueTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MpmcQueue(capacity));
     }
 
+    /// <summary>Verifies FIFO ordering and edge values.</summary>
     [Test]
     public void FifoAndEdgeValues()
     {
@@ -33,6 +36,7 @@ public sealed class QueueTests
         Assert.AreEqual(0UL, empty);
     }
 
+    /// <summary>Verifies a full queue rejects new entries and capacity stays fixed.</summary>
     [Test]
     public void FullQueueRejectsAndCapacityIsFixed()
     {
@@ -47,6 +51,7 @@ public sealed class QueueTests
         Assert.AreEqual(2UL, value);
     }
 
+    /// <summary>Verifies concurrent pushes and pops deliver exactly once.</summary>
     [Test]
     public async Task ConcurrentExactlyOnce()
     {
@@ -107,6 +112,7 @@ public sealed class QueueTests
         Assert.False(queue.TryPop(out _));
     }
 
+    /// <summary>Verifies disposal is idempotent and later operations are rejected.</summary>
     [Test]
     public void DisposeIsIdempotentAndRejectsOperations()
     {

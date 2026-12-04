@@ -41,8 +41,9 @@
  * C++ users get mpmc::queue from this header.
  */
 
-// NOLINTNEXTLINE(misc-include-cleaner): required by the C11 profile; the C++ profile does not need this include
+#ifndef __cplusplus
 #include <stdbool.h>
+#endif
 #include <stddef.h>
 #include <stdint.h>
 

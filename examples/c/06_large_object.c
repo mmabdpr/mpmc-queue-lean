@@ -89,9 +89,12 @@ set_error(run *r, const char *format, ...) {
   }
   va_list args;
   va_start(args, format);
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-  (void)vsnprintf(r->error, sizeof(r->error), format, args);
+  int written = vsnprintf(r->error, sizeof(r->error), format, args);
   va_end(args);
+  if (written < 0 || (size_t)written >= sizeof(r->error)) {
+    static const char truncated[] = "error text truncated";
+    memcpy(r->error, truncated, sizeof(truncated));
+  }
 }
 
 static void put_u32(uint8_t *p, uint32_t value) {
@@ -138,7 +141,6 @@ static uint64_t hash_byte(uint64_t hash, const uint8_t *data, size_t len) {
  * documents. See examples/large_object/README.md for the byte layout.
  */
 static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(out, 0, DOC_BYTES);
   const uint64_t string_len = 32 + record % 193;
   const uint64_t map_count = 8 + record % 25;
@@ -200,7 +202,6 @@ static void document_fill_range(document_range range, uint8_t *out) {
     size_t take = range.length - done < DOC_BYTES - within ? range.length - done
                                                            : DOC_BYTES - within;
     document_fill(range.stream_id, record, scratch);
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memcpy(out + done, scratch + within, take);
     done += take;
   }
@@ -281,9 +282,7 @@ static int document_conformance(void) {
                            .offset = 4096 + 1000,
                            .length = sizeof(range)},
           range)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr,
-                  "document range or chunked-hash conformance failed\n");
+    (void)fputs("document range or chunked-hash conformance failed\n", stderr);
     return 0;
   }
   range[0] ^= 1U;
@@ -292,13 +291,12 @@ static int document_conformance(void) {
                            .offset = 4096 + 1000,
                            .length = sizeof(range)},
           range)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "document corruption was accepted\n");
+    (void)fputs("document corruption was accepted\n", stderr);
     return 0;
   }
   if (wire != UINT64_C(0x34f3b4e52e57f20b) ||
       byte != UINT64_C(0x238fb2d77ea8c547)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "document conformance failed: wire=%016" PRIx64
                   " byte=%016" PRIx64 "\n",
@@ -309,7 +307,6 @@ static int document_conformance(void) {
 }
 
 static void write_header(uint8_t *p, const run *r, header_fields fields) {
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(p, 0, HEADER_BYTES);
   put_u64(p + 0, MAGIC);
   put_u32(p + 8, VERSION);
@@ -434,7 +431,6 @@ static void *consumer_main(void *argument) {
       return NULL;
     }
     mpmc_shm_message message;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&message, 0, sizeof(message));
     mpmc_shm_status status = mpmc_shm_try_recv(r->channel, &message);
     if (status == MPMC_SHM_EMPTY) {
@@ -498,7 +494,6 @@ static int producer(run *r) {
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&ticket, 0, sizeof(ticket));
     for (;;) {
       if (atomic_load(&r->failed)) {
@@ -593,17 +588,15 @@ static const char *kind_name(unsigned kind) {
 }
 
 static void usage(FILE *out) {
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-  (void)fprintf(out,
-                "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
-                "[--kind array|records|document]\n"
-                "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
-                "  suffixes: K, M, G (powers of 1024)\n");
+  (void)fputs("usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
+              "[--kind array|records|document]\n"
+              "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
+              "  suffixes: K, M, G (powers of 1024)\n",
+              out);
 }
 
 int main(int argc, char **argv) {
   run r;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&r, 0, sizeof(r));
   if (!document_conformance()) {
     return 1;
@@ -616,27 +609,23 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--bytes") == 0 && i + 1 < argc) {
       if (!parse_size(argv[++i], &r.total)) {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-        (void)fprintf(stderr, "invalid --bytes\n");
+        (void)fputs("invalid --bytes\n", stderr);
         return 2;
       }
     } else if (strcmp(argv[i], "--chunk") == 0 && i + 1 < argc) {
       if (!parse_size(argv[++i], &r.chunk)) {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-        (void)fprintf(stderr, "invalid --chunk\n");
+        (void)fputs("invalid --chunk\n", stderr);
         return 2;
       }
     } else if (strcmp(argv[i], "--slots") == 0 && i + 1 < argc) {
       char *end = NULL;
       if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-        (void)fprintf(stderr, "invalid --slots\n");
+        (void)fputs("invalid --slots\n", stderr);
         return 2;
       }
       slots = strtoull(argv[++i], &end, 10);
       if (end == argv[i] || *end != '\0') {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-        (void)fprintf(stderr, "invalid --slots\n");
+        (void)fputs("invalid --slots\n", stderr);
         return 2;
       }
     } else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) {
@@ -647,8 +636,7 @@ int main(int argc, char **argv) {
       } else if (strcmp(argv[i], "document") == 0) {
         r.kind = KIND_DOCUMENT;
       } else {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-        (void)fprintf(stderr, "invalid --kind\n");
+        (void)fputs("invalid --kind\n", stderr);
         return 2;
       }
     } else if (strcmp(argv[i], "--help") == 0) {
@@ -665,21 +653,18 @@ int main(int argc, char **argv) {
   if ((width > 1 && (r.total % width != 0 || r.chunk % width != 0)) ||
       r.chunk == 0 || r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
       slots < 2 || slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "invalid geometry or object width\n");
+    (void)fputs("invalid geometry or object width\n", stderr);
     return 2;
   }
   r.chunk_count = r.total / r.chunk + (r.total % r.chunk != 0);
   if (r.chunk_count == 0 || r.chunk_count > UINT32_MAX) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "object needs too many chunks\n");
+    (void)fputs("object needs too many chunks\n", stderr);
     return 2;
   }
   uint64_t slot_size = r.chunk + HEADER_BYTES;
   if (slot_size > MPMC_SHM_MAX_SLOT_SIZE ||
       slots > MPMC_SHM_MAX_BYTES / slot_size) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "channel geometry exceeds the mapping limit\n");
+    (void)fputs("channel geometry exceeds the mapping limit\n", stderr);
     return 2;
   }
 
@@ -689,21 +674,24 @@ int main(int argc, char **argv) {
   r.stream_id = ((uint64_t)(uint32_t)getpid() << 32U) ^ (uint64_t)now.tv_sec ^
                 ((uint64_t)now.tv_nsec << 17U);
   char name[MPMC_SHM_NAME_MAX + 1];
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-  (void)snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64, (long)getpid(),
-                 r.stream_id);
+  int name_written = snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64,
+                              (long)getpid(), r.stream_id);
+  if (name_written < 0 || (size_t)name_written >= sizeof(name)) {
+    (void)fputs("06_large_object: channel name too long\n", stderr);
+    return 1;
+  }
   mpmc_shm_config config = {
       .size = sizeof(config),
       .peers = MPMC_SHM_PEERS_SAME_UID,
       .slots = slots,
       .slot_size = slot_size,
   };
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
   (void)fprintf(stderr, "06_large_object: channel=%s\n", name);
   mpmc_shm_status status = MPMC_SHM_INVALID;
   r.channel = mpmc_shm_connect(name, &config, &status);
   if (r.channel == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "connect failed: %s\n", mpmc_shm_strerror(status));
     return 1;
   }
@@ -711,8 +699,7 @@ int main(int argc, char **argv) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   pthread_t consumer;
   if (pthread_create(&consumer, NULL, consumer_main, &r) != 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "could not create consumer thread\n");
+    (void)fputs("could not create consumer thread\n", stderr);
     mpmc_shm_close(r.channel);
     (void)mpmc_shm_remove(name, NULL);
     return 1;
@@ -720,7 +707,7 @@ int main(int argc, char **argv) {
   int failed = producer(&r);
   pthread_join(consumer, NULL);
   if (failed || atomic_load(&r.failed)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "06_large_object failed: %s\n",
                   r.error[0] != '\0' ? r.error : "producer failed");
     mpmc_shm_close(r.channel);
@@ -735,7 +722,7 @@ int main(int argc, char **argv) {
   mpmc_shm_close(r.channel);
   status = mpmc_shm_remove(name, NULL);
   if (status != MPMC_SHM_OK && status != MPMC_SHM_NOT_FOUND) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "warning: remove %s returned %s\n", name,
                   mpmc_shm_strerror(status));
   }

@@ -862,9 +862,12 @@ private:
   disposition_borrow(const std::byte *data, std::size_t size) noexcept
       : data_(data), size_(size) {}
 
-  /* Non-trivial destruction blocks std::bit_cast of the façade.  The terminal
-   * is its only owner. */
-  ~disposition_borrow() {}
+  /* The user-provided destructor keeps the façade non-trivially copyable so
+   * std::bit_cast stays rejected; the terminal is its only owner. */
+  ~disposition_borrow() noexcept {
+    static_assert(!std::is_trivially_copyable_v<disposition_borrow>,
+                  "the disposition façade must stay non-trivially copyable");
+  }
 
   const std::byte *data_ = nullptr;
   std::size_t size_ = 0;

@@ -7,8 +7,10 @@ using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies that callback spans point into the native shared-memory mapping.</summary>
 public sealed class ZeroCopyAddressTests
 {
+    /// <summary>Verifies callback spans point into the native mapping.</summary>
     [Test]
     public void CallbackSpansPointIntoTheNativeMapping()
     {

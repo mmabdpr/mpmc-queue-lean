@@ -135,7 +135,7 @@ def banner : String :=
     that trip style checks, and its kernel entry points keep the fixed ABI
     parameter order; the algorithm text is not hand-editable. -/
 def kernelSuppressionBegin : String :=
-  "// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters): generated kernel IR\n"
+  "// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters): unavoidable machine-generated exception: the fixed-register IR, anonymous namespace, const-correctness rewrites, and fixed ABI parameter order cannot carry line-local annotations\n"
 
 def kernelSuppressionEnd : String :=
   "// NOLINTEND(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters)\n"

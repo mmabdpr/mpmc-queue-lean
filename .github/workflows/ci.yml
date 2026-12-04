@@ -6,6 +6,7 @@
 # https://opensource.org/license/cpal-1-0.
 # The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 # Abdollahpour. See LICENSE and NOTICE.
+---
 name: CI
 
 on:
@@ -93,7 +94,11 @@ jobs:
             echo "a checked theorem depends on sorryAx" >&2
             exit 1
           fi
-          if ! awk 'NF && !/depends on axioms: \[(propext|Classical\.choice|Quot\.sound)(, (propext|Classical\.choice|Quot\.sound))*\]$/ && !/does not depend on any axioms$/ { bad = 1 } END { exit bad }' "$RUNNER_TEMP/axioms.log"; then
+          allowed='propext|Classical\.choice|Quot\.sound'
+          axiom_re="depends on axioms: \\\\[(${allowed})(, (${allowed}))*\\\\]$"
+          if ! awk -v re="$axiom_re" \
+            'NF && $0 !~ re && !/does not depend on any axioms$/ { bad = 1 } END { exit bad }' \
+            "$RUNNER_TEMP/axioms.log"; then
             cat "$RUNNER_TEMP/axioms.log" >&2
             echo "unexpected axiom dependency" >&2
             exit 1
@@ -645,7 +650,8 @@ jobs:
           redis-server --version
           curl -fsSL -o "$RUNNER_TEMP/nats.tar.gz" \
             https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz
-          echo "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797  $RUNNER_TEMP/nats.tar.gz" | sha256sum -c -
+          echo "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797  $RUNNER_TEMP/nats.tar.gz" \
+            | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/nats"
           tar -xzf "$RUNNER_TEMP/nats.tar.gz" -C "$RUNNER_TEMP/nats" --strip-components=1
           "$RUNNER_TEMP/nats/nats-server" --version
@@ -780,7 +786,9 @@ jobs:
             echo "NATS failed during handshake, not during transfer" >&2
             exit 1
           fi
-          if ! echo "$row" | grep -Eqi 'PUB write failed|socket write failed|terminal|not open|protocol|message body timed out|connection reset|connection closed|socket poll failed|broken pipe|timed out'; then
+          disconnect_pattern='PUB write failed|socket write failed|terminal|not open|protocol|message body timed out|'
+          disconnect_pattern+='connection reset|connection closed|socket poll failed|broken pipe|timed out'
+          if ! echo "$row" | grep -Eqi "$disconnect_pattern"; then
             echo "NATS failure is not a post-start disconnect: $row" >&2
             exit 1
           fi

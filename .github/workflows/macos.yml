@@ -6,6 +6,7 @@
 # https://opensource.org/license/cpal-1-0.
 # The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 # Abdollahpour. See LICENSE and NOTICE.
+---
 name: macOS CI
 
 on:

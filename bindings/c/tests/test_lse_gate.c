@@ -47,8 +47,7 @@ int main(void) {
   }
 
   if (queue != NULL || channel != NULL || status != MPMC_SHM_UNSUPPORTED) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "LSE-unavailable seam did not fail closed\n");
+    (void)fputs("LSE-unavailable seam did not fail closed\n", stderr);
     return 1;
   }
   return 0;

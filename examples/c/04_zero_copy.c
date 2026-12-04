@@ -88,7 +88,6 @@ static void fill_payload(uint8_t *payload, uint64_t sequence) {
 
 static frame_header make_header(frame_identity identity) {
   frame_header header;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&header, 0, sizeof(header));
   header.magic = FRAME_MAGIC;
   header.version = FRAME_VERSION;
@@ -108,7 +107,6 @@ static int make_name(char *out, size_t capacity) {
   }
   const uint64_t nonce =
       (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   int written = snprintf(out, capacity, "mpmc-zerocopy-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
   if (written < 0 || (size_t)written >= capacity ||
@@ -120,7 +118,6 @@ static int make_name(char *out, size_t capacity) {
 
 static mpmc_shm_config make_config(void) {
   mpmc_shm_config config;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&config, 0, sizeof(config));
   config.size = (uint32_t)sizeof(config);
   config.slots = SLOTS;
@@ -134,13 +131,12 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&ticket, 0, sizeof(ticket));
 
   mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: reserve frame %" PRIu64 ": %s\n",
                   sequence, mpmc_shm_strerror(status));
     return -1;
@@ -148,9 +144,8 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   if (buffer == NULL ||
       capacity < (uint64_t)sizeof(frame_header) + FRAME_PAYLOAD) {
     (void)mpmc_shm_cancel(channel, &ticket);
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr,
-                  "04_zero_copy: reserved slot is too small for a frame\n");
+    (void)fputs("04_zero_copy: reserved slot is too small for a frame\n",
+                stderr);
     return -1;
   }
 
@@ -159,13 +154,12 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   fill_payload(payload, sequence);
   frame_header header = make_header((frame_identity){
       .sequence = sequence, .checksum = fnv1a(payload, FRAME_PAYLOAD)});
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(base, &header, sizeof(header));
 
   status = mpmc_shm_publish(channel, &ticket,
                             (uint64_t)sizeof(header) + FRAME_PAYLOAD);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: publish frame %" PRIu64 ": %s\n",
                   sequence, mpmc_shm_strerror(status));
     return -1;
@@ -177,7 +171,7 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
 static int validate_in_place(const mpmc_shm_message *message,
                              uint64_t sequence) {
   if (message->len < (uint64_t)sizeof(frame_header)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "04_zero_copy: frame %" PRIu64
                   " is shorter than its header (%" PRIu64 " bytes)\n",
@@ -186,31 +180,30 @@ static int validate_in_place(const mpmc_shm_message *message,
   }
 
   frame_header header;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(&header, message->data, sizeof(header));
   if (header.magic != FRAME_MAGIC) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: frame %" PRIu64 " has bad magic\n",
                   sequence);
     return -1;
   }
   if (header.version != FRAME_VERSION || header.width != FRAME_WIDTH ||
       header.height != FRAME_HEIGHT) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: frame %" PRIu64 " has bad geometry\n",
                   sequence);
     return -1;
   }
   if (header.payload_len != FRAME_PAYLOAD ||
       message->len != (uint64_t)sizeof(header) + header.payload_len) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "04_zero_copy: frame %" PRIu64 " has inconsistent lengths\n",
                   sequence);
     return -1;
   }
   if (header.sequence != sequence) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "04_zero_copy: expected frame %" PRIu64 ", got %" PRIu64 "\n",
                   sequence, header.sequence);
@@ -219,7 +212,7 @@ static int validate_in_place(const mpmc_shm_message *message,
 
   const uint8_t *payload = message->data + sizeof(header);
   if (fnv1a(payload, FRAME_PAYLOAD) != header.checksum) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "04_zero_copy: frame %" PRIu64 " failed its checksum\n",
                   sequence);
@@ -227,7 +220,7 @@ static int validate_in_place(const mpmc_shm_message *message,
   }
   for (size_t i = 0; i < FRAME_PAYLOAD; i += 29) {
     if (payload[i] != pixel_value(header.sequence, i)) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr,
                     "04_zero_copy: frame %" PRIu64
                     " has a corrupted pixel at %zu\n",
@@ -240,11 +233,10 @@ static int validate_in_place(const mpmc_shm_message *message,
 
 static int consume_in_place(mpmc_shm *channel, uint64_t sequence) {
   mpmc_shm_message message;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: receive frame %" PRIu64 ": %s\n",
                   sequence, mpmc_shm_strerror(status));
     return -1;
@@ -253,7 +245,7 @@ static int consume_in_place(mpmc_shm *channel, uint64_t sequence) {
   int rc = validate_in_place(&message, sequence);
   status = mpmc_shm_release(channel, &message);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: release frame %" PRIu64 ": %s\n",
                   sequence, mpmc_shm_strerror(status));
     return -1;
@@ -270,23 +262,21 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
   uint8_t *payload = outgoing + sizeof(header);
   fill_payload(payload, sequence);
   header.checksum = fnv1a(payload, FRAME_PAYLOAD);
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memcpy(outgoing, &header, sizeof(header));
 
   mpmc_shm_status status = mpmc_shm_send(channel, outgoing, sizeof(outgoing));
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: copy send frame %" PRIu64 ": %s\n",
                   sequence, mpmc_shm_strerror(status));
     return -1;
   }
 
   mpmc_shm_message message;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: copy receive frame %" PRIu64 ": %s\n",
                   sequence, mpmc_shm_strerror(status));
     return -1;
@@ -295,23 +285,22 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
   uint8_t received[sizeof(outgoing)];
   int rc = 0;
   if (message.len != (uint64_t)sizeof(received)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: copy receive length %" PRIu64 "\n",
                   message.len);
     rc = -1;
   } else {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memcpy(received, message.data, sizeof(received));
   }
   status = mpmc_shm_release(channel, &message);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: copy release frame %" PRIu64 ": %s\n",
                   sequence, mpmc_shm_strerror(status));
     return -1;
   }
   if (rc == 0 && memcmp(outgoing, received, sizeof(outgoing)) != 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "04_zero_copy: copy-out frame %" PRIu64
                   " differs from the sent frame\n",
@@ -326,33 +315,30 @@ static int cancel_reservation(mpmc_shm *channel) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&ticket, 0, sizeof(ticket));
 
   mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: cancel-path reserve: %s\n",
                   mpmc_shm_strerror(status));
     return -1;
   }
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(buffer, 0xee, 8); /* a partially written, unusable frame */
   status = mpmc_shm_cancel(channel, &ticket);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: cancel-path cancel: %s\n",
                   mpmc_shm_strerror(status));
     return -1;
   }
 
   mpmc_shm_message message;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_EMPTY) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: cancelled slot was delivered (%s)\n",
                   mpmc_shm_strerror(status));
     if (status == MPMC_SHM_OK) {
@@ -366,9 +352,8 @@ static int cancel_reservation(mpmc_shm *channel) {
 int main(void) {
   char name[128];
   if (make_name(name, sizeof(name)) != 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr,
-                  "04_zero_copy: could not build a unique channel name\n");
+    (void)fputs("04_zero_copy: could not build a unique channel name\n",
+                stderr);
     return 1;
   }
 
@@ -376,7 +361,7 @@ int main(void) {
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &config, &error);
   if (channel == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: connect %s failed: %s\n", name,
                   mpmc_shm_strerror(error));
     (void)mpmc_shm_remove(name, NULL);
@@ -419,11 +404,9 @@ int main(void) {
 
   if (rc == 0) {
     mpmc_shm_message message;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&message, 0, sizeof(message));
     if (mpmc_shm_try_recv(channel, &message) != MPMC_SHM_EMPTY) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr, "04_zero_copy: channel not empty at shutdown\n");
+      (void)fputs("04_zero_copy: channel not empty at shutdown\n", stderr);
       rc = 1;
     }
   }

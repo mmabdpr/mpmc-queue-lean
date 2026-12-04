@@ -27,11 +27,23 @@ static inline void mpmc_test_require_write(int result) {
   }
 }
 
+/* Format a test name or path, but never accept silent truncation.  The macro
+ * keeps the format literal at the call site so -Wformat checks still apply. */
+#define mpmc_test_format(out, cap, ...)                                        \
+  do {                                                                         \
+    size_t mpmc_cap = (cap);                                                   \
+    int mpmc_written = snprintf((out), mpmc_cap, __VA_ARGS__);                 \
+    if (mpmc_written < 0 || (size_t)mpmc_written >= mpmc_cap) {                \
+      mpmc_test_require_write(fputs("FAIL: test format truncated\n", stderr)); \
+      abort();                                                                 \
+    }                                                                          \
+  } while (0)
+
 /* One reporting call site keeps the Annex-K exemption auditable and local. */
 static inline void mpmc_test_fail(const char *file, int line,
                                   const char *condition) {
   mpmc_test_require_write(
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): mpmc_test_require_write checks the return; the destination is stderr; Annex-K fprintf_s is unavailable on Linux and macOS
       fprintf(stderr, "FAIL %s:%d: %s\n", file, line, condition));
 }
 

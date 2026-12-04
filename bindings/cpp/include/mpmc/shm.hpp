@@ -204,8 +204,8 @@ inline bool copy_name(std::string_view name, char *out,
   if (name.empty() || name.size() >= capacity) {
     return false;
   }
-  for (std::size_t i = 0; i < name.size(); ++i) {
-    if (name[i] == '\0') {
+  for (const char character : name) {
+    if (character == '\0') {
       return false;
     }
   }

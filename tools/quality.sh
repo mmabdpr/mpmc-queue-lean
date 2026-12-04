@@ -212,18 +212,29 @@ printf '== licensing\n'
 reuse lint
 
 printf '== python\n'
+python_files=()
+for file in "${tracked_files[@]}"; do
+  case "$file" in
+    *.py)
+      python_files+=("$file")
+      ;;
+  esac
+done
+if ((${#python_files[@]} == 0)); then
+  echo "quality: git ls-files returned no tracked Python files" >&2
+  exit 1
+fi
 python3 tools/check_embedded_python.py
-ruff check tools
-ruff format --check tools
-mypy
+ruff check "${python_files[@]}"
+ruff format --check "${python_files[@]}"
+mypy "${python_files[@]}"
 
 printf '== toml, cmake, and structured config\n'
 taplo fmt --check "${toml_files[@]}"
 taplo lint --no-schema "${toml_files[@]}"
 # Every tracked CMake input and every install template is parsed and checked.
 # cmake/.gersemirc keeps the installed-package templates at the 2-space,
-# 100-column layout that tools/install.sh renders; the two `# gersemi: off`
-# regions are limited to the fixed-layout property blocks.
+# 100-column layout that tools/install.sh renders; no region disables gersemi.
 gersemi --check --diff --safe "${cmake_files[@]}"
 python3 tools/check_config.py
 

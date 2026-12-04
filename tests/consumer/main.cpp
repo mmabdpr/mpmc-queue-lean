@@ -16,7 +16,7 @@
 #include <exception>
 #include <type_traits>
 
-static_assert(std::is_nothrow_move_constructible<mpmc::shm::channel>::value,
+static_assert(std::is_nothrow_move_constructible_v<mpmc::shm::channel>,
               "mpmc/shm.hpp must expose a nothrow-movable channel");
 
 int main() try {

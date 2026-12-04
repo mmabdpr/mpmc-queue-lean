@@ -40,14 +40,44 @@ Checks:
   - "readability-const-return-type"
   - "readability-container-size-empty"
   - "readability-misleading-indentation"
-  # Every redundant-* check.  `readability-redundant-declaration` is filtered
-  # to first-party files by tools/clang_tidy.py, so the macOS SDK
-  # <sys/sysctl.h> redeclaration of `sysctlbyname` is not reported while
-  # first-party redundant declarations still are.
+  # Every redundant-* check.  The macOS SDK <sys/sysctl.h> redeclaration of
+  # `sysctlbyname` is silenced at the first-party declaration with a
+  # check-specific NOLINT in atomics.h, not by a line filter or a profile-wide
+  # exclusion.
   - "readability-redundant-*"
   - "readability-simplify-boolean-expr"
   - "readability-static-accessed-through-instance"
   - "readability-uppercase-literal-suffix"
+
+  # The modernize family is enabled, then narrowed to the checks that are
+  # actionable in this low-level, C-ABI-compatible codebase.  Every retained
+  # removal is a named production-wide exception; there is no family-wide
+  # disable.
+  - "modernize-*"
+  # 5394 findings: pervasive return-type style with no safety effect.
+  - "-modernize-use-trailing-return-type"
+  # 1068 findings: [[nodiscard]] is an API-by-API design decision.
+  - "-modernize-use-nodiscard"
+  # 1065 findings: fixed-size C arrays are part of the ABI and static storage.
+  - "-modernize-avoid-c-arrays"
+  # 451 findings: many macros are consumed by the preprocessor or the C ABI.
+  - "-modernize-macro-to-enum"
+  # 347 findings: readability-only conversion of format and JSON literals.
+  - "-modernize-raw-string-literal"
+  # 266 findings: using-declaration style only.
+  - "-modernize-use-using"
+  # 203 findings: braced-initializer style only.
+  - "-modernize-return-braced-init-list"
+  # 134 findings: shared C/C++ interfaces use NULL for C compatibility.
+  - "-modernize-use-nullptr"
+  # 121 findings: explicit types are preferred in the low-level hot paths.
+  - "-modernize-use-auto"
+  # 47 findings: shared headers intentionally include the C spelling.
+  - "-modernize-deprecated-headers"
+  # 20 findings: `(void)` parameter lists keep shared headers valid as C.
+  - "-modernize-redundant-void-arg"
+  # 20 findings: integer flags are used for the C ABI rather than bool.
+  - "-modernize-use-bool-literals"
 
 WarningsAsErrors: '*'
 HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'

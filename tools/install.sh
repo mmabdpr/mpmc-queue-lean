@@ -94,9 +94,7 @@ if [[ "$(uname -s)" == "Linux" && "$machine" == "x86_64" ]]; then
 fi
 
 # Render one tracked CMake install template.  The templates are formatted and
-# parsed by gersemi in the quality gate; `# gersemi: off` marks the fixed-layout
-# property blocks the formatter would reflow, and those directive lines are not
-# part of the installed artifact.
+# parsed by gersemi in the quality gate; no formatting directives are stripped.
 render_cmake_template() {
   local template="$1" output="$2" line
   if [[ ! -f "$template" ]]; then
@@ -105,9 +103,6 @@ render_cmake_template() {
   fi
   : >"$output"
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" == *"# gersemi: off"* || "$line" == *"# gersemi: on"* ]]; then
-      continue
-    fi
     line="${line//@MPMC_VERSION@/$version}"
     line="${line//@MPMC_CMAKE_LINK@/$cmake_link}"
     line="${line//@MPMC_CMAKE_COMPILE@/$cmake_compile}"

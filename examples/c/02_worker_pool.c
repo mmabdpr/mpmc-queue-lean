@@ -54,15 +54,19 @@ static const char *error_text(int error, char *buffer, size_t size) {
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
   const char *text = strerror_r(error, buffer, size);
   if (text != buffer) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)snprintf(buffer, size, "%s", text);
+    int written = snprintf(buffer, size, "%s", text);
+    if (written < 0 || (size_t)written >= size) {
+      return "error text truncated";
+    }
   }
   return buffer;
 #else
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <string.h> to strerror_r
   if (strerror_r(error, buffer, size) != 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)snprintf(buffer, size, "errno %d", error);
+    int written = snprintf(buffer, size, "errno %d", error);
+    if (written < 0 || (size_t)written >= size) {
+      return "error text truncated";
+    }
   }
   return buffer;
 #endif
@@ -141,20 +145,18 @@ static void join_all(pthread_t *threads, unsigned count) {
 
 int main(void) {
   shared_state shared;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&shared, 0, sizeof(shared));
 
   shared.queue = mpmc_create(CAPACITY);
   if (shared.queue == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "02_worker_pool: mpmc_create(%" PRIu64 ") failed\n",
                   CAPACITY);
     return 1;
   }
   shared.seen = calloc((size_t)TOTAL_ITEMS, sizeof(*shared.seen));
   if (shared.seen == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "02_worker_pool: out of memory for the seen table\n");
+    (void)fputs("02_worker_pool: out of memory for the seen table\n", stderr);
     mpmc_destroy(shared.queue);
     return 1;
   }
@@ -178,7 +180,7 @@ int main(void) {
         pthread_create(&consumers[i], NULL, consumer_main, &consumer_args[i]);
     if (err != 0) {
       char error[128];
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n",
                     i, error_text(err, error, sizeof(error)));
       rc = 1;
@@ -194,7 +196,7 @@ int main(void) {
           pthread_create(&producers[i], NULL, producer_main, &producer_args[i]);
       if (err != 0) {
         char error[128];
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr,
                       "02_worker_pool: producer %u: pthread_create: %s\n", i,
                       error_text(err, error, sizeof(error)));
@@ -224,7 +226,7 @@ int main(void) {
       }
     }
     if (missing != 0 || duplicated != 0) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr,
                     "02_worker_pool: %" PRIu64 " missing, %" PRIu64
                     " duplicated job ID(s)\n",
@@ -232,13 +234,12 @@ int main(void) {
       rc = 1;
     }
     if (atomic_load_explicit(&shared.invalid, memory_order_relaxed)) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr,
-                    "02_worker_pool: consumer saw an out-of-range job ID\n");
+      (void)fputs("02_worker_pool: consumer saw an out-of-range job ID\n",
+                  stderr);
       rc = 1;
     }
     if (atomic_load_explicit(&shared.remaining, memory_order_relaxed) != 0) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(
           stderr, "02_worker_pool: %u job(s) never claimed\n",
           atomic_load_explicit(&shared.remaining, memory_order_relaxed));
@@ -249,7 +250,7 @@ int main(void) {
       delivered += shared.consumed[i];
     }
     if (delivered != TOTAL_ITEMS) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr,
                     "02_worker_pool: consumers recorded %" PRIu64
                     " jobs, expected %" PRIu64 "\n",

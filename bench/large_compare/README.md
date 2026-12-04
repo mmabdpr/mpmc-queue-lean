@@ -210,7 +210,8 @@ with end RSS 48-61 MiB. These are completion-time results, not a ranking.
 The 8 MiB NATS row used the 16 MiB `max_payload` server; the 16 MiB row used
 the separately started 32 MiB server, so it is a labeled tuned configuration,
 not stock NATS. Redis is about 0.052 GiB/s at these chunk sizes; that is a
-property of this adapter/server configuration, not a general Redis limit. Three repetitions give no confidence interval; the rows are correctness
+property of this adapter/server configuration, not a general Redis limit. Three repetitions give no confidence
+interval; the rows are correctness
 and sensitivity evidence, not a ranking.
 
 ### Run provenance
@@ -618,7 +619,8 @@ fewer than 1,000 observations, the p99 field is the maximum; use the explicit
 `*_max_ns` fields.
 Measured repetitions: 11 for the corrected pilot, 5 by default, 3 for
 4/8 GiB. The matrix runner interleaves adapters per repetition, alternating
-the adapter order; each repetition is a separate harness invocation. Report the median, min, and max of per-run wall time, then
+the adapter order; each repetition is a separate harness invocation. Report the median, min, and max of per-run wall
+time, then
 derive GiB/s from those times. Do not average per-run GiB/s. A bootstrap 95%
 interval of the median may be reported only with at least 11 measured runs;
 otherwise label the result provisional.

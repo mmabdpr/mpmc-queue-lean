@@ -25,7 +25,7 @@ static inline void mpmc_test_fail_status(const char *file, int line,
                                          const char *expression,
                                          mpmc_shm_status status,
                                          mpmc_shm_status expected) {
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): mpmc_test_require_write checks the return; the destination is stderr; Annex-K fprintf_s is unavailable on Linux and macOS
   mpmc_test_require_write(fprintf(
       stderr, "FAIL %s:%d: %s = %d (%s), expected %d\n", file, line, expression,
       (int)status, mpmc_shm_strerror(status), (int)expected));
@@ -47,7 +47,6 @@ typedef struct mpmc_test_geometry {
 
 static inline mpmc_shm_config mpmc_test_config(mpmc_test_geometry geometry) {
   mpmc_shm_config cfg;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&cfg, 0, sizeof(cfg));
   cfg.size = (uint32_t)sizeof(cfg);
   cfg.peers = MPMC_SHM_PEERS_SAME_UID;
@@ -58,8 +57,7 @@ static inline mpmc_shm_config mpmc_test_config(mpmc_test_geometry geometry) {
 
 static inline void mpmc_test_name(char *out, size_t cap, const char *prefix,
                                   const char *suffix) {
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-  (void)snprintf(out, cap, "%s-%ld-%s", prefix, (long)getpid(), suffix);
+  mpmc_test_format(out, cap, "%s-%ld-%s", prefix, (long)getpid(), suffix);
 }
 
 #endif /* MPMC_TEST_SHM_UTIL_H */

@@ -86,7 +86,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
   if (ch == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "child: connect failed: %s\n",
                   mpmc_shm_strerror(err));
     return 1;
@@ -100,7 +100,6 @@ static int child_consume(mpmc_shm *inherited, const char *name,
 
   for (uint64_t i = 0; i < spec.count; ++i) {
     mpmc_shm_message msg;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     unsigned long spins = 0;
     for (;;) {
@@ -109,14 +108,14 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         break;
       }
       if (status != MPMC_SHM_EMPTY) {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
                       mpmc_shm_strerror(status));
         mpmc_shm_close(ch);
         return 1;
       }
       if (++spins > 50000000UL) {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
         mpmc_shm_close(ch);
         return 1;
@@ -125,13 +124,13 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     }
     if (msg.len != cfg->slot_size ||
         !check_payload(msg.data, (payload_request){cfg->slot_size, i})) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
       mpmc_shm_close(ch);
       return 1;
     }
     if (mpmc_shm_release(ch, &msg) != MPMC_SHM_OK) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "child: release %" PRIu64 " failed\n", i);
       mpmc_shm_close(ch);
       return 1;
@@ -140,11 +139,9 @@ static int child_consume(mpmc_shm *inherited, const char *name,
 
   {
     mpmc_shm_message msg;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&msg, 0, sizeof(msg));
     if (mpmc_shm_try_recv(ch, &msg) != MPMC_SHM_EMPTY) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr, "child: unexpected extra message\n");
+      (void)fputs("child: unexpected extra message\n", stderr);
       mpmc_shm_close(ch);
       return 1;
     }
@@ -162,7 +159,7 @@ static int parent_produce(mpmc_shm *ch, uint8_t *buffer, produce_spec spec) {
         break;
       }
       if (status != MPMC_SHM_NO_BUFFER) {
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "parent: send %" PRIu64 " failed: %s\n", i,
                       mpmc_shm_strerror(status));
         return 1;
@@ -175,9 +172,8 @@ static int parent_produce(mpmc_shm *ch, uint8_t *buffer, produce_spec spec) {
 
 static void run_case(const size_case *test) {
   char name[96];
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-  (void)snprintf(name, sizeof(name), "shm-sizes-%ld-%" PRIu64, (long)getpid(),
-                 test->slot_size);
+  mpmc_test_format(name, sizeof(name), "shm-sizes-%ld-%" PRIu64, (long)getpid(),
+                   test->slot_size);
   mpmc_shm_config cfg =
       mpmc_test_config((mpmc_test_geometry){16, test->slot_size});
   mpmc_shm_status err = MPMC_SHM_OK;
@@ -185,7 +181,7 @@ static void run_case(const size_case *test) {
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   CHECK(parent != NULL);
   if (parent == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n",
                   test->slot_size, mpmc_shm_strerror(err));
     return;
@@ -255,7 +251,7 @@ int main(void) {
     run_case(&cases[i]);
   }
   if (failures != 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm size failure(s)\n", failures);
     return 1;
   }

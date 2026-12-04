@@ -30,7 +30,11 @@ other hosts, provide the same pinned tools yourself. Python tool versions and
 their transitive dependencies are hash-locked in
 `tools/quality/requirements.txt` and installed with `--require-hashes`.
 `quality.sh` enumerates every tracked path once and fails if `git ls-files`
-fails or returns nothing. It runs the Rust advisory and REUSE gates, then checks
+fails or returns nothing; the Python checks run over exactly the tracked `*.py`
+paths from that inventory. `tools/clang_format.sh` uses the same fail-closed
+pattern: it writes the tracked C/C++ inventory to a temporary file, fails on a
+Git error, rejects an empty inventory, and only then invokes clang-format.
+It runs the Rust advisory and REUSE gates, then checks
 shell, Actions, YAML, Starlark, Markdown, text, Python (including `PY` heredocs
 and `python3 -c` arguments in tracked shell inputs and workflows), TOML, every
 tracked CMake input and install template, JSON (including
@@ -64,14 +68,14 @@ lane or a matching host.
 | --- | --- | --- |
 | Shell | ShellCheck, shfmt | Every tracked `*.sh`/`*.bash` file plus any non-`.sh` shell input whose first line is `# shellcheck shell=` (including `tools/quality/toolchains.env`); 2-space, case-indented |
 | Actions | actionlint, zizmor | Workflows and composite actions; offline |
-| YAML | yamllint | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files: syntax, duplicate keys, indentation, whitespace |
+| YAML | yamllint | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files: syntax, duplicate keys, document-start, 120-column line length, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
-| Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose at 160 columns and skips tables/code/headings; MD060 uses `compact` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight` |
+| Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose and headings at 120 columns and skips tables/code blocks; MD060 uses `compact` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight` |
 | Links | Lychee | Offline tracked Markdown with anchor-only fragment checks; online external links are excluded because remote state is unbounded and transient |
 | Licensing | REUSE | Every tracked file must resolve copyright and `CPAL-1.0` data, including generated files mapped in `REUSE.toml` |
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
-| Python | Ruff, mypy | Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
+| Python | Ruff, mypy | Tracked `*.py` paths only; Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
 | Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs and in the `run:` blocks of tracked workflows with the CPython 3.11 grammar; reports the file, job, step, line, and syntax error; runs the pinned Ruff `E`/`F` checks over the same snippets without executing them |
 | TOML | Taplo | Format and schema-free lint |
 | CMake | gersemi | Safe formatting and parse check for every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file, including the installed-package templates in `cmake/` |
@@ -136,11 +140,16 @@ runnable comparison. A real comparison requires the pinned external
 The coverage audit enumerates every tracked first-party C/C++ source and every
 tracked header. A source must have a Bazel compile action, an explicit profile,
 or a reasoned exclusion. A header must have an explicit header profile, a
-reasoned exclusion, or membership in the include closure of an analyzed unit,
-using both the textual include graph and the header inputs Bazel reports for
-each action. The installed public headers must additionally be reached from an
-explicit header profile, so a test translation unit cannot be their only
-coverage. Every successful run prints the source and header coverage counts.
+reasoned exclusion, or be observed by the C preprocessor while analyzing an
+actual unit with that unit's flags. `tools/clang_tidy.py` runs the real compiler
+with `-M` (after removing Bazel's depfile flags) and records the observed
+dependency paths. Bazel `input_headers` are deliberately not accepted: they
+include headers behind inactive branches that the translation unit never
+reaches. A self-test builds a live header and a header reachable only through
+`#if 0`, and fails if the dead header is counted. The installed public headers
+must additionally be observed from an explicit header profile, so a test
+translation unit cannot be their only coverage. Every successful run prints the
+source and header coverage counts.
 Test, benchmark, example, and installed-consumer translation units use
 `tools/quality/clang-tidy-tests.yaml`, which sets `InheritParentConfig: true`
 and adds no check disables, so the child profile is the root profile.
@@ -160,12 +169,18 @@ profile as the Linux lanes.
 The production root profile enables
 `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling` with the
 rest of the `clang-analyzer-*` family. Its only suggested replacement is a C11
-Annex-K `_s` function, which does not exist on Linux or macOS, so each C11 call
-site carries a line-local
-`NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling)`
-exemption with that reason. The tool's self-test compiles one probe that must
-report the check and one line-local suppression that must not, so the check
-cannot silently disappear.
+Annex-K `_s` function, which does not exist on Linux or macOS. The check only
+diagnoses non-builtin C11 calls, so the audit removed 195 stale annotations
+that sat above `memset`, `memcpy`, `snprintf`, `vsnprintf`, or `MPMC_MEMSET`.
+It also converted 63 literal-only `fprintf` calls to `fputs`. The 103 remaining
+line-local entries cover 93 direct `fprintf` diagnostics, 9 `FAIL` macro
+invocations whose macro checks the return, and one checked helper write; each
+reason names the stdio destination (not a caller buffer), the return-value
+handling, and the unavailable Annex-K alternative. Unchecked
+`snprintf`/`vsnprintf` sites now use `mpmc_test_format`, which aborts on
+truncation, or an explicit return-value bound check. The tool's self-test
+compiles one probe that must report the check and one line-local suppression
+that must not, so the check cannot silently disappear.
 
 `bugprone-easily-swappable-parameters` is enabled. LLVM 18's only options for
 the check are parameter-name and parameter-type filters; there is no
@@ -185,7 +200,14 @@ shared-memory ABI hash are unchanged. Those fixed-ABI and generated blocks are
 the only remaining suppressions for this check. A deliberately swapped probe
 outside them is still reported.
 
-`misc-include-cleaner` is enabled. Genuine missing direct includes were added
+`misc-include-cleaner` is enabled. On Linux the tool runs a second audit over a
+copy of the first-party tree with every `misc-include-cleaner` NOLINT
+(including `NOLINTBEGIN`/`NOLINTEND` pairs and bare `NOLINT`s) removed, then
+runs each unit with `--checks=-*,misc-include-cleaner`. Any finding fails the
+gate, so the macOS model suppressions cannot hide a first-party Linux finding.
+The mechanism is covered by a synthetic self-test on every host; macOS skips
+the tree-wide audit because the SDK model gaps are exactly what the
+annotations document. Genuine missing direct includes were added
 to every first-party source and header that needed one: C `<stdint.h>`,
 `<stddef.h>`, and `<assert.h>`, the C++ standard headers (`<cstdint>`,
 `<cstddef>`, `<exception>`, `<utility>`, `<system_error>`, `<ratio>`,
@@ -198,8 +220,8 @@ includes: even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
 (for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`, `pollfd`,
 `CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the C++
 model does not map the `UINT*_C` macros or placement `new`. The check has
-131 `misc-include-cleaner` NOLINT annotations: 126 `NOLINTNEXTLINE`
-comments, one trailing `NOLINT` in a macro, and two
+133 line-local `misc-include-cleaner` directives: 128 `NOLINTNEXTLINE`
+comments, one trailing `NOLINT` in a macro, and four directives forming two
 `NOLINTBEGIN`/`NOLINTEND` pairs around short local sequences. They name the
 header and symbol the model misses. There is no global exception for the
 check. Remove those suppressions only after the LLVM macOS SDK header model
@@ -207,18 +229,33 @@ maps the named symbols and a full re-run reports no `misc-include-cleaner`
 finding at the site; a pin bump alone is not the removal condition.
 
 `readability-redundant-declaration` is enabled. The macOS SDK
-`<sys/sysctl.h>` redeclaration of `sysctlbyname` is attributed by clang-tidy's
-line filter to the first-party declaration at
-`bindings/c/include/mpmc/detail/atomics.h`, so `tools/clang_tidy.py` passes a
-`--line-filter` generated from every tracked first-party C/C++/`.inc` file and
-excludes that one anchor declaration line. The filter keeps every other line
-of every first-party source and header, including the dotted spelling of
-quoted `..` includes (clang-tidy matches diagnostic paths literally), so
-first-party redundant declarations are still reported while the SDK
-diagnostic is not. The entries are repository-relative and match the absolute
-paths clang-tidy prints as a suffix, so the same filter works on macOS and
-Linux. A deliberately redundant first-party declaration probe is still
-reported.
+`<sys/sysctl.h>` redeclaration of `sysctlbyname` is suppressed by a
+check-specific
+`NOLINTNEXTLINE(readability-redundant-declaration)` on the first-party
+declaration at `bindings/c/include/mpmc/detail/atomics.h`; the declaration is
+needed so strict C11 consumers need not include `<sys/sysctl.h>`, and the
+reason names that constraint. Other checks on the same line stay active: a
+self-test proves `readability-identifier-length` still reports there while the
+redundant-declaration finding is suppressed. `tools/clang_tidy.py` still passes
+a repository-relative line filter, but it now contains full-file ranges for
+every first-party C/C++/`.inc` file and excludes no line. The filter includes
+the dotted spelling of quoted `..` includes because clang-tidy matches
+diagnostic paths literally. First-party redundant declarations are therefore
+still reported, including a deliberate probe.
+
+The `modernize-*` family is enabled. A trial produced 9198 findings, so the
+checks that are churn-only or incompatible with the C-ABI-compatible sources
+are named removals in `.clang-tidy`: `use-trailing-return-type` (5394),
+`use-nodiscard` (1068), `avoid-c-arrays` (1065), `macro-to-enum` (451),
+`raw-string-literal` (347), `use-using` (266), `return-braced-init-list` (203),
+`use-nullptr` (134), `use-auto` (121), `deprecated-headers` (47),
+`redundant-void-arg` (20), and `use-bool-literals` (20). The actionable checks
+remain enabled and their findings were fixed rather than suppressed:
+`use-emplace` (6 sites), `concat-nested-namespaces`, `loop-convert`, and
+`type-traits` (11 sites). `use-equals-default` was applied except for the
+deliberate user-provided `disposition_borrow` destructor, whose body keeps the
+façade non-trivially copyable so the compile-fail `std::bit_cast` contract
+stays enforced. No family-wide disable is used.
 
 `clang-analyzer-deadcode.DeadStores`,
 `clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are
@@ -264,8 +301,11 @@ are handled at the reporting line:
 - Generated kernel IR: `Mpmc/Codegen.lean` wraps the generated text in a
   narrow `NOLINTBEGIN`/`NOLINTEND` for the style checks that machine-written
   `static` helpers and cell copies trip, and for the kernel's fixed ABI
-  parameter order. The directives are emitted outside the digested kernel
-  text, so the kernel digest and shm ABI hash are unchanged.
+  parameter order. This is an unavoidable machine-generated exception: the
+  fixed-register IR, anonymous namespace, const-correctness rewrites, and fixed
+  ABI parameter order cannot carry line-local annotations. The reason string
+  says so, and the directives are emitted outside the digested kernel text, so
+  the kernel digest and shm ABI hash are unchanged.
 
 The child profile does not disable thread-safety checks. The shm lifecycle
 stress test reads its iteration count from the environment before forking its
@@ -321,6 +361,21 @@ cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
 cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
   --all-targets --locked
 ```
+
+The published Rust library enables `clippy::pedantic` at the crate root, so
+`cargo clippy ... -- -D warnings` enforces it on the FFI wrapper. The build
+script's two `manual_assert` findings were rewritten as `assert!`. The
+integration-test crates are separate, unpublished targets and stay on the
+default Clippy set; a pedantic trial there reports only fixture-style
+cast/assert/match findings, not library behavior. This scoping is deliberate:
+the public API is pedantic-clean, while the test fixtures keep readable
+literal casts.
+
+The C# test project documents every public fixture and test method, so
+`GenerateDocumentationFile` keeps IDE0005 active without `NoWarn CS1591`. The
+negative fixture is restored and checked separately with
+`dotnet format whitespace ... --verify-no-changes --no-restore` before the
+negative cases build it, so its intentionally invalid code is still formatted.
 
 The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
 `bench/csharp/Mpmc.Lean.Benchmarks.csproj`,
@@ -643,27 +698,30 @@ channel, ABI, or proof.
   magic-value findings were fixed in the tools rather than ignored. Every
   remaining suppression is a line-local `# noqa` with a stated reason; mypy
   runs `strict` with `python_version = "3.11"` and no ignores.
-- `.yamllint` disables document-start and line-length policy, and checks
-  `truthy` keys as strings because GitHub's `on:` is a trigger, not a boolean.
+- `.yamllint` requires `document-start` and a 120-column line-length policy.
+  Every tracked YAML document, including the extensionless config files, starts
+  with `---`; `truthy` keys are checked as strings because GitHub's `on:` is a
+  trigger, not a boolean.
 - zizmor's `self-repository` inline ignores remain until actionlint supports
   GitHub's `$/...` syntax; `github-env` in the Bazelisk action uses only
   `RUNNER_TEMP`.
 - `editorconfig-checker` disables its indentation-size rule; the language
   formatters own indentation.
-- `cmake/mpmcConfig.cmake.in` wraps its two fixed-layout `set_target_properties`
-  blocks in `# gersemi: off`/`# gersemi: on`. The installer strips those
-  directive lines, so the installed package files stay byte-identical to the
-  previous templates; gersemi still parses and checks the rest of each file.
+- `cmake/mpmcConfig.cmake.in` uses gersemi's normalized multi-line
+  `set_target_properties` layout; the former `# gersemi: off`/`# gersemi: on`
+  regions were removed. The installer no longer strips formatting directives,
+  and the rendered installed package keeps the same CMake semantics.
 - `tools/check_embedded_python.py` currently needs no Ruff exemptions for the
   embedded snippets. A snippet that genuinely cannot satisfy a rule because of
   its embedding form would carry an exact-source exemption naming the rules,
   the snippet, and the reason; an unused exemption fails the gate.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
-  disables. MD013 bounds prose at 160 columns and skips tables, code blocks,
-  and headings; MD060 uses the `compact` style, which requires one space on
-  each side of every table pipe. `tools/check_config.py` rejects a disabled
-  MD060 or a style outside the four values accepted by Markdownlint 0.42.2
-  (`any`, `aligned`, `compact`, and `tight`).
+  disables. MD013 bounds prose and headings at 120 columns; tables and code
+  blocks remain unwrapped because their layout is structural, not prose. MD060
+  uses the `compact` style, which requires one space on each side of every
+  table pipe. `tools/check_config.py` rejects a disabled MD060 or a style
+  outside the four values accepted by Markdownlint 0.42.2 (`any`, `aligned`,
+  `compact`, and `tight`).
 - `Mpmc/Codegen.lean` emits one narrow `NOLINTBEGIN`/`NOLINTEND` block around
   the generated kernel text for
   `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`,
@@ -673,8 +731,10 @@ channel, ABI, or proof.
 - `verification/cbmc` harnesses leave their proof inputs uninitialized by
   design, so the analyzer's uninitialized-value findings on those reads carry
   line-local `NOLINT`s. `tools/verify_cbmc.sh` remains their semantic gate.
-- C# keeps only the `NoWarn` entries that the recommended SDK profile cannot
-  satisfy without changing the public API or a test fixture.
+- The C# test project documents all 80 public fixtures and test methods, so
+  `GenerateDocumentationFile` keeps IDE0005 active without a `NoWarn CS1591`
+  suppression. Other projects keep only the `NoWarn` entries that the
+  recommended SDK profile cannot satisfy without changing the public API.
 
 ## CI gates
 

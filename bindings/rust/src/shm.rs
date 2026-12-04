@@ -103,9 +103,9 @@ pub enum AtomicBackend {
     Unavailable,
     /// x86-64 `CMPXCHG16B`.
     X86_64Cmpxchg16b,
-    /// AArch64 LSE atomic instructions (including `CASP`).
+    /// `AArch64` LSE atomic instructions (including `CASP`).
     Arm64Lse,
-    /// AArch64 baseline LL/SC sequence; functional but experimental.
+    /// `AArch64` baseline `LL/SC` sequence; functional but experimental.
     Arm64LlscExperimental,
 }
 
@@ -114,6 +114,7 @@ pub enum AtomicBackend {
 /// The answer is fixed for the loaded native library.  An unknown value from
 /// a future native build is reported as [`AtomicBackend::Unavailable`].
 #[must_use]
+#[allow(clippy::match_same_arms)] // The explicit native value is part of the documented mapping.
 pub fn atomic_backend() -> AtomicBackend {
     // SAFETY: the function has no arguments, returns an enum as an `int`, and
     // touches no caller-owned memory.
@@ -473,7 +474,7 @@ impl fmt::Display for RemoveError {
 
 impl std::error::Error for RemoveError {}
 
-fn connect_impl(name: &str, config: Config) -> Result<Channel, ConnectError> {
+fn connect_impl(name: &str, config: &Config) -> Result<Channel, ConnectError> {
     if !valid_name(name) {
         return Err(ConnectError::InvalidName);
     }
@@ -482,7 +483,8 @@ fn connect_impl(name: &str, config: Config) -> Result<Channel, ConnectError> {
     }
     let c_name = CString::new(name).map_err(|_| ConnectError::InvalidName)?;
     let raw_config = ffi::mpmc_shm_config {
-        size: std::mem::size_of::<ffi::mpmc_shm_config>() as u32,
+        size: u32::try_from(std::mem::size_of::<ffi::mpmc_shm_config>())
+            .expect("the FFI config size fits u32"),
         peers: ffi::PEERS_SAME_UID,
         slots: config.slots,
         slot_size: config.slot_size,
@@ -545,8 +547,9 @@ impl Channel {
     ///
     /// [`ConnectError::InvalidName`], [`ConnectError::TrustNotDeclared`], and
     /// the other variants of [`ConnectError`].
+    #[allow(clippy::needless_pass_by_value)] // Public builder-style API takes the config by value.
     pub fn connect(name: &str, config: Config) -> Result<Self, ConnectError> {
-        connect_impl(name, config)
+        connect_impl(name, &config)
     }
 
     /// Marks a channel for retirement.
@@ -583,14 +586,20 @@ impl Channel {
     ///
     /// [`RemoveError::InvalidName`] and mapped C failures, notably
     /// [`RemoveError::Mismatch`] for a different existing generation.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if a 64-bit nonce half cannot be represented on the target;
+    /// the supported x86-64 and `AArch64` targets cannot hit this.
     pub fn remove_if_generation(name: &str, generation: u128) -> Result<(), RemoveError> {
         if !valid_name(name) {
             return Err(RemoveError::InvalidName);
         }
         let c_name = CString::new(name).map_err(|_| RemoveError::InvalidName)?;
         let nonce = ffi::mpmc_shm_nonce {
-            lo: generation as u64,
-            hi: (generation >> 64) as u64,
+            lo: u64::try_from(generation & u128::from(u64::MAX))
+                .expect("the low nonce half is masked to u64"),
+            hi: u64::try_from(generation >> 64).expect("the high nonce half fits u64"),
         };
         let mut status: c_int = ffi::status::OK;
         // SAFETY: `c_name` is a NUL-terminated owned string, `nonce` is a
@@ -698,6 +707,11 @@ impl Channel {
     /// # Errors
     ///
     /// Same as [`Channel::try_send`], including [`TrySendError::TooLarge`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the validated slot size cannot be represented as
+    /// `usize`; the supported x86-64 and `AArch64` targets cannot hit this.
     pub fn send_with<T, F>(&self, f: F) -> Result<T, TrySendError>
     where
         F: for<'a> FnOnce(&'a mut [u8]) -> (usize, T),
@@ -737,7 +751,12 @@ impl Channel {
             // `capacity` bytes (the configured slot size).  The protocol
             // guarantees that every slot byte is initialized.  The borrow
             // ends before the reservation is published or cancelled.
-            let slot = unsafe { slice::from_raw_parts_mut(data.as_ptr(), capacity as usize) };
+            let slot = unsafe {
+                slice::from_raw_parts_mut(
+                    data.as_ptr(),
+                    usize::try_from(capacity).expect("the slot size fits usize"),
+                )
+            };
             f(slot)
         };
 
@@ -876,7 +895,12 @@ impl std::ops::Deref for Message<'_> {
         // data pointer and `len <= slot_size`.  The protocol guarantees that
         // every byte of every slot is initialized and that a published
         // payload is immutable while this token is alive.
-        unsafe { slice::from_raw_parts(self.raw.data, self.raw.len as usize) }
+        unsafe {
+            slice::from_raw_parts(
+                self.raw.data,
+                usize::try_from(self.raw.len).expect("the message length fits usize"),
+            )
+        }
     }
 }
 
@@ -894,6 +918,11 @@ impl Message<'_> {
     /// `Drop` remains the fallback and discards a recycle failure. Use this
     /// method when a leaked slot must be observable, for example on the final
     /// received chunk of a long transfer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReleaseError`] when the native release reports a non-success
+    /// status.
     pub fn release(self) -> Result<(), ReleaseError> {
         let channel = self.channel;
         let mut raw = self.raw;
@@ -1499,6 +1528,7 @@ where
         .map(Into::into)
     }
 
+    #[allow(clippy::too_many_lines)] // One event loop keeps drain precedence visible.
     fn run<A, E>(&self, mut action: A, blocking: bool) -> Result<RunOutcome<E>, DrainError<E>>
     where
         A: FnMut(&[u8]) -> Decision<E>,
@@ -1737,12 +1767,12 @@ fn valid_name(name: &str) -> bool {
 /// Mirrors the default C geometry check for an early error.
 fn mapping_bytes(slots: u64, slot_size: u64) -> Option<u64> {
     let stride = align_up(slot_size, SLOT_ALIGN)?;
-    let data_end = DATA_OFFSET.checked_add(slots.checked_mul(stride)?)?;
-    let dataq_off = align_up(data_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
+    let data_region_end = DATA_OFFSET.checked_add(slots.checked_mul(stride)?)?;
+    let data_queue_off = align_up(data_region_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
     let queue_bytes = QUEUE_HEADER_BYTES.checked_add(slots.checked_mul(QUEUE_SLOT_BYTES)?)?;
-    let dataq_end = dataq_off.checked_add(queue_bytes)?;
-    let freeq_off = align_up(dataq_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
-    freeq_off.checked_add(queue_bytes)
+    let data_queue_end = data_queue_off.checked_add(queue_bytes)?;
+    let free_queue_off = align_up(data_queue_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
+    free_queue_off.checked_add(queue_bytes)
 }
 
 fn align_up(value: u64, align: u64) -> Option<u64> {
@@ -1777,6 +1807,7 @@ fn name_op(
     }
 }
 
+#[allow(clippy::match_same_arms)] // Explicit native values are part of the documented mapping.
 fn connect_error(status: c_int) -> ConnectError {
     match status {
         ffi::status::INVALID_NAME => ConnectError::InvalidName,
@@ -1799,6 +1830,7 @@ fn connect_error(status: c_int) -> ConnectError {
     }
 }
 
+#[allow(clippy::match_same_arms)] // Explicit native values are part of the documented mapping.
 fn remove_error(status: c_int) -> RemoveError {
     match status {
         ffi::status::INVALID_NAME => RemoveError::InvalidName,
@@ -1818,6 +1850,7 @@ fn remove_error(status: c_int) -> RemoveError {
     }
 }
 
+#[allow(clippy::match_same_arms)] // Explicit native values are part of the documented mapping.
 fn send_error(status: c_int) -> TrySendError {
     match status {
         ffi::status::NO_BUFFER => TrySendError::NoBuffer,

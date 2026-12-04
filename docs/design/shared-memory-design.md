@@ -9,7 +9,8 @@ SPDX-License-Identifier: CPAL-1.0
 - Two instances of the Lean-checked queue kernel (finite SC kernel-event scope) carry free slot IDs and published descriptors.
 - Receivers read in place; producers can write in place through a reservation or send with one copy.
 - Safe Rust `connect` requires explicit trust in protocol-conforming same-UID peers; this is not a sandbox.
-- No broker, network transport, blocking API, durability, acknowledgements, exactly-once delivery, or persistence across a gap with no live participants.
+- No broker, network transport, blocking API, durability, acknowledgements, exactly-once delivery, or persistence
+  across a gap with no live participants.
 
 ## Goals and non-goals
 

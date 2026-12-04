@@ -5,11 +5,13 @@ using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies shared-memory send, receive, session, disposal, and allocation contracts.</summary>
 public sealed class ShmTests
 {
     private static ShmOptions Options(int slots = 16, int slotSize = 64) =>
         new(slots, slotSize, ShmPeers.SameUid);
 
+    /// <summary>Verifies copy send and zero-copy receive.</summary>
     [Test]
     public void CopySendAndZeroCopyReceive()
     {
@@ -31,6 +33,7 @@ public sealed class ShmTests
         Assert.AreEqual(new byte[] { 1, 2, 3, 4 }, capture.Bytes);
     }
 
+    /// <summary>Verifies zero-copy send with empty and oversized messages.</summary>
     [Test]
     public void ZeroCopySendEmptyMessageAndTooLarge()
     {
@@ -67,6 +70,7 @@ public sealed class ShmTests
         Assert.AreEqual(ShmSendStatus.TooLarge, tooLarge.Status);
     }
 
+    /// <summary>Verifies trust must be declared and names are strict.</summary>
     [Test]
     public void TrustMustBeDeclaredAndNamesAreStrict()
     {
@@ -85,6 +89,7 @@ public sealed class ShmTests
         Assert.AreEqual(ShmStatus.InvalidConfig, ConnectStatus(name, new ShmOptions(4, 0, ShmPeers.SameUid)));
     }
 
+    /// <summary>Verifies remove retires live holder and generation changes.</summary>
     [Test]
     public void RemoveRetiresLiveHolderAndGenerationChanges()
     {
@@ -101,6 +106,7 @@ public sealed class ShmTests
         Assert.AreNotEqual(generation, recreated.Generation);
     }
 
+    /// <summary>Verifies remove-if-generation fences stale and matching removals.</summary>
     [Test]
     public void RemoveIfGenerationFencesStaleAndMatchingRemovals()
     {
@@ -134,6 +140,7 @@ public sealed class ShmTests
             ShmChannel.RemoveIfGeneration(TestEnvironment.NewChannelName(), newGeneration));
     }
 
+    /// <summary>Verifies copy-out receive and sessions.</summary>
     [Test]
     public void CopyOutReceiveAndSessions()
     {
@@ -171,6 +178,7 @@ public sealed class ShmTests
         Assert.AreEqual(ShmCleanupOutcome.Succeeded, released.Cleanup);
     }
 
+    /// <summary>Verifies session callback exception cleans and leaves session reusable.</summary>
     [Test]
     public void SessionCallbackExceptionCleansAndLeavesSessionReusable()
     {
@@ -195,6 +203,7 @@ public sealed class ShmTests
         Assert.AreEqual(ShmReceiveStatus.Empty, receiver.TryReceive());
     }
 
+    /// <summary>Verifies session dispose during blocked callback is deferred.</summary>
     [Test]
     public async Task SessionDisposeDuringBlockedCallbackIsDeferred()
     {
@@ -223,6 +232,7 @@ public sealed class ShmTests
         Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
     }
 
+    /// <summary>Verifies abandoned reservation does not prevent channel disposal or reuse.</summary>
     [Test]
     public void AbandonedReservationDoesNotPreventChannelDisposalOrReuse()
     {
@@ -250,6 +260,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies held session cannot touch native memory after channel disposal.</summary>
     [Test]
     public void HeldSessionCannotTouchNativeMemoryAfterChannelDisposal()
     {
@@ -297,6 +308,7 @@ public sealed class ShmTests
         Assert.False(releaseReceiver.HasMessage);
     }
 
+    /// <summary>Verifies held session survives forced GC.</summary>
     [Test]
     public void HeldSessionSurvivesForcedGc()
     {
@@ -313,6 +325,7 @@ public sealed class ShmTests
         Assert.True(session.Cancel().IsCanceled);
     }
 
+    /// <summary>Verifies dispose while reservation is acquiring ends disposed.</summary>
     [Test]
     public void DisposeWhileReservationIsAcquiringEndsDisposed()
     {
@@ -358,6 +371,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies dispose while receive is acquiring ends disposed.</summary>
     [Test]
     public void DisposeWhileReceiveIsAcquiringEndsDisposed()
     {
@@ -404,6 +418,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies dispose after reservation token is acquired cleans up.</summary>
     [Test]
     public void DisposeAfterReservationTokenIsAcquiredCleansUp()
     {
@@ -445,6 +460,7 @@ public sealed class ShmTests
         Assert.True(channel.TryReceive(destination, out _).IsDelivered);
     }
 
+    /// <summary>Verifies dispose before reservation held publication cancels once.</summary>
     [Test]
     public void DisposeBeforeReservationHeldPublicationCancelsOnce()
     {
@@ -485,6 +501,7 @@ public sealed class ShmTests
         Assert.True(channel.TryReceive(destination, out _).IsDelivered);
     }
 
+    /// <summary>Verifies dispose before receive held publication releases once.</summary>
     [Test]
     public void DisposeBeforeReceiveHeldPublicationReleasesOnce()
     {
@@ -512,6 +529,7 @@ public sealed class ShmTests
         Assert.AreEqual(6, destination[0]);
     }
 
+    /// <summary>Verifies channel dispose before reservation held recycles under the acquisition lease.</summary>
     [Test]
     public void ChannelDisposeBeforeReservationHeldRecyclesUnderTheAcquisitionLease()
     {
@@ -570,6 +588,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies channel dispose before receive held recycles under the acquisition lease.</summary>
     [Test]
     public void ChannelDisposeBeforeReceiveHeldRecyclesUnderTheAcquisitionLease()
     {
@@ -627,6 +646,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies dispose after receive token is acquired returns the message.</summary>
     [Test]
     public void DisposeAfterReceiveTokenIsAcquiredReturnsTheMessage()
     {
@@ -654,6 +674,7 @@ public sealed class ShmTests
         Assert.AreEqual(6, destination[0]);
     }
 
+    /// <summary>Verifies dispose during publish completion keeps published message.</summary>
     [Test]
     public void DisposeDuringPublishCompletionKeepsPublishedMessage()
     {
@@ -678,6 +699,7 @@ public sealed class ShmTests
         Assert.AreEqual(9, destination[0]);
     }
 
+    /// <summary>Verifies dispose during cancel completion keeps cancellation result.</summary>
     [Test]
     public void DisposeDuringCancelCompletionKeepsCancellationResult()
     {
@@ -702,6 +724,7 @@ public sealed class ShmTests
         Assert.AreEqual(5, destination[0]);
     }
 
+    /// <summary>Verifies dispose during release completion keeps delivery result.</summary>
     [Test]
     public void DisposeDuringReleaseCompletionKeepsDeliveryResult()
     {
@@ -722,6 +745,7 @@ public sealed class ShmTests
         Assert.True(channel.TrySend([4]).IsPublished);
     }
 
+    /// <summary>Verifies dispose during callback exception cleanup preserves exception.</summary>
     [Test]
     public void DisposeDuringCallbackExceptionCleanupPreservesException()
     {
@@ -743,6 +767,7 @@ public sealed class ShmTests
         Assert.True(next.Cancel().IsCanceled);
     }
 
+    /// <summary>Verifies abandoned sessions and channels finalize without use-after-free.</summary>
     [Test]
     public void AbandonedSessionAndChannelFinalizeWithoutUseAfterFree()
     {
@@ -779,6 +804,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies queue dispose races entrants safely.</summary>
     [Test]
     public void QueueDisposeRacesEntrantsSafely()
     {
@@ -816,6 +842,7 @@ public sealed class ShmTests
         Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
     }
 
+    /// <summary>Verifies channel dispose races entrants safely.</summary>
     [Test]
     public void ChannelDisposeRacesEntrantsSafely()
     {
@@ -859,6 +886,7 @@ public sealed class ShmTests
         Assert.Throws<ObjectDisposedException>(() => channel.TryReceive(destination, out _));
     }
 
+    /// <summary>Verifies a session rejects use after channel disposal.</summary>
     [Test]
     public void SessionRejectsUseAfterChannelDisposal()
     {
@@ -871,6 +899,7 @@ public sealed class ShmTests
         Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
     }
 
+    /// <summary>Verifies disposed sessions report their public type name.</summary>
     [Test]
     public void DisposedSessionsReportTheirPublicTypeName()
     {
@@ -889,6 +918,7 @@ public sealed class ShmTests
         Assert.AreEqual("ReceiveSession", receiveFailure?.ObjectName);
     }
 
+    /// <summary>Verifies a zero-copy writer can cancel or reject a length.</summary>
     [Test]
     public void ZeroCopyWriterCanCancelOrRejectLength()
     {
@@ -908,6 +938,7 @@ public sealed class ShmTests
         Assert.False(channel.TryReceive(new byte[8], out _).IsDelivered);
     }
 
+    /// <summary>Verifies copy paths also avoid allocations.</summary>
     [Test]
     public void CopyPathsAlsoAvoidAllocations()
     {
@@ -944,6 +975,7 @@ public sealed class ShmTests
 #endif
     }
 
+    /// <summary>Verifies status text covers every native status.</summary>
     [Test]
     public void StatusTextCoversEveryNativeStatus()
     {
@@ -954,6 +986,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies copy-out requires a slot-sized destination.</summary>
     [Test]
     public void CopyOutRequiresSlotSizedDestination()
     {
@@ -964,6 +997,7 @@ public sealed class ShmTests
         Assert.AreEqual(ShmStatus.NotFound, ShmChannel.Recover(TestEnvironment.NewChannelName()));
     }
 
+    /// <summary>Verifies callback can dispose channel.</summary>
     [Test]
     public void CallbackCanDisposeChannel()
     {
@@ -985,6 +1019,7 @@ public sealed class ShmTests
         channel.Dispose();
     }
 
+    /// <summary>Verifies disposal while callback blocked keeps payload mapped.</summary>
     [Test]
     public async Task DisposalWhileCallbackBlockedKeepsPayloadMapped()
     {
@@ -1025,6 +1060,7 @@ public sealed class ShmTests
         }
     }
 
+    /// <summary>Verifies session paths also avoid allocations.</summary>
     [Test]
     public void SessionPathsAlsoAvoidAllocations()
     {
@@ -1071,6 +1107,7 @@ public sealed class ShmTests
 #endif
     }
 
+    /// <summary>Verifies hot paths do not allocate.</summary>
     [Test]
     public void HotPathsDoNotAllocate()
     {

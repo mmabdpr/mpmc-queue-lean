@@ -87,18 +87,15 @@ int main(int argc, char **argv) {
   const uint64_t capacity = argc > 4 ? strtoull(argv[4], NULL, 10) : 4096;
 
   if (producers == 0 || consumers == 0 || per_producer == 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "producers, consumers, and work must be positive\n");
+    (void)fputs("producers, consumers, and work must be positive\n", stderr);
     return 1;
   }
   if (producers > UINT64_MAX / per_producer) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "work size overflows\n");
+    (void)fputs("work size overflows\n", stderr);
     return 1;
   }
   if (producers > UINT64_MAX - consumers) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "thread count overflows\n");
+    (void)fputs("thread count overflows\n", stderr);
     return 1;
   }
   const uint64_t thread_count = producers + consumers;
@@ -107,15 +104,13 @@ int main(int argc, char **argv) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
       thread_count > SIZE_MAX / sizeof(pthread_t) ||
       thread_count > SIZE_MAX / sizeof(worker)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "thread count too large\n");
+    (void)fputs("thread count too large\n", stderr);
     return 1;
   }
 
   mpmc_queue *q = mpmc_create(capacity);
   if (q == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "create failed\n");
+    (void)fputs("create failed\n", stderr);
     return 1;
   }
 
@@ -129,8 +124,7 @@ int main(int argc, char **argv) {
       (pthread_t *)calloc((size_t)thread_count, sizeof(pthread_t));
   worker *args = (worker *)calloc((size_t)thread_count, sizeof(worker));
   if (threads == NULL || args == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "allocation failed\n");
+    (void)fputs("allocation failed\n", stderr);
     free((void *)threads);
     free(args);
     mpmc_destroy(q);
@@ -146,8 +140,7 @@ int main(int argc, char **argv) {
     args[n].start = &start;
     args[n].is_producer = 1;
     if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr, "pthread_create failed\n");
+      (void)fputs("pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to _Exit
@@ -163,8 +156,7 @@ int main(int argc, char **argv) {
     args[n].start = &start;
     args[n].is_producer = 0;
     if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr, "pthread_create failed\n");
+      (void)fputs("pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
       _Exit(1);

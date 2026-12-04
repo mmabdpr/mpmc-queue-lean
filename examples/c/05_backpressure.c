@@ -83,7 +83,6 @@ static int make_name(char *out, size_t capacity) {
   }
   const uint64_t nonce =
       (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   int written = snprintf(out, capacity, "mpmc-backpressure-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
   if (written < 0 || (size_t)written >= capacity ||
@@ -95,7 +94,6 @@ static int make_name(char *out, size_t capacity) {
 
 static mpmc_shm_config make_config(void) {
   mpmc_shm_config config;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&config, 0, sizeof(config));
   config.size = (uint32_t)sizeof(config);
   config.slots = SLOTS;
@@ -111,7 +109,7 @@ static int send_value(mpmc_shm *channel, uint64_t value) {
   mpmc_shm_status status =
       mpmc_shm_send(channel, &message, (uint64_t)sizeof(message));
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "05_backpressure: send %" PRIu64 ": %s\n", value,
                   mpmc_shm_strerror(status));
     return -1;
@@ -121,33 +119,30 @@ static int send_value(mpmc_shm *channel, uint64_t value) {
 
 static int receive_value(mpmc_shm *channel, uint64_t expected) {
   mpmc_shm_message message;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "05_backpressure: receive %" PRIu64 ": %s\n",
                   expected, mpmc_shm_strerror(status));
     return -1;
   }
 
   payload received;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&received, 0, sizeof(received));
   int rc = 0;
   if (message.len != (uint64_t)sizeof(received)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(
         stderr, "05_backpressure: receive %" PRIu64 " has length %" PRIu64 "\n",
         expected, message.len);
     rc = -1;
   } else {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memcpy(&received, message.data, sizeof(received));
   }
   status = mpmc_shm_release(channel, &message);
   if (status != MPMC_SHM_OK) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "05_backpressure: release %" PRIu64 ": %s\n",
                   expected, mpmc_shm_strerror(status));
     return -1;
@@ -157,7 +152,7 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
   }
   if (received.sequence != expected ||
       received.stamp != expected * UINT64_C(1000)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "05_backpressure: expected %" PRIu64 ", got %" PRIu64 "\n",
                   expected, received.sequence);
@@ -192,9 +187,8 @@ static mpmc_shm_status send_with_deadline(mpmc_shm *channel,
 int main(void) {
   char name[128];
   if (make_name(name, sizeof(name)) != 0) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr,
-                  "05_backpressure: could not build a unique channel name\n");
+    (void)fputs("05_backpressure: could not build a unique channel name\n",
+                stderr);
     return 1;
   }
 
@@ -202,7 +196,7 @@ int main(void) {
   mpmc_shm_status error = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &config, &error);
   if (channel == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "05_backpressure: connect %s failed: %s\n", name,
                   mpmc_shm_strerror(error));
     (void)mpmc_shm_remove(name, NULL);
@@ -225,7 +219,7 @@ int main(void) {
     mpmc_shm_status status =
         mpmc_shm_send(channel, &rejected, (uint64_t)sizeof(rejected));
     if (status != MPMC_SHM_NO_BUFFER) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr,
                     "05_backpressure: full-channel send returned %s, "
                     "expected MPMC_SHM_NO_BUFFER\n",
@@ -238,12 +232,11 @@ int main(void) {
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&ticket, 0, sizeof(ticket));
     mpmc_shm_status status =
         mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
     if (status != MPMC_SHM_NO_BUFFER) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr,
                     "05_backpressure: full-channel reserve returned %s\n",
                     mpmc_shm_strerror(status));
@@ -287,7 +280,7 @@ int main(void) {
     mpmc_shm_status status = send_with_deadline(
         channel, (send_request){.value = 1000, .timeout_ms = RETRY_MS});
     if (status != MPMC_SHM_TIMEOUT) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr,
                     "05_backpressure: retry loop returned %s, "
                     "expected the helper's timeout\n",
@@ -319,7 +312,7 @@ int main(void) {
   {
     mpmc_shm_status status = mpmc_shm_remove(name, &error);
     if (status != MPMC_SHM_OK) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: remove while live: %s\n",
                     mpmc_shm_strerror(status));
       rc = 1;
@@ -330,7 +323,7 @@ int main(void) {
     late.stamp = 109;
     status = mpmc_shm_send(channel, &late, (uint64_t)sizeof(late));
     if (status != MPMC_SHM_REMOVED) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: send after remove: %s\n",
                     mpmc_shm_strerror(status));
       rc = 1;
@@ -341,12 +334,11 @@ int main(void) {
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&ticket, 0, sizeof(ticket));
     mpmc_shm_status status =
         mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
     if (status != MPMC_SHM_REMOVED) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: reserve after remove: %s\n",
                     mpmc_shm_strerror(status));
       if (status == MPMC_SHM_OK) {
@@ -358,11 +350,10 @@ int main(void) {
   }
   {
     mpmc_shm_message message;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&message, 0, sizeof(message));
     mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
     if (status != MPMC_SHM_REMOVED) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: receive after remove: %s\n",
                     mpmc_shm_strerror(status));
       if (status == MPMC_SHM_OK) {
@@ -378,7 +369,7 @@ done:
   {
     mpmc_shm_status cleanup = mpmc_shm_remove(name, NULL);
     if (rc == 0 && cleanup != MPMC_SHM_NOT_FOUND) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: cleanup remove returned %s\n",
                     mpmc_shm_strerror(cleanup));
       rc = 1;

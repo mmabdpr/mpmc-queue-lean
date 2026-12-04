@@ -7,8 +7,10 @@ using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies cross-process delivery, crash recovery, and reservation lifetime.</summary>
 public sealed class ProcessTests
 {
+    /// <summary>Verifies managed consumer receives from parent exactly once.</summary>
     [Test]
     public async Task ManagedConsumerReceivesFromParentExactlyOnce()
     {
@@ -71,6 +73,7 @@ public sealed class ProcessTests
         }
     }
 
+    /// <summary>Verifies multiple managed producers deliver each message exactly once.</summary>
     [Test]
     public async Task MultipleManagedProducersAreExactlyOnce()
     {
@@ -154,6 +157,7 @@ public sealed class ProcessTests
     }
 
 
+    /// <summary>Verifies multiple consumers receive each message exactly once.</summary>
     [Test]
     public async Task MultipleConsumersReceiveEachMessageExactlyOnce()
     {
@@ -214,6 +218,7 @@ public sealed class ProcessTests
         }
     }
 
+    /// <summary>Verifies crash before prefix is recoverable.</summary>
     [Test]
     public async Task CrashBeforePrefixIsRecoverable()
     {
@@ -234,6 +239,7 @@ public sealed class ProcessTests
         }
     }
 
+    /// <summary>Verifies crash after prefix is not automatically recovered.</summary>
     [Test]
     public async Task CrashAfterPrefixIsNotAutomaticallyRecovered()
     {
@@ -253,6 +259,7 @@ public sealed class ProcessTests
         }
     }
 
+    /// <summary>Verifies reservation dies with its process and is not reused.</summary>
     [Test]
     public async Task ReservationDiesWithItsProcessAndIsNotReused()
     {

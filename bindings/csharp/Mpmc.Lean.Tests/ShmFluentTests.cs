@@ -6,6 +6,7 @@ using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies the fluent shared-memory receive, filter, disposition, and timeout contract.</summary>
 public sealed class ShmFluentTests
 {
     private static readonly string[] ExpectedSingleMatch = ["3"];
@@ -39,6 +40,7 @@ public sealed class ShmFluentTests
         return hash;
     }
 
+    /// <summary>Verifies filters, take, and empty payloads.</summary>
     [Test]
     public void FiltersTakeAndEmptyPayloads()
     {
@@ -80,6 +82,7 @@ public sealed class ShmFluentTests
         Assert.True(sawEmpty);
     }
 
+    /// <summary>Verifies take zero and budget zero receive nothing.</summary>
     [Test]
     public void TakeZeroAndBudgetZeroReceiveNothing()
     {
@@ -107,6 +110,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmDrainStatus.Completed, remaining.Status);
     }
 
+    /// <summary>Verifies rejected messages are released.</summary>
     [Test]
     public void RejectedMessagesAreReleased()
     {
@@ -126,6 +130,7 @@ public sealed class ShmFluentTests
         Assert.True(channel.TrySend("two"u8).IsPublished);
     }
 
+    /// <summary>Verifies borrow builtins and bounds.</summary>
     [Test]
     public void BorrowBuiltinsAndBounds()
     {
@@ -182,6 +187,7 @@ public sealed class ShmFluentTests
         Assert.True(defaultThrew);
     }
 
+    /// <summary>Verifies the stop and removed action terminals.</summary>
     [Test]
     public void ActionStopAndRemoved()
     {
@@ -203,6 +209,7 @@ public sealed class ShmFluentTests
         Assert.True(removed.IsOk);
     }
 
+    /// <summary>Verifies blocking terminal wakes on cancellation.</summary>
     [Test]
     public void BlockingTerminalWakesOnCancellation()
     {
@@ -220,6 +227,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(0, result.Receives);
         Assert.True(result.IsOk);
     }
+    /// <summary>Verifies immutable builders do not alias and take can be extended.</summary>
     [Test]
     public void ImmutableBuildersDoNotAliasAndTakeCanBeExtended()
     {
@@ -260,6 +268,7 @@ public sealed class ShmFluentTests
         Assert.True(defaultThrew);
     }
 
+    /// <summary>Verifies cancellation before receive does not consume.</summary>
     [Test]
     public void CancellationBeforeReceiveDoesNotConsume()
     {
@@ -286,6 +295,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmDrainStatus.Completed, remaining.Status);
     }
 
+    /// <summary>Verifies throwing predicate releases the slot.</summary>
     [Test]
     public void ThrowingPredicateReleasesTheSlot()
     {
@@ -315,6 +325,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(0, channel.RecycleFailures);
     }
 
+    /// <summary>Verifies throwing action releases the slot.</summary>
     [Test]
     public void ThrowingActionReleasesTheSlot()
     {
@@ -338,6 +349,7 @@ public sealed class ShmFluentTests
         Assert.True(channel.TrySend("three"u8).IsPublished);
     }
 
+    /// <summary>Verifies drain result keeps its positional shape.</summary>
     [Test]
     public void DrainResultKeepsItsPositionalShape()
     {
@@ -356,6 +368,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(5, result.Requeues);
     }
 
+    /// <summary>Verifies the ack, stop, and requeue dispositions.</summary>
     [Test]
     public void DispositionAckStopAndRequeue()
     {
@@ -402,6 +415,7 @@ public sealed class ShmFluentTests
         Assert.True(requeued.IsOk);
     }
 
+    /// <summary>Verifies requeue moves message to the tail.</summary>
     [Test]
     public void RequeueMovesMessageToTheTail()
     {
@@ -434,6 +448,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmReceiveStatus.Empty, channel.TryReceive(buffer, out _).Status);
     }
 
+    /// <summary>Verifies requeue preserves empty payload.</summary>
     [Test]
     public void RequeuePreservesEmptyPayload()
     {
@@ -461,6 +476,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmReceiveStatus.Empty, channel.TryReceive(buffer, out _).Status);
     }
 
+    /// <summary>Verifies timeout precedence and validation.</summary>
     [Test]
     public void TimeoutPrecedenceAndValidation()
     {
@@ -512,6 +528,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmDrainStatus.Completed, remaining.Status);
     }
 
+    /// <summary>Verifies timeout after work is observed at the next boundary.</summary>
     [Test]
     public void TimeoutAfterWorkIsObservedAtTheNextBoundary()
     {
@@ -537,6 +554,7 @@ public sealed class ShmFluentTests
         Assert.True(result.IsOk);
     }
 
+    /// <summary>Verifies a blocking timeout stops an empty wait.</summary>
     [Test]
     public void BlockingTimeoutStopsEmptyWait()
     {
@@ -554,6 +572,7 @@ public sealed class ShmFluentTests
         Assert.True(result.IsOk);
     }
 
+    /// <summary>Verifies invalid disposition releases once and throws.</summary>
     [Test]
     public void InvalidDispositionReleasesOnceAndThrows()
     {
@@ -583,6 +602,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmReceiveStatus.Empty, channel.TryReceive(buffer, out _).Status);
     }
 
+    /// <summary>Verifies requeue failure preserves snapshot and does not release.</summary>
     [Test]
     public void RequeueFailurePreservesSnapshotAndDoesNotRelease()
     {
@@ -624,6 +644,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmSendStatus.NoBuffer, channel.TrySend("fifth"u8).Status);
     }
 
+    /// <summary>Verifies filter cleanup failure does not report an action disposition.</summary>
     [Test]
     public void FilterCleanupFailureDoesNotReportAnActionDisposition()
     {
@@ -661,6 +682,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(1, ShmChannel.TestReleaseAttempts());
     }
 
+    /// <summary>Verifies disposition callback exception releases once.</summary>
     [Test]
     public void DispositionCallbackExceptionReleasesOnce()
     {
@@ -683,6 +705,7 @@ public sealed class ShmFluentTests
         Assert.True(channel.TrySend("three"u8).IsPublished);
     }
 
+    /// <summary>Verifies callback can dispose its channel and requeue.</summary>
     [Test]
     public void CallbackCanDisposeItsChannelAndRequeue()
     {

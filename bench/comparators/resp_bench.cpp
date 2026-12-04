@@ -1229,7 +1229,7 @@ child_handle spawn_worker(const std::string &self,
   std::vector<std::string> arguments;
   arguments.reserve(2 + args.size());
   arguments.push_back(self);
-  arguments.push_back("--worker=1");
+  arguments.emplace_back("--worker=1");
   for (const std::string &argument : args) {
     arguments.push_back(argument);
   }

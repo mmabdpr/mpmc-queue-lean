@@ -13,9 +13,18 @@ translation units.
 
 The coverage audit does not trust the translation-unit count.  Every tracked
 first-party source must have a compile action or a reasoned exclusion, and
-every tracked header must either have an explicit header profile or be reached
-through the include graph of an analyzed unit.  Public installed headers are
-additionally required to be reachable from an explicit header profile.
+every tracked header must either have an explicit header profile or be observed
+by the C preprocessor while analyzing a unit with that unit's real flags.
+Bazel's reported `input_headers` are deliberately not accepted: they include
+headers that the preprocessor never reaches, such as headers behind an
+inactive branch.  Public installed headers are additionally required to be
+reachable from an explicit header profile.
+
+On Linux, a second `misc-include-cleaner` pass runs over a copy of the tree
+with every `misc-include-cleaner` NOLINT removed.  The macOS SDK header model
+needs those annotations; the audit proves they do not hide first-party
+findings on the host where the model is complete.  A synthetic self-test
+exercises the stripping logic on every host.
 """
 
 from __future__ import annotations
@@ -267,7 +276,6 @@ class TranslationUnit:
 
     source: str
     flags: tuple[str, ...]
-    headers: tuple[str, ...] = ()
 
 
 def config_for(source: str) -> Path:
@@ -391,52 +399,10 @@ def _compile_flags(
     return flags
 
 
-def _artifact_paths(data: dict[str, Any]) -> dict[int, str]:
-    """Return Bazel artifact ids mapped to repository-relative paths."""
-    fragments = {fragment["id"]: fragment for fragment in data.get("pathFragments", [])}
-    resolved: dict[int, str] = {}
-
-    def fragment_path(fragment_id: int) -> str:
-        if fragment_id not in resolved:
-            fragment = fragments[fragment_id]
-            parent = fragment.get("parentId")
-            prefix = f"{fragment_path(parent)}/" if parent is not None else ""
-            resolved[fragment_id] = prefix + fragment.get("label", "")
-        return resolved[fragment_id]
-
-    return {
-        artifact["id"]: fragment_path(artifact["pathFragmentId"])
-        for artifact in data.get("artifacts", [])
-        if "pathFragmentId" in artifact
-    }
-
-
-def _action_inputs(
-    data: dict[str, Any], action: dict[str, Any], artifacts: dict[int, str]
-) -> set[str]:
-    """Return every input path of one Bazel action."""
-    depsets = {depset["id"]: depset for depset in data.get("depSetOfFiles", [])}
-    seen: set[int] = set()
-    pending = list(action.get("inputDepSetIds", []))
-    artifact_ids: set[int] = set()
-    while pending:
-        depset_id = pending.pop()
-        if depset_id in seen:
-            continue
-        seen.add(depset_id)
-        depset = depsets.get(depset_id)
-        if depset is None:
-            continue
-        artifact_ids.update(depset.get("directArtifactIds", []))
-        pending.extend(depset.get("transitiveDepSetIds", []))
-    return {artifacts[item] for item in artifact_ids if item in artifacts}
-
-
 def _action_units(
     data: dict[str, Any], substitutions: dict[str, str]
 ) -> list[TranslationUnit]:
     """Return first-party translation units from one aquery JSON payload."""
-    artifacts = _artifact_paths(data)
     units: list[TranslationUnit] = []
     for action in data.get("actions", []):
         arguments = action.get("arguments")
@@ -451,18 +417,7 @@ def _action_units(
             if "__BAZEL_" in argument:
                 msg = f"clang-tidy: unresolved Bazel placeholder {argument}"
                 raise SystemExit(msg)
-        # Bazel reports the header closure of the action, including headers
-        # reached through `_virtual_includes` paths.  Keep first-party source
-        # paths only; generated and external paths are not tracked headers.
-        headers = tuple(
-            sorted(
-                path.removeprefix("./")
-                for path in _action_inputs(data, action, artifacts)
-                if not path.startswith(("/", "bazel-out/", "external/"))
-                and Path(path).suffix in HEADER_SUFFIXES
-            )
-        )
-        units.append(TranslationUnit(source, tuple(flags), headers))
+        units.append(TranslationUnit(source, tuple(flags)))
     return units
 
 
@@ -535,90 +490,137 @@ def tracked_c_family(suffixes: set[str]) -> list[str]:
     return [path for path in files if not Path(path).name.startswith("._")]
 
 
-INCLUDE_OPTIONS = ("-I", "-isystem", "-iquote", "-idirafter")
-INCLUDE_LINE = re.compile(r'^\s*#\s*include\s*(?:<([^>"]+)>|"([^"]+)")', re.MULTILINE)
+# Bazel writes a depfile for every compile action.  `-M` must not inherit that
+# output request, or the preprocessor scan would try to write Bazel's depfile
+# and fail outside the sandbox.
+DEPENDENCY_FLAGS = {"-MD", "-MMD", "-MG", "-MP"}
+DEPENDENCY_VALUE_FLAGS = {"-MF", "-MT", "-MQ", "-MJ"}
 
 
-def _include_roots(flags: tuple[str, ...]) -> tuple[str, ...]:
-    """Return the repository-relative include search roots in one profile."""
-    roots: list[str] = []
-    index = 0
-    while index < len(flags):
-        argument = flags[index]
-        value: str | None = None
-        for option in INCLUDE_OPTIONS:
-            if argument == option:
-                value = flags[index + 1] if index + 1 < len(flags) else ""
-                index += 1
-                break
-            if argument.startswith(option):
-                value = argument[len(option) :]
-                break
-        if value and not value.startswith("/"):
-            roots.append(value)
-        index += 1
-    return tuple(dict.fromkeys(roots))
+def strip_dependency_flags(flags: tuple[str, ...]) -> tuple[str, ...]:
+    """Remove Bazel's depfile options from one compile command."""
+    stripped: list[str] = []
+    skip_next = False
+    for argument in flags:
+        if skip_next:
+            skip_next = False
+            continue
+        if argument in DEPENDENCY_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if argument in DEPENDENCY_FLAGS:
+            continue
+        if any(
+            argument.startswith(option) and argument != option
+            for option in DEPENDENCY_VALUE_FLAGS
+        ):
+            continue
+        stripped.append(argument)
+    return tuple(stripped)
 
 
-def _includes(source: str) -> list[tuple[str, str]]:
-    """Return `(angle, quoted)` include spellings from one source file."""
+def _makefile_words(output: str) -> list[str]:
+    """Return the dependency words from one `clang -M` makefile output."""
+    flattened = output.replace("\\\n", " ")
+    if ":" not in flattened:
+        msg = f"clang-tidy: preprocessor output has no dependency rule:\n{output}"
+        raise SystemExit(msg)
+    _, _, dependencies = flattened.partition(":")
+    words: list[str] = []
+    current: list[str] = []
+    escaped = False
+    for character in dependencies:
+        if escaped:
+            current.append(character)
+            escaped = False
+        elif character == "\\":
+            escaped = True
+        elif character.isspace():
+            if current:
+                words.append("".join(current))
+                current = []
+        else:
+            current.append(character)
+    if escaped:
+        current.append("\\")
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def _repository_path(word: str, root: Path) -> str | None:
+    """Map one dependency path to a repository-relative path when it is inside."""
+    path = Path(word)
+    if path.is_absolute():
+        try:
+            return path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            return None
+    normalized = posixpath.normpath(word)
+    if normalized == ".." or normalized.startswith("../"):
+        return None
+    return normalized
+
+
+def preprocessor_headers(
+    compiler: str,
+    source: str,
+    flags: tuple[str, ...],
+    cwd: Path,
+    root: Path,
+) -> set[str]:
+    """Return every dependency path the real preprocessor observes for a unit."""
+    command = [compiler, *flags, "-M", source]
     try:
-        text = (ROOT / source).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    return INCLUDE_LINE.findall(text)
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            command,
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        msg = f"clang-tidy: C compiler {compiler} not found; set --compiler or CC"
+        raise SystemExit(msg) from None
+    if result.returncode != 0:
+        output = (result.stdout + result.stderr).strip()
+        msg = f"clang-tidy: preprocessor scan failed for {source}:\n{output}"
+        raise SystemExit(msg)
+    headers: set[str] = set()
+    for word in _makefile_words(result.stdout):
+        path = _repository_path(word, root)
+        if path is not None:
+            headers.add(path)
+    return headers
 
 
-def _reachable_headers(
-    starts: set[str],
-    roots_by_source: dict[str, tuple[str, ...]],
+def _observed_headers(
+    compiler: str,
+    unit: TranslationUnit,
+    execution_root: Path,
     known_headers: set[str],
 ) -> set[str]:
-    """Return tracked headers reachable through the include graph.
-
-    A quoted include is resolved relative to the including file and then
-    against every search root of the unit that owns the include chain; an
-    angle include uses only the search roots.  Only repository-relative roots
-    can resolve a tracked header, so Bazel output roots are ignored.
-    """
-    pending = [(source, roots_by_source.get(source, ())) for source in sorted(starts)]
-    seen: set[tuple[str, tuple[str, ...]]] = set()
-    reached: set[str] = set()
-    while pending:
-        source, roots = pending.pop()
-        key = (source, roots)
-        if key in seen:
-            continue
-        seen.add(key)
-        for angle, quoted in _includes(source):
-            include = angle or quoted
-            candidates: list[str] = []
-            if quoted:
-                candidates.append(
-                    posixpath.normpath(
-                        posixpath.join(posixpath.dirname(source), include)
-                    )
-                )
-            candidates.extend(
-                posixpath.normpath(posixpath.join(root, include)) for root in roots
-            )
-            for candidate in candidates:
-                if candidate in known_headers:
-                    reached.add(candidate)
-                    pending.append((candidate, roots))
-                    break
-    return reached
+    """Return the tracked headers the preprocessor observes for one unit."""
+    flags = strip_dependency_flags(localize_flags(unit.flags, execution_root))
+    dependencies = preprocessor_headers(
+        compiler, unit.source, flags, ROOT, ROOT.resolve()
+    )
+    return dependencies & known_headers
 
 
-def coverage_audit(units: list[TranslationUnit]) -> str:
+def coverage_audit(
+    units: list[TranslationUnit], compiler: str, execution_root: Path
+) -> str:
     """Fail on an unprofiled source or header; return the coverage summary.
 
     Sources and headers are audited separately.  A source needs a Bazel compile
     action, an explicit profile, or a reasoned exclusion.  A header needs an
-    explicit header profile, a reasoned exclusion, or membership in the include
-    graph of an analyzed unit.  Public installed headers are additionally
-    required to be reached from an explicit header profile, so they are never
-    covered only by a test translation unit that happens to include them.
+    explicit header profile, a reasoned exclusion, or to be observed by the
+    preprocessor while analyzing an actual unit with that unit's flags.  Bazel
+    `input_headers` are not accepted because they include dead-branch inputs.
+    Public installed headers are additionally required to be reached from an
+    explicit header profile, so they are never covered only by a test
+    translation unit that happens to include them.
     """
     sources = set(tracked_c_family(SOURCE_SUFFIXES))
     headers = set(tracked_c_family(HEADER_SUFFIXES))
@@ -637,35 +639,37 @@ def coverage_audit(units: list[TranslationUnit]) -> str:
         msg = f"clang-tidy: unprofiled first-party sources: {missing_sources}"
         raise SystemExit(msg)
 
-    roots_by_source: dict[str, tuple[str, ...]] = {}
+    observed: set[str] = set()
     for unit in units:
-        previous = roots_by_source.get(unit.source, ())
-        roots_by_source[unit.source] = tuple(
-            dict.fromkeys((*previous, *_include_roots(unit.flags)))
-        )
-    reached = _reachable_headers(analyzed_sources, roots_by_source, headers)
-    input_headers = {header for unit in units for header in unit.headers}
+        observed.update(_observed_headers(compiler, unit, execution_root, headers))
     header_profiles = {
         unit.source
         for unit in units
         if Path(unit.source).suffix in HEADER_SUFFIXES and unit.source in headers
     }
-    covered_headers = headers & (analyzed_sources | reached | input_headers)
+    covered_headers = headers & (analyzed_sources | observed)
     missing_headers = sorted(headers - covered_headers - set(EXCLUDED))
     if missing_headers:
-        msg = f"clang-tidy: unprofiled first-party headers: {missing_headers}"
+        msg = (
+            "clang-tidy: first-party headers not observed by the preprocessor "
+            f"and without a header profile: {missing_headers}"
+        )
         raise SystemExit(msg)
 
-    public_reached = header_profiles | _reachable_headers(
-        header_profiles, roots_by_source, headers
-    )
+    public_observed: set[str] = set()
+    for unit in units:
+        if unit.source in header_profiles:
+            public_observed.update(
+                _observed_headers(compiler, unit, execution_root, headers)
+            )
+    public_reached = header_profiles | (headers & public_observed)
     missing_public = [
         header for header in PUBLIC_HEADERS if header not in public_reached
     ]
     if missing_public:
         msg = (
-            "clang-tidy: public headers not covered by an explicit header "
-            f"profile or its include graph: {missing_public}"
+            "clang-tidy: public headers not observed from an explicit header "
+            f"profile: {missing_public}"
         )
         raise SystemExit(msg)
 
@@ -675,7 +679,7 @@ def coverage_audit(units: list[TranslationUnit]) -> str:
         f"coverage: sources {len(covered_sources)}/{len(sources)} covered, "
         f"{len(excluded_sources)} excluded; headers {len(covered_headers)}/"
         f"{len(headers)} covered, {len(excluded_headers)} excluded "
-        f"({len(PUBLIC_HEADERS)} public, header-profile rooted)"
+        f"({len(PUBLIC_HEADERS)} public, preprocessor-observed)"
     )
 
 
@@ -693,16 +697,6 @@ FILTER_SUFFIXES = (
     "*.inc",
 )
 QUOTED_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
-# clang-tidy applies the line filter to every location of a diagnostic,
-# including the "previously declared here" note.  The macOS SDK <sys/sysctl.h>
-# redeclaration of sysctlbyname is therefore allowed by the first-party
-# declaration below; excluding that one line filters the SDK diagnostic while
-# the rest of the file stays analyzable.
-FILTER_ANCHORS = {
-    "bindings/c/include/mpmc/detail/atomics.h": re.compile(
-        r"^\s*extern int sysctlbyname\("
-    ),
-}
 
 
 def tracked_first_party_files() -> list[str]:
@@ -725,49 +719,26 @@ def tracked_first_party_files() -> list[str]:
 def first_party_line_filter() -> str:
     """Return the clang-tidy line filter for every first-party file.
 
-    The filter is an allowlist of repository-relative paths.  clang-tidy
-    matches a path when the diagnostic path ends with the filter entry, so a
-    relative entry also covers the absolute path clang-tidy prints.  Quoted
-    includes that contain `..` are kept as written because clang-tidy does not
-    normalize the diagnostic path (for example
-    `bench/comparators/../shm/bench_common.h`).
+    The filter is an allowlist of repository-relative paths with full-file
+    ranges; it suppresses third-party and SDK diagnostics without excluding
+    any first-party line.  clang-tidy matches a path when the diagnostic path
+    ends with the filter entry, so a relative entry also covers the absolute
+    path clang-tidy prints.  Quoted includes that contain `..` are kept as
+    written because clang-tidy does not normalize the diagnostic path (for
+    example `bench/comparators/../shm/bench_common.h`).
     """
     files = tracked_first_party_files()
     names = set(files)
-    excluded: dict[str, set[int]] = {}
     for source in files:
         text = (ROOT / source).read_text(encoding="utf-8", errors="replace")
-        anchor = FILTER_ANCHORS.get(source)
-        if anchor is not None:
-            excluded[source] = {
-                index
-                for index, line in enumerate(text.splitlines(), start=1)
-                if anchor.search(line)
-            }
         for include in QUOTED_INCLUDE.findall(text):
             if ".." not in include:
                 continue
             candidate = posixpath.join(posixpath.dirname(source), include)
             if candidate.startswith(FIRST_PARTY_PREFIXES):
                 names.add(candidate)
-    entries = [
-        {"name": name, "lines": _filter_ranges(excluded.get(name, set()))}
-        for name in sorted(names)
-    ]
+    entries = [{"name": name, "lines": [[1, 2**31 - 1]]} for name in sorted(names)]
     return json.dumps(entries, separators=(",", ":"))
-
-
-def _filter_ranges(excluded: set[int]) -> list[list[int]]:
-    """Return whole-file line ranges with the excluded lines removed."""
-    ranges: list[list[int]] = []
-    start = 1
-    for line in sorted(excluded):
-        if start <= line - 1:
-            ranges.append([start, line - 1])
-        start = line + 1
-    if start <= 2**31 - 1:
-        ranges.append([start, 2**31 - 1])
-    return ranges
 
 
 def localize_flag(value: str, execution_root: Path) -> str:
@@ -851,6 +822,167 @@ def run_tidy(
     return unit, returncode, output
 
 
+INCLUDE_CLEANER_CHECK = "misc-include-cleaner"
+NOLINT_DIRECTIVE = re.compile(
+    r"NOLINT(?P<kind>BEGIN|END|NEXTLINE)?(?P<checks>\s*\([^)]*\))?"
+)
+
+
+def _nolint_mentions_include_cleaner(match: re.Match[str]) -> bool:
+    """Return True when one NOLINT directive suppresses include-cleaner."""
+    checks = match.group("checks")
+    if checks is None:
+        # A bare NOLINT suppresses every check, including include-cleaner.
+        return True
+    return INCLUDE_CLEANER_CHECK in checks
+
+
+def _nolint_directives(
+    lines: list[str],
+) -> list[tuple[int, re.Match[str]]]:
+    """Return every NOLINT directive that appears inside a C/C++ comment."""
+    directives: list[tuple[int, re.Match[str]]] = []
+    for index, line in enumerate(lines):
+        for match in NOLINT_DIRECTIVE.finditer(line):
+            comment = line.rfind("//", 0, match.start())
+            block = line.rfind("/*", 0, match.start())
+            if comment == -1 and block == -1:
+                continue
+            directives.append((index, match))
+    return directives
+
+
+def _include_cleaner_removals(
+    directives: list[tuple[int, re.Match[str]]],
+) -> set[tuple[int, int]]:
+    """Return the line/column positions of include-cleaner NOLINTs to remove."""
+    remove: set[tuple[int, int]] = set()
+    stack: list[tuple[int, re.Match[str]]] = []
+    for index, match in directives:
+        kind = match.group("kind")
+        if kind == "BEGIN":
+            stack.append((index, match))
+        elif kind == "END":
+            if stack:
+                begin_index, begin_match = stack.pop()
+                if _nolint_mentions_include_cleaner(
+                    begin_match
+                ) or _nolint_mentions_include_cleaner(match):
+                    remove.add((begin_index, begin_match.start()))
+                    remove.add((index, match.start()))
+        elif _nolint_mentions_include_cleaner(match):
+            remove.add((index, match.start()))
+    # An unmatched BEGIN/END still suppresses include-cleaner on its own line.
+    for index, match in stack:
+        if _nolint_mentions_include_cleaner(match):
+            remove.add((index, match.start()))
+    return remove
+
+
+def _remove_nolint_directives(lines: list[str], remove: set[tuple[int, int]]) -> None:
+    """Delete marked NOLINT tokens from their lines without changing line count."""
+    by_line: dict[int, list[int]] = {}
+    for index, start in remove:
+        by_line.setdefault(index, []).append(start)
+    for index, starts in by_line.items():
+        line = lines[index]
+        for start in sorted(starts, reverse=True):
+            directive = NOLINT_DIRECTIVE.match(line, start)
+            if directive is not None:
+                line = line[: directive.start()] + line[directive.end() :]
+        lines[index] = line
+
+
+def strip_include_cleaner_nolints(text: str) -> str:
+    """Remove every `misc-include-cleaner` NOLINT while preserving line count.
+
+    NOLINTBEGIN/NOLINTEND are handled as pairs: if either end names the
+    include-cleaner check, both directives are removed so the audit copy stays
+    balanced.  Other check names are not relevant because the audit runs only
+    the include-cleaner check.
+    """
+    lines = text.splitlines(keepends=True)
+    remove = _include_cleaner_removals(_nolint_directives(lines))
+    _remove_nolint_directives(lines, remove)
+    return "".join(lines)
+
+
+def _run_include_cleaner(
+    tidy: str, source: str, flags: tuple[str, ...], cwd: Path
+) -> tuple[str, int, str]:
+    """Run only `misc-include-cleaner` on one source in an audit copy."""
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [
+            tidy,
+            f"--config-file={ROOT_CONFIG}",
+            "--checks=-*,misc-include-cleaner",
+            "--quiet",
+            source,
+            "--",
+            *flags,
+        ],
+        cwd=cwd,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return source, result.returncode, result.stdout + result.stderr
+
+
+def include_cleaner_audit(
+    tidy: str, units: list[TranslationUnit], execution_root: Path, jobs: int
+) -> None:
+    """Prove the include-cleaner annotations hide no first-party finding.
+
+    The audit copies every tracked first-party C/C++ file, removes every
+    `misc-include-cleaner` NOLINT, and analyzes each unit with the copy as the
+    working directory.  Relative include roots therefore resolve inside the
+    copy, while Bazel output roots still resolve through the execution root.
+    """
+    with tempfile.TemporaryDirectory(prefix="mpmc-include-cleaner-") as tmp:
+        copy_root = Path(tmp)
+        for path in tracked_first_party_files():
+            copy_source = copy_root / path
+            copy_source.parent.mkdir(parents=True, exist_ok=True)
+            text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+            copy_source.write_text(
+                strip_include_cleaner_nolints(text), encoding="utf-8"
+            )
+        failures: list[tuple[str, str]] = []
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            pending = [
+                pool.submit(
+                    _run_include_cleaner,
+                    tidy,
+                    unit.source,
+                    localize_flags(unit.flags, execution_root),
+                    copy_root,
+                )
+                for unit in units
+            ]
+            for future in as_completed(pending):
+                failed_source, returncode, output = future.result()
+                if returncode != 0:
+                    failures.append((failed_source, output))
+        for failed_source, output in failures:
+            print(
+                f"clang-tidy include-cleaner audit: {failed_source}",
+                file=sys.stderr,
+            )
+            print(output, file=sys.stderr)
+        if failures:
+            msg = (
+                f"clang-tidy: include-cleaner audit found findings in "
+                f"{len(failures)} of {len(units)} units after annotations "
+                "were stripped"
+            )
+            raise SystemExit(msg)
+    print(
+        "clang-tidy: include-cleaner audit: "
+        f"{len(units)} units passed with annotations stripped"
+    )
+
+
 # The self-test deliberately declares the checked function itself, without a
 # libc header.  Apple SDK and glibc `_FORTIFY_SOURCE` builds rewrite the real
 # `memcpy` name into a macro or builtin, so a libc-based fixture would not
@@ -878,6 +1010,133 @@ SELFTEST_SUPPRESSED = (
     + SELFTEST_CALL
     + "}\n"
 )
+
+
+def run_dependency_selftest(compiler: str) -> None:
+    """Prove the preprocessor scan ignores headers behind an inactive branch."""
+    with tempfile.TemporaryDirectory(prefix="mpmc-dependency-selftest-") as tmp:
+        directory = Path(tmp)
+        (directory / "live.h").write_text("#pragma once\n", encoding="utf-8")
+        (directory / "dead.h").write_text("#pragma once\n", encoding="utf-8")
+        (directory / "source.c").write_text(
+            '#include "live.h"\n'
+            "#if 0\n"
+            '#include "dead.h"\n'
+            "#endif\n"
+            "#ifdef NEVER_DEFINED\n"
+            '#include "dead.h"\n'
+            "#endif\n"
+            "int probe;\n",
+            encoding="utf-8",
+        )
+        headers = preprocessor_headers(compiler, "source.c", (), directory, directory)
+        if "live.h" not in headers or "dead.h" in headers:
+            msg = (
+                "clang-tidy: dependency self-test failed; inactive-branch "
+                f"headers were not excluded: {sorted(headers)}"
+            )
+            raise SystemExit(msg)
+
+
+def run_check_specific_selftest(tidy: str) -> None:
+    """Prove a check-specific NOLINT leaves other checks on the line active."""
+    checks = "-*,readability-redundant-declaration,readability-identifier-length"
+
+    def diagnose(fixture: str) -> str:
+        with tempfile.TemporaryDirectory(prefix="mpmc-check-specific-") as tmp:
+            source = Path(tmp) / "fixture.c"
+            source.write_text(fixture, encoding="utf-8")
+            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                [
+                    tidy,
+                    f"--config-file={ROOT_CONFIG}",
+                    f"--checks={checks}",
+                    "--quiet",
+                    str(source),
+                    "--",
+                    "-std=c11",
+                ],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        return result.stdout + result.stderr
+
+    unsuppressed = (
+        "extern int fixture_probe(const char *x);\n"
+        "extern int fixture_probe(const char *x);\n"
+    )
+    if "readability-redundant-declaration" not in diagnose(unsuppressed):
+        msg = (
+            "clang-tidy: check-specific NOLINT self-test failed; the "
+            "unsuppressed duplicate declaration was not reported"
+        )
+        raise SystemExit(msg)
+    fixture = (
+        "extern int fixture_probe(const char *x);\n"
+        "// NOLINTNEXTLINE(readability-redundant-declaration): fixture\n"
+        "extern int fixture_probe(const char *x);\n"
+    )
+    output = diagnose(fixture)
+    identifier = "readability-identifier-length" in output
+    redundant = "readability-redundant-declaration" in output
+    if not identifier or redundant:
+        msg = (
+            "clang-tidy: check-specific NOLINT self-test failed; "
+            "readability-redundant-declaration must be suppressed while "
+            f"readability-identifier-length still reports:\n{output}"
+        )
+        raise SystemExit(msg)
+
+
+def run_include_cleaner_selftest(tidy: str) -> None:
+    """Prove include-cleaner annotations are honored and can be stripped."""
+    used = (
+        "#include <stdio.h>\n"
+        "#include <pthread.h>\n"
+        'int main(void) { return puts("x") < 0; }\n'
+    )
+    suppressed = (
+        "#include <stdio.h>\n"
+        "// NOLINTNEXTLINE(misc-include-cleaner): fixture\n"
+        "#include <pthread.h>\n"
+        'int main(void) { return puts("x") < 0; }\n'
+    )
+    with tempfile.TemporaryDirectory(prefix="mpmc-include-cleaner-selftest-") as tmp:
+        directory = Path(tmp)
+        (directory / "used.c").write_text(used, encoding="utf-8")
+        (directory / "suppressed.c").write_text(suppressed, encoding="utf-8")
+        (directory / "stripped.c").write_text(
+            strip_include_cleaner_nolints(suppressed), encoding="utf-8"
+        )
+        _, used_status, used_output = _run_include_cleaner(
+            tidy, "used.c", (), directory
+        )
+        _, suppressed_status, suppressed_output = _run_include_cleaner(
+            tidy, "suppressed.c", (), directory
+        )
+        _, stripped_status, stripped_output = _run_include_cleaner(
+            tidy, "stripped.c", (), directory
+        )
+    if used_status == 0 or INCLUDE_CLEANER_CHECK not in used_output:
+        msg = (
+            "clang-tidy: include-cleaner self-test did not report the unused "
+            f"header:\n{used_output}"
+        )
+        raise SystemExit(msg)
+    if suppressed_status != 0 or INCLUDE_CLEANER_CHECK in suppressed_output:
+        msg = (
+            "clang-tidy: include-cleaner self-test line-local suppression "
+            f"failed:\n{suppressed_output}"
+        )
+        raise SystemExit(msg)
+    if stripped_status == 0 or INCLUDE_CLEANER_CHECK not in stripped_output:
+        msg = (
+            "clang-tidy: include-cleaner self-test did not restore the "
+            f"finding after stripping the annotation:\n{stripped_output}"
+        )
+        raise SystemExit(msg)
 
 
 def run_selftest(tidy: str) -> None:
@@ -935,6 +1194,20 @@ def main() -> int:
         default=os.environ.get("CLANG_TIDY", "clang-tidy"),
         help="clang-tidy binary",
     )
+    parser.add_argument(
+        "--compiler",
+        default=os.environ.get("CC", "clang"),
+        help="C compiler used for the preprocessor dependency scan",
+    )
+    parser.add_argument(
+        "--include-cleaner-audit",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help=(
+            "run the annotation-stripped include-cleaner audit; auto runs it "
+            "on Linux, where the SDK header model gaps do not apply"
+        ),
+    )
     args = parser.parse_args()
 
     for config in (ROOT_CONFIG, CHILD_CONFIG):
@@ -943,13 +1216,30 @@ def main() -> int:
 
     run_selftest(args.tidy)
     print(f"clang-tidy: self-test: {ANALYZER_CHECK} is active and suppressed")
+    run_dependency_selftest(args.compiler)
+    print("clang-tidy: self-test: preprocessor scan ignores inactive branches")
+    run_check_specific_selftest(args.tidy)
+    print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")
+    run_include_cleaner_selftest(args.tidy)
+    print("clang-tidy: self-test: include-cleaner annotations are strippable")
 
     execution_root = Path(run_bazel(["info", "execution_root"]).strip())
     units = compile_actions(execution_root)
     if not units:
         print("clang-tidy: no first-party C/C++ compile actions found", file=sys.stderr)
         return 1
-    coverage = coverage_audit(units)
+    coverage = coverage_audit(units, args.compiler, execution_root)
+
+    audit_mode = args.include_cleaner_audit
+    if audit_mode == "always" or (
+        audit_mode == "auto" and sys.platform.startswith("linux")
+    ):
+        include_cleaner_audit(args.tidy, units, execution_root, args.jobs)
+    else:
+        print(
+            "clang-tidy: include-cleaner audit: skipped on this host "
+            "(the macOS SDK model gaps are the documented exception)"
+        )
 
     line_filter = first_party_line_filter()
     failures: list[tuple[TranslationUnit, str]] = []

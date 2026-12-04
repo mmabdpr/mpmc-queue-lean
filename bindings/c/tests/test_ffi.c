@@ -30,29 +30,25 @@ extern bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 int main(void) {
   mpmc_queue *q = mpmc_create(4);
   if (q == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "ffi: create failed\n");
+    (void)fputs("ffi: create failed\n", stderr);
     return 1;
   }
   for (uint64_t i = 0; i < 4; ++i) {
     if (!mpmc_push(q, 100 + i)) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr, "ffi: push failed\n");
+      (void)fputs("ffi: push failed\n", stderr);
       mpmc_destroy(q);
       return 1;
     }
   }
   if (mpmc_push(q, 999)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-    (void)fprintf(stderr, "ffi: full push succeeded\n");
+    (void)fputs("ffi: full push succeeded\n", stderr);
     mpmc_destroy(q);
     return 1;
   }
   for (uint64_t i = 0; i < 4; ++i) {
     uint64_t value = 0;
     if (!mpmc_pop(q, &value) || value != 100 + i) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr, "ffi: pop mismatch\n");
+      (void)fputs("ffi: pop mismatch\n", stderr);
       mpmc_destroy(q);
       return 1;
     }
@@ -60,8 +56,7 @@ int main(void) {
   {
     uint64_t value = 0;
     if (mpmc_pop(q, &value)) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
-      (void)fprintf(stderr, "ffi: empty pop succeeded\n");
+      (void)fputs("ffi: empty pop succeeded\n", stderr);
       mpmc_destroy(q);
       return 1;
     }

@@ -31,26 +31,26 @@
 #include <unistd.h>
 #include <utility>
 
-static_assert(std::is_nothrow_move_constructible<mpmc::shm::channel>::value,
+static_assert(std::is_nothrow_move_constructible_v<mpmc::shm::channel>,
               "channel must be nothrow move constructible");
-static_assert(std::is_nothrow_move_assignable<mpmc::shm::channel>::value,
+static_assert(std::is_nothrow_move_assignable_v<mpmc::shm::channel>,
               "channel must be nothrow move assignable");
-static_assert(!std::is_copy_constructible<mpmc::shm::channel>::value,
+static_assert(!std::is_copy_constructible_v<mpmc::shm::channel>,
               "channel must be move-only");
-static_assert(!std::is_copy_assignable<mpmc::shm::channel>::value,
+static_assert(!std::is_copy_assignable_v<mpmc::shm::channel>,
               "channel must be move-only");
-static_assert(std::is_nothrow_destructible<mpmc::shm::channel>::value,
+static_assert(std::is_nothrow_destructible_v<mpmc::shm::channel>,
               "channel destructor must be noexcept");
 
-static_assert(std::is_nothrow_move_constructible<mpmc::shm::message>::value,
+static_assert(std::is_nothrow_move_constructible_v<mpmc::shm::message>,
               "message must be nothrow move constructible");
-static_assert(std::is_nothrow_move_assignable<mpmc::shm::message>::value,
+static_assert(std::is_nothrow_move_assignable_v<mpmc::shm::message>,
               "message must be nothrow move assignable");
-static_assert(!std::is_copy_constructible<mpmc::shm::message>::value,
+static_assert(!std::is_copy_constructible_v<mpmc::shm::message>,
               "message must be move-only");
-static_assert(!std::is_copy_assignable<mpmc::shm::message>::value,
+static_assert(!std::is_copy_assignable_v<mpmc::shm::message>,
               "message must be move-only");
-static_assert(std::is_nothrow_destructible<mpmc::shm::message>::value,
+static_assert(std::is_nothrow_destructible_v<mpmc::shm::message>,
               "message destructor must be noexcept");
 static_assert(noexcept(std::declval<mpmc::shm::message &>().release()),
               "checked release must not throw");

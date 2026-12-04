@@ -213,7 +213,8 @@ terminal that observes `Empty` rechecks cancellation/deadline/budget before
 yielding or sleeping, and caps the sleep request to the remaining time. A
 capped sleep request is not a promise that the thread wakes by the deadline;
 the deadline is observed at the next attempt boundary. A non-blocking terminal
-returns `Empty` unless the deadline was already reached at the boundary. `timeout(0)` performs no receive unless `Take(0)` is already
+returns `Empty` unless the deadline was already reached at the boundary. `timeout(0)` performs no receive unless
+`Take(0)` is already
 satisfied.
 
 `TimedOut` is a normal observation, separate from cancellation and action

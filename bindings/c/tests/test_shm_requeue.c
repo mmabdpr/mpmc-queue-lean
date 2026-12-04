@@ -45,7 +45,6 @@ static void send_text(mpmc_shm *channel, const char *text) {
 
 static void receive_text(mpmc_shm *channel, const char *expected) {
   mpmc_shm_message message;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK(message.len == strlen(expected));
@@ -69,7 +68,6 @@ static void test_requeue_order_and_payload(void) {
   send_text(channel, "beta");
 
   mpmc_shm_message alpha;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&alpha, 0, sizeof(alpha));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &alpha), MPMC_SHM_OK);
   CHECK(alpha.len == 5);
@@ -83,7 +81,6 @@ static void test_requeue_order_and_payload(void) {
   /* Requeue is a new publication event: beta is now first, alpha is last,
    * and the payload bytes were not copied or rewritten. */
   mpmc_shm_message beta;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&beta, 0, sizeof(beta));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &beta), MPMC_SHM_OK);
   CHECK(beta.len == 4);
@@ -91,7 +88,6 @@ static void test_requeue_order_and_payload(void) {
   CHECK_STATUS(mpmc_shm_release(channel, &beta), MPMC_SHM_OK);
 
   mpmc_shm_message again;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&again, 0, sizeof(again));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &again), MPMC_SHM_OK);
   CHECK(again.len == 5);
@@ -101,13 +97,11 @@ static void test_requeue_order_and_payload(void) {
   CHECK_STATUS(mpmc_shm_release(channel, &again), MPMC_SHM_OK);
 
   mpmc_shm_message empty;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&empty, 0, sizeof(empty));
   send_text(channel, "");
   CHECK_STATUS(mpmc_shm_try_recv(channel, &empty), MPMC_SHM_OK);
   CHECK(empty.len == 0);
   CHECK_STATUS(mpmc_shm_requeue(channel, &empty), MPMC_SHM_OK);
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&empty, 0, sizeof(empty));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &empty), MPMC_SHM_OK);
   CHECK(empty.len == 0);
@@ -140,7 +134,6 @@ static void test_requeue_wrong_owner_and_retired(void) {
 
   send_text(channel, "owned");
   mpmc_shm_message message;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK_STATUS(mpmc_shm_requeue(other, &message), MPMC_SHM_INVALID);
@@ -153,12 +146,10 @@ static void test_requeue_wrong_owner_and_retired(void) {
   /* Requeue is a disposition, not a new send: retirement does not revoke an
    * already-issued read token. */
   CHECK_STATUS(mpmc_shm_remove(name, NULL), MPMC_SHM_OK);
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK(memcmp(message.data, "owned", 5) == 0);
   CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_OK);
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK(memcmp(message.data, "owned", 5) == 0);
@@ -248,7 +239,6 @@ static void test_crash_after_requeue(void) {
       _exit(90);
     }
     mpmc_shm_message message;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&message, 0, sizeof(message));
     if (mpmc_shm_try_recv(inherited, &message) != MPMC_SHM_OK) {
       _exit(91);
@@ -286,7 +276,6 @@ static uint64_t count_free_slots(mpmc_shm *channel, uint64_t limit) {
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
     memset(&ticket, 0, sizeof(ticket));
     if (mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket) !=
         MPMC_SHM_OK) {
@@ -312,7 +301,6 @@ static void test_requeue_accepted_failures(void) {
   }
   send_text(channel, "exhaust");
   mpmc_shm_message message;
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   mpmc_shm_test_exhaust_data_queue(channel);
@@ -334,7 +322,6 @@ static void test_requeue_accepted_failures(void) {
     return;
   }
   send_text(channel, "corrupt");
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): C11 Annex-K `_s` variants are unavailable on Linux and macOS
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   message.len = 65; /* defensive corruption after a real receive */

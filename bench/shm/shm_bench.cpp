@@ -866,7 +866,7 @@ child_handle spawn_worker(const std::string &self,
 
   std::vector<std::string> arguments;
   arguments.push_back(self);
-  arguments.push_back("--worker=1");
+  arguments.emplace_back("--worker=1");
   for (const std::string &argument : worker_args) {
     arguments.push_back(argument);
   }
@@ -1153,7 +1153,7 @@ run_result run_throughput_once(const std::string &self, const options &opts,
   children.reserve(opts.producers + opts.consumers);
   for (std::uint32_t p = 0; p < opts.producers; ++p) {
     std::vector<std::string> args;
-    args.push_back("--role=producer");
+    args.emplace_back("--role=producer");
     args.push_back("--channel=" + name);
     args.push_back("--payload=" + std::to_string(opts.payload));
     args.push_back("--messages=" + std::to_string(opts.messages_per_producer));
@@ -1174,7 +1174,7 @@ run_result run_throughput_once(const std::string &self, const options &opts,
     (void)std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, c);
     std::vector<std::string> args;
-    args.push_back("--role=consumer");
+    args.emplace_back("--role=consumer");
     args.push_back("--channel=" + name);
     args.push_back("--payload=" + std::to_string(opts.payload));
     args.push_back("--quota=" + std::to_string(quota));
@@ -1588,7 +1588,7 @@ run_result run_latency_once(const std::string &self, const options &opts,
   }
 
   std::vector<std::string> ping_args;
-  ping_args.push_back("--role=ping");
+  ping_args.emplace_back("--role=ping");
   ping_args.push_back("--channel=" + request_name);
   ping_args.push_back("--ack-channel=" + ack_name);
   ping_args.push_back("--payload=" + std::to_string(opts.payload));
@@ -1605,7 +1605,7 @@ run_result run_latency_once(const std::string &self, const options &opts,
   ping_args.push_back("--result=" + std::string(result_path));
 
   std::vector<std::string> pong_args;
-  pong_args.push_back("--role=pong");
+  pong_args.emplace_back("--role=pong");
   pong_args.push_back("--channel=" + request_name);
   pong_args.push_back("--ack-channel=" + ack_name);
   pong_args.push_back("--payload=" + std::to_string(opts.payload));

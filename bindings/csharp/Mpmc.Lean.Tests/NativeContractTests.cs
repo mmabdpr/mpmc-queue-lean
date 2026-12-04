@@ -7,12 +7,14 @@ using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies that the managed interop surface matches the native ABI and stays pointer-free.</summary>
 public sealed class NativeContractTests
 {
     // The interop structs are internal and visible only through the
     // MPMC_CSHARP_TESTING InternalsVisibleTo.  Keep them fully qualified:
     // dotnet format loads this reference without that property and would flag
     // the namespace using as unnecessary.
+    /// <summary>Verifies interop layouts match the native ABI.</summary>
     [Test]
     public void InteropLayoutsMatchTheNativeAbi()
     {
@@ -22,6 +24,7 @@ public sealed class NativeContractTests
         Assert.AreEqual(16, Marshal.SizeOf<Mpmc.Lean.Interop.ShmNonce>());
     }
 
+    /// <summary>Verifies callback span parameters are scoped.</summary>
     [Test]
     public void CallbackSpanParametersAreScoped()
     {
@@ -45,6 +48,7 @@ public sealed class NativeContractTests
             Is.True);
     }
 
+    /// <summary>Verifies ABI fingerprint is valid and backend is single-bit.</summary>
     [Test]
     public void AbiFingerprintIsValidAndBackendIsSingleBit()
     {
@@ -94,6 +98,7 @@ public sealed class NativeContractTests
         return null;
     }
 
+    /// <summary>Verifies public API has no unsafe pointer or nint surface.</summary>
     [Test]
     public void PublicApiHasNoUnsafePointerOrNintSurface()
     {

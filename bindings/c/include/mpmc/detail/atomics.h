@@ -84,6 +84,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+// NOLINTNEXTLINE(readability-redundant-declaration): declared here so strict C11 consumers need not include <sys/sysctl.h>; the SDK header re-declares it identically.
 extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 #ifdef __cplusplus
 }

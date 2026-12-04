@@ -30,7 +30,8 @@ need the claim.
 
 **Model scope.** The Lean kernel indexes logical workers by `kind : Fin n → Kind`, fixing each worker's push or pop role.
 The C API allows any OS thread to call either function; a real thread that switches roles is represented by a fresh logical
-worker for each call. Each invocation starts from the fresh start local, and logical workers share only queue state: this is
+worker for each call. Each invocation starts from the fresh start local, and logical workers share only queue state:
+this is
 not a one-to-one model of OS threads.
 
 **Public limits.** The C API accepts capacity `2..2^24`, a power of two. The Lean theorems use `C = 2^k`,
@@ -135,7 +136,8 @@ map supplies its exact payload.
 | `helpW_cell` | At `W = w + 1`, the cell at `w` is `full(w)` or `empty(w + C)`; both take the help path. |
 | `helpR_cell` | At `R = r + 1`, the cell at `r` is `full(r + C)` or `empty(r + C)`; both take the help path. |
 
-Each successful whole-cell CAS performs one abstract transition, publishing payload and readiness together. `Ref` makes the
+Each successful whole-cell CAS performs one abstract transition, publishing payload and readiness together. `Ref`
+makes the
 expected snapshot unique: push can succeed only on the exact empty cell at `W` and pop only on the exact full cell at `R`.
 There is no ABA within the ring: a cell that has moved on carries a different marker (or lap), and the whole-cell comparison
 rejects it.
@@ -254,7 +256,8 @@ audited shared-memory backend.
 | `helpW` | `m.w = h` becomes `h+1` | `.helpW`, `.helped` |
 | `helpR` | `m.r = h` becomes `h+1` | `.helpR`, `.helped` |
 
-Push/pop carry the hint provenance `h ≤ s.w` / `h ≤ s.r`; `viewCell_empty_self` / `viewCell_full_self` derive `h = s.W` /
+Push/pop carry the hint provenance `h ≤ s.w` / `h ≤ s.r`; `viewCell_empty_self` / `viewCell_full_self` derive `h =
+s.W` /
 `h = s.R`, the occupancy guard, and payload equality. The help constructors carry `s.W = h+1` / `s.R = h+1` directly.
 
 - `EventStep.step`: a non-stutter event is exactly an abstract `Step`.
@@ -279,7 +282,8 @@ only `CellRef` and a hint lower bound. Exact hint values are irrelevant to cell 
 | `cellClock s = s.W + s.R` | Monotone on every event (`EventStep.cellClock_mono`); strictly increases when a cell marker increases (`EventStep.cellClock_lt_of_cell_marker_lt`). |
 | Changed marker | `EventSteps.event_of_cell_change` witnesses at least one non-stutter event; `GPath.event_of_cell_change` gives a nonempty abstract event trace for a changed marker along a finite kernel path. |
 
-`Attempt` records one pending thread's cell CAS outcome and the counts of successful cell CASes by other threads at the last
+`Attempt` records one pending thread's cell CAS outcome and the counts of successful cell CASes by other threads at
+the last
 load (`loaded`) and at the attempt (`successes`). A `PendingChain c0 as cN` consists of failed attempts with
 `loaded < successes`, each next attempt starting at or after the previous `successes`. `CompletedChain` adds a final
 successful attempt.
@@ -309,7 +313,8 @@ failures. They omit the retry fallback entries (push block 10, pop block 9): `pu
 prove the only edges to those entries untaken, so all reachable states are covered.
 
 `push_local_step` and `pop_local_step` case-split on the stage invariant: every reachable operation-level step is one
-`EventStep` or a stutter that leaves abstract state and shared memory unchanged. `PushInv.mono` / `PopInv.mono` preserve the
+`EventStep` or a stutter that leaves abstract state and shared memory unchanged. `PushInv.mono` / `PopInv.mono`
+preserve the
 local facts under arbitrary interference; the simulation preserves `SharedRef`.
 
 | Kernel step | Classification |
@@ -318,7 +323,8 @@ local facts under arbitrary interference; the simulation preserves `SharedRef`.
 | Successful cell CAS | Exactly one push/pop via `pushCas_event_of_success` / `popCas_event_of_success`. |
 | Successful hint CAS | Exactly one helpW/helpR via `pushHint_event_of_success` / `popHint_event_of_success`. |
 
-`Mpmc/KernelClassify.lean` contains the four `*_of_success` lemmas and `push_load_dec` / `pop_load_dec`, which classify a
+`Mpmc/KernelClassify.lean` contains the four `*_of_success` lemmas and `push_load_dec` / `pop_load_dec`, which
+classify a
 loaded cell. `SharedRef` and `initShared_ref` in `Mpmc/KernelConcurrent.lean` give the shared invariant and its initial
 state.
 
@@ -358,11 +364,13 @@ successes, and proves real-time order (`BuildHistory.real_time`).
 - Failure guards mention only `W` and `R`, so `ObsGuard.sync` preserves them. `Effect.client_step` lifts a tagged kernel
   effect to the client level.
 - `Exec.exists_client_trace` replays any finite tagged execution as a `ClientTrace` from the canonical initial to the
-  canonical final state. `ClientTrace.steps` produces abstract `Steps` with the inserted helps; dropping helps from the raw
+  canonical final state. `ClientTrace.steps` produces abstract `Steps` with the inserted helps; dropping helps from
+  the raw
   event trace would be unsound.
 - `ClientTrace.toClientScan` and `ClientTrace.toHistory_linearizes` give a queue-level `ClientScan` and an `ObsHistory`
   satisfying `ObsHistory.Linearizes`.
-- `Exec.exists_obs_history` gives a linearizable history of length at most the schedule length that respects real time. Its
+- `Exec.exists_obs_history` gives a linearizable history of length at most the schedule length that respects real
+  time. Its
   positions are event positions, with every operation on worker `0` and `inv = lin`; `BuildHistory` supplies real
   per-invocation positions (§8.4).
 
@@ -388,7 +396,8 @@ local phase and registers. `Align` relates a `BuildState` to a `GState`. The dec
 
 **Schedule positions and input.** `BuildHistory.lin_lt_length` and `BuildHistory.positions` imply every `lin` is a real
 schedule position and `inv ≤ lin ≤ ret`. The positions are the actual `Move.invoke`, event, and return indices, with a
-synthetic end position only for operations open at schedule end. `BuildScan.pushEvent` and alignment tie the successful push
+synthetic end position only for operations open at schedule end. `BuildScan.pushEvent` and alignment tie the
+successful push
 outcome to the invocation value (`hval`) in `BuildHistory`; there is no separate input-value conjunct in the headline
 theorem.
 
@@ -398,7 +407,8 @@ success, `1` `pushFull`, `2` `popEmpty`, `3` exhausted. The history's `OpOutcome
 
 - Post-success push stages (`hintPath1..3`) carry `out0 = rHint`; post-success pop stages (`out1..4`) carry
   `out0 = rPayload` and `out1 = rHint`.
-- `push_ret_outputs` and `pop_ret_outputs` prove the return-phase equations. `RetOutputs` is part of the return disjunct of
+- `push_ret_outputs` and `pop_ret_outputs` prove the return-phase equations. `RetOutputs` is part of the return
+  disjunct of
   `StepClass`, projected by `StepClass.ret_outputs`.
 - `buildScan_step` records a `RetObs` (position, worker, status, outcome, and actual return `Local` in `RetObs.loc`) with
   `RetObs.Fits`. `GPath.buildScanExec` threads the records through the path with `RetObs.OK`, including
@@ -411,7 +421,8 @@ success, `1` `pushFull`, `2` `popEmpty`, `3` exhausted. The history's `OpOutcome
 
 **Matching history operation.** `BuildScan.inv` preserves `BuildState.LinMem` and `BuildState.ThreadOK`, so a linearized
 phase's record is in `linOps` and belongs to its worker. `closeLin_exists_id` identifies the closed entry, and
-`exists_finalize_of_mem` carries it through `finalize`. Exact response-position equality uses `BuildScan.lin_exists_ret` and
+`exists_finalize_of_mem` carries it through `finalize`. Exact response-position equality uses
+`BuildScan.lin_exists_ret` and
 idempotent `closeLin`, which closes only an unclosed matching record and never overwrites a closed one.
 
 ```lean
@@ -419,13 +430,15 @@ idempotent `closeLin`, which closes only an unclosed matching record and never o
   op.outcome = r.outcome ∧ op.ret = r.pos
 ```
 
-The conjunct matches each record to a history operation. Id freshness makes the matching injective, but injectivity is not a
+The conjunct matches each record to a history operation. Id freshness makes the matching injective, but injectivity is
+not a
 stated conjunct.
 
 ### 8.5 Trace-indexed executions and return-state authenticity
 
 `GPathTrace kind g ms g'` indexes execution by the actual move list `ms`; `GPathTrace.toGPath` forgets the moves.
-`GPathTrace.StateAt` names the global state at a move index, and `GPathTrace.buildScanExec` gives the `Exec` / `BuildScan` /
+`GPathTrace.StateAt` names the global state at a move index, and `GPathTrace.buildScanExec` gives the `Exec` /
+`BuildScan` /
 `Align` package over that trace.
 
 `GPathTrace.buildHistory` and `trace_linearizable` are the stronger trace-indexed counterparts of `GPath.buildHistory` /
@@ -478,7 +491,8 @@ only know the endpoints and need an existential move list.
 | Descriptor arithmetic | `decodeSlot_encode`, `decodeLen_encode`, `descriptor_roundtrip`, `descriptor_length_within_slot`, `descriptor_payload_within`: `DescriptorValid` requires `slot < slots` and `len <= slotSize`; round-trip assumes a 24-bit slot and a 40-bit length. Validated geometry plus an in-range decoded slot places the payload range inside the mapping. |
 | Bundled contract | `LayoutOK` / `layoutOK` |
 
-The C core must compute the same formulas and reject the same configurations. Equality is a test/CBMC obligation, not a Lean
+The C core must compute the same formulas and reject the same configurations. Equality is a test/CBMC obligation, not
+a Lean
 result.
 
 ### 9.2 Abstract slot-ownership and FIFO model
@@ -567,11 +581,13 @@ and queue exhaustion are modeled as states, not progress guarantees.
   and lock-freedom are trusted from the platform and checked at creation. `mpmc_create` checks CPUID CX16 on x86-64 and
   refuses to run unless the platform lock-free check passes; Clang uses `__atomic_is_lock_free` on an aligned probe.
 - **x86-64 lowering.** The in-process path needs `cmpxchg16b`; the Bazel build selects `-mcx16` and links `libatomic` if
-  that is the only working lowering. GCC x86-64 with `-mcx16` is accepted after CPUID because the GNU libatomic used in CI
+  that is the only working lowering. GCC x86-64 with `-mcx16` is accepted after CPUID because the GNU libatomic used
+  in CI
   dispatches 16-byte operations to CX16 even when its predicate returns false. Linux CI exercises GCC and Clang; runtime
   lowering is trusted.
 - **arm64 lowering.** The in-process `__atomic` builtins use a single 16-byte `casp` (`caspl`/`caspa`) for cell CAS on LSE,
-  or an `ldxp`/`stxp` loop or libatomic on baseline arm64. The Rust arm64 build requires Clang, whose baseline lowering is
+  or an `ldxp`/`stxp` loop or libatomic on baseline arm64. The Rust arm64 build requires Clang, whose baseline
+  lowering is
   inline or outlined LDXP/STXP; LSE is used only by explicit user request. The shared-memory backend does not change the
   in-process lowering.
 - **In-process LSE gate.** `HWCAP_ATOMICS` or the macOS armv8.1-atomics sysctl is checked before `mpmc_create` enters LSE
@@ -580,7 +596,8 @@ and queue exhaustion are modeled as states, not progress guarantees.
 - **Memory model.** The Lean proof is SC; the in-process C11/C++ implementation uses seq_cst cell atomics and
   acquire/release hints (see [algorithm](algorithm.md)). Refinement from those operations to the model is not mechanized;
   the cell-safety lemmas establish that stale hints cannot break the cell protocol.
-- **C and Rust wrappers.** `bindings/c/src/mpmc.c`, `bindings/c/include/mpmc/detail/impl.h`, `bindings/rust/src/lib.rs`, and
+- **C and Rust wrappers.** `bindings/c/src/mpmc.c`, `bindings/c/include/mpmc/detail/impl.h`,
+  `bindings/rust/src/lib.rs`, and
   `bindings/rust/build.rs` cover allocation, header, initialization, validation and Rust ownership/FFI. Magic checks,
   `aligned_alloc`, header offsets, slot stride, and initialization are tested; `static_assert`s pin offsets and
   `bindings/c/tests/test_layout.c` checks the 128-byte stride at runtime. Outside the source-level checks below, wrapper
@@ -589,7 +606,8 @@ and queue exhaustion are modeled as states, not progress guarantees.
 
 ### Shared-memory C core, lifecycle, and atomics
 
-- **C core and layout (`bindings/c/src/`, shm headers).** Lean and C layout arithmetic are separate implementations. The C
+- **C core and layout (`bindings/c/src/`, shm headers).** Lean and C layout arithmetic are separate implementations.
+  The C
   channel operations, `compute_layout` / `validate_header`, seeding, ownership prefix, queue headers, lifecycle, and two
   in-place kernel instances are tested; the instances are generated from the checked kernel. CBMC checks the production
   `mpmc_shm_compute_layout` for alignment, containment, non-overlap, and size over the full 64-bit input domain
@@ -633,7 +651,8 @@ behavior are not mechanized. The four hooks use fixed sequences, never runtime l
 
 For `bindings/csharp/Mpmc.Lean`, P/Invoke marshalling, native-library resolution, the packed session state machine, and
 callback exception cleanup are tested and audited, not proved (see [C# design](csharp-design.md)). Sessions have no
-finalizers. Every native access uses the CLR's documented `SafeHandle.DangerousAddRef`/`DangerousRelease` contract, and each
+finalizers. Every native access uses the CLR's documented `SafeHandle.DangerousAddRef`/`DangerousRelease` contract,
+and each
 session strongly references its channel, so finalizer ordering is not a safety premise.
 
 The public surface never requires `unsafe`. The binding trusts the CLR implementation of the handle contract, the compiler's
@@ -655,7 +674,8 @@ Lean proves properties of the executable model in `Mpmc/`.
 | CBMC: `mpmc_init_in_place` and one generated-kernel FIFO schedule | Checks capacity 2 within explicit unwind bounds. `MPMC_CBMC` models the platform probe and atomic hooks as SC contracts; it does not verify the shipped atomics. |
 | Weak-memory verifier | No result for the printed kernel's 16-byte CAS: GenMC 0.20 incorrectly models the pair operation as mixed-size accesses. |
 
-The source-level checks trust CBMC's C semantics and solver. POSIX lifecycle, compiler/assembler, CPU memory model, and CLR
+The source-level checks trust CBMC's C semantics and solver. POSIX lifecycle, compiler/assembler, CPU memory model,
+and CLR
 are outside that boundary.
 
 ## Reproduce

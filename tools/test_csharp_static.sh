@@ -18,5 +18,11 @@ export DOTNET_NOLOGO=1
   -c Release --no-restore
 "${DOTNET:-dotnet}" format bindings/csharp/Mpmc.Lean.slnx \
   --verify-no-changes --no-restore
+"${DOTNET:-dotnet}" restore \
+  bindings/csharp/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj \
+  >/dev/null
+"${DOTNET:-dotnet}" format whitespace \
+  bindings/csharp/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj \
+  --verify-no-changes --no-restore
 "$root/tools/test_csharp_negative.sh"
 "$root/tools/test_csharp_publish.sh"
