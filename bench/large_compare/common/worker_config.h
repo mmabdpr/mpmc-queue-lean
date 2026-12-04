@@ -55,8 +55,8 @@ struct worker_config {
   std::string stats_path;
 };
 
-inline std::map<std::string, std::string>
-worker_config_map(const worker_config &config) {
+inline auto worker_config_map(const worker_config &config)
+    -> std::map<std::string, std::string> {
   std::map<std::string, std::string> fields;
   fields["adapter"] = config.adapter;
   fields["role"] = config.producer ? "producer" : "consumer";
@@ -89,9 +89,9 @@ worker_config_map(const worker_config &config) {
   return fields;
 }
 
-inline bool write_worker_config(const std::string &path,
+inline auto write_worker_config(const std::string &path,
                                 const worker_config &config,
-                                std::string &error) {
+                                std::string &error) -> bool {
   std::ofstream out(path);
   if (!out) {
     error = "could not open worker config";
@@ -107,8 +107,8 @@ inline bool write_worker_config(const std::string &path,
   return true;
 }
 
-inline bool read_worker_config(const std::string &path, worker_config &config,
-                               std::string &error) {
+inline auto read_worker_config(const std::string &path, worker_config &config,
+                               std::string &error) -> bool {
   std::ifstream in(path);
   if (!in) {
     error = "could not open worker config";

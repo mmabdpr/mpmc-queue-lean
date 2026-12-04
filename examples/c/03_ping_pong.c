@@ -51,7 +51,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define ROUNDS 100u
+enum { ROUNDS = 100U };
 #define SLOT_SIZE UINT64_C(64)
 #define WAIT_MS UINT64_C(3000)
 

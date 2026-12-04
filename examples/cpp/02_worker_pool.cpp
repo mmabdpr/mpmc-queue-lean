@@ -56,7 +56,7 @@ class thread_group {
 public:
   thread_group() = default;
   thread_group(const thread_group &) = delete;
-  thread_group &operator=(const thread_group &) = delete;
+  auto operator=(const thread_group &) -> thread_group & = delete;
 
   ~thread_group() { join(); }
 
@@ -79,7 +79,7 @@ private:
 
 } // namespace
 
-int main() {
+auto main() -> int {
   try {
     mpmc::queue jobs(kCapacity);
 

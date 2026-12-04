@@ -73,6 +73,7 @@ CONFIG_DIAGNOSTICS = (
     "config-file",
 )
 ANALYZER_CHECK = "clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
+MODERNIZE_CHECK = "modernize-use-trailing-return-type"
 # Every header installed by tools/install.sh.  These are the headers a
 # downstream consumer can include directly, so each one must be covered by an
 # explicit header profile or by the include graph rooted at one.
@@ -1180,6 +1181,45 @@ def run_selftest(tidy: str) -> None:
                 raise SystemExit(msg)
 
 
+def run_modernize_selftest(tidy: str) -> None:
+    """Prove the whole modernize family stays enabled and a probe is reported."""
+    disabled = re.search(
+        r'^\s*-\s+"-modernize-',
+        ROOT_CONFIG.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    if disabled is not None:
+        msg = (
+            "clang-tidy: modernize self-test failed; the root profile disables "
+            "a modernize check"
+        )
+        raise SystemExit(msg)
+    with tempfile.TemporaryDirectory(prefix="mpmc-modernize-selftest-") as tmp:
+        source = Path(tmp) / "probe.cpp"
+        source.write_text("int modernize_probe() { return 0; }\n", encoding="utf-8")
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [
+                tidy,
+                f"--config-file={ROOT_CONFIG}",
+                "--quiet",
+                str(source),
+                "--",
+                "-std=c++17",
+            ],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    output = result.stdout + result.stderr
+    if MODERNIZE_CHECK not in output or result.returncode == 0:
+        msg = (
+            "clang-tidy: modernize self-test did not report the active "
+            f"{MODERNIZE_CHECK} check:\n{output}"
+        )
+        raise SystemExit(msg)
+
+
 def main() -> int:
     """Validate the profiles, analyze every translation unit, and report failures."""
     parser = argparse.ArgumentParser()
@@ -1220,6 +1260,8 @@ def main() -> int:
     print("clang-tidy: self-test: preprocessor scan ignores inactive branches")
     run_check_specific_selftest(args.tidy)
     print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")
+    run_modernize_selftest(args.tidy)
+    print(f"clang-tidy: self-test: {MODERNIZE_CHECK} is active for a probe")
     run_include_cleaner_selftest(args.tidy)
     print("clang-tidy: self-test: include-cleaner annotations are strippable")
 

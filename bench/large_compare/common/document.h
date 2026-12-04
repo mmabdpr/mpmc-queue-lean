@@ -16,6 +16,7 @@
 
 #include "common/frame.h"
 
+#include <array>
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -132,7 +133,7 @@ struct document_range {
  */
 inline void document_fill_range(const document_range &range,
                                 std::uint8_t *out) {
-  std::uint8_t scratch[kDocumentBytes];
+  std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::uint64_t done = 0;
   while (done < range.length) {
     const std::uint64_t global = range.offset + done;
@@ -143,16 +144,17 @@ inline void document_fill_range(const document_range &range,
     if (within == 0 && take == kDocumentBytes) {
       document_fill(range.stream_id, record_index, out + done);
     } else {
-      document_fill(range.stream_id, record_index, scratch);
-      std::memcpy(out + done, scratch + within, static_cast<std::size_t>(take));
+      document_fill(range.stream_id, record_index, scratch.data());
+      std::memcpy(out + done, scratch.data() + within,
+                  static_cast<std::size_t>(take));
     }
     done += take;
   }
 }
 
-inline bool document_check_range(const document_range &range,
-                                 const std::uint8_t *data) {
-  std::uint8_t scratch[kDocumentBytes];
+inline auto document_check_range(const document_range &range,
+                                 const std::uint8_t *data) -> bool {
+  std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::uint64_t done = 0;
   while (done < range.length) {
     const std::uint64_t global = range.offset + done;
@@ -160,12 +162,12 @@ inline bool document_check_range(const document_range &range,
     const std::uint64_t within = global % kDocumentBytes;
     const std::uint64_t take =
         std::min(range.length - done, kDocumentBytes - within);
-    document_fill(range.stream_id, record_index, scratch);
+    document_fill(range.stream_id, record_index, scratch.data());
     if (within == 0 && take == kDocumentBytes) {
-      if (std::memcmp(scratch, data + done, kDocumentBytes) != 0) {
+      if (std::memcmp(scratch.data(), data + done, kDocumentBytes) != 0) {
         return false;
       }
-    } else if (std::memcmp(scratch + within, data + done,
+    } else if (std::memcmp(scratch.data() + within, data + done,
                            static_cast<std::size_t>(take)) != 0) {
       return false;
     }

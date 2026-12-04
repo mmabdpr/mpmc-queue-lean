@@ -19,8 +19,8 @@
 
 namespace large_compare {
 
-inline std::unique_ptr<transport> make_transport(const worker_config &config,
-                                                 std::string &error) {
+inline auto make_transport(const worker_config &config,
+                           std::string &error) -> std::unique_ptr<transport> {
   if (config.adapter == "mpmc") {
     mpmc_transport::options options;
     options.data_name = config.data_name;
@@ -52,7 +52,8 @@ inline std::unique_ptr<transport> make_transport(const worker_config &config,
   return nullptr;
 }
 
-inline bool cleanup_adapter(const worker_config &config, std::string &error) {
+inline auto cleanup_adapter(const worker_config &config,
+                            std::string &error) -> bool {
   if (config.adapter == "mpmc") {
     const mpmc::shm::status data = mpmc::shm::channel::remove(config.data_name);
     const mpmc::shm::status ack = mpmc::shm::channel::remove(config.ack_name);

@@ -31,7 +31,7 @@ int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 }
 #endif
 
-#define CAPACITY 2
+enum { CAPACITY = 2 };
 
 int main(void) {
   size_t bytes = MPMC_HEADER_BYTES + CAPACITY * MPMC_SLOT_BYTES;

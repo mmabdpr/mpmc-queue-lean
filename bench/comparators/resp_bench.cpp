@@ -28,6 +28,7 @@
 #include "../shm/bench_common.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdarg>
@@ -38,8 +39,11 @@
 #include <ctime>
 #include <exception>
 #include <limits>
+// NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL is a POSIX symbol that the include model maps from <signal.h>
 #include <signal.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
 #include <stdlib.h>
 #include <string>
 #include <fcntl.h>
@@ -117,7 +121,7 @@ __attribute__((noreturn, format(printf, 1, 2))) void die(const char *format,
   std::_Exit(2);
 }
 
-bool parse_u64(const char *text, u64 *out) {
+auto parse_u64(const char *text, u64 *out) -> bool {
   if (text == nullptr || *text == '\0') {
     return false;
   }
@@ -137,7 +141,7 @@ constexpr u64 kFrameOverhead = 64;
 
 /* Multiplies two counts and reports whether the 64-bit product is
  * representable. */
-bool checked_mul(u64 left, u64 right, u64 *product) {
+auto checked_mul(u64 left, u64 right, u64 *product) -> bool {
   if (left != 0 && right > std::numeric_limits<u64>::max() / left) {
     return false;
   }
@@ -147,7 +151,7 @@ bool checked_mul(u64 left, u64 right, u64 *product) {
 
 /* Byte size of the verification bitmap covering `bits` sequences.  Returns
  * false when the padded bit count or the byte count is not representable. */
-bool bitmap_bytes_for(u64 bits, std::size_t *bytes) {
+auto bitmap_bytes_for(u64 bits, std::size_t *bytes) -> bool {
   if (bits > std::numeric_limits<u64>::max() - 7) {
     return false;
   }
@@ -161,7 +165,7 @@ bool bitmap_bytes_for(u64 bits, std::size_t *bytes) {
 
 /* Rejects a batch whose pipelined write buffer cannot be addressed as a
  * size_t byte count. */
-bool producer_buffer_fits(u64 batch, u64 payload) {
+auto producer_buffer_fits(u64 batch, u64 payload) -> bool {
   const u64 max_bytes = std::numeric_limits<std::size_t>::max();
   if (payload > max_bytes - kFrameOverhead) {
     return false;
@@ -172,13 +176,13 @@ bool producer_buffer_fits(u64 batch, u64 payload) {
 /* Compares a list length reported by Redis with the 64-bit in-flight window.
  * A negative length is protocol junk; treat it as empty instead of narrowing
  * the window through a signed cast. */
-bool exceeds_window(long long length, u64 window) {
+auto exceeds_window(long long length, u64 window) -> bool {
   return length > 0 && static_cast<u64>(length) > window;
 }
 
 /* Parse a complete signed protocol count.  A partial conversion, trailing
  * junk, or an overflowing value is a malformed reply, not a length. */
-bool parse_protocol_length(const char *text, long long *out) {
+auto parse_protocol_length(const char *text, long long *out) -> bool {
   if (text == nullptr || *text == '\0') {
     return false;
   }
@@ -204,14 +208,14 @@ bool parse_protocol_length(const char *text, long long *out) {
 /* A count-producing command (LPUSH, LLEN) must answer with an integer reply
  * and a non-negative value.  Treating `+OK`, a bulk string, an array, or a
  * negative integer as success would hide a protocol or server failure. */
-bool is_nonnegative_integer_reply(char kind, long long value) {
+auto is_nonnegative_integer_reply(char kind, long long value) -> bool {
   return kind == ':' && value >= 0;
 }
 
 /* `warmup + reps` must stay representable so the orchestrator's run loop
  * cannot wrap, and at least one measured repetition is required. */
-bool measured_run_total(std::uint32_t warmup, std::uint32_t reps,
-                        std::uint32_t *total) {
+auto measured_run_total(std::uint32_t warmup, std::uint32_t reps,
+                        std::uint32_t *total) -> bool {
   if (reps == 0) {
     return false;
   }
@@ -229,7 +233,7 @@ class artifact_writer {
 public:
   explicit artifact_writer(FILE *file) : file_(file) {}
   artifact_writer(const artifact_writer &) = delete;
-  artifact_writer &operator=(const artifact_writer &) = delete;
+  auto operator=(const artifact_writer &) -> artifact_writer & = delete;
   ~artifact_writer() = default;
 
   // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
@@ -243,7 +247,7 @@ public:
   }
 
   /* Flushes and closes the stream; false if any write or the close failed. */
-  bool finish() {
+  auto finish() -> bool {
     if (std::ferror(file_) != 0) {
       ok_ = false;
     }
@@ -260,14 +264,15 @@ private:
 };
 
 /* Writes one complete binary record and folds the result into `ok`. */
-bool write_binary(FILE *file, const void *data, std::size_t size, bool ok) {
+auto write_binary(FILE *file, const void *data, std::size_t size,
+                  bool ok) -> bool {
   if (!ok || size == 0) {
     return ok;
   }
   return std::fwrite(data, 1, size, file) == size;
 }
 
-bool ensure_dir(const std::string &path) {
+auto ensure_dir(const std::string &path) -> bool {
   return ::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST;
 }
 
@@ -284,7 +289,7 @@ public:
 
   ~redis_connection() { close(); }
 
-  bool connect_unix(const std::string &path) {
+  auto connect_unix(const std::string &path) -> bool {
     fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd_ < 0) {
       (void)std::fprintf(stderr, "resp_bench: socket: %s\n",
@@ -318,11 +323,11 @@ public:
     }
   }
 
-  bool send(const std::string &bytes) {
+  auto send(const std::string &bytes) -> bool {
     return send_bytes(bytes.data(), bytes.size());
   }
 
-  bool send_bytes(const char *data, std::size_t length) {
+  auto send_bytes(const char *data, std::size_t length) -> bool {
     std::size_t done = 0;
     while (done < length) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
@@ -349,7 +354,7 @@ public:
    * oversized line without filling a socket buffer. */
   void set_max_line_bytes(std::size_t bytes) { max_line_bytes_ = bytes; }
 
-  bool read_line(std::string *line) {
+  auto read_line(std::string *line) -> bool {
     line->clear();
     start_frame();
     for (;;) {
@@ -385,7 +390,7 @@ public:
     }
   }
 
-  bool read_exact(void *data, std::size_t length) {
+  auto read_exact(void *data, std::size_t length) -> bool {
     auto *out = static_cast<std::uint8_t *>(data);
     std::size_t done = 0;
     start_frame();
@@ -393,7 +398,7 @@ public:
       if (begin_ != end_) {
         const std::size_t available = end_ - begin_;
         const std::size_t take = std::min(available, length - done);
-        std::memcpy(out + done, buffer_ + begin_, take);
+        std::memcpy(out + done, buffer_.data() + begin_, take);
         begin_ += take;
         done += take;
         continue;
@@ -419,11 +424,11 @@ public:
   }
 
   /* Consume and discard `length` payload bytes without allocating. */
-  bool discard_exact(std::size_t length) {
-    std::uint8_t scratch[4096];
+  auto discard_exact(std::size_t length) -> bool {
+    std::array<std::uint8_t, 4096> scratch{};
     while (length != 0) {
-      const std::size_t take = std::min(length, sizeof(scratch));
-      if (!read_exact(scratch, take)) {
+      const std::size_t take = std::min(length, scratch.size());
+      if (!read_exact(scratch.data(), take)) {
         return false;
       }
       length -= take;
@@ -436,8 +441,8 @@ public:
    * string so it cannot be confused with an empty `$0` payload.  Nested
    * arrays are not needed by this benchmark (BRPOP returns a flat key/value
    * pair). */
-  bool read_reply(char *kind, long long *integer, std::string *bulk,
-                  bool *nil = nullptr) {
+  auto read_reply(char *kind, long long *integer, std::string *bulk,
+                  bool *nil = nullptr) -> bool {
     std::string line;
     if (!read_line(&line) || line.empty()) {
       return false;
@@ -498,7 +503,7 @@ public:
   /* Reads one bulk-string member.  Nil, integer, simple-string, and error
    * members are rejected: a two-element BRPOP reply must be exactly two
    * non-nil bulk strings. */
-  bool read_bulk_member(std::string *out) {
+  auto read_bulk_member(std::string *out) -> bool {
     char kind = 0;
     bool nil = false;
     if (!read_reply(&kind, nullptr, out, &nil)) {
@@ -508,7 +513,7 @@ public:
   }
 
   /* BRPOP returns *2 [key, value] or *-1 on timeout. */
-  bool read_brpop(std::string *value, bool *timeout) {
+  auto read_brpop(std::string *value, bool *timeout) -> bool {
     std::string line;
     if (!read_line(&line) || line.empty() || line[0] != '*') {
       return false;
@@ -536,7 +541,7 @@ public:
   }
 
   /* RPOP returns a bulk string or nil. */
-  bool read_lpop(std::string *value, bool *nil) {
+  auto read_lpop(std::string *value, bool *nil) -> bool {
     std::string line;
     if (!read_line(&line) || line.empty() || line[0] != '$') {
       return false;
@@ -566,8 +571,8 @@ public:
   /* Sends one command and reads its reply.  Returns false on an I/O or
    * framing failure; the reply type is left to the caller because each
    * command has an exact expected reply. */
-  bool command(const std::vector<std::string> &arguments, char *kind,
-               long long *integer) {
+  auto command(const std::vector<std::string> &arguments, char *kind,
+               long long *integer) -> bool {
     std::string encoded;
     encoded.reserve(64);
     encoded += '*';
@@ -588,7 +593,7 @@ public:
 
   /* Deletes the benchmark list and requires a non-negative integer reply.  A
    * failed reset must fail the run: stale entries would corrupt verification. */
-  bool reset_list(const std::string &list) {
+  auto reset_list(const std::string &list) -> bool {
     char kind = 0;
     long long removed = 0;
     if (!command({"DEL", list}, &kind, &removed)) {
@@ -608,7 +613,7 @@ private:
 
   /* Waits until the socket is readable or the current frame deadline expires.
    * A peer that trickles bytes forever still fails at the deadline. */
-  bool wait_readable() {
+  auto wait_readable() -> bool {
     if (frame_deadline_ns_ == 0) {
       start_frame();
     }
@@ -645,13 +650,13 @@ private:
   }
 
   /* Fills the internal buffer with the next available chunk. */
-  bool fill() {
+  auto fill() -> bool {
     for (;;) {
       if (!wait_readable()) {
         return false;
       }
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-      const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
+      const ssize_t got = ::read(fd_, buffer_.data(), buffer_.size());
       if (got < 0) {
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
           continue;
@@ -669,16 +674,16 @@ private:
 
   /* RESP line and bulk terminators are exactly CRLF; accepting any two
    * bytes would let a desynchronised stream look like a valid reply. */
-  bool read_crlf() {
-    char crlf[2];
-    if (!read_exact(crlf, sizeof(crlf))) {
+  auto read_crlf() -> bool {
+    std::array<char, 2> crlf{};
+    if (!read_exact(crlf.data(), crlf.size())) {
       return false;
     }
     return crlf[0] == '\r' && crlf[1] == '\n';
   }
 
   int fd_ = -1;
-  char buffer_[1U << 16U];
+  std::array<char, 1U << 16U> buffer_{};
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
   u64 frame_deadline_ms_ = kFrameDeadlineMs;
@@ -693,9 +698,10 @@ private:
 /* Feed one reply through the parser, then close the write side so a
  * truncated reply hits EOF instead of blocking. */
 template <typename Check>
-bool selftest_parse_bytes(const char *reply, std::size_t length, Check check) {
-  int pair[2] = {-1, -1};
-  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+auto selftest_parse_bytes(const char *reply, std::size_t length,
+                          Check check) -> bool {
+  std::array<int, 2> pair = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) != 0) {
     return false;
   }
   bool ok = mpmc_bench::write_all(pair[1], reply, length);
@@ -712,16 +718,17 @@ bool selftest_parse_bytes(const char *reply, std::size_t length, Check check) {
   return ok;
 }
 
-template <typename Check> bool selftest_parse(const char *reply, Check check) {
+template <typename Check>
+auto selftest_parse(const char *reply, Check check) -> bool {
   return selftest_parse_bytes(reply, std::strlen(reply), check);
 }
 
 /* Feed a short reply with a lowered line bound. */
 template <typename Check>
-bool selftest_parse_limited(const char *reply, std::size_t max_line,
-                            Check check) {
-  int pair[2] = {-1, -1};
-  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+auto selftest_parse_limited(const char *reply, std::size_t max_line,
+                            Check check) -> bool {
+  std::array<int, 2> pair = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) != 0) {
     return false;
   }
   bool ok = mpmc_bench::write_all(pair[1], reply, std::strlen(reply));
@@ -742,9 +749,10 @@ bool selftest_parse_limited(const char *reply, std::size_t max_line,
 /* Feed a partial reply without closing the write side, so the parser hits the
  * shortened frame deadline instead of an EOF. */
 template <typename Check>
-bool selftest_partial_parse(const char *reply, u64 deadline_ms, Check check) {
-  int pair[2] = {-1, -1};
-  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+auto selftest_partial_parse(const char *reply, u64 deadline_ms,
+                            Check check) -> bool {
+  std::array<int, 2> pair = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) != 0) {
     return false;
   }
   bool ok = mpmc_bench::write_all(pair[1], reply, std::strlen(reply));
@@ -759,7 +767,7 @@ bool selftest_partial_parse(const char *reply, u64 deadline_ms, Check check) {
   return ok;
 }
 
-int run_selftest() {
+auto run_selftest() -> int {
   int failures = 0;
   const auto expect = [&failures](const char *name, bool ok) {
     if (!ok) {
@@ -1084,7 +1092,7 @@ void append_command(std::string *out, const std::vector<std::string> &args) {
 /* ------------------------------------------------------------------ */
 /* Worker roles.                                                       */
 
-int worker_producer(const options &opts) {
+auto worker_producer(const options &opts) -> int {
   redis_connection connection;
   if (!connection.connect_unix(opts.socket_path)) {
     return 3;
@@ -1173,7 +1181,7 @@ struct consumer_file_header {
   double end_time;
 };
 
-int worker_consumer(const options &opts) {
+auto worker_consumer(const options &opts) -> int {
   redis_connection connection;
   if (!connection.connect_unix(opts.socket_path)) {
     return 3;
@@ -1224,7 +1232,7 @@ int worker_consumer(const options &opts) {
       }
       const u64 bit = static_cast<u64>(header.producer) * opts.per_producer +
                       header.sequence;
-      const std::uint8_t mask = static_cast<std::uint8_t>(1U << (bit & 7U));
+      const auto mask = static_cast<std::uint8_t>(1U << (bit & 7U));
       if ((bitmap[bit >> 3U] & mask) != 0) {
         ++duplicates;
       } else {
@@ -1328,26 +1336,26 @@ int worker_consumer(const options &opts) {
 /* ------------------------------------------------------------------ */
 /* Orchestrator helpers.                                               */
 
-std::string self_path() {
-  char buffer[4096];
+auto self_path() -> std::string {
+  std::array<char, 4096> buffer{};
 #if defined(__APPLE__)
-  std::uint32_t size = sizeof(buffer);
-  if (_NSGetExecutablePath(buffer, &size) == 0) {
+  std::uint32_t size = buffer.size();
+  if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <limits.h> to PATH_MAX
-    char resolved[PATH_MAX];
+    std::array<char, PATH_MAX> resolved{};
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to realpath
-    if (realpath(buffer, resolved) != nullptr) {
-      return std::string(resolved);
+    if (realpath(buffer.data(), resolved.data()) != nullptr) {
+      return {resolved.data()};
     }
-    return std::string(buffer);
+    return {buffer.data()};
   }
-  return std::string();
+  return {};
 #elif defined(__linux__)
   const ssize_t length =
-      ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+      ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
   if (length > 0) {
     buffer[length] = '\0';
-    return std::string(buffer);
+    return std::string(buffer.data());
   }
   return std::string();
 #else
@@ -1373,11 +1381,11 @@ void set_cloexec(int fd) {
   }
 }
 
-child_handle spawn_worker(const std::string &self,
-                          const std::vector<std::string> &args) {
-  int ready_pipe[2] = {-1, -1};
-  int start_pipe[2] = {-1, -1};
-  if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
+auto spawn_worker(const std::string &self,
+                  const std::vector<std::string> &args) -> child_handle {
+  std::array<int, 2> ready_pipe = {-1, -1};
+  std::array<int, 2> start_pipe = {-1, -1};
+  if (pipe(ready_pipe.data()) != 0 || pipe(start_pipe.data()) != 0) {
     die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   set_cloexec(ready_pipe[0]);
@@ -1430,7 +1438,8 @@ child_handle spawn_worker(const std::string &self,
   return handle;
 }
 
-bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+auto read_byte_with_timeout(int fd, std::uint8_t *byte,
+                            int timeout_ms) -> bool {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
   struct pollfd poller;
   poller.fd = fd;
@@ -1446,8 +1455,8 @@ bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
   return got == 1;
 }
 
-bool wait_children(std::vector<child_handle> *children, int timeout_ms,
-                   int *first_bad) {
+auto wait_children(std::vector<child_handle> *children, int timeout_ms,
+                   int *first_bad) -> bool {
   std::vector<bool> reaped(children->size(), false);
   std::size_t remaining = children->size();
   bool all_zero = true;
@@ -1512,7 +1521,7 @@ struct aggregate {
   std::string error;
 };
 
-aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
+auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   aggregate result;
   result.ok = true;
   u64 total = 0;
@@ -1532,10 +1541,10 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   std::vector<std::uint8_t> combined(bitmap_bytes, 0);
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
-    char path[1024];
-    (void)std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin",
+    std::array<char, 1024> path{};
+    (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, c);
-    FILE *file = std::fopen(path, "rb");
+    FILE *file = std::fopen(path.data(), "rb");
     if (file == nullptr) {
       result.ok = false;
       result.error = "missing consumer bitmap";
@@ -1619,7 +1628,7 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   return result;
 }
 
-double median(std::vector<double> values) {
+auto median(std::vector<double> values) -> double {
   if (values.empty()) {
     return 0.0;
   }
@@ -1641,8 +1650,8 @@ struct run_result {
   std::string error;
 };
 
-run_result run_once(const std::string &self, const options &opts,
-                    std::uint32_t rep, bool warmup) {
+auto run_once(const std::string &self, const options &opts, std::uint32_t rep,
+              bool warmup) -> run_result {
   run_result result;
   result.warmup = warmup;
   /* Parse rejects these; keep the division and producer loop safe if a future
@@ -1684,8 +1693,8 @@ run_result run_once(const std::string &self, const options &opts,
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
     const u64 quota =
         total / opts.consumers + (c < total % opts.consumers ? 1 : 0);
-    char bitmap[1024];
-    (void)std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
+    std::array<char, 1024> bitmap{};
+    (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, c);
     children.push_back(spawn_worker(
         self,
@@ -1695,7 +1704,7 @@ run_result run_once(const std::string &self, const options &opts,
          "--producers=" + std::to_string(opts.producers),
          "--per-producer=" + std::to_string(opts.per_producer),
          "--batch=" + std::to_string(opts.batch), "--verify=" + opts.verify,
-         "--bitmap=" + std::string(bitmap)}));
+         "--bitmap=" + std::string(bitmap.data())}));
   }
 
   bool all_ready = true;
@@ -1744,7 +1753,7 @@ struct parse_outputs {
   bool *help;
 };
 
-options parse(int argc, char **argv, parse_outputs outputs) {
+auto parse(int argc, char **argv, parse_outputs outputs) -> options {
   options opts;
   *outputs.orchestrator = true;
   *outputs.help = false;
@@ -1866,7 +1875,7 @@ options parse(int argc, char **argv, parse_outputs outputs) {
   return opts;
 }
 
-int run_orchestrator(const options &input) {
+auto run_orchestrator(const options &input) -> int {
   options opts = input;
   if (opts.socket_path.empty()) {
     die("--socket is required");
@@ -2001,7 +2010,7 @@ int run_orchestrator(const options &input) {
 
 } /* namespace */
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   /* Run the parser checks before option parsing so the mode needs no
    * socket, no Redis server, and no benchmark arguments. */
   for (int i = 1; i < argc; ++i) {

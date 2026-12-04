@@ -18,6 +18,7 @@
  * section.  This is evidence, not a CI performance gate.
  */
 #include "bench_common.h"
+#include <array>
 #include <cstdlib>
 #include <exception>
 #include "mpmc/shm.hpp"
@@ -54,19 +55,20 @@ struct scan_parameters {
   std::uint64_t reps;
 };
 
-std::string make_name(const char *tag) {
+auto make_name(const char *tag) -> std::string {
   static int counter = 0;
-  char buffer[160];
-  (void)std::snprintf(buffer, sizeof(buffer), "shm-fluent-bench-%ld-%d-%s",
-                      static_cast<long>(getpid()), ++counter, tag);
-  return std::string(buffer);
+  std::array<char, 160> buffer{};
+  (void)std::snprintf(buffer.data(), buffer.size(),
+                      "shm-fluent-bench-%ld-%d-%s", static_cast<long>(getpid()),
+                      ++counter, tag);
+  return {buffer.data()};
 }
 
-shm::config config_for(std::uint64_t slot_size) {
+auto config_for(std::uint64_t slot_size) -> shm::config {
   return shm::config{kSlots, slot_size, shm::peers::same_uid};
 }
 
-bool fill(shm::channel &producer, std::uint64_t size) {
+auto fill(shm::channel &producer, std::uint64_t size) -> bool {
   std::vector<std::uint8_t> payload(static_cast<std::size_t>(size), 0x5a);
   for (std::uint64_t i = 0; i < kSlots; ++i) {
     if (producer.try_send(payload.data(), payload.size()) != shm::status::ok) {
@@ -76,7 +78,8 @@ bool fill(shm::channel &producer, std::uint64_t size) {
   return true;
 }
 
-measurement raw_scan(shm::channel &consumer, const scan_parameters &params) {
+auto raw_scan(shm::channel &consumer,
+              const scan_parameters &params) -> measurement {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
@@ -101,8 +104,8 @@ measurement raw_scan(shm::channel &consumer, const scan_parameters &params) {
   return {"raw-bytes", params.size, bytes, end - start, checksum};
 }
 
-measurement fluent_scan(fluent::channel &consumer,
-                        const scan_parameters &params) {
+auto fluent_scan(fluent::channel &consumer,
+                 const scan_parameters &params) -> measurement {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
@@ -125,8 +128,8 @@ measurement fluent_scan(fluent::channel &consumer,
   return {"fluent-bytes", params.size, bytes, end - start, checksum};
 }
 
-measurement fluent_visit(fluent::channel &consumer,
-                         const scan_parameters &params) {
+auto fluent_visit(fluent::channel &consumer,
+                  const scan_parameters &params) -> measurement {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
@@ -148,7 +151,8 @@ measurement fluent_visit(fluent::channel &consumer,
   return {"fluent-visit", params.size, bytes, end - start, checksum};
 }
 
-measurement raw_hash(shm::channel &consumer, const scan_parameters &params) {
+auto raw_hash(shm::channel &consumer,
+              const scan_parameters &params) -> measurement {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
@@ -177,8 +181,8 @@ measurement raw_hash(shm::channel &consumer, const scan_parameters &params) {
   return {"raw-hash", params.size, bytes, end - start, checksum};
 }
 
-measurement fluent_hash(fluent::channel &consumer,
-                        const scan_parameters &params) {
+auto fluent_hash(fluent::channel &consumer,
+                 const scan_parameters &params) -> measurement {
   const std::uint64_t start = mpmc_bench::now_nanos();
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
@@ -207,7 +211,7 @@ void print(const measurement &row) {
               row.mode, row.size, row.bytes, row.nanos, gib, row.checksum);
 }
 
-bool run_size(const scan_parameters &params) {
+auto run_size(const scan_parameters &params) -> bool {
   const std::string name = make_name("scan");
   (void)fluent::channel::remove(name);
   try {
@@ -272,7 +276,7 @@ bool run_size(const scan_parameters &params) {
 
 } // namespace
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   std::uint64_t reps = 8;
   if (argc > 1) {
     reps = std::max<std::uint64_t>(1, std::strtoull(argv[1], nullptr, 10));

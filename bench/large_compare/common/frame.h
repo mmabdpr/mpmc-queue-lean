@@ -65,13 +65,13 @@ inline void put_u64(std::uint8_t *p, std::uint64_t value) {
   std::memcpy(p, &value, sizeof(value));
 }
 
-inline std::uint32_t get_u32(const std::uint8_t *p) {
+inline auto get_u32(const std::uint8_t *p) -> std::uint32_t {
   std::uint32_t value = 0;
   std::memcpy(&value, p, sizeof(value));
   return value;
 }
 
-inline std::uint64_t get_u64(const std::uint8_t *p) {
+inline auto get_u64(const std::uint8_t *p) -> std::uint64_t {
   std::uint64_t value = 0;
   std::memcpy(&value, p, sizeof(value));
   return value;
@@ -102,8 +102,8 @@ inline std::uint64_t get_u64(const std::uint8_t *p) {
 }
 #endif
 
-inline std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
-                                 std::uint64_t len) {
+inline auto hash_update(std::uint64_t hash, const std::uint8_t *data,
+                        std::uint64_t len) -> std::uint64_t {
   std::uint64_t i = 0;
   for (; i + 8 <= len; i += 8) {
     hash = (hash ^ get_u64(data + i)) * kHashPrime;
@@ -114,7 +114,7 @@ inline std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
   return hash;
 }
 
-inline std::uint64_t next_pow2(std::uint64_t value) {
+inline auto next_pow2(std::uint64_t value) -> std::uint64_t {
   if (value <= 1) {
     return 1;
   }
@@ -133,8 +133,8 @@ struct chunk_layout {
   std::uint64_t chunk;
 };
 
-inline std::uint64_t chunk_payload(const chunk_layout &layout,
-                                   std::uint64_t index) {
+inline auto chunk_payload(const chunk_layout &layout,
+                          std::uint64_t index) -> std::uint64_t {
   const std::uint64_t offset = index * layout.chunk;
   if (offset >= layout.total) {
     return 0;
@@ -143,7 +143,7 @@ inline std::uint64_t chunk_payload(const chunk_layout &layout,
   return remaining < layout.chunk ? remaining : layout.chunk;
 }
 
-inline const char *kind_name(std::uint16_t kind) {
+inline auto kind_name(std::uint16_t kind) -> const char * {
   switch (kind) {
   case kKindArray:
     return "array";
@@ -156,7 +156,7 @@ inline const char *kind_name(std::uint16_t kind) {
   }
 }
 
-inline bool parse_kind(const std::string &text, std::uint16_t &kind) {
+inline auto parse_kind(const std::string &text, std::uint16_t &kind) -> bool {
   if (text == "array") {
     kind = kKindArray;
     return true;
@@ -172,7 +172,7 @@ inline bool parse_kind(const std::string &text, std::uint16_t &kind) {
   return false;
 }
 
-inline std::uint64_t kind_width(std::uint16_t kind) {
+inline auto kind_width(std::uint16_t kind) -> std::uint64_t {
   switch (kind) {
   case kKindArray:
     return 8;
@@ -185,9 +185,9 @@ inline std::uint64_t kind_width(std::uint16_t kind) {
   }
 }
 
-inline bool make_geometry(std::uint64_t total_bytes, std::uint64_t chunk_bytes,
+inline auto make_geometry(std::uint64_t total_bytes, std::uint64_t chunk_bytes,
                           std::uint16_t kind, geometry &out,
-                          std::string &error) {
+                          std::string &error) -> bool {
   if (kind_width(kind) == 0) {
     error = "unknown payload kind";
     return false;
@@ -219,7 +219,7 @@ inline bool make_geometry(std::uint64_t total_bytes, std::uint64_t chunk_bytes,
   return true;
 }
 
-inline std::uint64_t credit_window(std::uint64_t chunk_count) {
+inline auto credit_window(std::uint64_t chunk_count) -> std::uint64_t {
   std::uint64_t window = chunk_count / 4;
   if (window < 2) {
     window = 2;
@@ -251,7 +251,7 @@ inline void encode_header(std::uint8_t *p, const frame_header &header) {
   put_u64(p + 56, header.checksum);
 }
 
-inline bool decode_header(const std::uint8_t *p, frame_header &header) {
+inline auto decode_header(const std::uint8_t *p, frame_header &header) -> bool {
   if (get_u64(p) != kFrameMagic || get_u32(p + 8) != kFrameVersion ||
       get_u32(p + 12) != kHeaderBytes || p[53] != 0 || p[55] != 0 ||
       (static_cast<unsigned>(p[54]) & ~static_cast<unsigned>(kFlagLast)) != 0) {
@@ -273,8 +273,8 @@ inline bool decode_header(const std::uint8_t *p, frame_header &header) {
  * Validate every geometry field against the out-of-band descriptor. The
  * header does not carry the chunk capacity, so it must be supplied.
  */
-inline bool validate_header(const frame_header &header, const geometry &geo,
-                            std::uint64_t stream_id) {
+inline auto validate_header(const frame_header &header, const geometry &geo,
+                            std::uint64_t stream_id) -> bool {
   if (header.stream_id != stream_id || header.total_bytes != geo.total_bytes ||
       header.chunk_count != geo.chunk_count || header.kind != geo.kind) {
     return false;

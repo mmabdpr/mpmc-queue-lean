@@ -36,9 +36,9 @@ public:
   explicit fd_guard(int fd) : fd_(fd) {}
   ~fd_guard() { reset(); }
   fd_guard(const fd_guard &) = delete;
-  fd_guard &operator=(const fd_guard &) = delete;
+  auto operator=(const fd_guard &) -> fd_guard & = delete;
   fd_guard(fd_guard &&other) noexcept : fd_(other.fd_) { other.fd_ = -1; }
-  fd_guard &operator=(fd_guard &&other) noexcept {
+  auto operator=(fd_guard &&other) noexcept -> fd_guard & {
     if (this != &other) {
       reset();
       fd_ = other.fd_;
@@ -46,8 +46,8 @@ public:
     }
     return *this;
   }
-  int get() const { return fd_; }
-  bool valid() const { return fd_ >= 0; }
+  [[nodiscard]] auto get() const -> int { return fd_; }
+  [[nodiscard]] auto valid() const -> bool { return fd_ >= 0; }
   void reset(int fd = -1) {
     if (fd_ >= 0) {
       ::close(fd_);
@@ -59,7 +59,7 @@ private:
   int fd_ = -1;
 };
 
-inline bool set_nonblocking(int fd) {
+inline auto set_nonblocking(int fd) -> bool {
   const int flags = ::fcntl(fd, F_GETFL, 0);
   return flags >= 0 && ::fcntl(fd, F_SETFL,
                                static_cast<unsigned>(flags) |
@@ -119,7 +119,8 @@ inline void tune_socket_buffers(const socket_buffer_request &request,
 }
 
 /* TCP_NODELAY is a correctness/latency requirement for the NATS control path. */
-inline bool enable_tcp_nodelay(int fd, socket_tuning &out, std::string &error) {
+inline auto enable_tcp_nodelay(int fd, socket_tuning &out,
+                               std::string &error) -> bool {
   int one = 1;
   if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
     error = std::string("setsockopt TCP_NODELAY: ") + error_text(errno);
@@ -145,7 +146,7 @@ struct poll_request {
   std::uint64_t deadline_ns;
 };
 
-inline int wait_fd(const poll_request &request) {
+inline auto wait_fd(const poll_request &request) -> int {
   for (;;) {
     const std::uint64_t now = now_ns();
     if (now >= request.deadline_ns) {
@@ -187,7 +188,8 @@ struct write_request {
   std::uint64_t deadline_ns;
 };
 
-inline bool write_all(const write_request &request, std::string &error) {
+inline auto write_all(const write_request &request,
+                      std::string &error) -> bool {
   const auto *bytes = static_cast<const std::uint8_t *>(request.data);
   std::size_t done = 0;
   while (done < request.length) {
@@ -221,13 +223,14 @@ struct writev_request {
   std::uint64_t deadline_ns;
 };
 
-inline bool writev_all(const writev_request &request, std::string &error) {
+inline auto writev_all(const writev_request &request,
+                       std::string &error) -> bool {
   int index = 0;
   while (index < request.count) {
     const ssize_t written =
         ::writev(request.fd, request.vectors + index, request.count - index);
     if (written > 0) {
-      std::size_t remaining = static_cast<std::size_t>(written);
+      auto remaining = static_cast<std::size_t>(written);
       while (index < request.count &&
              remaining >= request.vectors[index].iov_len) {
         remaining -= request.vectors[index].iov_len;
@@ -258,8 +261,8 @@ inline bool writev_all(const writev_request &request, std::string &error) {
   return true;
 }
 
-inline bool finish_connect(int fd, std::uint64_t deadline_ns,
-                           std::string &error) {
+inline auto finish_connect(int fd, std::uint64_t deadline_ns,
+                           std::string &error) -> bool {
   const int ready = wait_fd({fd, POLLOUT, deadline_ns});
   if (ready != 1) {
     error = ready == 0 ? "connect timed out" : "connect failed";
@@ -278,7 +281,7 @@ inline bool finish_connect(int fd, std::uint64_t deadline_ns,
   return true;
 }
 
-inline int connect_unix(const std::string &path, std::string &error) {
+inline auto connect_unix(const std::string &path, std::string &error) -> int {
   const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) {
     error = std::string("socket: ") + error_text(errno);
@@ -314,7 +317,8 @@ inline int connect_unix(const std::string &path, std::string &error) {
   return fd;
 }
 
-inline int connect_tcp(const std::string &host, int port, std::string &error) {
+inline auto connect_tcp(const std::string &host, int port,
+                        std::string &error) -> int {
   struct addrinfo hints;
   std::memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -380,11 +384,11 @@ public:
     }
   }
 
-  bool buffered() const { return begin_ < end_; }
+  [[nodiscard]] auto buffered() const -> bool { return begin_ < end_; }
 
   /* 1 = filled, 0 = deadline, -1 = fatal. */
-  int read_exact(void *out, std::size_t length, std::uint64_t deadline_ns,
-                 std::string &error) {
+  auto read_exact(void *out, std::size_t length, std::uint64_t deadline_ns,
+                  std::string &error) -> int {
     auto *destination = static_cast<std::uint8_t *>(out);
     std::size_t done = 0;
     while (done < length) {
@@ -411,8 +415,8 @@ public:
   }
 
   /* 1 = line, 0 = deadline, -1 = fatal. The CRLF is stripped. */
-  int read_line(std::string &line, const read_budget &budget,
-                std::string &error) {
+  auto read_line(std::string &line, const read_budget &budget,
+                 std::string &error) -> int {
     for (;;) {
       const int scanned = scan_line(line, budget.max_length, error);
       if (scanned != 0) {
@@ -430,8 +434,8 @@ public:
    * must poll again later, never that bytes were discarded. 1 = line,
    * -1 = fatal. This never waits and never sleeps.
    */
-  int read_line_available(std::string &line, std::size_t max_length,
-                          std::string &error) {
+  auto read_line_available(std::string &line, std::size_t max_length,
+                           std::string &error) -> int {
     for (;;) {
       const int scanned = scan_line(line, max_length, error);
       if (scanned != 0) {
@@ -467,8 +471,8 @@ public:
    * consumed as they are copied into the caller's buffer, so a partial body
    * can be resumed without losing input.
    */
-  int read_exact_available(void *out, std::size_t length, std::size_t &done,
-                           std::string &error) {
+  auto read_exact_available(void *out, std::size_t length, std::size_t &done,
+                            std::string &error) -> int {
     auto *destination = static_cast<std::uint8_t *>(out);
     while (done < length && begin_ < end_) {
       const std::size_t take = std::min(length - done, end_ - begin_);
@@ -500,7 +504,8 @@ public:
 
 private:
   /* 1 = line found, 0 = need more bytes, -1 = fatal. */
-  int scan_line(std::string &line, std::size_t max_length, std::string &error) {
+  auto scan_line(std::string &line, std::size_t max_length,
+                 std::string &error) -> int {
     for (std::size_t i = begin_; i < end_; ++i) {
       if (buffer_[i] != '\n') {
         continue;
@@ -525,7 +530,7 @@ private:
     return 0;
   }
 
-  bool make_room(std::string &error) {
+  auto make_room(std::string &error) -> bool {
     if (begin_ == end_) {
       begin_ = 0;
       end_ = 0;
@@ -546,7 +551,7 @@ private:
     return true;
   }
 
-  int fill(std::uint64_t deadline_ns, std::string &error) {
+  auto fill(std::uint64_t deadline_ns, std::string &error) -> int {
     if (!make_room(error)) {
       return -1;
     }
@@ -565,8 +570,8 @@ private:
     return 1;
   }
 
-  int read_some(void *out, const read_budget &budget, ssize_t &got,
-                std::string &error) {
+  auto read_some(void *out, const read_budget &budget, ssize_t &got,
+                 std::string &error) -> int {
     for (;;) {
       const ssize_t result = ::read(fd_, out, budget.max_length);
       if (result >= 0) {

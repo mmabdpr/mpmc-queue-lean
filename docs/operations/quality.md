@@ -197,17 +197,18 @@ adjacent arguments were role-specific, and the fnv and hash helpers use a
 distinct accumulator type. The public 16-byte atomic helpers in
 `bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
 `impl.h` carry narrow `NOLINTBEGIN`/`NOLINTEND` blocks because their argument
-order is the compiled ABI. The generator emits only a trailing
-`// NOLINT(bugprone-easily-swappable-parameters)` on the two generated kernel
-entry points and a trailing
-`// NOLINT(clang-analyzer-deadcode.DeadStores)` on the four generated
-`casHint` stores whose result register is never read. Those directives are
-comments added while rendering, not part of `kernelText`, so the kernel digest
-and the shared-memory ABI hash are unchanged. Those fixed-ABI declarations and
-the six reviewed generated sites are the only remaining suppressions for these
-checks. A deliberately swapped probe outside them is still reported, and the
-unsuppressed-diagnostic audit below fails if a generated site moves or a new
-diagnostic appears.
+order is the compiled ABI. The generator emits a trailing combined
+`// NOLINT(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace,
+modernize-use-trailing-return-type)` on the two generated kernel entry points,
+a trailing `// NOLINT(clang-analyzer-deadcode.DeadStores)` on the four generated
+`casHint` stores whose result register is never read, and a trailing
+`// NOLINT(misc-const-correctness)` on the two generated `loadCell` locals.
+Those directives are comments added while rendering, not part of `kernelText`,
+so the kernel digest and the shared-memory ABI hash are unchanged. Those
+fixed-ABI declarations and the reviewed generated sites are the only remaining
+suppressions for these checks. A deliberately swapped probe outside them is
+still reported, and the unsuppressed-diagnostic audit below fails if a
+generated site moves or a new diagnostic appears.
 
 `misc-include-cleaner` is enabled. On Linux the tool runs a second audit over a
 copy of the first-party tree with every `misc-include-cleaner` NOLINT
@@ -252,19 +253,45 @@ the dotted spelling of quoted `..` includes because clang-tidy matches
 diagnostic paths literally. First-party redundant declarations are therefore
 still reported, including a deliberate probe.
 
-The `modernize-*` family is enabled. A trial produced 9198 findings, so the
-checks that are churn-only or incompatible with the C-ABI-compatible sources
-are named removals in `.clang-tidy`: `use-trailing-return-type` (5394),
-`use-nodiscard` (1068), `avoid-c-arrays` (1065), `macro-to-enum` (451),
-`raw-string-literal` (347), `use-using` (266), `return-braced-init-list` (203),
-`use-nullptr` (134), `use-auto` (121), `deprecated-headers` (47),
-`redundant-void-arg` (20), and `use-bool-literals` (20). The actionable checks
-remain enabled and their findings were fixed rather than suppressed:
-`use-emplace` (6 sites), `concat-nested-namespaces`, `loop-convert`, and
-`type-traits` (11 sites). `use-equals-default` was applied except for the
-deliberate user-provided `disposition_borrow` destructor, whose body keeps the
-façade non-trivially copyable so the compile-fail `std::bit_cast` contract
-stays enforced. No family-wide disable is used.
+The whole `modernize-*` family is enabled. The previous named removals
+(`use-trailing-return-type`, `use-nodiscard`, `avoid-c-arrays`,
+`macro-to-enum`, `raw-string-literal`, `use-using`,
+`return-braced-init-list`, `use-nullptr`, `use-auto`, `deprecated-headers`,
+`redundant-void-arg`, and `use-bool-literals`) are gone; there is no
+family-wide disable and no check is removed for its finding count. The
+actionable findings were fixed rather than suppressed: C++ declarations use
+trailing return types, `[[nodiscard]]`, `auto` for cast initializers,
+braced-init returns, raw string literals for JSON, `using` where the source is
+C++-only, `std::array`/`std::vector` for C arrays, and the C++ spelling of
+standard headers where the POSIX and SDK models still resolve the symbols.
+`use-equals-default` was applied except for the deliberate user-provided
+`disposition_borrow` destructor, whose body keeps the façade non-trivially
+copyable so the compile-fail `std::bit_cast` contract stays enforced.
+
+The remaining exceptions are proved false positives, not style choices:
+
+- The shared C headers (`mpmc.h`, `mpmc/shm.h`, `detail/impl.h`, and
+  `detail/atomics.h`) carry tight `NOLINTBEGIN`/`NOLINTEND` regions for the
+  C++-only rewrites (`using`, trailing return types, `nullptr`, `auto`,
+  `std::array`) and for public constants that downstream C code may use in
+  `#if`. The installed C consumer compiles the same tokens as C11, so those
+  rewrites cannot be applied to the file.
+- `MPMC_SHM_DESCRIPTOR_SLOT_BITS` and the example's `FLAG_LAST` stay macros:
+  they participate in bitwise and shift expressions whose result type depends
+  on the macro's unsigned type, and a C enum constant is `int`.
+- POSIX and SDK symbols (`PATH_MAX`, `sigemptyset`, `kill`, `realpath`,
+  `SIGKILL`) keep the C header spelling the include model resolves; each such
+  include carries a line-local `modernize-deprecated-headers` NOLINT.
+- The generated kernel keeps site-specific NOLINTs for trailing return types,
+  `misc-use-anonymous-namespace`, and `misc-const-correctness` because the
+  generated tokens must stay valid C11 and the digested kernel text must not
+  change; `std::unique_ptr<T[]>` and `std::make_unique<T[]>` sites carry a
+  NOLINT because the array-ownership specialization is not a C array.
+
+`tools/clang_tidy.py` now proves the family is active: it rejects any
+`-modernize-` entry in the root profile and compiles a deliberately flagged
+C++ probe that must report `modernize-use-trailing-return-type`. The probe
+lives only in a temporary directory.
 
 `clang-analyzer-deadcode.DeadStores`,
 `clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are
@@ -308,15 +335,18 @@ are handled at the reporting line:
 - Direct diagnostic or artifact I/O calls that intentionally discard their
   result use an explicit `(void)` cast, the CERT ERR33-C acknowledgement.
 - Generated kernel IR: `Mpmc/Codegen.lean` emits site-specific trailing
-  suppressions only for the two generated entry-point parameter lists
-  (`bugprone-easily-swappable-parameters`) and the four generated `casHint`
-  stores whose result register is never read
-  (`clang-analyzer-deadcode.DeadStores`). The comments are added by the
-  renderer and are not part of the digested text, so the kernel digest and shm
-  ABI hash are unchanged. `check_ci_guards.py kernel-diagnostics` strips every
-  `NOLINT` from a temporary copy of `kernel.inc` and requires exactly those six
-  reviewed diagnostics, while the real tree must be clean; an unannotated
-  future diagnostic, a moved line, or an over-broad suppression fails.
+  suppressions for the two generated entry-point parameter lists
+  (`bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
+  `modernize-use-trailing-return-type`), the four generated `casHint` stores
+  whose result register is never read
+  (`clang-analyzer-deadcode.DeadStores`), and the two generated `loadCell`
+  locals (`misc-const-correctness`). The comments are added by the renderer
+  and are not part of the digested text, so the kernel digest and shm ABI hash
+  are unchanged. `check_ci_guards.py kernel-diagnostics` strips every `NOLINT`
+  from a temporary copy of `kernel.inc`, runs the C11 translation unit, and
+  requires exactly those six reviewed C diagnostics, while the real tree must
+  be clean; an unannotated future diagnostic, a moved line, or an over-broad
+  suppression fails.
 
 The child profile does not disable thread-safety checks. The shm lifecycle
 stress test reads its iteration count from the environment before forking its
@@ -832,13 +862,17 @@ channel, ABI, or proof.
   table pipe. `tools/check_config.py` rejects a disabled MD060 or a style
   outside the four values accepted by Markdownlint 0.42.2 (`any`, `aligned`,
   `compact`, and `tight`).
-- `Mpmc/Codegen.lean` emits six site-specific trailing comments: two
-  `bugprone-easily-swappable-parameters` suppressions on the generated kernel
-  entry points and four `clang-analyzer-deadcode.DeadStores` suppressions on
-  generated `casHint` stores whose result register is never read. The comments
-  are not part of the digested text, so the kernel digest and shm ABI hash are
-  unchanged, and `check_ci_guards.py kernel-diagnostics` requires exactly the
-  six diagnostics after stripping every `NOLINT` from a temporary copy.
+- `Mpmc/Codegen.lean` emits reviewed site-specific trailing comments: two
+  combined `bugprone-easily-swappable-parameters`,
+  `misc-use-anonymous-namespace`, and `modernize-use-trailing-return-type`
+  suppressions on the generated kernel entry points; four
+  `clang-analyzer-deadcode.DeadStores` suppressions on generated `casHint`
+  stores whose result register is never read; and two
+  `misc-const-correctness` suppressions on the generated `loadCell` locals.
+  The comments are not part of the digested text, so the kernel digest and shm
+  ABI hash are unchanged, and `check_ci_guards.py kernel-diagnostics` requires
+  exactly the six reviewed C diagnostics after stripping every `NOLINT` from a
+  temporary copy.
 - `verification/cbmc` harnesses leave their proof inputs uninitialized by
   design, so the analyzer's uninitialized-value findings on those reads carry
   line-local `NOLINT`s. `tools/verify_cbmc.sh` remains their semantic gate.

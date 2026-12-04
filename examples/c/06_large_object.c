@@ -33,18 +33,15 @@
 #include <time.h>
 #include <unistd.h>
 
-#define HEADER_BYTES 64U
+enum { HEADER_BYTES = 64U };
 #define MAGIC UINT64_C(0x4d504d434c415247)
-#define VERSION 1u
-#define KIND_ARRAY 1u
-#define KIND_RECORDS 2u
-#define KIND_DOCUMENT 3u
-#define FLAG_LAST 1u
+enum { VERSION = 1U, KIND_ARRAY = 1U, KIND_RECORDS = 2U, KIND_DOCUMENT = 3U };
+// NOLINTNEXTLINE(modernize-macro-to-enum): the flag is used in bitwise expressions and keeps its unsigned type; a C enum constant is int
+#define FLAG_LAST 1U
 #define HASH_OFFSET UINT64_C(0xcbf29ce484222325)
 #define HASH_PRIME UINT64_C(0x100000001b3)
 #define VALUE_PRIME UINT64_C(0x9e3779b97f4a7c15)
-#define WAIT_MS 120000u
-#define DOC_BYTES 4096U
+enum { WAIT_MS = 120000U, DOC_BYTES = 4096U };
 #define DOC_MAGIC UINT64_C(0x31434f44434d504d)
 #define DOC_HASH_OFFSET UINT64_C(0x84222325cbf29ce4)
 

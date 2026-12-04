@@ -12,6 +12,7 @@
 #include <mpmc/shm.hpp>
 #include <mpmc/shm_fluent.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
@@ -19,7 +20,7 @@
 
 #include <unistd.h>
 
-int main() try {
+auto main() -> int try {
   namespace fluent = mpmc::shm::fluent;
   const std::string name =
       "mpmc-consumer-fluent-" + std::to_string(static_cast<long>(getpid()));
@@ -29,9 +30,10 @@ int main() try {
   auto channel =
       fluent::channel::connect(name, {4, 64, mpmc::shm::peers::same_uid});
 
-  const std::byte payload[] = {std::byte{0x00}, std::byte{0xff},
-                               std::byte{0x01}, std::byte{0x02}};
-  if (producer.try_send(payload, sizeof(payload)) != mpmc::shm::status::ok) {
+  const std::array<std::byte, 4> payload = {std::byte{0x00}, std::byte{0xff},
+                                            std::byte{0x01}, std::byte{0x02}};
+  if (producer.try_send(payload.data(), payload.size()) !=
+      mpmc::shm::status::ok) {
     (void)std::fputs("consumer-fluent: send failed\n", stderr);
     return 1;
   }

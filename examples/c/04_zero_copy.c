@@ -40,12 +40,10 @@
 
 #define SLOTS UINT64_C(32)
 #define SLOT_SIZE UINT64_C(256)
-#define FRAME_PAYLOAD 160u
+enum { FRAME_PAYLOAD = 160U };
 #define FRAME_MAGIC UINT32_C(0x4d504d43) /* "MPMC" */
 #define FRAME_VERSION UINT16_C(1)
-#define FRAME_WIDTH 640u
-#define FRAME_HEIGHT 360u
-#define BURST_FRAMES 32u
+enum { FRAME_WIDTH = 640U, FRAME_HEIGHT = 360U, BURST_FRAMES = 32U };
 
 typedef struct frame_header {
   uint32_t magic;

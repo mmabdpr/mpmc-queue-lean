@@ -209,18 +209,19 @@ static void require_write(int result) {
     }                                                                          \
   } while (0)
 
-static std::string make_name(const char *tag) {
-  char buffer[160];
+static auto make_name(const char *tag) -> std::string {
+  std::array<char, 160> buffer{};
   const int written =
-      std::snprintf(buffer, sizeof(buffer), "shm-fluent-%ld-%d-%s",
+      std::snprintf(buffer.data(), buffer.size(), "shm-fluent-%ld-%d-%s",
                     (long)getpid(), ++name_counter, tag);
-  if (written < 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
+  if (written < 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     std::abort();
   }
-  return std::string(buffer);
+  return {buffer.data()};
 }
 
-static shm::config make_config(std::uint64_t slots, std::uint64_t slot_size) {
+static auto make_config(std::uint64_t slots,
+                        std::uint64_t slot_size) -> shm::config {
   return shm::config{slots, slot_size, shm::peers::same_uid};
 }
 
@@ -228,7 +229,7 @@ static void cleanup(const std::string &name) {
   (void)fluent::channel::remove(name);
 }
 
-static std::vector<std::byte> bytes_of(std::string_view text) {
+static auto bytes_of(std::string_view text) -> std::vector<std::byte> {
   std::vector<std::byte> out;
   out.reserve(text.size());
   for (const char ch : text) {
@@ -246,7 +247,8 @@ static void send_bytes(shm::channel &producer,
   CHECK_STATUS(producer.try_send(bytes.data(), bytes.size()), shm::status::ok);
 }
 
-template <typename Borrow> static std::string text_of(const Borrow &borrow) {
+template <typename Borrow>
+static auto text_of(const Borrow &borrow) -> std::string {
   std::string text;
   text.reserve(borrow.size());
   for (std::size_t i = 0; i < borrow.size(); ++i) {
@@ -256,7 +258,7 @@ template <typename Borrow> static std::string text_of(const Borrow &borrow) {
   return text;
 }
 
-static std::uint64_t fnv1a(std::span<const std::byte> bytes) {
+static auto fnv1a(std::span<const std::byte> bytes) -> std::uint64_t {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
   std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
   for (const std::byte value : bytes) {
@@ -266,7 +268,7 @@ static std::uint64_t fnv1a(std::span<const std::byte> bytes) {
   return hash;
 }
 
-static std::uint32_t crc32_ref(std::span<const std::byte> bytes) {
+static auto crc32_ref(std::span<const std::byte> bytes) -> std::uint32_t {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT32_C
   std::uint32_t crc = UINT32_C(0xffffffff);
   for (const std::byte value : bytes) {
@@ -2364,7 +2366,7 @@ static void test_typed_loads() {
 
 /* ------------------------------------------------------------------------- */
 
-int main() {
+auto main() -> int {
   run_test("invalid_channel_and_connection",
            test_invalid_channel_and_connection);
   run_test("filters_take_and_builtins", test_filters_take_and_builtins);

@@ -109,11 +109,10 @@ static uint64_t mpmc_shm_test_release_attempt_count;
 
 #define MPMC_SHM_MAGIC UINT64_C(0x4d504d4353484d31)        /* "MPMCSHM1" */
 #define MPMC_SHM_PREFIX_MAGIC UINT64_C(0x4d504d4353505231) /* "MPMCSPR1" */
-#define MPMC_SHM_PREFIX_VERSION 1u
+enum { MPMC_SHM_PREFIX_VERSION = 1U };
 #define MPMC_SHM_HANDLE_MAGIC UINT64_C(0x4d504d4353484e44) /* "MPMCSHND" */
 
-#define MPMC_SHM_VERSION 1u
-#define MPMC_SHM_ABI 1u
+enum { MPMC_SHM_VERSION = 1U, MPMC_SHM_ABI = 1U };
 
 /*
  * The channel ABI fingerprint is the pair
@@ -147,33 +146,36 @@ static_assert(MPMC_ATOMIC_BACKEND_BITSET ==
               "arm64 baseline backend bit must match the public bitset");
 #endif
 
-#define MPMC_SHM_PREFIX_BYTES 512U
+enum { MPMC_SHM_PREFIX_BYTES = 512U };
 #define MPMC_SHM_RECOVERY_MAGIC UINT64_C(0x4d504d4352574954) /* "MPMCRWIT" */
-#define MPMC_SHM_RECOVERY_VERSION 1u
-#define MPMC_SHM_RECOVERY_OFFSET 1024U
+enum { MPMC_SHM_RECOVERY_VERSION = 1U, MPMC_SHM_RECOVERY_OFFSET = 1024U };
 #define MPMC_SHM_HEADER_OFFSET MPMC_SHM_PREFIX_BYTES
-#define MPMC_SHM_HEADER_BYTES 4096u
+enum { MPMC_SHM_HEADER_BYTES = 4096U };
 #define MPMC_SHM_DATA_OFFSET (UINT64_C(64) * 1024)
-#define MPMC_SHM_GUARD_BYTES 2048u
-#define MPMC_SHM_SLOT_ALIGN 128u
-#define MPMC_SHM_DESCRIPTOR_SLOT_BITS 24u
+enum { MPMC_SHM_GUARD_BYTES = 2048U, MPMC_SHM_SLOT_ALIGN = 128U };
+// NOLINTNEXTLINE(modernize-macro-to-enum): the shift count keeps its unsigned type; a C enum constant is int and reintroduces signed bitwise operands
+#define MPMC_SHM_DESCRIPTOR_SLOT_BITS 24U
 #define MPMC_SHM_DESCRIPTOR_SLOT_MASK                                          \
   ((UINT64_C(1) << MPMC_SHM_DESCRIPTOR_SLOT_BITS) - 1)
-#define MPMC_SHM_PATH_MAX 4096u
+enum { MPMC_SHM_PATH_MAX = 4096U };
 
 /* Bounded cold-path waits.  The last close is deliberately short. */
-#define MPMC_SHM_CONNECT_LOCK_MS 2000
-#define MPMC_SHM_ANCHOR_LOCK_MS 2000u
-#define MPMC_SHM_REMOVE_LOCK_MS 2000u
-#define MPMC_SHM_CLOSE_LOCK_MS 4u
-#define MPMC_SHM_SIDECAR_RETRIES 4u
-/* Bounded retry for a short/zero .live record observed by a reader. */
-#define MPMC_SHM_LIVE_RECORD_RETRY_MS 50u
+enum {
+  MPMC_SHM_CONNECT_LOCK_MS = 2000,
+  MPMC_SHM_ANCHOR_LOCK_MS = 2000U,
+  MPMC_SHM_REMOVE_LOCK_MS = 2000U,
+  MPMC_SHM_CLOSE_LOCK_MS = 4U,
+  MPMC_SHM_SIDECAR_RETRIES = 4U,
+  /* Bounded retry for a short/zero .live record observed by a reader. */
+  MPMC_SHM_LIVE_RECORD_RETRY_MS = 50U
+};
 
-#define MPMC_SHM_LIVE_CREATING 1u
-#define MPMC_SHM_LIVE_COMMITTED 2u
-#define MPMC_SHM_LIVE_ROLLED_BACK 3u
-#define MPMC_SHM_LIVE_REMOVED 4u
+enum {
+  MPMC_SHM_LIVE_CREATING = 1U,
+  MPMC_SHM_LIVE_COMMITTED = 2U,
+  MPMC_SHM_LIVE_ROLLED_BACK = 3U,
+  MPMC_SHM_LIVE_REMOVED = 4U
+};
 
 /* The frozen ownership prefix.  Its offset and field layout must never
  * change; a future version may append fields only inside the reserved tail

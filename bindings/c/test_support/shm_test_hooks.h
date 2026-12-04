@@ -72,7 +72,7 @@ typedef enum mpmc_shm_test_crash_point {
   MPMC_SHM_TEST_CRASH_AFTER_REQUEUE = 8
 } mpmc_shm_test_crash_point;
 
-#define MPMC_SHM_TEST_CRASH_EXIT_BASE 100
+enum { MPMC_SHM_TEST_CRASH_EXIT_BASE = 100 };
 
 void mpmc_shm_test_set_crash_point(int point);
 

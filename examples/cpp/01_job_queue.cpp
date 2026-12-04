@@ -54,7 +54,7 @@ void require_write(int result) {
 
 } // namespace
 
-int main() {
+auto main() -> int {
   try {
     mpmc::queue jobs(kCapacity);
 
@@ -63,8 +63,7 @@ int main() {
       const bool pushed = jobs.push(kFirstJob + i);
       CHECK(pushed);
       if (!pushed) {
-        const unsigned long long job_id =
-            static_cast<unsigned long long>(kFirstJob + i);
+        const auto job_id = static_cast<unsigned long long>(kFirstJob + i);
         (void)std::fprintf(
             stderr, "01_job_queue: push rejected before capacity at job %llu\n",
             job_id);

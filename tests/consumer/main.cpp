@@ -19,7 +19,7 @@
 static_assert(std::is_nothrow_move_constructible_v<mpmc::shm::channel>,
               "mpmc/shm.hpp must expose a nothrow-movable channel");
 
-int main() try {
+auto main() -> int try {
   mpmc::queue q(8);
   for (std::uint64_t i = 0; i < 8; ++i) {
     if (!q.push(i)) {

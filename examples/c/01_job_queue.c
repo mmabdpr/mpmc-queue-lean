@@ -33,7 +33,7 @@
 #include <stdlib.h>
 
 #define CAPACITY UINT64_C(1024)
-#define EXTRA_ROUNDS 4u
+enum { EXTRA_ROUNDS = 4U };
 
 #define FAIL(...)                                                                                   \
   do {                                                                                              \

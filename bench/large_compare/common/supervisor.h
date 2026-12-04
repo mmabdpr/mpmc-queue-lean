@@ -17,6 +17,7 @@
 #include "common/stats.h"
 #include "common/worker_config.h"
 
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -79,7 +80,7 @@ struct stat_summary {
   bool present = false;
   std::map<std::string, std::string> fields;
 
-  std::uint64_t number(const char *key) const {
+  auto number(const char *key) const -> std::uint64_t {
     const auto found = fields.find(key);
     if (found == fields.end()) {
       return 0;
@@ -89,13 +90,13 @@ struct stat_summary {
     return ok ? value : 0;
   }
 
-  std::string text(const char *key) const {
+  auto text(const char *key) const -> std::string {
     const auto found = fields.find(key);
     return found == fields.end() ? std::string() : found->second;
   }
 };
 
-inline stat_summary read_stat_summary(const std::string &path) {
+inline auto read_stat_summary(const std::string &path) -> stat_summary {
   stat_summary summary;
   std::ifstream in(path);
   if (!in) {
@@ -118,8 +119,8 @@ inline stat_summary read_stat_summary(const std::string &path) {
  * writes itself (adapter config_json output). It never parses arbitrary JSON;
  * it only extracts a top-level numeric or string member.
  */
-inline bool json_value_position(const std::string &json, const char *key,
-                                std::size_t &position) {
+inline auto json_value_position(const std::string &json, const char *key,
+                                std::size_t &position) -> bool {
   const std::string needle = std::string("\"") + key + "\"";
   std::size_t at = json.find(needle);
   while (at != std::string::npos) {
@@ -146,8 +147,8 @@ inline bool json_value_position(const std::string &json, const char *key,
   return false;
 }
 
-inline std::uint64_t json_number_field(const std::string &json,
-                                       const char *key) {
+inline auto json_number_field(const std::string &json,
+                              const char *key) -> std::uint64_t {
   std::size_t position = 0;
   if (!json_value_position(json, key, position)) {
     return 0;
@@ -160,8 +161,7 @@ inline std::uint64_t json_number_field(const std::string &json,
   bool any = false;
   while (position < json.size() && json[position] >= '0' &&
          json[position] <= '9') {
-    const std::uint64_t digit =
-        static_cast<std::uint64_t>(json[position] - '0');
+    const auto digit = static_cast<std::uint64_t>(json[position] - '0');
     if (value > (UINT64_MAX - digit) / 10) {
       return 0;
     }
@@ -172,22 +172,23 @@ inline std::uint64_t json_number_field(const std::string &json,
   return any ? value : 0;
 }
 
-inline std::string json_string_field(const std::string &json, const char *key) {
+inline auto json_string_field(const std::string &json,
+                              const char *key) -> std::string {
   std::size_t position = 0;
   if (!json_value_position(json, key, position)) {
-    return std::string();
+    return {};
   }
   while (position < json.size() &&
          (json[position] == ' ' || json[position] == '\t')) {
     ++position;
   }
   if (position >= json.size() || json[position] != '"') {
-    return std::string();
+    return {};
   }
   const std::size_t begin = ++position;
   const std::size_t end = json.find('"', begin);
   if (end == std::string::npos) {
-    return std::string();
+    return {};
   }
   return json.substr(begin, end - begin);
 }
@@ -198,7 +199,7 @@ inline std::string json_string_field(const std::string &json, const char *key) {
  * each mapped slot, while iceoryx2 allocates its own pool. Record the policy
  * and leave page coverage explicitly unasserted.
  */
-inline const char *first_touch_policy(const std::string &adapter) {
+inline auto first_touch_policy(const std::string &adapter) -> const char * {
   if (adapter == "mpmc") {
     return "warmup-fill-2x-ring-slots";
   }
@@ -278,29 +279,29 @@ struct row {
   std::string cleanup_error;
 };
 
-inline std::string row_json(const row &value) {
+inline auto row_json(const row &value) -> std::string {
   std::ostringstream out;
-  out << "{\"schema\":\"large_compare/1\""
-      << ",\"run_id\":\"" << json_escape(value.run_id) << '"' << ",\"label\":\""
-      << json_escape(value.label) << '"' << ",\"adapter\":\""
-      << json_escape(value.adapter) << '"' << ",\"family\":\""
-      << json_escape(value.family) << '"' << ",\"track\":\""
-      << json_escape(value.track) << '"' << ",\"kind\":\""
+  out << R"({"schema":"large_compare/1")"
+      << R"(,"run_id":")" << json_escape(value.run_id) << '"' << R"(,"label":")"
+      << json_escape(value.label) << '"' << R"(,"adapter":")"
+      << json_escape(value.adapter) << '"' << R"(,"family":")"
+      << json_escape(value.family) << '"' << R"(,"track":")"
+      << json_escape(value.track) << '"' << R"(,"kind":")"
       << json_escape(value.kind) << '"'
       << ",\"prezero\":" << (value.prezero ? "true" : "false")
       << ",\"bytes\":" << value.bytes << ",\"chunk\":" << value.chunk
       << ",\"chunks\":" << value.chunks << ",\"window\":" << value.window
-      << ",\"slots\":" << value.slots << ",\"stream_id\":\"0x" << std::hex
+      << ",\"slots\":" << value.slots << R"(,"stream_id":"0x)" << std::hex
       << value.stream_id << std::dec << '"'
       << ",\"stream_index\":" << value.stream_index
       << ",\"stream_count\":" << value.stream_count
       << ",\"subscriber_slots\":" << value.subscriber_slots
       << ",\"pool_slots\":" << value.pool_slots
       << ",\"initial_slice_bytes\":" << value.initial_slice_bytes
-      << ",\"first_touch\":\"" << json_escape(value.first_touch) << '"'
+      << R"(,"first_touch":")" << json_escape(value.first_touch) << '"'
       << ",\"rep\":" << value.rep
-      << ",\"warmup\":" << (value.warmup ? "true" : "false") << ",\"status\":\""
-      << value.status << '"' << ",\"error\":\"" << json_escape(value.error)
+      << ",\"warmup\":" << (value.warmup ? "true" : "false") << R"(,"status":")"
+      << value.status << '"' << R"(,"error":")" << json_escape(value.error)
       << '"' << ",\"started_ns\":" << value.started_ns
       << ",\"finished_ns\":" << value.finished_ns
       << ",\"barrier_wait_ns\":" << value.barrier_wait_ns
@@ -343,7 +344,7 @@ inline std::string row_json(const row &value) {
       << ",\"missing_timestamps\":" << value.missing_timestamps
       << ",\"server_cpu_ns\":" << value.server_cpu_ns
       << ",\"server_rss_bytes\":" << value.server_rss_bytes
-      << ",\"config\":" << value.config << ",\"cleanup_error\":\""
+      << ",\"config\":" << value.config << R"(,"cleanup_error":")"
       << json_escape(value.cleanup_error) << '"' << "}\n";
   return out.str();
 }
@@ -353,8 +354,8 @@ struct mpmc_sizing {
   std::uint64_t window;
 };
 
-inline bool preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
-                           std::string &error) {
+inline auto preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
+                           std::string &error) -> bool {
   (void)sizing.window;
   /* The library adds alignment, queue metadata, and guards. Page-align each
    * slot and reserve one metadata page per slot plus a fixed headroom. */
@@ -383,12 +384,12 @@ inline bool preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
     const std::uint64_t available = static_cast<std::uint64_t>(info.f_bavail) *
                                     static_cast<std::uint64_t>(info.f_frsize);
     if (available < required) {
-      char buffer[192];
-      std::snprintf(buffer, sizeof(buffer),
+      std::array<char, 192> buffer{};
+      std::snprintf(buffer.data(), buffer.size(),
                     "insufficient /dev/shm: need %llu bytes, have %llu",
                     static_cast<unsigned long long>(required),
                     static_cast<unsigned long long>(available));
-      error = buffer;
+      error = buffer.data();
       return false;
     }
   }
@@ -396,8 +397,8 @@ inline bool preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
   return true;
 }
 
-inline std::uint64_t make_stream_id(std::uint64_t sequence, std::uint32_t rep,
-                                    bool warmup) {
+inline auto make_stream_id(std::uint64_t sequence, std::uint32_t rep,
+                           bool warmup) -> std::uint64_t {
   const std::uint64_t value = (static_cast<std::uint64_t>(::getpid()) << 32U) ^
                               (sequence * kValuePrime) ^
                               (static_cast<std::uint64_t>(rep) + 1) ^
@@ -424,25 +425,25 @@ public:
   }
 
   attempt(const attempt &) = delete;
-  attempt &operator=(const attempt &) = delete;
+  auto operator=(const attempt &) -> attempt & = delete;
 
   control_region control;
   worker_config base;
-  pid_t pids[2] = {-1, -1}; /* 0 = consumer, 1 = producer */
-  bool reaped[2] = {false, false};
-  int status[2] = {0, 0};
-  struct rusage usage[2]{};
+  std::array<pid_t, 2> pids = {-1, -1}; /* 0 = consumer, 1 = producer */
+  std::array<bool, 2> reaped = {false, false};
+  std::array<int, 2> status = {0, 0};
+  std::array<struct rusage, 2> usage{};
   bool cleaned_ = false;
 
-  std::string stats_paths[2];
-  std::string config_paths[2];
+  std::array<std::string, 2> stats_paths{};
+  std::array<std::string, 2> config_paths{};
   std::string wait_error_;
   std::string spawn_path;
   bool spawn_worker_subcommand = true;
   bool mpmc_created_ = false;
   std::unique_ptr<transport> keepalive;
 
-  bool hold_mpmc(const worker_config &config, std::string &error) {
+  auto hold_mpmc(const worker_config &config, std::string &error) -> bool {
     if (config.adapter != "mpmc") {
       return true;
     }
@@ -457,7 +458,8 @@ public:
     return true;
   }
 
-  bool spawn(const std::string &self_path, int index, std::string &error) {
+  auto spawn(const std::string &self_path, int index,
+             std::string &error) -> bool {
     const pid_t pid = ::fork();
     if (pid < 0) {
       error = std::string("fork failed: ") + error_text(errno);
@@ -480,7 +482,7 @@ public:
     return true;
   }
 
-  bool reap_nonblocking(int index) {
+  auto reap_nonblocking(int index) -> bool {
     if (reaped[index] || pids[index] <= 0) {
       return true;
     }
@@ -503,9 +505,9 @@ public:
     return result == 0;
   }
 
-  bool exited(int index) const { return reaped[index]; }
+  [[nodiscard]] auto exited(int index) const -> bool { return reaped[index]; }
 
-  bool exit_ok(int index) const {
+  [[nodiscard]] auto exit_ok(int index) const -> bool {
     /* The Darwin WIFEXITED/WEXITSTATUS macros cast their argument to int*
      * (for historical union-wait compatibility), which would otherwise drop
      * this member function's const qualification.  Test a mutable copy. */
@@ -513,7 +515,7 @@ public:
     return reaped[index] && WIFEXITED(raw) && WEXITSTATUS(raw) == 0;
   }
 
-  bool all_reaped() const {
+  [[nodiscard]] auto all_reaped() const -> bool {
     for (int i = 0; i < 2; ++i) {
       if (pids[i] > 0 && !reaped[i]) {
         return false;
@@ -522,7 +524,7 @@ public:
     return true;
   }
 
-  bool wait_for_workers(std::uint64_t grace_ns) {
+  auto wait_for_workers(std::uint64_t grace_ns) -> bool {
     const std::uint64_t deadline = now_ns() + grace_ns;
     while (!all_reaped() && now_ns() < deadline) {
       for (int i = 0; i < 2; ++i) {
@@ -574,7 +576,7 @@ public:
     }
   }
 
-  bool finish(std::string &cleanup_error) {
+  auto finish(std::string &cleanup_error) -> bool {
     if (cleaned_) {
       return cleanup_error.empty();
     }
@@ -606,10 +608,10 @@ public:
   }
 };
 
-inline bool run_once(const run_config &config, const geometry &geo,
+inline auto run_once(const run_config &config, const geometry &geo,
                      std::uint64_t window, std::uint64_t slots, bool warmup,
                      std::uint32_t rep, std::uint64_t sequence, row &out,
-                     std::string &error) {
+                     std::string &error) -> bool {
   out.adapter = config.adapter;
   out.family = config.adapter == "mpmc" || config.adapter == "iceoryx2"
                    ? "shared-memory"
@@ -659,15 +661,16 @@ inline bool run_once(const run_config &config, const geometry &geo,
     /* Preserve the historical row value for --warmup repetitions. */
     out.stream_id = make_stream_id(sequence, rep, warmup);
   }
-  char run_id[192];
-  (void)std::snprintf(run_id, sizeof(run_id), "%s-%s-%s-%llu-%llu-r%u-%s-%llx",
+  std::array<char, 192> run_id{};
+  (void)std::snprintf(run_id.data(), run_id.size(),
+                      "%s-%s-%s-%llu-%llu-r%u-%s-%llx",
                       config.label.empty() ? "run" : config.label.c_str(),
                       config.adapter.c_str(), kind_name(geo.kind),
                       static_cast<unsigned long long>(geo.total_bytes),
                       static_cast<unsigned long long>(geo.chunk_bytes), rep,
                       warmup ? "warmup" : "measured",
                       static_cast<unsigned long long>(out.stream_id));
-  out.run_id = run_id;
+  out.run_id = run_id.data();
 
   const std::uint64_t nonce = now_ns() ^
                               (static_cast<std::uint64_t>(::getpid()) << 32U) ^
@@ -1115,7 +1118,8 @@ struct jsonl_record {
   const std::string &line;
 };
 
-inline bool write_jsonl(const jsonl_record &record, std::string &error) {
+inline auto write_jsonl(const jsonl_record &record,
+                        std::string &error) -> bool {
   if (record.path.empty()) {
     if (std::fputs(record.line.c_str(), stdout) < 0 ||
         std::fflush(stdout) != 0) {
@@ -1143,7 +1147,8 @@ inline bool write_jsonl(const jsonl_record &record, std::string &error) {
   return true;
 }
 
-inline bool run_supervisor(const run_config &input, std::string &error) {
+inline auto run_supervisor(const run_config &input,
+                           std::string &error) -> bool {
   (void)std::signal(SIGCHLD, SIG_DFL);
   run_config config = input;
   if (config.artifact_dir.empty()) {
@@ -1151,11 +1156,11 @@ inline bool run_supervisor(const run_config &input, std::string &error) {
     const std::filesystem::path base =
         std::filesystem::temp_directory_path(ignored);
     if (!ignored) {
-      char name[256];
-      (void)std::snprintf(name, sizeof(name), "large_compare-%ld-%llu",
+      std::array<char, 256> name{};
+      (void)std::snprintf(name.data(), name.size(), "large_compare-%ld-%llu",
                           static_cast<long>(::getpid()),
                           static_cast<unsigned long long>(now_ns()));
-      config.artifact_dir = (base / name).string();
+      config.artifact_dir = (base / name.data()).string();
       std::filesystem::create_directories(config.artifact_dir, ignored);
     }
   }

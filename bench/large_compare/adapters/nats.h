@@ -19,6 +19,7 @@
 #include "adapters/socket_io.h"
 #include "transport.h"
 
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -48,8 +49,8 @@ struct info_fields {
   std::string server_name;
 };
 
-inline bool find_key(const std::string &json, const char *key,
-                     std::size_t &after) {
+inline auto find_key(const std::string &json, const char *key,
+                     std::size_t &after) -> bool {
   const std::string needle = std::string("\"") + key + "\"";
   std::size_t search = 0;
   for (;;) {
@@ -75,8 +76,8 @@ struct json_u64_target {
   bool &found;
 };
 
-inline bool find_json_u64(const std::string &json, const char *key,
-                          json_u64_target target) {
+inline auto find_json_u64(const std::string &json, const char *key,
+                          json_u64_target target) -> bool {
   target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
@@ -113,8 +114,8 @@ inline bool find_json_u64(const std::string &json, const char *key,
   return true;
 }
 
-inline bool find_json_string(const std::string &json, const char *key,
-                             std::string &value, bool &found) {
+inline auto find_json_string(const std::string &json, const char *key,
+                             std::string &value, bool &found) -> bool {
   found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
@@ -176,8 +177,8 @@ struct json_bool_target {
   bool &found;
 };
 
-inline bool find_json_bool(const std::string &json, const char *key,
-                           json_bool_target target) {
+inline auto find_json_bool(const std::string &json, const char *key,
+                           json_bool_target target) -> bool {
   target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
@@ -209,8 +210,8 @@ inline bool find_json_bool(const std::string &json, const char *key,
 }
 
 /* Parse an INFO line into optional fields. Missing fields stay unset. */
-inline bool parse_info_line(const std::string &line, info_fields &out,
-                            std::string &error) {
+inline auto parse_info_line(const std::string &line, info_fields &out,
+                            std::string &error) -> bool {
   if (line.rfind("INFO ", 0) != 0) {
     error = "NATS did not send INFO";
     return false;
@@ -236,10 +237,10 @@ inline bool parse_info_line(const std::string &line, info_fields &out,
   return true;
 }
 
-inline bool parse_msg_line(const std::string &line, const std::string &subject,
+inline auto parse_msg_line(const std::string &line, const std::string &subject,
                            const std::string &sid, std::uint64_t &length,
-                           std::string &error) {
-  std::size_t positions[3];
+                           std::string &error) -> bool {
+  std::array<std::size_t, 3> positions{};
   std::size_t found = 0;
   for (std::size_t i = 0; i < line.size() && found < 3; ++i) {
     if (line[i] == ' ') {
@@ -285,9 +286,9 @@ inline bool parse_msg_line(const std::string &line, const std::string &subject,
  */
 struct ack_state {
   bool body_pending = false;
-  std::uint8_t payload[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  std::array<std::uint8_t, 8> payload{};
   std::size_t payload_filled = 0;
-  std::uint8_t crlf[2] = {0, 0};
+  std::array<std::uint8_t, 2> crlf{};
   std::size_t crlf_filled = 0;
 };
 
@@ -296,10 +297,10 @@ struct ack_state {
  * 1 = one ack, 0 = no complete ack available right now, -1 = fatal.
  * Partial lines/bodies stay in the reader and in `state`.
  */
-inline int poll_ack(fd_guard &fd, socket_reader &reader,
-                    const std::string &subject, const std::string &sid,
-                    ack_state &state, std::uint64_t &bytes,
-                    std::uint64_t deadline_ns, std::string &error) {
+inline auto poll_ack(fd_guard &fd, socket_reader &reader,
+                     const std::string &subject, const std::string &sid,
+                     ack_state &state, std::uint64_t &bytes,
+                     std::uint64_t deadline_ns, std::string &error) -> int {
   for (;;) {
     if (!state.body_pending) {
       std::string line;
@@ -338,15 +339,16 @@ inline int poll_ack(fd_guard &fd, socket_reader &reader,
       state.crlf_filled = 0;
     }
     if (state.payload_filled < sizeof(state.payload)) {
-      const int body = reader.read_exact_available(
-          state.payload, sizeof(state.payload), state.payload_filled, error);
+      const int body = reader.read_exact_available(state.payload.data(),
+                                                   state.payload.size(),
+                                                   state.payload_filled, error);
       if (body != 1) {
         return body;
       }
     }
     if (state.crlf_filled < sizeof(state.crlf)) {
       const int tail = reader.read_exact_available(
-          state.crlf, sizeof(state.crlf), state.crlf_filled, error);
+          state.crlf.data(), state.crlf.size(), state.crlf_filled, error);
       if (tail != 1) {
         return tail;
       }
@@ -355,7 +357,7 @@ inline int poll_ack(fd_guard &fd, socket_reader &reader,
         return -1;
       }
     }
-    bytes = get_u64(state.payload);
+    bytes = get_u64(state.payload.data());
     state = ack_state{};
     return 1;
   }
@@ -377,10 +379,10 @@ public:
     frame_.resize(static_cast<std::size_t>(opts_.chunk + kHeaderBytes));
   }
 
-  const char *name() const override { return "nats"; }
-  bool is_shared_memory() const override { return false; }
+  [[nodiscard]] auto name() const -> const char * override { return "nats"; }
+  [[nodiscard]] auto is_shared_memory() const -> bool override { return false; }
 
-  bool producer_open(std::string &error) override {
+  auto producer_open(std::string &error) -> bool override {
     if (!open_connections(error)) {
       return false;
     }
@@ -395,7 +397,7 @@ public:
            wait_pong(ack_, ack_reader_, now_ns() + deadline_ns(), error);
   }
 
-  bool consumer_open(std::string &error) override {
+  auto consumer_open(std::string &error) -> bool override {
     if (!open_connections(error)) {
       return false;
     }
@@ -413,8 +415,9 @@ public:
     return true;
   }
 
-  int send(frame_header &header, std::uint64_t payload_len, const fill_fn &fill,
-           std::uint64_t deadline_ns, std::string &error) override {
+  auto send(frame_header &header, std::uint64_t payload_len,
+            const fill_fn &fill, std::uint64_t deadline_ns,
+            std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -437,14 +440,14 @@ public:
       set_terminal(error);
       return -1;
     }
-    struct iovec vectors[3];
+    std::array<struct iovec, 3> vectors{};
     vectors[0].iov_base = const_cast<char *>(prefix.data());
     vectors[0].iov_len = prefix.size();
     vectors[1].iov_base = frame_.data();
     vectors[1].iov_len = static_cast<std::size_t>(framed);
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all({data_.get(), vectors, 3, deadline_ns}, error)) {
+    if (!writev_all({data_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("NATS PUB write failed");
       return -1;
     }
@@ -455,8 +458,8 @@ public:
     return 1;
   }
 
-  int receive(chunk_view &view, std::uint64_t deadline_ns,
-              std::string &error) override {
+  auto receive(chunk_view &view, std::uint64_t deadline_ns,
+               std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -531,13 +534,13 @@ public:
     }
   }
 
-  int release(chunk_view &view, std::string &error) override {
+  auto release(chunk_view &view, std::string &error) -> int override {
     (void)view;
     (void)error;
     return 1;
   }
 
-  int send_ack(const ack_send &request, std::string &error) override {
+  auto send_ack(const ack_send &request, std::string &error) -> int override {
     const std::uint64_t bytes = request.bytes;
     const std::uint64_t deadline_ns = request.deadline_ns;
     if (!check_terminal(error)) {
@@ -547,22 +550,22 @@ public:
       error = "NATS ack connection is not open";
       return -1;
     }
-    std::uint8_t count[8];
-    put_u64(count, bytes);
+    std::array<std::uint8_t, 8> count{};
+    put_u64(count.data(), bytes);
     const std::string prefix = "PUB " + opts_.ack_subject + " 8\r\n";
     if (!check_control_line(prefix, error) ||
         !check_pending_limit(8, prefix.size(), error)) {
       set_terminal(error);
       return -1;
     }
-    struct iovec vectors[3];
+    std::array<struct iovec, 3> vectors{};
     vectors[0].iov_base = const_cast<char *>(prefix.data());
     vectors[0].iov_len = prefix.size();
-    vectors[1].iov_base = count;
-    vectors[1].iov_len = sizeof(count);
+    vectors[1].iov_base = count.data();
+    vectors[1].iov_len = count.size();
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all({ack_.get(), vectors, 3, deadline_ns}, error)) {
+    if (!writev_all({ack_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("NATS ack PUB write failed");
       return -1;
     }
@@ -573,8 +576,8 @@ public:
     return 1;
   }
 
-  int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  auto poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
+                std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -597,21 +600,21 @@ public:
     ack_state_ = nats_detail::ack_state{};
   }
 
-  std::string config_json() const override {
-    return "{\"host\":\"" + json_escape(opts_.host) +
-           "\",\"port\":" + std::to_string(opts_.port) + ",\"subject\":\"" +
-           json_escape(opts_.subject) + "\",\"ack_subject\":\"" +
-           json_escape(opts_.ack_subject) +
-           "\",\"max_payload\":" + std::to_string(limits_.max_payload) +
+  [[nodiscard]] auto config_json() const -> std::string override {
+    return R"({"host":")" + json_escape(opts_.host) + R"(","port":)" +
+           std::to_string(opts_.port) + R"(,"subject":")" +
+           json_escape(opts_.subject) + R"(","ack_subject":")" +
+           json_escape(opts_.ack_subject) + R"(","max_payload":)" +
+           std::to_string(limits_.max_payload) +
            ",\"max_pending\":" + std::to_string(limits_.max_pending) +
            ",\"max_pending_advertised\":" +
            (limits_.has_max_pending ? "true" : "false") +
            ",\"max_control_line\":" + std::to_string(max_control_line()) +
            ",\"max_control_line_advertised\":" +
            (limits_.has_max_control_line ? "true" : "false") +
-           ",\"server_version\":\"" + json_escape(limits_.version) +
-           "\",\"server_id\":\"" + json_escape(limits_.server_id) +
-           "\",\"auth_required\":" +
+           R"(,"server_version":")" + json_escape(limits_.version) +
+           R"(","server_id":")" + json_escape(limits_.server_id) +
+           R"(","auth_required":)" +
            (limits_.auth_required ? "true" : "false") +
            ",\"tls_required\":" + (limits_.tls_required ? "true" : "false") +
            ",\"tcp_nodelay\":" +
@@ -621,11 +624,11 @@ public:
            ",\"data_rcvbuf\":" + std::to_string(data_tuning_.rcvbuf) +
            ",\"ack_sndbuf\":" + std::to_string(ack_tuning_.sndbuf) +
            ",\"ack_rcvbuf\":" + std::to_string(ack_tuning_.rcvbuf) +
-           ",\"ack_mode\":\"nonblocking-line\",\"buffer_error\":\"" +
+           R"(,"ack_mode":"nonblocking-line","buffer_error":")" +
            json_escape(buffer_error_) + "\"}";
   }
 
-  std::uint64_t max_framed_chunk() const override {
+  [[nodiscard]] auto max_framed_chunk() const -> std::uint64_t override {
     return limits_.max_payload > kHeaderBytes
                ? limits_.max_payload - kHeaderBytes
                : 0;
@@ -645,14 +648,16 @@ private:
     bool tls_required = false;
   };
 
-  std::uint64_t deadline_ns() const { return 120000 * UINT64_C(1000000); }
+  [[nodiscard]] auto deadline_ns() const -> std::uint64_t {
+    return 120000 * UINT64_C(1000000);
+  }
 
-  std::uint64_t max_control_line() const {
+  [[nodiscard]] auto max_control_line() const -> std::uint64_t {
     /* 4096 is the long-standing Core NATS default when INFO omits it. */
     return limits_.has_max_control_line ? limits_.max_control_line : 4096;
   }
 
-  bool check_terminal(std::string &error) const {
+  auto check_terminal(std::string &error) const -> bool {
     if (!terminal_) {
       return true;
     }
@@ -668,7 +673,7 @@ private:
     }
   }
 
-  bool apply_info(const std::string &line, std::string &error) {
+  auto apply_info(const std::string &line, std::string &error) -> bool {
     nats_detail::info_fields fields;
     if (!nats_detail::parse_info_line(line, fields, error)) {
       return false;
@@ -706,8 +711,8 @@ private:
     return true;
   }
 
-  bool read_info(socket_reader &reader, std::uint64_t deadline,
-                 bool require_payload, std::string &error) {
+  auto read_info(socket_reader &reader, std::uint64_t deadline,
+                 bool require_payload, std::string &error) -> bool {
     std::string line;
     if (reader.read_line(line, {65536, deadline}, error) != 1) {
       return false;
@@ -754,7 +759,8 @@ private:
     return true;
   }
 
-  bool check_control_line(const std::string &line, std::string &error) const {
+  auto check_control_line(const std::string &line,
+                          std::string &error) const -> bool {
     const std::uint64_t limit = max_control_line();
     if (static_cast<std::uint64_t>(line.size()) > limit) {
       error = "NATS control line exceeds max_control_line";
@@ -763,8 +769,8 @@ private:
     return true;
   }
 
-  bool check_pending_limit(std::uint64_t framed, std::size_t prefix,
-                           std::string &error) const {
+  auto check_pending_limit(std::uint64_t framed, std::size_t prefix,
+                           std::string &error) const -> bool {
     if (!limits_.has_max_pending) {
       return true;
     }
@@ -776,7 +782,7 @@ private:
     return true;
   }
 
-  bool check_open_limits(std::string &error) const {
+  auto check_open_limits(std::string &error) const -> bool {
     const std::uint64_t framed = opts_.chunk + kHeaderBytes;
     if (limits_.max_payload == 0 || framed > limits_.max_payload) {
       error = "chunk + 64 exceeds the NATS max_payload of " +
@@ -802,7 +808,7 @@ private:
     return true;
   }
 
-  bool open_connections(std::string &error) {
+  auto open_connections(std::string &error) -> bool {
     const int data_fd = connect_tcp(opts_.host, opts_.port, error);
     if (data_fd < 0) {
       return false;
@@ -848,8 +854,8 @@ private:
                      error);
   }
 
-  bool wait_pong(fd_guard &fd, socket_reader &reader, std::uint64_t deadline,
-                 std::string &error) {
+  auto wait_pong(fd_guard &fd, socket_reader &reader, std::uint64_t deadline,
+                 std::string &error) -> bool {
     if (!write_all({fd.get(), "PING\r\n", 6, deadline}, error)) {
       return false;
     }
@@ -886,8 +892,8 @@ private:
     }
   }
 
-  bool service_pending(fd_guard &fd, socket_reader &reader,
-                       std::uint64_t deadline, std::string &error) {
+  auto service_pending(fd_guard &fd, socket_reader &reader,
+                       std::uint64_t deadline, std::string &error) -> bool {
     for (;;) {
       std::string line;
       const int result = reader.read_line_available(line, 65536, error);
@@ -921,11 +927,11 @@ private:
     }
   }
 
-  static bool consume_crlf(socket_reader &reader, std::uint64_t deadline_ns,
-                           std::string &error) {
-    std::uint8_t crlf[2];
+  static auto consume_crlf(socket_reader &reader, std::uint64_t deadline_ns,
+                           std::string &error) -> bool {
+    std::array<std::uint8_t, 2> crlf{};
     const int result =
-        reader.read_exact(crlf, sizeof(crlf), deadline_ns, error);
+        reader.read_exact(crlf.data(), crlf.size(), deadline_ns, error);
     if (result != 1) {
       return false;
     }

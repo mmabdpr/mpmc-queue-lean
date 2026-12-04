@@ -14,6 +14,7 @@
 
 #include "mpmc/shm.hpp"
 
+#include <array>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
@@ -36,14 +37,19 @@ public:
 
   ~mpmc_transport() override { close(); }
 
-  const char *name() const override { return "mpmc"; }
-  bool is_shared_memory() const override { return true; }
+  [[nodiscard]] auto name() const -> const char * override { return "mpmc"; }
+  [[nodiscard]] auto is_shared_memory() const -> bool override { return true; }
 
-  bool producer_open(std::string &error) override { return open_common(error); }
-  bool consumer_open(std::string &error) override { return open_common(error); }
+  auto producer_open(std::string &error) -> bool override {
+    return open_common(error);
+  }
+  auto consumer_open(std::string &error) -> bool override {
+    return open_common(error);
+  }
 
-  int send(frame_header &header, std::uint64_t payload_len, const fill_fn &fill,
-           std::uint64_t deadline_ns, std::string &error) override {
+  auto send(frame_header &header, std::uint64_t payload_len,
+            const fill_fn &fill, std::uint64_t deadline_ns,
+            std::string &error) -> int override {
     (void)deadline_ns;
     if (!data_) {
       error = "mpmc data channel is not open";
@@ -77,8 +83,8 @@ public:
     }
   }
 
-  int receive(chunk_view &view, std::uint64_t deadline_ns,
-              std::string &error) override {
+  auto receive(chunk_view &view, std::uint64_t deadline_ns,
+               std::string &error) -> int override {
     (void)deadline_ns;
     if (!data_) {
       error = "mpmc data channel is not open";
@@ -102,7 +108,7 @@ public:
     return 1;
   }
 
-  int release(chunk_view &view, std::string &error) override {
+  auto release(chunk_view &view, std::string &error) -> int override {
     (void)view;
     if (!current_.valid()) {
       return 1;
@@ -115,7 +121,7 @@ public:
     return 1;
   }
 
-  int send_ack(const ack_send &request, std::string &error) override {
+  auto send_ack(const ack_send &request, std::string &error) -> int override {
     const std::uint64_t bytes = request.bytes;
     const std::uint64_t deadline_ns = request.deadline_ns;
     (void)deadline_ns;
@@ -123,9 +129,10 @@ public:
       error = "mpmc ack channel is not open";
       return -1;
     }
-    std::uint8_t payload[8];
-    put_u64(payload, bytes);
-    const mpmc::shm::status status = ack_->try_send(payload, sizeof(payload));
+    std::array<std::uint8_t, 8> payload{};
+    put_u64(payload.data(), bytes);
+    const mpmc::shm::status status =
+        ack_->try_send(payload.data(), payload.size());
     if (status == mpmc::shm::status::ok) {
       return 1;
     }
@@ -136,8 +143,8 @@ public:
     return -1;
   }
 
-  int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  auto poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
+                std::string &error) -> int override {
     (void)deadline_ns;
     if (!ack_) {
       error = "mpmc ack channel is not open";
@@ -175,10 +182,10 @@ public:
     ack_.reset();
   }
 
-  std::string config_json() const override {
-    char buffer[512];
+  [[nodiscard]] auto config_json() const -> std::string override {
+    std::array<char, 512> buffer{};
     (void)std::snprintf(
-        buffer, sizeof(buffer),
+        buffer.data(), buffer.size(),
         "{\"data\":\"%s\",\"ack\":\"%s\",\"slots\":%llu,"
         "\"slot_size\":%llu,\"subscriber_slots\":0,"
         "\"pool_slots\":%llu,\"initial_slice_bytes\":0,"
@@ -189,17 +196,17 @@ public:
         static_cast<unsigned long long>(opts_.slot_size),
         static_cast<unsigned long long>(opts_.slots),
         json_escape(opts_.first_touch).c_str());
-    return std::string(buffer);
+    return {buffer.data()};
   }
 
-  std::uint64_t max_framed_chunk() const override {
+  [[nodiscard]] auto max_framed_chunk() const -> std::uint64_t override {
     return opts_.slot_size > kHeaderBytes ? opts_.slot_size - kHeaderBytes : 0;
   }
 
 private:
-  bool connect_retry(const std::string &name, const mpmc::shm::config &config,
+  auto connect_retry(const std::string &name, const mpmc::shm::config &config,
                      std::unique_ptr<mpmc::shm::channel> &out, const char *what,
-                     std::string &error, std::uint64_t deadline) {
+                     std::string &error, std::uint64_t deadline) -> bool {
     for (;;) {
       try {
         out = std::make_unique<mpmc::shm::channel>(
@@ -223,7 +230,7 @@ private:
     }
   }
 
-  bool open_common(std::string &error) {
+  auto open_common(std::string &error) -> bool {
     const std::uint64_t deadline =
         now_ns() + opts_.open_deadline_ms * UINT64_C(1000000);
     const mpmc::shm::config data_config{opts_.slots, opts_.slot_size,

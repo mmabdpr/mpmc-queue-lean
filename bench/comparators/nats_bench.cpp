@@ -24,6 +24,7 @@
 #include "../shm/bench_common.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -42,6 +43,7 @@
 // NOLINTNEXTLINE(misc-include-cleaner): placement new is declared by <new>
 #include <new>
 #include <poll.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL is a POSIX symbol that the include model maps from <signal.h>
 #include <signal.h>
 #include <string>
 #include <sys/mman.h>
@@ -132,7 +134,7 @@ __attribute__((noreturn, format(printf, 1, 2))) void die(const char *format,
   std::_Exit(2);
 }
 
-bool parse_u64(const char *text, u64 *out) {
+auto parse_u64(const char *text, u64 *out) -> bool {
   if (text == nullptr || *text == '\0') {
     return false;
   }
@@ -148,7 +150,7 @@ bool parse_u64(const char *text, u64 *out) {
 
 /* MSG byte counts are bare unsigned decimal digits with no sign or
  * whitespace; `strtoull` would also accept a leading `+` or space. */
-bool parse_msg_bytes(const char *text, u64 *out) {
+auto parse_msg_bytes(const char *text, u64 *out) -> bool {
   if (text == nullptr || *text == '\0') {
     return false;
   }
@@ -173,7 +175,7 @@ constexpr u64 kFrameOverhead = 40;
 
 /* Multiplies two counts and reports whether the 64-bit product is
  * representable. */
-bool checked_mul(u64 left, u64 right, u64 *product) {
+auto checked_mul(u64 left, u64 right, u64 *product) -> bool {
   if (left != 0 && right > std::numeric_limits<u64>::max() / left) {
     return false;
   }
@@ -183,7 +185,7 @@ bool checked_mul(u64 left, u64 right, u64 *product) {
 
 /* Byte size of the verification bitmap covering `bits` sequences.  Returns
  * false when the padded bit count or the byte count is not representable. */
-bool bitmap_bytes_for(u64 bits, std::size_t *bytes) {
+auto bitmap_bytes_for(u64 bits, std::size_t *bytes) -> bool {
   if (bits > std::numeric_limits<u64>::max() - 7) {
     return false;
   }
@@ -197,7 +199,7 @@ bool bitmap_bytes_for(u64 bits, std::size_t *bytes) {
 
 /* Rejects a batch whose pipelined write buffer cannot be addressed as a
  * size_t byte count. */
-bool producer_buffer_fits(u64 batch, u64 payload) {
+auto producer_buffer_fits(u64 batch, u64 payload) -> bool {
   const u64 max_bytes = std::numeric_limits<std::size_t>::max();
   if (payload > max_bytes - kFrameOverhead) {
     return false;
@@ -207,8 +209,8 @@ bool producer_buffer_fits(u64 batch, u64 payload) {
 
 /* `warmup + reps` must stay representable so the orchestrator's run loop
  * cannot wrap, and at least one measured repetition is required. */
-bool measured_run_total(std::uint32_t warmup, std::uint32_t reps,
-                        std::uint32_t *total) {
+auto measured_run_total(std::uint32_t warmup, std::uint32_t reps,
+                        std::uint32_t *total) -> bool {
   if (reps == 0) {
     return false;
   }
@@ -219,7 +221,7 @@ bool measured_run_total(std::uint32_t warmup, std::uint32_t reps,
   return true;
 }
 
-bool ensure_dir(const std::string &path) {
+auto ensure_dir(const std::string &path) -> bool {
   return ::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST;
 }
 
@@ -230,7 +232,7 @@ class artifact_writer {
 public:
   explicit artifact_writer(FILE *file) : file_(file) {}
   artifact_writer(const artifact_writer &) = delete;
-  artifact_writer &operator=(const artifact_writer &) = delete;
+  auto operator=(const artifact_writer &) -> artifact_writer & = delete;
   ~artifact_writer() = default;
 
   // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
@@ -244,7 +246,7 @@ public:
   }
 
   /* Flushes and closes the stream; false if any write or the close failed. */
-  bool finish() {
+  auto finish() -> bool {
     if (std::ferror(file_) != 0) {
       ok_ = false;
     }
@@ -261,7 +263,8 @@ private:
 };
 
 /* Writes one complete binary record and folds the result into `ok`. */
-bool write_binary(FILE *file, const void *data, std::size_t size, bool ok) {
+auto write_binary(FILE *file, const void *data, std::size_t size,
+                  bool ok) -> bool {
   if (!ok || size == 0) {
     return ok;
   }
@@ -285,7 +288,7 @@ public:
     }
   }
 
-  bool connect(const std::string &host, int port, std::string *info) {
+  auto connect(const std::string &host, int port, std::string *info) -> bool {
     addrinfo hints;
     std::memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
@@ -324,11 +327,11 @@ public:
     return true;
   }
 
-  bool send(const std::string &bytes) {
+  auto send(const std::string &bytes) -> bool {
     return send_bytes(bytes.data(), bytes.size());
   }
 
-  bool send_bytes(const char *data, std::size_t length) {
+  auto send_bytes(const char *data, std::size_t length) -> bool {
     std::size_t done = 0;
     while (done < length) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
@@ -354,7 +357,7 @@ public:
   /* Reads a complete CRLF-terminated protocol line.  An idle timeout is
    * reported only when no byte of the line has arrived; a line that stalls
    * after its first byte is a frame error. */
-  io_status read_line(std::string *line) {
+  auto read_line(std::string *line) -> io_status {
     line->clear();
     if (!pending_.empty()) {
       start_frame();
@@ -385,7 +388,7 @@ public:
         }
       }
       start_frame();
-      pending_.append(buffer_ + begin_, end_ - begin_);
+      pending_.append(buffer_.data() + begin_, end_ - begin_);
       begin_ = end_;
     }
   }
@@ -394,7 +397,7 @@ public:
    *   1  message in `out`
    *   0  idle timeout with no byte of the next frame received
    *  -1  EOF, fatal socket error, or server error */
-  int read_message(std::string *out) {
+  auto read_message(std::string *out) -> int {
     for (;;) {
       std::string line;
       const io_status status = read_line(&line);
@@ -415,9 +418,9 @@ public:
                 io_status::ok) {
           return -1;
         }
-        char crlf[2];
-        if (read_exact(crlf, 2) != io_status::ok || crlf[0] != '\r' ||
-            crlf[1] != '\n') {
+        std::array<char, 2> crlf{};
+        if (read_exact(crlf.data(), crlf.size()) != io_status::ok ||
+            crlf[0] != '\r' || crlf[1] != '\n') {
           /* The payload is followed by exactly CRLF.  Any other two bytes
            * mean the stream is desynchronised and the frame is invalid. */
           return -1;
@@ -447,7 +450,7 @@ public:
     }
   }
 
-  bool wait_pong() {
+  auto wait_pong() -> bool {
     for (;;) {
       std::string line;
       if (read_line(&line) != io_status::ok) {
@@ -490,7 +493,7 @@ private:
   /* MSG <subject> <sid> [reply] <bytes>: exactly four or five non-empty
    * printable fields with the byte count last.  Extra, empty, or malformed
    * fields desynchronise the framing and are rejected. */
-  static bool parse_msg_header(const std::string &line, u64 *bytes) {
+  static auto parse_msg_header(const std::string &line, u64 *bytes) -> bool {
     std::vector<std::string> fields;
     split(line, ' ', &fields);
     if (fields.size() != 4 && fields.size() != 5) {
@@ -530,7 +533,7 @@ private:
   /* Waits until the socket is readable.  Before a frame starts this is a
    * bounded idle wait; once a frame has started, reaching the frame deadline
    * is a fatal frame error instead of another retry. */
-  io_status wait_readable() {
+  auto wait_readable() -> io_status {
     for (;;) {
       int timeout_ms = kIdleTimeoutMs;
       const bool framed = frame_deadline_ns_ != 0;
@@ -567,14 +570,14 @@ private:
   }
 
   /* Reads the next available chunk into `buffer_`. */
-  io_status fill() {
+  auto fill() -> io_status {
     for (;;) {
       const io_status status = wait_readable();
       if (status != io_status::ok) {
         return status;
       }
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-      const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
+      const ssize_t got = ::read(fd_, buffer_.data(), buffer_.size());
       if (got < 0) {
         if (errno == EINTR) {
           continue;
@@ -595,7 +598,7 @@ private:
 
   /* Reads exactly `length` payload bytes.  A partial payload must finish
    * within the frame deadline; it is never retried past it. */
-  io_status read_exact(void *data, std::size_t length) {
+  auto read_exact(void *data, std::size_t length) -> io_status {
     auto *out = static_cast<std::uint8_t *>(data);
     std::size_t done = 0;
     while (done < length && !pending_.empty()) {
@@ -631,7 +634,7 @@ private:
   }
 
   int fd_ = -1;
-  char buffer_[1U << 16U];
+  std::array<char, 1U << 16U> buffer_{};
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
   std::string pending_;
@@ -646,9 +649,10 @@ private:
 /* Feed one stream through the parser, then close the write side so a
  * truncated frame hits EOF instead of blocking. */
 template <typename Check>
-bool selftest_stream_bytes(const char *data, std::size_t length, Check check) {
-  int pair[2] = {-1, -1};
-  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+auto selftest_stream_bytes(const char *data, std::size_t length,
+                           Check check) -> bool {
+  std::array<int, 2> pair = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) != 0) {
     return false;
   }
   bool ok = mpmc_bench::write_all(pair[1], data, length);
@@ -665,16 +669,18 @@ bool selftest_stream_bytes(const char *data, std::size_t length, Check check) {
   return ok;
 }
 
-template <typename Check> bool selftest_stream(const char *data, Check check) {
+template <typename Check>
+auto selftest_stream(const char *data, Check check) -> bool {
   return selftest_stream_bytes(data, std::strlen(data), check);
 }
 
 /* Feed a partial frame without closing the write side, so the parser hits the
  * shortened frame deadline instead of an EOF. */
 template <typename Check>
-bool selftest_partial_frame(const char *data, u64 deadline_ms, Check check) {
-  int pair[2] = {-1, -1};
-  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+auto selftest_partial_frame(const char *data, u64 deadline_ms,
+                            Check check) -> bool {
+  std::array<int, 2> pair = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) != 0) {
     return false;
   }
   bool ok = mpmc_bench::write_all(pair[1], data, std::strlen(data));
@@ -689,7 +695,7 @@ bool selftest_partial_frame(const char *data, u64 deadline_ms, Check check) {
   return ok;
 }
 
-int run_selftest() {
+auto run_selftest() -> int {
   int failures = 0;
   const auto expect = [&failures](const char *name, bool ok) {
     if (!ok) {
@@ -730,8 +736,8 @@ int run_selftest() {
   expect("fatal socket error", []() {
     /* A pipe write end whose read end is closed makes `read` fail with EBADF:
      * the fatal-error path, not an idle timeout or EOF. */
-    int fds[2] = {-1, -1};
-    if (::pipe(fds) != 0) {
+    std::array<int, 2> fds = {-1, -1};
+    if (::pipe(fds.data()) != 0) {
       return false;
     }
     ::close(fds[0]);
@@ -828,7 +834,7 @@ void append_pub(std::string *out, const std::string &subject,
 /* ------------------------------------------------------------------ */
 /* Worker roles (run in a forked child, so `state` is shared).         */
 
-int worker_producer(const options &opts) {
+auto worker_producer(const options &opts) -> int {
   nats_client client;
   if (!client.connect(opts.host, opts.port, nullptr)) {
     return 3;
@@ -897,7 +903,7 @@ struct consumer_file_header {
   double end_time;
 };
 
-int worker_consumer(const options &opts) {
+auto worker_consumer(const options &opts) -> int {
   nats_client client;
   if (!client.connect(opts.host, opts.port, nullptr)) {
     return 3;
@@ -964,7 +970,7 @@ int worker_consumer(const options &opts) {
           const u64 bit =
               static_cast<u64>(header.producer) * opts.per_producer +
               header.sequence;
-          const std::uint8_t mask = static_cast<std::uint8_t>(1U << (bit & 7U));
+          const auto mask = static_cast<std::uint8_t>(1U << (bit & 7U));
           if ((bitmap[bit >> 3U] & mask) != 0) {
             ++duplicates;
           } else {
@@ -1031,11 +1037,11 @@ struct child_handle {
   int start_fd = -1;
 };
 
-child_handle spawn(const options &opts, bool producer, std::uint32_t index,
-                   const std::string &bitmap) {
-  int ready_pipe[2] = {-1, -1};
-  int start_pipe[2] = {-1, -1};
-  if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
+auto spawn(const options &opts, bool producer, std::uint32_t index,
+           const std::string &bitmap) -> child_handle {
+  std::array<int, 2> ready_pipe = {-1, -1};
+  std::array<int, 2> start_pipe = {-1, -1};
+  if (pipe(ready_pipe.data()) != 0 || pipe(start_pipe.data()) != 0) {
     die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   const pid_t pid = fork();
@@ -1072,7 +1078,8 @@ child_handle spawn(const options &opts, bool producer, std::uint32_t index,
   return handle;
 }
 
-bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+auto read_byte_with_timeout(int fd, std::uint8_t *byte,
+                            int timeout_ms) -> bool {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
   struct pollfd poller;
   poller.fd = fd;
@@ -1087,8 +1094,8 @@ bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
   return read(fd, byte, 1) == 1;
 }
 
-bool wait_children(std::vector<child_handle> *children, int timeout_ms,
-                   int *first_bad) {
+auto wait_children(std::vector<child_handle> *children, int timeout_ms,
+                   int *first_bad) -> bool {
   std::vector<bool> reaped(children->size(), false);
   std::size_t remaining = children->size();
   bool all_zero = true;
@@ -1148,7 +1155,7 @@ struct aggregate {
   std::string error;
 };
 
-aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
+auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   aggregate result;
   result.ok = true;
   u64 total = 0;
@@ -1168,10 +1175,10 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   std::vector<std::uint8_t> combined(bitmap_bytes, 0);
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
-    char path[1024];
-    (void)std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin",
+    std::array<char, 1024> path{};
+    (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, c);
-    FILE *file = std::fopen(path, "rb");
+    FILE *file = std::fopen(path.data(), "rb");
     if (file == nullptr) {
       result.ok = false;
       result.error = "missing consumer bitmap";
@@ -1255,7 +1262,7 @@ aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   return result;
 }
 
-double median(std::vector<double> values) {
+auto median(std::vector<double> values) -> double {
   if (values.empty()) {
     return 0.0;
   }
@@ -1275,7 +1282,8 @@ struct run_result {
   std::string error;
 };
 
-run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
+auto run_once(const options &opts, std::uint32_t rep,
+              bool warmup) -> run_result {
   run_result result;
   result.warmup = warmup;
   /* Parse rejects these; keep the producer batch loop safe if a future caller
@@ -1293,7 +1301,7 @@ run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
   result.messages = total;
 
   /* Fresh shared counters for this repetition. */
-  shared_state *state = static_cast<shared_state *>(
+  auto *state = static_cast<shared_state *>(
       mmap(nullptr, sizeof(shared_state), PROT_READ | PROT_WRITE,
            MAP_SHARED | MAP_ANONYMOUS, -1, 0));
   if (state == MAP_FAILED) {
@@ -1311,10 +1319,10 @@ run_result run_once(const options &opts, std::uint32_t rep, bool warmup) {
     children.push_back(spawn(run_opts, true, p, ""));
   }
   for (std::uint32_t c = 0; c < run_opts.consumers; ++c) {
-    char bitmap[1024];
-    (void)std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
+    std::array<char, 1024> bitmap{};
+    (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
                         run_opts.work_dir.c_str(), rep, c);
-    children.push_back(spawn(run_opts, false, c, bitmap));
+    children.push_back(spawn(run_opts, false, c, bitmap.data()));
   }
 
   bool all_ready = true;
@@ -1364,7 +1372,7 @@ struct parse_outputs {
   bool *help;
 };
 
-options parse(int argc, char **argv, parse_outputs outputs) {
+auto parse(int argc, char **argv, parse_outputs outputs) -> options {
   options opts;
   *outputs.orchestrator = true;
   *outputs.help = false;
@@ -1487,7 +1495,7 @@ options parse(int argc, char **argv, parse_outputs outputs) {
   return opts;
 }
 
-int run_orchestrator(const options &input) {
+auto run_orchestrator(const options &input) -> int {
   options opts = input;
   if (opts.count == 0) {
     opts.count = opts.payload >= (1U << 20U) ? 4096 : 1000000;
@@ -1616,7 +1624,7 @@ int run_orchestrator(const options &input) {
 
 } /* namespace */
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   /* Run the frame-parser checks before option parsing so the mode needs no
    * port, no NATS server, and no benchmark arguments. */
   for (int i = 1; i < argc; ++i) {

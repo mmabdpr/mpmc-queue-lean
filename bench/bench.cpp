@@ -34,7 +34,7 @@ inline void spin_pause() {
 
 } // namespace
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   const std::uint64_t producers =
       argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1;
   const std::uint64_t consumers =

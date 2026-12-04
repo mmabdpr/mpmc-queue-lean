@@ -61,7 +61,7 @@ struct run_result {
   std::string error;
 };
 
-double median(std::vector<double> values) {
+auto median(std::vector<double> values) -> double {
   if (values.empty()) {
     return 0.0;
   }
@@ -73,7 +73,7 @@ double median(std::vector<double> values) {
   return values[middle];
 }
 
-run_result run_once(const options &opts, bool warmup) {
+auto run_once(const options &opts, bool warmup) -> run_result {
   run_result result;
   result.warmup = warmup;
   u64 total = 0;
@@ -159,7 +159,7 @@ run_result run_once(const options &opts, bool warmup) {
 
 } /* namespace */
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   options opts;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
@@ -322,7 +322,7 @@ int main(int argc, char **argv) try {
                          opts.producers, opts.consumers);
       (void)std::fprintf(file, "  \"slots\": %llu,\n",
                          static_cast<unsigned long long>(opts.slots));
-      const unsigned long long message_count = static_cast<unsigned long long>(
+      const auto message_count = static_cast<unsigned long long>(
           opts.messages_per_producer * opts.producers);
       (void)std::fprintf(file, "  \"messages\": %llu,\n", message_count);
       (void)std::fprintf(file, "  \"pinned\": %s,\n",

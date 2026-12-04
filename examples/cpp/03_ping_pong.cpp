@@ -27,15 +27,17 @@
 #include "mpmc/shm.hpp"
 
 #include <chrono>
-#include <csignal>
+// NOLINTNEXTLINE(modernize-deprecated-headers): kill is a POSIX symbol that the include model maps from <signal.h>
+#include <signal.h>
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <optional>
-#include <signal.h>
+#include <csignal>
 #include <stdexcept>
 #include <string>
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
@@ -60,7 +62,7 @@ struct wire_message {
   std::uint32_t kind;
   std::uint64_t sequence;
   std::uint64_t sender;
-  char text[32];
+  std::array<char, 32> text{};
 };
 
 struct message_fields {
@@ -77,37 +79,37 @@ struct exchange_channels {
 static_assert(sizeof(wire_message) <= kSlotSize,
               "one ping/pong message must fit one slot");
 
-std::string make_name() {
-  char buffer[MPMC_SHM_NAME_MAX];
+auto make_name() -> std::string {
+  std::array<char, MPMC_SHM_NAME_MAX> buffer{};
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
   const int written = std::snprintf(
-      buffer, sizeof(buffer), "ex03-pingpong-%ld-%llx",
+      buffer.data(), buffer.size(), "ex03-pingpong-%ld-%llx",
       static_cast<long>(getpid()), static_cast<unsigned long long>(stamp));
-  if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
+  if (written <= 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     throw std::runtime_error("generated channel name is too long");
   }
-  return std::string(buffer, static_cast<std::size_t>(written));
+  return {buffer.data(), static_cast<std::size_t>(written)};
 }
 
-mpmc::shm::config make_config() {
+auto make_config() -> mpmc::shm::config {
   return mpmc::shm::config{kSlots, kSlotSize, mpmc::shm::peers::same_uid};
 }
 
-wire_message make_message(const message_fields &fields) {
+auto make_message(const message_fields &fields) -> wire_message {
   wire_message message{};
   message.magic = kMagic;
   message.kind = fields.kind;
   message.sequence = fields.sequence;
   message.sender = fields.sender;
-  (void)std::snprintf(message.text, sizeof(message.text), "%s-%llu",
+  (void)std::snprintf(message.text.data(), message.text.size(), "%s-%llu",
                       fields.kind == kPing ? "ping" : "pong",
                       static_cast<unsigned long long>(fields.sequence));
   return message;
 }
 
-bool send_message(mpmc::shm::channel &channel, const wire_message &message,
-                  const char *side) {
+auto send_message(mpmc::shm::channel &channel, const wire_message &message,
+                  const char *side) -> bool {
   const mpmc::shm::status status = channel.try_send(&message, sizeof(message));
   if (status != mpmc::shm::status::ok) {
     (void)std::fprintf(stderr, "03_ping_pong: %s send failed: %s\n", side,
@@ -117,8 +119,8 @@ bool send_message(mpmc::shm::channel &channel, const wire_message &message,
   return true;
 }
 
-bool receive_message(mpmc::shm::channel &channel, wire_message &message,
-                     const char *side) {
+auto receive_message(mpmc::shm::channel &channel, wire_message &message,
+                     const char *side) -> bool {
   const auto deadline = std::chrono::steady_clock::now() + kReceiveTimeout;
   int empty_polls = 0;
   while (std::chrono::steady_clock::now() < deadline &&
@@ -153,31 +155,31 @@ bool receive_message(mpmc::shm::channel &channel, wire_message &message,
   return false;
 }
 
-bool validate_message(const wire_message &message, std::uint32_t kind,
-                      std::uint64_t sequence, const char *side) {
-  char expected[sizeof(message.text)];
-  (void)std::snprintf(expected, sizeof(expected), "%s-%llu",
+auto validate_message(const wire_message &message, std::uint32_t kind,
+                      std::uint64_t sequence, const char *side) -> bool {
+  std::array<char, sizeof(message.text)> expected{};
+  (void)std::snprintf(expected.data(), expected.size(), "%s-%llu",
                       kind == kPing ? "ping" : "pong",
                       static_cast<unsigned long long>(sequence));
   if (message.magic != kMagic || message.kind != kind ||
       message.sequence != sequence ||
-      std::strcmp(message.text, expected) != 0) {
+      std::strcmp(message.text.data(), expected.data()) != 0) {
     (void)std::fprintf(stderr,
                        "03_ping_pong: %s received a malformed message "
                        "(kind=%u sequence=%llu text='%s')\n",
                        side, static_cast<unsigned>(message.kind),
                        static_cast<unsigned long long>(message.sequence),
-                       message.text);
+                       message.text.data());
     return false;
   }
   return true;
 }
 
-bool parent_exchange(
+auto parent_exchange(
     const exchange_channels &channels,
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
-    pid_t child) {
-  const std::uint64_t self = static_cast<std::uint64_t>(getpid());
+    pid_t child) -> bool {
+  const auto self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
     if (!send_message(channels.to_child, make_message({kPing, sequence, self}),
                       "parent")) {
@@ -203,8 +205,8 @@ bool parent_exchange(
   return true;
 }
 
-bool child_exchange(const exchange_channels &channels, pid_t parent) {
-  const std::uint64_t self = static_cast<std::uint64_t>(getpid());
+auto child_exchange(const exchange_channels &channels, pid_t parent) -> bool {
+  const auto self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
     wire_message ping{};
     if (!receive_message(channels.to_child, ping, "child")) {
@@ -245,7 +247,7 @@ struct name_guard {
 
 } // namespace
 
-int main() try {
+auto main() -> int try {
   std::string name;
   try {
     name = make_name();

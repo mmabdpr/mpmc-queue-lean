@@ -43,7 +43,7 @@
 
 #define SLOTS UINT64_C(8)
 #define SLOT_SIZE UINT64_C(16)
-#define RETRY_MS 25u
+enum { RETRY_MS = 25U };
 
 typedef struct payload {
   uint64_t sequence;

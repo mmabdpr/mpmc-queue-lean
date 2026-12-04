@@ -40,8 +40,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define MESSAGE_COUNT 5000u
-#define PATTERN_BYTES 64u
+enum { MESSAGE_COUNT = 5000U, PATTERN_BYTES = 64U };
 
 typedef struct test_message {
   uint64_t sequence;

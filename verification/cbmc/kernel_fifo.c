@@ -34,7 +34,7 @@ int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 }
 #endif
 
-#define CAPACITY 2
+enum { CAPACITY = 2 };
 
 int main(void) {
   const uint64_t v0 = 0x1111111111111111U;

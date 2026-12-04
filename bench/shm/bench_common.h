@@ -24,6 +24,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -56,16 +57,16 @@ namespace mpmc_bench {
  * fills a caller-owned buffer instead; the GNU and XSI variants have
  * different signatures, so both are handled explicitly.
  */
-inline std::string error_text(int error) {
-  char buffer[256];
+inline auto error_text(int error) -> std::string {
+  std::array<char, 256> buffer{};
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
-  const char *text = strerror_r(error, buffer, sizeof(buffer));
+  const char *text = strerror_r(error, buffer.data(), buffer.size());
   return std::string(text);
 #else
-  if (strerror_r(error, buffer, sizeof(buffer)) != 0) {
-    (void)std::snprintf(buffer, sizeof(buffer), "error %d", error);
+  if (strerror_r(error, buffer.data(), buffer.size()) != 0) {
+    (void)std::snprintf(buffer.data(), buffer.size(), "error %d", error);
   }
-  return std::string(buffer);
+  return {buffer.data()};
 #endif
 }
 
@@ -75,7 +76,7 @@ inline std::string error_text(int error) {
 /* parsed digit by digit instead.  Overflow rejects the value rather    */
 /* than saturating, and 32-bit fields are range-checked at full range.  */
 
-inline bool parse_u64(const char *text, std::uint64_t *out) {
+inline auto parse_u64(const char *text, std::uint64_t *out) -> bool {
   if (text == nullptr || *text == '\0') {
     return false;
   }
@@ -95,7 +96,7 @@ inline bool parse_u64(const char *text, std::uint64_t *out) {
 }
 
 /* Parse a decimal count into its 32-bit field without narrowing. */
-inline bool parse_u32(const char *text, std::uint32_t *out) {
+inline auto parse_u32(const char *text, std::uint32_t *out) -> bool {
   std::uint64_t value = 0;
   if (!parse_u64(text, &value) || value > UINT32_MAX) {
     return false;
@@ -105,8 +106,8 @@ inline bool parse_u32(const char *text, std::uint32_t *out) {
 }
 
 /* Checked unsigned addition for repetition totals; false on wraparound. */
-inline bool checked_add_u64(std::uint64_t left, std::uint64_t right,
-                            std::uint64_t *sum) {
+inline auto checked_add_u64(std::uint64_t left, std::uint64_t right,
+                            std::uint64_t *sum) -> bool {
   if (right > UINT64_MAX - left) {
     return false;
   }
@@ -115,8 +116,8 @@ inline bool checked_add_u64(std::uint64_t left, std::uint64_t right,
 }
 
 /* Checked unsigned multiplication for derived counts; false on wraparound. */
-inline bool checked_mul_u64(std::uint64_t left, std::uint64_t right,
-                            std::uint64_t *product) {
+inline auto checked_mul_u64(std::uint64_t left, std::uint64_t right,
+                            std::uint64_t *product) -> bool {
   if (left != 0 && right > UINT64_MAX / left) {
     return false;
   }
@@ -126,7 +127,7 @@ inline bool checked_mul_u64(std::uint64_t left, std::uint64_t right,
 
 /* Byte size of a verification bitmap covering `bits` sequences.  Returns
  * false when the padded bit count or the byte count is not representable. */
-inline bool bitmap_bytes_for(std::uint64_t bits, std::size_t *bytes) {
+inline auto bitmap_bytes_for(std::uint64_t bits, std::size_t *bytes) -> bool {
   if (bits > UINT64_MAX - 7) {
     return false;
   }
@@ -141,14 +142,14 @@ inline bool bitmap_bytes_for(std::uint64_t bits, std::size_t *bytes) {
 /* ------------------------------------------------------------------ */
 /* Clock.  CLOCK_MONOTONIC is the only clock used for measurement.     */
 
-inline double now_seconds() {
+inline auto now_seconds() -> double {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<double>(ts.tv_sec) +
          static_cast<double>(ts.tv_nsec) * 1e-9;
 }
 
-inline std::uint64_t now_nanos() {
+inline auto now_nanos() -> std::uint64_t {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
@@ -161,13 +162,13 @@ inline std::uint64_t now_nanos() {
  * same value and per-operation differences are quantized.  Batched
  * measurements are the only honest central value on such a clock.
  */
-inline double estimate_timer_quantum_ns(std::uint64_t probes = 200000) {
+inline auto estimate_timer_quantum_ns(std::uint64_t probes = 200000) -> double {
   double best = 1e12;
   std::uint64_t previous = now_nanos();
   for (std::uint64_t i = 0; i < probes; ++i) {
     const std::uint64_t current = now_nanos();
     if (current > previous) {
-      const double delta = static_cast<double>(current - previous);
+      const auto delta = static_cast<double>(current - previous);
       if (delta < best) {
         best = delta;
       }
@@ -200,7 +201,8 @@ struct message_identity {
  * byte is still written and compared; per-message identity lives in the
  * header and the exact bitmap.
  */
-inline const std::vector<std::uint8_t> &pattern_for(std::uint64_t len) {
+inline auto
+pattern_for(std::uint64_t len) -> const std::vector<std::uint8_t> & {
   static thread_local std::uint64_t cached_len = 0;
   static thread_local std::vector<std::uint8_t> cached;
   if (cached_len != len) {
@@ -248,8 +250,8 @@ inline void fill_message(std::uint8_t *destination, std::uint64_t len,
  * Returns false on the first mismatch.  A trailing partial word is not used
  * by the benchmark (all payloads are multiples of 8).
  */
-inline bool verify_message(const std::uint8_t *source, std::uint64_t len,
-                           const message_identity &expected) {
+inline auto verify_message(const std::uint8_t *source, std::uint64_t len,
+                           const message_identity &expected) -> bool {
   if (len < sizeof(message_header)) {
     return false;
   }
@@ -268,8 +270,8 @@ inline bool verify_message(const std::uint8_t *source, std::uint64_t len,
 }
 
 /* Decode only the header (used to route a message to its bitmap). */
-inline bool read_message_header(const std::uint8_t *source, std::uint64_t len,
-                                message_header *out) {
+inline auto read_message_header(const std::uint8_t *source, std::uint64_t len,
+                                message_header *out) -> bool {
   if (len < sizeof(message_header)) {
     return false;
   }
@@ -292,7 +294,7 @@ inline void spin_pause() {
 #endif
 }
 
-inline std::string apply_placement(bool pin, int core) {
+inline auto apply_placement(bool pin, int core) -> std::string {
 #if defined(__APPLE__)
   (void)core;
   if (pin) {
@@ -311,13 +313,14 @@ inline std::string apply_placement(bool pin, int core) {
     CPU_ZERO(&set);
     CPU_SET(static_cast<int>(core), &set);
     if (sched_setaffinity(0, sizeof(set), &set) == 0) {
-      char text[64];
-      std::snprintf(text, sizeof(text), "linux:affinity=cpu%d", core);
-      return std::string(text);
+      std::array<char, 64> text{};
+      std::snprintf(text.data(), text.size(), "linux:affinity=cpu%d", core);
+      return std::string(text.data());
     }
-    char text[96];
-    std::snprintf(text, sizeof(text), "linux:affinity-failed(errno=%d)", errno);
-    return std::string(text);
+    std::array<char, 96> text{};
+    std::snprintf(text.data(), text.size(), "linux:affinity-failed(errno=%d)",
+                  errno);
+    return std::string(text.data());
   }
   return "linux:no-affinity";
 #else
@@ -327,7 +330,7 @@ inline std::string apply_placement(bool pin, int core) {
 #endif
 }
 
-inline int cpu_count() {
+inline auto cpu_count() -> int {
 #if defined(__APPLE__)
   int count = 0;
   std::size_t size = sizeof(count);
@@ -344,31 +347,33 @@ inline int cpu_count() {
 #endif
 }
 
-inline std::string host_description() {
+inline auto host_description() -> std::string {
 #if defined(__APPLE__)
-  char os[256] = {0};
-  std::size_t os_size = sizeof(os);
+  std::array<char, 256> os{};
+  std::size_t os_size = os.size();
   std::string product = "macOS";
-  if (sysctlbyname("kern.osproductversion", os, &os_size, nullptr, 0) == 0) {
+  if (sysctlbyname("kern.osproductversion", os.data(), &os_size, nullptr, 0) ==
+      0) {
     product += ' ';
-    product += os;
+    product += os.data();
   }
-  char machine[128] = {0};
-  std::size_t machine_size = sizeof(machine);
-  if (sysctlbyname("hw.model", machine, &machine_size, nullptr, 0) == 0) {
+  std::array<char, 128> machine{};
+  std::size_t machine_size = machine.size();
+  if (sysctlbyname("hw.model", machine.data(), &machine_size, nullptr, 0) ==
+      0) {
     product += " (";
-    product += machine;
+    product += machine.data();
     product += ')';
   }
   return product;
 #elif defined(__linux__)
-  char buffer[256] = {0};
+  std::array<char, 256> buffer{};
   FILE *file = std::fopen("/etc/os-release", "r");
   std::string os = "Linux";
   if (file != nullptr) {
-    while (std::fgets(buffer, sizeof(buffer), file) != nullptr) {
-      if (std::strncmp(buffer, "PRETTY_NAME=", 12) == 0) {
-        std::string value(buffer + 12);
+    while (std::fgets(buffer.data(), buffer.size(), file) != nullptr) {
+      if (std::strncmp(buffer.data(), "PRETTY_NAME=", 12) == 0) {
+        std::string value(buffer.data() + 12);
         while (!value.empty() &&
                (value.back() == '\n' || value.back() == '\r')) {
           value.pop_back();
@@ -394,7 +399,7 @@ inline std::string host_description() {
 /* ------------------------------------------------------------------ */
 /* Small file helpers.                                                 */
 
-inline bool write_all(int fd, const void *data, std::size_t length) {
+inline auto write_all(int fd, const void *data, std::size_t length) -> bool {
   const auto *bytes = static_cast<const std::uint8_t *>(data);
   std::size_t done = 0;
   while (done < length) {
@@ -410,7 +415,7 @@ inline bool write_all(int fd, const void *data, std::size_t length) {
   return true;
 }
 
-inline bool read_all(int fd, void *data, std::size_t length) {
+inline auto read_all(int fd, void *data, std::size_t length) -> bool {
   auto *bytes = static_cast<std::uint8_t *>(data);
   std::size_t done = 0;
   while (done < length) {
@@ -429,7 +434,7 @@ inline bool read_all(int fd, void *data, std::size_t length) {
   return true;
 }
 
-inline std::string json_escape(const std::string &value) {
+inline auto json_escape(const std::string &value) -> std::string {
   std::string out;
   out.reserve(value.size() + 8);
   for (const char c : value) {

@@ -18,6 +18,7 @@
 #include "mpmc/shm.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cinttypes>
@@ -84,6 +85,7 @@ struct run {
   std::atomic<bool> failed{false};
   std::mutex error_mutex;
   std::string error;
+  // NOLINTNEXTLINE(modernize-avoid-c-arrays): unique_ptr<T[]> is the array-ownership specialization, not a C array
   std::unique_ptr<std::atomic<std::uint64_t>[]> published;
   std::uint64_t ring_size = 0;
   bool latency_enabled = false;
@@ -112,7 +114,7 @@ void fail(run &state, std::string message) {
   }
 }
 
-std::uint64_t now_ns() { return mpmc_bench::now_nanos(); }
+auto now_ns() -> std::uint64_t { return mpmc_bench::now_nanos(); }
 
 void put_u32(std::uint8_t *p, std::uint32_t value) {
   p[0] = static_cast<std::uint8_t>(value);
@@ -126,20 +128,20 @@ void put_u64(std::uint8_t *p, std::uint64_t value) {
   put_u32(p + 4, static_cast<std::uint32_t>(value >> 32U));
 }
 
-std::uint32_t get_u32(const std::uint8_t *p) {
+auto get_u32(const std::uint8_t *p) -> std::uint32_t {
   return static_cast<std::uint32_t>(p[0]) |
          (static_cast<std::uint32_t>(p[1]) << 8U) |
          (static_cast<std::uint32_t>(p[2]) << 16U) |
          (static_cast<std::uint32_t>(p[3]) << 24U);
 }
 
-std::uint64_t get_u64(const std::uint8_t *p) {
+auto get_u64(const std::uint8_t *p) -> std::uint64_t {
   return static_cast<std::uint64_t>(get_u32(p)) |
          (static_cast<std::uint64_t>(get_u32(p + 4)) << 32U);
 }
 
-std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
-                          std::size_t len) {
+auto hash_update(std::uint64_t hash, const std::uint8_t *data,
+                 std::size_t len) -> std::uint64_t {
   std::size_t i = 0;
   for (; i + 8 <= len; i += 8) {
     hash = (hash ^ get_u64(data + i)) * kHashPrime;
@@ -150,8 +152,8 @@ std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
   return hash;
 }
 
-std::uint64_t hash_byte(std::uint64_t hash, const std::uint8_t *data,
-                        std::size_t len) {
+auto hash_byte(std::uint64_t hash, const std::uint8_t *data,
+               std::size_t len) -> std::uint64_t {
   for (std::size_t i = 0; i < len; ++i) {
     hash = (hash ^ data[i]) * kHashPrime;
   }
@@ -213,7 +215,7 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
 }
 
 void document_fill_range(const document_range &range, std::uint8_t *out) {
-  std::uint8_t scratch[kDocumentBytes];
+  std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::uint64_t done = 0;
   while (done < range.length) {
     const std::uint64_t global = range.offset + done;
@@ -221,15 +223,16 @@ void document_fill_range(const document_range &range, std::uint8_t *out) {
     const std::uint64_t within = global % kDocumentBytes;
     const std::uint64_t take =
         std::min(range.length - done, kDocumentBytes - within);
-    document_fill(range.stream_id, record, scratch);
-    std::memcpy(out + done, scratch + within, static_cast<std::size_t>(take));
+    document_fill(range.stream_id, record, scratch.data());
+    std::memcpy(out + done, scratch.data() + within,
+                static_cast<std::size_t>(take));
     done += take;
   }
 }
 
-bool document_check_range(const document_range &range,
-                          const std::uint8_t *data) {
-  std::uint8_t scratch[kDocumentBytes];
+auto document_check_range(const document_range &range,
+                          const std::uint8_t *data) -> bool {
+  std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::uint64_t done = 0;
   while (done < range.length) {
     const std::uint64_t global = range.offset + done;
@@ -237,8 +240,8 @@ bool document_check_range(const document_range &range,
     const std::uint64_t within = global % kDocumentBytes;
     const std::uint64_t take =
         std::min(range.length - done, kDocumentBytes - within);
-    document_fill(range.stream_id, record, scratch);
-    if (std::memcmp(scratch + within, data + done,
+    document_fill(range.stream_id, record, scratch.data());
+    if (std::memcmp(scratch.data() + within, data + done,
                     static_cast<std::size_t>(take)) != 0) {
       return false;
     }
@@ -247,7 +250,7 @@ bool document_check_range(const document_range &range,
   return true;
 }
 
-bool document_conformance() {
+auto document_conformance() -> bool {
   struct test_case {
     std::uint64_t stream;
     std::uint64_t record;
@@ -256,7 +259,7 @@ bool document_conformance() {
     std::uint64_t offset;
     bool global;
   };
-  const test_case cases[] = {
+  const std::array<test_case, 11> cases = {{
       {UINT64_C(0x0123456789abcdef), 0, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 1, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes, 0, false},
@@ -269,27 +272,27 @@ bool document_conformance() {
       {UINT64_C(0x0123456789abcdef), 2, 0, 32, 0, false},
       {UINT64_C(0xfedcba9876543210), 3, 0, 13, 0, false},
       {UINT64_C(0x0123456789abcdef), 0, 0, 5000, UINT64_C(4294996091), true},
-  };
-  std::uint8_t record[kDocumentBytes];
-  std::uint8_t slice[5000];
+  }};
+  std::array<std::uint8_t, kDocumentBytes> record{};
+  std::array<std::uint8_t, 5000> slice{};
   std::uint64_t wire = kHashOffset;
   std::uint64_t byte = kByteHashOffset;
   for (const test_case &test : cases) {
     const std::uint8_t *data = nullptr;
     if (test.global) {
-      document_fill_range({test.stream, test.offset, test.len}, slice);
-      data = slice;
+      document_fill_range({test.stream, test.offset, test.len}, slice.data());
+      data = slice.data();
     } else {
-      document_fill(test.stream, test.record, record);
-      data = record + test.begin;
+      document_fill(test.stream, test.record, record.data());
+      data = record.data() + test.begin;
     }
     wire = hash_update(wire, data, test.len);
     byte = hash_byte(byte, data, test.len);
   }
-  std::uint8_t first[kDocumentBytes];
-  document_fill(UINT64_C(0x0123456789abcdef), 0, first);
-  std::uint64_t chunked = hash_update(kHashOffset, first, 13);
-  chunked = hash_update(chunked, first + 13, kDocumentBytes - 13);
+  std::array<std::uint8_t, kDocumentBytes> first{};
+  document_fill(UINT64_C(0x0123456789abcdef), 0, first.data());
+  std::uint64_t chunked = hash_update(kHashOffset, first.data(), 13);
+  chunked = hash_update(chunked, first.data() + 13, kDocumentBytes - 13);
   if (chunked != UINT64_C(0x327cc9a6152af18d)) {
     return false;
   }
@@ -314,9 +317,9 @@ void write_header(std::uint8_t *p, const run &state,
   put_u64(p + 56, fields.checksum);
 }
 
-bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
+auto read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
                  std::uint64_t &payload, std::uint32_t &index, bool &last,
-                 std::uint64_t &checksum) {
+                 std::uint64_t &checksum) -> bool {
   if (get_u64(p) != kMagic || get_u32(p + 8) != kVersion ||
       get_u32(p + 12) != kHeaderBytes || get_u64(p + 16) != state.stream_id ||
       get_u64(p + 24) != state.total || get_u32(p + 48) != state.chunk_count ||
@@ -337,7 +340,8 @@ bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
          last == (index + 1 == state.chunk_count);
 }
 
-std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
+auto array_value(std::uint64_t stream_id,
+                 std::uint64_t index) -> std::uint64_t {
   return stream_id ^ (index * kValuePrime);
 }
 
@@ -363,8 +367,8 @@ void fill_payload(const run &state, std::uint8_t *data, std::uint64_t offset,
   }
 }
 
-bool check_payload(const run &state, const std::uint8_t *data,
-                   std::uint64_t offset, std::size_t len) {
+auto check_payload(const run &state, const std::uint8_t *data,
+                   std::uint64_t offset, std::size_t len) -> bool {
   if (state.kind == kKindDocument) {
     return document_check_range({state.stream_id, offset, len}, data);
   }
@@ -562,7 +566,7 @@ struct result {
   std::vector<std::uint64_t> latency_ns;
 };
 
-result run_once(const options &opts, std::uint64_t sequence) {
+auto run_once(const options &opts, std::uint64_t sequence) -> result {
   const std::uint64_t slot_size = opts.chunk + kHeaderBytes;
   const std::uint64_t quotient = opts.bytes / opts.chunk;
   if (quotient > UINT32_MAX) {
@@ -576,13 +580,13 @@ result run_once(const options &opts, std::uint64_t sequence) {
       (static_cast<std::uint64_t>(static_cast<std::uint32_t>(::getpid()))
        << 32U) ^
       static_cast<std::uint64_t>(sequence + 1) * UINT64_C(0x9e3779b97f4a7c15);
-  char name[MPMC_SHM_NAME_MAX + 1];
-  (void)std::snprintf(name, sizeof(name), "mpmc-large-bench-%ld-%" PRIx64,
+  std::array<char, MPMC_SHM_NAME_MAX + 1> name{};
+  (void)std::snprintf(name.data(), name.size(), "mpmc-large-bench-%ld-%" PRIx64,
                       static_cast<long>(::getpid()), stream_id);
-  (void)std::fprintf(stderr, "large_object_bench: channel=%s\n", name);
+  (void)std::fprintf(stderr, "large_object_bench: channel=%s\n", name.data());
   mpmc::shm::channel channel = mpmc::shm::channel::connect(
-      name, {opts.slots, slot_size, mpmc::shm::peers::same_uid});
-  channel_guard guard{name};
+      name.data(), {opts.slots, slot_size, mpmc::shm::peers::same_uid});
+  channel_guard guard{name.data()};
   run state;
   state.channel = &channel;
   state.total = opts.bytes;
@@ -597,6 +601,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
   state.latency_enabled =
       chunk_count <= state.ring_size || opts.slots < state.ring_size;
   state.published =
+      // NOLINTNEXTLINE(modernize-avoid-c-arrays): make_unique<T[]> is the array-ownership specialization, not a C array
       std::make_unique<std::atomic<std::uint64_t>[]>(state.ring_size);
   for (std::uint64_t i = 0; i < state.ring_size; ++i) {
     state.published[i].store(0);
@@ -623,7 +628,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
     if (consumer.joinable()) {
       consumer.join();
     }
-    (void)mpmc::shm::channel::remove(name);
+    (void)mpmc::shm::channel::remove(name.data());
     throw;
   }
   if (consumer.joinable()) {
@@ -636,7 +641,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
     throw std::runtime_error(state.error.empty() ? "worker failed"
                                                  : state.error);
   }
-  const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
+  const mpmc::shm::status removed = mpmc::shm::channel::remove(name.data());
   if (removed != mpmc::shm::status::ok &&
       removed != mpmc::shm::status::not_found) {
     throw std::runtime_error("could not remove channel");
@@ -648,7 +653,7 @@ result run_once(const options &opts, std::uint64_t sequence) {
   return out;
 }
 
-std::uint64_t parse_count(const char *text) {
+auto parse_count(const char *text) -> std::uint64_t {
   if (text == nullptr || text[0] < '0' || text[0] > '9') {
     throw std::runtime_error("invalid count");
   }
@@ -661,7 +666,7 @@ std::uint64_t parse_count(const char *text) {
   return value;
 }
 
-std::uint64_t parse_size(const char *text) {
+auto parse_size(const char *text) -> std::uint64_t {
   if (text == nullptr || text[0] < '0' || text[0] > '9') {
     throw std::runtime_error("invalid size");
   }
@@ -701,7 +706,7 @@ void usage() {
               "  defaults: 256M 4M 2 3 1 zero checksum records\n");
 }
 
-std::uint64_t peak_rss_bytes() {
+auto peak_rss_bytes() -> std::uint64_t {
   struct rusage usage;
   if (getrusage(RUSAGE_SELF, &usage) != 0) {
     return 0;
@@ -713,18 +718,18 @@ std::uint64_t peak_rss_bytes() {
 #endif
 }
 
-double percentile(const std::vector<std::uint64_t> &values, double p) {
+auto percentile(const std::vector<std::uint64_t> &values, double p) -> double {
   if (values.empty()) {
     return 0;
   }
-  const std::size_t index =
+  const auto index =
       static_cast<std::size_t>(p * static_cast<double>(values.size() - 1));
   return static_cast<double>(values[index]);
 }
 
 } // namespace
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   if (!document_conformance()) {
     (void)std::fprintf(stderr,
                        "large_object_bench: document conformance failed\n");
@@ -829,19 +834,19 @@ int main(int argc, char **argv) try {
             : (sorted[sorted.size() / 2 - 1] + sorted[sorted.size() / 2]) / 2.0;
     const std::uint64_t peak = peak_rss_bytes();
 
-    char p50[32];
-    char p95[32];
-    char p99[32];
+    std::array<char, 32> p50{};
+    std::array<char, 32> p95{};
+    std::array<char, 32> p99{};
     if (all_latency.empty()) {
-      (void)std::snprintf(p50, sizeof(p50), "N/A");
-      (void)std::snprintf(p95, sizeof(p95), "N/A");
-      (void)std::snprintf(p99, sizeof(p99), "N/A");
+      (void)std::snprintf(p50.data(), p50.size(), "N/A");
+      (void)std::snprintf(p95.data(), p95.size(), "N/A");
+      (void)std::snprintf(p99.data(), p99.size(), "N/A");
     } else {
-      (void)std::snprintf(p50, sizeof(p50), "%.0f",
+      (void)std::snprintf(p50.data(), p50.size(), "%.0f",
                           percentile(all_latency, 0.50));
-      (void)std::snprintf(p95, sizeof(p95), "%.0f",
+      (void)std::snprintf(p95.data(), p95.size(), "%.0f",
                           percentile(all_latency, 0.95));
-      (void)std::snprintf(p99, sizeof(p99), "%.0f",
+      (void)std::snprintf(p99.data(), p99.size(), "%.0f",
                           percentile(all_latency, 0.99));
     }
     std::printf("large_object_bench: bytes=%" PRIu64 " chunk=%" PRIu64
@@ -853,8 +858,8 @@ int main(int argc, char **argv) try {
                 opts.kind == kKindArray
                     ? "array"
                     : (opts.kind == kKindRecords ? "records" : "document"),
-                median, sorted.front(), sorted.back(), chunk_count, peak, p50,
-                p95, p99);
+                median, sorted.front(), sorted.back(), chunk_count, peak,
+                p50.data(), p95.data(), p99.data());
 
     if (!opts.json.empty()) {
       std::ofstream out(opts.json);
@@ -865,9 +870,9 @@ int main(int argc, char **argv) try {
           << "  \"bytes\": " << opts.bytes << ",\n"
           << "  \"chunk\": " << opts.chunk << ",\n"
           << "  \"slots\": " << opts.slots << ",\n"
-          << "  \"api\": \"" << opts.api << "\",\n"
-          << "  \"verify\": \"" << opts.verify << "\",\n"
-          << "  \"kind\": \""
+          << R"(  "api": ")" << opts.api << "\",\n"
+          << R"(  "verify": ")" << opts.verify << "\",\n"
+          << R"(  "kind": ")"
           << (opts.kind == kKindArray
                   ? "array"
                   : (opts.kind == kKindRecords ? "records" : "document"))

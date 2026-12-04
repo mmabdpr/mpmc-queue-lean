@@ -40,8 +40,8 @@ namespace mpmc {
 
 template <class T, std::size_t N, class Index> class mpmc_queue {
 public:
-  bool try_push(const T &);
-  bool try_pop(T &);
+  auto try_push(const T &) -> bool;
+  auto try_pop(T &) -> bool;
 };
 
 } // namespace mpmc

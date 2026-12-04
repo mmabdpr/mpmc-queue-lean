@@ -15,7 +15,8 @@
 
 namespace large_compare {
 
-inline std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
+inline auto array_value(std::uint64_t stream_id,
+                        std::uint64_t index) -> std::uint64_t {
   return stream_id ^ (index * kValuePrime);
 }
 
@@ -36,7 +37,7 @@ struct record_fields {
   std::uint64_t check;
 };
 
-inline record_fields record_value(const record_position &position) {
+inline auto record_value(const record_position &position) -> record_fields {
   record_fields fields;
   fields.key = position.index;
   fields.value = position.index * kValuePrime;
@@ -45,8 +46,8 @@ inline record_fields record_value(const record_position &position) {
   return fields;
 }
 
-inline bool fill_payload(std::uint16_t kind, const payload_position &position,
-                         std::uint8_t *data, std::uint64_t len) {
+inline auto fill_payload(std::uint16_t kind, const payload_position &position,
+                         std::uint8_t *data, std::uint64_t len) -> bool {
   if (kind == kKindArray) {
     if (len % 8 != 0) {
       return false;
@@ -78,8 +79,8 @@ inline bool fill_payload(std::uint16_t kind, const payload_position &position,
   return false;
 }
 
-inline bool check_payload(std::uint16_t kind, const payload_position &position,
-                          const std::uint8_t *data, std::uint64_t len) {
+inline auto check_payload(std::uint16_t kind, const payload_position &position,
+                          const std::uint8_t *data, std::uint64_t len) -> bool {
   if (kind == kKindArray) {
     if (len % 8 != 0) {
       return false;
@@ -132,8 +133,8 @@ inline bool check_payload(std::uint16_t kind, const payload_position &position,
  * result, so the compiler cannot delete the touch loop. This is the
  * Transport-track read path; it is not a cryptographic checksum.
  */
-inline std::uint64_t touch_payload(const std::uint8_t *data,
-                                   std::uint64_t len) {
+inline auto touch_payload(const std::uint8_t *data,
+                          std::uint64_t len) -> std::uint64_t {
   std::uint64_t sink = 0;
   std::uint64_t i = 0;
   for (; i + 8 <= len; i += 8) {
@@ -145,15 +146,16 @@ inline std::uint64_t touch_payload(const std::uint8_t *data,
   return sink;
 }
 
-inline std::uint64_t hash_byte(std::uint64_t hash, const std::uint8_t *data,
-                               std::uint64_t len) {
+inline auto hash_byte(std::uint64_t hash, const std::uint8_t *data,
+                      std::uint64_t len) -> std::uint64_t {
   for (std::uint64_t i = 0; i < len; ++i) {
     hash = (hash ^ data[i]) * kHashPrime;
   }
   return hash;
 }
 
-inline std::uint64_t hash_whole(const std::uint8_t *data, std::uint64_t len) {
+inline auto hash_whole(const std::uint8_t *data,
+                       std::uint64_t len) -> std::uint64_t {
   return hash_update(kHashOffset, data, len);
 }
 

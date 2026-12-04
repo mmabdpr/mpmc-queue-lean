@@ -27,9 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define THREADS 4
-#define PER_THREAD 100
-#define LIMIT 200
+enum { THREADS = 4, PER_THREAD = 100, LIMIT = 200 };
 
 typedef struct {
   mpmc_queue *q;

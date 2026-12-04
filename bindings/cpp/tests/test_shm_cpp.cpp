@@ -16,6 +16,7 @@
  */
 #include "mpmc/shm.hpp"
 
+#include <array>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -116,18 +117,19 @@ static void require_write(int result) {
     }                                                                          \
   } while (0)
 
-static std::string make_name(const char *tag) {
-  char buffer[160];
-  const int written = std::snprintf(buffer, sizeof(buffer), "shm-cpp-%ld-%d-%s",
-                                    (long)getpid(), ++name_counter, tag);
-  if (written < 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
+static auto make_name(const char *tag) -> std::string {
+  std::array<char, 160> buffer{};
+  const int written =
+      std::snprintf(buffer.data(), buffer.size(), "shm-cpp-%ld-%d-%s",
+                    (long)getpid(), ++name_counter, tag);
+  if (written < 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     std::abort();
   }
-  return std::string(buffer);
+  return {buffer.data()};
 }
 
-static mpmc::shm::config make_config(std::uint64_t slots,
-                                     std::uint64_t slot_size) {
+static auto make_config(std::uint64_t slots,
+                        std::uint64_t slot_size) -> mpmc::shm::config {
   return mpmc::shm::config{slots, slot_size, mpmc::shm::peers::same_uid};
 }
 
@@ -235,8 +237,8 @@ static void test_send_receive() {
     CHECK_STATUS(ch.try_send(std::string_view("world")), mpmc::shm::status::ok);
     CHECK_STATUS(ch.try_send(nullptr, 0), mpmc::shm::status::ok);
 
-    std::uint8_t too_large[65] = {};
-    CHECK_STATUS(ch.try_send(too_large, sizeof(too_large)),
+    std::array<std::uint8_t, 65> too_large{};
+    CHECK_STATUS(ch.try_send(too_large.data(), too_large.size()),
                  mpmc::shm::status::too_large);
     CHECK_STATUS(ch.try_send("four", 4), mpmc::shm::status::ok);
     {
@@ -681,7 +683,7 @@ static void test_debug_close_with_live_message() {
 
 } // namespace
 
-int main() {
+auto main() -> int {
   run_test("validation", test_validation);
   run_test("send_receive", test_send_receive);
   run_test("send_with", test_send_with);

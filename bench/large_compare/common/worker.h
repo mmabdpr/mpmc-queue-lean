@@ -56,8 +56,8 @@ struct worker_result {
  */
 inline constexpr std::uint64_t kLivenessCheckInterval = 256;
 
-inline bool worker_alive(control_region &control, std::uint64_t deadline_ns,
-                         std::uint64_t &checks, std::string &error) {
+inline auto worker_alive(control_region &control, std::uint64_t deadline_ns,
+                         std::uint64_t &checks, std::string &error) -> bool {
   const bool sampled = (checks++ & (kLivenessCheckInterval - 1)) == 0;
   if (control.abort_requested()) {
     error = "supervisor requested abort";
@@ -71,7 +71,7 @@ inline bool worker_alive(control_region &control, std::uint64_t deadline_ns,
     return false;
   }
   const std::uint64_t expected = control.supervisor_pid();
-  const std::uint64_t parent = static_cast<std::uint64_t>(::getppid());
+  const auto parent = static_cast<std::uint64_t>(::getppid());
   if ((expected != 0 && parent != expected) || (expected == 0 && parent == 1)) {
     error = "supervisor exited";
     return false;
@@ -79,8 +79,8 @@ inline bool worker_alive(control_region &control, std::uint64_t deadline_ns,
   return true;
 }
 
-inline bool wait_for_start(control_region &control, std::uint64_t deadline_ns,
-                           std::string &error) {
+inline auto wait_for_start(control_region &control, std::uint64_t deadline_ns,
+                           std::string &error) -> bool {
   std::uint64_t checks = 0;
   while (!control.started()) {
     if (!worker_alive(control, deadline_ns, checks, error)) {
@@ -135,11 +135,11 @@ struct producer_fill_context {
   }
 };
 
-inline bool run_producer_stream(transport &channel, control_region &control,
+inline auto run_producer_stream(transport &channel, control_region &control,
                                 const worker_config &config,
                                 const geometry &geo, std::uint64_t stream_id,
                                 bool measured, worker_result &result,
-                                std::string &error) {
+                                std::string &error) -> bool {
   const std::uint64_t window = config.window;
   std::uint64_t sent = 0;
   std::uint64_t acked = 0;
@@ -282,11 +282,11 @@ inline bool run_producer_stream(transport &channel, control_region &control,
   return true;
 }
 
-inline bool run_consumer_stream(transport &channel, control_region &control,
+inline auto run_consumer_stream(transport &channel, control_region &control,
                                 const worker_config &config,
                                 const geometry &geo, std::uint64_t stream_id,
                                 bool measured, worker_result &result,
-                                std::string &error) {
+                                std::string &error) -> bool {
   std::uint64_t received = 0;
   std::uint64_t hash = kHashOffset;
   std::uint64_t touch = 0;
@@ -409,8 +409,8 @@ inline bool run_consumer_stream(transport &channel, control_region &control,
   return true;
 }
 
-inline bool write_histogram(std::ofstream &out, const char *name,
-                            const histogram &values) {
+inline auto write_histogram(std::ofstream &out, const char *name,
+                            const histogram &values) -> bool {
   out << '[' << name << "]\n";
   for (const std::uint64_t value : values.samples) {
     out << value << '\n';
@@ -418,9 +418,9 @@ inline bool write_histogram(std::ofstream &out, const char *name,
   return static_cast<bool>(out);
 }
 
-inline bool write_worker_stats(const std::string &path,
+inline auto write_worker_stats(const std::string &path,
                                const worker_result &result,
-                               std::string &error) {
+                               std::string &error) -> bool {
   std::ofstream out(path);
   if (!out) {
     error = "could not open worker stats";
@@ -496,7 +496,7 @@ inline bool write_worker_stats(const std::string &path,
   return true;
 }
 
-inline int run_worker(const worker_config &config, std::string &error) {
+inline auto run_worker(const worker_config &config, std::string &error) -> int {
   geometry geo;
   if (!make_geometry(config.bytes, config.chunk, config.kind, geo, error)) {
     return 1;

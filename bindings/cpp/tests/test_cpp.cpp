@@ -42,7 +42,7 @@ void require_write(int result) {
     }                                                                          \
   } while (0)
 
-int main() try {
+auto main() -> int try {
   mpmc::queue q(4);
 
   for (std::uint64_t i = 0; i < 4; ++i) {

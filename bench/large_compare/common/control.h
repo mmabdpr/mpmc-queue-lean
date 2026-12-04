@@ -14,6 +14,7 @@
 
 #include "common/stats.h"
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -65,12 +66,12 @@ enum control_word : std::uint8_t {
 inline constexpr std::size_t kErrorTextWords = 8;
 inline constexpr std::size_t kErrorTextBytes = kErrorTextWords * 8;
 
-inline std::uint64_t control_bitmap_words(std::uint64_t chunk_count) {
+inline auto control_bitmap_words(std::uint64_t chunk_count) -> std::uint64_t {
   return (chunk_count + 63) / 64;
 }
 
-inline bool control_size_words(std::uint64_t chunk_count, std::uint64_t window,
-                               std::uint64_t &words) {
+inline auto control_size_words(std::uint64_t chunk_count, std::uint64_t window,
+                               std::uint64_t &words) -> bool {
   if (chunk_count == 0 || chunk_count > (UINT64_C(1) << 24U)) {
     return false;
   }
@@ -88,7 +89,7 @@ inline bool control_size_words(std::uint64_t chunk_count, std::uint64_t window,
   return words <= SIZE_MAX / sizeof(std::uint64_t);
 }
 
-inline std::uint64_t control_load(const std::uint64_t *p, int order) {
+inline auto control_load(const std::uint64_t *p, int order) -> std::uint64_t {
   return __atomic_load_n(p, order);
 }
 
@@ -96,12 +97,12 @@ inline void control_store(std::uint64_t *p, std::uint64_t value, int order) {
   __atomic_store_n(p, value, order);
 }
 
-inline std::string control_unique_name(std::uint64_t sequence) {
-  char buffer[64];
-  (void)std::snprintf(buffer, sizeof(buffer), "/lcc-%lx-%x",
+inline auto control_unique_name(std::uint64_t sequence) -> std::string {
+  std::array<char, 64> buffer{};
+  (void)std::snprintf(buffer.data(), buffer.size(), "/lcc-%lx-%x",
                       static_cast<unsigned long>(::getpid()),
                       static_cast<unsigned>(sequence));
-  return std::string(buffer);
+  return {buffer.data()};
 }
 
 class control_region {
@@ -110,11 +111,11 @@ public:
   ~control_region() { close(true); }
 
   control_region(const control_region &) = delete;
-  control_region &operator=(const control_region &) = delete;
+  auto operator=(const control_region &) -> control_region & = delete;
 
   control_region(control_region &&other) noexcept { move_from(other); }
 
-  control_region &operator=(control_region &&other) noexcept {
+  auto operator=(control_region &&other) noexcept -> control_region & {
     if (this != &other) {
       close(true);
       move_from(other);
@@ -122,8 +123,8 @@ public:
     return *this;
   }
 
-  bool create(const std::string &name, std::uint64_t chunk_count,
-              std::uint64_t window, std::string &error) {
+  auto create(const std::string &name, std::uint64_t chunk_count,
+              std::uint64_t window, std::string &error) -> bool {
     std::uint64_t words = 0;
     if (!control_size_words(chunk_count, window, words)) {
       error = "invalid control geometry";
@@ -184,8 +185,8 @@ public:
     return true;
   }
 
-  bool open(const std::string &name, std::uint64_t chunk_count,
-            std::uint64_t window, std::string &error) {
+  auto open(const std::string &name, std::uint64_t chunk_count,
+            std::uint64_t window, std::string &error) -> bool {
     std::uint64_t words = 0;
     if (!control_size_words(chunk_count, window, words)) {
       error = "invalid control geometry";
@@ -254,22 +255,25 @@ public:
     window_ = 0;
   }
 
-  bool valid() const { return base_ != nullptr; }
-  const std::string &name() const { return name_; }
-  std::uint64_t chunk_count() const { return chunk_count_; }
-  std::uint64_t window() const { return window_; }
-  std::uint64_t supervisor_pid() const {
+  [[nodiscard]] auto valid() const -> bool { return base_ != nullptr; }
+  [[nodiscard]] auto name() const -> const std::string & { return name_; }
+  [[nodiscard]] auto chunk_count() const -> std::uint64_t {
+    return chunk_count_;
+  }
+  [[nodiscard]] auto window() const -> std::uint64_t { return window_; }
+  [[nodiscard]] auto supervisor_pid() const -> std::uint64_t {
     return load(kCtlSupervisorPid, __ATOMIC_ACQUIRE);
   }
 
-  std::uint64_t *word(std::size_t index) {
+  auto word(std::size_t index) -> std::uint64_t * {
     return base_ == nullptr ? nullptr : base_ + index;
   }
-  const std::uint64_t *word(std::size_t index) const {
+  [[nodiscard]] auto word(std::size_t index) const -> const std::uint64_t * {
     return base_ == nullptr ? nullptr : base_ + index;
   }
 
-  std::uint64_t load(std::size_t index, int order = __ATOMIC_RELAXED) const {
+  [[nodiscard]] auto load(std::size_t index,
+                          int order = __ATOMIC_RELAXED) const -> std::uint64_t {
     return control_load(word(index), order);
   }
   void store(std::size_t index, std::uint64_t value,
@@ -277,20 +281,23 @@ public:
     control_store(word(index), value, order);
   }
 
-  std::uint64_t *bitmap() { return word(kCtlFixedWords); }
-  const std::uint64_t *bitmap() const { return word(kCtlFixedWords); }
+  auto bitmap() -> std::uint64_t * { return word(kCtlFixedWords); }
+  [[nodiscard]] auto bitmap() const -> const std::uint64_t * {
+    return word(kCtlFixedWords);
+  }
 
   /* W-entry timestamp ring, indexed by chunk_index % window. */
-  std::uint64_t *published() {
+  auto published() -> std::uint64_t * {
     return word(kCtlFixedWords + control_bitmap_words(chunk_count_));
   }
-  const std::uint64_t *published() const {
+  [[nodiscard]] auto published() const -> const std::uint64_t * {
     return word(kCtlFixedWords + control_bitmap_words(chunk_count_));
   }
-  std::uint64_t *published_slot(std::uint64_t index) {
+  auto published_slot(std::uint64_t index) -> std::uint64_t * {
     return published() + (index % window_);
   }
-  const std::uint64_t *published_slot(std::uint64_t index) const {
+  [[nodiscard]] auto
+  published_slot(std::uint64_t index) const -> const std::uint64_t * {
     return published() + (index % window_);
   }
 
@@ -299,13 +306,13 @@ public:
           __ATOMIC_RELEASE);
   }
 
-  bool endpoint_ready(bool producer) const {
+  [[nodiscard]] auto endpoint_ready(bool producer) const -> bool {
     return load(producer ? kCtlProducerEndpoint : kCtlConsumerEndpoint,
                 __ATOMIC_ACQUIRE) != 0;
   }
 
-  bool wait_endpoint_ready(bool producer, std::uint64_t deadline_ns,
-                           std::string &error) const {
+  auto wait_endpoint_ready(bool producer, std::uint64_t deadline_ns,
+                           std::string &error) const -> bool {
     while (!endpoint_ready(producer)) {
       if (load(kCtlAbort, __ATOMIC_ACQUIRE) != 0) {
         error = "supervisor requested abort";
@@ -330,34 +337,40 @@ public:
           __ATOMIC_RELEASE);
   }
 
-  bool producer_ready() const {
+  [[nodiscard]] auto producer_ready() const -> bool {
     return load(kCtlProducerReady, __ATOMIC_ACQUIRE) != 0;
   }
-  bool consumer_ready() const {
+  [[nodiscard]] auto consumer_ready() const -> bool {
     return load(kCtlConsumerReady, __ATOMIC_ACQUIRE) != 0;
   }
-  bool both_ready() const { return producer_ready() && consumer_ready(); }
+  [[nodiscard]] auto both_ready() const -> bool {
+    return producer_ready() && consumer_ready();
+  }
 
   void release_start(std::uint64_t start_ns) {
     store(kCtlStartNs, start_ns, __ATOMIC_RELAXED);
     store(kCtlStart, 1, __ATOMIC_RELEASE);
   }
 
-  bool started() const { return load(kCtlStart, __ATOMIC_ACQUIRE) != 0; }
-  std::uint64_t start_ns() const { return load(kCtlStartNs, __ATOMIC_ACQUIRE); }
+  [[nodiscard]] auto started() const -> bool {
+    return load(kCtlStart, __ATOMIC_ACQUIRE) != 0;
+  }
+  [[nodiscard]] auto start_ns() const -> std::uint64_t {
+    return load(kCtlStartNs, __ATOMIC_ACQUIRE);
+  }
 
   /* The producer records its own observation time; that is the timed origin. */
   void mark_worker_start(bool producer, std::uint64_t start_ns) {
     store(producer ? kCtlProducerStartNs : kCtlConsumerStartNs, start_ns,
           __ATOMIC_RELEASE);
   }
-  std::uint64_t worker_start_ns(bool producer) const {
+  [[nodiscard]] auto worker_start_ns(bool producer) const -> std::uint64_t {
     return load(producer ? kCtlProducerStartNs : kCtlConsumerStartNs,
                 __ATOMIC_ACQUIRE);
   }
 
   void request_abort() { store(kCtlAbort, 1, __ATOMIC_RELEASE); }
-  bool abort_requested() const {
+  [[nodiscard]] auto abort_requested() const -> bool {
     return load(kCtlAbort, __ATOMIC_ACQUIRE) != 0;
   }
 
@@ -380,29 +393,29 @@ public:
           __ATOMIC_RELEASE);
   }
 
-  bool has_error(bool producer) const {
+  [[nodiscard]] auto has_error(bool producer) const -> bool {
     return load(producer ? kCtlProducerError : kCtlConsumerError,
                 __ATOMIC_ACQUIRE) != 0;
   }
 
-  std::string error_text(bool producer) const {
+  [[nodiscard]] auto error_text(bool producer) const -> std::string {
     const std::size_t base =
         producer ? kCtlProducerErrorText : kCtlConsumerErrorText;
     const char *text = reinterpret_cast<const char *>(word(base));
     if (text == nullptr) {
-      return std::string();
+      return {};
     }
-    char copy[kErrorTextBytes + 1];
-    std::memcpy(copy, text, kErrorTextBytes);
+    std::array<char, kErrorTextBytes + 1> copy{};
+    std::memcpy(copy.data(), text, kErrorTextBytes);
     copy[kErrorTextBytes] = '\0';
-    return std::string(copy);
+    return {copy.data()};
   }
 
   void mark_done(bool producer, std::uint64_t done_ns) {
     store(producer ? kCtlProducerDoneNs : kCtlConsumerDoneNs, done_ns,
           __ATOMIC_RELEASE);
   }
-  std::uint64_t done_ns(bool producer) const {
+  [[nodiscard]] auto done_ns(bool producer) const -> std::uint64_t {
     return load(producer ? kCtlProducerDoneNs : kCtlConsumerDoneNs,
                 __ATOMIC_ACQUIRE);
   }
@@ -414,7 +427,7 @@ public:
     __atomic_fetch_or(bits + word_index, mask, __ATOMIC_RELAXED);
   }
 
-  bool test_bit(std::uint64_t index) const {
+  [[nodiscard]] auto test_bit(std::uint64_t index) const -> bool {
     const std::uint64_t *bits = bitmap();
     const std::uint64_t word_index = index / 64;
     const std::uint64_t mask = UINT64_C(1) << (index % 64);

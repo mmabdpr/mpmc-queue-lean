@@ -17,6 +17,7 @@
 #include "common/worker.h"
 #include "common/worker_config.h"
 
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -26,9 +27,12 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+// NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
 #include <pthread.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): sigemptyset and the signal constants are POSIX symbols mapped from <signal.h>
 #include <signal.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
 #include <stdlib.h>
 #include <string>
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
@@ -44,30 +48,31 @@
 
 namespace {
 
-std::string executable_path(const char *argv0) {
+auto executable_path(const char *argv0) -> std::string {
 #if defined(__APPLE__)
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <limits.h> to PATH_MAX
-  char buffer[PATH_MAX];
-  std::uint32_t size = sizeof(buffer);
-  if (_NSGetExecutablePath(buffer, &size) == 0) {
-    char resolved[PATH_MAX];
+  std::array<char, PATH_MAX> buffer{};
+  std::uint32_t size = buffer.size();
+  if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
+    std::array<char, PATH_MAX> resolved{};
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to realpath
-    if (realpath(buffer, resolved) != nullptr) {
-      return std::string(resolved);
+    if (realpath(buffer.data(), resolved.data()) != nullptr) {
+      return {resolved.data()};
     }
-    return std::string(buffer);
+    return {buffer.data()};
   }
 #elif defined(__linux__)
-  char buffer[PATH_MAX];
-  const ssize_t length = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+  std::array<char, PATH_MAX> buffer{};
+  const ssize_t length =
+      readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
   if (length > 0) {
     buffer[length] = '\0';
-    return std::string(buffer);
+    return std::string(buffer.data());
   }
 #endif
-  char resolved[PATH_MAX];
-  if (argv0 != nullptr && realpath(argv0, resolved) != nullptr) {
-    return std::string(resolved);
+  std::array<char, PATH_MAX> resolved{};
+  if (argv0 != nullptr && realpath(argv0, resolved.data()) != nullptr) {
+    return {resolved.data()};
   }
   return argv0 == nullptr ? std::string() : std::string(argv0);
 }
@@ -99,8 +104,8 @@ void usage() {
       stderr);
 }
 
-bool take_value(int argc, char **argv, int &index, std::string &value,
-                const char *name, std::string &error) {
+auto take_value(int argc, char **argv, int &index, std::string &value,
+                const char *name, std::string &error) -> bool {
   const std::string argument = argv[index];
   const std::string prefix = std::string(name) + "=";
   if (argument.rfind(prefix, 0) == 0) {
@@ -118,8 +123,8 @@ bool take_value(int argc, char **argv, int &index, std::string &value,
   return false;
 }
 
-bool parse_run(int argc, char **argv, large_compare::run_config &config,
-               bool &help, std::string &error) {
+auto parse_run(int argc, char **argv, large_compare::run_config &config,
+               bool &help, std::string &error) -> bool {
   help = false;
   for (int i = 2; i < argc; ++i) {
     std::string value;
@@ -283,13 +288,13 @@ bool parse_run(int argc, char **argv, large_compare::run_config &config,
 /* Private scratch paths for the test-only smoke commands. The measured run
  * path never creates or unlinks a barrier file; the Python runner owns that
  * file's lifecycle. The smoke commands remove only their own temp paths. */
-std::string smoke_directory() {
+auto smoke_directory() -> std::string {
   /* Smoke commands run in the parent before any worker or supervisor fork;
    * Bazel fixes TEST_TMPDIR for the whole test process. */
   // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread or fork
   const char *temp = std::getenv("TEST_TMPDIR");
   if (temp != nullptr && temp[0] != '\0') {
-    return std::string(temp);
+    return {temp};
   }
   std::error_code ignored;
   const std::filesystem::path base =
@@ -297,13 +302,13 @@ std::string smoke_directory() {
   return ignored ? std::string(".") : base.string();
 }
 
-std::string smoke_path(const char *name) {
+auto smoke_path(const char *name) -> std::string {
   return smoke_directory() + "/large-compare-" + name + "-" +
          std::to_string(static_cast<long>(::getpid())) + "-" +
          std::to_string(large_compare::now_ns());
 }
 
-bool write_full(int fd, const void *data, std::size_t size) {
+auto write_full(int fd, const void *data, std::size_t size) -> bool {
   const char *bytes = static_cast<const char *>(data);
   std::size_t written = 0;
   while (written < size) {
@@ -323,7 +328,7 @@ bool write_full(int fd, const void *data, std::size_t size) {
   return true;
 }
 
-bool read_full(int fd, void *data, std::size_t size) {
+auto read_full(int fd, void *data, std::size_t size) -> bool {
   char *bytes = static_cast<char *>(data);
   std::size_t read_bytes = 0;
   while (read_bytes < size) {
@@ -342,7 +347,7 @@ bool read_full(int fd, void *data, std::size_t size) {
   return true;
 }
 
-bool wait_for_child(pid_t pid, int &status) {
+auto wait_for_child(pid_t pid, int &status) -> bool {
   for (;;) {
     const pid_t result = ::waitpid(pid, &status, 0);
     if (result == pid) {
@@ -373,8 +378,8 @@ struct barrier_child_spec {
   int fd;
 };
 
-int barrier_child_main(const std::string &path,
-                       const barrier_child_spec &spec) {
+auto barrier_child_main(const std::string &path,
+                        const barrier_child_spec &spec) -> int {
   large_compare::external_barrier barrier;
   std::string error;
   barrier_child_report report{};
@@ -408,7 +413,7 @@ void barrier_failure(const char *case_name, const std::string &error) {
                      error.c_str());
 }
 
-bool barrier_happy_case() {
+auto barrier_happy_case() -> bool {
   const std::uint32_t count = 3;
   const std::string path = smoke_path("barrier-happy");
   large_compare::barrier_admin admin;
@@ -417,11 +422,11 @@ bool barrier_happy_case() {
     barrier_failure("create", error);
     return false;
   }
-  pid_t pids[count];
-  int read_fds[count];
+  std::vector<pid_t> pids(count);
+  std::vector<int> read_fds(count);
   for (std::uint32_t index = 0; index < count; ++index) {
-    int fds[2];
-    if (::pipe(fds) != 0) {
+    std::array<int, 2> fds{};
+    if (::pipe(fds.data()) != 0) {
       barrier_failure("pipe", large_compare::error_text(errno));
       return false;
     }
@@ -479,7 +484,7 @@ bool barrier_happy_case() {
   return ok;
 }
 
-bool barrier_abort_case() {
+auto barrier_abort_case() -> bool {
   const std::uint32_t count = 2;
   const std::string path = smoke_path("barrier-abort");
   large_compare::barrier_admin admin;
@@ -488,11 +493,11 @@ bool barrier_abort_case() {
     barrier_failure("create abort", error);
     return false;
   }
-  pid_t pids[count];
-  int read_fds[count];
+  std::vector<pid_t> pids(count);
+  std::vector<int> read_fds(count);
   for (std::uint32_t index = 0; index < count; ++index) {
-    int fds[2];
-    if (::pipe(fds) != 0) {
+    std::array<int, 2> fds{};
+    if (::pipe(fds.data()) != 0) {
       barrier_failure("pipe abort", large_compare::error_text(errno));
       return false;
     }
@@ -540,7 +545,7 @@ bool barrier_abort_case() {
   return ok;
 }
 
-bool barrier_timeout_case() {
+auto barrier_timeout_case() -> bool {
   const std::string path = smoke_path("barrier-timeout");
   large_compare::barrier_admin admin;
   std::string error;
@@ -548,8 +553,8 @@ bool barrier_timeout_case() {
     barrier_failure("create timeout", error);
     return false;
   }
-  int fds[2];
-  if (::pipe(fds) != 0) {
+  std::array<int, 2> fds{};
+  if (::pipe(fds.data()) != 0) {
     barrier_failure("pipe timeout", large_compare::error_text(errno));
     return false;
   }
@@ -590,7 +595,7 @@ bool barrier_timeout_case() {
   return ok;
 }
 
-bool barrier_validation_case() {
+auto barrier_validation_case() -> bool {
   const std::string path = smoke_path("barrier-validation");
   large_compare::barrier_admin admin;
   std::string error;
@@ -628,7 +633,7 @@ bool barrier_validation_case() {
   return ok;
 }
 
-bool barrier_single_use_case() {
+auto barrier_single_use_case() -> bool {
   const std::string path = smoke_path("barrier-single-use");
   large_compare::barrier_admin admin;
   std::string error;
@@ -703,7 +708,7 @@ bool barrier_single_use_case() {
   return ok;
 }
 
-bool run_barrier_smoke() {
+auto run_barrier_smoke() -> bool {
   bool ok = true;
   ok = barrier_happy_case() && ok;
   ok = barrier_abort_case() && ok;
@@ -713,7 +718,7 @@ bool run_barrier_smoke() {
   return ok;
 }
 
-bool run_stream_smoke(const std::string &self_path) {
+auto run_stream_smoke(const std::string &self_path) -> bool {
   const std::uint32_t streams = 4;
   const std::uint64_t seed = UINT64_C(0x4f3c2b1a09d8e7f6);
   const std::string root = smoke_path("streams");
@@ -729,7 +734,7 @@ bool run_stream_smoke(const std::string &self_path) {
     return false;
   }
 
-  pid_t pids[streams] = {-1, -1, -1, -1};
+  std::vector<pid_t> pids(streams, -1);
   for (std::uint32_t index = 0; index < streams; ++index) {
     const pid_t pid = ::fork();
     if (pid == 0) {
@@ -786,8 +791,8 @@ bool run_stream_smoke(const std::string &self_path) {
   }
   std::filesystem::remove(barrier_path, ignored);
 
-  char expected_id[32];
-  (void)std::snprintf(expected_id, sizeof(expected_id), "0x%llx",
+  std::array<char, 32> expected_id{};
+  (void)std::snprintf(expected_id.data(), expected_id.size(), "0x%llx",
                       static_cast<unsigned long long>(seed));
   for (std::uint32_t index = 0; index < streams; ++index) {
     const std::string row_path =
@@ -826,11 +831,11 @@ bool run_stream_smoke(const std::string &self_path) {
     const std::uint64_t slots = large_compare::json_number_field(row, "slots");
     const std::uint64_t pool_slots =
         large_compare::json_number_field(row, "pool_slots");
-    if (status != "pass" || stream_id != expected_id || stream_index != index ||
-        stream_count != streams || started_ns < go_store ||
-        finished_ns < started_ns || completion_ns == 0 ||
-        first_touch != "warmup-fill-2x-ring-slots" || slots != 2 ||
-        pool_slots != 2) {
+    if (status != "pass" || stream_id != expected_id.data() ||
+        stream_index != index || stream_count != streams ||
+        started_ns < go_store || finished_ns < started_ns ||
+        completion_ns == 0 || first_touch != "warmup-fill-2x-ring-slots" ||
+        slots != 2 || pool_slots != 2) {
       ok = false;
       (void)std::fprintf(stderr,
                          "large_compare stream-smoke: stream %u row mismatch\n",
@@ -843,7 +848,7 @@ bool run_stream_smoke(const std::string &self_path) {
 
 } // namespace
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to sigset_t
   sigset_t empty_mask;
   sigemptyset(&empty_mask);

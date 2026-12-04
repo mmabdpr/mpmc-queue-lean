@@ -24,6 +24,7 @@
  */
 #include "mpmc/shm.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -69,8 +70,8 @@ struct frame_geometry {
   std::uint32_t height;
 };
 
-std::uint32_t fnv1a_update(std::uint32_t hash, const std::uint8_t *data,
-                           std::size_t size) {
+auto fnv1a_update(std::uint32_t hash, const std::uint8_t *data,
+                  std::size_t size) -> std::uint32_t {
   for (std::size_t i = 0; i < size; ++i) {
     hash ^= static_cast<std::uint32_t>(data[i]);
     hash *= kFnvPrime;
@@ -78,11 +79,11 @@ std::uint32_t fnv1a_update(std::uint32_t hash, const std::uint8_t *data,
   return hash;
 }
 
-std::uint32_t fnv1a(const std::uint8_t *data, std::size_t size) {
+auto fnv1a(const std::uint8_t *data, std::size_t size) -> std::uint32_t {
   return fnv1a_update(kFnvOffset, data, size);
 }
 
-std::uint8_t payload_byte(std::uint32_t frame_id, std::size_t offset) {
+auto payload_byte(std::uint32_t frame_id, std::size_t offset) -> std::uint8_t {
   const std::uint32_t mixed =
       static_cast<std::uint32_t>(offset) * 31U + frame_id * 17U;
   return static_cast<std::uint8_t>(mixed & 0xFFU);
@@ -95,8 +96,8 @@ void fill_payload(std::uint8_t *payload, std::size_t size,
   }
 }
 
-std::uint32_t frame_checksum(const frame_header &header,
-                             const std::uint8_t *payload) {
+auto frame_checksum(const frame_header &header,
+                    const std::uint8_t *payload) -> std::uint32_t {
   frame_header canonical = header;
   canonical.checksum = 0;
   const std::uint32_t hash = fnv1a(
@@ -104,7 +105,7 @@ std::uint32_t frame_checksum(const frame_header &header,
   return fnv1a_update(hash, payload, header.payload_bytes);
 }
 
-frame_header make_header(const frame_geometry &geometry) {
+auto make_header(const frame_geometry &geometry) -> frame_header {
   frame_header header{};
   header.magic = kFrameMagic;
   header.version = kFrameVersion;
@@ -120,9 +121,9 @@ frame_header make_header(const frame_geometry &geometry) {
   return header;
 }
 
-bool validate_contents(const frame_header &header, const std::uint8_t *payload,
+auto validate_contents(const frame_header &header, const std::uint8_t *payload,
                        std::uint64_t available, const frame_geometry &geometry,
-                       const char *label) {
+                       const char *label) -> bool {
   const std::uint64_t expected_bytes =
       static_cast<std::uint64_t>(geometry.width) * geometry.height;
   if (header.magic != kFrameMagic || header.version != kFrameVersion ||
@@ -175,8 +176,9 @@ bool validate_contents(const frame_header &header, const std::uint8_t *payload,
   return true;
 }
 
-bool validate_message(const mpmc::shm::message &message,
-                      const frame_geometry &geometry, const char *label) {
+auto validate_message(const mpmc::shm::message &message,
+                      const frame_geometry &geometry,
+                      const char *label) -> bool {
   if (message.size() < sizeof(frame_header)) {
     (void)std::fprintf(
         stderr, "04_zero_copy: %s is %llu bytes, shorter than the header\n",
@@ -192,8 +194,8 @@ bool validate_message(const mpmc::shm::message &message,
 // Zero-copy send: the callback writes the frame directly into the reserved
 // slot and returns the number of bytes to publish.  Throwing would cancel
 // the reservation, but the fitted frame below never needs to throw.
-bool send_reserved(mpmc::shm::channel &channel, const frame_geometry &geometry,
-                   const char *label) {
+auto send_reserved(mpmc::shm::channel &channel, const frame_geometry &geometry,
+                   const char *label) -> bool {
   const std::size_t payload_bytes =
       static_cast<std::size_t>(geometry.width) * geometry.height;
   const mpmc::shm::status status = channel.send_with(
@@ -220,8 +222,8 @@ bool send_reserved(mpmc::shm::channel &channel, const frame_geometry &geometry,
 
 // Copy-in send: build the frame in ordinary memory and let try_send copy it
 // once into shared memory.  Useful when the frame already exists elsewhere.
-bool send_copy(mpmc::shm::channel &channel, const frame_geometry &geometry,
-               const char *label) {
+auto send_copy(mpmc::shm::channel &channel, const frame_geometry &geometry,
+               const char *label) -> bool {
   const std::size_t payload_bytes =
       static_cast<std::size_t>(geometry.width) * geometry.height;
   std::vector<std::uint8_t> frame(sizeof(frame_header) + payload_bytes);
@@ -241,8 +243,8 @@ bool send_copy(mpmc::shm::channel &channel, const frame_geometry &geometry,
   return true;
 }
 
-bool receive(mpmc::shm::channel &channel, mpmc::shm::message &message,
-             const char *label) {
+auto receive(mpmc::shm::channel &channel, mpmc::shm::message &message,
+             const char *label) -> bool {
   const mpmc::shm::status status = channel.try_recv(message);
   if (status != mpmc::shm::status::ok) {
     (void)std::fprintf(stderr, "04_zero_copy: %s receive failed: %s\n", label,
@@ -252,17 +254,17 @@ bool receive(mpmc::shm::channel &channel, mpmc::shm::message &message,
   return true;
 }
 
-std::string make_name() {
-  char buffer[MPMC_SHM_NAME_MAX];
+auto make_name() -> std::string {
+  std::array<char, MPMC_SHM_NAME_MAX> buffer{};
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
   const int written = std::snprintf(
-      buffer, sizeof(buffer), "ex04-zerocopy-%ld-%llx",
+      buffer.data(), buffer.size(), "ex04-zerocopy-%ld-%llx",
       static_cast<long>(getpid()), static_cast<unsigned long long>(stamp));
-  if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
+  if (written <= 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     throw std::runtime_error("generated channel name is too long");
   }
-  return std::string(buffer, static_cast<std::size_t>(written));
+  return {buffer.data(), static_cast<std::size_t>(written)};
 }
 
 struct name_guard {
@@ -273,7 +275,7 @@ struct name_guard {
 
 } // namespace
 
-int main() try {
+auto main() -> int try {
   std::string name;
   try {
     name = make_name();

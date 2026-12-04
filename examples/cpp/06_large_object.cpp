@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cerrno>
 #include <cinttypes>
@@ -83,7 +84,7 @@ void fail(run &state, std::string message) {
   }
 }
 
-std::uint64_t monotonic_ms() {
+auto monotonic_ms() -> std::uint64_t {
   return static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now().time_since_epoch())
@@ -102,20 +103,20 @@ void put_u64(std::uint8_t *p, std::uint64_t value) {
   put_u32(p + 4, static_cast<std::uint32_t>(value >> 32U));
 }
 
-std::uint32_t get_u32(const std::uint8_t *p) {
+auto get_u32(const std::uint8_t *p) -> std::uint32_t {
   return static_cast<std::uint32_t>(p[0]) |
          (static_cast<std::uint32_t>(p[1]) << 8U) |
          (static_cast<std::uint32_t>(p[2]) << 16U) |
          (static_cast<std::uint32_t>(p[3]) << 24U);
 }
 
-std::uint64_t get_u64(const std::uint8_t *p) {
+auto get_u64(const std::uint8_t *p) -> std::uint64_t {
   return static_cast<std::uint64_t>(get_u32(p)) |
          (static_cast<std::uint64_t>(get_u32(p + 4)) << 32U);
 }
 
-std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
-                          std::size_t len) {
+auto hash_update(std::uint64_t hash, const std::uint8_t *data,
+                 std::size_t len) -> std::uint64_t {
   std::size_t i = 0;
   for (; i + 8 <= len; i += 8) {
     hash = (hash ^ get_u64(data + i)) * kHashPrime;
@@ -126,8 +127,8 @@ std::uint64_t hash_update(std::uint64_t hash, const std::uint8_t *data,
   return hash;
 }
 
-std::uint64_t hash_byte(std::uint64_t hash, const std::uint8_t *data,
-                        std::size_t len) {
+auto hash_byte(std::uint64_t hash, const std::uint8_t *data,
+               std::size_t len) -> std::uint64_t {
   for (std::size_t i = 0; i < len; ++i) {
     hash = (hash ^ data[i]) * kHashPrime;
   }
@@ -189,34 +190,32 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
 }
 
 void document_fill_range(const document_range &range, std::uint8_t *out) {
-  std::uint8_t scratch[kDocumentBytes];
+  std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::size_t done = 0;
   while (done < range.length) {
     const std::uint64_t global = range.offset + done;
     const std::uint64_t record = global / kDocumentBytes;
-    const std::size_t within =
-        static_cast<std::size_t>(global % kDocumentBytes);
+    const auto within = static_cast<std::size_t>(global % kDocumentBytes);
     const std::size_t take = std::min(
         range.length - done, static_cast<std::size_t>(kDocumentBytes - within));
-    document_fill(range.stream_id, record, scratch);
-    std::memcpy(out + done, scratch + within, take);
+    document_fill(range.stream_id, record, scratch.data());
+    std::memcpy(out + done, scratch.data() + within, take);
     done += take;
   }
 }
 
-bool document_check_range(const document_range &range,
-                          const std::uint8_t *data) {
-  std::uint8_t scratch[kDocumentBytes];
+auto document_check_range(const document_range &range,
+                          const std::uint8_t *data) -> bool {
+  std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::size_t done = 0;
   while (done < range.length) {
     const std::uint64_t global = range.offset + done;
     const std::uint64_t record = global / kDocumentBytes;
-    const std::size_t within =
-        static_cast<std::size_t>(global % kDocumentBytes);
+    const auto within = static_cast<std::size_t>(global % kDocumentBytes);
     const std::size_t take = std::min(
         range.length - done, static_cast<std::size_t>(kDocumentBytes - within));
-    document_fill(range.stream_id, record, scratch);
-    if (std::memcmp(scratch + within, data + done, take) != 0) {
+    document_fill(range.stream_id, record, scratch.data());
+    if (std::memcmp(scratch.data() + within, data + done, take) != 0) {
       return false;
     }
     done += take;
@@ -224,7 +223,7 @@ bool document_check_range(const document_range &range,
   return true;
 }
 
-bool document_conformance() {
+auto document_conformance() -> bool {
   struct test_case {
     std::uint64_t stream;
     std::uint64_t record;
@@ -233,7 +232,7 @@ bool document_conformance() {
     std::uint64_t offset;
     bool global;
   };
-  const test_case cases[] = {
+  const std::array<test_case, 11> cases = {{
       {UINT64_C(0x0123456789abcdef), 0, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 1, 0, kDocumentBytes, 0, false},
       {UINT64_C(0x0123456789abcdef), 2, 0, kDocumentBytes, 0, false},
@@ -246,38 +245,40 @@ bool document_conformance() {
       {UINT64_C(0x0123456789abcdef), 2, 0, 32, 0, false},
       {UINT64_C(0xfedcba9876543210), 3, 0, 13, 0, false},
       {UINT64_C(0x0123456789abcdef), 0, 0, 5000, UINT64_C(4294996091), true},
-  };
-  std::uint8_t record[kDocumentBytes];
-  std::uint8_t slice[5000];
+  }};
+  std::array<std::uint8_t, kDocumentBytes> record{};
+  std::array<std::uint8_t, 5000> slice{};
   std::uint64_t wire = kHashOffset;
   std::uint64_t byte = kByteHashOffset;
   for (const test_case &test : cases) {
     const std::uint8_t *data = nullptr;
     if (test.global) {
-      document_fill_range({test.stream, test.offset, test.len}, slice);
-      data = slice;
+      document_fill_range({test.stream, test.offset, test.len}, slice.data());
+      data = slice.data();
     } else {
-      document_fill(test.stream, test.record, record);
-      data = record + test.begin;
+      document_fill(test.stream, test.record, record.data());
+      data = record.data() + test.begin;
     }
     wire = hash_update(wire, data, test.len);
     byte = hash_byte(byte, data, test.len);
   }
-  std::uint8_t first[kDocumentBytes];
-  document_fill(UINT64_C(0x0123456789abcdef), 0, first);
-  std::uint64_t chunked = hash_update(kHashOffset, first, 13);
-  chunked = hash_update(chunked, first + 13, kDocumentBytes - 13);
-  std::uint8_t range[1000];
+  std::array<std::uint8_t, kDocumentBytes> first{};
+  document_fill(UINT64_C(0x0123456789abcdef), 0, first.data());
+  std::uint64_t chunked = hash_update(kHashOffset, first.data(), 13);
+  chunked = hash_update(chunked, first.data() + 13, kDocumentBytes - 13);
+  std::array<std::uint8_t, 1000> range{};
   document_fill_range(
-      {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)}, range);
+      {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)}, range.data());
   if (chunked != UINT64_C(0x327cc9a6152af18d) ||
       !document_check_range(
-          {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)}, range)) {
+          {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)},
+          range.data())) {
     return false;
   }
   range[0] ^= 1U;
   if (document_check_range(
-          {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)}, range)) {
+          {UINT64_C(0x0123456789abcdef), 4096 + 1000, sizeof(range)},
+          range.data())) {
     return false;
   }
   return wire == UINT64_C(0x34f3b4e52e57f20b) &&
@@ -301,9 +302,9 @@ void write_header(std::uint8_t *p, const run &state,
   put_u64(p + 56, fields.checksum);
 }
 
-bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
+auto read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
                  std::uint64_t &payload, std::uint32_t &index, bool &last,
-                 std::uint64_t &checksum) {
+                 std::uint64_t &checksum) -> bool {
   if (get_u64(p + 0) != kMagic || get_u32(p + 8) != kVersion ||
       get_u32(p + 12) != kHeaderBytes || get_u64(p + 16) != state.stream_id ||
       get_u64(p + 24) != state.total || get_u32(p + 48) != state.chunk_count ||
@@ -324,7 +325,8 @@ bool read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
          last == (index + 1 == state.chunk_count);
 }
 
-std::uint64_t array_value(std::uint64_t stream_id, std::uint64_t index) {
+auto array_value(std::uint64_t stream_id,
+                 std::uint64_t index) -> std::uint64_t {
   return stream_id ^ (index * kValuePrime);
 }
 
@@ -350,8 +352,8 @@ void fill_payload(const run &state, std::uint8_t *data, std::uint64_t offset,
   }
 }
 
-bool check_payload(const run &state, const std::uint8_t *data,
-                   std::uint64_t offset, std::size_t len) {
+auto check_payload(const run &state, const std::uint8_t *data,
+                   std::uint64_t offset, std::size_t len) -> bool {
   if (state.kind == kKindDocument) {
     return document_check_range({state.stream_id, offset, len}, data);
   }
@@ -476,7 +478,7 @@ void produce(run &state) {
   }
 }
 
-std::uint64_t parse_size(const char *text) {
+auto parse_size(const char *text) -> std::uint64_t {
   if (text == nullptr || text[0] < '0' || text[0] > '9') {
     throw std::runtime_error("invalid size");
   }
@@ -517,7 +519,7 @@ void usage(std::FILE *out) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+auto main(int argc, char **argv) -> int {
   if (!document_conformance()) {
     (void)std::fprintf(stderr,
                        "06_large_object: document conformance failed\n");
@@ -590,14 +592,14 @@ int main(int argc, char **argv) {
          << 32U) ^
         static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
-    char name[MPMC_SHM_NAME_MAX + 1];
-    (void)std::snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64,
+    std::array<char, MPMC_SHM_NAME_MAX + 1> name{};
+    (void)std::snprintf(name.data(), name.size(), "mpmc-large-%ld-%" PRIx64,
                         static_cast<long>(::getpid()), state.stream_id);
 
-    (void)std::fprintf(stderr, "06_large_object: channel=%s\n", name);
+    (void)std::fprintf(stderr, "06_large_object: channel=%s\n", name.data());
     mpmc::shm::channel channel = mpmc::shm::channel::connect(
-        name, {slots, slot_size, mpmc::shm::peers::same_uid});
-    channel_name = name;
+        name.data(), {slots, slot_size, mpmc::shm::peers::same_uid});
+    channel_name = name.data();
     state.channel = &channel;
     std::thread consumer([&] { consume(state); });
     try {
@@ -627,10 +629,10 @@ int main(int argc, char **argv) {
                     : (state.kind == kKindRecords ? "records" : "document"),
                 state.total, state.chunk_count, state.chunk, slots,
                 state.stream_id);
-    const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
+    const mpmc::shm::status removed = mpmc::shm::channel::remove(name.data());
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
-      (void)std::fprintf(stderr, "warning: remove %s failed\n", name);
+      (void)std::fprintf(stderr, "warning: remove %s failed\n", name.data());
     }
     return 0;
   } catch (const std::exception &error) {

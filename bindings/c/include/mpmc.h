@@ -159,7 +159,7 @@ public:
   ~queue() { mpmc_destroy(q_); }
 
   queue(const queue &) = delete;
-  queue &operator=(const queue &) = delete;
+  auto operator=(const queue &) -> queue & = delete;
 
   queue(queue &&other) noexcept
       : q_(other.q_), capacity_(other.capacity_), mask_(other.mask_),
@@ -170,7 +170,7 @@ public:
     other.limit_ = 0;
   }
 
-  queue &operator=(queue &&other) noexcept {
+  auto operator=(queue &&other) noexcept -> queue & {
     if (this != &other) {
       mpmc_destroy(q_);
       q_ = other.q_;
@@ -185,7 +185,7 @@ public:
     return *this;
   }
 
-  bool push(std::uint64_t value) noexcept {
+  auto push(std::uint64_t value) noexcept -> bool {
     if (q_ == nullptr) {
       return false;
     }
@@ -198,7 +198,7 @@ public:
 #endif
   }
 
-  bool pop(std::uint64_t &value) noexcept {
+  auto pop(std::uint64_t &value) noexcept -> bool {
     if (q_ == nullptr) {
       return false;
     }

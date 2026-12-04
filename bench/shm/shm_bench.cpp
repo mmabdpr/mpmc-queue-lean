@@ -44,6 +44,7 @@
 #include "bench_common.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -55,10 +56,14 @@
 #include <cstring>
 #include <ctime>
 #include <exception>
+// NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL and kill are POSIX symbols that the include model maps from <signal.h>
 #include <signal.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
 #include <stdlib.h>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
 #include <sys/types.h>
@@ -149,11 +154,12 @@ struct latency_evidence {
 
 enum class latency_evidence_status : std::uint8_t { ok, missing, invalid };
 
-latency_evidence_status read_latency_evidence(const std::string &path,
-                                              const latency_shape &expected,
-                                              latency_evidence *out);
-bool write_latency_evidence(const std::string &path, const latency_shape &shape,
-                            double seconds, const std::vector<double> &samples);
+auto read_latency_evidence(const std::string &path,
+                           const latency_shape &expected,
+                           latency_evidence *out) -> latency_evidence_status;
+auto write_latency_evidence(const std::string &path, const latency_shape &shape,
+                            double seconds,
+                            const std::vector<double> &samples) -> bool;
 
 /* ------------------------------------------------------------------ */
 
@@ -176,11 +182,11 @@ __attribute__((format(printf, 1, 2))) void die(const char *format, ...) {
 /* Result-file grammar: a literal prefix, one nonempty numeric field, and only
  * a line terminator after it.  Parse with the strto* family so range errors
  * are reported instead of silently wrapped. */
-bool at_line_end(const char *cursor) {
+auto at_line_end(const char *cursor) -> bool {
   return *cursor == '\0' || *cursor == '\n' || *cursor == '\r';
 }
 
-bool parse_line_int(const char *line, const char *prefix, int *out) {
+auto parse_line_int(const char *line, const char *prefix, int *out) -> bool {
   const std::size_t length = std::strlen(prefix);
   if (std::strncmp(line, prefix, length) != 0) {
     return false;
@@ -196,7 +202,7 @@ bool parse_line_int(const char *line, const char *prefix, int *out) {
   return true;
 }
 
-bool parse_line_u64(const char *line, const char *prefix, u64 *out) {
+auto parse_line_u64(const char *line, const char *prefix, u64 *out) -> bool {
   const std::size_t length = std::strlen(prefix);
   if (std::strncmp(line, prefix, length) != 0) {
     return false;
@@ -211,7 +217,8 @@ bool parse_line_u64(const char *line, const char *prefix, u64 *out) {
   return true;
 }
 
-bool parse_line_double(const char *line, const char *prefix, double *out) {
+auto parse_line_double(const char *line, const char *prefix,
+                       double *out) -> bool {
   const std::size_t length = std::strlen(prefix);
   if (std::strncmp(line, prefix, length) != 0) {
     return false;
@@ -233,7 +240,7 @@ class artifact_writer {
 public:
   explicit artifact_writer(FILE *file) : file_(file) {}
   artifact_writer(const artifact_writer &) = delete;
-  artifact_writer &operator=(const artifact_writer &) = delete;
+  auto operator=(const artifact_writer &) -> artifact_writer & = delete;
   ~artifact_writer() = default;
 
   // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
@@ -247,7 +254,7 @@ public:
   }
 
   /* Flushes and closes the stream; false if any write or the close failed. */
-  bool finish() {
+  auto finish() -> bool {
     if (std::ferror(file_) != 0) {
       ok_ = false;
     }
@@ -264,15 +271,17 @@ private:
 };
 
 /* Writes one complete binary record and folds the result into `ok`. */
-bool write_binary(FILE *file, const void *data, std::size_t size, bool ok) {
+auto write_binary(FILE *file, const void *data, std::size_t size,
+                  bool ok) -> bool {
   if (!ok || size == 0) {
     return ok;
   }
   return std::fwrite(data, 1, size, file) == size;
 }
 
-std::string base36(std::uint64_t value) {
-  static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+auto base36(std::uint64_t value) -> std::string {
+  static constexpr std::string_view digits =
+      "0123456789abcdefghijklmnopqrstuvwxyz";
   if (value == 0) {
     return "0";
   }
@@ -285,7 +294,7 @@ std::string base36(std::uint64_t value) {
   return text;
 }
 
-u64 derived_slots(const options &opts) {
+auto derived_slots(const options &opts) -> u64 {
   if (opts.mode == "latency") {
     u64 target = 0;
     if (!mpmc_bench::checked_add_u64(opts.batch, 8, &target)) {
@@ -299,11 +308,11 @@ u64 derived_slots(const options &opts) {
   return 4096;
 }
 
-u64 derived_slot_size(const options &opts) {
+auto derived_slot_size(const options &opts) -> u64 {
   return std::max<u64>(64, opts.payload);
 }
 
-u64 derived_messages(const options &opts) {
+auto derived_messages(const options &opts) -> u64 {
   /* Total work is held roughly constant across producer counts. */
   u64 total = 0;
   if (opts.payload <= 64) {
@@ -325,7 +334,7 @@ struct throughput_geometry {
   u64 bytes;
 };
 
-bool throughput_work(const options &opts, throughput_geometry *work) {
+auto throughput_work(const options &opts, throughput_geometry *work) -> bool {
   u64 total = 0;
   if (!mpmc_bench::checked_mul_u64(opts.producers, opts.messages_per_producer,
                                    &total)) {
@@ -349,7 +358,7 @@ struct latency_geometry {
   u64 bytes;
 };
 
-bool latency_work(const options &opts, latency_geometry *work) {
+auto latency_work(const options &opts, latency_geometry *work) -> bool {
   u64 batches_total = 0;
   if (!mpmc_bench::checked_add_u64(opts.warmup_batches, opts.batches,
                                    &batches_total)) {
@@ -372,7 +381,8 @@ bool latency_work(const options &opts, latency_geometry *work) {
 /* Verification bitmap size for the producer identity space.  The padded bit
  * count and its byte rounding are both checked; `total_bits` is the exact
  * producer product even when no bitmap is allocated for a control-plane run. */
-bool bitmap_work(const options &opts, u64 *total_bits, std::size_t *bytes) {
+auto bitmap_work(const options &opts, u64 *total_bits,
+                 std::size_t *bytes) -> bool {
   const u64 per_producer =
       opts.per_producer != 0 ? opts.per_producer : opts.messages_per_producer;
   u64 bits = 0;
@@ -387,7 +397,7 @@ bool bitmap_work(const options &opts, u64 *total_bits, std::size_t *bytes) {
   return mpmc_bench::bitmap_bytes_for(bits, bytes);
 }
 
-bool ensure_dir(const std::string &path) {
+auto ensure_dir(const std::string &path) -> bool {
   if (path.empty()) {
     return false;
   }
@@ -402,8 +412,8 @@ struct channel_geometry {
   u64 slot_size;
 };
 
-mpmc_shm *connect_channel(const std::string &name,
-                          const channel_geometry &geometry) {
+auto connect_channel(const std::string &name,
+                     const channel_geometry &geometry) -> mpmc_shm * {
   mpmc_shm_config config;
   std::memset(&config, 0, sizeof(config));
   config.size = static_cast<std::uint32_t>(sizeof(config));
@@ -427,9 +437,9 @@ void remove_channel(const std::string &name) {
 
 /* Send one message through the configured API.  Returns false on a fatal
  * status; NO_BUFFER is retried with a pause/yield loop. */
-bool send_one(mpmc_shm *channel, const options &opts,
+auto send_one(mpmc_shm *channel, const options &opts,
               const mpmc_bench::message_identity &identity,
-              std::vector<std::uint8_t> *scratch) {
+              std::vector<std::uint8_t> *scratch) -> bool {
   const u64 len = opts.payload;
   u64 spins = 0;
   if (opts.api == "send") {
@@ -502,8 +512,9 @@ bool send_one(mpmc_shm *channel, const options &opts,
  * what to do with the message; release is handled here. */
 enum class recv_result : std::uint8_t { ok, timeout, error };
 
-recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
-                     std::uint32_t *producer, u64 *sequence, u64 timeout_ns) {
+auto recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
+              std::uint32_t *producer, u64 *sequence,
+              u64 timeout_ns) -> recv_result {
   (void)opts;
   const u64 deadline = mpmc_bench::now_nanos() + timeout_ns;
   u64 spins = 0;
@@ -556,7 +567,7 @@ recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
 /* ------------------------------------------------------------------ */
 /* Worker roles.                                                       */
 
-std::string placement_text(const options &opts, int core) {
+auto placement_text(const options &opts, int core) -> std::string {
   return mpmc_bench::apply_placement(opts.pin, core) +
          " core=" + std::to_string(core);
 }
@@ -564,11 +575,12 @@ std::string placement_text(const options &opts, int core) {
 /* Compute `core_base + offset` without signed overflow.  The caller must
  * report a placement error rather than silently pinning another core.  A null
  * `core` checks the range without computing a destination. */
-bool placement_core(const options &opts, std::uint64_t offset, int *core) {
+auto placement_core(const options &opts, std::uint64_t offset,
+                    int *core) -> bool {
   if (opts.core_base < 0) {
     return false;
   }
-  const std::uint64_t base = static_cast<std::uint64_t>(opts.core_base);
+  const auto base = static_cast<std::uint64_t>(opts.core_base);
   if (offset > static_cast<std::uint64_t>(INT_MAX) - base) {
     return false;
   }
@@ -578,14 +590,14 @@ bool placement_core(const options &opts, std::uint64_t offset, int *core) {
   return true;
 }
 
-int report_placement_error(const options &opts, std::uint64_t offset) {
+auto report_placement_error(const options &opts, std::uint64_t offset) -> int {
   (void)std::fprintf(stderr, "shm_bench: core placement %d + %llu exceeds %d\n",
                      opts.core_base, static_cast<unsigned long long>(offset),
                      INT_MAX);
   return 9;
 }
 
-int worker_producer(const options &opts) {
+auto worker_producer(const options &opts) -> int {
   int core = 0;
   if (!placement_core(opts, opts.index, &core)) {
     return report_placement_error(opts, opts.index);
@@ -629,7 +641,7 @@ struct consumer_file_header {
   double end_time;
 };
 
-int worker_consumer(const options &opts) {
+auto worker_consumer(const options &opts) -> int {
   int core = 0;
   if (!placement_core(opts, opts.index, &core)) {
     return report_placement_error(opts, opts.index);
@@ -683,7 +695,7 @@ int worker_consumer(const options &opts) {
       } else {
         const u64 bit =
             static_cast<u64>(producer) * opts.per_producer + sequence;
-        const std::uint8_t mask = static_cast<std::uint8_t>(1U << (bit & 7U));
+        const auto mask = static_cast<std::uint8_t>(1U << (bit & 7U));
         if ((bitmap[bit >> 3U] & mask) != 0) {
           ++duplicates;
         } else {
@@ -734,7 +746,7 @@ int worker_consumer(const options &opts) {
 }
 
 /* Batched ping-pong.  Two channels: request and acknowledgement. */
-int worker_ping(const options &opts) {
+auto worker_ping(const options &opts) -> int {
   latency_geometry work{};
   if (!latency_work(opts, &work)) {
     (void)std::fprintf(stderr, "shm_bench: latency work overflows\n");
@@ -802,10 +814,9 @@ int worker_ping(const options &opts) {
           opts.payload == 0 ||
           (producer == 1 && received_sequence == base_sequence + i);
       if (result != recv_result::ok || !header_ok) {
-        const unsigned long long expected =
+        const auto expected =
             static_cast<unsigned long long>(base_sequence + i);
-        const unsigned long long got =
-            static_cast<unsigned long long>(received_sequence);
+        const auto got = static_cast<unsigned long long>(received_sequence);
         (void)std::fprintf(stderr,
                            "shm_bench: ack mismatch at %llu (got %llu)\n",
                            expected, got);
@@ -835,7 +846,7 @@ int worker_ping(const options &opts) {
   return failed ? 7 : 0;
 }
 
-int worker_pong(const options &opts) {
+auto worker_pong(const options &opts) -> int {
   latency_geometry work{};
   if (!latency_work(opts, &work)) {
     (void)std::fprintf(stderr, "shm_bench: latency work overflows\n");
@@ -902,26 +913,26 @@ int worker_pong(const options &opts) {
 /* ------------------------------------------------------------------ */
 /* Process spawning.                                                   */
 
-std::string self_path() {
-  char buffer[4096];
+auto self_path() -> std::string {
+  std::array<char, 4096> buffer{};
 #if defined(__APPLE__)
-  std::uint32_t size = sizeof(buffer);
-  if (_NSGetExecutablePath(buffer, &size) == 0) {
+  std::uint32_t size = buffer.size();
+  if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <limits.h> to PATH_MAX
-    char resolved[PATH_MAX];
+    std::array<char, PATH_MAX> resolved{};
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to realpath
-    if (realpath(buffer, resolved) != nullptr) {
-      return std::string(resolved);
+    if (realpath(buffer.data(), resolved.data()) != nullptr) {
+      return {resolved.data()};
     }
-    return std::string(buffer);
+    return {buffer.data()};
   }
-  return std::string();
+  return {};
 #elif defined(__linux__)
   const ssize_t length =
-      ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+      ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
   if (length > 0) {
     buffer[length] = '\0';
-    return std::string(buffer);
+    return std::string(buffer.data());
   }
   return std::string();
 #else
@@ -940,11 +951,11 @@ void set_cloexec(int fd) {
   }
 }
 
-child_handle spawn_worker(const std::string &self,
-                          const std::vector<std::string> &worker_args) {
-  int ready_pipe[2] = {-1, -1};
-  int start_pipe[2] = {-1, -1};
-  if (pipe(ready_pipe) != 0 || pipe(start_pipe) != 0) {
+auto spawn_worker(const std::string &self,
+                  const std::vector<std::string> &worker_args) -> child_handle {
+  std::array<int, 2> ready_pipe = {-1, -1};
+  std::array<int, 2> start_pipe = {-1, -1};
+  if (pipe(ready_pipe.data()) != 0 || pipe(start_pipe.data()) != 0) {
     die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
   }
   set_cloexec(ready_pipe[0]);
@@ -1002,7 +1013,8 @@ child_handle spawn_worker(const std::string &self,
   return handle;
 }
 
-bool read_byte_with_timeout(int fd, std::uint8_t *byte, int timeout_ms) {
+auto read_byte_with_timeout(int fd, std::uint8_t *byte,
+                            int timeout_ms) -> bool {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
   struct pollfd poller;
   poller.fd = fd;
@@ -1045,8 +1057,8 @@ struct wait_outcome {
   int first_bad = 0;
 };
 
-wait_outcome wait_children(std::vector<child_handle> *children,
-                           int timeout_ms) {
+auto wait_children(std::vector<child_handle> *children,
+                   int timeout_ms) -> wait_outcome {
   wait_outcome outcome;
   std::vector<bool> reaped(children->size(), false);
   std::size_t remaining = children->size();
@@ -1102,7 +1114,7 @@ wait_outcome wait_children(std::vector<child_handle> *children,
 /* ------------------------------------------------------------------ */
 /* Statistics.                                                         */
 
-double median(std::vector<double> values) {
+auto median(std::vector<double> values) -> double {
   if (values.empty()) {
     return 0.0;
   }
@@ -1126,7 +1138,7 @@ struct bitmap_aggregate {
   std::string error;
 };
 
-bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
+auto read_bitmaps(const options &opts, std::uint32_t rep) -> bitmap_aggregate {
   bitmap_aggregate aggregate;
   aggregate.ok = true;
   std::size_t bitmap_bytes = 0;
@@ -1140,10 +1152,10 @@ bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   std::vector<u64> totals(opts.producers, 0);
 
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
-    char path[1024];
-    (void)std::snprintf(path, sizeof(path), "%s/rep%u.c%u.bin",
+    std::array<char, 1024> path{};
+    (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, c);
-    FILE *file = std::fopen(path, "rb");
+    FILE *file = std::fopen(path.data(), "rb");
     if (file == nullptr) {
       aggregate.ok = false;
       aggregate.error = "missing consumer bitmap";
@@ -1226,9 +1238,9 @@ bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   return aggregate;
 }
 
-run_result run_throughput_once(const std::string &self, const options &opts,
-                               std::uint32_t rep, bool warmup,
-                               u64 run_name_tag) {
+auto run_throughput_once(const std::string &self, const options &opts,
+                         std::uint32_t rep, bool warmup,
+                         u64 run_name_tag) -> run_result {
   run_result result;
   result.warmup = warmup;
   throughput_geometry work{};
@@ -1263,8 +1275,8 @@ run_result run_throughput_once(const std::string &self, const options &opts,
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
     const u64 quota = total_quota / opts.consumers +
                       (c < total_quota % opts.consumers ? 1 : 0);
-    char bitmap[1024];
-    (void)std::snprintf(bitmap, sizeof(bitmap), "%s/rep%u.c%u.bin",
+    std::array<char, 1024> bitmap{};
+    (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, c);
     std::vector<std::string> args;
     args.emplace_back("--role=consumer");
@@ -1275,7 +1287,7 @@ run_result run_throughput_once(const std::string &self, const options &opts,
     args.push_back("--per-producer=" +
                    std::to_string(opts.messages_per_producer));
     args.push_back("--producers=" + std::to_string(opts.producers));
-    args.push_back("--bitmap=" + std::string(bitmap));
+    args.push_back("--bitmap=" + std::string(bitmap.data()));
     args.push_back("--slots=" + std::to_string(opts.slots));
     args.push_back("--slot-size=" + std::to_string(opts.slot_size));
     args.push_back("--api=" + opts.api);
@@ -1341,9 +1353,9 @@ run_result run_throughput_once(const std::string &self, const options &opts,
  * exactly once, and `batch`, `batches`, and `warmup_batches` must equal the
  * values this run requested; a duplicate, unknown, truncated, or mismatched
  * record is invalid evidence rather than a last-one-wins field. */
-latency_evidence_status read_latency_evidence(const std::string &path,
-                                              const latency_shape &expected,
-                                              latency_evidence *out) {
+auto read_latency_evidence(const std::string &path,
+                           const latency_shape &expected,
+                           latency_evidence *out) -> latency_evidence_status {
   FILE *file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
     return latency_evidence_status::missing;
@@ -1356,10 +1368,10 @@ latency_evidence_status read_latency_evidence(const std::string &path,
   bool have_warmup_batches = false;
   bool malformed = false;
   latency_evidence evidence;
-  char line[512];
-  while (std::fgets(line, sizeof(line), file) != nullptr) {
+  std::array<char, 512> line{};
+  while (std::fgets(line.data(), line.size(), file) != nullptr) {
     int parsed_ok = 0;
-    if (parse_line_int(line, "ok ", &parsed_ok)) {
+    if (parse_line_int(line.data(), "ok ", &parsed_ok)) {
       if (have_ok) {
         malformed = true;
         break;
@@ -1368,7 +1380,7 @@ latency_evidence_status read_latency_evidence(const std::string &path,
       have_ok = true;
       continue;
     }
-    if (parse_line_double(line, "seconds ", &evidence.seconds)) {
+    if (parse_line_double(line.data(), "seconds ", &evidence.seconds)) {
       if (have_seconds) {
         malformed = true;
         break;
@@ -1377,7 +1389,7 @@ latency_evidence_status read_latency_evidence(const std::string &path,
       continue;
     }
     u64 parsed = 0;
-    if (parse_line_u64(line, "batch ", &parsed)) {
+    if (parse_line_u64(line.data(), "batch ", &parsed)) {
       if (have_batch) {
         malformed = true;
         break;
@@ -1386,7 +1398,7 @@ latency_evidence_status read_latency_evidence(const std::string &path,
       have_batch = true;
       continue;
     }
-    if (parse_line_u64(line, "batches ", &parsed)) {
+    if (parse_line_u64(line.data(), "batches ", &parsed)) {
       if (have_batches) {
         malformed = true;
         break;
@@ -1395,7 +1407,7 @@ latency_evidence_status read_latency_evidence(const std::string &path,
       have_batches = true;
       continue;
     }
-    if (parse_line_u64(line, "warmup_batches ", &parsed)) {
+    if (parse_line_u64(line.data(), "warmup_batches ", &parsed)) {
       if (have_warmup_batches) {
         malformed = true;
         break;
@@ -1405,7 +1417,7 @@ latency_evidence_status read_latency_evidence(const std::string &path,
       continue;
     }
     double sample = 0.0;
-    if (parse_line_double(line, "sample ", &sample)) {
+    if (parse_line_double(line.data(), "sample ", &sample)) {
       evidence.samples.push_back(sample);
       continue;
     }
@@ -1444,9 +1456,9 @@ latency_evidence_status read_latency_evidence(const std::string &path,
 
 /* Write the same record the parser above requires.  A failed open, write, or
  * close returns false so a worker cannot exit zero without evidence. */
-bool write_latency_evidence(const std::string &path, const latency_shape &shape,
+auto write_latency_evidence(const std::string &path, const latency_shape &shape,
                             double seconds,
-                            const std::vector<double> &samples) {
+                            const std::vector<double> &samples) -> bool {
   FILE *file = std::fopen(path.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "shm_bench: cannot write result %s: %s\n",
@@ -1474,7 +1486,7 @@ bool write_latency_evidence(const std::string &path, const latency_shape &shape,
 
 /* Offline cases for the latency evidence contract and the shared count
  * parser.  The target runs without a broker or a real benchmark. */
-int run_latency_selftest() {
+auto run_latency_selftest() -> int {
   /* The selftest runs before any worker or thread starts; Bazel fixes
    * TEST_TMPDIR for the whole test process. */
   // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread or fork
@@ -1540,13 +1552,13 @@ int run_latency_selftest() {
     const char *name;
     const char *line;
   };
-  const duplicate_case duplicates[] = {
+  const std::array<duplicate_case, 5> duplicates = {{
       {"duplicate ok", "ok 1"},
       {"duplicate seconds", "seconds 0.002"},
       {"duplicate batch", "batch 2"},
       {"duplicate batches", "batches 2"},
       {"duplicate warmup_batches", "warmup_batches 1"},
-  };
+  }};
   for (const duplicate_case &duplicate : duplicates) {
     const std::string file_path = path(duplicate.name);
     expect(write_text(file_path, valid + duplicate.line + "\n"),
@@ -1657,8 +1669,9 @@ int run_latency_selftest() {
   return 1;
 }
 
-run_result run_latency_once(const std::string &self, const options &opts,
-                            std::uint32_t rep, bool warmup, u64 run_name_tag) {
+auto run_latency_once(const std::string &self, const options &opts,
+                      std::uint32_t rep, bool warmup,
+                      u64 run_name_tag) -> run_result {
   run_result result;
   result.warmup = warmup;
   latency_geometry work{};
@@ -1675,10 +1688,10 @@ run_result run_latency_once(const std::string &self, const options &opts,
   remove_channel(request_name);
   remove_channel(ack_name);
 
-  char result_path[1024];
-  (void)std::snprintf(result_path, sizeof(result_path), "%s/rep%u.ping.txt",
-                      opts.work_dir.c_str(), rep);
-  (void)std::remove(result_path);
+  std::array<char, 1024> result_path{};
+  (void)std::snprintf(result_path.data(), result_path.size(),
+                      "%s/rep%u.ping.txt", opts.work_dir.c_str(), rep);
+  (void)std::remove(result_path.data());
 
   /* The pong worker adds its own slot offset to the base.  Validate that the
    * effective core exists here so an invalid placement fails before any
@@ -1704,7 +1717,7 @@ run_result run_latency_once(const std::string &self, const options &opts,
                       std::to_string(opts.warmup_batches));
   ping_args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
   ping_args.push_back("--core-base=" + std::to_string(opts.core_base));
-  ping_args.push_back("--result=" + std::string(result_path));
+  ping_args.push_back("--result=" + std::string(result_path.data()));
 
   std::vector<std::string> pong_args;
   pong_args.emplace_back("--role=pong");
@@ -1759,7 +1772,7 @@ run_result run_latency_once(const std::string &self, const options &opts,
     latency_evidence evidence;
     const latency_shape expected{opts.batch, opts.batches, opts.warmup_batches};
     const latency_evidence_status status =
-        read_latency_evidence(result_path, expected, &evidence);
+        read_latency_evidence(result_path.data(), expected, &evidence);
     if (status == latency_evidence_status::missing) {
       result.error = "missing latency result";
     } else if (status == latency_evidence_status::invalid) {
@@ -1787,8 +1800,8 @@ run_result run_latency_once(const std::string &self, const options &opts,
 /* ------------------------------------------------------------------ */
 /* JSON summary.                                                       */
 
-bool write_json(const options &opts, const std::vector<run_result> &runs,
-                double quantum_ns) {
+auto write_json(const options &opts, const std::vector<run_result> &runs,
+                double quantum_ns) -> bool {
   if (opts.json.empty()) {
     return true;
   }
@@ -1878,15 +1891,15 @@ bool write_json(const options &opts, const std::vector<run_result> &runs,
   writer.write("  \"runs\": [\n");
   for (std::size_t i = 0; i < runs.size(); ++i) {
     const run_result &run = runs[i];
-    writer.write("    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s", i,
+    writer.write(R"(    {"rep": %zu, "warmup": %s, "ok": %s)", i,
                  run.warmup ? "true" : "false", run.ok ? "true" : "false");
-    writer.write(", \"seconds\": %.9g, \"messages\": %llu", run.seconds,
+    writer.write(R"(, "seconds": %.9g, "messages": %llu)", run.seconds,
                  static_cast<unsigned long long>(run.messages));
     if (opts.mode == "throughput") {
       const double rate = run.seconds > 0.0
                               ? static_cast<double>(run.messages) / run.seconds
                               : 0.0;
-      writer.write(", \"msg_per_s\": %.9g, \"gib_per_s\": %.9g", rate,
+      writer.write(R"(, "msg_per_s": %.9g, "gib_per_s": %.9g)", rate,
                    rate * static_cast<double>(credited_payload) / 1073741824.0);
     } else {
       writer.write(", \"half_rtt_ns\": %.9g, \"sample_median_ns\": %.9g"
@@ -1895,7 +1908,7 @@ bool write_json(const options &opts, const std::vector<run_result> &runs,
                    run.sample_max_ns);
     }
     if (!run.error.empty()) {
-      writer.write(", \"error\": \"%s\"",
+      writer.write(R"(, "error": "%s")",
                    mpmc_bench::json_escape(run.error).c_str());
     }
     writer.write("}%s\n", i + 1 == runs.size() ? "" : ",");
@@ -1954,12 +1967,13 @@ bool write_json(const options &opts, const std::vector<run_result> &runs,
 /* ------------------------------------------------------------------ */
 /* Argument parsing.                                                   */
 
-options default_options() {
+auto default_options() -> options {
   options opts;
   return opts;
 }
 
-bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
+auto parse_arguments(int argc, char **argv, options *opts,
+                     bool *orchestrator) -> bool {
   *orchestrator = true;
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
@@ -2077,7 +2091,7 @@ bool parse_arguments(int argc, char **argv, options *opts, bool *orchestrator) {
   return true;
 }
 
-int run_orchestrator(const options &input_opts) {
+auto run_orchestrator(const options &input_opts) -> int {
   options opts = input_opts;
   const std::string self = self_path();
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <unistd.h> to X_OK
@@ -2248,7 +2262,7 @@ int run_orchestrator(const options &input_opts) {
   return failures == 0 && json_ok ? 0 : 1;
 }
 
-int run_worker(const options &input_opts) {
+auto run_worker(const options &input_opts) -> int {
   options opts = input_opts;
   if (opts.slots == 0) {
     opts.slots = derived_slots(opts);
@@ -2277,7 +2291,7 @@ int run_worker(const options &input_opts) {
 
 } /* namespace */
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--selftest-latency") == 0) {
       return run_latency_selftest();

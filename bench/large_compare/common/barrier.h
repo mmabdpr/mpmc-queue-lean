@@ -27,6 +27,7 @@
 
 #include "common/stats.h"
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -53,7 +54,7 @@ struct barrier_layout {
   std::uint64_t ready_mask;
   std::uint64_t go;
   std::uint64_t abort;
-  std::uint8_t reserved[24];
+  std::array<std::uint8_t, 24> reserved{};
 };
 
 static_assert(offsetof(barrier_layout, magic) == 0, "barrier magic offset");
@@ -65,7 +66,7 @@ static_assert(offsetof(barrier_layout, go) == 24, "barrier go offset");
 static_assert(offsetof(barrier_layout, abort) == 32, "barrier abort offset");
 static_assert(sizeof(barrier_layout) == 64, "barrier layout size");
 
-inline std::uint64_t barrier_full_mask(std::uint32_t count) {
+inline auto barrier_full_mask(std::uint32_t count) -> std::uint64_t {
   return count >= 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
 }
 
@@ -80,11 +81,11 @@ public:
   ~external_barrier() { close(); }
 
   external_barrier(const external_barrier &) = delete;
-  external_barrier &operator=(const external_barrier &) = delete;
+  auto operator=(const external_barrier &) -> external_barrier & = delete;
 
   external_barrier(external_barrier &&other) noexcept { move_from(other); }
 
-  external_barrier &operator=(external_barrier &&other) noexcept {
+  auto operator=(external_barrier &&other) noexcept -> external_barrier & {
     if (this != &other) {
       close();
       move_from(other);
@@ -92,8 +93,8 @@ public:
     return *this;
   }
 
-  bool open(const std::string &path, std::uint32_t count, std::string &error,
-            bool allow_terminal = false) {
+  auto open(const std::string &path, std::uint32_t count, std::string &error,
+            bool allow_terminal = false) -> bool {
     if (count == 0 || count > kBarrierMaxStreams) {
       error = "invalid external barrier stream count";
       return false;
@@ -165,10 +166,10 @@ public:
     }
   }
 
-  bool valid() const { return header_ != nullptr; }
-  std::uint32_t count() const { return count_; }
+  [[nodiscard]] auto valid() const -> bool { return header_ != nullptr; }
+  [[nodiscard]] auto count() const -> std::uint32_t { return count_; }
 
-  bool mark_ready(std::uint32_t index, std::string &error) {
+  auto mark_ready(std::uint32_t index, std::string &error) -> bool {
     if (!valid()) {
       error = "external barrier is not open";
       return false;
@@ -193,17 +194,17 @@ public:
     return true;
   }
 
-  std::uint64_t ready_mask() const {
+  [[nodiscard]] auto ready_mask() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->ready_mask, __ATOMIC_ACQUIRE)
                    : 0;
   }
 
-  bool go() const {
+  [[nodiscard]] auto go() const -> bool {
     return valid() &&
            __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1);
   }
 
-  bool release_go() {
+  auto release_go() -> bool {
     if (!valid()) {
       return false;
     }
@@ -218,15 +219,15 @@ public:
                                        __ATOMIC_RELAXED);
   }
 
-  std::uint64_t go_value() const {
+  [[nodiscard]] auto go_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) : 0;
   }
 
-  std::uint64_t abort_value() const {
+  [[nodiscard]] auto abort_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) : 0;
   }
 
-  bool aborted() const {
+  [[nodiscard]] auto aborted() const -> bool {
     return valid() &&
            (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(2) ||
             __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) != 0);
@@ -250,7 +251,8 @@ public:
    * the plain wait.
    */
   template <typename Poll>
-  bool wait_go(std::uint64_t deadline_ns, std::string &error, Poll &&poll) {
+  auto wait_go(std::uint64_t deadline_ns, std::string &error,
+               Poll &&poll) -> bool {
     if (!valid()) {
       error = "external barrier is not open";
       return false;
@@ -278,7 +280,7 @@ public:
     }
   }
 
-  bool wait_go(std::uint64_t deadline_ns, std::string &error) {
+  auto wait_go(std::uint64_t deadline_ns, std::string &error) -> bool {
     return wait_go(deadline_ns, error, [](std::string &) { return true; });
   }
 
@@ -314,7 +316,7 @@ public:
   }
 
   barrier_abort_guard(const barrier_abort_guard &) = delete;
-  barrier_abort_guard &operator=(const barrier_abort_guard &) = delete;
+  auto operator=(const barrier_abort_guard &) -> barrier_abort_guard & = delete;
 
   void release() { released_ = true; }
 
@@ -334,10 +336,10 @@ public:
   ~barrier_admin() { close(); }
 
   barrier_admin(const barrier_admin &) = delete;
-  barrier_admin &operator=(const barrier_admin &) = delete;
+  auto operator=(const barrier_admin &) -> barrier_admin & = delete;
 
-  bool create(const std::string &path, std::uint32_t count,
-              std::string &error) {
+  auto create(const std::string &path, std::uint32_t count,
+              std::string &error) -> bool {
     if (count == 0 || count > kBarrierMaxStreams) {
       error = "invalid external barrier stream count";
       return false;
@@ -393,10 +395,10 @@ public:
     }
   }
 
-  bool valid() const { return header_ != nullptr; }
-  std::uint32_t count() const { return count_; }
+  [[nodiscard]] auto valid() const -> bool { return header_ != nullptr; }
+  [[nodiscard]] auto count() const -> std::uint32_t { return count_; }
 
-  bool wait_ready(std::uint64_t deadline_ns, std::string &error) const {
+  auto wait_ready(std::uint64_t deadline_ns, std::string &error) const -> bool {
     if (!valid()) {
       error = "external barrier is not open";
       return false;
@@ -419,12 +421,12 @@ public:
     }
   }
 
-  std::uint64_t ready_mask() const {
+  [[nodiscard]] auto ready_mask() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->ready_mask, __ATOMIC_ACQUIRE)
                    : 0;
   }
 
-  bool release_go() {
+  auto release_go() -> bool {
     if (!valid()) {
       return false;
     }
@@ -439,11 +441,11 @@ public:
                                        __ATOMIC_RELAXED);
   }
 
-  std::uint64_t go_value() const {
+  [[nodiscard]] auto go_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) : 0;
   }
 
-  std::uint64_t abort_value() const {
+  [[nodiscard]] auto abort_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) : 0;
   }
 

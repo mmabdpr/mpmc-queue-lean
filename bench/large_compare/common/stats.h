@@ -8,6 +8,7 @@
 #ifndef LARGE_COMPARE_COMMON_STATS_H
 #define LARGE_COMPARE_COMMON_STATS_H
 
+#include <array>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -34,7 +35,7 @@
 
 namespace large_compare {
 
-inline std::uint64_t now_ns() {
+inline auto now_ns() -> std::uint64_t {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
@@ -47,16 +48,16 @@ inline std::uint64_t now_ns() {
  * fills a caller-owned buffer instead; the GNU and XSI variants have
  * different signatures, so both are handled explicitly.
  */
-inline std::string error_text(int error) {
-  char buffer[256];
+inline auto error_text(int error) -> std::string {
+  std::array<char, 256> buffer{};
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
-  const char *text = strerror_r(error, buffer, sizeof(buffer));
+  const char *text = strerror_r(error, buffer.data(), buffer.size());
   return std::string(text);
 #else
-  if (strerror_r(error, buffer, sizeof(buffer)) != 0) {
-    (void)std::snprintf(buffer, sizeof(buffer), "error %d", error);
+  if (strerror_r(error, buffer.data(), buffer.size()) != 0) {
+    (void)std::snprintf(buffer.data(), buffer.size(), "error %d", error);
   }
-  return std::string(buffer);
+  return {buffer.data()};
 #endif
 }
 
@@ -76,12 +77,12 @@ struct usage {
   bool valid = false;
 };
 
-inline std::uint64_t timeval_ns(const struct timeval &value) {
+inline auto timeval_ns(const struct timeval &value) -> std::uint64_t {
   return static_cast<std::uint64_t>(value.tv_sec) * UINT64_C(1000000000) +
          static_cast<std::uint64_t>(value.tv_usec) * 1000;
 }
 
-inline usage self_usage() {
+inline auto self_usage() -> usage {
   usage out;
   struct rusage info;
   if (getrusage(RUSAGE_SELF, &info) != 0) {
@@ -99,9 +100,10 @@ inline usage self_usage() {
 
 #if defined(__linux__)
 inline bool read_linux_pid_usage(pid_t pid, usage &out) {
-  char path[64];
-  std::snprintf(path, sizeof(path), "/proc/%ld/stat", static_cast<long>(pid));
-  std::ifstream stat(path);
+  std::array<char, 64> path{};
+  std::snprintf(path.data(), path.size(), "/proc/%ld/stat",
+                static_cast<long>(pid));
+  std::ifstream stat(path.data());
   if (!stat) {
     return false;
   }
@@ -130,10 +132,10 @@ inline bool read_linux_pid_usage(pid_t pid, usage &out) {
   }
   out.cpu_ns = (utime + stime) * UINT64_C(1000000000) /
                static_cast<std::uint64_t>(ticks);
-  char status_path[64];
-  std::snprintf(status_path, sizeof(status_path), "/proc/%ld/status",
+  std::array<char, 64> status_path{};
+  std::snprintf(status_path.data(), status_path.size(), "/proc/%ld/status",
                 static_cast<long>(pid));
-  std::ifstream status(status_path);
+  std::ifstream status(status_path.data());
   std::string key;
   while (status >> key) {
     if (key == "VmRSS:") {
@@ -151,7 +153,7 @@ inline bool read_linux_pid_usage(pid_t pid, usage &out) {
 #endif
 
 #if defined(__APPLE__)
-inline std::uint64_t mach_ticks_to_ns(std::uint64_t ticks) {
+inline auto mach_ticks_to_ns(std::uint64_t ticks) -> std::uint64_t {
   static mach_timebase_info_data_t info = {0, 0};
   if (info.denom == 0) {
     (void)mach_timebase_info(&info);
@@ -163,7 +165,7 @@ inline std::uint64_t mach_ticks_to_ns(std::uint64_t ticks) {
 }
 #endif
 
-inline usage pid_usage(pid_t pid) {
+inline auto pid_usage(pid_t pid) -> usage {
   usage out;
 #if defined(__linux__)
   (void)read_linux_pid_usage(pid, out);
@@ -215,13 +217,15 @@ struct histogram {
     maximum = 0;
   }
 
-  bool empty() const { return observed == 0; }
-  std::size_t count() const { return static_cast<std::size_t>(observed); }
-  std::size_t retained() const { return samples.size(); }
+  [[nodiscard]] auto empty() const -> bool { return observed == 0; }
+  [[nodiscard]] auto count() const -> std::size_t {
+    return static_cast<std::size_t>(observed);
+  }
+  [[nodiscard]] auto retained() const -> std::size_t { return samples.size(); }
 
-  std::uint64_t max() const { return maximum; }
+  [[nodiscard]] auto max() const -> std::uint64_t { return maximum; }
 
-  std::uint64_t percentile(double p) const {
+  [[nodiscard]] auto percentile(double p) const -> std::uint64_t {
     if (samples.empty()) {
       return 0;
     }
@@ -234,18 +238,18 @@ struct histogram {
     if (clamped > 1.0) {
       clamped = 1.0;
     }
-    const std::size_t index = static_cast<std::size_t>(
+    const auto index = static_cast<std::size_t>(
         clamped * static_cast<double>(sorted.size() - 1));
     return sorted[index];
   }
 
   /* p99 is only meaningful with at least 1,000 observations; otherwise max. */
-  std::uint64_t reported_p99() const {
+  [[nodiscard]] auto reported_p99() const -> std::uint64_t {
     return observed >= 1000 ? percentile(0.99) : max();
   }
 };
 
-inline std::string json_escape(const std::string &value) {
+inline auto json_escape(const std::string &value) -> std::string {
   std::string out;
   out.reserve(value.size() + 8);
   for (const char c : value) {
@@ -267,11 +271,11 @@ inline std::string json_escape(const std::string &value) {
       break;
     default:
       if (static_cast<unsigned char>(c) < 0x20) {
-        char buffer[8];
+        std::array<char, 8> buffer{};
         (void)std::snprintf(
-            buffer, sizeof(buffer), "\\u%04x",
+            buffer.data(), buffer.size(), "\\u%04x",
             static_cast<unsigned>(static_cast<unsigned char>(c)));
-        out += buffer;
+        out += buffer.data();
       } else {
         out += c;
       }
@@ -280,13 +284,13 @@ inline std::string json_escape(const std::string &value) {
   return out;
 }
 
-inline std::string format_double(double value, int precision = 6) {
-  char buffer[64];
-  (void)std::snprintf(buffer, sizeof(buffer), "%.*f", precision, value);
-  return std::string(buffer);
+inline auto format_double(double value, int precision = 6) -> std::string {
+  std::array<char, 64> buffer{};
+  (void)std::snprintf(buffer.data(), buffer.size(), "%.*f", precision, value);
+  return {buffer.data()};
 }
 
-inline std::uint64_t median_time_ns(std::vector<std::uint64_t> times) {
+inline auto median_time_ns(std::vector<std::uint64_t> times) -> std::uint64_t {
   if (times.empty()) {
     return 0;
   }
@@ -298,7 +302,8 @@ inline std::uint64_t median_time_ns(std::vector<std::uint64_t> times) {
   return (times[middle - 1] + times[middle]) / 2;
 }
 
-inline double gib_per_second(std::uint64_t bytes, std::uint64_t elapsed_ns) {
+inline auto gib_per_second(std::uint64_t bytes,
+                           std::uint64_t elapsed_ns) -> double {
   if (elapsed_ns == 0) {
     return 0.0;
   }
@@ -306,7 +311,7 @@ inline double gib_per_second(std::uint64_t bytes, std::uint64_t elapsed_ns) {
          (static_cast<double>(elapsed_ns) * 1e-9 * 1073741824.0);
 }
 
-inline std::uint64_t parse_u64_arg(const char *text, bool &ok) {
+inline auto parse_u64_arg(const char *text, bool &ok) -> std::uint64_t {
   ok = false;
   if (text == nullptr || text[0] == '\0') {
     return 0;
@@ -326,7 +331,7 @@ inline std::uint64_t parse_u64_arg(const char *text, bool &ok) {
  * strtoull would also accept octal, which is too easy to misread in a runner
  * argument, so the digits are checked explicitly here.
  */
-inline std::uint64_t parse_stream_id_arg(const char *text, bool &ok) {
+inline auto parse_stream_id_arg(const char *text, bool &ok) -> std::uint64_t {
   ok = false;
   if (text == nullptr || text[0] == '\0') {
     return 0;
@@ -365,7 +370,7 @@ inline std::uint64_t parse_stream_id_arg(const char *text, bool &ok) {
   return value;
 }
 
-inline std::uint64_t parse_size_arg(const char *text, bool &ok) {
+inline auto parse_size_arg(const char *text, bool &ok) -> std::uint64_t {
   ok = false;
   if (text == nullptr || text[0] < '0' || text[0] > '9') {
     return 0;

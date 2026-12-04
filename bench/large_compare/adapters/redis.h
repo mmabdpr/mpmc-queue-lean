@@ -20,6 +20,7 @@
 #include "adapters/socket_io.h"
 #include "transport.h"
 
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -40,8 +41,8 @@ struct reply_header {
  * 1 = header read, 0 = deadline, -1 = fatal. An error reply ('-') is fatal
  * and its text is returned in `error`.
  */
-inline int read_header(socket_reader &reader, std::uint64_t deadline_ns,
-                       reply_header &header, std::string &error) {
+inline auto read_header(socket_reader &reader, std::uint64_t deadline_ns,
+                        reply_header &header, std::string &error) -> int {
   std::string line;
   const int result = reader.read_line(line, {4096, deadline_ns}, error);
   if (result != 1) {
@@ -76,9 +77,10 @@ inline int read_header(socket_reader &reader, std::uint64_t deadline_ns,
 }
 
 /* 1 = body and CRLF read, 0 = deadline, -1 = fatal. */
-inline int read_bulk_body(socket_reader &reader, std::uint8_t *out,
-                          std::size_t capacity, long long length,
-                          std::uint64_t deadline_ns, std::string &error) {
+inline auto read_bulk_body(socket_reader &reader, std::uint8_t *out,
+                           std::size_t capacity, long long length,
+                           std::uint64_t deadline_ns,
+                           std::string &error) -> int {
   if (length < 0 || static_cast<std::uint64_t>(length) > capacity) {
     error = "Redis bulk reply has an invalid length";
     return -1;
@@ -88,8 +90,9 @@ inline int read_bulk_body(socket_reader &reader, std::uint8_t *out,
   if (body != 1) {
     return body;
   }
-  std::uint8_t crlf[2];
-  const int tail = reader.read_exact(crlf, sizeof(crlf), deadline_ns, error);
+  std::array<std::uint8_t, 2> crlf{};
+  const int tail =
+      reader.read_exact(crlf.data(), crlf.size(), deadline_ns, error);
   if (tail != 1) {
     return tail;
   }
@@ -107,9 +110,10 @@ inline int read_bulk_body(socket_reader &reader, std::uint8_t *out,
  * command may still hold a popped element, so the caller must treat it as
  * terminal and must not retry the read.
  */
-inline int read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
-                            std::size_t capacity, std::uint64_t deadline_ns,
-                            long long &value_length, std::string &error) {
+inline auto read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
+                             std::size_t capacity, std::uint64_t deadline_ns,
+                             long long &value_length,
+                             std::string &error) -> int {
   reply_header header;
   const int result = read_header(reader, deadline_ns, header, error);
   if (result == 0) {
@@ -134,13 +138,13 @@ inline int read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
   if (key_result < 0) {
     return -1;
   }
-  std::uint8_t key[4096];
+  std::array<std::uint8_t, 4096> key{};
   if (key_header.type != '$' || key_header.value < 0 ||
-      static_cast<std::uint64_t>(key_header.value) > sizeof(key)) {
+      static_cast<std::uint64_t>(key_header.value) > key.size()) {
     error = "invalid Redis array key element";
     return -1;
   }
-  const int key_body = read_bulk_body(reader, key, sizeof(key),
+  const int key_body = read_bulk_body(reader, key.data(), key.size(),
                                       key_header.value, deadline_ns, error);
   if (key_body == 0) {
     return -2;
@@ -177,8 +181,9 @@ inline int read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
  * Parse an RPOP bulk reply for an 8-byte cumulative ack.
  * 1 = ack, 0 = nil, -1 = fatal, -2 = deadline with an incomplete reply.
  */
-inline int read_ack_reply(socket_reader &reader, std::uint8_t out[8],
-                          std::uint64_t deadline_ns, std::string &error) {
+inline auto read_ack_reply(socket_reader &reader, std::uint8_t *out,
+                           std::uint64_t deadline_ns,
+                           std::string &error) -> int {
   reply_header header;
   const int result = read_header(reader, deadline_ns, header, error);
   if (result == 0) {
@@ -228,10 +233,10 @@ public:
     block_timeout_ = format_timeout(opts_.block_timeout_ms);
   }
 
-  const char *name() const override { return "redis"; }
-  bool is_shared_memory() const override { return false; }
+  [[nodiscard]] auto name() const -> const char * override { return "redis"; }
+  [[nodiscard]] auto is_shared_memory() const -> bool override { return false; }
 
-  bool producer_open(std::string &error) override {
+  auto producer_open(std::string &error) -> bool override {
     if (!open_connections(error)) {
       return false;
     }
@@ -245,12 +250,13 @@ public:
     return true;
   }
 
-  bool consumer_open(std::string &error) override {
+  auto consumer_open(std::string &error) -> bool override {
     return open_connections(error);
   }
 
-  int send(frame_header &header, std::uint64_t payload_len, const fill_fn &fill,
-           std::uint64_t deadline_ns, std::string &error) override {
+  auto send(frame_header &header, std::uint64_t payload_len,
+            const fill_fn &fill, std::uint64_t deadline_ns,
+            std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -263,14 +269,14 @@ public:
     const std::uint64_t framed = kHeaderBytes + payload_len;
     const std::string prefix = "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.data_key) +
                                "$" + std::to_string(framed) + "\r\n";
-    struct iovec vectors[3];
+    std::array<struct iovec, 3> vectors{};
     vectors[0].iov_base = const_cast<char *>(prefix.data());
     vectors[0].iov_len = prefix.size();
     vectors[1].iov_base = frame_.data();
     vectors[1].iov_len = static_cast<std::size_t>(framed);
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all({data_.get(), vectors, 3, deadline_ns}, error)) {
+    if (!writev_all({data_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("Redis LPUSH write failed with a partially written command");
       return -1;
     }
@@ -285,8 +291,8 @@ public:
     return 1;
   }
 
-  int receive(chunk_view &view, std::uint64_t deadline_ns,
-              std::string &error) override {
+  auto receive(chunk_view &view, std::uint64_t deadline_ns,
+               std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -327,13 +333,13 @@ public:
     return 1;
   }
 
-  int release(chunk_view &view, std::string &error) override {
+  auto release(chunk_view &view, std::string &error) -> int override {
     (void)view;
     (void)error;
     return 1;
   }
 
-  int send_ack(const ack_send &request, std::string &error) override {
+  auto send_ack(const ack_send &request, std::string &error) -> int override {
     const std::uint64_t bytes = request.bytes;
     const std::uint64_t deadline_ns = request.deadline_ns;
     if (!check_terminal(error)) {
@@ -343,18 +349,18 @@ public:
       error = "redis ack connection is not open";
       return -1;
     }
-    std::uint8_t count[8];
-    put_u64(count, bytes);
+    std::array<std::uint8_t, 8> count{};
+    put_u64(count.data(), bytes);
     const std::string prefix =
         "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.ack_key) + "$8\r\n";
-    struct iovec vectors[3];
+    std::array<struct iovec, 3> vectors{};
     vectors[0].iov_base = const_cast<char *>(prefix.data());
     vectors[0].iov_len = prefix.size();
-    vectors[1].iov_base = count;
-    vectors[1].iov_len = sizeof(count);
+    vectors[1].iov_base = count.data();
+    vectors[1].iov_len = count.size();
     vectors[2].iov_base = const_cast<char *>("\r\n");
     vectors[2].iov_len = 2;
-    if (!writev_all({ack_.get(), vectors, 3, deadline_ns}, error)) {
+    if (!writev_all({ack_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("Redis ack LPUSH write failed");
       return -1;
     }
@@ -366,8 +372,8 @@ public:
     return 1;
   }
 
-  int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  auto poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
+                std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -384,9 +390,9 @@ public:
       }
       ack_pending_ = true;
     }
-    std::uint8_t payload[8];
-    const int result =
-        redis_detail::read_ack_reply(ack_reader_, payload, deadline_ns, error);
+    std::array<std::uint8_t, 8> payload{};
+    const int result = redis_detail::read_ack_reply(ack_reader_, payload.data(),
+                                                    deadline_ns, error);
     if (result == -2) {
       set_terminal(
           "Redis ack RPOP reply was incomplete before the deadline; the "
@@ -401,7 +407,7 @@ public:
     if (result == 0) {
       return 0;
     }
-    bytes = get_u64(payload);
+    bytes = get_u64(payload.data());
     return 1;
   }
 
@@ -410,12 +416,12 @@ public:
     ack_.reset();
   }
 
-  std::string config_json() const override {
-    return "{\"socket\":\"" + json_escape(opts_.socket_path) +
-           "\",\"data_key\":\"" + json_escape(opts_.data_key) +
-           "\",\"ack_key\":\"" + json_escape(opts_.ack_key) +
-           "\",\"chunk\":" + std::to_string(opts_.chunk) +
-           ",\"data_mode\":\"brpop\",\"block_timeout_ms\":" +
+  [[nodiscard]] auto config_json() const -> std::string override {
+    return R"({"socket":")" + json_escape(opts_.socket_path) +
+           R"(","data_key":")" + json_escape(opts_.data_key) +
+           R"(","ack_key":")" + json_escape(opts_.ack_key) + R"(","chunk":)" +
+           std::to_string(opts_.chunk) +
+           R"(,"data_mode":"brpop","block_timeout_ms":)" +
            std::to_string(opts_.block_timeout_ms) +
            ",\"ack_mode\":\"rpop\""
            ",\"pipeline_depth\":" +
@@ -424,22 +430,22 @@ public:
            ",\"data_rcvbuf\":" + std::to_string(data_tuning_.rcvbuf) +
            ",\"ack_sndbuf\":" + std::to_string(ack_tuning_.sndbuf) +
            ",\"ack_rcvbuf\":" + std::to_string(ack_tuning_.rcvbuf) +
-           ",\"buffer_error\":\"" + json_escape(buffer_error_) + "\"}";
+           R"(,"buffer_error":")" + json_escape(buffer_error_) + "\"}";
   }
 
 private:
-  static std::string format_timeout(int milliseconds) {
-    char buffer[32];
-    (void)std::snprintf(buffer, sizeof(buffer), "%.3f",
+  static auto format_timeout(int milliseconds) -> std::string {
+    std::array<char, 32> buffer{};
+    (void)std::snprintf(buffer.data(), buffer.size(), "%.3f",
                         static_cast<double>(milliseconds) / 1000.0);
-    return std::string(buffer);
+    return {buffer.data()};
   }
 
-  static std::string bulk(const std::string &value) {
+  static auto bulk(const std::string &value) -> std::string {
     return "$" + std::to_string(value.size()) + "\r\n" + value + "\r\n";
   }
 
-  bool check_terminal(std::string &error) const {
+  auto check_terminal(std::string &error) const -> bool {
     if (!terminal_) {
       return true;
     }
@@ -455,7 +461,7 @@ private:
     }
   }
 
-  bool open_connections(std::string &error) {
+  auto open_connections(std::string &error) -> bool {
     const int data_fd = connect_unix(opts_.socket_path, error);
     if (data_fd < 0) {
       return false;
@@ -480,8 +486,8 @@ private:
     return true;
   }
 
-  static bool expect_integer(socket_reader &reader, std::uint64_t deadline_ns,
-                             std::string &error) {
+  static auto expect_integer(socket_reader &reader, std::uint64_t deadline_ns,
+                             std::string &error) -> bool {
     redis_detail::reply_header header;
     const int result =
         redis_detail::read_header(reader, deadline_ns, header, error);
@@ -498,9 +504,9 @@ private:
     return true;
   }
 
-  bool command_integer(fd_guard &fd, socket_reader &reader,
+  auto command_integer(fd_guard &fd, socket_reader &reader,
                        const std::string &command, std::uint64_t deadline_ns,
-                       std::string &error) {
+                       std::string &error) -> bool {
     if (!write_all({fd.get(), command.data(), command.size(), deadline_ns},
                    error)) {
       return false;
@@ -508,7 +514,7 @@ private:
     return expect_integer(reader, deadline_ns, error);
   }
 
-  bool drain_replies(std::uint64_t deadline_ns, std::string &error) {
+  auto drain_replies(std::uint64_t deadline_ns, std::string &error) -> bool {
     while (outstanding_ > 0) {
       if (!expect_integer(data_reader_, deadline_ns, error)) {
         return false;

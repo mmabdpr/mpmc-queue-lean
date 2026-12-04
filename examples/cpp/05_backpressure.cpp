@@ -24,6 +24,7 @@
  */
 #include "mpmc/shm.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -44,7 +45,7 @@ constexpr std::uint32_t kTag = 0x00C0FFEEU;
 struct event {
   std::uint32_t sequence;
   std::uint32_t tag;
-  std::uint8_t payload[40];
+  std::array<std::uint8_t, 40> payload{};
 };
 
 static_assert(sizeof(event) <= kSlotSize, "event must fit one slot");
@@ -70,12 +71,12 @@ void require_write(int result) {
     }                                                                          \
   } while (0)
 
-std::uint8_t payload_byte(std::uint32_t sequence, std::size_t offset) {
+auto payload_byte(std::uint32_t sequence, std::size_t offset) -> std::uint8_t {
   const std::size_t mixed = static_cast<std::size_t>(sequence) * 13U + offset;
   return static_cast<std::uint8_t>(mixed & 0xFFU);
 }
 
-event make_event(std::uint32_t sequence) {
+auto make_event(std::uint32_t sequence) -> event {
   event value{};
   value.sequence = sequence;
   value.tag = kTag;
@@ -85,7 +86,7 @@ event make_event(std::uint32_t sequence) {
   return value;
 }
 
-bool matches(const event &value, std::uint32_t sequence) {
+auto matches(const event &value, std::uint32_t sequence) -> bool {
   if (value.sequence != sequence || value.tag != kTag) {
     (void)std::fprintf(
         stderr, "05_backpressure: event %u has header sequence=%u tag=0x%08x\n",
@@ -104,17 +105,17 @@ bool matches(const event &value, std::uint32_t sequence) {
   return true;
 }
 
-std::string make_name() {
-  char buffer[MPMC_SHM_NAME_MAX];
+auto make_name() -> std::string {
+  std::array<char, MPMC_SHM_NAME_MAX> buffer{};
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
   const int written = std::snprintf(
-      buffer, sizeof(buffer), "ex05-backpressure-%ld-%llx",
+      buffer.data(), buffer.size(), "ex05-backpressure-%ld-%llx",
       static_cast<long>(getpid()), static_cast<unsigned long long>(stamp));
-  if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
+  if (written <= 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     throw std::runtime_error("generated channel name is too long");
   }
-  return std::string(buffer, static_cast<std::size_t>(written));
+  return {buffer.data(), static_cast<std::size_t>(written)};
 }
 
 struct name_guard {
@@ -125,7 +126,7 @@ struct name_guard {
 
 } // namespace
 
-int main() try {
+auto main() -> int try {
   std::string name;
   try {
     name = make_name();

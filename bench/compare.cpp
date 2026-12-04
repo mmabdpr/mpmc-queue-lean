@@ -71,7 +71,7 @@ inline void spin_pause() {
 #endif
 }
 
-int parse_int(const char *text) {
+auto parse_int(const char *text) -> int {
   char *end = nullptr;
   const long value = std::strtol(text, &end, 10);
   if (end == text || *end != '\0' || value < INT_MIN || value > INT_MAX) {
@@ -83,7 +83,7 @@ int parse_int(const char *text) {
 
 /* Complete-decimal `uint64_t` parser: empty input, a sign, trailing junk,
  * and overflow are rejected instead of silently wrapping or truncating. */
-bool parse_u64(const char *text, u64 *out) {
+auto parse_u64(const char *text, u64 *out) -> bool {
   if (text == nullptr || *text == '\0') {
     return false;
   }
@@ -104,21 +104,21 @@ bool parse_u64(const char *text, u64 *out) {
 
 struct ours {
   explicit ours(std::size_t capacity) : q(capacity) {}
-  bool push(u64 v) { return q.push(v); }
-  bool pop(u64 &v) { return q.pop(v); }
+  auto push(u64 v) -> bool { return q.push(v); }
+  auto pop(u64 &v) -> bool { return q.pop(v); }
   mpmc::queue q;
 };
 
 struct reference {
   explicit reference(std::size_t) : q(std::make_unique<Q>()) {}
-  bool push(u64 v) { return q->try_push(v); }
-  bool pop(u64 &v) { return q->try_pop(v); }
+  auto push(u64 v) -> bool { return q->try_push(v); }
+  auto pop(u64 &v) -> bool { return q->try_pop(v); }
   using Q = mpmc::mpmc_queue<u64, 4096, std::uint32_t>;
   std::unique_ptr<Q> q;
 };
 
 template <class Q>
-double run_once(int producers, int consumers, u64 per_producer) {
+auto run_once(int producers, int consumers, u64 per_producer) -> double {
   if (producers <= 0 || consumers <= 0 ||
       per_producer > UINT64_MAX / static_cast<u64>(producers) ||
       producers > INT_MAX - consumers) {
@@ -231,7 +231,7 @@ void compare_pair(const comparison_setup &setup, comparison_rates &rates) {
 
 } // namespace
 
-int main(int argc, char **argv) try {
+auto main(int argc, char **argv) -> int try {
   const int rounds = argc > 1 ? parse_int(argv[1]) : 5;
   u64 per = 2000000;
   if (argc > 2 && !parse_u64(argv[2], &per)) {

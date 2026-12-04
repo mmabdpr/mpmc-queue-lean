@@ -52,8 +52,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define STRESS_CHILDREN 32
-#define STRESS_DEFAULT_ITERS 8
+enum { STRESS_CHILDREN = 32, STRESS_DEFAULT_ITERS = 8 };
 
 static int stress_iterations(void) {
   /* Read during single-threaded startup: `main` calls this before any

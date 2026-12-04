@@ -41,8 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRODUCERS 2u
-#define CONSUMERS 3u
+enum { PRODUCERS = 2U, CONSUMERS = 3U };
 #define ITEMS_PER_PRODUCER UINT64_C(10000)
 #define TOTAL_ITEMS (PRODUCERS * ITEMS_PER_PRODUCER)
 #define CAPACITY UINT64_C(256)
