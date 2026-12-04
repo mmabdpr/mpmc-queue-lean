@@ -39,6 +39,29 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+static void check_mapping_bases(const mpmc_shm *ch1, const mpmc_shm *ch2) {
+  uint64_t base1 = mpmc_shm_test_mapping_base(ch1);
+  uint64_t base2 = mpmc_shm_test_mapping_base(ch2);
+  uint64_t bytes1 = mpmc_shm_test_mapping_bytes(ch1);
+  uint64_t bytes2 = mpmc_shm_test_mapping_bytes(ch2);
+  CHECK(base1 != 0 && base2 != 0);
+  CHECK(bytes1 != 0 && bytes1 == bytes2);
+  CHECK(base1 != base2);
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): call sites name both endpoints explicitly
+static void check_cross_send(mpmc_shm *producer, mpmc_shm *consumer,
+                             const char *text, uint64_t base, uint64_t bytes) {
+  CHECK(mpmc_shm_send(producer, text, 8) == MPMC_SHM_OK);
+  mpmc_shm_message msg;
+  memset(&msg, 0, sizeof(msg));
+  CHECK(mpmc_shm_try_recv(consumer, &msg) == MPMC_SHM_OK);
+  uintptr_t data = (uintptr_t)msg.data;
+  CHECK(data >= (uintptr_t)base && data < (uintptr_t)(base + bytes));
+  CHECK(msg.len == 8 && memcmp(msg.data, text, 8) == 0);
+  CHECK(mpmc_shm_release(consumer, &msg) == MPMC_SHM_OK);
+}
+
 static void test_two_mappings(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-core", "mappings");
@@ -57,38 +80,48 @@ static void test_two_mappings(void) {
     }
     return;
   }
-  uint64_t base1 = mpmc_shm_test_mapping_base(ch1);
-  uint64_t base2 = mpmc_shm_test_mapping_base(ch2);
-  uint64_t bytes1 = mpmc_shm_test_mapping_bytes(ch1);
-  uint64_t bytes2 = mpmc_shm_test_mapping_bytes(ch2);
-  CHECK(base1 != 0 && base2 != 0);
-  CHECK(bytes1 != 0 && bytes1 == bytes2);
-  CHECK(base1 != base2);
-
-  CHECK(mpmc_shm_send(ch1, "from-one", 8) == MPMC_SHM_OK);
-  {
-    mpmc_shm_message msg;
-    memset(&msg, 0, sizeof(msg));
-    CHECK(mpmc_shm_try_recv(ch2, &msg) == MPMC_SHM_OK);
-    uintptr_t data = (uintptr_t)msg.data;
-    CHECK(data >= (uintptr_t)base2 && data < (uintptr_t)(base2 + bytes2));
-    CHECK(msg.len == 8 && memcmp(msg.data, "from-one", 8) == 0);
-    CHECK(mpmc_shm_release(ch2, &msg) == MPMC_SHM_OK);
-  }
-  CHECK(mpmc_shm_send(ch2, "from-two", 8) == MPMC_SHM_OK);
-  {
-    mpmc_shm_message msg;
-    memset(&msg, 0, sizeof(msg));
-    CHECK(mpmc_shm_try_recv(ch1, &msg) == MPMC_SHM_OK);
-    uintptr_t data = (uintptr_t)msg.data;
-    CHECK(data >= (uintptr_t)base1 && data < (uintptr_t)(base1 + bytes1));
-    CHECK(msg.len == 8 && memcmp(msg.data, "from-two", 8) == 0);
-    CHECK(mpmc_shm_release(ch1, &msg) == MPMC_SHM_OK);
-  }
+  check_mapping_bases(ch1, ch2);
+  check_cross_send(ch1, ch2, "from-one", mpmc_shm_test_mapping_base(ch2),
+                   mpmc_shm_test_mapping_bytes(ch2));
+  check_cross_send(ch2, ch1, "from-two", mpmc_shm_test_mapping_base(ch1),
+                   mpmc_shm_test_mapping_bytes(ch1));
 
   mpmc_shm_close(ch2);
   mpmc_shm_close(ch1);
   (void)mpmc_shm_remove(name, NULL);
+}
+
+static void check_corrupt_length(mpmc_shm *channel) {
+  /* A valid slot id with an over-large length. */
+  CHECK(mpmc_shm_test_inject_descriptor(channel, (UINT64_C(1000) << 24U) |
+                                                     UINT64_C(0)) == 0);
+  mpmc_shm_message msg;
+  memset(&msg, 0, sizeof(msg));
+  CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_CORRUPT);
+  CHECK(msg.owner == NULL);
+  CHECK(msg.data == NULL);
+}
+
+static void check_corrupt_slot(mpmc_shm *channel) {
+  /* A length that is fine but a slot id outside the 24-bit capacity. */
+  CHECK(mpmc_shm_test_inject_descriptor(channel, (UINT64_C(0) << 24U) |
+                                                     UINT64_C(0xFFFFFF)) == 0);
+  mpmc_shm_message msg;
+  memset(&msg, 0, sizeof(msg));
+  CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_CORRUPT);
+}
+
+static void check_healthy_queue(mpmc_shm *channel) {
+  /* The queue kernel itself is still healthy. */
+  char payload[32];
+  memset(payload, 0x5a, sizeof(payload));
+  CHECK(mpmc_shm_send(channel, payload, sizeof(payload)) == MPMC_SHM_OK);
+  mpmc_shm_message msg;
+  memset(&msg, 0, sizeof(msg));
+  CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
+  CHECK(msg.len == sizeof(payload));
+  CHECK(msg.data[0] == 0x5a && msg.data[31] == 0x5a);
+  CHECK(mpmc_shm_release(channel, &msg) == MPMC_SHM_OK);
 }
 
 static void test_corrupt_descriptor(void) {
@@ -102,52 +135,21 @@ static void test_corrupt_descriptor(void) {
     return;
   }
 
-  /* A valid slot id with an over-large length. */
-  CHECK(mpmc_shm_test_inject_descriptor(channel, (UINT64_C(1000) << 24U) |
-                                                     UINT64_C(0)) == 0);
-  {
-    mpmc_shm_message msg;
-    memset(&msg, 0, sizeof(msg));
-    CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_CORRUPT);
-    CHECK(msg.owner == NULL);
-    CHECK(msg.data == NULL);
-  }
-  /* A length that is fine but a slot id outside the 24-bit capacity. */
-  CHECK(mpmc_shm_test_inject_descriptor(channel, (UINT64_C(0) << 24U) |
-                                                     UINT64_C(0xFFFFFF)) == 0);
-  {
-    mpmc_shm_message msg;
-    memset(&msg, 0, sizeof(msg));
-    CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_CORRUPT);
-  }
+  check_corrupt_length(channel);
+  check_corrupt_slot(channel);
   CHECK(mpmc_shm_test_inject_descriptor(NULL, 0) == -1);
-
-  /* The queue kernel itself is still healthy. */
-  {
-    char payload[32];
-    memset(payload, 0x5a, sizeof(payload));
-    CHECK(mpmc_shm_send(channel, payload, sizeof(payload)) == MPMC_SHM_OK);
-    mpmc_shm_message msg;
-    memset(&msg, 0, sizeof(msg));
-    CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
-    CHECK(msg.len == sizeof(payload));
-    CHECK(msg.data[0] == 0x5a && msg.data[31] == 0x5a);
-    CHECK(mpmc_shm_release(channel, &msg) == MPMC_SHM_OK);
-  }
+  check_healthy_queue(channel);
   mpmc_shm_close(channel);
   (void)mpmc_shm_remove(name, NULL);
 }
 
-static void test_manual_recovery_prefix(void) {
-  char name[64];
-  mpmc_test_name(name, sizeof(name), "shm-core", "prefix");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+static int spawn_prefix_crash(const char *name, const mpmc_shm_config *cfg) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
     mpmc_shm_status err = MPMC_SHM_OK;
-    mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+    mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
     if (channel == NULL) {
       _exit(2);
     }
@@ -158,9 +160,13 @@ static void test_manual_recovery_prefix(void) {
   int child_status = 0;
   CHECK(waitpid(pid, &child_status, 0) == pid);
   CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+  return 1;
+}
 
+static void check_prefix_unrecoverable(const char *name,
+                                       const mpmc_shm_config *cfg) {
   mpmc_shm_status err = MPMC_SHM_OK;
-  CHECK(mpmc_shm_connect(name, &cfg, &err) == NULL);
+  CHECK(mpmc_shm_connect(name, cfg, &err) == NULL);
   CHECK(err == MPMC_SHM_CORRUPT);
 
   /* The unauthenticated object must still exist; clean it up explicitly. */
@@ -168,17 +174,19 @@ static void test_manual_recovery_prefix(void) {
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
   CHECK(internal[0] == '/');
-  {
-    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
-    int descriptor = shm_open(internal, O_RDWR, 0);
-    CHECK(descriptor >= 0);
-    if (descriptor >= 0) {
-      close(descriptor);
-    }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
+  int descriptor = shm_open(internal, O_RDWR, 0);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    close(descriptor);
   }
   CHECK(shm_unlink(internal) == 0);
+}
 
-  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+static void check_prefix_recovered(const char *name,
+                                   const mpmc_shm_config *cfg) {
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
   CHECK(channel != NULL);
   if (channel != NULL) {
     CHECK(mpmc_shm_send(channel, "recovered", 9) == MPMC_SHM_OK);
@@ -189,7 +197,34 @@ static void test_manual_recovery_prefix(void) {
     CHECK(mpmc_shm_release(channel, &msg) == MPMC_SHM_OK);
     mpmc_shm_close(channel);
   }
+}
+
+static void test_manual_recovery_prefix(void) {
+  char name[64];
+  mpmc_test_name(name, sizeof(name), "shm-core", "prefix");
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  (void)spawn_prefix_crash(name, &cfg);
+  check_prefix_unrecoverable(name, &cfg);
+  check_prefix_recovered(name, &cfg);
   (void)mpmc_shm_remove(name, NULL);
+}
+
+static void check_foreign_collision(const char *name,
+                                    const mpmc_shm_config *cfg,
+                                    const char *internal) {
+  /* A pre-existing object without our authenticated prefix is manual
+   * recovery: connect and remove must fail closed and leave it in place. */
+  mpmc_shm_status err = MPMC_SHM_OK;
+  CHECK(mpmc_shm_connect(name, cfg, &err) == NULL);
+  CHECK(err == MPMC_SHM_CORRUPT);
+  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_CORRUPT);
+  CHECK(err == MPMC_SHM_CORRUPT);
+  int still_there = shm_open(internal, O_RDWR, 0);
+  CHECK(still_there >= 0);
+  if (still_there >= 0) {
+    close(still_there);
+  }
+  CHECK(shm_unlink(internal) == 0);
 }
 
 static void test_excl_collision(void) {
@@ -209,28 +244,34 @@ static void test_excl_collision(void) {
   CHECK(ftruncate(descriptor, 4096) == 0);
   close(descriptor);
 
-  /* A pre-existing object without our authenticated prefix is manual
-   * recovery: connect and remove must fail closed and leave it in place. */
-  mpmc_shm_status err = MPMC_SHM_OK;
-  CHECK(mpmc_shm_connect(name, &cfg, &err) == NULL);
-  CHECK(err == MPMC_SHM_CORRUPT);
-  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_CORRUPT);
-  CHECK(err == MPMC_SHM_CORRUPT);
-  {
-    int still_there = shm_open(internal, O_RDWR, 0);
-    CHECK(still_there >= 0);
-    if (still_there >= 0) {
-      close(still_there);
-    }
-  }
-  CHECK(shm_unlink(internal) == 0);
+  check_foreign_collision(name, &cfg, internal);
 
+  mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
   if (channel != NULL) {
     mpmc_shm_close(channel);
   }
   (void)mpmc_shm_remove(name, NULL);
+}
+
+static void get_sidecar_paths(const mpmc_shm *channel, char *dir,
+                              size_t dir_cap, char *lock_path, size_t lock_cap,
+                              char *live_path, size_t live_cap) {
+  char lock_name[64];
+  char live_name[64];
+  CHECK(mpmc_shm_test_sidecar_paths(channel, dir, dir_cap, lock_name,
+                                    sizeof(lock_name), live_name,
+                                    sizeof(live_name)) == MPMC_SHM_OK);
+  mpmc_test_format(lock_path, lock_cap, "%s/%s", dir, lock_name);
+  mpmc_test_format(live_path, live_cap, "%s/%s", dir, live_name);
+}
+
+static void check_sidecar_files(const char *lock_path, const char *live_path) {
+  struct stat metadata;
+  CHECK(stat(lock_path, &metadata) == 0 && S_ISREG(metadata.st_mode));
+  CHECK(stat(live_path, &metadata) == 0 && S_ISREG(metadata.st_mode));
+  CHECK(metadata.st_size == 64);
 }
 
 static void test_sidecar_lifecycle(void) {
@@ -244,25 +285,16 @@ static void test_sidecar_lifecycle(void) {
     return;
   }
   char dir[4096];
-  char lock_name[64];
-  char live_name[64];
-  CHECK(mpmc_shm_test_sidecar_paths(channel, dir, sizeof(dir), lock_name,
-                                    sizeof(lock_name), live_name,
-                                    sizeof(live_name)) == MPMC_SHM_OK);
   char lock_path[4200];
   char live_path[4200];
-  mpmc_test_format(lock_path, sizeof(lock_path), "%s/%s", dir, lock_name);
-  mpmc_test_format(live_path, sizeof(live_path), "%s/%s", dir, live_name);
+  get_sidecar_paths(channel, dir, sizeof(dir), lock_path, sizeof(lock_path),
+                    live_path, sizeof(live_path));
 
-  struct stat metadata;
-  CHECK(stat(lock_path, &metadata) == 0 && S_ISREG(metadata.st_mode));
-  CHECK(stat(live_path, &metadata) == 0 && S_ISREG(metadata.st_mode));
-  CHECK(metadata.st_size == 64);
+  check_sidecar_files(lock_path, live_path);
 
   mpmc_shm_nonce gen1 = mpmc_shm_generation(channel);
   mpmc_shm_close(channel);
-  CHECK(stat(live_path, &metadata) == 0 && S_ISREG(metadata.st_mode));
-  CHECK(metadata.st_size == 64);
+  check_sidecar_files(lock_path, live_path);
   CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_NOT_FOUND);
 
   channel = mpmc_shm_connect(name, &cfg, &err);
@@ -277,6 +309,74 @@ static void test_sidecar_lifecycle(void) {
   (void)unlink(lock_path);
 }
 
+static void spawn_crash_after_commit(const char *name,
+                                     const mpmc_shm_config *cfg,
+                                     mpmc_shm_nonce *child_generation) {
+  int generation_pipe[2];
+  CHECK(pipe(generation_pipe) == 0);
+  pid_t pid = fork();
+  CHECK(pid >= 0);
+  if (pid == 0) {
+    close(generation_pipe[0]);
+    mpmc_shm_status err = MPMC_SHM_OK;
+    mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+    if (channel == NULL) {
+      _exit(2);
+    }
+    mpmc_shm_nonce generation = mpmc_shm_generation(channel);
+    if (write(generation_pipe[1], &generation, sizeof(generation)) !=
+        // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
+        (ssize_t)sizeof(generation)) {
+      _exit(2);
+    }
+    /* Simulate a crash after commit: no close, no unlink. */
+    _exit(0);
+  }
+  close(generation_pipe[1]);
+  memset(child_generation, 0, sizeof(*child_generation));
+  CHECK(read(generation_pipe[0], child_generation, sizeof(*child_generation)) ==
+        (ssize_t)sizeof(*child_generation));
+  close(generation_pipe[0]);
+  int child_status = 0;
+  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+}
+
+static void check_reclaim_queue(mpmc_shm *channel);
+
+static void check_crash_reclaimed(const char *name, const mpmc_shm_config *cfg,
+                                  const mpmc_shm_nonce *child_generation) {
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    mpmc_shm_nonce generation = mpmc_shm_generation(channel);
+    CHECK(generation.lo != child_generation->lo ||
+          generation.hi != child_generation->hi);
+    check_reclaim_queue(channel);
+    mpmc_shm_close(channel);
+  }
+}
+
+static void check_reclaim_queue(mpmc_shm *channel) {
+  {
+    CHECK(mpmc_shm_send(channel, "ok", 2) == MPMC_SHM_OK);
+    mpmc_shm_message msg;
+    memset(&msg, 0, sizeof(msg));
+    CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
+    CHECK(msg.len == 2 && memcmp(msg.data, "ok", 2) == 0);
+    CHECK(mpmc_shm_release(channel, &msg) == MPMC_SHM_OK);
+  }
+}
+
+static void check_crash_removed(const char *name) {
+  /* remove of a holder-free authenticated object unlinks it directly. */
+  mpmc_shm_status err = MPMC_SHM_OK;
+  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_OK);
+  CHECK(err == MPMC_SHM_OK);
+  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_NOT_FOUND);
+}
+
 static void test_crash_reclaim_and_remove(void) {
   char reclaim_name[64];
   char remove_name[64];
@@ -285,63 +385,29 @@ static void test_crash_reclaim_and_remove(void) {
   mpmc_test_name(remove_name, sizeof(remove_name), "shm-core", "crash-remove");
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
 
-  for (unsigned phase = 0; phase < 2; ++phase) {
-    const char *name = phase == 0 ? reclaim_name : remove_name;
-    int generation_pipe[2];
-    CHECK(pipe(generation_pipe) == 0);
-    pid_t pid = fork();
-    CHECK(pid >= 0);
-    if (pid == 0) {
-      close(generation_pipe[0]);
-      mpmc_shm_status err = MPMC_SHM_OK;
-      mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
-      if (channel == NULL) {
-        _exit(2);
-      }
-      mpmc_shm_nonce generation = mpmc_shm_generation(channel);
-      if (write(generation_pipe[1], &generation, sizeof(generation)) !=
-          // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-          (ssize_t)sizeof(generation)) {
-        _exit(2);
-      }
-      /* Simulate a crash after commit: no close, no unlink. */
-      _exit(0);
-    }
-    close(generation_pipe[1]);
-    mpmc_shm_nonce child_generation;
-    memset(&child_generation, 0, sizeof(child_generation));
-    CHECK(read(generation_pipe[0], &child_generation,
-               sizeof(child_generation)) == (ssize_t)sizeof(child_generation));
-    close(generation_pipe[0]);
-    int child_status = 0;
-    CHECK(waitpid(pid, &child_status, 0) == pid);
-    CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+  mpmc_shm_nonce generation;
+  spawn_crash_after_commit(reclaim_name, &cfg, &generation);
+  check_crash_reclaimed(reclaim_name, &cfg, &generation);
+  (void)mpmc_shm_remove(reclaim_name, NULL);
 
-    if (phase == 0) {
-      mpmc_shm_status err = MPMC_SHM_OK;
-      mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
-      CHECK(channel != NULL);
-      if (channel != NULL) {
-        mpmc_shm_nonce generation = mpmc_shm_generation(channel);
-        CHECK(generation.lo != child_generation.lo ||
-              generation.hi != child_generation.hi);
-        CHECK(mpmc_shm_send(channel, "ok", 2) == MPMC_SHM_OK);
-        mpmc_shm_message msg;
-        memset(&msg, 0, sizeof(msg));
-        CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
-        CHECK(msg.len == 2 && memcmp(msg.data, "ok", 2) == 0);
-        CHECK(mpmc_shm_release(channel, &msg) == MPMC_SHM_OK);
-        mpmc_shm_close(channel);
-      }
-      (void)mpmc_shm_remove(name, NULL);
-    } else {
-      /* remove of a holder-free authenticated object unlinks it directly. */
-      mpmc_shm_status err = MPMC_SHM_OK;
-      CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_OK);
-      CHECK(err == MPMC_SHM_OK);
-      CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_NOT_FOUND);
-    }
-  }
+  spawn_crash_after_commit(remove_name, &cfg, &generation);
+  check_crash_removed(remove_name);
+}
+
+static void check_live_record_mismatch(
+    const char *name, const mpmc_shm_config *cfg,
+    const char *internal, // NOLINT(bugprone-easily-swappable-parameters)
+    const char *live_path, mpmc_shm *channel) {
+  mpmc_shm_status err = MPMC_SHM_OK;
+  CHECK(truncate(live_path, 0) == 0);
+
+  /* Last close cannot authenticate the .live record, so it must leave the
+   * object for manual recovery rather than unlinking it. */
+  mpmc_shm_close(channel);
+  CHECK(mpmc_shm_connect(name, cfg, &err) == NULL);
+  CHECK(err == MPMC_SHM_MISMATCH);
+  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_MISMATCH);
+  CHECK(shm_unlink(internal) == 0);
 }
 
 static void test_live_record_replacement(void) {
@@ -355,26 +421,15 @@ static void test_live_record_replacement(void) {
     return;
   }
   char dir[4096];
-  char lock_name[64];
-  char live_name[64];
-  CHECK(mpmc_shm_test_sidecar_paths(channel, dir, sizeof(dir), lock_name,
-                                    sizeof(lock_name), live_name,
-                                    sizeof(live_name)) == MPMC_SHM_OK);
+  char lock_path[4200];
   char live_path[4200];
-  mpmc_test_format(live_path, sizeof(live_path), "%s/%s", dir, live_name);
-  CHECK(truncate(live_path, 0) == 0);
-
-  /* Last close cannot authenticate the .live record, so it must leave the
-   * object for manual recovery rather than unlinking it. */
-  mpmc_shm_close(channel);
-  CHECK(mpmc_shm_connect(name, &cfg, &err) == NULL);
-  CHECK(err == MPMC_SHM_MISMATCH);
-  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_MISMATCH);
+  get_sidecar_paths(channel, dir, sizeof(dir), lock_path, sizeof(lock_path),
+                    live_path, sizeof(live_path));
 
   char internal[40];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
-  CHECK(shm_unlink(internal) == 0);
+  check_live_record_mismatch(name, &cfg, internal, live_path, channel);
 
   channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
@@ -383,11 +438,7 @@ static void test_live_record_replacement(void) {
   }
   (void)mpmc_shm_remove(name, NULL);
   (void)unlink(live_path);
-  {
-    char lock_path[4200];
-    mpmc_test_format(lock_path, sizeof(lock_path), "%s/%s", dir, lock_name);
-    (void)unlink(lock_path);
-  }
+  (void)unlink(lock_path);
 }
 
 static int prepare_sidecars(const char *name, const mpmc_shm_config *cfg,
@@ -428,25 +479,13 @@ static int object_exists(const char *internal) {
 
 /* recover must require an object-bound witness, not merely a .live intent.
  * A forged/foreign/missing witness leaves the object untouched. */
-static void test_recovery_requires_bound_witness(void) {
-  char name[64];
-  mpmc_test_name(name, sizeof(name), "shm-core", "recover-witness");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
-  char internal[40];
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
-  CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
-                         sizeof(dir), lock_path, sizeof(lock_path), live_path,
-                         sizeof(live_path)));
-  (void)shm_unlink(internal);
-
+static void spawn_shm_open_crash(const char *name, const mpmc_shm_config *cfg) {
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
     mpmc_shm_status err = MPMC_SHM_OK;
     mpmc_shm_test_set_crash_point(MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN);
-    mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+    mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
     if (channel != NULL) {
       mpmc_shm_close(channel);
     }
@@ -455,8 +494,9 @@ static void test_recovery_requires_bound_witness(void) {
   int child_status = 0;
   CHECK(waitpid(pid, &child_status, 0) == pid);
   CHECK(WIFEXITED(child_status));
-  CHECK(object_exists(internal));
+}
 
+static void corrupt_bound_witness(const char *internal) {
   int descriptor = shm_open(internal, O_RDWR, 0);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
@@ -470,6 +510,25 @@ static void test_recovery_requires_bound_witness(void) {
     }
     close(descriptor);
   }
+}
+
+static void test_recovery_requires_bound_witness(void) {
+  char name[64];
+  mpmc_test_name(name, sizeof(name), "shm-core", "recover-witness");
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  char internal[40];
+  char dir[4096];
+  char lock_path[4200];
+  char live_path[4200];
+  CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
+                         sizeof(dir), lock_path, sizeof(lock_path), live_path,
+                         sizeof(live_path)));
+  (void)shm_unlink(internal);
+
+  spawn_shm_open_crash(name, &cfg);
+  CHECK(object_exists(internal));
+  corrupt_bound_witness(internal);
+
   mpmc_shm_status err = MPMC_SHM_OK;
   CHECK(mpmc_shm_recover(name, &err) == MPMC_SHM_MISMATCH);
   CHECK(object_exists(internal));
@@ -486,11 +545,127 @@ static void test_recovery_requires_bound_witness(void) {
  * manual recovery (fail closed, object left in place); post-prefix deaths are
  * reclaimed because the frozen ownership prefix authenticates.
  */
+struct crash_case {
+  int point;
+  int pre_prefix;
+};
+
+static void spawn_crash_point(const char *name, const mpmc_shm_config *cfg,
+                              int point) {
+  pid_t pid = fork();
+  CHECK(pid >= 0);
+  if (pid == 0) {
+    mpmc_shm_status err = MPMC_SHM_OK;
+    mpmc_shm_test_set_crash_point(point);
+    mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+    if (channel != NULL) {
+      mpmc_shm_close(channel);
+    }
+    _exit(3);
+  }
+  int child_status = 0;
+  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(WIFEXITED(child_status));
+  CHECK(WEXITSTATUS(child_status) == MPMC_SHM_TEST_CRASH_EXIT_BASE + point);
+}
+
+static void check_live_write_crash(const char *name, const mpmc_shm_config *cfg,
+                                   const char *internal) {
+  /* The intent record was written but no object was created; the next
+   * creator overwrites it and proceeds. */
+  CHECK(!object_exists(internal));
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    CHECK(mpmc_shm_send(channel, "fresh", 5) == MPMC_SHM_OK);
+    mpmc_shm_close(channel);
+  }
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void check_pre_prefix_fails_closed(const char *name,
+                                          const mpmc_shm_config *cfg,
+                                          const char *internal) {
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+  CHECK(channel == NULL);
+  CHECK(err == MPMC_SHM_CORRUPT);
+  CHECK(object_exists(internal));
+}
+
+static void check_pre_prefix_crash(const char *name, const mpmc_shm_config *cfg,
+                                   const char *internal) {
+  /* No authenticated prefix: fail closed and leave the object for manual
+   * recovery. */
+  CHECK(object_exists(internal));
+  check_pre_prefix_fails_closed(name, cfg, internal);
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm_status recover_status = mpmc_shm_recover(name, &err);
+  CHECK(recover_status == MPMC_SHM_OK);
+  CHECK(err == MPMC_SHM_OK);
+  CHECK(!object_exists(internal));
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    CHECK(mpmc_shm_send(channel, "recovered", 9) == MPMC_SHM_OK);
+    mpmc_shm_close(channel);
+  }
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void check_reclaimed_queue(mpmc_shm *channel) {
+  CHECK(mpmc_shm_send(channel, "reclaimed", 9) == MPMC_SHM_OK);
+  mpmc_shm_message msg;
+  memset(&msg, 0, sizeof(msg));
+  CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
+  CHECK(msg.len == 9 && memcmp(msg.data, "reclaimed", 9) == 0);
+  CHECK(mpmc_shm_release(channel, &msg) == MPMC_SHM_OK);
+}
+
+static void check_prefix_crash(const char *name, const mpmc_shm_config *cfg,
+                               const char *internal) {
+  /* Prefix authenticates: reclaim and create a fresh generation. */
+  CHECK(object_exists(internal));
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    check_reclaimed_queue(channel);
+    mpmc_shm_close(channel);
+  }
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void run_crash_point(const struct crash_case *crash,
+                            const mpmc_shm_config *cfg) {
+  char name[96];
+  mpmc_test_format(name, sizeof(name), "shm-core-crash-%ld-%d", (long)getpid(),
+                   crash->point);
+  char internal[40];
+  char dir[4096];
+  char lock_path[4200];
+  char live_path[4200];
+  CHECK(prepare_sidecars(name, cfg, internal, sizeof(internal), dir,
+                         sizeof(dir), lock_path, sizeof(lock_path), live_path,
+                         sizeof(live_path)));
+  (void)shm_unlink(internal);
+
+  spawn_crash_point(name, cfg, crash->point);
+  if (crash->point == MPMC_SHM_TEST_CRASH_AFTER_LIVE_WRITE) {
+    check_live_write_crash(name, cfg, internal);
+  } else if (crash->pre_prefix) {
+    check_pre_prefix_crash(name, cfg, internal);
+  } else {
+    check_prefix_crash(name, cfg, internal);
+  }
+  (void)shm_unlink(internal);
+  (void)unlink(live_path);
+  (void)unlink(lock_path);
+}
+
 static void test_creator_crash_points(void) {
-  static const struct {
-    int point;
-    int pre_prefix;
-  } cases[] = {
+  static const struct crash_case cases[] = {
       {MPMC_SHM_TEST_CRASH_AFTER_LIVE_WRITE, 0},
       {MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN, 1},
       {MPMC_SHM_TEST_CRASH_AFTER_FTRUNCATE, 1},
@@ -500,88 +675,8 @@ static void test_creator_crash_points(void) {
       {MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC, 0},
   };
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
-
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-    char name[96];
-    mpmc_test_format(name, sizeof(name), "shm-core-crash-%ld-%d",
-                     (long)getpid(), cases[i].point);
-    char internal[40];
-    char dir[4096];
-    char lock_path[4200];
-    char live_path[4200];
-    CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
-                           sizeof(dir), lock_path, sizeof(lock_path), live_path,
-                           sizeof(live_path)));
-    (void)shm_unlink(internal);
-
-    pid_t pid = fork();
-    CHECK(pid >= 0);
-    if (pid == 0) {
-      mpmc_shm_status err = MPMC_SHM_OK;
-      mpmc_shm_test_set_crash_point(cases[i].point);
-      mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
-      if (channel != NULL) {
-        mpmc_shm_close(channel);
-      }
-      _exit(3);
-    }
-    int child_status = 0;
-    CHECK(waitpid(pid, &child_status, 0) == pid);
-    CHECK(WIFEXITED(child_status));
-    CHECK(WEXITSTATUS(child_status) ==
-          MPMC_SHM_TEST_CRASH_EXIT_BASE + cases[i].point);
-
-    int exists = object_exists(internal);
-    mpmc_shm_status err = MPMC_SHM_OK;
-    if (cases[i].point == MPMC_SHM_TEST_CRASH_AFTER_LIVE_WRITE) {
-      /* The intent record was written but no object was created; the next
-       * creator overwrites it and proceeds. */
-      CHECK(!exists);
-      mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
-      CHECK(channel != NULL);
-      if (channel != NULL) {
-        CHECK(mpmc_shm_send(channel, "fresh", 5) == MPMC_SHM_OK);
-        mpmc_shm_close(channel);
-      }
-      (void)mpmc_shm_remove(name, NULL);
-    } else if (cases[i].pre_prefix) {
-      /* No authenticated prefix: fail closed and leave the object for manual
-       * recovery. */
-      CHECK(exists);
-      mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
-      CHECK(channel == NULL);
-      CHECK(err == MPMC_SHM_CORRUPT);
-      CHECK(object_exists(internal));
-      mpmc_shm_status recover_status = mpmc_shm_recover(name, &err);
-      CHECK(recover_status == MPMC_SHM_OK);
-      CHECK(err == MPMC_SHM_OK);
-      CHECK(!object_exists(internal));
-      channel = mpmc_shm_connect(name, &cfg, &err);
-      CHECK(channel != NULL);
-      if (channel != NULL) {
-        CHECK(mpmc_shm_send(channel, "recovered", 9) == MPMC_SHM_OK);
-        mpmc_shm_close(channel);
-      }
-      (void)mpmc_shm_remove(name, NULL);
-    } else {
-      /* Prefix authenticates: reclaim and create a fresh generation. */
-      CHECK(exists);
-      mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
-      CHECK(channel != NULL);
-      if (channel != NULL) {
-        CHECK(mpmc_shm_send(channel, "reclaimed", 9) == MPMC_SHM_OK);
-        mpmc_shm_message msg;
-        memset(&msg, 0, sizeof(msg));
-        CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
-        CHECK(msg.len == 9 && memcmp(msg.data, "reclaimed", 9) == 0);
-        CHECK(mpmc_shm_release(channel, &msg) == MPMC_SHM_OK);
-        mpmc_shm_close(channel);
-      }
-      (void)mpmc_shm_remove(name, NULL);
-    }
-    (void)shm_unlink(internal);
-    (void)unlink(live_path);
-    (void)unlink(lock_path);
+    run_crash_point(&cases[i], &cfg);
   }
 }
 
@@ -590,6 +685,73 @@ static void test_creator_crash_points(void) {
  * names and creates generation 2 (a new shm object and a new .live inode).
  * remove() and the old holder's last close must never unlink generation 2.
  */
+static void replacement_child(
+    const char *name, const mpmc_shm_config *cfg,
+    const char *internal, // NOLINT(bugprone-easily-swappable-parameters)
+    const char *live_path, int ready_fd, int done_fd) {
+  close(ready_fd - 1); /* ready_pipe[0] */
+  close(done_fd + 1);  /* done_pipe[1] */
+  /* Replace the .live directory entry and remove the old shm name.  The
+   * parent keeps the old inode mapped and its .live fd open. */
+  if (unlink(live_path) != 0 && errno != ENOENT) {
+    _exit(11);
+  }
+  if (shm_unlink(internal) != 0 && errno != ENOENT) {
+    _exit(12);
+  }
+  mpmc_shm_status child_err = MPMC_SHM_OK;
+  mpmc_shm *ch2 = mpmc_shm_connect(name, cfg, &child_err);
+  if (ch2 == NULL) {
+    _exit(13);
+  }
+  mpmc_shm_nonce gen2 = mpmc_shm_generation(ch2);
+  if (write(ready_fd, &gen2, sizeof(gen2)) != (ssize_t)sizeof(gen2)) {
+    _exit(14);
+  }
+  close(ready_fd);
+  char release = 0;
+  if (read(done_fd, &release, 1) != 1) {
+    _exit(15);
+  }
+  close(done_fd);
+  mpmc_shm_close(ch2);
+  _exit(0);
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): call sites name both arguments explicitly
+static void check_marked_removal(const char *name, const char *internal) {
+  /* The new generation has a live holder: remove marks it but must not
+   * unlink. */
+  mpmc_shm_status err = MPMC_SHM_OK;
+  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_OK);
+  CHECK(err == MPMC_SHM_OK);
+  CHECK(object_exists(internal));
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): call sites name both descriptors explicitly
+static void finish_replacement(int pid, int done_fd, const char *internal) {
+  CHECK(write(done_fd, "x", 1) == 1);
+  close(done_fd);
+  int child_status = 0;
+  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+
+  /* The new holder's last close finishes the removal. */
+  int gone = shm_open(internal, O_RDWR, 0);
+  CHECK(gone < 0);
+  if (gone >= 0) {
+    close(gone);
+  }
+}
+
+static void read_child_generation(int ready_fd, const mpmc_shm_nonce *gen1) {
+  mpmc_shm_nonce gen2;
+  memset(&gen2, 0, sizeof(gen2));
+  CHECK(read(ready_fd, &gen2, sizeof(gen2)) == (ssize_t)sizeof(gen2));
+  close(ready_fd);
+  CHECK(gen1->lo != gen2.lo || gen1->hi != gen2.hi);
+}
+
 static void test_live_replaced_new_generation(void) {
   char name[64];
   mpmc_test_name(name, sizeof(name), "shm-core", "live-newgen");
@@ -602,17 +764,12 @@ static void test_live_replaced_new_generation(void) {
   }
   char internal[40];
   char dir[4096];
-  char lock_name[64];
-  char live_name[64];
-  CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
-        MPMC_SHM_OK);
-  CHECK(mpmc_shm_test_sidecar_paths(ch1, dir, sizeof(dir), lock_name,
-                                    sizeof(lock_name), live_name,
-                                    sizeof(live_name)) == MPMC_SHM_OK);
   char lock_path[4200];
   char live_path[4200];
-  mpmc_test_format(lock_path, sizeof(lock_path), "%s/%s", dir, lock_name);
-  mpmc_test_format(live_path, sizeof(live_path), "%s/%s", dir, live_name);
+  CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
+        MPMC_SHM_OK);
+  get_sidecar_paths(ch1, dir, sizeof(dir), lock_path, sizeof(lock_path),
+                    live_path, sizeof(live_path));
   mpmc_shm_nonce gen1 = mpmc_shm_generation(ch1);
 
   int ready_pipe[2];
@@ -622,92 +779,39 @@ static void test_live_replaced_new_generation(void) {
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
-    close(ready_pipe[0]);
-    close(done_pipe[1]);
-    /* Replace the .live directory entry and remove the old shm name.  The
-     * parent keeps the old inode mapped and its .live fd open. */
-    if (unlink(live_path) != 0 && errno != ENOENT) {
-      _exit(11);
-    }
-    if (shm_unlink(internal) != 0 && errno != ENOENT) {
-      _exit(12);
-    }
-    mpmc_shm_status child_err = MPMC_SHM_OK;
-    mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &child_err);
-    if (ch2 == NULL) {
-      _exit(13);
-    }
-    mpmc_shm_nonce gen2 = mpmc_shm_generation(ch2);
-    if (write(ready_pipe[1], &gen2, sizeof(gen2)) != (ssize_t)sizeof(gen2)) {
-      _exit(14);
-    }
-    close(ready_pipe[1]);
-    char release = 0;
-    if (read(done_pipe[0], &release, 1) != 1) {
-      _exit(15);
-    }
-    close(done_pipe[0]);
-    mpmc_shm_close(ch2);
-    _exit(0);
+    replacement_child(name, &cfg, internal, live_path, ready_pipe[1],
+                      done_pipe[0]);
   }
 
   close(ready_pipe[1]);
   close(done_pipe[0]);
-  mpmc_shm_nonce gen2;
-  memset(&gen2, 0, sizeof(gen2));
-  CHECK(read(ready_pipe[0], &gen2, sizeof(gen2)) == (ssize_t)sizeof(gen2));
-  close(ready_pipe[0]);
-  CHECK(gen1.lo != gen2.lo || gen1.hi != gen2.hi);
+  read_child_generation(ready_pipe[0], &gen1);
 
-  /* The new generation has a live holder: remove marks it but must not
-   * unlink. */
-  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_OK);
-  CHECK(err == MPMC_SHM_OK);
-  CHECK(object_exists(internal));
+  check_marked_removal(name, internal);
 
   /* Closing the old generation must not unlink the new object either. */
   mpmc_shm_close(ch1);
   CHECK(object_exists(internal));
 
-  CHECK(write(done_pipe[1], "x", 1) == 1);
-  close(done_pipe[1]);
-  int child_status = 0;
-  CHECK(waitpid(pid, &child_status, 0) == pid);
-  CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
-
-  /* The new holder's last close finishes the removal. */
-  int gone = shm_open(internal, O_RDWR, 0);
-  CHECK(gone < 0);
-  if (gone >= 0) {
-    close(gone);
-  }
+  finish_replacement(pid, done_pipe[1], internal);
   (void)shm_unlink(internal);
   (void)unlink(live_path);
   (void)unlink(lock_path);
 }
 
-static void test_excl_eexist_hook(void) {
-  char name[64];
-  mpmc_test_name(name, sizeof(name), "shm-core", "eexist-hook");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
-  mpmc_shm_status err = MPMC_SHM_OK;
-  char internal[40];
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
-  CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
-                         sizeof(dir), lock_path, sizeof(lock_path), live_path,
-                         sizeof(live_path)));
-  (void)shm_unlink(internal);
-
+static void check_forced_eexist(const char *name, const mpmc_shm_config *cfg,
+                                const char *internal) {
   /* Forced EEXIST with no object: fail closed and create nothing. */
+  mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm_test_arm_shm_open_eexist(1);
-  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
   CHECK(channel == NULL);
   CHECK(err == MPMC_SHM_NAME_COLLISION);
   mpmc_shm_test_arm_shm_open_eexist(0);
   CHECK(!object_exists(internal));
+}
 
+static void create_foreign_object(const char *internal) {
   /* A pre-existing foreign object must not be initialized when the exclusive
    * create collides with it. */
   int descriptor = shm_open(internal, O_RDWR | O_CREAT | O_EXCL, 0600);
@@ -723,12 +827,10 @@ static void test_excl_eexist_hook(void) {
     }
     close(descriptor);
   }
-  mpmc_shm_test_arm_shm_open_eexist(1);
-  channel = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(channel == NULL);
-  CHECK(err == MPMC_SHM_CORRUPT);
-  mpmc_shm_test_arm_shm_open_eexist(0);
-  descriptor = shm_open(internal, O_RDWR, 0);
+}
+
+static void check_foreign_object_preserved(const char *internal) {
+  int descriptor = shm_open(internal, O_RDWR, 0);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     void *foreign = mmap(NULL, 4096, PROT_READ, MAP_SHARED, descriptor, 0);
@@ -739,6 +841,31 @@ static void test_excl_eexist_hook(void) {
     }
     close(descriptor);
   }
+}
+
+static void test_excl_eexist_hook(void) {
+  char name[64];
+  mpmc_test_name(name, sizeof(name), "shm-core", "eexist-hook");
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  char internal[40];
+  char dir[4096];
+  char lock_path[4200];
+  char live_path[4200];
+  CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
+                         sizeof(dir), lock_path, sizeof(lock_path), live_path,
+                         sizeof(live_path)));
+  (void)shm_unlink(internal);
+
+  check_forced_eexist(name, &cfg, internal);
+  create_foreign_object(internal);
+
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm_test_arm_shm_open_eexist(1);
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel == NULL);
+  CHECK(err == MPMC_SHM_CORRUPT);
+  mpmc_shm_test_arm_shm_open_eexist(0);
+  check_foreign_object_preserved(internal);
   CHECK(shm_unlink(internal) == 0);
 
   channel = mpmc_shm_connect(name, &cfg, &err);
@@ -825,17 +952,36 @@ static void test_abi_gate(void) {
   (void)mpmc_shm_remove(name, NULL);
 }
 
+struct layout_case {
+  uint64_t slots;
+  uint64_t slot_size;
+  uint64_t stride;
+  uint64_t dataq_off;
+  uint64_t freeq_off;
+  uint64_t dataq_bytes;
+  uint64_t freeq_bytes;
+  uint64_t total_bytes;
+};
+
+static void check_layout_geometry(const struct layout_case *expected,
+                                  const mpmc_shm_test_layout *layout) {
+  CHECK(layout->slots == expected->slots);
+  CHECK(layout->slot_size == expected->slot_size);
+  CHECK(layout->slot_stride == expected->stride);
+  CHECK(layout->data_off == UINT64_C(65536));
+}
+
+static void check_layout_queues(const struct layout_case *expected,
+                                const mpmc_shm_test_layout *layout) {
+  CHECK(layout->dataq_off == expected->dataq_off);
+  CHECK(layout->freeq_off == expected->freeq_off);
+  CHECK(layout->dataq_bytes == expected->dataq_bytes);
+  CHECK(layout->freeq_bytes == expected->freeq_bytes);
+  CHECK(layout->total_bytes == expected->total_bytes);
+}
+
 static void test_layout_golden(void) {
-  struct {
-    uint64_t slots;
-    uint64_t slot_size;
-    uint64_t stride;
-    uint64_t dataq_off;
-    uint64_t freeq_off;
-    uint64_t dataq_bytes;
-    uint64_t freeq_bytes;
-    uint64_t total_bytes;
-  } cases[] = {
+  static const struct layout_case cases[] = {
       /* Values independently evaluated from the Lean layout constants:
        * 4 KiB header, 64 KiB data offset, 2 KiB guards, 384-byte queue
        * header, 128-byte slot alignment. */
@@ -852,15 +998,8 @@ static void test_layout_golden(void) {
     mpmc_shm_test_layout layout;
     CHECK(mpmc_shm_test_compute_layout(cases[i].slots, cases[i].slot_size,
                                        &layout) == MPMC_SHM_OK);
-    CHECK(layout.slots == cases[i].slots);
-    CHECK(layout.slot_size == cases[i].slot_size);
-    CHECK(layout.slot_stride == cases[i].stride);
-    CHECK(layout.data_off == UINT64_C(65536));
-    CHECK(layout.dataq_off == cases[i].dataq_off);
-    CHECK(layout.freeq_off == cases[i].freeq_off);
-    CHECK(layout.dataq_bytes == cases[i].dataq_bytes);
-    CHECK(layout.freeq_bytes == cases[i].freeq_bytes);
-    CHECK(layout.total_bytes == cases[i].total_bytes);
+    check_layout_geometry(&cases[i], &layout);
+    check_layout_queues(&cases[i], &layout);
   }
   mpmc_shm_test_layout ignored;
   CHECK(mpmc_shm_test_compute_layout(3, 64, &ignored) ==
