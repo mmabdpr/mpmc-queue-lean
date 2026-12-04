@@ -128,15 +128,20 @@ public sealed class MpmcQueue : IDisposable
         }
     }
 
-    [SuppressMessage(
-        "Design",
-        "CA1513:Use ObjectDisposedException throw helper",
-        Justification = "The public API contract requires ObjectName to be the short type name; ThrowIf(condition, this) reports the full type name.")]
     private void ThrowIfDisposed()
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
-            throw new ObjectDisposedException(nameof(MpmcQueue));
+            ThrowDisposed();
         }
+    }
+
+    [DoesNotReturn]
+    private static void ThrowDisposed()
+    {
+        // The public contract requires ObjectName to be the short type name.
+        // ObjectDisposedException.ThrowIf only reports the full type name, so
+        // an unconditional helper preserves the contract without CA1513.
+        throw new ObjectDisposedException(nameof(MpmcQueue));
     }
 }
