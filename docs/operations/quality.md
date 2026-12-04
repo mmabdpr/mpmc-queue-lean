@@ -404,7 +404,7 @@ used there. There is no family-wide or check-wide google exception.
 
 The `cppcoreguidelines-*` family is enabled check by check, not through a
 family glob, because two rewrites remain outstanding. The current full-family
-measurement on LLVM 18 reports 1,120 `pro-type-vararg` and 495
+measurement on LLVM 18 reports 1,120 `pro-type-vararg` and 494
 `pro-bounds-pointer-arithmetic` findings. Their deferred reasons are
 printf-style benchmark writers and C ABI pointer arithmetic. Those two checks
 stay out of the profile until their rewrites are reviewed, and the self-test
