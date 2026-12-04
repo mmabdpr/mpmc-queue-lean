@@ -80,11 +80,11 @@ static_assert(noexcept(mpmc::shm::channel::remove(std::string_view{})),
 
 namespace {
 
-static int failures = 0;
-static int name_counter = 0;
+int failures = 0;
+int name_counter = 0;
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */
-static void require_write(int result) {
+void require_write(int result) {
   if (result < 0) {
     std::abort();
   }
@@ -117,7 +117,7 @@ static void require_write(int result) {
     }                                                                          \
   } while (0)
 
-static auto make_name(const char *tag) -> std::string {
+auto make_name(const char *tag) -> std::string {
   std::array<char, 160> buffer{};
   const int written =
       std::snprintf(buffer.data(), buffer.size(), "shm-cpp-%ld-%d-%s",
@@ -128,17 +128,16 @@ static auto make_name(const char *tag) -> std::string {
   return {buffer.data()};
 }
 
-static auto make_config(std::uint64_t slots,
-                        std::uint64_t slot_size) -> mpmc::shm::config {
+auto make_config(std::uint64_t slots,
+                 std::uint64_t slot_size) -> mpmc::shm::config {
   return mpmc::shm::config{slots, slot_size, mpmc::shm::peers::same_uid};
 }
 
-static void cleanup(const std::string &name) {
+void cleanup(const std::string &name) {
   (void)mpmc::shm::channel::remove(name);
 }
 
-template <typename F>
-static void expect_error(mpmc::shm::status expected, F &&fn) {
+template <typename F> void expect_error(mpmc::shm::status expected, F &&fn) {
   try {
     fn();
     require_write(std::fprintf(
@@ -166,7 +165,7 @@ static void expect_error(mpmc::shm::status expected, F &&fn) {
   }
 }
 
-template <typename F> static void run_test(const char *name, F &&fn) {
+template <typename F> void run_test(const char *name, F &&fn) {
   try {
     fn();
   } catch (const std::exception &e) {
@@ -176,7 +175,7 @@ template <typename F> static void run_test(const char *name, F &&fn) {
   }
 }
 
-static void test_validation() {
+void test_validation() {
   const mpmc::shm::config config = make_config(4, 64);
 
   expect_error(mpmc::shm::status::invalid_name,
@@ -228,7 +227,7 @@ static void test_validation() {
   CHECK(std::strcmp(mpmc::shm::strerror(mpmc::shm::status::ok), "ok") == 0);
 }
 
-static void test_send_receive() {
+void test_send_receive() {
   const std::string name = make_name("send");
   {
     auto ch = mpmc::shm::channel::connect(name, make_config(4, 64));
@@ -283,7 +282,7 @@ static void test_send_receive() {
   cleanup(name);
 }
 
-static void test_send_with() {
+void test_send_with() {
   const std::string name = make_name("send-with");
   {
     auto ch = mpmc::shm::channel::connect(name, make_config(2, 32));
@@ -382,7 +381,7 @@ static void test_send_with() {
   cleanup(name);
 }
 
-static void test_messages() {
+void test_messages() {
   const std::string name = make_name("messages");
   {
     auto ch = mpmc::shm::channel::connect(name, make_config(2, 16));
@@ -448,7 +447,7 @@ static void test_messages() {
   cleanup(name);
 }
 
-static void test_message_requeue() {
+void test_message_requeue() {
   const std::string name = make_name("requeue");
   {
     auto ch = mpmc::shm::channel::connect(name, make_config(4, 64));
@@ -505,7 +504,7 @@ static void test_message_requeue() {
   cleanup(name);
 }
 
-static void test_generation_fenced_remove() {
+void test_generation_fenced_remove() {
   const std::string name = make_name("generation");
   mpmc::shm::nonce old_generation;
   {
@@ -539,14 +538,14 @@ static void test_generation_fenced_remove() {
   cleanup(name);
 }
 
-static void test_atomic_backend() {
+void test_atomic_backend() {
   const mpmc::shm::atomic_backend backend = mpmc::shm::atomic_backend_class();
   CHECK(backend != mpmc::shm::atomic_backend::unavailable);
   CHECK(static_cast<int>(backend) ==
         static_cast<int>(mpmc_shm_atomic_backend_class()));
 }
 
-static void test_channel_move() {
+void test_channel_move() {
   const std::string name_a = make_name("move-a");
   const std::string name_b = make_name("move-b");
   {
@@ -584,7 +583,7 @@ static void test_channel_move() {
   cleanup(name_b);
 }
 
-static void test_wraparound() {
+void test_wraparound() {
   const std::string name = make_name("wrap");
   {
     auto ch = mpmc::shm::channel::connect(name, make_config(8, 16));
@@ -615,7 +614,7 @@ static void test_wraparound() {
   cleanup(name);
 }
 
-static void test_two_handles_remove() {
+void test_two_handles_remove() {
   const std::string name = make_name("two");
   {
     auto a = mpmc::shm::channel::connect(name, make_config(4, 16));

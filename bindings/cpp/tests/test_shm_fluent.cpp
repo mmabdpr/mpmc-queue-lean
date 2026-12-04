@@ -172,11 +172,11 @@ static_assert(noexcept(std::declval<fluent::borrow_ref &&>().pin()));
 
 namespace {
 
-static int failures = 0;
-static int name_counter = 0;
+int failures = 0;
+int name_counter = 0;
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */
-static void require_write(int result) {
+void require_write(int result) {
   if (result < 0) {
     std::abort();
   }
@@ -209,7 +209,7 @@ static void require_write(int result) {
     }                                                                          \
   } while (0)
 
-static auto make_name(const char *tag) -> std::string {
+auto make_name(const char *tag) -> std::string {
   std::array<char, 160> buffer{};
   const int written =
       std::snprintf(buffer.data(), buffer.size(), "shm-fluent-%ld-%d-%s",
@@ -220,16 +220,13 @@ static auto make_name(const char *tag) -> std::string {
   return {buffer.data()};
 }
 
-static auto make_config(std::uint64_t slots,
-                        std::uint64_t slot_size) -> shm::config {
+auto make_config(std::uint64_t slots, std::uint64_t slot_size) -> shm::config {
   return shm::config{slots, slot_size, shm::peers::same_uid};
 }
 
-static void cleanup(const std::string &name) {
-  (void)fluent::channel::remove(name);
-}
+void cleanup(const std::string &name) { (void)fluent::channel::remove(name); }
 
-static auto bytes_of(std::string_view text) -> std::vector<std::byte> {
+auto bytes_of(std::string_view text) -> std::vector<std::byte> {
   std::vector<std::byte> out;
   out.reserve(text.size());
   for (const char ch : text) {
@@ -238,17 +235,15 @@ static auto bytes_of(std::string_view text) -> std::vector<std::byte> {
   return out;
 }
 
-static void send_text(shm::channel &producer, std::string_view text) {
+void send_text(shm::channel &producer, std::string_view text) {
   CHECK_STATUS(producer.try_send(text.data(), text.size()), shm::status::ok);
 }
 
-static void send_bytes(shm::channel &producer,
-                       std::span<const std::byte> bytes) {
+void send_bytes(shm::channel &producer, std::span<const std::byte> bytes) {
   CHECK_STATUS(producer.try_send(bytes.data(), bytes.size()), shm::status::ok);
 }
 
-template <typename Borrow>
-static auto text_of(const Borrow &borrow) -> std::string {
+template <typename Borrow> auto text_of(const Borrow &borrow) -> std::string {
   std::string text;
   text.reserve(borrow.size());
   for (std::size_t i = 0; i < borrow.size(); ++i) {
@@ -258,7 +253,7 @@ static auto text_of(const Borrow &borrow) -> std::string {
   return text;
 }
 
-static auto fnv1a(std::span<const std::byte> bytes) -> std::uint64_t {
+auto fnv1a(std::span<const std::byte> bytes) -> std::uint64_t {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
   std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
   for (const std::byte value : bytes) {
@@ -268,7 +263,7 @@ static auto fnv1a(std::span<const std::byte> bytes) -> std::uint64_t {
   return hash;
 }
 
-static auto crc32_ref(std::span<const std::byte> bytes) -> std::uint32_t {
+auto crc32_ref(std::span<const std::byte> bytes) -> std::uint32_t {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT32_C
   std::uint32_t crc = UINT32_C(0xffffffff);
   for (const std::byte value : bytes) {
@@ -281,7 +276,7 @@ static auto crc32_ref(std::span<const std::byte> bytes) -> std::uint32_t {
   return ~crc;
 }
 
-template <typename F> static void expect_error(shm::status expected, F &&fn) {
+template <typename F> void expect_error(shm::status expected, F &&fn) {
   try {
     fn();
     require_write(
@@ -303,7 +298,7 @@ template <typename F> static void expect_error(shm::status expected, F &&fn) {
   }
 }
 
-template <typename F> static void run_test(const char *name, F &&fn) {
+template <typename F> void run_test(const char *name, F &&fn) {
   try {
     fn();
   } catch (const std::exception &e) {
@@ -314,7 +309,7 @@ template <typename F> static void run_test(const char *name, F &&fn) {
 }
 
 /* Every normal terminal return preserves the ownership accounting. */
-static void check_counts(const fluent::drain_result &result) {
+void check_counts(const fluent::drain_result &result) {
   CHECK(result.receives == result.releases + result.requeues +
                                result.transfers + result.cleanup_failures);
 }
@@ -323,7 +318,7 @@ static void check_counts(const fluent::drain_result &result) {
 /* Connection contract                                                       */
 /* ------------------------------------------------------------------------- */
 
-static void test_invalid_channel_and_connection() {
+void test_invalid_channel_and_connection() {
   const fluent::channel invalid;
   CHECK(!invalid.valid());
   CHECK(invalid.capacity() == 0);
@@ -426,7 +421,7 @@ static void test_invalid_channel_and_connection() {
 /* Filters, take, built-ins                                                  */
 /* ------------------------------------------------------------------------- */
 
-static void test_filters_take_and_builtins() {
+void test_filters_take_and_builtins() {
   const std::string name = make_name("filters");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 64));
@@ -509,7 +504,7 @@ static void test_filters_take_and_builtins() {
   cleanup(name);
 }
 
-static void test_empty_and_binary_payloads() {
+void test_empty_and_binary_payloads() {
   const std::string name = make_name("binary");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 64));
@@ -590,7 +585,7 @@ static void test_empty_and_binary_payloads() {
   cleanup(name);
 }
 
-static void test_empty_rejected_by_first_byte() {
+void test_empty_rejected_by_first_byte() {
   const std::string name = make_name("empty-filter");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
@@ -619,7 +614,7 @@ static void test_empty_rejected_by_first_byte() {
   cleanup(name);
 }
 
-static void test_length_range_and_prefix_lifetime() {
+void test_length_range_and_prefix_lifetime() {
   const std::string name = make_name("lengths");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
@@ -687,7 +682,7 @@ static void test_length_range_and_prefix_lifetime() {
 /* Attempt budget, take(0), stop                                             */
 /* ------------------------------------------------------------------------- */
 
-static void test_attempt_budget_and_take_zero() {
+void test_attempt_budget_and_take_zero() {
   const std::string name = make_name("budget");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 16));
@@ -746,7 +741,7 @@ static void test_attempt_budget_and_take_zero() {
   cleanup(name);
 }
 
-static void test_try_default_bound() {
+void test_try_default_bound() {
   const std::string name = make_name("try-bound");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
@@ -769,7 +764,7 @@ static void test_try_default_bound() {
   cleanup(name);
 }
 
-static void test_blocking_budget() {
+void test_blocking_budget() {
   const std::string name = make_name("blocking-budget");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 16));
@@ -792,7 +787,7 @@ static void test_blocking_budget() {
   cleanup(name);
 }
 
-static void test_stop() {
+void test_stop() {
   {
     const std::string name = make_name("stop-flag");
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
@@ -895,7 +890,7 @@ static_assert(noexcept(fluent::atomic_backend_class()),
 /* Disposition terminals                                                     */
 /* ------------------------------------------------------------------------- */
 
-static void test_disposition_ack_and_stop() {
+void test_disposition_ack_and_stop() {
   const std::string name = make_name("disposition-flow");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
@@ -961,7 +956,7 @@ static void test_disposition_ack_and_stop() {
   cleanup(name);
 }
 
-static void test_disposition_requeue_order() {
+void test_disposition_requeue_order() {
   const std::string name = make_name("disposition-requeue");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
@@ -1032,7 +1027,7 @@ static void test_disposition_requeue_order() {
   cleanup(name);
 }
 
-static void test_disposition_take_requeue_and_timeout() {
+void test_disposition_take_requeue_and_timeout() {
   const std::string name = make_name("disposition-timeout");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 32));
@@ -1206,7 +1201,7 @@ static void test_disposition_take_requeue_and_timeout() {
   cleanup(name);
 }
 
-static void test_timeout_deadline_saturation_arithmetic() {
+void test_timeout_deadline_saturation_arithmetic() {
   using rep = std::chrono::steady_clock::duration::rep;
   using clock_duration = std::chrono::steady_clock::duration;
   using clock_period = clock_duration::period;
@@ -1316,7 +1311,7 @@ static void test_timeout_deadline_saturation_arithmetic() {
   CHECK(ticks == static_cast<unsigned_rep>(max));
 }
 
-static void test_disposition_exception_cleanup() {
+void test_disposition_exception_cleanup() {
   const std::string name = make_name("disposition-throw");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1361,7 +1356,7 @@ static void test_disposition_exception_cleanup() {
   cleanup(name);
 }
 
-static void test_disposition_invalid_enum_cleanup() {
+void test_disposition_invalid_enum_cleanup() {
   const std::string name = make_name("disposition-invalid");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1401,7 +1396,7 @@ static void test_disposition_invalid_enum_cleanup() {
   cleanup(name);
 }
 
-static void test_disposition_requeue_failure_after_fork() {
+void test_disposition_requeue_failure_after_fork() {
   const std::string name = make_name("disposition-fork-fail");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1450,7 +1445,7 @@ static void test_disposition_requeue_failure_after_fork() {
   cleanup(name);
 }
 
-static void test_disposition_requeue_crash_after_success() {
+void test_disposition_requeue_crash_after_success() {
   const std::string name = make_name("disposition-crash");
   shm::channel producer = shm::channel::connect(name, make_config(4, 32));
   send_text(producer, "first");
@@ -1495,7 +1490,7 @@ static void test_disposition_requeue_crash_after_success() {
   cleanup(name);
 }
 
-static void test_generation_fenced_remove_and_backend() {
+void test_generation_fenced_remove_and_backend() {
   const std::string name = make_name("generation");
   fluent::nonce old_generation;
   {
@@ -1529,7 +1524,7 @@ static void test_generation_fenced_remove_and_backend() {
 /* Callback exceptions                                                       */
 /* ------------------------------------------------------------------------- */
 
-static void test_callback_exception_releases() {
+void test_callback_exception_releases() {
   const std::string name = make_name("throw");
   {
     shm::channel producer = shm::channel::connect(name, make_config(2, 16));
@@ -1603,7 +1598,7 @@ static void test_callback_exception_releases() {
 /* Pinning and retention                                                     */
 /* ------------------------------------------------------------------------- */
 
-static void test_for_each_byte_reentrant_pin() {
+void test_for_each_byte_reentrant_pin() {
   const std::string name = make_name("visit-pin");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1644,7 +1639,7 @@ static void test_for_each_byte_reentrant_pin() {
   cleanup(name);
 }
 
-static void test_for_each_byte_visitor_throw() {
+void test_for_each_byte_visitor_throw() {
   const std::string name = make_name("visit-throw");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1686,7 +1681,7 @@ static void test_for_each_byte_visitor_throw() {
   cleanup(name);
 }
 
-static void test_pin_retain_release() {
+void test_pin_retain_release() {
   const std::string name = make_name("pin");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1795,7 +1790,7 @@ static void test_pin_retain_release() {
   cleanup(name);
 }
 
-static void test_pin_move_assignment_and_destructor() {
+void test_pin_move_assignment_and_destructor() {
   const std::string name = make_name("pin-move");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1863,7 +1858,7 @@ static void test_pin_move_assignment_and_destructor() {
   cleanup(name);
 }
 
-static void test_pinned_cross_thread_release() {
+void test_pinned_cross_thread_release() {
   const std::string name = make_name("pin-thread");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 32));
@@ -1919,7 +1914,7 @@ static void test_pinned_cross_thread_release() {
   cleanup(name);
 }
 
-static void test_pinned_outlives_channel() {
+void test_pinned_outlives_channel() {
   const std::string name = make_name("pin-outlive");
   std::optional<fluent::pinned_borrow> survivor;
   {
@@ -1947,7 +1942,7 @@ static void test_pinned_outlives_channel() {
   cleanup(name);
 }
 
-static void test_recipe_outlives_channel() {
+void test_recipe_outlives_channel() {
   const std::string name = make_name("recipe-outlive");
   std::optional<fluent::recipe> lazy;
   {
@@ -1976,7 +1971,7 @@ static void test_recipe_outlives_channel() {
 /* Compare across two live views                                             */
 /* ------------------------------------------------------------------------- */
 
-static void test_compare() {
+void test_compare() {
   const std::string name_a = make_name("compare-a");
   const std::string name_b = make_name("compare-b");
   {
@@ -2046,7 +2041,7 @@ static void test_compare() {
 /* Removed and forked                                                        */
 /* ------------------------------------------------------------------------- */
 
-static void test_removed() {
+void test_removed() {
   const std::string name = make_name("removed");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
@@ -2073,7 +2068,7 @@ static void test_removed() {
   cleanup(name);
 }
 
-static void test_forked_fails_closed() {
+void test_forked_fails_closed() {
   const std::string name = make_name("fork");
   shm::channel producer = shm::channel::connect(name, make_config(4, 16));
   fluent::channel ch = fluent::channel::connect(name, make_config(4, 16));
@@ -2165,7 +2160,7 @@ static void test_forked_fails_closed() {
 /* Terminal snapshot and conjunctions                                        */
 /* ------------------------------------------------------------------------- */
 
-static void test_recipe_snapshot_survives_reset() {
+void test_recipe_snapshot_survives_reset() {
   const std::string name = make_name("snapshot");
   {
     shm::channel producer = shm::channel::connect(name, make_config(4, 16));
@@ -2194,7 +2189,7 @@ static void test_recipe_snapshot_survives_reset() {
   cleanup(name);
 }
 
-static void test_recipe_rebind_does_not_change_handle() {
+void test_recipe_rebind_does_not_change_handle() {
   const std::string name_a = make_name("rebind-a");
   const std::string name_b = make_name("rebind-b");
   {
@@ -2228,7 +2223,7 @@ static void test_recipe_rebind_does_not_change_handle() {
   cleanup(name_b);
 }
 
-static void test_filter_conjunction_and_conflicts() {
+void test_filter_conjunction_and_conflicts() {
   const std::string name = make_name("conjunction");
   {
     shm::channel producer = shm::channel::connect(name, make_config(8, 16));
@@ -2300,7 +2295,7 @@ static void test_filter_conjunction_and_conflicts() {
   cleanup(name);
 }
 
-static void test_stop_token_wakes_blocking_terminal() {
+void test_stop_token_wakes_blocking_terminal() {
   const std::string name = make_name("stop-wake");
   {
     const shm::channel producer =
@@ -2327,7 +2322,7 @@ static void test_stop_token_wakes_blocking_terminal() {
   cleanup(name);
 }
 
-static void test_typed_loads() {
+void test_typed_loads() {
   const std::string name = make_name("loads");
   {
     shm::channel producer = shm::channel::connect(name, make_config(2, 16));

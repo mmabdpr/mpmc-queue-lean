@@ -1032,10 +1032,10 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
     ),
     "bindings/cpp/tests/test_shm_fluent.cpp": (
         (39, 1, "included header types.h is not used directly"),
-        (263, 24, 'no header providing "UINT64_C" is directly included'),
-        (273, 23, 'no header providing "UINT32_C" is directly included'),
-        (1413, 5, 'no header providing "pid_t" is directly included'),
-        (2346, 54, 'no header providing "UINT16_C" is directly included'),
+        (258, 24, 'no header providing "UINT64_C" is directly included'),
+        (268, 23, 'no header providing "UINT32_C" is directly included'),
+        (1408, 5, 'no header providing "pid_t" is directly included'),
+        (2341, 54, 'no header providing "UINT16_C" is directly included'),
     ),
     "examples/c/01_job_queue.c": (
         (41, 7, 'no header providing "abort" is directly included'),

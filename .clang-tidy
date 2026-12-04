@@ -40,6 +40,8 @@ Checks:
   - "readability-const-return-type"
   - "readability-container-size-empty"
   - "readability-misleading-indentation"
+  - "readability-non-const-parameter"
+  - "readability-static-definition-in-anonymous-namespace"
   # Every redundant-* check.  The macOS SDK <sys/sysctl.h> redeclaration of
   # `sysctlbyname` is silenced at the first-party declaration with a
   # check-specific NOLINT in atomics.h, not by a line filter or a profile-wide

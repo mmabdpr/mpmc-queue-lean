@@ -93,6 +93,7 @@ inline auto control_load(const std::uint64_t *p, int order) -> std::uint64_t {
   return __atomic_load_n(p, order);
 }
 
+// NOLINTNEXTLINE(readability-non-const-parameter): __atomic_store_n writes through p
 inline void control_store(std::uint64_t *p, std::uint64_t value, int order) {
   __atomic_store_n(p, value, order);
 }

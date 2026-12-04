@@ -269,7 +269,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
   return __atomic_compare_exchange(c, &expected, &desired, 0, ok, fail) ? 1 : 0;
 }
 
-// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+// NOLINTNEXTLINE(modernize-use-trailing-return-type, readability-non-const-parameter): C11 declaration; the atomic builtin requires a non-const address
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
                                     uint64_t desired, int order) {
   // NOLINTNEXTLINE(modernize-use-bool-literals): C11 has no `false` literal
@@ -411,6 +411,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
   return success;
 }
 
+// NOLINTNEXTLINE(readability-non-const-parameter): the atomic builtin requires a non-const address
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
                                     uint64_t desired, int order) {
   /* LSE has a single-instruction 64-bit compare-and-swap.  Using it instead

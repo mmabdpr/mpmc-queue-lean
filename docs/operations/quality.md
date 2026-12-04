@@ -106,8 +106,9 @@ The clang-tidy root profile enables `clang-diagnostic`, every check in the
 subset:
 `readability-braces-around-statements`,
 `readability-const-return-type`, `readability-container-size-empty`,
-`readability-misleading-indentation`, the full `readability-redundant-*`
-family, `readability-simplify-boolean-expr`,
+`readability-misleading-indentation`, `readability-non-const-parameter`,
+`readability-static-definition-in-anonymous-namespace`, the full
+`readability-redundant-*` family, `readability-simplify-boolean-expr`,
 `readability-static-accessed-through-instance`, and
 `readability-uppercase-literal-suffix`. `WarningsAsErrors` is `*`, and the
 header filter covers first-party headers. POSIX and Darwin feature-test macros
@@ -260,6 +261,21 @@ every first-party C/C++/`.inc` file and excludes no line. The filter includes
 the dotted spelling of quoted `..` includes because clang-tidy matches
 diagnostic paths literally. First-party redundant declarations are therefore
 still reported, including a deliberate probe.
+
+`readability-static-definition-in-anonymous-namespace` is enabled. The 67
+findings were redundant `static` specifiers in the anonymous namespaces of
+`bindings/cpp/tests/test_shm_cpp.cpp` and `test_shm_fluent.cpp`; the specifiers
+were removed because the anonymous namespace already gives the entities
+internal linkage. No finding remains.
+
+`readability-non-const-parameter` is enabled. Its three findings are false
+positives on `mpmc_cas_u64` in `detail/atomics.h` (both the 16-byte CAS path
+and the arm64 LSE path) and `control_store` in
+`bench/large_compare/common/control.h`: each parameter is passed to
+`__atomic_compare_exchange_n` or `__atomic_store_n`, whose address argument
+must be non-const, so adding `const` does not compile. Each site carries a
+line-local `readability-non-const-parameter` NOLINT naming the builtin
+requirement; the rest of the check remains active.
 
 The whole `modernize-*` family is enabled. The previous named removals
 (`use-trailing-return-type`, `use-nodiscard`, `avoid-c-arrays`,
