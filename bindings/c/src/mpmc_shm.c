@@ -357,24 +357,24 @@ struct mpmc_shm {
 /* ------------------------------------------------------------------------- */
 
 static uint64_t mpmc_shm_now_ms(void) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+  if (clock_gettime(CLOCK_MONOTONIC, &wait_time) != 0) {
     return 0;
   }
-  return (uint64_t)ts.tv_sec * UINT64_C(1000) +
-         (uint64_t)(ts.tv_nsec / 1000000);
+  return (uint64_t)wait_time.tv_sec * UINT64_C(1000) +
+         (uint64_t)(wait_time.tv_nsec / 1000000);
 }
 
-static void mpmc_shm_sleep_ms(unsigned ms) {
-  struct timespec ts;
-  ts.tv_sec = (time_t)(ms / 1000U);
-  ts.tv_nsec = (long)(ms % 1000U) * 1000000L;
+static void mpmc_shm_sleep_ms(unsigned milliseconds) {
+  struct timespec wait_time;
+  wait_time.tv_sec = (time_t)(milliseconds / 1000U);
+  wait_time.tv_nsec = (long)(milliseconds % 1000U) * 1000000L;
   /* A signal may shorten the sleep.  The bounded lock loop rechecks its
    * deadline, so there is no benefit in restarting an interrupted sleep
    * forever. */
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to nanosleep
-  (void)nanosleep(&ts, NULL);
+  (void)nanosleep(&wait_time, NULL);
 }
 
 #ifdef MPMC_SHM_TESTING
@@ -403,47 +403,47 @@ static uint64_t mpmc_shm_align_up(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
-static int mpmc_shm_add_u64(uint64_t a, uint64_t b, uint64_t *out) {
-  if (a > UINT64_MAX - b) {
+static int mpmc_shm_add_u64(uint64_t left, uint64_t right, uint64_t *out) {
+  if (left > UINT64_MAX - right) {
     return 0;
   }
-  *out = a + b;
+  *out = left + right;
   return 1;
 }
 
-static int mpmc_shm_mul_u64(uint64_t a, uint64_t b, uint64_t *out) {
-  if (a != 0 && b > UINT64_MAX / a) {
+static int mpmc_shm_mul_u64(uint64_t left, uint64_t right, uint64_t *out) {
+  if (left != 0 && right > UINT64_MAX / left) {
     return 0;
   }
-  *out = a * b;
+  *out = left * right;
   return 1;
 }
 
 static int mpmc_shm_random_bytes(void *out, size_t len) {
-  uint8_t *p = (uint8_t *)out;
+  uint8_t *bytes = (uint8_t *)out;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to open
-  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0) {
+  int descriptor = open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor < 0) {
     return 0;
   }
   while (len != 0) {
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-    ssize_t n = read(fd, p, len);
-    if (n < 0) {
+    ssize_t count = read(descriptor, bytes, len);
+    if (count < 0) {
       if (errno == EINTR) {
         continue;
       }
-      close(fd);
+      close(descriptor);
       return 0;
     }
-    if (n == 0) {
-      close(fd);
+    if (count == 0) {
+      close(descriptor);
       return 0;
     }
-    p += (size_t)n;
-    len -= (size_t)n;
+    bytes += (size_t)count;
+    len -= (size_t)count;
   }
-  close(fd);
+  close(descriptor);
   return 1;
 }
 
@@ -468,30 +468,30 @@ static mpmc_shm_hash mpmc_shm_fnv_init(void) {
   return (mpmc_shm_hash){UINT64_C(14695981039346656037)};
 }
 
-static mpmc_shm_hash mpmc_shm_fnv_bytes(mpmc_shm_hash h, const void *data,
+static mpmc_shm_hash mpmc_shm_fnv_bytes(mpmc_shm_hash hash, const void *data,
                                         size_t len) {
-  const uint8_t *p = (const uint8_t *)data;
+  const uint8_t *bytes = (const uint8_t *)data;
   for (size_t i = 0; i < len; ++i) {
-    h.value ^= (uint64_t)p[i];
-    h.value *= UINT64_C(1099511628211);
+    hash.value ^= (uint64_t)bytes[i];
+    hash.value *= UINT64_C(1099511628211);
   }
-  return h;
+  return hash;
 }
 
-static mpmc_shm_hash mpmc_shm_fnv_u64(mpmc_shm_hash h, uint64_t value) {
+static mpmc_shm_hash mpmc_shm_fnv_u64(mpmc_shm_hash hash, uint64_t value) {
   uint8_t bytes[8];
   for (unsigned i = 0; i < 8; ++i) {
     bytes[i] = (uint8_t)(value >> (8U * i));
   }
-  return mpmc_shm_fnv_bytes(h, bytes, sizeof(bytes));
+  return mpmc_shm_fnv_bytes(hash, bytes, sizeof(bytes));
 }
 
-static mpmc_shm_hash mpmc_shm_fnv_u32(mpmc_shm_hash h, uint32_t value) {
+static mpmc_shm_hash mpmc_shm_fnv_u32(mpmc_shm_hash hash, uint32_t value) {
   uint8_t bytes[4];
   for (unsigned i = 0; i < 4; ++i) {
     bytes[i] = (uint8_t)(value >> (8U * i));
   }
-  return mpmc_shm_fnv_bytes(h, bytes, sizeof(bytes));
+  return mpmc_shm_fnv_bytes(hash, bytes, sizeof(bytes));
 }
 
 /*
@@ -517,45 +517,53 @@ static mpmc_shm_hash mpmc_shm_fnv_u32(mpmc_shm_hash h, uint32_t value) {
  */
 static uint64_t mpmc_shm_kernel_abi_hash(void) {
   static const char domain[] = "mpmc-shm-kernel-abi-v1";
-  mpmc_shm_hash h =
+  mpmc_shm_hash hash =
       mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), domain, sizeof(domain) - 1);
-  h = mpmc_shm_fnv_u64(h, MPMC_GENERATED_KERNEL_DIGEST);
-  h = mpmc_shm_fnv_u32(h, MPMC_VERSION);
-  h = mpmc_shm_fnv_u32(h, MPMC_ABI_TAG);
-  h = mpmc_shm_fnv_u64(h, MPMC_HEADER_BYTES);
-  h = mpmc_shm_fnv_u64(h, MPMC_SLOT_BYTES);
-  h = mpmc_shm_fnv_u64(h, (uint64_t)sizeof(mpmc_cell));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)MPMC_ALIGNOF(mpmc_cell));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)sizeof(mpmc_slot));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)MPMC_ALIGNOF(mpmc_slot));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, magic));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, version));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, cell_bytes));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, capacity));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, mask));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, limit));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, slot_bytes));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, header_bytes));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, abi_tag));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, write_index));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(struct mpmc_queue, read_index));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)sizeof(struct mpmc_queue));
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_DESCRIPTOR_SLOT_BITS);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_DESCRIPTOR_SLOT_MASK);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_PREFIX_VERSION);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_PREFIX_BYTES);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_HEADER_OFFSET);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_HEADER_BYTES);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_DATA_OFFSET);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_GUARD_BYTES);
-  h = mpmc_shm_fnv_u64(h, MPMC_SHM_SLOT_ALIGN);
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, magic));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, version));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, abi));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, kernel_abi));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, kernel_abi64));
-  h = mpmc_shm_fnv_u64(h, (uint64_t)offsetof(mpmc_shm_header, removed));
-  return h.value;
+  hash = mpmc_shm_fnv_u64(hash, MPMC_GENERATED_KERNEL_DIGEST);
+  hash = mpmc_shm_fnv_u32(hash, MPMC_VERSION);
+  hash = mpmc_shm_fnv_u32(hash, MPMC_ABI_TAG);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_HEADER_BYTES);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SLOT_BYTES);
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)sizeof(mpmc_cell));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)MPMC_ALIGNOF(mpmc_cell));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)sizeof(mpmc_slot));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)MPMC_ALIGNOF(mpmc_slot));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, magic));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, version));
+  hash =
+      mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, cell_bytes));
+  hash =
+      mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, capacity));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, mask));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, limit));
+  hash =
+      mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, slot_bytes));
+  hash = mpmc_shm_fnv_u64(hash,
+                          (uint64_t)offsetof(struct mpmc_queue, header_bytes));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, abi_tag));
+  hash = mpmc_shm_fnv_u64(hash,
+                          (uint64_t)offsetof(struct mpmc_queue, write_index));
+  hash =
+      mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(struct mpmc_queue, read_index));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)sizeof(struct mpmc_queue));
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_DESCRIPTOR_SLOT_BITS);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_DESCRIPTOR_SLOT_MASK);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_PREFIX_VERSION);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_PREFIX_BYTES);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_HEADER_OFFSET);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_HEADER_BYTES);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_DATA_OFFSET);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_GUARD_BYTES);
+  hash = mpmc_shm_fnv_u64(hash, MPMC_SHM_SLOT_ALIGN);
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(mpmc_shm_header, magic));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(mpmc_shm_header, version));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(mpmc_shm_header, abi));
+  hash =
+      mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(mpmc_shm_header, kernel_abi));
+  hash =
+      mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(mpmc_shm_header, kernel_abi64));
+  hash = mpmc_shm_fnv_u64(hash, (uint64_t)offsetof(mpmc_shm_header, removed));
+  return hash.value;
 }
 
 uint64_t mpmc_shm_kernel_abi64(void) { return mpmc_shm_kernel_abi_hash(); }
@@ -641,7 +649,8 @@ mpmc_shm_recovery_witness_valid(const mpmc_shm_recovery_witness *witness) {
          witness->checksum == mpmc_shm_recovery_checksum(witness);
 }
 
-static int mpmc_shm_write_recovery_witness(int fd, const uint8_t live_nonce[16],
+static int mpmc_shm_write_recovery_witness(int descriptor,
+                                           const uint8_t live_nonce[16],
                                            const uint8_t anchor_nonce[16],
                                            uint64_t name_hash) {
   mpmc_shm_recovery_witness witness;
@@ -651,7 +660,8 @@ static int mpmc_shm_write_recovery_witness(int fd, const uint8_t live_nonce[16],
    * witness through a shared mapping.  It lives after the prefix and header
    * struct, so committing the prefix cannot destroy it. */
   size_t map_bytes = MPMC_SHM_RECOVERY_OFFSET + sizeof(witness);
-  void *map = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  void *map =
+      mmap(NULL, map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
   if (map == MAP_FAILED) {
     return 0;
   }
@@ -729,27 +739,28 @@ static mpmc_shm_status mpmc_shm_compute_layout(uint64_t slots,
     return MPMC_SHM_INVALID_CONFIG;
   }
 
-  mpmc_shm_layout l;
-  memset(&l, 0, sizeof(l));
-  l.slots = slots;
-  l.slot_size = slot_size;
-  l.slot_stride = mpmc_shm_align_up(slot_size, MPMC_SHM_SLOT_ALIGN);
-  if (l.slot_stride < slot_size) {
+  mpmc_shm_layout computed;
+  memset(&computed, 0, sizeof(computed));
+  computed.slots = slots;
+  computed.slot_size = slot_size;
+  computed.slot_stride = mpmc_shm_align_up(slot_size, MPMC_SHM_SLOT_ALIGN);
+  if (computed.slot_stride < slot_size) {
     return MPMC_SHM_INVALID_CONFIG;
   }
-  l.data_off = MPMC_SHM_DATA_OFFSET;
+  computed.data_off = MPMC_SHM_DATA_OFFSET;
 
   uint64_t data_bytes = 0;
-  if (!mpmc_shm_mul_u64(slots, l.slot_stride, &data_bytes)) {
+  if (!mpmc_shm_mul_u64(slots, computed.slot_stride, &data_bytes)) {
     return MPMC_SHM_INVALID_CONFIG;
   }
   uint64_t data_end = 0;
-  if (!mpmc_shm_add_u64(l.data_off, data_bytes, &data_end)) {
+  if (!mpmc_shm_add_u64(computed.data_off, data_bytes, &data_end)) {
     return MPMC_SHM_INVALID_CONFIG;
   }
-  l.dataq_off = mpmc_shm_align_up(data_end, MPMC_SHM_SLOT_ALIGN);
-  if (l.dataq_off < data_end ||
-      !mpmc_shm_add_u64(l.dataq_off, MPMC_SHM_GUARD_BYTES, &l.dataq_off)) {
+  computed.dataq_off = mpmc_shm_align_up(data_end, MPMC_SHM_SLOT_ALIGN);
+  if (computed.dataq_off < data_end ||
+      !mpmc_shm_add_u64(computed.dataq_off, MPMC_SHM_GUARD_BYTES,
+                        &computed.dataq_off)) {
     return MPMC_SHM_INVALID_CONFIG;
   }
 
@@ -757,40 +768,43 @@ static mpmc_shm_status mpmc_shm_compute_layout(uint64_t slots,
   size_t queue_bytes = mpmc_queue_bytes(slots);
   if (queue_bytes == 0 ||
       !mpmc_shm_mul_u64(slots, MPMC_SLOT_BYTES, &queue_cells) ||
-      !mpmc_shm_add_u64(MPMC_HEADER_BYTES, queue_cells, &l.dataq_bytes) ||
-      l.dataq_bytes != (uint64_t)queue_bytes) {
+      !mpmc_shm_add_u64(MPMC_HEADER_BYTES, queue_cells,
+                        &computed.dataq_bytes) ||
+      computed.dataq_bytes != (uint64_t)queue_bytes) {
     return MPMC_SHM_INVALID_CONFIG;
   }
-  l.freeq_bytes = l.dataq_bytes;
+  computed.freeq_bytes = computed.dataq_bytes;
 
   uint64_t dataq_end = 0;
-  if (!mpmc_shm_add_u64(l.dataq_off, l.dataq_bytes, &dataq_end)) {
+  if (!mpmc_shm_add_u64(computed.dataq_off, computed.dataq_bytes, &dataq_end)) {
     return MPMC_SHM_INVALID_CONFIG;
   }
-  l.freeq_off = mpmc_shm_align_up(dataq_end, MPMC_SHM_SLOT_ALIGN);
-  if (l.freeq_off < dataq_end ||
-      !mpmc_shm_add_u64(l.freeq_off, MPMC_SHM_GUARD_BYTES, &l.freeq_off)) {
+  computed.freeq_off = mpmc_shm_align_up(dataq_end, MPMC_SHM_SLOT_ALIGN);
+  if (computed.freeq_off < dataq_end ||
+      !mpmc_shm_add_u64(computed.freeq_off, MPMC_SHM_GUARD_BYTES,
+                        &computed.freeq_off)) {
     return MPMC_SHM_INVALID_CONFIG;
   }
-  if (!mpmc_shm_add_u64(l.freeq_off, l.freeq_bytes, &l.total_bytes)) {
+  if (!mpmc_shm_add_u64(computed.freeq_off, computed.freeq_bytes,
+                        &computed.total_bytes)) {
     return MPMC_SHM_INVALID_CONFIG;
   }
-  if (l.total_bytes > MPMC_SHM_MAX_BYTES ||
-      l.total_bytes > (uint64_t)INT64_MAX) {
+  if (computed.total_bytes > MPMC_SHM_MAX_BYTES ||
+      computed.total_bytes > (uint64_t)INT64_MAX) {
     return MPMC_SHM_INVALID_CONFIG;
   }
 #if SIZE_MAX < UINT64_MAX
-  if (l.total_bytes > (uint64_t)SIZE_MAX) {
+  if (computed.total_bytes > (uint64_t)SIZE_MAX) {
     return MPMC_SHM_INVALID_CONFIG;
   }
 #endif
   /* Each queue instance must be exactly addressable with the handles'
    * 128-byte slot stride and must fit in the checked extent. */
-  if (l.dataq_off + l.dataq_bytes > l.freeq_off ||
-      l.freeq_off + l.freeq_bytes > l.total_bytes) {
+  if (computed.dataq_off + computed.dataq_bytes > computed.freeq_off ||
+      computed.freeq_off + computed.freeq_bytes > computed.total_bytes) {
     return MPMC_SHM_INVALID_CONFIG;
   }
-  *layout = l;
+  *layout = computed;
   return MPMC_SHM_OK;
 }
 
@@ -815,7 +829,7 @@ static mpmc_shm_status mpmc_shm_validate_config(const mpmc_shm_config *config,
 /* ------------------------------------------------------------------------- */
 
 static int mpmc_shm_home_directory(char *out, size_t cap) {
-  struct passwd pw;
+  struct passwd password_entry;
   struct passwd *result = NULL;
   long hint = sysconf(_SC_GETPW_R_SIZE_MAX);
   size_t size = hint > 0 ? (size_t)hint : 4096U;
@@ -827,8 +841,8 @@ static int mpmc_shm_home_directory(char *out, size_t cap) {
     if (buf == NULL) {
       return 0;
     }
-    int rc = getpwuid_r(geteuid(), &pw, buf, size, &result);
-    if (rc == 0 && result != NULL && result->pw_dir != NULL) {
+    int status = getpwuid_r(geteuid(), &password_entry, buf, size, &result);
+    if (status == 0 && result != NULL && result->pw_dir != NULL) {
       size_t len = strlen(result->pw_dir);
       if (len == 0 || len >= cap) {
         free(buf);
@@ -839,7 +853,7 @@ static int mpmc_shm_home_directory(char *out, size_t cap) {
       return 1;
     }
     free(buf);
-    if (rc != ERANGE) {
+    if (status != ERANGE) {
       return 0;
     }
     if (size > (UINT64_C(1) << 20U)) {
@@ -850,16 +864,17 @@ static int mpmc_shm_home_directory(char *out, size_t cap) {
   return 0;
 }
 
-static int mpmc_shm_dir_is_private(const struct stat *st) {
-  return S_ISDIR(st->st_mode) && st->st_uid == geteuid() &&
-         ((unsigned)st->st_mode & 0077U) == 0 &&
-         ((unsigned)st->st_mode & 0700U) == 0700;
+static int mpmc_shm_dir_is_private(const struct stat *metadata) {
+  return S_ISDIR(metadata->st_mode) && metadata->st_uid == geteuid() &&
+         ((unsigned)metadata->st_mode & 0077U) == 0 &&
+         ((unsigned)metadata->st_mode & 0700U) == 0700;
 }
 
-static int mpmc_shm_file_is_private(const struct stat *st) {
-  return S_ISREG(st->st_mode) && st->st_uid == geteuid() && st->st_nlink == 1 &&
-         ((unsigned)st->st_mode & 0077U) == 0 &&
-         ((unsigned)st->st_mode & 0600U) == 0600;
+static int mpmc_shm_file_is_private(const struct stat *metadata) {
+  return S_ISREG(metadata->st_mode) && metadata->st_uid == geteuid() &&
+         metadata->st_nlink == 1 &&
+         ((unsigned)metadata->st_mode & 0077U) == 0 &&
+         ((unsigned)metadata->st_mode & 0600U) == 0600;
 }
 
 /*
@@ -871,13 +886,13 @@ static int mpmc_shm_file_is_private(const struct stat *st) {
  * macOS uses MNT_LOCAL.  This is a local-filesystem gate, not a general
  * bind-mount or remote-block-device detector.
  */
-static int mpmc_shm_filesystem_is_local(int fd) {
+static int mpmc_shm_filesystem_is_local(int descriptor) {
 #if defined(__APPLE__)
-  struct statfs s;
-  if (fstatfs(fd, &s) != 0) {
+  struct statfs filesystem_status;
+  if (fstatfs(descriptor, &filesystem_status) != 0) {
     return 0;
   }
-  return (s.f_flags & MNT_LOCAL) != 0;
+  return (filesystem_status.f_flags & MNT_LOCAL) != 0;
 #else
   struct statfs s;
   if (fstatfs(fd, &s) != 0) {
@@ -999,44 +1014,47 @@ static int mpmc_shm_namespace_discriminator(uint8_t *out, size_t cap,
 #endif
 }
 
-// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to off_t
-static int mpmc_shm_read_exact_at(int fd, void *buf, size_t len, off_t off) {
-  uint8_t *p = (uint8_t *)buf;
+// NOLINTBEGIN(misc-include-cleaner): macOS SDK header model does not map
+// <sys/types.h> to off_t
+static int mpmc_shm_read_exact_at(int descriptor, void *buf, size_t len,
+                                  off_t off) {
+  uint8_t *bytes = (uint8_t *)buf;
   while (len != 0) {
-    ssize_t n = pread(fd, p, len, off);
-    if (n < 0) {
+    ssize_t count = pread(descriptor, bytes, len, off);
+    if (count < 0) {
       if (errno == EINTR) {
         continue;
       }
       return 0;
     }
-    if (n == 0) {
+    if (count == 0) {
       return 0;
     }
-    p += (size_t)n;
-    len -= (size_t)n;
-    off += (off_t)n;
+    bytes += (size_t)count;
+    len -= (size_t)count;
+    off += (off_t)count;
   }
   return 1;
 }
+// NOLINTEND(misc-include-cleaner)
 
-static int mpmc_shm_write_exact_at(int fd, const void *buf, size_t len,
+static int mpmc_shm_write_exact_at(int descriptor, const void *buf, size_t len,
                                    off_t off) {
-  const uint8_t *p = (const uint8_t *)buf;
+  const uint8_t *bytes = (const uint8_t *)buf;
   while (len != 0) {
-    ssize_t n = pwrite(fd, p, len, off);
-    if (n < 0) {
+    ssize_t count = pwrite(descriptor, bytes, len, off);
+    if (count < 0) {
       if (errno == EINTR) {
         continue;
       }
       return 0;
     }
-    if (n == 0) {
+    if (count == 0) {
       return 0;
     }
-    p += (size_t)n;
-    len -= (size_t)n;
-    off += (off_t)n;
+    bytes += (size_t)count;
+    len -= (size_t)count;
+    off += (off_t)count;
   }
   return 1;
 }
@@ -1078,9 +1096,10 @@ static int mpmc_shm_lock_timeout(lock_request request) {
   }
 }
 
-static int mpmc_shm_try_lock(int fd, int operation) {
+static int mpmc_shm_try_lock(int descriptor, int operation) {
   for (;;) {
-    if (flock(fd, (int)((unsigned)operation | (unsigned)LOCK_NB)) == 0) {
+    if (flock(descriptor, (int)((unsigned)operation | (unsigned)LOCK_NB)) ==
+        0) {
       return 0;
     }
     if (errno == EINTR) {
@@ -1097,14 +1116,14 @@ static int mpmc_shm_try_lock(int fd, int operation) {
   }
 }
 
-static int mpmc_shm_try_lock_exclusive(int fd) {
+static int mpmc_shm_try_lock_exclusive(int descriptor) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_EX
-  return mpmc_shm_try_lock(fd, LOCK_EX);
+  return mpmc_shm_try_lock(descriptor, LOCK_EX);
 }
 
-static int mpmc_shm_try_lock_shared(int fd) {
+static int mpmc_shm_try_lock_shared(int descriptor) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_SH
-  return mpmc_shm_try_lock(fd, LOCK_SH);
+  return mpmc_shm_try_lock(descriptor, LOCK_SH);
 }
 
 static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
@@ -1112,36 +1131,37 @@ static int mpmc_shm_open_sidecar(int dir_fd, const char *name) {
     return -EBADF;
   }
   for (unsigned attempt = 0; attempt < MPMC_SHM_SIDECAR_RETRIES; ++attempt) {
-    int fd =
+    int descriptor =
         // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
         openat(dir_fd, name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) {
+    if (descriptor < 0) {
       return -errno;
     }
-    struct stat st;
-    if (fstat(fd, &st) != 0) {
+    struct stat metadata;
+    if (fstat(descriptor, &metadata) != 0) {
       int error = errno;
-      close(fd);
+      close(descriptor);
       return -error;
     }
-    if (!mpmc_shm_file_is_private(&st) || !mpmc_shm_filesystem_is_local(fd)) {
-      close(fd);
+    if (!mpmc_shm_file_is_private(&metadata) ||
+        !mpmc_shm_filesystem_is_local(descriptor)) {
+      close(descriptor);
       return -EPERM;
     }
     struct stat again;
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
     if (fstatat(dir_fd, name, &again, AT_SYMLINK_NOFOLLOW) != 0) {
       int error = errno;
-      close(fd);
+      close(descriptor);
       if (error == ENOENT) {
         continue;
       }
       return -error;
     }
-    if (again.st_dev == st.st_dev && again.st_ino == st.st_ino) {
-      return fd;
+    if (again.st_dev == metadata.st_dev && again.st_ino == metadata.st_ino) {
+      return descriptor;
     }
-    close(fd);
+    close(descriptor);
   }
   return -EIO;
 }
@@ -1196,20 +1216,21 @@ static int mpmc_shm_revalidate_anchor(const mpmc_shm_anchor_info *info,
       anchor_stat.st_ino != info->anchor_ino) {
     return 0;
   }
-  int fd = openat(dir_fd, "anchor", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0) {
+  int descriptor = openat(dir_fd, "anchor", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor < 0) {
     return 0;
   }
   struct stat fd_stat;
   uint8_t nonce[16];
-  int ok = fstat(fd, &fd_stat) == 0 && mpmc_shm_file_is_private(&fd_stat) &&
-           mpmc_shm_filesystem_is_local(fd) &&
-           fd_stat.st_dev == info->anchor_dev &&
-           fd_stat.st_ino == info->anchor_ino &&
-           mpmc_shm_read_exact_at(fd, nonce, sizeof(nonce), 0) &&
-           memcmp(nonce, info->nonce, sizeof(nonce)) == 0;
-  close(fd);
-  return ok;
+  int succeeded = fstat(descriptor, &fd_stat) == 0 &&
+                  mpmc_shm_file_is_private(&fd_stat) &&
+                  mpmc_shm_filesystem_is_local(descriptor) &&
+                  fd_stat.st_dev == info->anchor_dev &&
+                  fd_stat.st_ino == info->anchor_ino &&
+                  mpmc_shm_read_exact_at(descriptor, nonce, sizeof(nonce), 0) &&
+                  memcmp(nonce, info->nonce, sizeof(nonce)) == 0;
+  close(descriptor);
+  return succeeded;
 }
 
 static int mpmc_shm_open_anchor_dir(const char *dir_path) {
@@ -1218,13 +1239,13 @@ static int mpmc_shm_open_anchor_dir(const char *dir_path) {
   if (dir_fd < 0) {
     return -errno;
   }
-  struct stat st;
-  if (fstat(dir_fd, &st) != 0) {
+  struct stat metadata;
+  if (fstat(dir_fd, &metadata) != 0) {
     int error = errno;
     close(dir_fd);
     return -error;
   }
-  if (!mpmc_shm_dir_is_private(&st)) {
+  if (!mpmc_shm_dir_is_private(&metadata)) {
     close(dir_fd);
     return -EPERM;
   }
@@ -1255,8 +1276,8 @@ static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
     if (tmp == NULL || tmp[0] == '\0') {
       return 0;
     }
-    int n = snprintf(out, cap, "%s/mpmc-anchor", tmp);
-    if (n < 0 || (size_t)n >= cap) {
+    int count = snprintf(out, cap, "%s/mpmc-anchor", tmp);
+    if (count < 0 || (size_t)count >= cap) {
       return -1;
     }
     return 1;
@@ -1286,18 +1307,18 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
       return MPMC_SHM_IO;
     }
 #if defined(__APPLE__)
-    int n = snprintf(info->dir_path, sizeof(info->dir_path),
-                     "%s/Library/Application Support/mpmc", home);
+    int count = snprintf(info->dir_path, sizeof(info->dir_path),
+                         "%s/Library/Application Support/mpmc", home);
 #else
     int n = snprintf(info->dir_path, sizeof(info->dir_path), "%s/.mpmc", home);
 #endif
-    if (n < 0 || (size_t)n >= sizeof(info->dir_path)) {
+    if (count < 0 || (size_t)count >= sizeof(info->dir_path)) {
       return MPMC_SHM_IO;
     }
   }
-  int n = snprintf(info->anchor_path, sizeof(info->anchor_path), "%s/anchor",
-                   info->dir_path);
-  if (n < 0 || (size_t)n >= sizeof(info->anchor_path)) {
+  int count = snprintf(info->anchor_path, sizeof(info->anchor_path),
+                       "%s/anchor", info->dir_path);
+  if (count < 0 || (size_t)count >= sizeof(info->anchor_path)) {
     return MPMC_SHM_IO;
   }
 
@@ -1317,31 +1338,32 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   info->dir_dev = dir_stat.st_dev;
   info->dir_ino = dir_stat.st_ino;
 
-  int fd =
+  int descriptor =
       openat(dir_fd, "anchor", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (fd < 0) {
+  if (descriptor < 0) {
     int error = errno;
     close(dir_fd);
     return mpmc_shm_status_from_errno(error);
   }
-  struct stat st;
-  if (fstat(fd, &st) != 0) {
+  struct stat metadata;
+  if (fstat(descriptor, &metadata) != 0) {
     int error = errno;
-    close(fd);
+    close(descriptor);
     close(dir_fd);
     return mpmc_shm_status_from_errno(error);
   }
-  if (!mpmc_shm_file_is_private(&st) || !mpmc_shm_filesystem_is_local(fd)) {
-    close(fd);
+  if (!mpmc_shm_file_is_private(&metadata) ||
+      !mpmc_shm_filesystem_is_local(descriptor)) {
+    close(descriptor);
     close(dir_fd);
     return MPMC_SHM_PERMISSION;
   }
-  info->anchor_dev = st.st_dev;
-  info->anchor_ino = st.st_ino;
+  info->anchor_dev = metadata.st_dev;
+  info->anchor_ino = metadata.st_ino;
   int lock_status = mpmc_shm_lock_timeout(
-      (lock_request){fd, LOCK_EX, MPMC_SHM_ANCHOR_LOCK_MS});
+      (lock_request){descriptor, LOCK_EX, MPMC_SHM_ANCHOR_LOCK_MS});
   if (lock_status != 0) {
-    close(fd);
+    close(descriptor);
     close(dir_fd);
     return mpmc_shm_status_from_errno(-lock_status);
   }
@@ -1352,41 +1374,43 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   struct stat anchor_again;
   if (fstatat(dir_fd, "anchor", &anchor_again, AT_SYMLINK_NOFOLLOW) != 0 ||
       !mpmc_shm_file_is_private(&anchor_again) ||
-      anchor_again.st_dev != st.st_dev || anchor_again.st_ino != st.st_ino) {
+      anchor_again.st_dev != metadata.st_dev ||
+      anchor_again.st_ino != metadata.st_ino) {
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
-    (void)flock(fd, LOCK_UN);
-    close(fd);
+    (void)flock(descriptor, LOCK_UN);
+    close(descriptor);
     close(dir_fd);
     return MPMC_SHM_MISMATCH;
   }
 
   uint8_t nonce[16];
-  int have_nonce = mpmc_shm_read_exact_at(fd, nonce, sizeof(nonce), 0);
+  int have_nonce = mpmc_shm_read_exact_at(descriptor, nonce, sizeof(nonce), 0);
   if (!have_nonce) {
     if (!mpmc_shm_random_bytes(nonce, sizeof(nonce))) {
-      (void)flock(fd, LOCK_UN);
-      close(fd);
+      (void)flock(descriptor, LOCK_UN);
+      close(descriptor);
       close(dir_fd);
       return MPMC_SHM_IO;
     }
-    if (!mpmc_shm_write_exact_at(fd, nonce, sizeof(nonce), 0) ||
-        ftruncate(fd, (off_t)sizeof(nonce)) != 0 || fsync(fd) != 0 ||
-        !mpmc_shm_read_exact_at(fd, nonce, sizeof(nonce), 0)) {
-      (void)flock(fd, LOCK_UN);
-      close(fd);
+    if (!mpmc_shm_write_exact_at(descriptor, nonce, sizeof(nonce), 0) ||
+        ftruncate(descriptor, (off_t)sizeof(nonce)) != 0 ||
+        fsync(descriptor) != 0 ||
+        !mpmc_shm_read_exact_at(descriptor, nonce, sizeof(nonce), 0)) {
+      (void)flock(descriptor, LOCK_UN);
+      close(descriptor);
       close(dir_fd);
       return MPMC_SHM_IO;
     }
   }
   if (mpmc_shm_nonce_is_zero(nonce)) {
-    (void)flock(fd, LOCK_UN);
-    close(fd);
+    (void)flock(descriptor, LOCK_UN);
+    close(descriptor);
     close(dir_fd);
     return MPMC_SHM_CORRUPT;
   }
 
-  (void)flock(fd, LOCK_UN);
-  close(fd);
+  (void)flock(descriptor, LOCK_UN);
+  close(descriptor);
   memcpy(info->nonce, nonce, sizeof(nonce));
   *dir_fd_out = dir_fd;
   return MPMC_SHM_OK;
@@ -1411,45 +1435,48 @@ static mpmc_shm_status mpmc_shm_build_names(const char *name,
   }
 
   names->public_hash = mpmc_shm_public_name_hash(name);
-  mpmc_shm_hash h = mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
-  h = mpmc_shm_fnv_u64(h, uid);
-  h = mpmc_shm_fnv_bytes(h, info->anchor_path, strlen(info->anchor_path));
-  h = mpmc_shm_fnv_bytes(h, discriminator, discriminator_len);
-  names->scope_hash = h.value;
+  mpmc_shm_hash hash =
+      mpmc_shm_fnv_bytes(mpmc_shm_fnv_init(), name, strlen(name));
+  hash = mpmc_shm_fnv_u64(hash, uid);
+  hash = mpmc_shm_fnv_bytes(hash, info->anchor_path, strlen(info->anchor_path));
+  hash = mpmc_shm_fnv_bytes(hash, discriminator, discriminator_len);
+  names->scope_hash = hash.value;
 
-  int n = snprintf(names->key, sizeof(names->key), "m%08" PRIx32 "%016" PRIx64,
-                   (uint32_t)uid, h.value);
-  if (n < 0 || (size_t)n >= sizeof(names->key)) {
+  int count = snprintf(names->key, sizeof(names->key),
+                       "m%08" PRIx32 "%016" PRIx64, (uint32_t)uid, hash.value);
+  if (count < 0 || (size_t)count >= sizeof(names->key)) {
     return MPMC_SHM_IO;
   }
-  n = snprintf(names->shm, sizeof(names->shm), "/%s", names->key);
-  if (n < 0 || (size_t)n >= sizeof(names->shm)) {
+  count = snprintf(names->shm, sizeof(names->shm), "/%s", names->key);
+  if (count < 0 || (size_t)count >= sizeof(names->shm)) {
     return MPMC_SHM_IO;
   }
-  n = snprintf(names->lock, sizeof(names->lock), "%s.lock", names->key);
-  if (n < 0 || (size_t)n >= sizeof(names->lock)) {
+  count = snprintf(names->lock, sizeof(names->lock), "%s.lock", names->key);
+  if (count < 0 || (size_t)count >= sizeof(names->lock)) {
     return MPMC_SHM_IO;
   }
-  n = snprintf(names->live, sizeof(names->live), "%s.live", names->key);
-  if (n < 0 || (size_t)n >= sizeof(names->live)) {
+  count = snprintf(names->live, sizeof(names->live), "%s.live", names->key);
+  if (count < 0 || (size_t)count >= sizeof(names->live)) {
     return MPMC_SHM_IO;
   }
   return MPMC_SHM_OK;
 }
 
-static int mpmc_shm_read_live_record(int fd, mpmc_shm_live_record *rec) {
-  if (!mpmc_shm_read_exact_at(fd, rec, sizeof(*rec), 0)) {
+static int mpmc_shm_read_live_record(int descriptor,
+                                     mpmc_shm_live_record *rec) {
+  if (!mpmc_shm_read_exact_at(descriptor, rec, sizeof(*rec), 0)) {
     return 0;
   }
   return mpmc_shm_live_record_valid(rec);
 }
 
-static int mpmc_shm_write_live_record(int fd, const uint8_t nonce[16],
+static int mpmc_shm_write_live_record(int descriptor, const uint8_t nonce[16],
                                       live_record_fields fields) {
   mpmc_shm_live_record rec;
   mpmc_shm_live_record_set(&rec, nonce, fields);
-  if (!mpmc_shm_write_exact_at(fd, &rec, sizeof(rec), 0) ||
-      ftruncate(fd, (off_t)sizeof(rec)) != 0 || fsync(fd) != 0) {
+  if (!mpmc_shm_write_exact_at(descriptor, &rec, sizeof(rec), 0) ||
+      ftruncate(descriptor, (off_t)sizeof(rec)) != 0 ||
+      fsync(descriptor) != 0) {
     return 0;
   }
   return 1;
@@ -1461,8 +1488,9 @@ static int mpmc_shm_write_live_record(int fd, const uint8_t nonce[16],
  * writer from repairing it) and fail closed.  The returned record is only a
  * nonce witness; a diagnostic state never authorizes an unlink.
  */
-static int mpmc_shm_read_live_record_ex(int fd, mpmc_shm_live_record *rec) {
-  return mpmc_shm_read_live_record(fd, rec);
+static int mpmc_shm_read_live_record_ex(int descriptor,
+                                        mpmc_shm_live_record *rec) {
+  return mpmc_shm_read_live_record(descriptor, rec);
 }
 
 /*
@@ -1470,31 +1498,32 @@ static int mpmc_shm_read_live_record_ex(int fd, mpmc_shm_live_record *rec) {
  * SH for a bounded interval and read once; an incomplete witness still fails
  * closed.  The SH lock is left held; callers that need EX convert it.
  */
-static int mpmc_shm_read_live_record_reader(int fd, mpmc_shm_live_record *rec) {
-  if (mpmc_shm_read_live_record(fd, rec)) {
+static int mpmc_shm_read_live_record_reader(int descriptor,
+                                            mpmc_shm_live_record *rec) {
+  if (mpmc_shm_read_live_record(descriptor, rec)) {
     return 1;
   }
-  if (mpmc_shm_lock_timeout(
-          (lock_request){fd, LOCK_SH, MPMC_SHM_LIVE_RECORD_RETRY_MS}) != 0) {
+  if (mpmc_shm_lock_timeout((lock_request){
+          descriptor, LOCK_SH, MPMC_SHM_LIVE_RECORD_RETRY_MS}) != 0) {
     return 0;
   }
-  return mpmc_shm_read_live_record(fd, rec);
+  return mpmc_shm_read_live_record(descriptor, rec);
 }
 
 /* ------------------------------------------------------------------------- */
 /* Shared object validation and mapping                                      */
 /* ------------------------------------------------------------------------- */
 
-static int mpmc_shm_validate_shm_fd(int fd, uint64_t *size_out) {
-  struct stat st;
-  if (fstat(fd, &st) != 0) {
+static int mpmc_shm_validate_shm_fd(int descriptor, uint64_t *size_out) {
+  struct stat metadata;
+  if (fstat(descriptor, &metadata) != 0) {
     return MPMC_SHM_IO;
   }
 #if defined(__APPLE__)
   /* macOS POSIX shm descriptors report permission bits with no S_IFREG
    * type and st_nlink == 0.  The owner-bit check is the available guard. */
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFMT
-  if (!S_ISREG(st.st_mode) && (st.st_mode & S_IFMT) != 0) {
+  if (!S_ISREG(metadata.st_mode) && (metadata.st_mode & S_IFMT) != 0) {
     return MPMC_SHM_PERMISSION;
   }
 #else
@@ -1502,57 +1531,61 @@ static int mpmc_shm_validate_shm_fd(int fd, uint64_t *size_out) {
     return MPMC_SHM_PERMISSION;
   }
 #endif
-  if (st.st_uid != geteuid() || ((unsigned)st.st_mode & 0077U) != 0) {
+  if (metadata.st_uid != geteuid() ||
+      ((unsigned)metadata.st_mode & 0077U) != 0) {
     return MPMC_SHM_PERMISSION;
   }
-  if (st.st_size < 0) {
+  if (metadata.st_size < 0) {
     return MPMC_SHM_IO;
   }
-  if ((uint64_t)st.st_size < MPMC_SHM_PREFIX_BYTES) {
+  if ((uint64_t)metadata.st_size < MPMC_SHM_PREFIX_BYTES) {
     return MPMC_SHM_CORRUPT;
   }
-  *size_out = (uint64_t)st.st_size;
+  *size_out = (uint64_t)metadata.st_size;
   return MPMC_SHM_OK;
 }
 
-static void *mpmc_shm_map(int fd, uint64_t bytes) {
+static void *mpmc_shm_map(int descriptor, uint64_t bytes) {
   if (bytes == 0 || bytes > (uint64_t)SIZE_MAX) {
     return MAP_FAILED;
   }
-  return mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  return mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+              descriptor, 0);
 }
 
 /* macOS rejects O_CLOEXEC in shm_open (EINVAL), so set FD_CLOEXEC with
  * fcntl on every platform.  The resulting descriptor has the same
  * close-on-exec guarantee the design requires. */
-static int mpmc_shm_set_cloexec(int fd) {
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl
-  int flags = fcntl(fd, F_GETFD);
+// NOLINTBEGIN(misc-include-cleaner): macOS SDK header model does not map
+// <fcntl.h> to fcntl, F_GETFD, F_SETFD, or FD_CLOEXEC
+static int mpmc_shm_set_cloexec(int descriptor) {
+  int flags = fcntl(descriptor, F_GETFD);
   if (flags < 0) {
     return 0;
   }
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_SETFD
-  return fcntl(fd, F_SETFD, (int)((unsigned)flags | (unsigned)FD_CLOEXEC)) == 0;
+  return fcntl(descriptor, F_SETFD,
+               (int)((unsigned)flags | (unsigned)FD_CLOEXEC)) == 0;
 }
+// NOLINTEND(misc-include-cleaner)
 
 static int mpmc_shm_open_existing(const char *name) {
-  int fd = shm_open(name, O_RDWR, 0);
-  if (fd >= 0 && !mpmc_shm_set_cloexec(fd)) {
+  int descriptor = shm_open(name, O_RDWR, 0);
+  if (descriptor >= 0 && !mpmc_shm_set_cloexec(descriptor)) {
     int error = errno;
-    close(fd);
+    close(descriptor);
     errno = error;
     return -1;
   }
-  return fd;
+  return descriptor;
 }
 
 /* True when the opened object is still the one reachable at the shm name.
  * POSIX shm has no fstatat, so re-open and compare identities.  macOS reports
  * zero dev/ino for shm descriptors; there this check is a no-op and the
  * nonce/prefix authority still protects the generation. */
-static int mpmc_shm_shm_fd_still_named(int fd, const char *name) {
+static int mpmc_shm_shm_fd_still_named(int descriptor, const char *name) {
   struct stat opened;
-  if (fstat(fd, &opened) != 0) {
+  if (fstat(descriptor, &opened) != 0) {
     return 0;
   }
   int again = mpmc_shm_open_existing(name);
@@ -1560,10 +1593,10 @@ static int mpmc_shm_shm_fd_still_named(int fd, const char *name) {
     return 0;
   }
   struct stat named;
-  int ok = fstat(again, &named) == 0 && opened.st_dev == named.st_dev &&
-           opened.st_ino == named.st_ino;
+  int succeeded = fstat(again, &named) == 0 && opened.st_dev == named.st_dev &&
+                  opened.st_ino == named.st_ino;
   close(again);
-  return ok;
+  return succeeded;
 }
 
 static int mpmc_shm_create_exclusive(const char *name) {
@@ -1574,17 +1607,17 @@ static int mpmc_shm_create_exclusive(const char *name) {
   }
 #endif
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_EXCL
-  int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
-  if (fd >= 0 && !mpmc_shm_set_cloexec(fd)) {
+  int descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+  if (descriptor >= 0 && !mpmc_shm_set_cloexec(descriptor)) {
     int error = errno;
-    if (mpmc_shm_shm_fd_still_named(fd, name)) {
+    if (mpmc_shm_shm_fd_still_named(descriptor, name)) {
       shm_unlink(name);
     }
-    close(fd);
+    close(descriptor);
     errno = error;
     return -1;
   }
-  return fd;
+  return descriptor;
 }
 
 static int mpmc_shm_prefix_valid(const mpmc_shm_prefix *prefix,
@@ -1659,18 +1692,18 @@ static int mpmc_shm_compute_matches_header(const mpmc_shm_header *header,
          memcmp(header->name, name, name_len) == 0;
 }
 
-static int mpmc_shm_queue_valid(const mpmc_queue *q, uint64_t capacity) {
-  if (q == NULL || ((uintptr_t)q & (MPMC_SLOT_BYTES - 1)) != 0) {
+static int mpmc_shm_queue_valid(const mpmc_queue *queue, uint64_t capacity) {
+  if (queue == NULL || ((uintptr_t)queue & (MPMC_SLOT_BYTES - 1)) != 0) {
     return 0;
   }
-  if (q->magic != MPMC_MAGIC || q->version != MPMC_VERSION ||
-      q->abi_tag != MPMC_ABI_TAG || q->cell_bytes != sizeof(mpmc_cell) ||
-      q->capacity != capacity || q->mask != capacity - 1 ||
-      q->slot_bytes != MPMC_SLOT_BYTES ||
-      q->header_bytes != MPMC_HEADER_BYTES) {
+  if (queue->magic != MPMC_MAGIC || queue->version != MPMC_VERSION ||
+      queue->abi_tag != MPMC_ABI_TAG ||
+      queue->cell_bytes != sizeof(mpmc_cell) || queue->capacity != capacity ||
+      queue->mask != capacity - 1 || queue->slot_bytes != MPMC_SLOT_BYTES ||
+      queue->header_bytes != MPMC_HEADER_BYTES) {
     return 0;
   }
-  return q->limit == (UINT64_C(1) << 63U) - capacity;
+  return queue->limit == (UINT64_C(1) << 63U) - capacity;
 }
 
 static int mpmc_shm_validate_queues(const uint8_t *base,
@@ -2945,13 +2978,13 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
     goto done;
   }
   {
-    struct stat st;
-    if (fstat(shm_fd, &st) != 0 || st.st_size < 0) {
+    struct stat metadata;
+    if (fstat(shm_fd, &metadata) != 0 || metadata.st_size < 0) {
       status = MPMC_SHM_IO;
       goto done;
     }
 #if defined(__APPLE__)
-    if (!S_ISREG(st.st_mode) && (st.st_mode & S_IFMT) != 0) {
+    if (!S_ISREG(metadata.st_mode) && (metadata.st_mode & S_IFMT) != 0) {
       status = MPMC_SHM_PERMISSION;
       goto done;
     }
@@ -2961,11 +2994,12 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
       goto done;
     }
 #endif
-    if (st.st_uid != geteuid() || ((unsigned)st.st_mode & 0077U) != 0) {
+    if (metadata.st_uid != geteuid() ||
+        ((unsigned)metadata.st_mode & 0077U) != 0) {
       status = MPMC_SHM_PERMISSION;
       goto done;
     }
-    uint64_t size = (uint64_t)st.st_size;
+    uint64_t size = (uint64_t)metadata.st_size;
     /* The witness lives in the reserved first page after the header.  A
      * zero/short object has no object-bound witness and is never
      * auto-recovered. */
@@ -3436,12 +3470,12 @@ void mpmc_shm_test_set_crash_point(int point) {
   mpmc_shm_test_crash_armed = point;
 }
 
-void mpmc_shm_test_arm_shm_open_eexist(int on) {
-  mpmc_shm_test_shm_open_eexist = on != 0;
+void mpmc_shm_test_arm_shm_open_eexist(int enabled) {
+  mpmc_shm_test_shm_open_eexist = enabled != 0;
 }
 
-void mpmc_shm_test_arm_fallocate_failure(int on) {
-  mpmc_shm_test_fallocate_failure = on != 0;
+void mpmc_shm_test_arm_fallocate_failure(int enabled) {
+  mpmc_shm_test_fallocate_failure = enabled != 0;
 }
 
 void mpmc_shm_test_exhaust_data_queue(mpmc_shm *channel) {

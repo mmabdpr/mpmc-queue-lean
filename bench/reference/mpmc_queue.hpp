@@ -8,7 +8,7 @@
  * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
  * Abdollahpour. See LICENSE and NOTICE.
  */
-#ifndef MPMC_REFERENCE_MPMC_QUEUE_HPP
+#ifndef MPMC_REFERENCE_MPMC_QUEUE_HPP // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define MPMC_REFERENCE_MPMC_QUEUE_HPP
 
 /*

@@ -6,7 +6,7 @@
  * channel per stream. The data channel is a dedicated 1P1C stream.
  */
 
-#ifndef LARGE_COMPARE_ADAPTERS_MPMC_H
+#ifndef LARGE_COMPARE_ADAPTERS_MPMC_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_ADAPTERS_MPMC_H
 
 #include "common/stats.h"
@@ -258,4 +258,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_ADAPTERS_MPMC_H */
+#endif // LARGE_COMPARE_ADAPTERS_MPMC_H

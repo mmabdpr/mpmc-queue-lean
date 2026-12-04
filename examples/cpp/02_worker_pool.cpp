@@ -60,8 +60,8 @@ public:
 
   ~thread_group() { join(); }
 
-  template <typename F> void spawn(F &&fn) {
-    threads_.emplace_back(std::forward<F>(fn));
+  template <typename F> void spawn(F &&callback) {
+    threads_.emplace_back(std::forward<F>(callback));
   }
 
   void join() {

@@ -5,7 +5,7 @@
  * Adapter construction and supervisor-side cleanup.
  */
 
-#ifndef LARGE_COMPARE_ADAPTERS_FACTORY_H
+#ifndef LARGE_COMPARE_ADAPTERS_FACTORY_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_ADAPTERS_FACTORY_H
 
 #include "adapters/mpmc.h"
@@ -72,8 +72,8 @@ inline auto cleanup_adapter(const worker_config &config,
       return true;
     }
     std::string local_error;
-    const int fd = connect_unix(config.redis_socket, local_error);
-    if (fd < 0) {
+    const int descriptor = connect_unix(config.redis_socket, local_error);
+    if (descriptor < 0) {
       error = "redis cleanup: " + local_error;
       return false;
     }
@@ -84,15 +84,16 @@ inline auto cleanup_adapter(const worker_config &config,
                                 bulk(config.redis_data_key) +
                                 bulk(config.redis_ack_key);
     const std::uint64_t deadline = now_ns() + UINT64_C(5000000000);
-    bool ok = write_all({fd, command.data(), command.size(), deadline}, error);
-    if (ok) {
-      socket_reader reader(fd);
+    bool succeeded = write_all(
+        {descriptor, command.data(), command.size(), deadline}, error);
+    if (succeeded) {
+      socket_reader reader(descriptor);
       std::string line;
       const int result = reader.read_line(line, {4096, deadline}, error);
-      ok = result == 1 && !line.empty() && line[0] == ':';
+      succeeded = result == 1 && !line.empty() && line[0] == ':';
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       if (error.empty()) {
         error = "redis cleanup failed";
       }
@@ -108,4 +109,4 @@ inline auto cleanup_adapter(const worker_config &config,
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_ADAPTERS_FACTORY_H */
+#endif // LARGE_COMPARE_ADAPTERS_FACTORY_H

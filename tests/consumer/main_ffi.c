@@ -18,32 +18,32 @@
 typedef struct mpmc_queue mpmc_queue;
 
 extern mpmc_queue *mpmc_create(uint64_t capacity);
-extern void mpmc_destroy(mpmc_queue *q);
-extern bool mpmc_push(mpmc_queue *q, uint64_t value);
-extern bool mpmc_pop(mpmc_queue *q, uint64_t *value);
+extern void mpmc_destroy(mpmc_queue *queue);
+extern bool mpmc_push(mpmc_queue *queue, uint64_t value);
+extern bool mpmc_pop(mpmc_queue *queue, uint64_t *value);
 
 int main(void) {
-  mpmc_queue *q = mpmc_create(8);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(8);
+  if (queue == NULL) {
     (void)fputs("consumer-ffi: create failed\n", stderr);
     return 1;
   }
   for (uint64_t i = 0; i < 8; ++i) {
-    if (!mpmc_push(q, i)) {
+    if (!mpmc_push(queue, i)) {
       (void)fputs("consumer-ffi: push failed\n", stderr);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 2;
     }
   }
   for (uint64_t i = 0; i < 8; ++i) {
     uint64_t value = 0;
-    if (!mpmc_pop(q, &value) || value != i) {
+    if (!mpmc_pop(queue, &value) || value != i) {
       (void)fputs("consumer-ffi: pop mismatch\n", stderr);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 3;
     }
   }
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   puts("consumer-ffi: ok");
   return 0;
 }

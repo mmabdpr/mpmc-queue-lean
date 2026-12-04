@@ -14,7 +14,7 @@
  * timed-out reply fails the run instead of issuing a second destructive read.
  */
 
-#ifndef LARGE_COMPARE_ADAPTERS_REDIS_H
+#ifndef LARGE_COMPARE_ADAPTERS_REDIS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_ADAPTERS_REDIS_H
 
 #include "adapters/socket_io.h"
@@ -504,11 +504,11 @@ private:
     return true;
   }
 
-  static auto command_integer(fd_guard &fd, socket_reader &reader,
+  static auto command_integer(fd_guard &guard, socket_reader &reader,
                               const std::string &command,
                               std::uint64_t deadline_ns,
                               std::string &error) -> bool {
-    if (!write_all({fd.get(), command.data(), command.size(), deadline_ns},
+    if (!write_all({guard.get(), command.data(), command.size(), deadline_ns},
                    error)) {
       return false;
     }
@@ -544,4 +544,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_ADAPTERS_REDIS_H */
+#endif // LARGE_COMPARE_ADAPTERS_REDIS_H

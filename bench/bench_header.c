@@ -49,22 +49,22 @@ static inline void spin_pause(void) {
 }
 
 static void *run_worker(void *arg) {
-  worker *w = (worker *)arg;
-  atomic_fetch_add_explicit(w->ready, 1, memory_order_release);
-  while (!atomic_load_explicit(w->start, memory_order_acquire)) {
+  worker *worker_context = (worker *)arg;
+  atomic_fetch_add_explicit(worker_context->ready, 1, memory_order_release);
+  while (!atomic_load_explicit(worker_context->start, memory_order_acquire)) {
     spin_pause();
   }
 
-  if (w->is_producer) {
-    for (uint64_t i = 0; i < w->count; ++i) {
-      while (!mpmc_push(w->q, w->base + i)) {
+  if (worker_context->is_producer) {
+    for (uint64_t i = 0; i < worker_context->count; ++i) {
+      while (!mpmc_push(worker_context->q, worker_context->base + i)) {
         spin_pause();
       }
     }
   } else {
     uint64_t value = 0;
-    for (uint64_t i = 0; i < w->count; ++i) {
-      while (!mpmc_pop(w->q, &value)) {
+    for (uint64_t i = 0; i < worker_context->count; ++i) {
+      while (!mpmc_pop(worker_context->q, &value)) {
         spin_pause();
       }
     }
@@ -73,10 +73,10 @@ static void *run_worker(void *arg) {
 }
 
 static double now_seconds(void) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+  clock_gettime(CLOCK_MONOTONIC, &wait_time);
+  return (double)wait_time.tv_sec + (double)wait_time.tv_nsec / 1e9;
 }
 
 int main(int argc, char **argv) {
@@ -108,8 +108,8 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  mpmc_queue *q = mpmc_create(capacity);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(capacity);
+  if (queue == NULL) {
     (void)fputs("create failed\n", stderr);
     return 1;
   }
@@ -127,41 +127,43 @@ int main(int argc, char **argv) {
     (void)fputs("allocation failed\n", stderr);
     free((void *)threads);
     free(args);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
 
-  uint64_t n = 0;
-  for (uint64_t p = 0; p < producers; ++p) {
-    args[n].q = q;
-    args[n].count = per_producer;
-    args[n].base = p * per_producer;
-    args[n].ready = &ready;
-    args[n].start = &start;
-    args[n].is_producer = 1;
-    if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
+  uint64_t count = 0;
+  for (uint64_t producer_index = 0; producer_index < producers;
+       ++producer_index) {
+    args[count].q = queue;
+    args[count].count = per_producer;
+    args[count].base = producer_index * per_producer;
+    args[count].ready = &ready;
+    args[count].start = &start;
+    args[count].is_producer = 1;
+    if (pthread_create(&threads[count], NULL, run_worker, &args[count]) != 0) {
       (void)fputs("pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to _Exit
       _Exit(1);
     }
-    ++n;
+    ++count;
   }
-  for (uint64_t c = 0; c < consumers; ++c) {
-    args[n].q = q;
-    args[n].count = per_consumer + (c < remainder ? 1 : 0);
-    args[n].base = 0;
-    args[n].ready = &ready;
-    args[n].start = &start;
-    args[n].is_producer = 0;
-    if (pthread_create(&threads[n], NULL, run_worker, &args[n]) != 0) {
+  for (uint64_t consumer_index = 0; consumer_index < consumers;
+       ++consumer_index) {
+    args[count].q = queue;
+    args[count].count = per_consumer + (consumer_index < remainder ? 1 : 0);
+    args[count].base = 0;
+    args[count].ready = &ready;
+    args[count].start = &start;
+    args[count].is_producer = 0;
+    if (pthread_create(&threads[count], NULL, run_worker, &args[count]) != 0) {
       (void)fputs("pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started workers are still running. */
       _Exit(1);
     }
-    ++n;
+    ++count;
   }
 
   while (atomic_load_explicit(&ready, memory_order_acquire) !=
@@ -171,7 +173,7 @@ int main(int argc, char **argv) {
 
   const double begin = now_seconds();
   atomic_store_explicit(&start, true, memory_order_release);
-  for (uint64_t i = 0; i < n; ++i) {
+  for (uint64_t i = 0; i < count; ++i) {
     pthread_join(threads[i], NULL);
   }
   const double seconds = now_seconds() - begin;
@@ -183,6 +185,6 @@ int main(int argc, char **argv) {
 
   free((void *)threads);
   free(args);
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   return 0;
 }

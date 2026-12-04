@@ -82,23 +82,26 @@ auto main(int argc, char **argv) -> int try {
                                            0);
   threads.reserve(static_cast<std::size_t>(producers + consumers));
 
-  for (std::uint64_t p = 0; p < producers; ++p) {
-    threads.emplace_back([&, p] {
+  for (std::uint64_t producer_index = 0; producer_index < producers;
+       ++producer_index) {
+    threads.emplace_back([&, producer_index] {
       ready.fetch_add(1, std::memory_order_release);
       while (!start.load(std::memory_order_acquire)) {
         spin_pause();
       }
       for (std::uint64_t i = 0; i < per_producer; ++i) {
-        const std::uint64_t value = p * per_producer + i;
+        const std::uint64_t value = producer_index * per_producer + i;
         while (!queue->push(value)) {
           spin_pause();
         }
       }
     });
   }
-  for (std::uint64_t c = 0; c < consumers; ++c) {
-    const std::uint64_t count = per_consumer + (c < consumer_remainder ? 1 : 0);
-    threads.emplace_back([&, c, count] {
+  for (std::uint64_t consumer_index = 0; consumer_index < consumers;
+       ++consumer_index) {
+    const std::uint64_t count =
+        per_consumer + (consumer_index < consumer_remainder ? 1 : 0);
+    threads.emplace_back([&, consumer_index, count] {
       ready.fetch_add(1, std::memory_order_release);
       while (!start.load(std::memory_order_acquire)) {
         spin_pause();
@@ -111,7 +114,7 @@ auto main(int argc, char **argv) -> int try {
         }
         sum += value;
       }
-      consumer_sums[static_cast<std::size_t>(c)] = sum;
+      consumer_sums[static_cast<std::size_t>(consumer_index)] = sum;
     });
   }
 
@@ -121,8 +124,8 @@ auto main(int argc, char **argv) -> int try {
 
   const auto begin = std::chrono::steady_clock::now();
   start.store(true, std::memory_order_release);
-  for (auto &t : threads) {
-    t.join();
+  for (auto &thread : threads) {
+    thread.join();
   }
   const auto end = std::chrono::steady_clock::now();
   const double seconds = std::chrono::duration<double>(end - begin).count();

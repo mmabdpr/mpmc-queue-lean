@@ -16,27 +16,27 @@
 #include <stdio.h>
 
 int main(void) {
-  mpmc_queue *q = mpmc_create(8);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(8);
+  if (queue == NULL) {
     (void)fputs("consumer: create failed\n", stderr);
     return 1;
   }
   for (uint64_t i = 0; i < 8; ++i) {
-    if (!mpmc_push(q, i)) {
+    if (!mpmc_push(queue, i)) {
       (void)fputs("consumer: push failed\n", stderr);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 2;
     }
   }
   for (uint64_t i = 0; i < 8; ++i) {
     uint64_t value = 0;
-    if (!mpmc_pop(q, &value) || value != i) {
+    if (!mpmc_pop(queue, &value) || value != i) {
       (void)fputs("consumer: pop mismatch\n", stderr);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 3;
     }
   }
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   puts("consumer: ok");
   return 0;
 }

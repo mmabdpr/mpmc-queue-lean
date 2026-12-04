@@ -22,7 +22,7 @@
  * one.
  */
 
-#ifndef LARGE_COMPARE_COMMON_BARRIER_H
+#ifndef LARGE_COMPARE_COMMON_BARRIER_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_BARRIER_H
 
 #include "common/stats.h"
@@ -103,33 +103,33 @@ public:
       error = "external barrier path is empty";
       return false;
     }
-    const int fd = ::open(path.c_str(), O_RDWR, 0);
-    if (fd < 0) {
+    const int descriptor = ::open(path.c_str(), O_RDWR, 0);
+    if (descriptor < 0) {
       error = std::string("open external barrier failed: ") + error_text(errno);
       return false;
     }
     struct stat info;
-    bool ok = true;
-    if (::fstat(fd, &info) != 0) {
+    bool succeeded = true;
+    if (::fstat(descriptor, &info) != 0) {
       error = std::string("stat external barrier failed: ") + error_text(errno);
-      ok = false;
+      succeeded = false;
     } else if (info.st_size < static_cast<off_t>(kBarrierHeaderBytes)) {
       error = "external barrier file is too small";
-      ok = false;
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
+    if (succeeded) {
       base = ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
-                    fd, 0);
+                    descriptor, 0);
       if (base == MAP_FAILED) {
         error =
             std::string("mmap external barrier failed: ") + error_text(errno);
-        ok = false;
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       return false;
     }
     close();
@@ -348,31 +348,32 @@ public:
       error = "external barrier path is empty";
       return false;
     }
-    const int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd < 0) {
+    const int descriptor =
+        ::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (descriptor < 0) {
       error =
           std::string("create external barrier failed: ") + error_text(errno);
       return false;
     }
-    bool ok = true;
-    if (::ftruncate(fd, static_cast<off_t>(kBarrierBytes)) != 0) {
+    bool succeeded = true;
+    if (::ftruncate(descriptor, static_cast<off_t>(kBarrierBytes)) != 0) {
       error =
           std::string("truncate external barrier failed: ") + error_text(errno);
-      ok = false;
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
+    if (succeeded) {
       base = ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
-                    fd, 0);
+                    descriptor, 0);
       if (base == MAP_FAILED) {
         error =
             std::string("mmap external barrier failed: ") + error_text(errno);
-        ok = false;
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       return false;
     }
     close();
@@ -468,4 +469,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_BARRIER_H */
+#endif // LARGE_COMPARE_COMMON_BARRIER_H

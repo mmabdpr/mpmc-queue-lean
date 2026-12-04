@@ -162,60 +162,60 @@ static void test_basic_and_lifecycle(void) {
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
   mpmc_shm_status err = MPMC_SHM_OK;
 
-  mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(ch != NULL);
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
   CHECK(err == MPMC_SHM_OK);
-  if (ch == NULL) {
+  if (channel == NULL) {
     return;
   }
-  CHECK(mpmc_shm_capacity(ch) == 8);
-  CHECK(mpmc_shm_slot_size(ch) == 64);
-  mpmc_shm_nonce gen1 = mpmc_shm_generation(ch);
+  CHECK(mpmc_shm_capacity(channel) == 8);
+  CHECK(mpmc_shm_slot_size(channel) == 64);
+  mpmc_shm_nonce gen1 = mpmc_shm_generation(channel);
   CHECK((gen1.lo | gen1.hi) != 0);
 
-  CHECK_STATUS(mpmc_shm_send(ch, "hello", 5), MPMC_SHM_OK);
+  CHECK_STATUS(mpmc_shm_send(channel, "hello", 5), MPMC_SHM_OK);
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
-    CHECK(msg.owner == ch);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
+    CHECK(msg.owner == channel);
     CHECK(msg.len == 5);
     CHECK(msg.data != NULL);
     if (msg.data != NULL) {
       CHECK(memcmp(msg.data, "hello", 5) == 0);
     }
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
     CHECK(msg.owner == NULL);
     CHECK(msg.data == NULL);
   }
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_EMPTY);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_EMPTY);
     CHECK(msg.owner == NULL);
   }
 
-  mpmc_shm_close(ch);
+  mpmc_shm_close(channel);
   CHECK_STATUS(mpmc_shm_remove(name, &err), MPMC_SHM_NOT_FOUND);
   CHECK(err == MPMC_SHM_NOT_FOUND);
 
   /* Ephemeral across the no-participant gap: a fresh generation. */
-  ch = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(ch != NULL);
-  if (ch == NULL) {
+  channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
     return;
   }
-  mpmc_shm_nonce gen2 = mpmc_shm_generation(ch);
+  mpmc_shm_nonce gen2 = mpmc_shm_generation(channel);
   CHECK(gen2.lo != gen1.lo || gen2.hi != gen1.hi);
-  CHECK_STATUS(mpmc_shm_send(ch, "x", 1), MPMC_SHM_OK);
+  CHECK_STATUS(mpmc_shm_send(channel, "x", 1), MPMC_SHM_OK);
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     CHECK(msg.len == 1 && msg.data[0] == 'x');
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
-  mpmc_shm_close(ch);
+  mpmc_shm_close(channel);
   CHECK_STATUS(mpmc_shm_remove(name, &err), MPMC_SHM_NOT_FOUND);
 }
 
@@ -224,67 +224,67 @@ static void test_full_empty_zero_and_tokens(void) {
   mpmc_test_name(name, sizeof(name), "shm-api", "full");
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 32});
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(ch != NULL);
-  if (ch == NULL) {
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
     return;
   }
 
   for (uint64_t i = 0; i < 4; ++i) {
     char payload[32];
     memset(payload, (int)('a' + i), sizeof(payload));
-    CHECK_STATUS(mpmc_shm_send(ch, payload, sizeof(payload)), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_send(channel, payload, sizeof(payload)), MPMC_SHM_OK);
   }
-  CHECK_STATUS(mpmc_shm_send(ch, "x", 1), MPMC_SHM_NO_BUFFER);
+  CHECK_STATUS(mpmc_shm_send(channel, "x", 1), MPMC_SHM_NO_BUFFER);
   {
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
-    CHECK_STATUS(mpmc_shm_try_reserve(ch, &buffer, &capacity, &ticket),
+    CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
                  MPMC_SHM_NO_BUFFER);
   }
   for (uint64_t i = 0; i < 4; ++i) {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     CHECK(msg.len == 32);
     CHECK(msg.data[0] == (uint8_t)('a' + i));
     CHECK(msg.data[31] == (uint8_t)('a' + i));
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_EMPTY);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_EMPTY);
   }
 
   /* Zero-length messages are valid and expose a non-NULL data pointer. */
-  CHECK_STATUS(mpmc_shm_send(ch, NULL, 0), MPMC_SHM_OK);
+  CHECK_STATUS(mpmc_shm_send(channel, NULL, 0), MPMC_SHM_OK);
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     CHECK(msg.len == 0);
     CHECK(msg.data != NULL);
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
 
   /* Too large is rejected before consuming capacity. */
-  CHECK_STATUS(mpmc_shm_send(ch, "123456789012345678901234567890123", 33),
+  CHECK_STATUS(mpmc_shm_send(channel, "123456789012345678901234567890123", 33),
                MPMC_SHM_TOO_LARGE);
   for (uint64_t i = 0; i < 4; ++i) {
-    CHECK_STATUS(mpmc_shm_send(ch, &i, sizeof(i)), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_send(channel, &i, sizeof(i)), MPMC_SHM_OK);
   }
-  CHECK_STATUS(mpmc_shm_send(ch, &(uint64_t){0}, sizeof(uint64_t)),
+  CHECK_STATUS(mpmc_shm_send(channel, &(uint64_t){0}, sizeof(uint64_t)),
                MPMC_SHM_NO_BUFFER);
   for (uint64_t i = 0; i < 4; ++i) {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     uint64_t value = 0;
     memcpy(&value, msg.data, sizeof(value));
     CHECK(value == i);
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
 
   /* publish TOO_LARGE consumes and recycles the reservation. */
@@ -293,21 +293,21 @@ static void test_full_empty_zero_and_tokens(void) {
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
     memset(&ticket, 0, sizeof(ticket));
-    CHECK_STATUS(mpmc_shm_try_reserve(ch, &buffer, &capacity, &ticket),
+    CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
                  MPMC_SHM_OK);
     CHECK(buffer != NULL);
     CHECK(capacity == 32);
-    CHECK_STATUS(mpmc_shm_publish(ch, &ticket, 33), MPMC_SHM_TOO_LARGE);
+    CHECK_STATUS(mpmc_shm_publish(channel, &ticket, 33), MPMC_SHM_TOO_LARGE);
     CHECK(ticket.owner == NULL);
   }
   for (uint64_t i = 0; i < 4; ++i) {
-    CHECK_STATUS(mpmc_shm_send(ch, &i, sizeof(i)), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_send(channel, &i, sizeof(i)), MPMC_SHM_OK);
   }
   for (uint64_t i = 0; i < 4; ++i) {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
 
   /* reserve/cancel restores the slot. */
@@ -316,22 +316,22 @@ static void test_full_empty_zero_and_tokens(void) {
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
     memset(&ticket, 0, sizeof(ticket));
-    CHECK_STATUS(mpmc_shm_try_reserve(ch, &buffer, &capacity, &ticket),
+    CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
                  MPMC_SHM_OK);
-    CHECK_STATUS(mpmc_shm_cancel(ch, &ticket), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_cancel(channel, &ticket), MPMC_SHM_OK);
     CHECK(ticket.owner == NULL);
   }
   for (uint64_t i = 0; i < 4; ++i) {
-    CHECK_STATUS(mpmc_shm_send(ch, &i, sizeof(i)), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_send(channel, &i, sizeof(i)), MPMC_SHM_OK);
   }
   for (uint64_t i = 0; i < 4; ++i) {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
 
-  mpmc_shm_close(ch);
+  mpmc_shm_close(channel);
   cleanup_name(name);
 }
 
@@ -401,30 +401,30 @@ static void test_wraparound(void) {
   mpmc_test_name(name, sizeof(name), "shm-api", "wrap");
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 16});
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(ch != NULL);
-  if (ch == NULL) {
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
     return;
   }
   for (uint64_t round = 0; round < 500; ++round) {
     for (uint64_t i = 0; i < 8; ++i) {
       uint64_t value = round * 8 + i;
-      CHECK_STATUS(mpmc_shm_send(ch, &value, sizeof(value)), MPMC_SHM_OK);
+      CHECK_STATUS(mpmc_shm_send(channel, &value, sizeof(value)), MPMC_SHM_OK);
     }
-    CHECK_STATUS(mpmc_shm_send(ch, &(uint64_t){0}, sizeof(uint64_t)),
+    CHECK_STATUS(mpmc_shm_send(channel, &(uint64_t){0}, sizeof(uint64_t)),
                  MPMC_SHM_NO_BUFFER);
     for (uint64_t i = 0; i < 8; ++i) {
       mpmc_shm_message msg;
       memset(&msg, 0, sizeof(msg));
-      CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
+      CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
       uint64_t value = 0;
       memcpy(&value, msg.data, sizeof(value));
       CHECK(value == round * 8 + i);
-      CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+      CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
     }
-    CHECK_STATUS(mpmc_shm_try_recv(ch, NULL), MPMC_SHM_INVALID);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, NULL), MPMC_SHM_INVALID);
   }
-  mpmc_shm_close(ch);
+  mpmc_shm_close(channel);
   cleanup_name(name);
 }
 
@@ -554,29 +554,29 @@ static void test_min_geometry(void) {
   mpmc_test_name(name, sizeof(name), "shm-api", "min");
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){2, 1});
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm *ch = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(ch != NULL);
-  if (ch == NULL) {
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
     return;
   }
-  CHECK(mpmc_shm_capacity(ch) == 2);
-  CHECK(mpmc_shm_slot_size(ch) == 1);
-  CHECK_STATUS(mpmc_shm_send(ch, "a", 1), MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_send(ch, NULL, 0), MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_send(ch, "b", 1), MPMC_SHM_NO_BUFFER);
+  CHECK(mpmc_shm_capacity(channel) == 2);
+  CHECK(mpmc_shm_slot_size(channel) == 1);
+  CHECK_STATUS(mpmc_shm_send(channel, "a", 1), MPMC_SHM_OK);
+  CHECK_STATUS(mpmc_shm_send(channel, NULL, 0), MPMC_SHM_OK);
+  CHECK_STATUS(mpmc_shm_send(channel, "b", 1), MPMC_SHM_NO_BUFFER);
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     CHECK(msg.len == 1 && msg.data[0] == 'a');
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     CHECK(msg.len == 0 && msg.data != NULL);
-    CHECK_STATUS(mpmc_shm_release(ch, &msg), MPMC_SHM_OK);
+    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
-  CHECK_STATUS(mpmc_shm_send(ch, "c", 2), MPMC_SHM_TOO_LARGE);
-  mpmc_shm_close(ch);
+  CHECK_STATUS(mpmc_shm_send(channel, "c", 2), MPMC_SHM_TOO_LARGE);
+  mpmc_shm_close(channel);
   cleanup_name(name);
 }
 

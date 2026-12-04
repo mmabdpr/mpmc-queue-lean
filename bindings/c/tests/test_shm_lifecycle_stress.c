@@ -203,9 +203,9 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
       close(start_pipe[1]);
       close(attached_pipe[0]);
       close(release_pipe[1]);
-      int rc = child_attach(name, cfg, start_pipe[0], attached_pipe[1],
-                            release_pipe[0]);
-      _exit(rc);
+      int result = child_attach(name, cfg, start_pipe[0], attached_pipe[1],
+                                release_pipe[0]);
+      _exit(result);
     }
     children[spawned++] = pid;
   }
@@ -257,17 +257,17 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
   /* Idempotent cleanup, then verify nothing about this round persists. */
   (void)mpmc_shm_remove(name, NULL);
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
-  int fd = shm_open(internal, O_RDWR, 0);
-  CHECK(fd < 0);
-  if (fd >= 0) {
-    close(fd);
+  int descriptor = shm_open(internal, O_RDWR, 0);
+  CHECK(descriptor < 0);
+  if (descriptor >= 0) {
+    close(descriptor);
     (void)shm_unlink(internal);
   }
   (void)unlink(live_path);
   (void)unlink(lock_path);
-  struct stat st;
-  CHECK(stat(live_path, &st) != 0);
-  CHECK(stat(lock_path, &st) != 0);
+  struct stat metadata;
+  CHECK(stat(live_path, &metadata) != 0);
+  CHECK(stat(lock_path, &metadata) != 0);
 }
 
 int main(void) {

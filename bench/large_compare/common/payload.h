@@ -5,7 +5,7 @@
  * Payload generation and validation for the comparison harness.
  */
 
-#ifndef LARGE_COMPARE_COMMON_PAYLOAD_H
+#ifndef LARGE_COMPARE_COMMON_PAYLOAD_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_PAYLOAD_H
 
 #include "common/document.h"
@@ -86,22 +86,23 @@ inline auto check_payload(std::uint16_t kind, const payload_position &position,
       return false;
     }
     const std::uint64_t base = position.offset / 8;
-    std::uint64_t i = 0;
+    std::uint64_t offset = 0;
     std::uint64_t diff = 0;
-    for (; i + 32 <= len; i += 32) {
-      const std::uint64_t index = base + i / 8;
-      diff |=
-          get_u64(data + i + 0) ^ (position.stream_id ^ (index * kValuePrime));
-      diff |= get_u64(data + i + 8) ^
+    for (; offset + 32 <= len; offset += 32) {
+      const std::uint64_t index = base + offset / 8;
+      diff |= get_u64(data + offset + 0) ^
+              (position.stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data + offset + 8) ^
               (position.stream_id ^ ((index + 1) * kValuePrime));
-      diff |= get_u64(data + i + 16) ^
+      diff |= get_u64(data + offset + 16) ^
               (position.stream_id ^ ((index + 2) * kValuePrime));
-      diff |= get_u64(data + i + 24) ^
+      diff |= get_u64(data + offset + 24) ^
               (position.stream_id ^ ((index + 3) * kValuePrime));
     }
-    for (; i < len; i += 8) {
-      const std::uint64_t index = base + i / 8;
-      diff |= get_u64(data + i) ^ (position.stream_id ^ (index * kValuePrime));
+    for (; offset < len; offset += 8) {
+      const std::uint64_t index = base + offset / 8;
+      diff |=
+          get_u64(data + offset) ^ (position.stream_id ^ (index * kValuePrime));
     }
     return diff == 0;
   }
@@ -136,12 +137,12 @@ inline auto check_payload(std::uint16_t kind, const payload_position &position,
 inline auto touch_payload(const std::uint8_t *data,
                           std::uint64_t len) -> std::uint64_t {
   std::uint64_t sink = 0;
-  std::uint64_t i = 0;
-  for (; i + 8 <= len; i += 8) {
-    sink ^= get_u64(data + i);
+  std::uint64_t index = 0;
+  for (; index + 8 <= len; index += 8) {
+    sink ^= get_u64(data + index);
   }
-  for (; i < len; ++i) {
-    sink ^= static_cast<std::uint64_t>(data[i]) << ((i % 8) * 8);
+  for (; index < len; ++index) {
+    sink ^= static_cast<std::uint64_t>(data[index]) << ((index % 8) * 8);
   }
   return sink;
 }
@@ -161,4 +162,4 @@ inline auto hash_whole(const std::uint8_t *data,
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_PAYLOAD_H */
+#endif // LARGE_COMPARE_COMMON_PAYLOAD_H

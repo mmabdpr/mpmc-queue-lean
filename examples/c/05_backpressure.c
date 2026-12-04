@@ -58,13 +58,13 @@ typedef struct send_request {
 _Static_assert(sizeof(payload) == SLOT_SIZE, "payload must fill one slot");
 
 static uint64_t now_ms(void) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+  if (clock_gettime(CLOCK_MONOTONIC, &wait_time) != 0) {
     return 0;
   }
-  return (uint64_t)ts.tv_sec * UINT64_C(1000) +
-         (uint64_t)ts.tv_nsec / UINT64_C(1000000);
+  return (uint64_t)wait_time.tv_sec * UINT64_C(1000) +
+         (uint64_t)wait_time.tv_nsec / UINT64_C(1000000);
 }
 
 static void sleep_ms(long milliseconds) {
@@ -76,13 +76,13 @@ static void sleep_ms(long milliseconds) {
 }
 
 static int make_name(char *out, size_t capacity) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
-  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+  if (clock_gettime(CLOCK_REALTIME, &wait_time) != 0) {
     return -1;
   }
-  const uint64_t nonce =
-      (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+  const uint64_t nonce = (uint64_t)wait_time.tv_sec * UINT64_C(1000000000) +
+                         (uint64_t)wait_time.tv_nsec;
   int written = snprintf(out, capacity, "mpmc-backpressure-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
   if (written < 0 || (size_t)written >= capacity ||
@@ -130,13 +130,13 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
 
   payload received;
   memset(&received, 0, sizeof(received));
-  int rc = 0;
+  int result = 0;
   if (message.len != (uint64_t)sizeof(received)) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(
         stderr, "05_backpressure: receive %" PRIu64 " has length %" PRIu64 "\n",
         expected, message.len);
-    rc = -1;
+    result = -1;
   } else {
     memcpy(&received, message.data, sizeof(received));
   }
@@ -147,7 +147,7 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
                   expected, mpmc_shm_strerror(status));
     return -1;
   }
-  if (rc != 0) {
+  if (result != 0) {
     return -1;
   }
   if (received.sequence != expected ||
@@ -203,12 +203,12 @@ int main(void) {
     return 1;
   }
 
-  int rc = 0;
+  int result = 0;
 
   /* Explicit backpressure: fill, observe the immediate failure, drain. */
   for (uint64_t i = 0; i < SLOTS; ++i) {
     if (send_value(channel, i) != 0) {
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -224,7 +224,7 @@ int main(void) {
                     "05_backpressure: full-channel send returned %s, "
                     "expected MPMC_SHM_NO_BUFFER\n",
                     mpmc_shm_strerror(status));
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -243,7 +243,7 @@ int main(void) {
       if (status == MPMC_SHM_OK) {
         (void)mpmc_shm_cancel(channel, &ticket);
       }
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -252,19 +252,19 @@ int main(void) {
 
   for (uint64_t i = 0; i < 4; ++i) {
     if (receive_value(channel, i) != 0) {
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
   for (uint64_t i = SLOTS; i < SLOTS + 4; ++i) {
     if (send_value(channel, i) != 0) {
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
   for (uint64_t i = 4; i < SLOTS + 4; ++i) {
     if (receive_value(channel, i) != 0) {
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -272,7 +272,7 @@ int main(void) {
   /* Retry loop: without a consumer, waiting cannot make room. */
   for (uint64_t i = 0; i < SLOTS; ++i) {
     if (send_value(channel, 100 + i) != 0) {
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -285,7 +285,7 @@ int main(void) {
                     "05_backpressure: retry loop returned %s, "
                     "expected the helper's timeout\n",
                     mpmc_shm_strerror(status));
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -294,16 +294,16 @@ int main(void) {
          RETRY_MS);
 
   if (receive_value(channel, 100) != 0) {
-    rc = 1;
+    result = 1;
     goto done;
   }
   if (send_value(channel, 108) != 0) {
-    rc = 1;
+    result = 1;
     goto done;
   }
   for (uint64_t expected = 101; expected <= 108; ++expected) {
     if (receive_value(channel, expected) != 0) {
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -315,7 +315,7 @@ int main(void) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: remove while live: %s\n",
                     mpmc_shm_strerror(status));
-      rc = 1;
+      result = 1;
       goto done;
     }
     payload late;
@@ -326,7 +326,7 @@ int main(void) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: send after remove: %s\n",
                     mpmc_shm_strerror(status));
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -344,7 +344,7 @@ int main(void) {
       if (status == MPMC_SHM_OK) {
         (void)mpmc_shm_cancel(channel, &ticket);
       }
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -359,7 +359,7 @@ int main(void) {
       if (status == MPMC_SHM_OK) {
         (void)mpmc_shm_release(channel, &message);
       }
-      rc = 1;
+      result = 1;
       goto done;
     }
   }
@@ -368,15 +368,15 @@ done:
   mpmc_shm_close(channel);
   {
     mpmc_shm_status cleanup = mpmc_shm_remove(name, NULL);
-    if (rc == 0 && cleanup != MPMC_SHM_NOT_FOUND) {
+    if (result == 0 && cleanup != MPMC_SHM_NOT_FOUND) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "05_backpressure: cleanup remove returned %s\n",
                     mpmc_shm_strerror(cleanup));
-      rc = 1;
+      result = 1;
     }
   }
 
-  if (rc != 0) {
+  if (result != 0) {
     return 1;
   }
   puts("05_backpressure: ok (NO_BUFFER, retry vs explicit drain, and "

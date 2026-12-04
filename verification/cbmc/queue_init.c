@@ -35,27 +35,27 @@ enum { CAPACITY = 2 };
 
 int main(void) {
   size_t bytes = MPMC_HEADER_BYTES + CAPACITY * MPMC_SLOT_BYTES;
-  mpmc_queue *q = (mpmc_queue *)malloc(bytes);
-  __CPROVER_assume(q != NULL);
-  __CPROVER_assume(((uintptr_t)q & 127U) == 0);
-  memset(q, 0xA5, bytes);
-  int initialized = mpmc_init_in_place(q, CAPACITY, 100);
+  mpmc_queue *queue = (mpmc_queue *)malloc(bytes);
+  __CPROVER_assume(queue != NULL);
+  __CPROVER_assume(((uintptr_t)queue & 127U) == 0);
+  memset(queue, 0xA5, bytes);
+  int initialized = mpmc_init_in_place(queue, CAPACITY, 100);
   assert(initialized);
-  assert(q->magic == 0);
-  assert(q->version == MPMC_VERSION);
-  assert(q->capacity == CAPACITY);
-  assert(q->mask == CAPACITY - 1);
-  assert(q->limit == 100);
-  assert(q->slot_bytes == MPMC_SLOT_BYTES);
-  assert(q->header_bytes == MPMC_HEADER_BYTES);
-  assert(q->abi_tag == MPMC_ABI_TAG);
-  assert(q->cell_bytes == sizeof(mpmc_cell));
-  assert(q->write_index == 0);
-  assert(q->read_index == 0);
+  assert(queue->magic == 0);
+  assert(queue->version == MPMC_VERSION);
+  assert(queue->capacity == CAPACITY);
+  assert(queue->mask == CAPACITY - 1);
+  assert(queue->limit == 100);
+  assert(queue->slot_bytes == MPMC_SLOT_BYTES);
+  assert(queue->header_bytes == MPMC_HEADER_BYTES);
+  assert(queue->abi_tag == MPMC_ABI_TAG);
+  assert(queue->cell_bytes == sizeof(mpmc_cell));
+  assert(queue->write_index == 0);
+  assert(queue->read_index == 0);
   for (uint64_t j = 0; j < CAPACITY; ++j) {
-    assert(mpmc_slots(q)[j].value.marker == (j << 1U));
-    assert(mpmc_slots(q)[j].value.payload == 0);
+    assert(mpmc_slots(queue)[j].value.marker == (j << 1U));
+    assert(mpmc_slots(queue)[j].value.payload == 0);
   }
-  free(q);
+  free(queue);
   return 0;
 }

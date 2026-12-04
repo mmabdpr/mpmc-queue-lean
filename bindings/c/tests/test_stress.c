@@ -26,9 +26,9 @@
 #ifdef MPMC_TEST_USE_LIBRARY
 typedef struct mpmc_queue mpmc_queue;
 extern mpmc_queue *mpmc_create(uint64_t capacity);
-extern void mpmc_destroy(mpmc_queue *q);
-extern bool mpmc_push(mpmc_queue *q, uint64_t value);
-extern bool mpmc_pop(mpmc_queue *q, uint64_t *value);
+extern void mpmc_destroy(mpmc_queue *queue);
+extern bool mpmc_push(mpmc_queue *queue, uint64_t value);
+extern bool mpmc_pop(mpmc_queue *queue, uint64_t *value);
 #else
 #include "mpmc.h"
 #endif
@@ -115,10 +115,10 @@ static void *consumer_main(void *opaque) {
 }
 
 static double now_seconds(void) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+  clock_gettime(CLOCK_MONOTONIC, &wait_time);
+  return (double)wait_time.tv_sec + (double)wait_time.tv_nsec * 1e-9;
 }
 
 int main(int argc, char **argv) {
@@ -151,8 +151,8 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  mpmc_queue *q = mpmc_create(capacity);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(capacity);
+  if (queue == NULL) {
     (void)fputs("stress: create failed\n", stderr);
     return 1;
   }
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
       (_Atomic uint32_t *)calloc((size_t)total, sizeof(*counts));
   if (counts == NULL) {
     (void)fputs("stress: allocation failed\n", stderr);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
 
@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
   if (payload == NULL) {
     (void)fputs("stress: payload allocation failed\n", stderr);
     free(counts);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
   const size_t last_count = (size_t)(consumers * producers);
@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
     (void)fputs("stress: last-value allocation failed\n", stderr);
     free(payload);
     free(counts);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
   for (size_t i = 0; i < last_count; ++i) {
@@ -201,16 +201,18 @@ int main(int argc, char **argv) {
     free(counts);
     free(payload);
     free(last);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
 
-  for (uint64_t p = 0; p < producers; ++p) {
-    pargs[p].q = q;
-    pargs[p].first = p * per_producer;
-    pargs[p].per_producer = per_producer;
-    pargs[p].payload = payload;
-    if (pthread_create(&prod[p], NULL, producer_main, &pargs[p]) != 0) {
+  for (uint64_t producer_index = 0; producer_index < producers;
+       ++producer_index) {
+    pargs[producer_index].q = queue;
+    pargs[producer_index].first = producer_index * per_producer;
+    pargs[producer_index].per_producer = per_producer;
+    pargs[producer_index].payload = payload;
+    if (pthread_create(&prod[producer_index], NULL, producer_main,
+                       &pargs[producer_index]) != 0) {
       (void)fputs("stress: pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started producers are still running. */
@@ -218,18 +220,20 @@ int main(int argc, char **argv) {
       _Exit(1);
     }
   }
-  for (uint64_t c = 0; c < consumers; ++c) {
-    cargs[c].q = q;
-    cargs[c].counts = counts;
-    cargs[c].consumed = &consumed;
-    cargs[c].total = total;
-    cargs[c].producers = producers;
-    cargs[c].consumers = consumers;
-    cargs[c].per_producer = per_producer;
-    cargs[c].expected = 0;
-    cargs[c].payload = payload;
-    cargs[c].last = last + (size_t)(c * producers);
-    if (pthread_create(&cons[c], NULL, consumer_main, &cargs[c]) != 0) {
+  for (uint64_t consumer_index = 0; consumer_index < consumers;
+       ++consumer_index) {
+    cargs[consumer_index].q = queue;
+    cargs[consumer_index].counts = counts;
+    cargs[consumer_index].consumed = &consumed;
+    cargs[consumer_index].total = total;
+    cargs[consumer_index].producers = producers;
+    cargs[consumer_index].consumers = consumers;
+    cargs[consumer_index].per_producer = per_producer;
+    cargs[consumer_index].expected = 0;
+    cargs[consumer_index].payload = payload;
+    cargs[consumer_index].last = last + (size_t)(consumer_index * producers);
+    if (pthread_create(&cons[consumer_index], NULL, consumer_main,
+                       &cargs[consumer_index]) != 0) {
       (void)fputs("stress: pthread_create failed\n", stderr);
       /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
        * state while the already-started threads are still running. */
@@ -238,11 +242,13 @@ int main(int argc, char **argv) {
   }
 
   const double start = now_seconds();
-  for (uint64_t p = 0; p < producers; ++p) {
-    pthread_join(prod[p], NULL);
+  for (uint64_t producer_index = 0; producer_index < producers;
+       ++producer_index) {
+    pthread_join(prod[producer_index], NULL);
   }
-  for (uint64_t c = 0; c < consumers; ++c) {
-    pthread_join(cons[c], NULL);
+  for (uint64_t consumer_index = 0; consumer_index < consumers;
+       ++consumer_index) {
+    pthread_join(cons[consumer_index], NULL);
   }
   const double elapsed = now_seconds() - start;
 
@@ -271,6 +277,6 @@ int main(int argc, char **argv) {
   free(counts);
   free(payload);
   free(last);
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   return (missing == 0 && duplicates == 0) ? 0 : 1;
 }

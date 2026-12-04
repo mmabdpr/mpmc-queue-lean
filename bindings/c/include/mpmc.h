@@ -84,13 +84,13 @@ extern "C" {
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_queue *mpmc_create(uint64_t capacity);
 /* Frees a queue. Requires quiescence; NULL is a no-op. */
-void mpmc_destroy(mpmc_queue *q);
+void mpmc_destroy(mpmc_queue *queue);
 /* Publishes one value; false when full or unusable. */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-bool mpmc_push(mpmc_queue *q, uint64_t value);
+bool mpmc_push(mpmc_queue *queue, uint64_t value);
 /* Pops the oldest value; false when empty or value is NULL. */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-bool mpmc_pop(mpmc_queue *q, uint64_t *value);
+bool mpmc_pop(mpmc_queue *queue, uint64_t *value);
 
 #ifdef __cplusplus
 }
@@ -110,30 +110,30 @@ static inline mpmc_queue *mpmc_create(uint64_t capacity) {
 }
 
 /* Frees a queue. Requires quiescence; NULL is a no-op. */
-static inline void mpmc_destroy(mpmc_queue *q) { mpmc_free(q); }
+static inline void mpmc_destroy(mpmc_queue *queue) { mpmc_free(queue); }
 
 /* Publishes one value; false when full or unusable. */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
-  if (mpmc_valid(q) == 0) {
+static inline bool mpmc_push(mpmc_queue *queue, uint64_t value) {
+  if (mpmc_valid(queue) == 0) {
     return false;
   }
   uint64_t sequence = 0;
-  return mpmc_kernel_push(q, q->capacity, q->mask, q->limit, value,
-                          &sequence) == 0;
+  return mpmc_kernel_push(queue, queue->capacity, queue->mask, queue->limit,
+                          value, &sequence) == 0;
 }
 
 /* Pops the oldest value; false when empty or value is NULL. */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
+static inline bool mpmc_pop(mpmc_queue *queue, uint64_t *value) {
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
-  if (mpmc_valid(q) == 0 || value == NULL) {
+  if (mpmc_valid(queue) == 0 || value == NULL) {
     return false;
   }
   uint64_t out = 0;
   uint64_t sequence = 0;
-  if (mpmc_kernel_pop(q, q->capacity, q->mask, q->limit, &out, &sequence) !=
-      0) {
+  if (mpmc_kernel_pop(queue, queue->capacity, queue->mask, queue->limit, &out,
+                      &sequence) != 0) {
     return false;
   }
   *value = out;

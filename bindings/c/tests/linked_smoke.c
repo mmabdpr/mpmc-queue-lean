@@ -11,19 +11,19 @@
 #include <stdint.h>
 
 int main(void) {
-  mpmc_queue *q = mpmc_create(4);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(4);
+  if (queue == NULL) {
     return 1;
   }
-  if (!mpmc_push(q, 7)) {
-    mpmc_destroy(q);
+  if (!mpmc_push(queue, 7)) {
+    mpmc_destroy(queue);
     return 2;
   }
   uint64_t value = 0;
-  if (!mpmc_pop(q, &value) || value != 7) {
-    mpmc_destroy(q);
+  if (!mpmc_pop(queue, &value) || value != 7) {
+    mpmc_destroy(queue);
     return 3;
   }
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   return 0;
 }

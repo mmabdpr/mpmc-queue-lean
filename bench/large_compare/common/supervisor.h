@@ -7,7 +7,7 @@
  * one JSONL row per attempt.
  */
 
-#ifndef LARGE_COMPARE_COMMON_SUPERVISOR_H
+#ifndef LARGE_COMPARE_COMMON_SUPERVISOR_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_SUPERVISOR_H
 
 #include "adapters/factory.h"
@@ -85,9 +85,9 @@ struct stat_summary {
     if (found == fields.end()) {
       return 0;
     }
-    bool ok = false;
-    const std::uint64_t value = parse_u64_arg(found->second.c_str(), ok);
-    return ok ? value : 0;
+    bool succeeded = false;
+    const std::uint64_t value = parse_u64_arg(found->second.c_str(), succeeded);
+    return succeeded ? value : 0;
   }
 
   auto text(const char *key) const -> std::string {
@@ -98,13 +98,13 @@ struct stat_summary {
 
 inline auto read_stat_summary(const std::string &path) -> stat_summary {
   stat_summary summary;
-  std::ifstream in(path);
-  if (!in) {
+  std::ifstream input(path);
+  if (!input) {
     return summary;
   }
   summary.present = true;
   std::string line;
-  while (std::getline(in, line)) {
+  while (std::getline(input, line)) {
     const std::size_t equals = line.find('=');
     if (equals == std::string::npos) {
       continue;
@@ -122,9 +122,9 @@ inline auto read_stat_summary(const std::string &path) -> stat_summary {
 inline auto json_value_position(const std::string &json, const char *key,
                                 std::size_t &position) -> bool {
   const std::string needle = std::string("\"") + key + "\"";
-  std::size_t at = json.find(needle);
-  while (at != std::string::npos) {
-    std::size_t before = at;
+  std::size_t cursor = json.find(needle);
+  while (cursor != std::string::npos) {
+    std::size_t before = cursor;
     while (before > 0 &&
            (json[before - 1] == ' ' || json[before - 1] == '\t' ||
             json[before - 1] == '\n' || json[before - 1] == '\r')) {
@@ -132,7 +132,7 @@ inline auto json_value_position(const std::string &json, const char *key,
     }
     const bool field_start =
         before == 0 || json[before - 1] == '{' || json[before - 1] == ',';
-    std::size_t after = at + needle.size();
+    std::size_t after = cursor + needle.size();
     while (after < json.size() &&
            (json[after] == ' ' || json[after] == '\t' || json[after] == '\n' ||
             json[after] == '\r')) {
@@ -142,7 +142,7 @@ inline auto json_value_position(const std::string &json, const char *key,
       position = after + 1;
       return true;
     }
-    at = json.find(needle, at + 1);
+    cursor = json.find(needle, cursor + 1);
   }
   return false;
 }
@@ -582,7 +582,7 @@ public:
     }
     terminate_and_reap();
     keepalive.reset();
-    bool ok = true;
+    bool succeeded = true;
     if (base.adapter == "mpmc") {
       /* Never remove an endpoint this attempt did not create: a preflight or
        * configuration failure must not touch the shared-memory namespace. */
@@ -590,12 +590,12 @@ public:
           control.valid() &&
           (control.endpoint_ready(true) || control.endpoint_ready(false));
       if (mpmc_created_ || worker_opened) {
-        ok = cleanup_adapter(base, cleanup_error);
+        succeeded = cleanup_adapter(base, cleanup_error);
       } else {
         cleanup_error.clear();
       }
     } else {
-      ok = cleanup_adapter(base, cleanup_error);
+      succeeded = cleanup_adapter(base, cleanup_error);
     }
     control.close(true);
     if (!wait_error_.empty()) {
@@ -604,7 +604,7 @@ public:
       return false;
     }
     cleaned_ = true;
-    return ok;
+    return succeeded;
   }
 };
 
@@ -1211,12 +1211,13 @@ inline auto run_supervisor(const run_config &input,
     const std::uint32_t measured_rep = warmup ? rep : rep - config.warmup_reps;
     row result;
     std::string row_error;
-    const bool ok = run_once(config, geo, window, slots, warmup, measured_rep,
-                             sequence++, result, row_error);
-    if (!ok && result.error.empty()) {
+    const bool succeeded =
+        run_once(config, geo, window, slots, warmup, measured_rep, sequence++,
+                 result, row_error);
+    if (!succeeded && result.error.empty()) {
       result.error = row_error;
     }
-    if (!ok) {
+    if (!succeeded) {
       any_failure = true;
     } else if (!warmup) {
       ++measured_passes;
@@ -1230,7 +1231,7 @@ inline auto run_supervisor(const run_config &input,
       error = "interrupted";
       return false;
     }
-    if (!ok) {
+    if (!succeeded) {
       error = result.error.empty() ? "run failed" : result.error;
     }
   }
@@ -1249,4 +1250,4 @@ inline auto run_supervisor(const run_config &input,
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_SUPERVISOR_H */
+#endif // LARGE_COMPARE_COMMON_SUPERVISOR_H

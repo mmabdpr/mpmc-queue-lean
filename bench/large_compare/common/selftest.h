@@ -5,7 +5,7 @@
  * Golden-wire and cross-language payload selftest.
  */
 
-#ifndef LARGE_COMPARE_COMMON_SELFTEST_H
+#ifndef LARGE_COMPARE_COMMON_SELFTEST_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_SELFTEST_H
 
 #include "common/document.h"
@@ -286,27 +286,28 @@ inline auto document_selftest(std::string &error) -> bool {
 
   /* The range validator must reject a byte on either side of a document
    * boundary in the high-offset slice. */
-  std::array<std::uint8_t, 5000> a{};
+  std::array<std::uint8_t, 5000> document_a{};
   document_fill_range(
-      {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000}, a.data());
+      {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000},
+      document_a.data());
   if (!expect(document_check_range(
                   {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000},
-                  a.data()),
+                  document_a.data()),
               "high-offset document check", error)) {
     return false;
   }
-  a[3972] ^= 1U;
+  document_a[3972] ^= 1U;
   if (!expect(!document_check_range(
                   {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000},
-                  a.data()),
+                  document_a.data()),
               "corruption before boundary accepted", error)) {
     return false;
   }
-  a[3972] ^= 1U;
-  a[3973] ^= 1U;
+  document_a[3972] ^= 1U;
+  document_a[3973] ^= 1U;
   if (!expect(!document_check_range(
                   {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000},
-                  a.data()),
+                  document_a.data()),
               "corruption after boundary accepted", error)) {
     return false;
   }
@@ -322,14 +323,15 @@ inline auto document_selftest(std::string &error) -> bool {
   }
 
   /* The range helper must agree with a full-record slice at every boundary. */
-  std::array<std::uint8_t, 5000> b{};
+  std::array<std::uint8_t, 5000> document_b{};
   document_fill_range(
-      {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000}, a.data());
+      {UINT64_C(0x0123456789abcdef), UINT64_C(4294996091), 5000},
+      document_a.data());
   document_fill(UINT64_C(0x0123456789abcdef), 1048583, record.data());
-  std::memcpy(b.data(), record.data() + 123, 3973);
+  std::memcpy(document_b.data(), record.data() + 123, 3973);
   document_fill(UINT64_C(0x0123456789abcdef), 1048584, record.data());
-  std::memcpy(b.data() + 3973, record.data(), 1027);
-  return expect(std::memcmp(a.data(), b.data(), 5000) == 0,
+  std::memcpy(document_b.data() + 3973, record.data(), 1027);
+  return expect(std::memcmp(document_a.data(), document_b.data(), 5000) == 0,
                 "document boundary mismatch", error);
 }
 
@@ -416,18 +418,18 @@ struct test_socket_pair {
   ~test_socket_pair() { close_all(); }
 
   void close_all() {
-    for (int &fd : fds) {
-      if (fd >= 0) {
-        ::close(fd);
-        fd = -1;
+    for (int &descriptor : fds) {
+      if (descriptor >= 0) {
+        ::close(descriptor);
+        descriptor = -1;
       }
     }
   }
 
   auto release(int index) -> int {
-    const int fd = fds[index];
+    const int descriptor = fds[index];
     fds[index] = -1;
-    return fd;
+    return descriptor;
   }
 
   auto open(std::string &error) -> bool {
@@ -445,10 +447,11 @@ struct test_socket_pair {
   }
 };
 
-inline auto write_text(int fd, const std::string &text,
+inline auto write_text(int descriptor, const std::string &text,
                        std::string &error) -> bool {
   return write_all(
-      {fd, text.data(), text.size(), now_ns() + UINT64_C(2000000000)}, error);
+      {descriptor, text.data(), text.size(), now_ns() + UINT64_C(2000000000)},
+      error);
 }
 
 inline auto socket_available_selftest(std::string &error) -> bool {
@@ -991,4 +994,4 @@ inline auto run_selftest(std::string &error) -> bool {
 
 } // namespace large_compare::selftest_detail
 
-#endif /* LARGE_COMPARE_COMMON_SELFTEST_H */
+#endif // LARGE_COMPARE_COMMON_SELFTEST_H

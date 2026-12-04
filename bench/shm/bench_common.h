@@ -8,7 +8,7 @@
  * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
  * Abdollahpour. See LICENSE and NOTICE.
  */
-#ifndef MPMC_BENCH_SHM_BENCH_COMMON_H
+#ifndef MPMC_BENCH_SHM_BENCH_COMMON_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define MPMC_BENCH_SHM_BENCH_COMMON_H
 
 /*
@@ -143,17 +143,17 @@ inline auto bitmap_bytes_for(std::uint64_t bits, std::size_t *bytes) -> bool {
 /* Clock.  CLOCK_MONOTONIC is the only clock used for measurement.     */
 
 inline auto now_seconds() -> double {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<double>(ts.tv_sec) +
-         static_cast<double>(ts.tv_nsec) * 1e-9;
+  struct timespec wait_time;
+  clock_gettime(CLOCK_MONOTONIC, &wait_time);
+  return static_cast<double>(wait_time.tv_sec) +
+         static_cast<double>(wait_time.tv_nsec) * 1e-9;
 }
 
 inline auto now_nanos() -> std::uint64_t {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
-         static_cast<std::uint64_t>(ts.tv_nsec);
+  struct timespec wait_time;
+  clock_gettime(CLOCK_MONOTONIC, &wait_time);
+  return static_cast<std::uint64_t>(wait_time.tv_sec) * 1000000000ULL +
+         static_cast<std::uint64_t>(wait_time.tv_nsec);
 }
 
 /*
@@ -349,13 +349,13 @@ inline auto cpu_count() -> int {
 
 inline auto host_description() -> std::string {
 #if defined(__APPLE__)
-  std::array<char, 256> os{};
-  std::size_t os_size = os.size();
+  std::array<char, 256> os_version{};
+  std::size_t os_size = os_version.size();
   std::string product = "macOS";
-  if (sysctlbyname("kern.osproductversion", os.data(), &os_size, nullptr, 0) ==
-      0) {
+  if (sysctlbyname("kern.osproductversion", os_version.data(), &os_size,
+                   nullptr, 0) == 0) {
     product += ' ';
-    product += os.data();
+    product += os_version.data();
   }
   std::array<char, 128> machine{};
   std::size_t machine_size = machine.size();
@@ -399,11 +399,12 @@ inline auto host_description() -> std::string {
 /* ------------------------------------------------------------------ */
 /* Small file helpers.                                                 */
 
-inline auto write_all(int fd, const void *data, std::size_t length) -> bool {
+inline auto write_all(int descriptor, const void *data,
+                      std::size_t length) -> bool {
   const auto *bytes = static_cast<const std::uint8_t *>(data);
   std::size_t done = 0;
   while (done < length) {
-    const ssize_t written = ::write(fd, bytes + done, length - done);
+    const ssize_t written = ::write(descriptor, bytes + done, length - done);
     if (written < 0) {
       if (errno == EINTR) {
         continue;
@@ -415,11 +416,11 @@ inline auto write_all(int fd, const void *data, std::size_t length) -> bool {
   return true;
 }
 
-inline auto read_all(int fd, void *data, std::size_t length) -> bool {
+inline auto read_all(int descriptor, void *data, std::size_t length) -> bool {
   auto *bytes = static_cast<std::uint8_t *>(data);
   std::size_t done = 0;
   while (done < length) {
-    const ssize_t got = ::read(fd, bytes + done, length - done);
+    const ssize_t got = ::read(descriptor, bytes + done, length - done);
     if (got < 0) {
       if (errno == EINTR) {
         continue;
@@ -437,8 +438,8 @@ inline auto read_all(int fd, void *data, std::size_t length) -> bool {
 inline auto json_escape(const std::string &value) -> std::string {
   std::string out;
   out.reserve(value.size() + 8);
-  for (const char c : value) {
-    switch (c) {
+  for (const char character : value) {
+    switch (character) {
     case '"':
       out += "\\\"";
       break;
@@ -455,7 +456,7 @@ inline auto json_escape(const std::string &value) -> std::string {
       out += "\\t";
       break;
     default:
-      out += c;
+      out += character;
     }
   }
   return out;
@@ -463,4 +464,4 @@ inline auto json_escape(const std::string &value) -> std::string {
 
 } /* namespace mpmc_bench */
 
-#endif /* MPMC_BENCH_SHM_BENCH_COMMON_H */
+#endif // MPMC_BENCH_SHM_BENCH_COMMON_H

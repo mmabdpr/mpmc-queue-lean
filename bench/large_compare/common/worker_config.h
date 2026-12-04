@@ -6,7 +6,7 @@
  * The supervisor writes one key=value file per role; the worker reads it.
  */
 
-#ifndef LARGE_COMPARE_COMMON_WORKER_CONFIG_H
+#ifndef LARGE_COMPARE_COMMON_WORKER_CONFIG_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_WORKER_CONFIG_H
 
 #include "common/frame.h"
@@ -109,14 +109,14 @@ inline auto write_worker_config(const std::string &path,
 
 inline auto read_worker_config(const std::string &path, worker_config &config,
                                std::string &error) -> bool {
-  std::ifstream in(path);
-  if (!in) {
+  std::ifstream input(path);
+  if (!input) {
     error = "could not open worker config";
     return false;
   }
   std::map<std::string, std::string> fields;
   std::string line;
-  while (std::getline(in, line)) {
+  while (std::getline(input, line)) {
     if (line.empty() || line[0] == '#') {
       continue;
     }
@@ -142,9 +142,9 @@ inline auto read_worker_config(const std::string &path, worker_config &config,
     if (!get(key, text)) {
       return false;
     }
-    bool ok = false;
-    out = parse_u64_arg(text.c_str(), ok);
-    if (!ok) {
+    bool succeeded = false;
+    out = parse_u64_arg(text.c_str(), succeeded);
+    if (!succeeded) {
       error = std::string("invalid worker config field: ") + key;
       return false;
     }
@@ -208,4 +208,4 @@ inline auto read_worker_config(const std::string &path, worker_config &config,
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_WORKER_CONFIG_H */
+#endif // LARGE_COMPARE_COMMON_WORKER_CONFIG_H

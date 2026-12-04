@@ -23,45 +23,45 @@
 typedef struct mpmc_queue mpmc_queue;
 
 extern mpmc_queue *mpmc_create(uint64_t capacity);
-extern void mpmc_destroy(mpmc_queue *q);
-extern bool mpmc_push(mpmc_queue *q, uint64_t value);
-extern bool mpmc_pop(mpmc_queue *q, uint64_t *value);
+extern void mpmc_destroy(mpmc_queue *queue);
+extern bool mpmc_push(mpmc_queue *queue, uint64_t value);
+extern bool mpmc_pop(mpmc_queue *queue, uint64_t *value);
 
 int main(void) {
-  mpmc_queue *q = mpmc_create(4);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(4);
+  if (queue == NULL) {
     (void)fputs("ffi: create failed\n", stderr);
     return 1;
   }
   for (uint64_t i = 0; i < 4; ++i) {
-    if (!mpmc_push(q, 100 + i)) {
+    if (!mpmc_push(queue, 100 + i)) {
       (void)fputs("ffi: push failed\n", stderr);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 1;
     }
   }
-  if (mpmc_push(q, 999)) {
+  if (mpmc_push(queue, 999)) {
     (void)fputs("ffi: full push succeeded\n", stderr);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
   for (uint64_t i = 0; i < 4; ++i) {
     uint64_t value = 0;
-    if (!mpmc_pop(q, &value) || value != 100 + i) {
+    if (!mpmc_pop(queue, &value) || value != 100 + i) {
       (void)fputs("ffi: pop mismatch\n", stderr);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 1;
     }
   }
   {
     uint64_t value = 0;
-    if (mpmc_pop(q, &value)) {
+    if (mpmc_pop(queue, &value)) {
       (void)fputs("ffi: empty pop succeeded\n", stderr);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 1;
     }
   }
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   puts("ffi: ok");
   return 0;
 }

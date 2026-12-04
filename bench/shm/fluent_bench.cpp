@@ -84,7 +84,7 @@ auto raw_scan(shm::channel &consumer,
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
   for (std::uint64_t rep = 0; rep < params.reps; ++rep) {
-    for (std::uint64_t n = 0; n < kSlots; ++n) {
+    for (std::uint64_t index = 0; index < kSlots; ++index) {
       shm::message message;
       if (consumer.try_recv(message) != shm::status::ok) {
         return {"raw-bytes", params.size, bytes, 0, checksum};
@@ -157,7 +157,7 @@ auto raw_hash(shm::channel &consumer,
   std::uint64_t bytes = 0;
   std::uint64_t checksum = 0;
   for (std::uint64_t rep = 0; rep < params.reps; ++rep) {
-    for (std::uint64_t n = 0; n < kSlots; ++n) {
+    for (std::uint64_t index = 0; index < kSlots; ++index) {
       shm::message message;
       if (consumer.try_recv(message) != shm::status::ok) {
         return {"raw-hash", params.size, bytes, 0, checksum};

@@ -26,15 +26,15 @@ typedef struct mixed_inline_range {
   uint64_t count;
 } mixed_inline_range;
 
-int mixed_inline_roundtrip(mpmc_queue *q, mixed_inline_range range) {
+int mixed_inline_roundtrip(mpmc_queue *queue, mixed_inline_range range) {
   for (uint64_t i = 0; i < range.count; ++i) {
-    if (!mpmc_push(q, range.base + i)) {
+    if (!mpmc_push(queue, range.base + i)) {
       return 1;
     }
   }
   for (uint64_t i = 0; i < range.count; ++i) {
     uint64_t value = 0;
-    if (!mpmc_pop(q, &value) || value != range.base + i) {
+    if (!mpmc_pop(queue, &value) || value != range.base + i) {
       return 2;
     }
   }

@@ -5,7 +5,7 @@
  * Adapter interface for the large-object comparison harness.
  */
 
-#ifndef LARGE_COMPARE_TRANSPORT_H
+#ifndef LARGE_COMPARE_TRANSPORT_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_TRANSPORT_H
 
 #include "common/frame.h"
@@ -79,4 +79,4 @@ public:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_TRANSPORT_H */
+#endif // LARGE_COMPARE_TRANSPORT_H

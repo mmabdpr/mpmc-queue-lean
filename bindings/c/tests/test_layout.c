@@ -41,26 +41,26 @@ int main(void) {
     return 1;
   }
 
-  mpmc_queue *q = mpmc_create(8);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(8);
+  if (queue == NULL) {
     return 1;
   }
-  const mpmc_slot *slots = mpmc_slots_const(q);
+  const mpmc_slot *slots = mpmc_slots_const(queue);
   if (((uintptr_t)slots & (MPMC_SLOT_BYTES - 1)) != 0) {
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
   if ((const char *)&slots[1] - (const char *)&slots[0] !=
       (ptrdiff_t)MPMC_SLOT_BYTES) {
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
   if ((const char *)&slots[7] - (const char *)&slots[0] !=
       (ptrdiff_t)(7 * MPMC_SLOT_BYTES)) {
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
 
   /*
    * In-place initialisation: the queue is not valid until the caller

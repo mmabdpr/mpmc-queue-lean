@@ -9,7 +9,7 @@
  * builtins so the layout does not depend on std::atomic's C++ object model.
  */
 
-#ifndef LARGE_COMPARE_COMMON_CONTROL_H
+#ifndef LARGE_COMPARE_COMMON_CONTROL_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_CONTROL_H
 
 #include "common/stats.h"
@@ -89,13 +89,15 @@ inline auto control_size_words(std::uint64_t chunk_count, std::uint64_t window,
   return words <= SIZE_MAX / sizeof(std::uint64_t);
 }
 
-inline auto control_load(const std::uint64_t *p, int order) -> std::uint64_t {
-  return __atomic_load_n(p, order);
+inline auto control_load(const std::uint64_t *pointer,
+                         int order) -> std::uint64_t {
+  return __atomic_load_n(pointer, order);
 }
 
 // NOLINTNEXTLINE(readability-non-const-parameter): __atomic_store_n writes through p
-inline void control_store(std::uint64_t *p, std::uint64_t value, int order) {
-  __atomic_store_n(p, value, order);
+inline void control_store(std::uint64_t *pointer, std::uint64_t value,
+                          int order) {
+  __atomic_store_n(pointer, value, order);
 }
 
 inline auto control_unique_name(std::uint64_t sequence) -> std::string {
@@ -132,13 +134,14 @@ public:
       return false;
     }
     const std::size_t bytes = static_cast<std::size_t>(words) * 8;
-    const int fd = ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd < 0) {
+    const int descriptor =
+        ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (descriptor < 0) {
       error =
           std::string("shm_open failed: ") + large_compare::error_text(errno);
       return false;
     }
-    bool ok = true;
+    bool succeeded = true;
 #if defined(__linux__)
     /* Back the tiny control mapping so a full /dev/shm cannot SIGBUS later. */
     const int allocated = ::posix_fallocate(fd, 0, static_cast<off_t>(bytes));
@@ -148,22 +151,23 @@ public:
       ok = false;
     }
 #endif
-    if (ok && ::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
+    if (succeeded && ::ftruncate(descriptor, static_cast<off_t>(bytes)) != 0) {
       error =
           std::string("ftruncate failed: ") + large_compare::error_text(errno);
-      ok = false;
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
-      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (succeeded) {
+      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    descriptor, 0);
       if (base == MAP_FAILED) {
         error = std::string("mmap failed: ") + large_compare::error_text(errno);
-        ok = false;
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       ::shm_unlink(name.c_str());
       return false;
     }
@@ -194,32 +198,33 @@ public:
       return false;
     }
     const std::size_t bytes = static_cast<std::size_t>(words) * 8;
-    const int fd = ::shm_open(name.c_str(), O_RDWR, 0);
-    if (fd < 0) {
+    const int descriptor = ::shm_open(name.c_str(), O_RDWR, 0);
+    if (descriptor < 0) {
       error =
           std::string("shm_open failed: ") + large_compare::error_text(errno);
       return false;
     }
     struct stat info;
-    bool ok = true;
+    bool succeeded = true;
     /* POSIX shm may round the backing size up to a page. The header check
      * below validates the logical extent, and the mapping uses `bytes`. */
-    if (::fstat(fd, &info) != 0 ||
+    if (::fstat(descriptor, &info) != 0 ||
         static_cast<std::uint64_t>(info.st_size) < words * 8) {
       error = "control region is too small";
-      ok = false;
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
-      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (succeeded) {
+      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    descriptor, 0);
       if (base == MAP_FAILED) {
         error = std::string("mmap failed: ") + large_compare::error_text(errno);
-        ok = false;
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       return false;
     }
     close(false);
@@ -319,11 +324,11 @@ public:
         error = "supervisor requested abort";
         return false;
       }
-      struct timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
+      struct timespec wait_time;
+      clock_gettime(CLOCK_MONOTONIC, &wait_time);
       const std::uint64_t now =
-          static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
-          static_cast<std::uint64_t>(ts.tv_nsec);
+          static_cast<std::uint64_t>(wait_time.tv_sec) * UINT64_C(1000000000) +
+          static_cast<std::uint64_t>(wait_time.tv_nsec);
       if (now > deadline_ns) {
         error = "peer endpoint did not become ready";
         return false;
@@ -461,4 +466,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_CONTROL_H */
+#endif // LARGE_COMPARE_COMMON_CONTROL_H

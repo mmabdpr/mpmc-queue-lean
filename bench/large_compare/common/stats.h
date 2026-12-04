@@ -5,7 +5,7 @@
  * Timing, histogram, CPU/RSS, and JSON helpers for the comparison harness.
  */
 
-#ifndef LARGE_COMPARE_COMMON_STATS_H
+#ifndef LARGE_COMPARE_COMMON_STATS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_STATS_H
 
 #include <array>
@@ -36,10 +36,10 @@
 namespace large_compare {
 
 inline auto now_ns() -> std::uint64_t {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
-         static_cast<std::uint64_t>(ts.tv_nsec);
+  struct timespec wait_time;
+  clock_gettime(CLOCK_MONOTONIC, &wait_time);
+  return static_cast<std::uint64_t>(wait_time.tv_sec) * UINT64_C(1000000000) +
+         static_cast<std::uint64_t>(wait_time.tv_nsec);
 }
 
 /*
@@ -225,13 +225,13 @@ struct histogram {
 
   [[nodiscard]] auto max() const -> std::uint64_t { return maximum; }
 
-  [[nodiscard]] auto percentile(double p) const -> std::uint64_t {
+  [[nodiscard]] auto percentile(double quantile) const -> std::uint64_t {
     if (samples.empty()) {
       return 0;
     }
     std::vector<std::uint64_t> sorted = samples;
     std::sort(sorted.begin(), sorted.end());
-    double clamped = p;
+    double clamped = quantile;
     if (clamped < 0.0) {
       clamped = 0.0;
     }
@@ -252,8 +252,8 @@ struct histogram {
 inline auto json_escape(const std::string &value) -> std::string {
   std::string out;
   out.reserve(value.size() + 8);
-  for (const char c : value) {
-    switch (c) {
+  for (const char character : value) {
+    switch (character) {
     case '"':
       out += "\\\"";
       break;
@@ -270,14 +270,14 @@ inline auto json_escape(const std::string &value) -> std::string {
       out += "\\t";
       break;
     default:
-      if (static_cast<unsigned char>(c) < 0x20) {
+      if (static_cast<unsigned char>(character) < 0x20) {
         std::array<char, 8> buffer{};
         (void)std::snprintf(
             buffer.data(), buffer.size(), "\\u%04x",
-            static_cast<unsigned>(static_cast<unsigned char>(c)));
+            static_cast<unsigned>(static_cast<unsigned char>(character)));
         out += buffer.data();
       } else {
-        out += c;
+        out += character;
       }
     }
   }
@@ -311,8 +311,8 @@ inline auto gib_per_second(std::uint64_t bytes,
          (static_cast<double>(elapsed_ns) * 1e-9 * 1073741824.0);
 }
 
-inline auto parse_u64_arg(const char *text, bool &ok) -> std::uint64_t {
-  ok = false;
+inline auto parse_u64_arg(const char *text, bool &succeeded) -> std::uint64_t {
+  succeeded = false;
   if (text == nullptr || text[0] == '\0') {
     return 0;
   }
@@ -322,7 +322,7 @@ inline auto parse_u64_arg(const char *text, bool &ok) -> std::uint64_t {
   if (errno != 0 || end == text || *end != '\0') {
     return 0;
   }
-  ok = true;
+  succeeded = true;
   return static_cast<std::uint64_t>(value);
 }
 
@@ -331,8 +331,9 @@ inline auto parse_u64_arg(const char *text, bool &ok) -> std::uint64_t {
  * strtoull would also accept octal, which is too easy to misread in a runner
  * argument, so the digits are checked explicitly here.
  */
-inline auto parse_stream_id_arg(const char *text, bool &ok) -> std::uint64_t {
-  ok = false;
+inline auto parse_stream_id_arg(const char *text,
+                                bool &succeeded) -> std::uint64_t {
+  succeeded = false;
   if (text == nullptr || text[0] == '\0') {
     return 0;
   }
@@ -366,12 +367,12 @@ inline auto parse_stream_id_arg(const char *text, bool &ok) -> std::uint64_t {
   if (value == 0) {
     return 0;
   }
-  ok = true;
+  succeeded = true;
   return value;
 }
 
-inline auto parse_size_arg(const char *text, bool &ok) -> std::uint64_t {
-  ok = false;
+inline auto parse_size_arg(const char *text, bool &succeeded) -> std::uint64_t {
+  succeeded = false;
   if (text == nullptr || text[0] < '0' || text[0] > '9') {
     return 0;
   }
@@ -402,10 +403,10 @@ inline auto parse_size_arg(const char *text, bool &ok) -> std::uint64_t {
   if (*end != '\0' || value > UINT64_MAX / multiplier) {
     return 0;
   }
-  ok = true;
+  succeeded = true;
   return value * multiplier;
 }
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_STATS_H */
+#endif // LARGE_COMPARE_COMMON_STATS_H

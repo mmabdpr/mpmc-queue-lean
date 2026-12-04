@@ -21,4 +21,9 @@
  * The stub has declarations only, so a program that links against it fails at
  * link time even though the analysis compile succeeds.
  */
+#ifndef MPMC_REFERENCE_MPMC_MPMC_QUEUE_HPP // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
+#define MPMC_REFERENCE_MPMC_MPMC_QUEUE_HPP
+
 #include "../mpmc_queue.hpp" // IWYU pragma: export
+
+#endif // MPMC_REFERENCE_MPMC_MPMC_QUEUE_HPP

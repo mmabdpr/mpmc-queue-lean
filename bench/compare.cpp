@@ -104,15 +104,17 @@ auto parse_u64(const char *text, u64 *out) -> bool {
 
 struct ours {
   explicit ours(std::size_t capacity) : q(capacity) {}
-  auto push(u64 v) -> bool { return q.push(v); }
-  auto pop(u64 &v) -> bool { return q.pop(v); }
+  auto push(u64 value) -> bool { return q.push(value); }
+  auto pop(u64 &value) -> bool { return q.pop(value); }
   mpmc::queue q;
 };
 
 struct reference {
   explicit reference(std::size_t) : q(std::make_unique<Q>()) {}
-  [[nodiscard]] auto push(u64 v) const -> bool { return q->try_push(v); }
-  [[nodiscard]] auto pop(u64 &v) const -> bool { return q->try_pop(v); }
+  [[nodiscard]] auto push(u64 value) const -> bool {
+    return q->try_push(value);
+  }
+  [[nodiscard]] auto pop(u64 &value) const -> bool { return q->try_pop(value); }
   using Q = mpmc::mpmc_queue<u64, 4096, std::uint32_t>;
   std::unique_ptr<Q> q;
 };
@@ -125,7 +127,7 @@ auto run_once(int producers, int consumers, u64 per_producer) -> double {
     (void)std::fprintf(stderr, "invalid topology or work size\n");
     std::_Exit(1);
   }
-  Q q(4096);
+  Q queue(4096);
   const u64 total = per_producer * static_cast<u64>(producers);
   const u64 per_consumer = total / static_cast<u64>(consumers);
   const u64 remainder = total % static_cast<u64>(consumers);
@@ -135,22 +137,23 @@ auto run_once(int producers, int consumers, u64 per_producer) -> double {
   std::vector<std::thread> threads;
   threads.reserve(producers + consumers);
 
-  for (int p = 0; p < producers; ++p) {
-    threads.emplace_back([&, p] {
+  for (int producer_index = 0; producer_index < producers; ++producer_index) {
+    threads.emplace_back([&, producer_index] {
       ready.fetch_add(1, std::memory_order_release);
       while (!start.load(std::memory_order_acquire)) {
         spin_pause();
       }
       for (u64 i = 0; i < per_producer; ++i) {
-        const u64 value = static_cast<u64>(p) * per_producer + i;
-        while (!q.push(value)) {
+        const u64 value = static_cast<u64>(producer_index) * per_producer + i;
+        while (!queue.push(value)) {
           spin_pause();
         }
       }
     });
   }
-  for (int c = 0; c < consumers; ++c) {
-    const u64 count = per_consumer + (c < static_cast<int>(remainder) ? 1 : 0);
+  for (int consumer_index = 0; consumer_index < consumers; ++consumer_index) {
+    const u64 count =
+        per_consumer + (consumer_index < static_cast<int>(remainder) ? 1 : 0);
     threads.emplace_back([&, count] {
       ready.fetch_add(1, std::memory_order_release);
       while (!start.load(std::memory_order_acquire)) {
@@ -158,7 +161,7 @@ auto run_once(int producers, int consumers, u64 per_producer) -> double {
       }
       u64 value = 0;
       for (u64 i = 0; i < count; ++i) {
-        while (!q.pop(value)) {
+        while (!queue.pop(value)) {
           spin_pause();
         }
       }
@@ -172,8 +175,8 @@ auto run_once(int producers, int consumers, u64 per_producer) -> double {
   }
   const auto begin = clock_type::now();
   start.store(true, std::memory_order_release);
-  for (auto &t : threads) {
-    t.join();
+  for (auto &thread : threads) {
+    thread.join();
   }
   const auto end = clock_type::now();
   const double seconds = std::chrono::duration<double>(end - begin).count();
@@ -199,23 +202,28 @@ void compare_pair(const comparison_setup &setup, comparison_rates &rates) {
   std::vector<double> b_rates;
   a_rates.reserve(static_cast<std::size_t>(setup.rounds));
   b_rates.reserve(static_cast<std::size_t>(setup.rounds));
-  for (int r = 0; r < setup.rounds; ++r) {
+  for (int round = 0; round < setup.rounds; ++round) {
     // Alternate which queue runs first so slow drift in host load affects
     // both sides roughly equally.
-    double a = 0.0;
-    double b = 0.0;
-    if (r % 2 == 0) {
-      a = run_once<A>(setup.producers, setup.consumers, setup.per_producer);
-      b = run_once<B>(setup.producers, setup.consumers, setup.per_producer);
+    double rate_a = 0.0;
+    double rate_b = 0.0;
+    if (round % 2 == 0) {
+      rate_a =
+          run_once<A>(setup.producers, setup.consumers, setup.per_producer);
+      rate_b =
+          run_once<B>(setup.producers, setup.consumers, setup.per_producer);
     } else {
-      b = run_once<B>(setup.producers, setup.consumers, setup.per_producer);
-      a = run_once<A>(setup.producers, setup.consumers, setup.per_producer);
+      rate_b =
+          run_once<B>(setup.producers, setup.consumers, setup.per_producer);
+      rate_a =
+          run_once<A>(setup.producers, setup.consumers, setup.per_producer);
     }
     if (setup.print_rounds) {
-      std::printf("  round %2d: ours %7.1f  reference %7.1f\n", r, a, b);
+      std::printf("  round %2d: ours %7.1f  reference %7.1f\n", round, rate_a,
+                  rate_b);
     }
-    a_rates.push_back(a);
-    b_rates.push_back(b);
+    a_rates.push_back(rate_a);
+    b_rates.push_back(rate_b);
   }
   std::sort(a_rates.begin(), a_rates.end());
   std::sort(b_rates.begin(), b_rates.end());

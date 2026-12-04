@@ -169,7 +169,7 @@ int main(void) {
   consumer_arg consumer_args[CONSUMERS];
   unsigned producers_started = 0;
   unsigned consumers_started = 0;
-  int rc = 0;
+  int result = 0;
 
   /* Start consumers first so producers find a drain immediately. */
   for (unsigned i = 0; i < CONSUMERS; ++i) {
@@ -182,12 +182,12 @@ int main(void) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n",
                     i, error_text(err, error, sizeof(error)));
-      rc = 1;
+      result = 1;
       break;
     }
     ++consumers_started;
   }
-  if (rc == 0) {
+  if (result == 0) {
     for (unsigned i = 0; i < PRODUCERS; ++i) {
       producer_args[i].shared = &shared;
       producer_args[i].first_id = (uint64_t)i * ITEMS_PER_PRODUCER;
@@ -199,14 +199,14 @@ int main(void) {
         (void)fprintf(stderr,
                       "02_worker_pool: producer %u: pthread_create: %s\n", i,
                       error_text(err, error, sizeof(error)));
-        rc = 1;
+        result = 1;
         break;
       }
       ++producers_started;
     }
   }
 
-  if (rc != 0) {
+  if (result != 0) {
     /* Let the threads that do exist leave instead of waiting forever. */
     atomic_store_explicit(&shared.stop, true, memory_order_relaxed);
   }
@@ -214,7 +214,7 @@ int main(void) {
   join_all(producers, producers_started);
   join_all(consumers, consumers_started);
 
-  if (rc == 0) {
+  if (result == 0) {
     uint64_t missing = 0;
     uint64_t duplicated = 0;
     for (uint64_t id = 0; id < TOTAL_ITEMS; ++id) {
@@ -230,19 +230,19 @@ int main(void) {
                     "02_worker_pool: %" PRIu64 " missing, %" PRIu64
                     " duplicated job ID(s)\n",
                     missing, duplicated);
-      rc = 1;
+      result = 1;
     }
     if (atomic_load_explicit(&shared.invalid, memory_order_relaxed)) {
       (void)fputs("02_worker_pool: consumer saw an out-of-range job ID\n",
                   stderr);
-      rc = 1;
+      result = 1;
     }
     if (atomic_load_explicit(&shared.remaining, memory_order_relaxed) != 0) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(
           stderr, "02_worker_pool: %u job(s) never claimed\n",
           atomic_load_explicit(&shared.remaining, memory_order_relaxed));
-      rc = 1;
+      result = 1;
     }
     uint64_t delivered = 0;
     for (unsigned i = 0; i < CONSUMERS; ++i) {
@@ -254,17 +254,17 @@ int main(void) {
                     "02_worker_pool: consumers recorded %" PRIu64
                     " jobs, expected %" PRIu64 "\n",
                     delivered, (uint64_t)TOTAL_ITEMS);
-      rc = 1;
+      result = 1;
     }
   }
 
   free(shared.seen);
   mpmc_destroy(shared.queue);
 
-  if (rc == 0) {
+  if (result == 0) {
     printf("02_worker_pool: ok (%u producers, %u consumers, %" PRIu64
            " jobs, exactly-once delivery)\n",
            PRODUCERS, CONSUMERS, (uint64_t)TOTAL_ITEMS);
   }
-  return rc;
+  return result;
 }

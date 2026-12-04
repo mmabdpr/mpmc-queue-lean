@@ -126,38 +126,38 @@ void fail(run &state, std::string message) {
 
 auto now_ns() -> std::uint64_t { return mpmc_bench::now_nanos(); }
 
-void put_u32(std::uint8_t *p, std::uint32_t value) {
-  p[0] = static_cast<std::uint8_t>(value);
-  p[1] = static_cast<std::uint8_t>(value >> 8U);
-  p[2] = static_cast<std::uint8_t>(value >> 16U);
-  p[3] = static_cast<std::uint8_t>(value >> 24U);
+void put_u32(std::uint8_t *buffer, std::uint32_t value) {
+  buffer[0] = static_cast<std::uint8_t>(value);
+  buffer[1] = static_cast<std::uint8_t>(value >> 8U);
+  buffer[2] = static_cast<std::uint8_t>(value >> 16U);
+  buffer[3] = static_cast<std::uint8_t>(value >> 24U);
 }
 
-void put_u64(std::uint8_t *p, std::uint64_t value) {
-  put_u32(p, static_cast<std::uint32_t>(value));
-  put_u32(p + 4, static_cast<std::uint32_t>(value >> 32U));
+void put_u64(std::uint8_t *buffer, std::uint64_t value) {
+  put_u32(buffer, static_cast<std::uint32_t>(value));
+  put_u32(buffer + 4, static_cast<std::uint32_t>(value >> 32U));
 }
 
-auto get_u32(const std::uint8_t *p) -> std::uint32_t {
-  return static_cast<std::uint32_t>(p[0]) |
-         (static_cast<std::uint32_t>(p[1]) << 8U) |
-         (static_cast<std::uint32_t>(p[2]) << 16U) |
-         (static_cast<std::uint32_t>(p[3]) << 24U);
+auto get_u32(const std::uint8_t *buffer) -> std::uint32_t {
+  return static_cast<std::uint32_t>(buffer[0]) |
+         (static_cast<std::uint32_t>(buffer[1]) << 8U) |
+         (static_cast<std::uint32_t>(buffer[2]) << 16U) |
+         (static_cast<std::uint32_t>(buffer[3]) << 24U);
 }
 
-auto get_u64(const std::uint8_t *p) -> std::uint64_t {
-  return static_cast<std::uint64_t>(get_u32(p)) |
-         (static_cast<std::uint64_t>(get_u32(p + 4)) << 32U);
+auto get_u64(const std::uint8_t *buffer) -> std::uint64_t {
+  return static_cast<std::uint64_t>(get_u32(buffer)) |
+         (static_cast<std::uint64_t>(get_u32(buffer + 4)) << 32U);
 }
 
 auto hash_update(std::uint64_t hash, const std::uint8_t *data,
                  std::size_t len) -> std::uint64_t {
-  std::size_t i = 0;
-  for (; i + 8 <= len; i += 8) {
-    hash = (hash ^ get_u64(data + i)) * kHashPrime;
+  std::size_t index = 0;
+  for (; index + 8 <= len; index += 8) {
+    hash = (hash ^ get_u64(data + index)) * kHashPrime;
   }
-  for (; i < len; ++i) {
-    hash = (hash ^ data[i]) * kHashPrime;
+  for (; index < len; ++index) {
+    hash = (hash ^ data[index]) * kHashPrime;
   }
   return hash;
 }
@@ -199,25 +199,28 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
     put_u64(out + 320 + k * 16, key);
     put_u64(out + 320 + k * 16 + 8, key ^ (stream_id + k));
   }
-  for (std::uint64_t n = 0; n < tree_nodes; ++n) {
-    const std::uint64_t parent = n == 0 ? UINT64_MAX : (n - 1) / 2;
-    const std::uint64_t value = record * kValuePrime + n;
+  for (std::uint64_t node_index = 0; node_index < tree_nodes; ++node_index) {
+    const std::uint64_t parent =
+        node_index == 0 ? UINT64_MAX : (node_index - 1) / 2;
+    const std::uint64_t value = record * kValuePrime + node_index;
     std::uint64_t child_mask = 0;
-    if (2 * n + 1 < tree_nodes) {
+    if (2 * node_index + 1 < tree_nodes) {
       child_mask |= 1U;
     }
-    if (2 * n + 2 < tree_nodes) {
+    if (2 * node_index + 2 < tree_nodes) {
       child_mask |= 2U;
     }
-    put_u64(out + 832 + n * 24, parent);
-    put_u64(out + 832 + n * 24 + 8, value);
-    put_u64(out + 832 + n * 24 + 16, child_mask);
+    put_u64(out + 832 + node_index * 24, parent);
+    put_u64(out + 832 + node_index * 24 + 8, value);
+    put_u64(out + 832 + node_index * 24 + 16, child_mask);
   }
   const std::uint64_t mask = tree_nodes - 1;
-  for (std::uint64_t e = 0; e < graph_edges; ++e) {
-    put_u64(out + 1600 + e * 24, (record + e * 7) & mask);
-    put_u64(out + 1600 + e * 24 + 8, (record + e * 13 + 1) & mask);
-    put_u64(out + 1600 + e * 24 + 16, stream_id ^ (record * kValuePrime) ^ e);
+  for (std::uint64_t edge_index = 0; edge_index < graph_edges; ++edge_index) {
+    put_u64(out + 1600 + edge_index * 24, (record + edge_index * 7) & mask);
+    put_u64(out + 1600 + edge_index * 24 + 8,
+            (record + edge_index * 13 + 1) & mask);
+    put_u64(out + 1600 + edge_index * 24 + 16,
+            stream_id ^ (record * kValuePrime) ^ edge_index);
   }
   for (std::uint64_t i = 0; i < 960; ++i) {
     out[3136 + i] = static_cast<std::uint8_t>(0x5a + record * 31 + i * 17);
@@ -310,38 +313,42 @@ auto document_conformance() -> bool {
          byte == UINT64_C(0x238fb2d77ea8c547);
 }
 
-void write_header(std::uint8_t *p, const run &state,
+void write_header(std::uint8_t *buffer, const run &state,
                   const header_fields &fields) {
-  std::memset(p, 0, kHeaderBytes);
-  put_u64(p + 0, kMagic);
-  put_u32(p + 8, kVersion);
-  put_u32(p + 12, static_cast<std::uint32_t>(kHeaderBytes));
-  put_u64(p + 16, state.stream_id);
-  put_u64(p + 24, state.total);
-  put_u64(p + 32, fields.offset);
-  put_u32(p + 40, static_cast<std::uint32_t>(fields.payload));
-  put_u32(p + 44, fields.index);
-  put_u32(p + 48, static_cast<std::uint32_t>(state.chunk_count));
-  p[52] = static_cast<std::uint8_t>(state.kind);
-  p[54] = static_cast<std::uint8_t>(fields.last ? kFlagLast : 0);
-  put_u64(p + 56, fields.checksum);
+  std::memset(buffer, 0, kHeaderBytes);
+  put_u64(buffer + 0, kMagic);
+  put_u32(buffer + 8, kVersion);
+  put_u32(buffer + 12, static_cast<std::uint32_t>(kHeaderBytes));
+  put_u64(buffer + 16, state.stream_id);
+  put_u64(buffer + 24, state.total);
+  put_u64(buffer + 32, fields.offset);
+  put_u32(buffer + 40, static_cast<std::uint32_t>(fields.payload));
+  put_u32(buffer + 44, fields.index);
+  put_u32(buffer + 48, static_cast<std::uint32_t>(state.chunk_count));
+  buffer[52] = static_cast<std::uint8_t>(state.kind);
+  buffer[54] = static_cast<std::uint8_t>(fields.last ? kFlagLast : 0);
+  put_u64(buffer + 56, fields.checksum);
 }
 
-auto read_header(const std::uint8_t *p, const run &state, std::uint64_t &offset,
-                 std::uint64_t &payload, std::uint32_t &index, bool &last,
+auto read_header(const std::uint8_t *buffer, const run &state,
+                 std::uint64_t &offset, std::uint64_t &payload,
+                 std::uint32_t &index, bool &last,
                  std::uint64_t &checksum) -> bool {
-  if (get_u64(p) != kMagic || get_u32(p + 8) != kVersion ||
-      get_u32(p + 12) != kHeaderBytes || get_u64(p + 16) != state.stream_id ||
-      get_u64(p + 24) != state.total || get_u32(p + 48) != state.chunk_count ||
-      p[52] != state.kind || p[53] != 0 || p[55] != 0 ||
-      (static_cast<unsigned>(p[54]) & ~static_cast<unsigned>(kFlagLast)) != 0) {
+  if (get_u64(buffer) != kMagic || get_u32(buffer + 8) != kVersion ||
+      get_u32(buffer + 12) != kHeaderBytes ||
+      get_u64(buffer + 16) != state.stream_id ||
+      get_u64(buffer + 24) != state.total ||
+      get_u32(buffer + 48) != state.chunk_count || buffer[52] != state.kind ||
+      buffer[53] != 0 || buffer[55] != 0 ||
+      (static_cast<unsigned>(buffer[54]) & ~static_cast<unsigned>(kFlagLast)) !=
+          0) {
     return false;
   }
-  offset = get_u64(p + 32);
-  payload = get_u32(p + 40);
-  index = get_u32(p + 44);
-  last = (p[54] & kFlagLast) != 0;
-  checksum = get_u64(p + 56);
+  offset = get_u64(buffer + 32);
+  payload = get_u32(buffer + 40);
+  index = get_u32(buffer + 44);
+  last = (buffer[54] & kFlagLast) != 0;
+  checksum = get_u64(buffer + 56);
   const std::uint64_t expected =
       state.total - offset < state.chunk ? state.total - offset : state.chunk;
   return index < state.chunk_count &&
@@ -732,12 +739,13 @@ auto peak_rss_bytes() -> std::uint64_t {
 #endif
 }
 
-auto percentile(const std::vector<std::uint64_t> &values, double p) -> double {
+auto percentile(const std::vector<std::uint64_t> &values,
+                double buffer) -> double {
   if (values.empty()) {
     return 0;
   }
   const auto index =
-      static_cast<std::size_t>(p * static_cast<double>(values.size() - 1));
+      static_cast<std::size_t>(buffer * static_cast<double>(values.size() - 1));
   return static_cast<double>(values[index]);
 }
 
@@ -838,11 +846,12 @@ auto main(int argc, char **argv) -> int try {
 
     std::vector<double> gib_per_s;
     std::vector<std::uint64_t> all_latency;
-    for (const result &r : results) {
-      gib_per_s.push_back(static_cast<double>(opts.bytes) /
-                          (static_cast<double>(1ULL << 30U) * r.seconds));
-      all_latency.insert(all_latency.end(), r.latency_ns.begin(),
-                         r.latency_ns.end());
+    for (const result &result_entry : results) {
+      gib_per_s.push_back(
+          static_cast<double>(opts.bytes) /
+          (static_cast<double>(1ULL << 30U) * result_entry.seconds));
+      all_latency.insert(all_latency.end(), result_entry.latency_ns.begin(),
+                         result_entry.latency_ns.end());
     }
     std::vector<double> sorted = gib_per_s;
     std::sort(sorted.begin(), sorted.end());

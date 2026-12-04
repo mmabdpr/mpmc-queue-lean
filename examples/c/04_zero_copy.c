@@ -98,13 +98,13 @@ static frame_header make_header(frame_identity identity) {
 }
 
 static int make_name(char *out, size_t capacity) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
-  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+  if (clock_gettime(CLOCK_REALTIME, &wait_time) != 0) {
     return -1;
   }
-  const uint64_t nonce =
-      (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+  const uint64_t nonce = (uint64_t)wait_time.tv_sec * UINT64_C(1000000000) +
+                         (uint64_t)wait_time.tv_nsec;
   int written = snprintf(out, capacity, "mpmc-zerocopy-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
   if (written < 0 || (size_t)written >= capacity ||
@@ -240,7 +240,7 @@ static int consume_in_place(mpmc_shm *channel, uint64_t sequence) {
     return -1;
   }
 
-  int rc = validate_in_place(&message, sequence);
+  int result = validate_in_place(&message, sequence);
   status = mpmc_shm_release(channel, &message);
   if (status != MPMC_SHM_OK) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
@@ -248,7 +248,7 @@ static int consume_in_place(mpmc_shm *channel, uint64_t sequence) {
                   sequence, mpmc_shm_strerror(status));
     return -1;
   }
-  return rc;
+  return result;
 }
 
 /* Fallback: local frame -> copy send -> copy out -> release. */
@@ -281,12 +281,12 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
   }
 
   uint8_t received[sizeof(outgoing)];
-  int rc = 0;
+  int result = 0;
   if (message.len != (uint64_t)sizeof(received)) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "04_zero_copy: copy receive length %" PRIu64 "\n",
                   message.len);
-    rc = -1;
+    result = -1;
   } else {
     memcpy(received, message.data, sizeof(received));
   }
@@ -297,15 +297,15 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
                   sequence, mpmc_shm_strerror(status));
     return -1;
   }
-  if (rc == 0 && memcmp(outgoing, received, sizeof(outgoing)) != 0) {
+  if (result == 0 && memcmp(outgoing, received, sizeof(outgoing)) != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr,
                   "04_zero_copy: copy-out frame %" PRIu64
                   " differs from the sent frame\n",
                   sequence);
-    rc = -1;
+    result = -1;
   }
-  return rc;
+  return result;
 }
 
 /* Reserve, decide the frame is bad, cancel, and prove nothing was queued. */
@@ -366,53 +366,53 @@ int main(void) {
     return 1;
   }
 
-  int rc = 0;
+  int result = 0;
 
   /* One frame at a time, validated in place. */
-  for (uint64_t sequence = 0; sequence < 48 && rc == 0; ++sequence) {
+  for (uint64_t sequence = 0; sequence < 48 && result == 0; ++sequence) {
     if (produce_in_place(channel, sequence) != 0 ||
         consume_in_place(channel, sequence) != 0) {
-      rc = 1;
+      result = 1;
     }
   }
 
   /* A burst exercises several reserved slots in flight. */
-  if (rc == 0) {
-    for (uint64_t i = 0; i < BURST_FRAMES && rc == 0; ++i) {
+  if (result == 0) {
+    for (uint64_t i = 0; i < BURST_FRAMES && result == 0; ++i) {
       if (produce_in_place(channel, 48 + i) != 0) {
-        rc = 1;
+        result = 1;
       }
     }
-    for (uint64_t i = 0; i < BURST_FRAMES && rc == 0; ++i) {
+    for (uint64_t i = 0; i < BURST_FRAMES && result == 0; ++i) {
       if (consume_in_place(channel, 48 + i) != 0) {
-        rc = 1;
+        result = 1;
       }
     }
   }
 
   /* Secondary path for frames that already live in local memory. */
-  if (rc == 0 && copy_path_roundtrip(channel, 1000) != 0) {
-    rc = 1;
+  if (result == 0 && copy_path_roundtrip(channel, 1000) != 0) {
+    result = 1;
   }
 
   /* Error path: a reservation that is not published must be cancelled. */
-  if (rc == 0 && cancel_reservation(channel) != 0) {
-    rc = 1;
+  if (result == 0 && cancel_reservation(channel) != 0) {
+    result = 1;
   }
 
-  if (rc == 0) {
+  if (result == 0) {
     mpmc_shm_message message;
     memset(&message, 0, sizeof(message));
     if (mpmc_shm_try_recv(channel, &message) != MPMC_SHM_EMPTY) {
       (void)fputs("04_zero_copy: channel not empty at shutdown\n", stderr);
-      rc = 1;
+      result = 1;
     }
   }
 
   mpmc_shm_close(channel);
   (void)mpmc_shm_remove(name, NULL); /* NOT_FOUND means cleanup is done */
 
-  if (rc != 0) {
+  if (result != 0) {
     return 1;
   }
   printf("04_zero_copy: ok (80 in-place frames, %u-frame burst, copy-out "

@@ -7,7 +7,7 @@
  * caller so it can check the abort word instead of blocking forever.
  */
 
-#ifndef LARGE_COMPARE_ADAPTERS_SOCKET_IO_H
+#ifndef LARGE_COMPARE_ADAPTERS_SOCKET_IO_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_ADAPTERS_SOCKET_IO_H
 
 #include "common/stats.h"
@@ -33,7 +33,7 @@ namespace large_compare {
 class fd_guard {
 public:
   fd_guard() = default;
-  explicit fd_guard(int fd) : fd_(fd) {}
+  explicit fd_guard(int descriptor) : fd_(descriptor) {}
   ~fd_guard() { reset(); }
   fd_guard(const fd_guard &) = delete;
   auto operator=(const fd_guard &) -> fd_guard & = delete;
@@ -48,20 +48,20 @@ public:
   }
   [[nodiscard]] auto get() const -> int { return fd_; }
   [[nodiscard]] auto valid() const -> bool { return fd_ >= 0; }
-  void reset(int fd = -1) {
+  void reset(int descriptor = -1) {
     if (fd_ >= 0) {
       ::close(fd_);
     }
-    fd_ = fd;
+    fd_ = descriptor;
   }
 
 private:
   int fd_ = -1;
 };
 
-inline auto set_nonblocking(int fd) -> bool {
-  const int flags = ::fcntl(fd, F_GETFL, 0);
-  return flags >= 0 && ::fcntl(fd, F_SETFL,
+inline auto set_nonblocking(int descriptor) -> bool {
+  const int flags = ::fcntl(descriptor, F_GETFL, 0);
+  return flags >= 0 && ::fcntl(descriptor, F_SETFL,
                                static_cast<unsigned>(flags) |
                                    static_cast<unsigned>(O_NONBLOCK)) == 0;
 }
@@ -119,16 +119,18 @@ inline void tune_socket_buffers(const socket_buffer_request &request,
 }
 
 /* TCP_NODELAY is a correctness/latency requirement for the NATS control path. */
-inline auto enable_tcp_nodelay(int fd, socket_tuning &out,
+inline auto enable_tcp_nodelay(int descriptor, socket_tuning &out,
                                std::string &error) -> bool {
   int one = 1;
-  if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
+  if (::setsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) !=
+      0) {
     error = std::string("setsockopt TCP_NODELAY: ") + error_text(errno);
     return false;
   }
   int observed = 0;
   socklen_t length = sizeof(observed);
-  if (::getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &observed, &length) != 0) {
+  if (::getsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &observed, &length) !=
+      0) {
     error = std::string("getsockopt TCP_NODELAY: ") + error_text(errno);
     return false;
   }
@@ -163,8 +165,8 @@ inline auto wait_fd(const poll_request &request) -> int {
     entry.fd = request.fd;
     entry.events = request.events;
     entry.revents = 0;
-    const int rc = ::poll(&entry, 1, static_cast<int>(remaining));
-    if (rc > 0) {
+    const int poll_result = ::poll(&entry, 1, static_cast<int>(remaining));
+    if (poll_result > 0) {
       if ((static_cast<unsigned>(entry.revents) &
            (static_cast<unsigned>(POLLERR) | static_cast<unsigned>(POLLHUP) |
             static_cast<unsigned>(POLLNVAL))) != 0) {
@@ -172,7 +174,7 @@ inline auto wait_fd(const poll_request &request) -> int {
       }
       return 1;
     }
-    if (rc == 0) {
+    if (poll_result == 0) {
       continue;
     }
     if (errno != EINTR) {
@@ -261,16 +263,16 @@ inline auto writev_all(const writev_request &request,
   return true;
 }
 
-inline auto finish_connect(int fd, std::uint64_t deadline_ns,
+inline auto finish_connect(int descriptor, std::uint64_t deadline_ns,
                            std::string &error) -> bool {
-  const int ready = wait_fd({fd, POLLOUT, deadline_ns});
+  const int ready = wait_fd({descriptor, POLLOUT, deadline_ns});
   if (ready != 1) {
     error = ready == 0 ? "connect timed out" : "connect failed";
     return false;
   }
   int code = 0;
   socklen_t length = sizeof(code);
-  if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &length) != 0) {
+  if (::getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &code, &length) != 0) {
     error = std::string("getsockopt: ") + error_text(errno);
     return false;
   }
@@ -282,39 +284,40 @@ inline auto finish_connect(int fd, std::uint64_t deadline_ns,
 }
 
 inline auto connect_unix(const std::string &path, std::string &error) -> int {
-  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-  if (fd < 0) {
+  const int descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (descriptor < 0) {
     error = std::string("socket: ") + error_text(errno);
     return -1;
   }
-  if (!set_nonblocking(fd)) {
+  if (!set_nonblocking(descriptor)) {
     error = "could not set non-blocking mode";
-    ::close(fd);
+    ::close(descriptor);
     return -1;
   }
   struct sockaddr_un address;
   std::memset(&address, 0, sizeof(address));
   address.sun_family = AF_UNIX;
   if (path.size() >= sizeof(address.sun_path)) {
-    ::close(fd);
+    ::close(descriptor);
     error = "Unix socket path is too long";
     return -1;
   }
   std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-  const int result = ::connect(
-      fd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address));
+  const int result =
+      ::connect(descriptor, reinterpret_cast<struct sockaddr *>(&address),
+                sizeof(address));
   if (result != 0) {
     if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
       error = "connect " + path + ": " + error_text(errno);
-      ::close(fd);
+      ::close(descriptor);
       return -1;
     }
-    if (!finish_connect(fd, now_ns() + UINT64_C(5000000000), error)) {
-      ::close(fd);
+    if (!finish_connect(descriptor, now_ns() + UINT64_C(5000000000), error)) {
+      ::close(descriptor);
       return -1;
     }
   }
-  return fd;
+  return descriptor;
 }
 
 inline auto connect_tcp(const std::string &host, int port,
@@ -331,38 +334,39 @@ inline auto connect_tcp(const std::string &host, int port,
     error = std::string("getaddrinfo: ") + gai_strerror(resolved);
     return -1;
   }
-  int fd = -1;
+  int descriptor = -1;
   for (struct addrinfo *entry = result; entry != nullptr;
        entry = entry->ai_next) {
-    fd = ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
-    if (fd < 0) {
+    descriptor =
+        ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
+    if (descriptor < 0) {
       continue;
     }
-    if (!set_nonblocking(fd)) {
-      ::close(fd);
-      fd = -1;
+    if (!set_nonblocking(descriptor)) {
+      ::close(descriptor);
+      descriptor = -1;
       continue;
     }
-    const int status = ::connect(fd, entry->ai_addr, entry->ai_addrlen);
+    const int status = ::connect(descriptor, entry->ai_addr, entry->ai_addrlen);
     if (status == 0) {
       break;
     }
     if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
-      if (finish_connect(fd, now_ns() + UINT64_C(5000000000), error)) {
+      if (finish_connect(descriptor, now_ns() + UINT64_C(5000000000), error)) {
         break;
       }
     }
-    ::close(fd);
-    fd = -1;
+    ::close(descriptor);
+    descriptor = -1;
   }
   ::freeaddrinfo(result);
-  if (fd < 0) {
+  if (descriptor < 0) {
     if (error.empty()) {
       error = "connect " + host + ":" + service + " failed";
     }
     return -1;
   }
-  return fd;
+  return descriptor;
 }
 
 struct read_budget {
@@ -373,10 +377,12 @@ struct read_budget {
 class socket_reader {
 public:
   socket_reader() { buffer_.resize(512); }
-  explicit socket_reader(int fd) : fd_(fd) { buffer_.resize(512); }
+  explicit socket_reader(int descriptor) : fd_(descriptor) {
+    buffer_.resize(512);
+  }
 
-  void set_fd(int fd) {
-    fd_ = fd;
+  void set_fd(int descriptor) {
+    fd_ = descriptor;
     begin_ = 0;
     end_ = 0;
     if (buffer_.empty()) {
@@ -604,4 +610,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_ADAPTERS_SOCKET_IO_H */
+#endif // LARGE_COMPARE_ADAPTERS_SOCKET_IO_H

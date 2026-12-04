@@ -8,7 +8,7 @@
  * examples/large_object/README.md. It is not part of the mpmc_shm ABI.
  */
 
-#ifndef LARGE_COMPARE_COMMON_FRAME_H
+#ifndef LARGE_COMPARE_COMMON_FRAME_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_FRAME_H
 
 #include <cstdint>
@@ -57,23 +57,23 @@ struct geometry {
  * the header portable. Payload buffers are not required to be aligned.
  */
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-inline void put_u32(std::uint8_t *p, std::uint32_t value) {
-  std::memcpy(p, &value, sizeof(value));
+inline void put_u32(std::uint8_t *buffer, std::uint32_t value) {
+  std::memcpy(buffer, &value, sizeof(value));
 }
 
-inline void put_u64(std::uint8_t *p, std::uint64_t value) {
-  std::memcpy(p, &value, sizeof(value));
+inline void put_u64(std::uint8_t *buffer, std::uint64_t value) {
+  std::memcpy(buffer, &value, sizeof(value));
 }
 
-inline auto get_u32(const std::uint8_t *p) -> std::uint32_t {
+inline auto get_u32(const std::uint8_t *buffer) -> std::uint32_t {
   std::uint32_t value = 0;
-  std::memcpy(&value, p, sizeof(value));
+  std::memcpy(&value, buffer, sizeof(value));
   return value;
 }
 
-inline auto get_u64(const std::uint8_t *p) -> std::uint64_t {
+inline auto get_u64(const std::uint8_t *buffer) -> std::uint64_t {
   std::uint64_t value = 0;
-  std::memcpy(&value, p, sizeof(value));
+  std::memcpy(&value, buffer, sizeof(value));
   return value;
 }
 #else
@@ -104,12 +104,12 @@ inline auto get_u64(const std::uint8_t *p) -> std::uint64_t {
 
 inline auto hash_update(std::uint64_t hash, const std::uint8_t *data,
                         std::uint64_t len) -> std::uint64_t {
-  std::uint64_t i = 0;
-  for (; i + 8 <= len; i += 8) {
-    hash = (hash ^ get_u64(data + i)) * kHashPrime;
+  std::uint64_t offset = 0;
+  for (; offset + 8 <= len; offset += 8) {
+    hash = (hash ^ get_u64(data + offset)) * kHashPrime;
   }
-  for (; i < len; ++i) {
-    hash = (hash ^ data[i]) * kHashPrime;
+  for (; offset < len; ++offset) {
+    hash = (hash ^ data[offset]) * kHashPrime;
   }
   return hash;
 }
@@ -233,39 +233,42 @@ inline auto credit_window(std::uint64_t chunk_count) -> std::uint64_t {
   return window;
 }
 
-inline void encode_header(std::uint8_t *p, const frame_header &header) {
-  std::memset(p, 0, kHeaderBytes);
-  put_u64(p + 0, kFrameMagic);
-  put_u32(p + 8, kFrameVersion);
-  put_u32(p + 12, static_cast<std::uint32_t>(kHeaderBytes));
-  put_u64(p + 16, header.stream_id);
-  put_u64(p + 24, header.total_bytes);
-  put_u64(p + 32, header.offset);
-  put_u32(p + 40, header.payload_bytes);
-  put_u32(p + 44, header.chunk_index);
-  put_u32(p + 48, header.chunk_count);
-  p[52] = static_cast<std::uint8_t>(header.kind);
-  p[53] = 0;
-  p[54] = static_cast<std::uint8_t>(header.flags);
-  p[55] = 0;
-  put_u64(p + 56, header.checksum);
+inline void encode_header(std::uint8_t *buffer, const frame_header &header) {
+  std::memset(buffer, 0, kHeaderBytes);
+  put_u64(buffer + 0, kFrameMagic);
+  put_u32(buffer + 8, kFrameVersion);
+  put_u32(buffer + 12, static_cast<std::uint32_t>(kHeaderBytes));
+  put_u64(buffer + 16, header.stream_id);
+  put_u64(buffer + 24, header.total_bytes);
+  put_u64(buffer + 32, header.offset);
+  put_u32(buffer + 40, header.payload_bytes);
+  put_u32(buffer + 44, header.chunk_index);
+  put_u32(buffer + 48, header.chunk_count);
+  buffer[52] = static_cast<std::uint8_t>(header.kind);
+  buffer[53] = 0;
+  buffer[54] = static_cast<std::uint8_t>(header.flags);
+  buffer[55] = 0;
+  put_u64(buffer + 56, header.checksum);
 }
 
-inline auto decode_header(const std::uint8_t *p, frame_header &header) -> bool {
-  if (get_u64(p) != kFrameMagic || get_u32(p + 8) != kFrameVersion ||
-      get_u32(p + 12) != kHeaderBytes || p[53] != 0 || p[55] != 0 ||
-      (static_cast<unsigned>(p[54]) & ~static_cast<unsigned>(kFlagLast)) != 0) {
+inline auto decode_header(const std::uint8_t *buffer,
+                          frame_header &header) -> bool {
+  if (get_u64(buffer) != kFrameMagic || get_u32(buffer + 8) != kFrameVersion ||
+      get_u32(buffer + 12) != kHeaderBytes || buffer[53] != 0 ||
+      buffer[55] != 0 ||
+      (static_cast<unsigned>(buffer[54]) & ~static_cast<unsigned>(kFlagLast)) !=
+          0) {
     return false;
   }
-  header.stream_id = get_u64(p + 16);
-  header.total_bytes = get_u64(p + 24);
-  header.offset = get_u64(p + 32);
-  header.payload_bytes = get_u32(p + 40);
-  header.chunk_index = get_u32(p + 44);
-  header.chunk_count = get_u32(p + 48);
-  header.kind = static_cast<std::uint16_t>(p[52]);
-  header.flags = p[54];
-  header.checksum = get_u64(p + 56);
+  header.stream_id = get_u64(buffer + 16);
+  header.total_bytes = get_u64(buffer + 24);
+  header.offset = get_u64(buffer + 32);
+  header.payload_bytes = get_u32(buffer + 40);
+  header.chunk_index = get_u32(buffer + 44);
+  header.chunk_count = get_u32(buffer + 48);
+  header.kind = static_cast<std::uint16_t>(buffer[52]);
+  header.flags = buffer[54];
+  header.checksum = get_u64(buffer + 56);
   return true;
 }
 
@@ -300,4 +303,4 @@ inline auto validate_header(const frame_header &header, const geometry &geo,
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_FRAME_H */
+#endif // LARGE_COMPARE_COMMON_FRAME_H

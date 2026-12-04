@@ -23,29 +23,29 @@
 #include <stdio.h>
 
 int main(void) {
-  mpmc_queue *q = mpmc_create(4);
-  CHECK(q != NULL);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(4);
+  CHECK(queue != NULL);
+  if (queue == NULL) {
     return 1;
   }
 
-  CHECK(mpmc_push(q, 11));
-  CHECK(mpmc_push(q, 22));
-  CHECK(mpmc_size_approx_internal(q) == 2);
+  CHECK(mpmc_push(queue, 11));
+  CHECK(mpmc_push(queue, 22));
+  CHECK(mpmc_size_approx_internal(queue) == 2);
 
   uint64_t value = 0;
-  CHECK(mpmc_pop(q, &value));
+  CHECK(mpmc_pop(queue, &value));
   CHECK(value == 11);
-  CHECK(mpmc_pop(q, &value));
+  CHECK(mpmc_pop(queue, &value));
   CHECK(value == 22);
-  CHECK(!mpmc_pop(q, &value));
+  CHECK(!mpmc_pop(queue, &value));
 
   for (uint64_t i = 0; i < 4; ++i) {
-    CHECK(mpmc_push(q, 100 + i));
+    CHECK(mpmc_push(queue, 100 + i));
   }
-  CHECK(!mpmc_push(q, 999));
+  CHECK(!mpmc_push(queue, 999));
 
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   printf("header_only: %s\n", failures == 0 ? "ok" : "failed");
   return failures == 0 ? 0 : 1;
 }

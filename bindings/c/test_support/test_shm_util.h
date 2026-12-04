@@ -8,7 +8,7 @@
  * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
  * Abdollahpour. See LICENSE and NOTICE.
  */
-#ifndef MPMC_TEST_SHM_UTIL_H
+#ifndef MPMC_TEST_SHM_UTIL_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define MPMC_TEST_SHM_UTIL_H
 
 #include "mpmc/shm.h"
@@ -60,4 +60,4 @@ static inline void mpmc_test_name(char *out, size_t cap, const char *prefix,
   mpmc_test_format(out, cap, "%s-%ld-%s", prefix, (long)getpid(), suffix);
 }
 
-#endif /* MPMC_TEST_SHM_UTIL_H */
+#endif // MPMC_TEST_SHM_UTIL_H

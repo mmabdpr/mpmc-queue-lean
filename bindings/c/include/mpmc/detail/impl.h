@@ -170,25 +170,25 @@ static_assert(MPMC_HEADER_BYTES % MPMC_SLOT_BYTES == 0,
               "slot array must start on a slot boundary");
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline mpmc_slot *mpmc_slots(mpmc_queue *q) {
+static inline mpmc_slot *mpmc_slots(mpmc_queue *queue) {
   // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
-  return (mpmc_slot *)((uint8_t *)q + MPMC_HEADER_BYTES);
+  return (mpmc_slot *)((uint8_t *)queue + MPMC_HEADER_BYTES);
 }
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *q) {
+static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *queue) {
   // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
-  return (const mpmc_slot *)((const uint8_t *)q + MPMC_HEADER_BYTES);
+  return (const mpmc_slot *)((const uint8_t *)queue + MPMC_HEADER_BYTES);
 }
 
 /* A live queue handle.  The magic check rejects NULL and a handle whose
  * magic no longer matches; destroyed/stale handles are outside the lifetime
  * contract, so this is not a use-after-free protection. */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline int mpmc_valid(const mpmc_queue *q) {
+static inline int mpmc_valid(const mpmc_queue *queue) {
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
-  return (q != NULL && q->magic == MPMC_MAGIC && q->version == MPMC_VERSION &&
-          q->abi_tag == MPMC_ABI_TAG)
+  return (queue != NULL && queue->magic == MPMC_MAGIC &&
+          queue->version == MPMC_VERSION && queue->abi_tag == MPMC_ABI_TAG)
              ? 1
              : 0;
 }
@@ -224,14 +224,14 @@ static inline size_t mpmc_queue_bytes(uint64_t capacity) {
  * lock-free 16-byte atomics, matching mpmc_new()'s validation.
  */
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters, modernize-use-trailing-return-type): public in-place initialization ABI parameter order and C11 declaration
-static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
+static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
                                      uint64_t limit) {
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
-  if (q == NULL) {
+  if (queue == NULL) {
     return 0;
   }
   // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
-  if (((uintptr_t)q & (MPMC_SLOT_BYTES - 1)) != 0) {
+  if (((uintptr_t)queue & (MPMC_SLOT_BYTES - 1)) != 0) {
     return 0;
   }
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY) {
@@ -248,20 +248,20 @@ static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
     return 0;
   }
 
-  MPMC_MEMSET(q, 0, MPMC_HEADER_BYTES);
-  q->version = MPMC_VERSION;
+  MPMC_MEMSET(queue, 0, MPMC_HEADER_BYTES);
+  queue->version = MPMC_VERSION;
   // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
-  q->cell_bytes = (uint32_t)sizeof(mpmc_cell);
-  q->capacity = capacity;
-  q->mask = capacity - 1;
-  q->limit = limit;
-  q->slot_bytes = MPMC_SLOT_BYTES;
-  q->header_bytes = MPMC_HEADER_BYTES;
-  q->abi_tag = MPMC_ABI_TAG;
+  queue->cell_bytes = (uint32_t)sizeof(mpmc_cell);
+  queue->capacity = capacity;
+  queue->mask = capacity - 1;
+  queue->limit = limit;
+  queue->slot_bytes = MPMC_SLOT_BYTES;
+  queue->header_bytes = MPMC_HEADER_BYTES;
+  queue->abi_tag = MPMC_ABI_TAG;
 
-  __atomic_store_n(&q->write_index, 0, __ATOMIC_RELAXED);
-  __atomic_store_n(&q->read_index, 0, __ATOMIC_RELAXED);
-  mpmc_slot *slots = mpmc_slots(q);
+  __atomic_store_n(&queue->write_index, 0, __ATOMIC_RELAXED);
+  __atomic_store_n(&queue->read_index, 0, __ATOMIC_RELAXED);
+  mpmc_slot *slots = mpmc_slots(queue);
   for (uint64_t j = 0; j < capacity; ++j) {
     /* Initialization runs before `magic` is published, so there is no
      * concurrent observer.  Plain 64-bit stores avoid a 16-byte
@@ -276,10 +276,10 @@ static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
 /* Publish an in-place queue after all of its externally visible state has
  * been written.  A reader that observes the magic is guaranteed to observe
  * the preceding initialisation on an acquire load. */
-static inline void mpmc_publish_in_place(mpmc_queue *q) {
+static inline void mpmc_publish_in_place(mpmc_queue *queue) {
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
-  if (q != NULL) {
-    __atomic_store_n(&q->magic, MPMC_MAGIC, __ATOMIC_RELEASE);
+  if (queue != NULL) {
+    __atomic_store_n(&queue->magic, MPMC_MAGIC, __ATOMIC_RELEASE);
   }
 }
 
@@ -321,23 +321,23 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
   }
 
   // NOLINTNEXTLINE(modernize-use-auto, google-readability-casting): C11 has neither
-  mpmc_queue *q = (mpmc_queue *)memory;
-  if (mpmc_init_in_place(q, capacity, limit) == 0) {
+  mpmc_queue *queue = (mpmc_queue *)memory;
+  if (mpmc_init_in_place(queue, capacity, limit) == 0) {
     MPMC_FREE(memory);
     // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
-  mpmc_publish_in_place(q);
-  return q;
+  mpmc_publish_in_place(queue);
+  return queue;
 }
 
-static inline void mpmc_free(mpmc_queue *q) {
+static inline void mpmc_free(mpmc_queue *queue) {
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
-  if (q == NULL) {
+  if (queue == NULL) {
     return;
   }
-  q->magic = 0;
-  MPMC_FREE(q);
+  queue->magic = 0;
+  MPMC_FREE(queue);
 }
 
 /*
@@ -347,17 +347,17 @@ static inline void mpmc_free(mpmc_queue *q) {
  * This is an internal diagnostic; it is not part of the public API.
  */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline uint64_t mpmc_size_approx_internal(const mpmc_queue *q) {
-  if (mpmc_valid(q) == 0) {
+static inline uint64_t mpmc_size_approx_internal(const mpmc_queue *queue) {
+  if (mpmc_valid(queue) == 0) {
     return 0;
   }
-  const uint64_t write = mpmc_load_u64(&q->write_index, __ATOMIC_RELAXED);
-  const uint64_t read = mpmc_load_u64(&q->read_index, __ATOMIC_RELAXED);
+  const uint64_t write = mpmc_load_u64(&queue->write_index, __ATOMIC_RELAXED);
+  const uint64_t read = mpmc_load_u64(&queue->read_index, __ATOMIC_RELAXED);
   if (write < read) {
     return 0;
   }
   const uint64_t size = write - read;
-  return size > q->capacity ? q->capacity : size;
+  return size > queue->capacity ? queue->capacity : size;
 }
 
 /*

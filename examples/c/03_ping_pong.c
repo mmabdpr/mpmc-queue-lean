@@ -93,13 +93,13 @@ _Static_assert(sizeof(wire_message) == SLOT_SIZE,
                "wire message must fit exactly one slot");
 
 static uint64_t now_ms(void) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+  if (clock_gettime(CLOCK_MONOTONIC, &wait_time) != 0) {
     return 0;
   }
-  return (uint64_t)ts.tv_sec * UINT64_C(1000) +
-         (uint64_t)ts.tv_nsec / UINT64_C(1000000);
+  return (uint64_t)wait_time.tv_sec * UINT64_C(1000) +
+         (uint64_t)wait_time.tv_nsec / UINT64_C(1000000);
 }
 
 static void sleep_ms(long milliseconds) {
@@ -112,12 +112,12 @@ static void sleep_ms(long milliseconds) {
 
 static int make_names(char *request, size_t request_capacity, char *reply,
                       size_t reply_capacity) {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+  struct timespec wait_time;
+  if (clock_gettime(CLOCK_MONOTONIC, &wait_time) != 0) {
     return -1;
   }
-  const uint64_t nonce =
-      (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+  const uint64_t nonce = (uint64_t)wait_time.tv_sec * UINT64_C(1000000000) +
+                         (uint64_t)wait_time.tv_nsec;
   char base[96];
   int written = snprintf(base, sizeof(base), "mpmc-pingpong-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
@@ -264,20 +264,20 @@ static int child_run(const char *request_name, const char *reply_name,
     return 2;
   }
 
-  int rc = 0;
-  for (uint32_t round = 0; round < ROUNDS && rc == 0; ++round) {
+  int result = 0;
+  for (uint32_t round = 0; round < ROUNDS && result == 0; ++round) {
     wire_message ping;
     memset(&ping, 0, sizeof(ping));
     if (receive_message(requests, KIND_PING, round, &ping, "pingpong child") !=
         0) {
-      rc = 3;
+      result = 3;
       break;
     }
     if (!check_text(&ping, "ping")) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "pingpong child: corrupted ping text in round %u\n",
                     round);
-      rc = 3;
+      result = 3;
       break;
     }
 
@@ -288,13 +288,13 @@ static int child_run(const char *request_name, const char *reply_name,
     pong.sequence = ping.sequence + 1;
     fill_text(pong.text, sizeof(pong.text), "pong", round);
     if (send_message(replies, &pong, "pingpong child") != 0) {
-      rc = 4;
+      result = 4;
     }
   }
 
   mpmc_shm_close(replies);
   mpmc_shm_close(requests);
-  return rc;
+  return result;
 }
 
 int main(void) {
@@ -349,8 +349,8 @@ int main(void) {
     _exit(child_run(request_name, reply_name, &config));
   }
 
-  int rc = 0;
-  for (uint32_t round = 0; round < ROUNDS && rc == 0; ++round) {
+  int result = 0;
+  for (uint32_t round = 0; round < ROUNDS && result == 0; ++round) {
     wire_message ping;
     memset(&ping, 0, sizeof(ping));
     ping.kind = KIND_PING;
@@ -359,7 +359,7 @@ int main(void) {
     fill_text(ping.text, sizeof(ping.text), "ping", round);
 
     if (send_message(requests, &ping, "pingpong parent") != 0) {
-      rc = 1;
+      result = 1;
       break;
     }
 
@@ -367,21 +367,21 @@ int main(void) {
     memset(&pong, 0, sizeof(pong));
     if (receive_message(replies, KIND_PONG, round, &pong, "pingpong parent") !=
         0) {
-      rc = 1;
+      result = 1;
       break;
     }
     if (!check_text(&pong, "pong")) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(
           stderr, "pingpong parent: corrupted pong text in round %u\n", round);
-      rc = 1;
+      result = 1;
       break;
     }
     if (pong.sequence != ping.sequence + 1) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "pingpong parent: sequence mismatch in round %u\n",
                     round);
-      rc = 1;
+      result = 1;
       break;
     }
   }
@@ -396,12 +396,12 @@ int main(void) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "03_ping_pong: waitpid failed: %s\n",
                   error_text(errno, error_buffer, sizeof(error_buffer)));
-    rc = 1;
+    result = 1;
   } else if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "pingpong parent: child exited with status %d\n",
                   WIFEXITED(child_status) ? WEXITSTATUS(child_status) : -1);
-    rc = 1;
+    result = 1;
   }
 
   mpmc_shm_close(replies);
@@ -409,7 +409,7 @@ int main(void) {
   (void)mpmc_shm_remove(request_name, NULL); /* NOT_FOUND: already gone */
   (void)mpmc_shm_remove(reply_name, NULL);
 
-  if (rc != 0) {
+  if (result != 0) {
     return 1;
   }
   printf("03_ping_pong: ok (%u round trips between parent %ld and child)\n",

@@ -93,27 +93,30 @@ auto run_once(const options &opts, bool warmup) -> run_result {
   std::vector<std::uint64_t> sums(opts.consumers, 0);
   std::vector<std::uint64_t> counts(opts.consumers, 0);
 
-  for (std::uint32_t p = 0; p < opts.producers; ++p) {
-    threads.emplace_back([&, p] {
-      mpmc_bench::apply_placement(opts.pin, static_cast<int>(p));
+  for (std::uint32_t producer_index = 0; producer_index < opts.producers;
+       ++producer_index) {
+    threads.emplace_back([&, producer_index] {
+      mpmc_bench::apply_placement(opts.pin, static_cast<int>(producer_index));
       ready.fetch_add(1, std::memory_order_release);
       while (!start.load(std::memory_order_acquire)) {
         mpmc_bench::spin_pause();
       }
       for (u64 i = 0; i < opts.messages_per_producer; ++i) {
-        const u64 value = static_cast<u64>(p) * opts.messages_per_producer + i;
+        const u64 value =
+            static_cast<u64>(producer_index) * opts.messages_per_producer + i;
         while (!queue.push(value)) {
           mpmc_bench::spin_pause();
         }
       }
     });
   }
-  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
-    const u64 quota =
-        total / opts.consumers + (c < total % opts.consumers ? 1 : 0);
-    threads.emplace_back([&, c, quota] {
-      mpmc_bench::apply_placement(opts.pin,
-                                  static_cast<int>(opts.producers + c));
+  for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
+       ++consumer_index) {
+    const u64 quota = total / opts.consumers +
+                      (consumer_index < total % opts.consumers ? 1 : 0);
+    threads.emplace_back([&, consumer_index, quota] {
+      mpmc_bench::apply_placement(
+          opts.pin, static_cast<int>(opts.producers + consumer_index));
       ready.fetch_add(1, std::memory_order_release);
       while (!start.load(std::memory_order_acquire)) {
         mpmc_bench::spin_pause();
@@ -126,8 +129,8 @@ auto run_once(const options &opts, bool warmup) -> run_result {
         }
         sum += value;
       }
-      sums[c] = sum;
-      counts[c] = quota;
+      sums[consumer_index] = sum;
+      counts[consumer_index] = quota;
     });
   }
 
@@ -144,9 +147,10 @@ auto run_once(const options &opts, bool warmup) -> run_result {
 
   u64 observed = 0;
   u64 observed_count = 0;
-  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
-    observed += sums[c];
-    observed_count += counts[c];
+  for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
+       ++consumer_index) {
+    observed += sums[consumer_index];
+    observed_count += counts[consumer_index];
   }
   const u64 expected =
       (total % 2 == 0) ? (total / 2) * (total - 1) : total * ((total - 1) / 2);

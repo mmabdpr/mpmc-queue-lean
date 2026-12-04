@@ -35,13 +35,23 @@ Checks:
 
   - "portability-*"
 
+  # LLVM's header-guard convention.  First-party headers use the same
+  # `#ifndef`/`#define` guard spelling so the convention is uniform.
+  - "llvm-header-guard"
+
   # Selected readability checks; the rest of the family stays off.
+  # readability-function-cognitive-complexity is not enabled yet: its first
+  # enablement reports 136 pre-existing functions across tests, benchmarks,
+  # examples, and mpmc_shm.c.  It stays off until those are refactored; no
+  # threshold or macro relaxation is used.
   - "readability-avoid-nested-conditional-operator"
   - "readability-braces-around-statements"
   - "readability-const-return-type"
   - "readability-container-size-empty"
   - "readability-convert-member-functions-to-static"
+  - "readability-identifier-length"
   - "readability-implicit-bool-conversion"
+  - "readability-isolate-declaration"
   - "readability-make-member-function-const"
   - "readability-misleading-indentation"
   - "readability-non-const-parameter"

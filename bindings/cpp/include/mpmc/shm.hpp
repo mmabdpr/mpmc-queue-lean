@@ -137,12 +137,12 @@ struct nonce {
   std::uint64_t hi = 0;
 };
 
-inline auto operator==(const nonce &a, const nonce &b) noexcept -> bool {
-  return a.lo == b.lo && a.hi == b.hi;
+inline auto operator==(const nonce &left, const nonce &right) noexcept -> bool {
+  return left.lo == right.lo && left.hi == right.hi;
 }
 
-inline auto operator!=(const nonce &a, const nonce &b) noexcept -> bool {
-  return !(a == b);
+inline auto operator!=(const nonce &left, const nonce &right) noexcept -> bool {
+  return !(left == right);
 }
 
 /*
@@ -345,14 +345,15 @@ public:
 
     detail::live_count *live = detail::live_count_new();
 
-    mpmc_shm_config c{};
-    c.size = static_cast<std::uint32_t>(sizeof(c));
-    c.slots = cfg.slots;
-    c.slot_size = cfg.slot_size;
-    c.peers = static_cast<std::uint32_t>(cfg.trust);
+    mpmc_shm_config shm_config{};
+    shm_config.size = static_cast<std::uint32_t>(sizeof(shm_config));
+    shm_config.slots = cfg.slots;
+    shm_config.slot_size = cfg.slot_size;
+    shm_config.peers = static_cast<std::uint32_t>(cfg.trust);
 
     mpmc_shm_status error_status = MPMC_SHM_INVALID;
-    mpmc_shm *handle = mpmc_shm_connect(c_name.data(), &c, &error_status);
+    mpmc_shm *handle =
+        mpmc_shm_connect(c_name.data(), &shm_config, &error_status);
     if (handle == nullptr) {
       detail::live_count_delete(live);
       throw error(to_status(error_status));
@@ -439,8 +440,8 @@ public:
   }
 
   [[nodiscard]] auto generation() const noexcept -> nonce {
-    const mpmc_shm_nonce n = mpmc_shm_generation(handle_);
-    return nonce{n.lo, n.hi};
+    const mpmc_shm_nonce generation = mpmc_shm_generation(handle_);
+    return nonce{generation.lo, generation.hi};
   }
 
   /* One copy; never throws.  NULL/0 is a valid empty message. */
@@ -463,7 +464,7 @@ public:
    * is cancelled and std::length_error is thrown.  A reserve failure is
    * returned as a status without calling fn.
    */
-  template <typename F> auto send_with(F &&fn) -> status {
+  template <typename F> auto send_with(F &&callback) -> status {
     /* Capture the stable C handle.  The callback must not close, move,
      * move-assign, or destroy the channel.  publish/cancel still target the
      * reservation's original handle. */
@@ -484,7 +485,7 @@ public:
     std::uint64_t len = 0;
     try {
       len = static_cast<std::uint64_t>(
-          fn(static_cast<std::uint8_t *>(buffer), capacity));
+          callback(static_cast<std::uint8_t *>(buffer), capacity));
     } catch (...) {
       (void)mpmc_shm_cancel(handle, &ticket);
       throw;

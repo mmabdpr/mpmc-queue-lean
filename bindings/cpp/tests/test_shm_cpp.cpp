@@ -137,9 +137,10 @@ void cleanup(const std::string &name) {
   (void)mpmc::shm::channel::remove(name);
 }
 
-template <typename F> void expect_error(mpmc::shm::status expected, F &&fn) {
+template <typename F>
+void expect_error(mpmc::shm::status expected, F &&callback) {
   try {
-    fn();
+    callback();
     require_write(std::fprintf(
         stderr, "FAIL: expected error %d (%s), none thrown\n",
         static_cast<int>(expected), mpmc::shm::strerror(expected)));
@@ -165,9 +166,9 @@ template <typename F> void expect_error(mpmc::shm::status expected, F &&fn) {
   }
 }
 
-template <typename F> void run_test(const char *name, F &&fn) {
+template <typename F> void run_test(const char *name, F &&callback) {
   try {
-    fn();
+    callback();
   } catch (const std::exception &e) {
     require_write(std::fprintf(stderr, "FAIL %s: unexpected exception: %s\n",
                                name, e.what()));
@@ -210,10 +211,10 @@ void test_validation() {
   });
 
   {
-    auto ch = mpmc::shm::channel::connect(name, config);
-    CHECK(ch.capacity() == 4);
-    CHECK(ch.slot_size() == 64);
-    const mpmc::shm::nonce generation = ch.generation();
+    auto channel = mpmc::shm::channel::connect(name, config);
+    CHECK(channel.capacity() == 4);
+    CHECK(channel.slot_size() == 64);
+    const mpmc::shm::nonce generation = channel.generation();
     // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
     CHECK(generation.lo != 0 || generation.hi != 0);
   }
@@ -230,24 +231,25 @@ void test_validation() {
 void test_send_receive() {
   const std::string name = make_name("send");
   {
-    auto ch = mpmc::shm::channel::connect(name, make_config(4, 64));
+    auto channel = mpmc::shm::channel::connect(name, make_config(4, 64));
 
-    CHECK_STATUS(ch.try_send("hello", 5), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send(std::string_view("world")), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send(nullptr, 0), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("hello", 5), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send(std::string_view("world")),
+                 mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send(nullptr, 0), mpmc::shm::status::ok);
 
     std::array<std::uint8_t, 65> too_large{};
-    CHECK_STATUS(ch.try_send(too_large.data(), too_large.size()),
+    CHECK_STATUS(channel.try_send(too_large.data(), too_large.size()),
                  mpmc::shm::status::too_large);
-    CHECK_STATUS(ch.try_send("four", 4), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("four", 4), mpmc::shm::status::ok);
     {
       const std::uint64_t zero = 0;
-      CHECK_STATUS(ch.try_send(&zero, sizeof(zero)),
+      CHECK_STATUS(channel.try_send(&zero, sizeof(zero)),
                    mpmc::shm::status::no_buffer);
     }
 
     mpmc::shm::message first;
-    CHECK_STATUS(ch.try_recv(first), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(first), mpmc::shm::status::ok);
     CHECK(first.valid());
     CHECK(first.size() == 5);
     CHECK(first.data() != nullptr);
@@ -258,22 +260,22 @@ void test_send_receive() {
     CHECK(!first.empty());
 
     mpmc::shm::message second;
-    CHECK_STATUS(ch.try_recv(second), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(second), mpmc::shm::status::ok);
     CHECK(std::string(second.begin(), second.end()) == "world");
 
     mpmc::shm::message empty;
-    CHECK_STATUS(ch.try_recv(empty), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(empty), mpmc::shm::status::ok);
     CHECK(empty.valid());
     CHECK(empty.empty());
     CHECK(empty.data() != nullptr);
     CHECK(empty.begin() == empty.end());
 
     mpmc::shm::message fourth;
-    CHECK_STATUS(ch.try_recv(fourth), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(fourth), mpmc::shm::status::ok);
     CHECK(std::string(fourth.begin(), fourth.end()) == "four");
 
     mpmc::shm::message none;
-    CHECK_STATUS(ch.try_recv(none), mpmc::shm::status::empty);
+    CHECK_STATUS(channel.try_recv(none), mpmc::shm::status::empty);
     CHECK(!none.valid());
     CHECK(none.empty());
     CHECK(none.data() == nullptr);
@@ -285,50 +287,53 @@ void test_send_receive() {
 void test_send_with() {
   const std::string name = make_name("send-with");
   {
-    auto ch = mpmc::shm::channel::connect(name, make_config(2, 32));
+    auto channel = mpmc::shm::channel::connect(name, make_config(2, 32));
 
     std::uint64_t seen_capacity = 0;
-    CHECK_STATUS(ch.send_with([&](std::uint8_t *buffer,
-                                  std::uint64_t capacity) -> std::uint64_t {
-      seen_capacity = capacity;
-      std::memcpy(buffer, "zero-copy", 9);
-      return 9;
-    }),
-                 mpmc::shm::status::ok);
+    CHECK_STATUS(
+        channel.send_with(
+            [&](std::uint8_t *buffer, std::uint64_t capacity) -> std::uint64_t {
+              seen_capacity = capacity;
+              std::memcpy(buffer, "zero-copy", 9);
+              return 9;
+            }),
+        mpmc::shm::status::ok);
     CHECK(seen_capacity == 32);
     {
       mpmc::shm::message msg;
-      CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::ok);
+      CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::ok);
       CHECK(std::string(msg.begin(), msg.end()) == "zero-copy");
     }
 
-    CHECK_STATUS(ch.send_with([](std::uint8_t *,
-                                 std::uint64_t) -> std::uint64_t { return 0; }),
-                 mpmc::shm::status::ok);
+    CHECK_STATUS(
+        channel.send_with(
+            [](std::uint8_t *, std::uint64_t) -> std::uint64_t { return 0; }),
+        mpmc::shm::status::ok);
     {
       mpmc::shm::message msg;
-      CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::ok);
+      CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::ok);
       CHECK(msg.empty());
       CHECK(msg.data() != nullptr);
     }
 
     bool caught = false;
     try {
-      (void)ch.send_with([](std::uint8_t *, std::uint64_t) -> std::uint64_t {
-        throw std::runtime_error("callback failed");
-      });
+      (void)channel.send_with(
+          [](std::uint8_t *, std::uint64_t) -> std::uint64_t {
+            throw std::runtime_error("callback failed");
+          });
     } catch (const std::runtime_error &e) {
       caught = std::string(e.what()) == "callback failed";
     }
     CHECK(caught);
     {
       mpmc::shm::message msg;
-      CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::empty);
+      CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::empty);
     }
 
     bool int_caught = false;
     try {
-      (void)ch.send_with(
+      (void)channel.send_with(
           // NOLINTNEXTLINE(bugprone-std-exception-baseclass): deliberately non-std exception tests propagation and cleanup
           [](std::uint8_t *, std::uint64_t) -> std::uint64_t { throw 7; });
     } catch (int value) {
@@ -337,17 +342,17 @@ void test_send_with() {
     CHECK(int_caught);
     {
       mpmc::shm::message msg;
-      CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::empty);
+      CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::empty);
     }
 
     /* The cancelled reservations are back on the free queue. */
-    CHECK_STATUS(ch.try_send("a", 1), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send("b", 1), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send("c", 1), mpmc::shm::status::no_buffer);
+    CHECK_STATUS(channel.try_send("a", 1), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("b", 1), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("c", 1), mpmc::shm::status::no_buffer);
 
     bool invoked = false;
     CHECK_STATUS(
-        ch.send_with([&](std::uint8_t *, std::uint64_t) -> std::uint64_t {
+        channel.send_with([&](std::uint8_t *, std::uint64_t) -> std::uint64_t {
           invoked = true;
           return 0;
         }),
@@ -356,12 +361,12 @@ void test_send_with() {
 
     for (int i = 0; i < 2; ++i) {
       mpmc::shm::message msg;
-      CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::ok);
+      CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::ok);
     }
 
     caught = false;
     try {
-      (void)ch.send_with(
+      (void)channel.send_with(
           [](std::uint8_t *, std::uint64_t capacity) -> std::uint64_t {
             return capacity + 1;
           });
@@ -371,12 +376,12 @@ void test_send_with() {
     CHECK(caught);
     {
       mpmc::shm::message msg;
-      CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::empty);
+      CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::empty);
     }
 
     /* The too-long reservation is recycled as well. */
-    CHECK_STATUS(ch.try_send("a", 1), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send("b", 1), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("a", 1), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("b", 1), mpmc::shm::status::ok);
   }
   cleanup(name);
 }
@@ -384,65 +389,66 @@ void test_send_with() {
 void test_messages() {
   const std::string name = make_name("messages");
   {
-    auto ch = mpmc::shm::channel::connect(name, make_config(2, 16));
-    CHECK_STATUS(ch.try_send("first", 5), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send("second", 6), mpmc::shm::status::ok);
+    auto channel = mpmc::shm::channel::connect(name, make_config(2, 16));
+    CHECK_STATUS(channel.try_send("first", 5), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("second", 6), mpmc::shm::status::ok);
 
-    mpmc::shm::message a;
-    CHECK_STATUS(ch.try_recv(a), mpmc::shm::status::ok);
-    mpmc::shm::message b;
-    CHECK_STATUS(ch.try_recv(b), mpmc::shm::status::ok);
-    CHECK(std::string(a.begin(), a.end()) == "first");
-    CHECK(std::string(b.begin(), b.end()) == "second");
+    mpmc::shm::message message_a;
+    CHECK_STATUS(channel.try_recv(message_a), mpmc::shm::status::ok);
+    mpmc::shm::message message_b;
+    CHECK_STATUS(channel.try_recv(message_b), mpmc::shm::status::ok);
+    CHECK(std::string(message_a.begin(), message_a.end()) == "first");
+    CHECK(std::string(message_b.begin(), message_b.end()) == "second");
 
-    const std::uint8_t *before = a.data();
-    const std::uint64_t size_before = a.size();
-    CHECK_STATUS(ch.try_recv(a), mpmc::shm::status::invalid);
-    CHECK(a.valid());
-    CHECK(a.data() == before);
-    CHECK(a.size() == size_before);
+    const std::uint8_t *before = message_a.data();
+    const std::uint64_t size_before = message_a.size();
+    CHECK_STATUS(channel.try_recv(message_a), mpmc::shm::status::invalid);
+    CHECK(message_a.valid());
+    CHECK(message_a.data() == before);
+    CHECK(message_a.size() == size_before);
 
-    mpmc::shm::message c(std::move(a));
+    mpmc::shm::message message_c(std::move(message_a));
     // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
-    CHECK(!a.valid());
-    CHECK(a.empty());
-    CHECK(c.valid());
-    CHECK(std::string(c.begin(), c.end()) == "first");
+    CHECK(!message_a.valid());
+    CHECK(message_a.empty());
+    CHECK(message_c.valid());
+    CHECK(std::string(message_c.begin(), message_c.end()) == "first");
 
-    mpmc::shm::message d;
-    d = std::move(c);
+    mpmc::shm::message message_d;
+    message_d = std::move(message_c);
     // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
-    CHECK(!c.valid());
-    CHECK(d.valid());
-    CHECK(std::string(d.begin(), d.end()) == "first");
+    CHECK(!message_c.valid());
+    CHECK(message_d.valid());
+    CHECK(std::string(message_d.begin(), message_d.end()) == "first");
 
-    CHECK_STATUS(ch.try_send("x", 1), mpmc::shm::status::no_buffer);
+    CHECK_STATUS(channel.try_send("x", 1), mpmc::shm::status::no_buffer);
 
-    b = std::move(d); /* releases "second", takes "first" */
+    message_b = std::move(message_d); /* releases "second", takes "first" */
     // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
-    CHECK(!d.valid());
-    CHECK(std::string(b.begin(), b.end()) == "first");
-    CHECK_STATUS(ch.try_send("x", 1), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send("y", 1), mpmc::shm::status::no_buffer);
+    CHECK(!message_d.valid());
+    CHECK(std::string(message_b.begin(), message_b.end()) == "first");
+    CHECK_STATUS(channel.try_send("x", 1), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("y", 1), mpmc::shm::status::no_buffer);
 
     {
       mpmc::shm::message released;
-      released = std::move(b); /* released's destructor frees the slot */
+      released =
+          std::move(message_b); /* released's destructor frees the slot */
     }
     // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
-    CHECK(!b.valid());
-    CHECK_STATUS(ch.try_send("y", 1), mpmc::shm::status::ok);
+    CHECK(!message_b.valid());
+    CHECK_STATUS(channel.try_send("y", 1), mpmc::shm::status::ok);
 
-    mpmc::shm::message x;
-    CHECK_STATUS(ch.try_recv(x), mpmc::shm::status::ok);
-    CHECK(std::string(x.begin(), x.end()) == "x");
-    CHECK_STATUS(x.release(), mpmc::shm::status::ok);
-    CHECK(!x.valid());
-    CHECK_STATUS(x.release(), mpmc::shm::status::invalid);
-    CHECK_STATUS(ch.try_send("z", 1), mpmc::shm::status::ok);
-    mpmc::shm::message y;
-    CHECK_STATUS(ch.try_recv(y), mpmc::shm::status::ok);
-    CHECK(std::string(y.begin(), y.end()) == "y");
+    mpmc::shm::message message_x;
+    CHECK_STATUS(channel.try_recv(message_x), mpmc::shm::status::ok);
+    CHECK(std::string(message_x.begin(), message_x.end()) == "x");
+    CHECK_STATUS(message_x.release(), mpmc::shm::status::ok);
+    CHECK(!message_x.valid());
+    CHECK_STATUS(message_x.release(), mpmc::shm::status::invalid);
+    CHECK_STATUS(channel.try_send("z", 1), mpmc::shm::status::ok);
+    mpmc::shm::message message_y;
+    CHECK_STATUS(channel.try_recv(message_y), mpmc::shm::status::ok);
+    CHECK(std::string(message_y.begin(), message_y.end()) == "y");
   }
   cleanup(name);
 }
@@ -450,12 +456,12 @@ void test_messages() {
 void test_message_requeue() {
   const std::string name = make_name("requeue");
   {
-    auto ch = mpmc::shm::channel::connect(name, make_config(4, 64));
-    CHECK_STATUS(ch.try_send("alpha", 5), mpmc::shm::status::ok);
-    CHECK_STATUS(ch.try_send("beta", 4), mpmc::shm::status::ok);
+    auto channel = mpmc::shm::channel::connect(name, make_config(4, 64));
+    CHECK_STATUS(channel.try_send("alpha", 5), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("beta", 4), mpmc::shm::status::ok);
 
     mpmc::shm::message alpha;
-    CHECK_STATUS(ch.try_recv(alpha), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(alpha), mpmc::shm::status::ok);
     const std::uint8_t *const original_data = alpha.data();
     CHECK(std::string(alpha.begin(), alpha.end()) == "alpha");
     CHECK_STATUS(alpha.requeue(), mpmc::shm::status::ok);
@@ -465,41 +471,41 @@ void test_message_requeue() {
 
     /* Requeue is a new publication event: beta is first, alpha is last. */
     mpmc::shm::message beta;
-    CHECK_STATUS(ch.try_recv(beta), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(beta), mpmc::shm::status::ok);
     CHECK(std::string(beta.begin(), beta.end()) == "beta");
     CHECK_STATUS(beta.release(), mpmc::shm::status::ok);
 
     mpmc::shm::message again;
-    CHECK_STATUS(ch.try_recv(again), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(again), mpmc::shm::status::ok);
     CHECK(again.data() == original_data);
     CHECK(std::string(again.begin(), again.end()) == "alpha");
     CHECK_STATUS(again.release(), mpmc::shm::status::ok);
 
-    CHECK_STATUS(ch.try_send(nullptr, 0), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send(nullptr, 0), mpmc::shm::status::ok);
     mpmc::shm::message empty;
-    CHECK_STATUS(ch.try_recv(empty), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(empty), mpmc::shm::status::ok);
     CHECK(empty.valid());
     CHECK(empty.empty());
     CHECK_STATUS(empty.requeue(), mpmc::shm::status::ok);
     CHECK(!empty.valid());
     mpmc::shm::message empty_again;
-    CHECK_STATUS(ch.try_recv(empty_again), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(empty_again), mpmc::shm::status::ok);
     CHECK(empty_again.valid());
     CHECK(empty_again.empty());
     CHECK_STATUS(empty_again.release(), mpmc::shm::status::ok);
 
     /* Requeue is allowed after retirement, like release. */
-    CHECK_STATUS(ch.try_send("retired", 7), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_send("retired", 7), mpmc::shm::status::ok);
     mpmc::shm::message retired;
-    CHECK_STATUS(ch.try_recv(retired), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(retired), mpmc::shm::status::ok);
     CHECK_STATUS(mpmc::shm::channel::remove(name), mpmc::shm::status::ok);
     CHECK_STATUS(retired.requeue(), mpmc::shm::status::ok);
     mpmc::shm::message after_remove;
-    CHECK_STATUS(ch.try_recv(after_remove), mpmc::shm::status::ok);
+    CHECK_STATUS(channel.try_recv(after_remove), mpmc::shm::status::ok);
     CHECK(std::string(after_remove.begin(), after_remove.end()) == "retired");
     CHECK_STATUS(after_remove.release(), mpmc::shm::status::ok);
     mpmc::shm::message removed;
-    CHECK_STATUS(ch.try_recv(removed), mpmc::shm::status::removed);
+    CHECK_STATUS(channel.try_recv(removed), mpmc::shm::status::removed);
   }
   cleanup(name);
 }
@@ -508,8 +514,8 @@ void test_generation_fenced_remove() {
   const std::string name = make_name("generation");
   mpmc::shm::nonce old_generation;
   {
-    auto ch = mpmc::shm::channel::connect(name, make_config(4, 16));
-    old_generation = ch.generation();
+    auto channel = mpmc::shm::channel::connect(name, make_config(4, 16));
+    old_generation = channel.generation();
     // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
     CHECK(old_generation.lo != 0 || old_generation.hi != 0);
     CHECK_STATUS(mpmc::shm::channel::remove_if_generation(name, old_generation),
@@ -549,34 +555,34 @@ void test_channel_move() {
   const std::string name_a = make_name("move-a");
   const std::string name_b = make_name("move-b");
   {
-    auto a = mpmc::shm::channel::connect(name_a, make_config(4, 8));
-    CHECK_STATUS(a.try_send("a", 1), mpmc::shm::status::ok);
+    auto channel_a = mpmc::shm::channel::connect(name_a, make_config(4, 8));
+    CHECK_STATUS(channel_a.try_send("a", 1), mpmc::shm::status::ok);
 
-    mpmc::shm::channel moved(std::move(a));
+    mpmc::shm::channel moved(std::move(channel_a));
     // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
-    CHECK(a.capacity() == 0);
-    CHECK(a.slot_size() == 0);
-    CHECK(a.generation() == mpmc::shm::nonce{});
-    CHECK_STATUS(a.try_send("x", 1), mpmc::shm::status::invalid);
+    CHECK(channel_a.capacity() == 0);
+    CHECK(channel_a.slot_size() == 0);
+    CHECK(channel_a.generation() == mpmc::shm::nonce{});
+    CHECK_STATUS(channel_a.try_send("x", 1), mpmc::shm::status::invalid);
     CHECK(moved.capacity() == 4);
 
-    auto b = mpmc::shm::channel::connect(name_b, make_config(2, 8));
-    b = std::move(moved);
+    auto channel_b = mpmc::shm::channel::connect(name_b, make_config(2, 8));
+    channel_b = std::move(moved);
     // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
     CHECK(moved.capacity() == 0);
-    CHECK(b.capacity() == 4);
+    CHECK(channel_b.capacity() == 4);
 
-    CHECK_STATUS(b.try_send("b", 1), mpmc::shm::status::ok);
-    CHECK_STATUS(b.try_send("c", 1), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_b.try_send("b", 1), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_b.try_send("c", 1), mpmc::shm::status::ok);
 
     mpmc::shm::message first;
-    CHECK_STATUS(b.try_recv(first), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_b.try_recv(first), mpmc::shm::status::ok);
     CHECK(std::string(first.begin(), first.end()) == "a");
     mpmc::shm::message second;
-    CHECK_STATUS(b.try_recv(second), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_b.try_recv(second), mpmc::shm::status::ok);
     CHECK(std::string(second.begin(), second.end()) == "b");
     mpmc::shm::message third;
-    CHECK_STATUS(b.try_recv(third), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_b.try_recv(third), mpmc::shm::status::ok);
     CHECK(std::string(third.begin(), third.end()) == "c");
   }
   cleanup(name_a);
@@ -586,20 +592,21 @@ void test_channel_move() {
 void test_wraparound() {
   const std::string name = make_name("wrap");
   {
-    auto ch = mpmc::shm::channel::connect(name, make_config(8, 16));
+    auto channel = mpmc::shm::channel::connect(name, make_config(8, 16));
     for (std::uint64_t round = 0; round < 200; ++round) {
       for (std::uint64_t i = 0; i < 8; ++i) {
         const std::uint64_t value = round * 8 + i;
-        CHECK_STATUS(ch.try_send(&value, sizeof(value)), mpmc::shm::status::ok);
+        CHECK_STATUS(channel.try_send(&value, sizeof(value)),
+                     mpmc::shm::status::ok);
       }
       {
         const std::uint64_t zero = 0;
-        CHECK_STATUS(ch.try_send(&zero, sizeof(zero)),
+        CHECK_STATUS(channel.try_send(&zero, sizeof(zero)),
                      mpmc::shm::status::no_buffer);
       }
       for (std::uint64_t i = 0; i < 8; ++i) {
         mpmc::shm::message msg;
-        CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::ok);
+        CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::ok);
         CHECK(msg.size() == sizeof(std::uint64_t));
         std::uint64_t value = 0;
         std::memcpy(&value, msg.data(), sizeof(value));
@@ -607,7 +614,7 @@ void test_wraparound() {
       }
       {
         mpmc::shm::message msg;
-        CHECK_STATUS(ch.try_recv(msg), mpmc::shm::status::empty);
+        CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::empty);
       }
     }
   }
@@ -617,27 +624,27 @@ void test_wraparound() {
 void test_two_handles_remove() {
   const std::string name = make_name("two");
   {
-    auto a = mpmc::shm::channel::connect(name, make_config(4, 16));
-    auto b = mpmc::shm::channel::connect(name, make_config(4, 16));
-    CHECK(a.generation() == b.generation());
+    auto channel_a = mpmc::shm::channel::connect(name, make_config(4, 16));
+    auto channel_b = mpmc::shm::channel::connect(name, make_config(4, 16));
+    CHECK(channel_a.generation() == channel_b.generation());
 
-    CHECK_STATUS(a.try_send("one", 3), mpmc::shm::status::ok);
-    CHECK_STATUS(a.try_send("two", 3), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_a.try_send("one", 3), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_a.try_send("two", 3), mpmc::shm::status::ok);
     expect_error(mpmc::shm::status::mismatch, [&] {
       (void)mpmc::shm::channel::connect(name, make_config(8, 16));
     });
 
     CHECK_STATUS(mpmc::shm::channel::remove(name), mpmc::shm::status::ok);
-    CHECK_STATUS(a.try_send("late", 4), mpmc::shm::status::removed);
+    CHECK_STATUS(channel_a.try_send("late", 4), mpmc::shm::status::removed);
 
     mpmc::shm::message one;
-    CHECK_STATUS(b.try_recv(one), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_b.try_recv(one), mpmc::shm::status::ok);
     CHECK(std::string(one.begin(), one.end()) == "one");
     mpmc::shm::message two;
-    CHECK_STATUS(b.try_recv(two), mpmc::shm::status::ok);
+    CHECK_STATUS(channel_b.try_recv(two), mpmc::shm::status::ok);
     CHECK(std::string(two.begin(), two.end()) == "two");
     mpmc::shm::message none;
-    CHECK_STATUS(b.try_recv(none), mpmc::shm::status::removed);
+    CHECK_STATUS(channel_b.try_recv(none), mpmc::shm::status::removed);
   }
   CHECK_STATUS(mpmc::shm::channel::remove(name), mpmc::shm::status::not_found);
 }

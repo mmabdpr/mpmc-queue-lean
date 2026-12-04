@@ -114,8 +114,8 @@ int main(int argc, char **argv) {
     (void)fputs("mixed: work size too large\n", stderr);
     return 1;
   }
-  mpmc_queue *q = mpmc_create(capacity);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(capacity);
+  if (queue == NULL) {
     (void)fputs("mixed: create failed\n", stderr);
     return 1;
   }
@@ -131,13 +131,13 @@ int main(int argc, char **argv) {
     free(counts);
     free((void *)workers);
     free(args);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
 
   _Atomic uint64_t consumed = 0;
   for (uint64_t i = 0; i < threads; ++i) {
-    args[i].q = q;
+    args[i].q = queue;
     args[i].id = i;
     args[i].per_thread = per_thread;
     args[i].total = total;
@@ -177,6 +177,6 @@ int main(int argc, char **argv) {
   free(counts);
   free((void *)workers);
   free(args);
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   return done == total && missing == 0 && duplicates == 0 ? 0 : 1;
 }

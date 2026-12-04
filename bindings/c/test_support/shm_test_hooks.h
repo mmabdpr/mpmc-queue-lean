@@ -8,7 +8,7 @@
  * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
  * Abdollahpour. See LICENSE and NOTICE.
  */
-#ifndef MPMC_SHM_TEST_HOOKS_H
+#ifndef MPMC_SHM_TEST_HOOKS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define MPMC_SHM_TEST_HOOKS_H
 
 /*
@@ -77,10 +77,10 @@ enum { MPMC_SHM_TEST_CRASH_EXIT_BASE = 100 };
 void mpmc_shm_test_set_crash_point(int point);
 
 /* Force shm_open(O_CREAT|O_EXCL) to report EEXIST without creating an object. */
-void mpmc_shm_test_arm_shm_open_eexist(int on);
+void mpmc_shm_test_arm_shm_open_eexist(int enabled);
 
 /* Force the Linux prefix/remainder posix_fallocate calls to report ENOSPC. */
-void mpmc_shm_test_arm_fallocate_failure(int on);
+void mpmc_shm_test_arm_fallocate_failure(int enabled);
 
 /* Force the data-queue publication horizon to zero for the next push.  The
  * channel must not be used for normal traffic afterward; this exists only to
@@ -119,4 +119,4 @@ mpmc_shm_status mpmc_shm_test_validate_name(const char *name);
 } /* extern "C" */
 #endif
 
-#endif /* MPMC_SHM_TEST_HOOKS_H */
+#endif // MPMC_SHM_TEST_HOOKS_H

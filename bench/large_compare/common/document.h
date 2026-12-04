@@ -11,7 +11,7 @@
  * digest by the harness and every example.
  */
 
-#ifndef LARGE_COMPARE_COMMON_DOCUMENT_H
+#ifndef LARGE_COMPARE_COMMON_DOCUMENT_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_DOCUMENT_H
 
 #include "common/frame.h"
@@ -90,29 +90,31 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
     put_u64(out + kDocumentMapOffset + k * 16 + 8, value);
   }
 
-  for (std::uint64_t n = 0; n < tree_nodes; ++n) {
-    const std::uint64_t parent = n == 0 ? UINT64_MAX : (n - 1) / 2;
-    const std::uint64_t value = record_index * kValuePrime + n;
+  for (std::uint64_t node_index = 0; node_index < tree_nodes; ++node_index) {
+    const std::uint64_t parent =
+        node_index == 0 ? UINT64_MAX : (node_index - 1) / 2;
+    const std::uint64_t value = record_index * kValuePrime + node_index;
     std::uint64_t child_mask = 0;
-    if (2 * n + 1 < tree_nodes) {
+    if (2 * node_index + 1 < tree_nodes) {
       child_mask |= 1U;
     }
-    if (2 * n + 2 < tree_nodes) {
+    if (2 * node_index + 2 < tree_nodes) {
       child_mask |= 2U;
     }
-    put_u64(out + kDocumentTreeOffset + n * 24, parent);
-    put_u64(out + kDocumentTreeOffset + n * 24 + 8, value);
-    put_u64(out + kDocumentTreeOffset + n * 24 + 16, child_mask);
+    put_u64(out + kDocumentTreeOffset + node_index * 24, parent);
+    put_u64(out + kDocumentTreeOffset + node_index * 24 + 8, value);
+    put_u64(out + kDocumentTreeOffset + node_index * 24 + 16, child_mask);
   }
 
   const std::uint64_t mask = tree_nodes - 1;
-  for (std::uint64_t e = 0; e < graph_edges; ++e) {
-    const std::uint64_t source = (record_index + e * 7) & mask;
-    const std::uint64_t target = (record_index + e * 13 + 1) & mask;
-    const std::uint64_t weight = stream_id ^ (record_index * kValuePrime) ^ e;
-    put_u64(out + kDocumentGraphOffset + e * 24, source);
-    put_u64(out + kDocumentGraphOffset + e * 24 + 8, target);
-    put_u64(out + kDocumentGraphOffset + e * 24 + 16, weight);
+  for (std::uint64_t edge_index = 0; edge_index < graph_edges; ++edge_index) {
+    const std::uint64_t source = (record_index + edge_index * 7) & mask;
+    const std::uint64_t target = (record_index + edge_index * 13 + 1) & mask;
+    const std::uint64_t weight =
+        stream_id ^ (record_index * kValuePrime) ^ edge_index;
+    put_u64(out + kDocumentGraphOffset + edge_index * 24, source);
+    put_u64(out + kDocumentGraphOffset + edge_index * 24 + 8, target);
+    put_u64(out + kDocumentGraphOffset + edge_index * 24 + 16, weight);
   }
 
   for (std::uint64_t i = 0; i < kDocumentBlobBytes; ++i) {
@@ -178,4 +180,4 @@ inline auto document_check_range(const document_range &range,
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_DOCUMENT_H */
+#endif // LARGE_COMPARE_COMMON_DOCUMENT_H

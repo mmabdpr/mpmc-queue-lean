@@ -264,9 +264,9 @@ private:
 
 /* Writes one complete binary record and folds the result into `ok`. */
 auto write_binary(FILE *file, const void *data, std::size_t size,
-                  bool ok) -> bool {
-  if (!ok || size == 0) {
-    return ok;
+                  bool succeeded) -> bool {
+  if (!succeeded || size == 0) {
+    return succeeded;
   }
   return std::fwrite(data, 1, size, file) == size;
 }
@@ -280,7 +280,7 @@ public:
 
   /* Test seam: adopt an already-connected stream so `--selftest` can drive
    * the frame parser over a socket pair without a NATS server. */
-  explicit nats_client(int fd) : fd_(fd) {}
+  explicit nats_client(int descriptor) : fd_(descriptor) {}
 
   ~nats_client() {
     if (fd_ >= 0) {
@@ -503,8 +503,8 @@ private:
       if (field.empty()) {
         return false;
       }
-      for (const char c : field) {
-        const auto byte = static_cast<unsigned char>(c);
+      for (const char character : field) {
+        const auto byte = static_cast<unsigned char>(character);
         if (byte <= ' ' || byte == 127) {
           return false;
         }
@@ -655,18 +655,18 @@ auto selftest_stream_bytes(const char *data, std::size_t length,
   if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) != 0) {
     return false;
   }
-  bool ok = mpmc_bench::write_all(pair[1], data, length);
-  if (ok && ::shutdown(pair[1], SHUT_WR) != 0) {
-    ok = false;
+  bool succeeded = mpmc_bench::write_all(pair[1], data, length);
+  if (succeeded && ::shutdown(pair[1], SHUT_WR) != 0) {
+    succeeded = false;
   }
-  if (ok) {
+  if (succeeded) {
     nats_client client(pair[0]);
-    ok = check(client);
+    succeeded = check(client);
   } else {
     ::close(pair[0]);
   }
   ::close(pair[1]);
-  return ok;
+  return succeeded;
 }
 
 template <typename Check>
@@ -683,24 +683,24 @@ auto selftest_partial_frame(const char *data, u64 deadline_ms,
   if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) != 0) {
     return false;
   }
-  bool ok = mpmc_bench::write_all(pair[1], data, std::strlen(data));
-  if (ok) {
+  bool succeeded = mpmc_bench::write_all(pair[1], data, std::strlen(data));
+  if (succeeded) {
     nats_client client(pair[0]);
     client.set_frame_deadline_ms(deadline_ms);
-    ok = check(client);
+    succeeded = check(client);
   } else {
     ::close(pair[0]);
   }
   ::close(pair[1]);
-  return ok;
+  return succeeded;
 }
 
 auto run_bitmap_selftest() -> int;
 
 auto run_selftest() -> int {
   int failures = 0;
-  const auto expect = [&failures](const char *name, bool ok) {
-    if (!ok) {
+  const auto expect = [&failures](const char *name, bool succeeded) {
+    if (!succeeded) {
       std::printf("nats_bench: selftest FAIL: %s\n", name);
       ++failures;
     }
@@ -848,9 +848,9 @@ auto worker_producer(const options &opts) -> int {
     return 3;
   }
   const std::uint8_t ready = 1;
-  std::uint8_t go = 0;
+  std::uint8_t start_flag = 0;
   if (!mpmc_bench::write_all(3, &ready, 1) ||
-      !mpmc_bench::read_all(4, &go, 1)) {
+      !mpmc_bench::read_all(4, &start_flag, 1)) {
     return 4;
   }
   std::vector<std::uint8_t> payload(static_cast<std::size_t>(opts.payload));
@@ -920,9 +920,9 @@ auto worker_consumer(const options &opts) -> int {
     return 3;
   }
   const std::uint8_t ready = 1;
-  std::uint8_t go = 0;
+  std::uint8_t start_flag = 0;
   if (!mpmc_bench::write_all(3, &ready, 1) ||
-      !mpmc_bench::read_all(4, &go, 1)) {
+      !mpmc_bench::read_all(4, &start_flag, 1)) {
     return 4;
   }
   u64 total = 0;
@@ -954,21 +954,21 @@ auto worker_consumer(const options &opts) -> int {
     if (status == 0) {
       continue; /* idle timeout: re-check the shared completion count */
     }
-    bool ok = payload.size() == opts.payload;
-    if (ok && opts.payload != 0) {
+    bool succeeded = payload.size() == opts.payload;
+    if (succeeded && opts.payload != 0) {
       mpmc_bench::message_header header;
-      ok = mpmc_bench::read_message_header(
+      succeeded = mpmc_bench::read_message_header(
           reinterpret_cast<const std::uint8_t *>(payload.data()),
           payload.size(), &header);
-      if (ok && opts.verify == "full") {
-        ok = mpmc_bench::verify_message(
+      if (succeeded && opts.verify == "full") {
+        succeeded = mpmc_bench::verify_message(
             reinterpret_cast<const std::uint8_t *>(payload.data()),
             payload.size(), {header.producer, header.sequence});
       }
-      if (ok) {
+      if (succeeded) {
         if (header.producer >= opts.producers ||
             header.sequence >= opts.per_producer) {
-          ok = false;
+          succeeded = false;
         } else {
           const u64 bit =
               static_cast<u64>(header.producer) * opts.per_producer +
@@ -983,7 +983,7 @@ auto worker_consumer(const options &opts) -> int {
         }
       }
     }
-    if (!ok) {
+    if (!succeeded) {
       ++errors;
       break;
     }
@@ -1069,8 +1069,9 @@ auto spawn(const options &opts, bool producer, std::uint32_t index,
     child.bitmap = bitmap;
     child.index = index;
     child.worker = producer ? "producer" : "consumer";
-    const int rc = producer ? worker_producer(child) : worker_consumer(child);
-    _exit(rc);
+    const int result =
+        producer ? worker_producer(child) : worker_consumer(child);
+    _exit(result);
   }
   close(ready_pipe[1]);
   close(start_pipe[0]);
@@ -1081,11 +1082,11 @@ auto spawn(const options &opts, bool producer, std::uint32_t index,
   return handle;
 }
 
-auto read_byte_with_timeout(int fd, std::uint8_t *byte,
+auto read_byte_with_timeout(int descriptor, std::uint8_t *byte,
                             int timeout_ms) -> bool {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
   struct pollfd poller;
-  poller.fd = fd;
+  poller.fd = descriptor;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
   poller.events = POLLIN;
   poller.revents = 0;
@@ -1094,7 +1095,7 @@ auto read_byte_with_timeout(int fd, std::uint8_t *byte,
   if (ready <= 0) {
     return false;
   }
-  return read(fd, byte, 1) == 1;
+  return read(descriptor, byte, 1) == 1;
 }
 
 auto wait_children(std::vector<child_handle> *children, int timeout_ms,
@@ -1177,10 +1178,11 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   }
   std::vector<std::uint8_t> combined(bitmap_bytes, 0);
   std::vector<u64> totals(opts.producers, 0);
-  for (std::uint32_t c = 0; c < opts.consumers; ++c) {
+  for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
+       ++consumer_index) {
     std::array<char, 1024> path{};
     (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
-                        opts.work_dir.c_str(), rep, c);
+                        opts.work_dir.c_str(), rep, consumer_index);
     FILE *file = std::fopen(path.data(), "rb");
     if (file == nullptr) {
       result.ok = false;
@@ -1237,8 +1239,9 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
     result.duplicates += header.duplicates;
     result.errors += header.errors;
     result.end_time = std::max(result.end_time, header.end_time);
-    for (std::uint32_t p = 0; p < opts.producers; ++p) {
-      totals[p] += counts[p];
+    for (std::uint32_t producer_index = 0; producer_index < opts.producers;
+         ++producer_index) {
+      totals[producer_index] += counts[producer_index];
     }
   }
   if (!result.ok) {
@@ -1250,8 +1253,9 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
     return result;
   }
   if (opts.payload != 0) {
-    for (std::uint32_t p = 0; p < opts.producers; ++p) {
-      if (totals[p] != opts.per_producer) {
+    for (std::uint32_t producer_index = 0; producer_index < opts.producers;
+         ++producer_index) {
+      if (totals[producer_index] != opts.per_producer) {
         result.ok = false;
         result.error = "per-producer count mismatch";
         return result;
@@ -1278,8 +1282,8 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
 
 auto run_bitmap_selftest() -> int {
   int failures = 0;
-  const auto expect = [&failures](const char *name, bool ok) {
-    if (!ok) {
+  const auto expect = [&failures](const char *name, bool succeeded) {
+    if (!succeeded) {
       (void)std::fprintf(stderr, "selftest FAIL: %s\n", name);
       ++failures;
     }
@@ -1321,26 +1325,26 @@ auto run_bitmap_selftest() -> int {
     const consumer_file_header record{kConsumerFileMagic, 1, 1, 1, 0, 0, 0.0};
     const std::uint64_t count_value = 1;
     const std::uint8_t bitmap_value = 0x01;
-    bool ok = true;
+    bool succeeded = true;
     if (header_ok) {
-      ok = std::fwrite(&record, sizeof(record), 1, file) == 1;
+      succeeded = std::fwrite(&record, sizeof(record), 1, file) == 1;
     } else {
-      ok = std::fwrite(&record, 1, 3, file) == 3;
+      succeeded = std::fwrite(&record, 1, 3, file) == 3;
     }
-    if (ok && counts_ok) {
-      ok = std::fwrite(&count_value, sizeof(count_value), 1, file) == 1;
+    if (succeeded && counts_ok) {
+      succeeded = std::fwrite(&count_value, sizeof(count_value), 1, file) == 1;
     }
-    if (ok && bitmap_ok) {
-      ok = std::fwrite(&bitmap_value, 1, 1, file) == 1;
+    if (succeeded && bitmap_ok) {
+      succeeded = std::fwrite(&bitmap_value, 1, 1, file) == 1;
     }
-    if (ok && trailing) {
+    if (succeeded && trailing) {
       const std::uint8_t extra = 0;
-      ok = std::fwrite(&extra, 1, 1, file) == 1;
+      succeeded = std::fwrite(&extra, 1, 1, file) == 1;
     }
     if (std::fclose(file) != 0) {
-      ok = false;
+      succeeded = false;
     }
-    return ok;
+    return succeeded;
   };
   if (!write_record("rep0.c0.bin", true, true, true, false)) {
     expect("write valid record", false);
@@ -1437,14 +1441,16 @@ auto run_once(const options &opts, std::uint32_t rep,
   std::vector<child_handle> children;
   children.reserve(static_cast<std::size_t>(run_opts.producers) +
                    run_opts.consumers);
-  for (std::uint32_t p = 0; p < run_opts.producers; ++p) {
-    children.push_back(spawn(run_opts, true, p, ""));
+  for (std::uint32_t producer_index = 0; producer_index < run_opts.producers;
+       ++producer_index) {
+    children.push_back(spawn(run_opts, true, producer_index, ""));
   }
-  for (std::uint32_t c = 0; c < run_opts.consumers; ++c) {
+  for (std::uint32_t consumer_index = 0; consumer_index < run_opts.consumers;
+       ++consumer_index) {
     std::array<char, 1024> bitmap{};
     (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
-                        run_opts.work_dir.c_str(), rep, c);
-    children.push_back(spawn(run_opts, false, c, bitmap.data()));
+                        run_opts.work_dir.c_str(), rep, consumer_index);
+    children.push_back(spawn(run_opts, false, consumer_index, bitmap.data()));
   }
 
   bool all_ready = true;
@@ -1457,9 +1463,9 @@ auto run_once(const options &opts, std::uint32_t rep,
   }
   const double start = mpmc_bench::now_seconds();
   if (all_ready) {
-    const std::uint8_t go = 1;
+    const std::uint8_t start_flag = 1;
     for (const child_handle &child : children) {
-      if (!mpmc_bench::write_all(child.start_fd, &go, 1)) {
+      if (!mpmc_bench::write_all(child.start_fd, &start_flag, 1)) {
         all_ready = false;
       }
     }
@@ -1501,10 +1507,10 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
   for (int i = 1; i < argc; ++i) {
     std::string argument = argv[i];
     std::string value;
-    const std::size_t eq = argument.find('=');
-    if (eq != std::string::npos) {
-      value = argument.substr(eq + 1);
-      argument = argument.substr(0, eq);
+    const std::size_t equals_position = argument.find('=');
+    if (equals_position != std::string::npos) {
+      value = argument.substr(equals_position + 1);
+      argument = argument.substr(0, equals_position);
     } else if (i + 1 < argc) {
       value = argv[++i];
     }

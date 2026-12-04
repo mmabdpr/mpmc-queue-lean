@@ -94,8 +94,8 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_close(inherited);
 
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
-  if (ch == NULL) {
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+  if (channel == NULL) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "child: connect failed: %s\n",
                   mpmc_shm_strerror(err));
@@ -103,7 +103,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   }
   uint8_t ready = 1;
   if (write(ready_fd, &ready, 1) != 1) {
-    mpmc_shm_close(ch);
+    mpmc_shm_close(channel);
     return 1;
   }
 
@@ -113,7 +113,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     unsigned spins = 0;
     memset(&msg, 0, sizeof(msg));
     for (;;) {
-      status = mpmc_shm_try_recv(ch, &msg);
+      status = mpmc_shm_try_recv(channel, &msg);
       if (status == MPMC_SHM_OK) {
         break;
       }
@@ -121,13 +121,13 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
                       mpmc_shm_strerror(status));
-        mpmc_shm_close(ch);
+        mpmc_shm_close(channel);
         return 1;
       }
       if (++spins > 5000000U) {
         // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
-        mpmc_shm_close(ch);
+        mpmc_shm_close(channel);
         return 1;
       }
       sched_yield();
@@ -136,33 +136,34 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         !check_message((const test_message *)msg.data, i)) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
-      mpmc_shm_release(ch, &msg);
-      mpmc_shm_close(ch);
+      mpmc_shm_release(channel, &msg);
+      mpmc_shm_close(channel);
       return 1;
     }
-    if (mpmc_shm_release(ch, &msg) != MPMC_SHM_OK) {
-      mpmc_shm_close(ch);
+    if (mpmc_shm_release(channel, &msg) != MPMC_SHM_OK) {
+      mpmc_shm_close(channel);
       return 1;
     }
   }
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    if (mpmc_shm_try_recv(ch, &msg) != MPMC_SHM_EMPTY) {
-      mpmc_shm_close(ch);
+    if (mpmc_shm_try_recv(channel, &msg) != MPMC_SHM_EMPTY) {
+      mpmc_shm_close(channel);
       return 1;
     }
   }
-  mpmc_shm_close(ch);
+  mpmc_shm_close(channel);
   return 0;
 }
 
-static int parent_produce(mpmc_shm *ch) {
+static int parent_produce(mpmc_shm *channel) {
   for (uint64_t i = 0; i < MESSAGE_COUNT; ++i) {
     test_message message;
     fill_message(&message, i);
     for (;;) {
-      mpmc_shm_status status = mpmc_shm_send(ch, &message, sizeof(message));
+      mpmc_shm_status status =
+          mpmc_shm_send(channel, &message, sizeof(message));
       if (status == MPMC_SHM_OK) {
         break;
       }
@@ -217,10 +218,10 @@ int main(void) {
   }
   if (pid == 0) {
     close(ready_pipe[0]);
-    int rc =
+    int result =
         child_consume(parent, name, &cfg, ready_pipe[1], &inherited_ticket);
     close(ready_pipe[1]);
-    _exit(rc);
+    _exit(result);
   }
 
   close(ready_pipe[1]);

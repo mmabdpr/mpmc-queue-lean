@@ -38,9 +38,9 @@ typedef struct {
 
 static void *push_main(void *opaque) {
   push_arg *arg = (push_arg *)opaque;
-  uint64_t i = 0;
-  while (i < PER_THREAD) {
-    const uint64_t value = arg->base + i;
+  uint64_t index = 0;
+  while (index < PER_THREAD) {
+    const uint64_t value = arg->base + index;
     uint64_t sequence = 0;
     const uint64_t status =
         mpmc_kernel_push(arg->q, arg->q->capacity, arg->q->mask, arg->q->limit,
@@ -51,7 +51,7 @@ static void *push_main(void *opaque) {
     if (status == MPMC_KERNEL_OK) {
       atomic_fetch_add_explicit(arg->counts + value, 1, memory_order_relaxed);
       atomic_fetch_add_explicit(arg->successes, 1, memory_order_acq_rel);
-      ++i;
+      ++index;
     } else {
       sched_yield(); /* FULL */
     }
@@ -62,8 +62,8 @@ static void *push_main(void *opaque) {
 int main(void) {
   /* Capacity exceeds LIMIT so pushes are never blocked by FULL; the only
    * stopping condition is the horizon. */
-  mpmc_queue *q = mpmc_new(256, LIMIT);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_new(256, LIMIT);
+  if (queue == NULL) {
     (void)fputs("exhaustion: create failed\n", stderr);
     return 1;
   }
@@ -72,7 +72,7 @@ int main(void) {
       (_Atomic uint32_t *)calloc((size_t)total_attempts, sizeof(*counts));
   if (counts == NULL) {
     (void)fputs("exhaustion: allocation failed\n", stderr);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
   _Atomic uint64_t successes = 0;
@@ -80,7 +80,7 @@ int main(void) {
   pthread_t threads[THREADS];
   push_arg args[THREADS];
   for (uint64_t i = 0; i < THREADS; ++i) {
-    args[i].q = q;
+    args[i].q = queue;
     args[i].counts = counts;
     args[i].successes = &successes;
     args[i].base = i * PER_THREAD;
@@ -103,21 +103,21 @@ int main(void) {
     (void)fprintf(stderr, "exhaustion: published %llu, expected %d\n",
                   (unsigned long long)published, LIMIT);
     free(counts);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
 
   uint64_t popped = 0;
   for (;;) {
     uint64_t value = 0;
-    if (!mpmc_pop(q, &value)) {
+    if (!mpmc_pop(queue, &value)) {
       break;
     }
     if (value >= total_attempts ||
         atomic_load_explicit(counts + value, memory_order_relaxed) != 1) {
       (void)fputs("exhaustion: bad drained value\n", stderr);
       free(counts);
-      mpmc_destroy(q);
+      mpmc_destroy(queue);
       return 1;
     }
     ++popped;
@@ -125,6 +125,6 @@ int main(void) {
   printf("exhaustion: %llu published, %llu drained\n",
          (unsigned long long)published, (unsigned long long)popped);
   free(counts);
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   return popped == LIMIT ? 0 : 1;
 }

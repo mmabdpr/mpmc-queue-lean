@@ -5,7 +5,7 @@
  * Producer/consumer worker for the large-object comparison harness.
  */
 
-#ifndef LARGE_COMPARE_COMMON_WORKER_H
+#ifndef LARGE_COMPARE_COMMON_WORKER_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_WORKER_H
 
 #include "adapters/factory.h"
@@ -159,11 +159,11 @@ inline auto run_producer_stream(transport &channel, control_region &control,
   const auto poll_acks = [&](bool blocking) -> bool {
     for (;;) {
       std::uint64_t count = 0;
-      const int rc = channel.poll_ack(count, deadline, error);
-      if (rc < 0) {
+      const int status = channel.poll_ack(count, deadline, error);
+      if (status < 0) {
         return false;
       }
-      if (rc == 1) {
+      if (status == 1) {
         if (count == 0) {
           error = "zero ack count";
           return false;
@@ -234,16 +234,16 @@ inline auto run_producer_stream(transport &channel, control_region &control,
     fill_context.begin(header, sent);
 
     const std::uint64_t send_started = now_ns();
-    const int rc = channel.send(header, payload_len, fill, deadline, error);
+    const int status = channel.send(header, payload_len, fill, deadline, error);
     const std::uint64_t send_elapsed = now_ns() - send_started;
-    if (rc < 0) {
+    if (status < 0) {
       return false;
     }
     if (!fill_context.ok) {
       error = "payload fill rejected the chunk geometry";
       return false;
     }
-    if (rc == 0) {
+    if (status == 0) {
       /* No slot: the callback was not called, so no state was committed. */
       if (!worker_alive(control, deadline, checks, error)) {
         return false;
@@ -296,12 +296,12 @@ inline auto run_consumer_stream(transport &channel, control_region &control,
   while (received < geo.chunk_count) {
     chunk_view view;
     const std::uint64_t receive_started = now_ns();
-    const int rc = channel.receive(view, deadline, error);
+    const int status = channel.receive(view, deadline, error);
     const std::uint64_t receive_elapsed = now_ns() - receive_started;
-    if (rc < 0) {
+    if (status < 0) {
       return false;
     }
-    if (rc == 0) {
+    if (status == 0) {
       if (!worker_alive(control, deadline, checks, error)) {
         return false;
       }
@@ -619,4 +619,4 @@ inline auto run_worker(const worker_config &config, std::string &error) -> int {
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_WORKER_H */
+#endif // LARGE_COMPARE_COMMON_WORKER_H

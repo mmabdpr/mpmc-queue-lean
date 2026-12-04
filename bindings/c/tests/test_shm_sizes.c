@@ -84,8 +84,8 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   mpmc_shm_close(inherited);
 
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm *ch = mpmc_shm_connect(name, cfg, &err);
-  if (ch == NULL) {
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
+  if (channel == NULL) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "child: connect failed: %s\n",
                   mpmc_shm_strerror(err));
@@ -93,7 +93,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   }
   uint8_t ready = 1;
   if (write(spec.ready_fd, &ready, 1) != 1) {
-    mpmc_shm_close(ch);
+    mpmc_shm_close(channel);
     return 1;
   }
   close(spec.ready_fd);
@@ -103,7 +103,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
     memset(&msg, 0, sizeof(msg));
     unsigned long spins = 0;
     for (;;) {
-      mpmc_shm_status status = mpmc_shm_try_recv(ch, &msg);
+      mpmc_shm_status status = mpmc_shm_try_recv(channel, &msg);
       if (status == MPMC_SHM_OK) {
         break;
       }
@@ -111,13 +111,13 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "child: receive %" PRIu64 " failed: %s\n", i,
                       mpmc_shm_strerror(status));
-        mpmc_shm_close(ch);
+        mpmc_shm_close(channel);
         return 1;
       }
       if (++spins > 50000000UL) {
         // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
-        mpmc_shm_close(ch);
+        mpmc_shm_close(channel);
         return 1;
       }
       sched_yield();
@@ -126,13 +126,13 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         !check_payload(msg.data, (payload_request){cfg->slot_size, i})) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "child: payload mismatch at %" PRIu64 "\n", i);
-      mpmc_shm_close(ch);
+      mpmc_shm_close(channel);
       return 1;
     }
-    if (mpmc_shm_release(ch, &msg) != MPMC_SHM_OK) {
+    if (mpmc_shm_release(channel, &msg) != MPMC_SHM_OK) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "child: release %" PRIu64 " failed\n", i);
-      mpmc_shm_close(ch);
+      mpmc_shm_close(channel);
       return 1;
     }
   }
@@ -140,21 +140,22 @@ static int child_consume(mpmc_shm *inherited, const char *name,
   {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
-    if (mpmc_shm_try_recv(ch, &msg) != MPMC_SHM_EMPTY) {
+    if (mpmc_shm_try_recv(channel, &msg) != MPMC_SHM_EMPTY) {
       (void)fputs("child: unexpected extra message\n", stderr);
-      mpmc_shm_close(ch);
+      mpmc_shm_close(channel);
       return 1;
     }
   }
-  mpmc_shm_close(ch);
+  mpmc_shm_close(channel);
   return 0;
 }
 
-static int parent_produce(mpmc_shm *ch, uint8_t *buffer, produce_spec spec) {
+static int parent_produce(mpmc_shm *channel, uint8_t *buffer,
+                          produce_spec spec) {
   for (uint64_t i = 0; i < spec.count; ++i) {
     fill_payload(buffer, (payload_request){spec.slot_size, i});
     for (;;) {
-      mpmc_shm_status status = mpmc_shm_send(ch, buffer, spec.slot_size);
+      mpmc_shm_status status = mpmc_shm_send(channel, buffer, spec.slot_size);
       if (status == MPMC_SHM_OK) {
         break;
       }
@@ -215,9 +216,9 @@ static void run_case(const size_case *test) {
   }
   if (pid == 0) {
     close(ready_pipe[0]);
-    int rc = child_consume(parent, name, &cfg,
-                           (consume_spec){test->count, ready_pipe[1]});
-    _exit(rc);
+    int result = child_consume(parent, name, &cfg,
+                               (consume_spec){test->count, ready_pipe[1]});
+    _exit(result);
   }
 
   close(ready_pipe[1]);

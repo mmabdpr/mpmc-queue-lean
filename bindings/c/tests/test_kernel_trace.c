@@ -235,8 +235,9 @@ static void run_oracle_selftest(void) {
 
 /* Replay the operations after the two header lines.  Returns nonzero after
  * recording the first malformed line or oracle divergence. */
-static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
-                  struct oracle_state *state, uint64_t *operations) {
+static int replay(FILE *file, mpmc_queue *queue, uint64_t capacity,
+                  uint64_t limit, struct oracle_state *state,
+                  uint64_t *operations) {
   char line[256];
   while (fgets(line, sizeof(line), file) != NULL) {
     const size_t eol = strcspn(line, "\r\n");
@@ -258,7 +259,7 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
       }
       uint64_t seq = 0;
       const mpmc_kernel_status status = (mpmc_kernel_status)mpmc_kernel_push(
-          q, q->capacity, q->mask, q->limit, value, &seq);
+          queue, queue->capacity, queue->mask, queue->limit, value, &seq);
       const char *error =
           oracle_push(state, (push_operation){capacity, limit, value},
                       (kernel_observation){status, 0, seq});
@@ -274,7 +275,7 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
       uint64_t value = 0;
       uint64_t seq = 0;
       const mpmc_kernel_status status = (mpmc_kernel_status)mpmc_kernel_pop(
-          q, q->capacity, q->mask, q->limit, &value, &seq);
+          queue, queue->capacity, queue->mask, queue->limit, &value, &seq);
       const char *error =
           oracle_pop(state, limit, (kernel_observation){status, value, seq});
       if (error != NULL) {
@@ -291,7 +292,7 @@ static int replay(FILE *file, mpmc_queue *q, uint64_t capacity, uint64_t limit,
       ++failures;
       return 1;
     }
-    CHECK(mpmc_size_approx_internal(q) == state->w - state->r);
+    CHECK(mpmc_size_approx_internal(queue) == state->w - state->r);
   }
 
   if (ferror(file) != 0) {
@@ -349,9 +350,9 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  mpmc_queue *q = mpmc_new(capacity, limit);
-  CHECK(q != NULL);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_new(capacity, limit);
+  CHECK(queue != NULL);
+  if (queue == NULL) {
     (void)fclose(file);
     return 1;
   }
@@ -360,18 +361,18 @@ int main(int argc, char **argv) {
   if (values == NULL) {
     (void)fputs("trace: allocation failed\n", stderr);
     (void)fclose(file);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
 
   struct oracle_state state = {0, 0, values};
   uint64_t operations = 0;
   const int replay_failed =
-      replay(file, q, capacity, limit, &state, &operations);
+      replay(file, queue, capacity, limit, &state, &operations);
 
   (void)fclose(file);
   free(values);
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
 
   if (replay_failed != 0 || failures != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS

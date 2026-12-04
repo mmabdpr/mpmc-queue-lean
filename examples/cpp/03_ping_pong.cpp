@@ -263,7 +263,7 @@ auto main() -> int try {
   pid_t child = -1;
   int failures = 0;
   std::optional<mpmc::shm::channel> down;
-  std::optional<mpmc::shm::channel> up;
+  std::optional<mpmc::shm::channel> uplink;
 
   try {
     // Create both channels before fork.  A concurrent creator is briefly
@@ -271,7 +271,7 @@ auto main() -> int try {
     // parent in connect() can return not_found; creating first lets the
     // child attach to a stable generation.
     down.emplace(mpmc::shm::channel::connect(to_child, config));
-    up.emplace(mpmc::shm::channel::connect(to_parent, config));
+    uplink.emplace(mpmc::shm::channel::connect(to_parent, config));
 
     child = fork();
     if (child < 0) {
@@ -287,20 +287,20 @@ auto main() -> int try {
         // safe: drop the copies, attach to the parent's generation, use only
         // the fresh handles, and close them before _Exit skips destructors.
         down.reset();
-        up.reset();
+        uplink.reset();
         down.emplace(mpmc::shm::channel::connect(to_child, config));
-        up.emplace(mpmc::shm::channel::connect(to_parent, config));
-        result = child_exchange({*down, *up}, getppid()) ? 0 : 1;
+        uplink.emplace(mpmc::shm::channel::connect(to_parent, config));
+        result = child_exchange({*down, *uplink}, getppid()) ? 0 : 1;
       } catch (const std::exception &e) {
         (void)std::fprintf(stderr, "03_ping_pong: child: %s\n", e.what());
         result = 1;
       }
       down.reset();
-      up.reset();
+      uplink.reset();
       std::_Exit(result);
     }
 
-    if (!parent_exchange({*down, *up}, child)) {
+    if (!parent_exchange({*down, *uplink}, child)) {
       ++failures;
       // Do not leave a peer blocked in receive while this run unwinds.
       (void)kill(child, SIGTERM);
@@ -325,7 +325,7 @@ auto main() -> int try {
     // Close the parent handles before removing the names.  The guard below
     // also covers early errors.
     down.reset();
-    up.reset();
+    uplink.reset();
   } catch (const std::exception &e) {
     (void)std::fprintf(stderr, "03_ping_pong: %s\n", e.what());
     if (child > 0) {

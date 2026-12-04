@@ -13,7 +13,7 @@
  * server-side disconnect.
  */
 
-#ifndef LARGE_COMPARE_ADAPTERS_NATS_H
+#ifndef LARGE_COMPARE_ADAPTERS_NATS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_ADAPTERS_NATS_H
 
 #include "adapters/socket_io.h"
@@ -138,13 +138,13 @@ inline auto find_json_string(const std::string &json, const char *key,
   ++position;
   std::string parsed;
   while (position < json.size()) {
-    const char c = json[position++];
-    if (c == '"') {
+    const char character = json[position++];
+    if (character == '"') {
       value = parsed;
       found = true;
       return true;
     }
-    if (c == '\\') {
+    if (character == '\\') {
       if (position >= json.size()) {
         return false;
       }
@@ -166,7 +166,7 @@ inline auto find_json_string(const std::string &json, const char *key,
       }
       continue;
     }
-    parsed += c;
+    parsed += character;
   }
   return false;
 }
@@ -260,8 +260,8 @@ inline auto parse_msg_line(const std::string &line, const std::string &subject,
     error = "NATS MSG does not match the subscription";
     return false;
   }
-  for (const char c : field_length) {
-    if (c < '0' || c > '9') {
+  for (const char character : field_length) {
+    if (character < '0' || character > '9') {
       error = "malformed NATS MSG length";
       return false;
     }
@@ -295,7 +295,7 @@ struct ack_state {
  * 1 = one ack, 0 = no complete ack available right now, -1 = fatal.
  * Partial lines/bodies stay in the reader and in `state`.
  */
-inline auto poll_ack(fd_guard &fd, socket_reader &reader,
+inline auto poll_ack(fd_guard &guard, socket_reader &reader,
                      const std::string &subject, const std::string &sid,
                      ack_state &state, std::uint64_t &bytes,
                      std::uint64_t deadline_ns, std::string &error) -> int {
@@ -307,7 +307,7 @@ inline auto poll_ack(fd_guard &fd, socket_reader &reader,
         return result;
       }
       if (line == "PING") {
-        if (!write_all({fd.get(), "PONG\r\n", 6, deadline_ns}, error)) {
+        if (!write_all({guard.get(), "PONG\r\n", 6, deadline_ns}, error)) {
           return -1;
         }
         continue;
@@ -852,9 +852,9 @@ private:
                      error);
   }
 
-  auto wait_pong(fd_guard &fd, socket_reader &reader, std::uint64_t deadline,
+  auto wait_pong(fd_guard &guard, socket_reader &reader, std::uint64_t deadline,
                  std::string &error) -> bool {
-    if (!write_all({fd.get(), "PING\r\n", 6, deadline}, error)) {
+    if (!write_all({guard.get(), "PING\r\n", 6, deadline}, error)) {
       return false;
     }
     for (;;) {
@@ -867,7 +867,7 @@ private:
         return true;
       }
       if (line == "PING") {
-        if (!write_all({fd.get(), "PONG\r\n", 6, deadline}, error)) {
+        if (!write_all({guard.get(), "PONG\r\n", 6, deadline}, error)) {
           return false;
         }
         continue;
@@ -890,7 +890,7 @@ private:
     }
   }
 
-  auto service_pending(fd_guard &fd, socket_reader &reader,
+  auto service_pending(fd_guard &guard, socket_reader &reader,
                        std::uint64_t deadline, std::string &error) -> bool {
     for (;;) {
       std::string line;
@@ -902,7 +902,7 @@ private:
         return false;
       }
       if (line == "PING") {
-        if (!write_all({fd.get(), "PONG\r\n", 6, deadline}, error)) {
+        if (!write_all({guard.get(), "PONG\r\n", 6, deadline}, error)) {
           return false;
         }
         continue;
@@ -958,4 +958,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_ADAPTERS_NATS_H */
+#endif // LARGE_COMPARE_ADAPTERS_NATS_H

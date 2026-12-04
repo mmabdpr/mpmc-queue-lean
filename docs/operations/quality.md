@@ -108,12 +108,15 @@ subset:
 `readability-braces-around-statements`, `readability-const-return-type`,
 `readability-container-size-empty`,
 `readability-convert-member-functions-to-static`,
-`readability-implicit-bool-conversion`, `readability-make-member-function-const`,
+`readability-implicit-bool-conversion`, `readability-identifier-length`,
+`readability-isolate-declaration`, `readability-make-member-function-const`,
 `readability-misleading-indentation`, `readability-non-const-parameter`,
 `readability-static-definition-in-anonymous-namespace`, the full
 `readability-redundant-*` family, `readability-simplify-boolean-expr`,
 `readability-static-accessed-through-instance`,
-`readability-uppercase-literal-suffix`, and `readability-use-anyofallof`. `WarningsAsErrors` is `*`, and the
+`readability-uppercase-literal-suffix`, and `readability-use-anyofallof`; the
+standalone `llvm-header-guard` check is enabled as well. `WarningsAsErrors` is
+`*`, and the
 header filter covers first-party headers. POSIX and Darwin feature-test macros
 (`_GNU_SOURCE`, `_DEFAULT_SOURCE`, `_DARWIN_C_SOURCE`, `_POSIX_C_SOURCE`) are
 allowed by name in `bugprone-reserved-identifier`, `cert-dcl37-c`, and
@@ -210,21 +213,58 @@ adjacent arguments were role-specific, and the fnv and hash helpers use a
 distinct accumulator type. The public 16-byte atomic helpers in
 `bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
 `impl.h` carry narrow `NOLINTBEGIN`/`NOLINTEND` blocks because their argument
-order is the compiled ABI. The generator places one
-`// NOLINTNEXTLINE(bugprone-easily-swappable-parameters,
-misc-use-anonymous-namespace, modernize-use-trailing-return-type)` line above
-each generated kernel entry point. The four generated `casHint` stores whose
-result register is never read now discard the result with an explicit
-`(void)` cast, and the two generated `loadCell` locals are `const`, so the
-generator no longer needs dead-store or const-correctness suppressions. The
-entry-point directives are comments added while rendering, not part of
-`kernelText`; the formatted body itself is what the digest covers. The
-code-generation change updates that digest and therefore the shm ABI hash, but
-the `mpmc_cell`, `mpmc_slot`, and `mpmc_queue` sizes and offsets are unchanged.
-Those fixed-ABI declarations and the reviewed generated entry points are the
-only remaining suppressions for these checks. A deliberately swapped probe
-outside them is still reported, and the unsuppressed-diagnostic audit below
-fails if a generated site moves or a new diagnostic appears.
+order is the compiled ABI. The generator wraps each kernel entry point in a
+site-specific
+`// NOLINTBEGIN(bugprone-easily-swappable-parameters,
+misc-use-anonymous-namespace, modernize-use-trailing-return-type)` /
+`// NOLINTEND(...)` pair, because the wrapped ABI parameter list puts the
+swappable-parameter finding on a continuation line. The four generated
+`casHint` stores whose result register is never read now discard the result
+with an explicit `(void)` cast, and the two generated `loadCell` locals are
+`const`, so the generator no longer needs dead-store or const-correctness
+suppressions. The generated body also spells the queue parameter `queue`, the
+virtual registers `reg0`..`reg8`, and each register initializer on its own
+line, and it renders a conditional branch as a guarded `goto` plus an explicit
+fall-through `goto`; these changes satisfy `readability-identifier-length` and
+`readability-isolate-declaration` and reduce the measured cognitive complexity
+without changing the fixed-slot call sequence, the memory orders, or any
+branch target. The entry-point directives are comments added while rendering,
+not part of `kernelText`; the formatted body itself is what the digest covers.
+The code-generation change updates that digest and therefore the shm ABI hash,
+but the `mpmc_cell`, `mpmc_slot`, and `mpmc_queue` sizes and offsets are
+unchanged. Those fixed-ABI declarations and the reviewed generated entry
+points are the only remaining suppressions for these checks. A deliberately
+swapped probe outside them is still reported, and the
+unsuppressed-diagnostic audit below fails if a generated site moves or a new
+diagnostic appears.
+
+`readability-identifier-length` is enabled. Its 580 findings were renamed to
+role-bearing names (`queue`, `descriptor`, `channel`, `succeeded`,
+`wait_time`, `consumer_index`, and so on) rather than deleted or filtered.
+The generated kernel and the public C/C++ headers are included: the generator
+emits `queue` and `regN`, `impl.h`/`mpmc.h` use `queue`, the atomics helpers
+use `pointer`, `cell`, `expected_marker`, `expected_payload`,
+`desired_marker`, `desired_payload`, and `success_order`, and the C++ façade
+uses `left`/`right`, `generation`, `shm_config`, and `callback`. The check's
+options keep the default three-character minimum and the default
+`^[ijk_]$` loop-counter exception; no namespace or macro filter is relaxed.
+
+`readability-isolate-declaration` is enabled. The atomics assembly blocks
+declare one register per statement, and the generator emits one
+`uint64_t regN = 0;` declaration per line. The remaining multi-declarations
+were split without changing initializer order or evaluation.
+
+`llvm-header-guard` is enabled. Headers under `bindings/*/include` use the
+LLVM-convention guard derived from their path, including
+`MPMC_DETAIL_KERNEL_INC` for the generated kernel. LLVM 18's check builds its
+preferred guard from the absolute checkout path for headers outside an
+`include/` directory, which would make the guard machine-specific. The 21
+benchmark, reference, and test-support headers therefore keep a stable
+hand-written guard and carry a line-local
+`NOLINT(llvm-header-guard)` naming the path-embedding defect. The two
+`bench/reference` shims are covered as well; the previously unguarded shim now
+has `MPMC_REFERENCE_MPMC_MPMC_QUEUE_HPP`. These are proved false positives,
+not a family disable, and a header without a guard is still reported.
 
 `misc-include-cleaner` is enabled. The tool runs a second audit over a copy
 of the first-party tree with every `misc-include-cleaner` NOLINT (including
@@ -240,8 +280,9 @@ the LLVM 18.1.8 macOS 15 run: even a direct `<sys/types.h>`, `<fcntl.h>`,
 it declares (for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`,
 `pollfd`, `CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the
 C++ model does not map the `UINT*_C` macros or placement `new`. The repository
-has 133 line-local `misc-include-cleaner` directives: 128 `NOLINTNEXTLINE`
-comments, one trailing `NOLINT` in a macro, and four directives forming two
+has 139 line-local `misc-include-cleaner` directives: 129 `NOLINTNEXTLINE`
+comments, two trailing `NOLINT`s (one in a macro, one on a `poll` call), and
+eight directives forming four
 `NOLINTBEGIN`/`NOLINTEND` pairs around short local sequences. They name the
 header and symbol the model misses. There is no global exception for the
 check. Remove a suppression only after the LLVM macOS header model maps the
@@ -327,8 +368,9 @@ The remaining exceptions are proved false positives, not style choices:
 - POSIX and SDK symbols (`PATH_MAX`, `sigemptyset`, `kill`, `realpath`,
   `SIGKILL`) keep the C header spelling the include model resolves; each such
   include carries a line-local `modernize-deprecated-headers` NOLINT.
-- The generated kernel keeps one site-specific `NOLINTNEXTLINE` above each
-  entry point for trailing return types, `misc-use-anonymous-namespace`, and
+- The generated kernel keeps one site-specific
+  `NOLINTBEGIN`/`NOLINTEND` pair around each entry point for trailing return
+  types, `misc-use-anonymous-namespace`, and
   `bugprone-easily-swappable-parameters` because the generated tokens must stay
   valid C11. The generated `loadCell` locals are `const` and dead `casHint`
   results are discarded with `(void)`, so no const-correctness or dead-store
@@ -399,10 +441,14 @@ are handled at the reporting line:
   end-pointer plus range checks instead of `sscanf`.
 - Direct diagnostic or artifact I/O calls that intentionally discard their
   result use an explicit `(void)` cast, the CERT ERR33-C acknowledgement.
-- Generated kernel IR: `Mpmc/Codegen.lean` emits one `NOLINTNEXTLINE` above
-  each of the two entry points for
+- Generated kernel IR: `Mpmc/Codegen.lean` wraps each of the two entry points
+  in a `NOLINTBEGIN`/`NOLINTEND` pair for
   `bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
-  `modernize-use-trailing-return-type`. The four generated `casHint` stores
+  `modernize-use-trailing-return-type`. The generated body uses `queue`,
+  `reg0`..`reg8`, one register declaration per line, and guarded-goto branches
+  with an explicit fall-through, satisfying the identifier-length and
+  isolate-declaration checks and reducing cognitive complexity without
+  changing slot order or memory orders. The four generated `casHint` stores
   whose result register is never read discard the result with an explicit
   `(void)` cast, and the two generated `loadCell` locals are `const`; neither
   needs a suppression. The directives are outside the digested formatted body.
@@ -958,10 +1004,13 @@ channel, ABI, or proof.
   aligned padding. `tools/check_config.py` rejects a disabled MD060 or a style
   outside the four values accepted by Markdownlint 0.42.2 (`any`, `aligned`,
   `compact`, and `tight`).
-- `Mpmc/Codegen.lean` emits one reviewed `NOLINTNEXTLINE` above each generated
-  kernel entry point for `bugprone-easily-swappable-parameters`,
-  `misc-use-anonymous-namespace`, and `modernize-use-trailing-return-type`.
-  Dead `casHint` results use an explicit `(void)` discard and generated
+- `Mpmc/Codegen.lean` wraps each generated kernel entry point in a reviewed
+  `NOLINTBEGIN`/`NOLINTEND` pair for
+  `bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
+  `modernize-use-trailing-return-type`. The generated identifiers, one
+  declaration per line, and guarded-goto branches satisfy the readability
+  checks without changing the fixed-slot sequence or memory orders. Dead
+  `casHint` results use an explicit `(void)` discard and generated
   `loadCell` locals are `const`, so no dead-store or const-correctness
   suppression remains. The directives are outside the digested formatted body,
   so the new kernel digest is the hash of exactly the shipped C text; the

@@ -27,49 +27,49 @@ typedef struct mixed_inline_range {
   uint64_t count;
 } mixed_inline_range;
 
-extern int mixed_inline_roundtrip(mpmc_queue *q, mixed_inline_range range);
+extern int mixed_inline_roundtrip(mpmc_queue *queue, mixed_inline_range range);
 
 extern mpmc_queue *mixed_lib_create(uint64_t capacity);
-extern void mixed_lib_destroy(mpmc_queue *q);
-extern bool mixed_lib_push(mpmc_queue *q, uint64_t value);
-extern bool mixed_lib_pop(mpmc_queue *q, uint64_t *value);
+extern void mixed_lib_destroy(mpmc_queue *queue);
+extern bool mixed_lib_push(mpmc_queue *queue, uint64_t value);
+extern bool mixed_lib_pop(mpmc_queue *queue, uint64_t *value);
 
 int main(void) {
   /* Header-created storage, library operations, library destruction. */
-  mpmc_queue *q = mpmc_create(8);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(8);
+  if (queue == NULL) {
     (void)fputs("mixed_abi: header create failed\n", stderr);
     return 1;
   }
-  if (!mixed_lib_push(q, 41)) {
+  if (!mixed_lib_push(queue, 41)) {
     (void)fputs("mixed_abi: library push on header handle failed\n", stderr);
-    mixed_lib_destroy(q);
+    mixed_lib_destroy(queue);
     return 2;
   }
   {
     uint64_t value = 0;
-    if (!mixed_lib_pop(q, &value) || value != 41) {
+    if (!mixed_lib_pop(queue, &value) || value != 41) {
       (void)fputs("mixed_abi: library pop on header handle failed\n", stderr);
-      mixed_lib_destroy(q);
+      mixed_lib_destroy(queue);
       return 3;
     }
   }
-  mixed_lib_destroy(q);
+  mixed_lib_destroy(queue);
 
   /* Library-created storage, header-only operations, library destruction. */
-  q = mixed_lib_create(8);
-  if (q == NULL) {
+  queue = mixed_lib_create(8);
+  if (queue == NULL) {
     (void)fputs("mixed_abi: library create failed\n", stderr);
     return 4;
   }
   if (mixed_inline_roundtrip(
-          q, (mixed_inline_range){.base = 100, .count = 4}) != 0) {
+          queue, (mixed_inline_range){.base = 100, .count = 4}) != 0) {
     (void)fputs("mixed_abi: header operation on library handle failed\n",
                 stderr);
-    mixed_lib_destroy(q);
+    mixed_lib_destroy(queue);
     return 5;
   }
-  mixed_lib_destroy(q);
+  mixed_lib_destroy(queue);
 
   puts("mixed_abi: ok");
   return 0;

@@ -43,24 +43,24 @@ void require_write(int result) {
   } while (0)
 
 auto main() -> int try {
-  mpmc::queue q(4);
+  mpmc::queue queue(4);
 
   for (std::uint64_t i = 0; i < 4; ++i) {
-    CHECK(q.push(1000 + i));
+    CHECK(queue.push(1000 + i));
   }
-  CHECK(!q.push(9999));
+  CHECK(!queue.push(9999));
 
   for (std::uint64_t i = 0; i < 4; ++i) {
     std::uint64_t value = 0;
-    CHECK(q.pop(value));
+    CHECK(queue.pop(value));
     CHECK(value == 1000 + i);
   }
   {
     std::uint64_t value = 0;
-    CHECK(!q.pop(value));
+    CHECK(!queue.pop(value));
   }
 
-  mpmc::queue moved(std::move(q));
+  mpmc::queue moved(std::move(queue));
   CHECK(moved.push(42));
   {
     std::uint64_t out = 0;
@@ -68,29 +68,29 @@ auto main() -> int try {
     CHECK(out == 42);
   }
   // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
-  CHECK(!q.push(1));
+  CHECK(!queue.push(1));
   {
     std::uint64_t out = 0;
-    CHECK(!q.pop(out));
+    CHECK(!queue.pop(out));
   }
 
   {
-    mpmc::queue a(4);
-    mpmc::queue b(4);
-    CHECK(a.push(11));
-    CHECK(b.push(22));
-    a = std::move(b); // destroys a's nonempty queue, takes b's
+    mpmc::queue queue_a(4);
+    mpmc::queue queue_b(4);
+    CHECK(queue_a.push(11));
+    CHECK(queue_b.push(22));
+    queue_a = std::move(queue_b); // destroys a's nonempty queue, takes b's
     std::uint64_t out = 0;
-    CHECK(a.pop(out));
+    CHECK(queue_a.pop(out));
     CHECK(out == 22);
     // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
-    CHECK(!b.push(33)); // moved-from
+    CHECK(!queue_b.push(33)); // moved-from
     /* Move through an alias so the deliberate self-move is not mistaken for a
      * typo by -Wself-move. */
-    mpmc::queue &self = a;
-    a = std::move(self); // self-move must leave a usable
-    CHECK(a.push(44));
-    CHECK(a.pop(out));
+    mpmc::queue &self = queue_a;
+    queue_a = std::move(self); // self-move must leave a usable
+    CHECK(queue_a.push(44));
+    CHECK(queue_a.pop(out));
     CHECK(out == 44);
   }
 

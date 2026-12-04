@@ -54,7 +54,7 @@ typedef struct run {
   unsigned kind;
   atomic_int failed;
   char error[256];
-} run;
+} state;
 
 typedef struct document_range {
   uint64_t stream_id;
@@ -71,57 +71,58 @@ typedef struct header_fields {
 } header_fields;
 
 static uint64_t monotonic_ms(void) {
-  struct timespec ts;
+  struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+  if (clock_gettime(CLOCK_MONOTONIC, &wait_time) != 0) {
     return 0;
   }
-  return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
+  return (uint64_t)wait_time.tv_sec * 1000U +
+         (uint64_t)wait_time.tv_nsec / 1000000U;
 }
 
 __attribute__((format(printf, 2, 3))) static void
-set_error(run *r, const char *format, ...) {
-  if (atomic_exchange(&r->failed, 1) != 0) {
+set_error(state *state, const char *format, ...) {
+  if (atomic_exchange(&state->failed, 1) != 0) {
     return;
   }
   va_list args;
   va_start(args, format);
-  int written = vsnprintf(r->error, sizeof(r->error), format, args);
+  int written = vsnprintf(state->error, sizeof(state->error), format, args);
   va_end(args);
-  if (written < 0 || (size_t)written >= sizeof(r->error)) {
+  if (written < 0 || (size_t)written >= sizeof(state->error)) {
     static const char truncated[] = "error text truncated";
-    memcpy(r->error, truncated, sizeof(truncated));
+    memcpy(state->error, truncated, sizeof(truncated));
   }
 }
 
-static void put_u32(uint8_t *p, uint32_t value) {
-  p[0] = (uint8_t)value;
-  p[1] = (uint8_t)(value >> 8U);
-  p[2] = (uint8_t)(value >> 16U);
-  p[3] = (uint8_t)(value >> 24U);
+static void put_u32(uint8_t *buffer, uint32_t value) {
+  buffer[0] = (uint8_t)value;
+  buffer[1] = (uint8_t)(value >> 8U);
+  buffer[2] = (uint8_t)(value >> 16U);
+  buffer[3] = (uint8_t)(value >> 24U);
 }
 
-static void put_u64(uint8_t *p, uint64_t value) {
-  put_u32(p, (uint32_t)value);
-  put_u32(p + 4, (uint32_t)(value >> 32U));
+static void put_u64(uint8_t *buffer, uint64_t value) {
+  put_u32(buffer, (uint32_t)value);
+  put_u32(buffer + 4, (uint32_t)(value >> 32U));
 }
 
-static uint32_t get_u32(const uint8_t *p) {
-  return (uint32_t)p[0] | ((uint32_t)p[1] << 8U) | ((uint32_t)p[2] << 16U) |
-         ((uint32_t)p[3] << 24U);
+static uint32_t get_u32(const uint8_t *buffer) {
+  return (uint32_t)buffer[0] | ((uint32_t)buffer[1] << 8U) |
+         ((uint32_t)buffer[2] << 16U) | ((uint32_t)buffer[3] << 24U);
 }
 
-static uint64_t get_u64(const uint8_t *p) {
-  return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32U);
+static uint64_t get_u64(const uint8_t *buffer) {
+  return (uint64_t)get_u32(buffer) | ((uint64_t)get_u32(buffer + 4) << 32U);
 }
 
 static uint64_t hash_update(uint64_t hash, const uint8_t *data, size_t len) {
-  size_t i = 0;
-  for (; i + 8 <= len; i += 8) {
-    hash = (hash ^ get_u64(data + i)) * HASH_PRIME;
+  size_t index = 0;
+  for (; index + 8 <= len; index += 8) {
+    hash = (hash ^ get_u64(data + index)) * HASH_PRIME;
   }
-  for (; i < len; ++i) {
-    hash = (hash ^ data[i]) * HASH_PRIME;
+  for (; index < len; ++index) {
+    hash = (hash ^ data[index]) * HASH_PRIME;
   }
   return hash;
 }
@@ -164,25 +165,27 @@ static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
     put_u64(out + 320 + k * 16, key);
     put_u64(out + 320 + k * 16 + 8, key ^ (stream_id + k));
   }
-  for (uint64_t n = 0; n < tree_nodes; ++n) {
-    uint64_t parent = n == 0 ? UINT64_MAX : (n - 1) / 2;
-    uint64_t value = record * VALUE_PRIME + n;
+  for (uint64_t node_index = 0; node_index < tree_nodes; ++node_index) {
+    uint64_t parent = node_index == 0 ? UINT64_MAX : (node_index - 1) / 2;
+    uint64_t value = record * VALUE_PRIME + node_index;
     uint64_t child_mask = 0;
-    if (2 * n + 1 < tree_nodes) {
+    if (2 * node_index + 1 < tree_nodes) {
       child_mask |= 1U;
     }
-    if (2 * n + 2 < tree_nodes) {
+    if (2 * node_index + 2 < tree_nodes) {
       child_mask |= 2U;
     }
-    put_u64(out + 832 + n * 24, parent);
-    put_u64(out + 832 + n * 24 + 8, value);
-    put_u64(out + 832 + n * 24 + 16, child_mask);
+    put_u64(out + 832 + node_index * 24, parent);
+    put_u64(out + 832 + node_index * 24 + 8, value);
+    put_u64(out + 832 + node_index * 24 + 16, child_mask);
   }
   const uint64_t mask = tree_nodes - 1;
-  for (uint64_t e = 0; e < graph_edges; ++e) {
-    put_u64(out + 1600 + e * 24, (record + e * 7) & mask);
-    put_u64(out + 1600 + e * 24 + 8, (record + e * 13 + 1) & mask);
-    put_u64(out + 1600 + e * 24 + 16, stream_id ^ (record * VALUE_PRIME) ^ e);
+  for (uint64_t edge_index = 0; edge_index < graph_edges; ++edge_index) {
+    put_u64(out + 1600 + edge_index * 24, (record + edge_index * 7) & mask);
+    put_u64(out + 1600 + edge_index * 24 + 8,
+            (record + edge_index * 13 + 1) & mask);
+    put_u64(out + 1600 + edge_index * 24 + 16,
+            stream_id ^ (record * VALUE_PRIME) ^ edge_index);
   }
   for (uint64_t i = 0; i < 960; ++i) {
     out[3136 + i] = (uint8_t)(0x5a + record * 31 + i * 17);
@@ -303,143 +306,149 @@ static int document_conformance(void) {
   return 1;
 }
 
-static void write_header(uint8_t *p, const run *r, header_fields fields) {
-  memset(p, 0, HEADER_BYTES);
-  put_u64(p + 0, MAGIC);
-  put_u32(p + 8, VERSION);
-  put_u32(p + 12, HEADER_BYTES);
-  put_u64(p + 16, r->stream_id);
-  put_u64(p + 24, r->total);
-  put_u64(p + 32, fields.offset);
-  put_u32(p + 40, (uint32_t)fields.payload);
-  put_u32(p + 44, fields.index);
-  put_u32(p + 48, (uint32_t)r->chunk_count);
-  p[52] = (uint8_t)r->kind;
-  p[53] = 0;
-  p[54] = (uint8_t)(fields.last ? FLAG_LAST : 0);
-  p[55] = 0;
-  put_u64(p + 56, fields.checksum);
+static void write_header(uint8_t *buffer, const state *state,
+                         header_fields fields) {
+  memset(buffer, 0, HEADER_BYTES);
+  put_u64(buffer + 0, MAGIC);
+  put_u32(buffer + 8, VERSION);
+  put_u32(buffer + 12, HEADER_BYTES);
+  put_u64(buffer + 16, state->stream_id);
+  put_u64(buffer + 24, state->total);
+  put_u64(buffer + 32, fields.offset);
+  put_u32(buffer + 40, (uint32_t)fields.payload);
+  put_u32(buffer + 44, fields.index);
+  put_u32(buffer + 48, (uint32_t)state->chunk_count);
+  buffer[52] = (uint8_t)state->kind;
+  buffer[53] = 0;
+  buffer[54] = (uint8_t)(fields.last ? FLAG_LAST : 0);
+  buffer[55] = 0;
+  put_u64(buffer + 56, fields.checksum);
 }
 
-static int read_header(const uint8_t *p, const run *r, uint64_t *offset,
-                       uint64_t *payload, uint32_t *index, int *last,
-                       uint64_t *checksum) {
-  if (get_u64(p + 0) != MAGIC || get_u32(p + 8) != VERSION ||
-      get_u32(p + 12) != HEADER_BYTES) {
+static int read_header(const uint8_t *buffer, const state *state,
+                       uint64_t *offset, uint64_t *payload, uint32_t *index,
+                       int *last, uint64_t *checksum) {
+  if (get_u64(buffer + 0) != MAGIC || get_u32(buffer + 8) != VERSION ||
+      get_u32(buffer + 12) != HEADER_BYTES) {
     return 0;
   }
-  if (get_u64(p + 16) != r->stream_id || get_u64(p + 24) != r->total) {
+  if (get_u64(buffer + 16) != state->stream_id ||
+      get_u64(buffer + 24) != state->total) {
     return 0;
   }
-  *offset = get_u64(p + 32);
-  *payload = get_u32(p + 40);
-  *index = get_u32(p + 44);
-  if (get_u32(p + 48) != r->chunk_count || p[52] != (uint8_t)r->kind ||
-      p[53] != 0) {
+  *offset = get_u64(buffer + 32);
+  *payload = get_u32(buffer + 40);
+  *index = get_u32(buffer + 44);
+  if (get_u32(buffer + 48) != state->chunk_count ||
+      buffer[52] != (uint8_t)state->kind || buffer[53] != 0) {
     return 0;
   }
-  if (p[55] != 0) {
+  if (buffer[55] != 0) {
     return 0;
   }
-  *last = (p[54] & FLAG_LAST) != 0;
-  *checksum = get_u64(p + 56);
-  if ((p[54] & ~FLAG_LAST) != 0) {
+  *last = (buffer[54] & FLAG_LAST) != 0;
+  *checksum = get_u64(buffer + 56);
+  if ((buffer[54] & ~FLAG_LAST) != 0) {
     return 0;
   }
-  if (*index >= r->chunk_count || *offset != (uint64_t)*index * r->chunk ||
-      *offset >= r->total || *payload > r->chunk ||
-      *payload !=
-          (r->total - *offset < r->chunk ? r->total - *offset : r->chunk)) {
+  if (*index >= state->chunk_count ||
+      *offset != (uint64_t)*index * state->chunk || *offset >= state->total ||
+      *payload > state->chunk ||
+      *payload != (state->total - *offset < state->chunk
+                       ? state->total - *offset
+                       : state->chunk)) {
     return 0;
   }
-  return *last == (*index + 1 == r->chunk_count);
+  return *last == (*index + 1 == state->chunk_count);
 }
 
 static uint64_t array_value(uint64_t stream_id, uint64_t index) {
   return stream_id ^ (index * VALUE_PRIME);
 }
 
-static int fill_payload(const run *r, uint8_t *data, uint64_t offset,
+static int fill_payload(const state *state, uint8_t *data, uint64_t offset,
                         size_t len) {
-  size_t i = 0;
-  if (r->kind == KIND_DOCUMENT) {
-    document_fill_range((document_range){.stream_id = r->stream_id,
+  size_t index = 0;
+  if (state->kind == KIND_DOCUMENT) {
+    document_fill_range((document_range){.stream_id = state->stream_id,
                                          .offset = offset,
                                          .length = len},
                         data);
     return 1;
   }
-  if (r->kind == KIND_ARRAY) {
-    for (; i + 8 <= len; i += 8) {
-      uint64_t index = (offset + i) / 8U;
-      put_u64(data + i, array_value(r->stream_id, index));
+  if (state->kind == KIND_ARRAY) {
+    for (; index + 8 <= len; index += 8) {
+      uint64_t element = (offset + index) / 8U;
+      put_u64(data + element, array_value(state->stream_id, element));
     }
   } else {
-    for (; i + 32 <= len; i += 32) {
-      uint64_t index = (offset + i) / 32U;
-      uint64_t value = index * VALUE_PRIME;
-      put_u64(data + i + 0, index);
-      put_u64(data + i + 8, value);
-      put_u64(data + i + 16, r->stream_id);
-      put_u64(data + i + 24, index ^ value);
+    for (; index + 32 <= len; index += 32) {
+      uint64_t element = (offset + index) / 32U;
+      uint64_t value = element * VALUE_PRIME;
+      put_u64(data + element + 0, element);
+      put_u64(data + element + 8, value);
+      put_u64(data + element + 16, state->stream_id);
+      put_u64(data + element + 24, element ^ value);
     }
   }
-  return i == len;
+  return index == len;
 }
 
-static int check_payload(const run *r, const uint8_t *data, uint64_t offset,
-                         size_t len) {
-  size_t i = 0;
-  if (r->kind == KIND_DOCUMENT) {
-    return document_check_range((document_range){.stream_id = r->stream_id,
+static int check_payload(const state *state, const uint8_t *data,
+                         uint64_t offset, size_t len) {
+  size_t index = 0;
+  if (state->kind == KIND_DOCUMENT) {
+    return document_check_range((document_range){.stream_id = state->stream_id,
                                                  .offset = offset,
                                                  .length = len},
                                 data);
   }
-  if (r->kind == KIND_ARRAY) {
-    for (; i + 8 <= len; i += 8) {
-      uint64_t index = (offset + i) / 8U;
-      if (get_u64(data + i) != array_value(r->stream_id, index)) {
+  if (state->kind == KIND_ARRAY) {
+    for (; index + 8 <= len; index += 8) {
+      uint64_t element = (offset + index) / 8U;
+      if (get_u64(data + element) != array_value(state->stream_id, element)) {
         return 0;
       }
     }
   } else {
-    for (; i + 32 <= len; i += 32) {
-      uint64_t index = (offset + i) / 32U;
-      uint64_t value = index * VALUE_PRIME;
-      if (get_u64(data + i + 0) != index || get_u64(data + i + 8) != value ||
-          get_u64(data + i + 16) != r->stream_id ||
-          get_u64(data + i + 24) != (index ^ value)) {
+    for (; index + 32 <= len; index += 32) {
+      uint64_t element = (offset + index) / 32U;
+      uint64_t value = element * VALUE_PRIME;
+      if (get_u64(data + element + 0) != element ||
+          get_u64(data + element + 8) != value ||
+          get_u64(data + element + 16) != state->stream_id ||
+          get_u64(data + element + 24) != (element ^ value)) {
         return 0;
       }
     }
   }
-  return i == len;
+  return index == len;
 }
 
 static void *consumer_main(void *argument) {
-  run *r = argument;
+  state *state = argument;
   uint64_t received = 0;
   uint64_t hash = HASH_OFFSET;
   uint64_t deadline = monotonic_ms() + WAIT_MS;
 
-  while (received < r->chunk_count) {
-    if (atomic_load(&r->failed)) {
+  while (received < state->chunk_count) {
+    if (atomic_load(&state->failed)) {
       return NULL;
     }
     mpmc_shm_message message;
     memset(&message, 0, sizeof(message));
-    mpmc_shm_status status = mpmc_shm_try_recv(r->channel, &message);
+    mpmc_shm_status status = mpmc_shm_try_recv(state->channel, &message);
     if (status == MPMC_SHM_EMPTY) {
       if (monotonic_ms() > deadline) {
-        set_error(r, "consumer timed out after %" PRIu64 " chunks", received);
+        set_error(state, "consumer timed out after %" PRIu64 " chunks",
+                  received);
         return NULL;
       }
       sched_yield();
       continue;
     }
     if (status != MPMC_SHM_OK) {
-      set_error(r, "receive failed: %s", mpmc_shm_strerror(status));
+      set_error(state, "receive failed: %s", mpmc_shm_strerror(status));
       return NULL;
     }
 
@@ -450,24 +459,24 @@ static void *consumer_main(void *argument) {
       uint32_t index = 0;
       int last = 0;
       uint64_t checksum = 0;
-      if (read_header(message.data, r, &offset, &payload, &index, &last,
+      if (read_header(message.data, state, &offset, &payload, &index, &last,
                       &checksum) &&
           message.len == HEADER_BYTES + payload && payload <= SIZE_MAX &&
           (uint64_t)index == received) {
         hash = hash_update(hash, message.data + HEADER_BYTES, (size_t)payload);
         valid = hash == checksum &&
-                check_payload(r, message.data + HEADER_BYTES, offset,
+                check_payload(state, message.data + HEADER_BYTES, offset,
                               (size_t)payload) &&
-                last == (index + 1 == r->chunk_count);
+                last == (index + 1 == state->chunk_count);
       }
     }
-    mpmc_shm_status released = mpmc_shm_release(r->channel, &message);
+    mpmc_shm_status released = mpmc_shm_release(state->channel, &message);
     if (released != MPMC_SHM_OK) {
-      set_error(r, "release failed: %s", mpmc_shm_strerror(released));
+      set_error(state, "release failed: %s", mpmc_shm_strerror(released));
       return NULL;
     }
     if (!valid) {
-      set_error(r, "invalid chunk %" PRIu64, received);
+      set_error(state, "invalid chunk %" PRIu64, received);
       return NULL;
     }
     ++received;
@@ -476,65 +485,66 @@ static void *consumer_main(void *argument) {
   return NULL;
 }
 
-static int producer(run *r) {
+static int producer(state *state) {
   uint64_t hash = HASH_OFFSET;
   uint64_t deadline = monotonic_ms() + WAIT_MS;
 
-  for (uint64_t index = 0; index < r->chunk_count; ++index) {
-    if (atomic_load(&r->failed)) {
+  for (uint64_t index = 0; index < state->chunk_count; ++index) {
+    if (atomic_load(&state->failed)) {
       return 1;
     }
-    uint64_t offset = index * r->chunk;
-    uint64_t payload =
-        r->total - offset < r->chunk ? r->total - offset : r->chunk;
+    uint64_t offset = index * state->chunk;
+    uint64_t payload = state->total - offset < state->chunk
+                           ? state->total - offset
+                           : state->chunk;
 
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
     memset(&ticket, 0, sizeof(ticket));
     for (;;) {
-      if (atomic_load(&r->failed)) {
+      if (atomic_load(&state->failed)) {
         return 1;
       }
       mpmc_shm_status status =
-          mpmc_shm_try_reserve(r->channel, &buffer, &capacity, &ticket);
+          mpmc_shm_try_reserve(state->channel, &buffer, &capacity, &ticket);
       if (status == MPMC_SHM_OK) {
         break;
       }
       if (status == MPMC_SHM_NO_BUFFER) {
         if (monotonic_ms() > deadline) {
-          set_error(r, "producer timed out at chunk %" PRIu64, index);
+          set_error(state, "producer timed out at chunk %" PRIu64, index);
           return 1;
         }
         sched_yield();
         continue;
       }
-      set_error(r, "reserve failed: %s", mpmc_shm_strerror(status));
+      set_error(state, "reserve failed: %s", mpmc_shm_strerror(status));
       return 1;
     }
     if (buffer == NULL || capacity < HEADER_BYTES + payload) {
-      (void)mpmc_shm_cancel(r->channel, &ticket);
-      set_error(r, "reserve returned a short slot");
+      (void)mpmc_shm_cancel(state->channel, &ticket);
+      set_error(state, "reserve returned a short slot");
       return 1;
     }
 
     uint8_t *slot = buffer;
-    if (!fill_payload(r, slot + HEADER_BYTES, offset, (size_t)payload)) {
-      (void)mpmc_shm_cancel(r->channel, &ticket);
-      set_error(r, "payload is not aligned to its object width");
+    if (!fill_payload(state, slot + HEADER_BYTES, offset, (size_t)payload)) {
+      (void)mpmc_shm_cancel(state->channel, &ticket);
+      set_error(state, "payload is not aligned to its object width");
       return 1;
     }
     hash = hash_update(hash, slot + HEADER_BYTES, (size_t)payload);
-    write_header(slot, r,
+    write_header(slot, state,
                  (header_fields){.offset = offset,
                                  .payload = payload,
                                  .index = (uint32_t)index,
-                                 .last = index + 1 == r->chunk_count,
+                                 .last = index + 1 == state->chunk_count,
                                  .checksum = hash});
     mpmc_shm_status status =
-        mpmc_shm_publish(r->channel, &ticket, HEADER_BYTES + payload);
+        mpmc_shm_publish(state->channel, &ticket, HEADER_BYTES + payload);
     if (status != MPMC_SHM_OK) {
-      set_error(r, "publish failed: %s", mpmc_shm_strerror(status));
+      set_error(state, "publish failed: %s", mpmc_shm_strerror(status));
       return 1;
     }
     deadline = monotonic_ms() + WAIT_MS;
@@ -596,24 +606,24 @@ static void usage(FILE *out) {
 }
 
 int main(int argc, char **argv) {
-  run r;
-  memset(&r, 0, sizeof(r));
+  state state;
+  memset(&state, 0, sizeof(state));
   if (!document_conformance()) {
     return 1;
   }
-  r.total = UINT64_C(64) << 20U;
-  r.chunk = UINT64_C(4) << 20U;
+  state.total = UINT64_C(64) << 20U;
+  state.chunk = UINT64_C(4) << 20U;
   uint64_t slots = 2;
-  r.kind = KIND_DOCUMENT;
+  state.kind = KIND_DOCUMENT;
 
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--bytes") == 0 && i + 1 < argc) {
-      if (!parse_size(argv[++i], &r.total)) {
+      if (!parse_size(argv[++i], &state.total)) {
         (void)fputs("invalid --bytes\n", stderr);
         return 2;
       }
     } else if (strcmp(argv[i], "--chunk") == 0 && i + 1 < argc) {
-      if (!parse_size(argv[++i], &r.chunk)) {
+      if (!parse_size(argv[++i], &state.chunk)) {
         (void)fputs("invalid --chunk\n", stderr);
         return 2;
       }
@@ -630,11 +640,11 @@ int main(int argc, char **argv) {
       }
     } else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) {
       if (strcmp(argv[++i], "array") == 0) {
-        r.kind = KIND_ARRAY;
+        state.kind = KIND_ARRAY;
       } else if (strcmp(argv[i], "records") == 0) {
-        r.kind = KIND_RECORDS;
+        state.kind = KIND_RECORDS;
       } else if (strcmp(argv[i], "document") == 0) {
-        r.kind = KIND_DOCUMENT;
+        state.kind = KIND_DOCUMENT;
       } else {
         (void)fputs("invalid --kind\n", stderr);
         return 2;
@@ -649,23 +659,24 @@ int main(int argc, char **argv) {
   }
 
   uint64_t width = 1;
-  if (r.kind == KIND_ARRAY) {
+  if (state.kind == KIND_ARRAY) {
     width = 8;
-  } else if (r.kind == KIND_RECORDS) {
+  } else if (state.kind == KIND_RECORDS) {
     width = 32;
   }
-  if ((width > 1 && (r.total % width != 0 || r.chunk % width != 0)) ||
-      r.chunk == 0 || r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
+  if ((width > 1 && (state.total % width != 0 || state.chunk % width != 0)) ||
+      state.chunk == 0 || state.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
       slots < 2 || slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {
     (void)fputs("invalid geometry or object width\n", stderr);
     return 2;
   }
-  r.chunk_count = r.total / r.chunk + (r.total % r.chunk != 0);
-  if (r.chunk_count == 0 || r.chunk_count > UINT32_MAX) {
+  state.chunk_count =
+      state.total / state.chunk + (state.total % state.chunk != 0);
+  if (state.chunk_count == 0 || state.chunk_count > UINT32_MAX) {
     (void)fputs("object needs too many chunks\n", stderr);
     return 2;
   }
-  uint64_t slot_size = r.chunk + HEADER_BYTES;
+  uint64_t slot_size = state.chunk + HEADER_BYTES;
   if (slot_size > MPMC_SHM_MAX_SLOT_SIZE ||
       slots > MPMC_SHM_MAX_BYTES / slot_size) {
     (void)fputs("channel geometry exceeds the mapping limit\n", stderr);
@@ -675,11 +686,11 @@ int main(int argc, char **argv) {
   struct timespec now;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
   (void)clock_gettime(CLOCK_REALTIME, &now);
-  r.stream_id = ((uint64_t)(uint32_t)getpid() << 32U) ^ (uint64_t)now.tv_sec ^
-                ((uint64_t)now.tv_nsec << 17U);
+  state.stream_id = ((uint64_t)(uint32_t)getpid() << 32U) ^
+                    (uint64_t)now.tv_sec ^ ((uint64_t)now.tv_nsec << 17U);
   char name[MPMC_SHM_NAME_MAX + 1];
   int name_written = snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64,
-                              (long)getpid(), r.stream_id);
+                              (long)getpid(), state.stream_id);
   if (name_written < 0 || (size_t)name_written >= sizeof(name)) {
     (void)fputs("06_large_object: channel name too long\n", stderr);
     return 1;
@@ -693,8 +704,8 @@ int main(int argc, char **argv) {
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
   (void)fprintf(stderr, "06_large_object: channel=%s\n", name);
   mpmc_shm_status status = MPMC_SHM_INVALID;
-  r.channel = mpmc_shm_connect(name, &config, &status);
-  if (r.channel == NULL) {
+  state.channel = mpmc_shm_connect(name, &config, &status);
+  if (state.channel == NULL) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "connect failed: %s\n", mpmc_shm_strerror(status));
     return 1;
@@ -702,28 +713,28 @@ int main(int argc, char **argv) {
 
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   pthread_t consumer;
-  if (pthread_create(&consumer, NULL, consumer_main, &r) != 0) {
+  if (pthread_create(&consumer, NULL, consumer_main, &state) != 0) {
     (void)fputs("could not create consumer thread\n", stderr);
-    mpmc_shm_close(r.channel);
+    mpmc_shm_close(state.channel);
     (void)mpmc_shm_remove(name, NULL);
     return 1;
   }
-  int failed = producer(&r);
+  int failed = producer(&state);
   pthread_join(consumer, NULL);
-  if (failed || atomic_load(&r.failed)) {
+  if (failed || atomic_load(&state.failed)) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "06_large_object failed: %s\n",
-                  r.error[0] != '\0' ? r.error : "producer failed");
-    mpmc_shm_close(r.channel);
+                  state.error[0] != '\0' ? state.error : "producer failed");
+    mpmc_shm_close(state.channel);
     (void)mpmc_shm_remove(name, NULL);
     return 1;
   }
 
   printf("06_large_object: kind=%s bytes=%" PRIu64 " chunks=%" PRIu64
          " chunk=%" PRIu64 " slots=%" PRIu64 " stream=%" PRIx64 "\n",
-         kind_name(r.kind), r.total, r.chunk_count, r.chunk, slots,
-         r.stream_id);
-  mpmc_shm_close(r.channel);
+         kind_name(state.kind), state.total, state.chunk_count, state.chunk,
+         slots, state.stream_id);
+  mpmc_shm_close(state.channel);
   status = mpmc_shm_remove(name, NULL);
   if (status != MPMC_SHM_OK && status != MPMC_SHM_NOT_FOUND) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS

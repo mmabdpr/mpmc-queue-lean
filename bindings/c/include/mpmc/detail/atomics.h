@@ -149,7 +149,10 @@ static inline int mpmc_cell_lock_free(void) { return 1; }
 #if defined(MPMC_SHM_ATOMICS)
 static inline int mpmc_cell_lock_free(void) {
 #if defined(MPMC_ATOMIC_BACKEND_X86_64_CMPXCHG16B)
-  unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+  unsigned int eax = 0;
+  unsigned int ebx = 0;
+  unsigned int ecx = 0;
+  unsigned int edx = 0;
   return __get_cpuid(1, &eax, &ebx, &ecx, &edx) != 0 &&
          (ecx & bit_CMPXCHG16B) != 0;
 #elif defined(MPMC_ATOMIC_BACKEND_ARM64_LSE)
@@ -167,7 +170,10 @@ static inline int mpmc_cell_lock_free(void) {
   /* CPUID leaf 1, ECX bit 13 is CX16 (cmpxchg16b).  The compile-time atomic
    * predicate can fold to true for a target that has the instruction; this
    * runtime check rejects deployment on a CPU that lacks it. */
-  unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+  unsigned int eax = 0;
+  unsigned int ebx = 0;
+  unsigned int ecx = 0;
+  unsigned int edx = 0;
   if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) || (ecx & bit_CMPXCHG16B) == 0) {
     return 0;
   }
@@ -202,35 +208,37 @@ static inline int mpmc_cell_lock_free(void) {
 /* The source-level harnesses verify the C initializer/kernel algorithms, not
  * the platform atomic implementation.  The production hooks below remain the
  * shipped implementation; this branch is never compiled into a shipped target. */
-static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   (void)order;
-  return *p;
+  return *pointer;
 }
 
-static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
   (void)order;
-  return *p;
+  return *pointer;
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
-static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok,
-                                     int fail) {
-  (void)ok;
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
+                                     uint64_t expected_payload,
+                                     uint64_t desired_marker,
+                                     uint64_t desired_payload,
+                                     int success_order, int fail) {
+  (void)success_order;
   (void)fail;
-  if (c->marker == em && c->payload == ep) {
-    c->marker = dm;
-    c->payload = dp;
+  if (cell->marker == expected_marker && cell->payload == expected_payload) {
+    cell->marker = desired_marker;
+    cell->payload = desired_payload;
     return 1;
   }
   return 0;
 }
 
-static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   (void)order;
-  if (*p == expected) {
-    *p = desired;
+  if (*pointer == expected) {
+    *pointer = desired;
     return 1;
   }
   return 0;
@@ -244,36 +252,41 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 /* ------------------------------------------------------------------------- */
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   /* Both builtins take a const-qualified source pointer: GCC declares them
    * as `const volatile void *` arguments, and Clang's builtin prototype
    * accepts the same.  No cast is needed. */
-  return __atomic_load_n(p, order);
+  return __atomic_load_n(pointer, order);
 }
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
   mpmc_cell value;
-  __atomic_load(p, &value, order);
+  __atomic_load(pointer, &value, order);
   return value;
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok,
-                                     int fail) {
-  mpmc_cell expected = {em, ep};
-  mpmc_cell desired = {dm, dp};
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
+                                     uint64_t expected_payload,
+                                     uint64_t desired_marker,
+                                     uint64_t desired_payload,
+                                     int success_order, int fail) {
+  mpmc_cell expected = {expected_marker, expected_payload};
+  mpmc_cell desired = {desired_marker, desired_payload};
   // NOLINTNEXTLINE(modernize-use-bool-literals, readability-implicit-bool-conversion): C11 has no bool literal and _Bool cannot be named in shared C/C++ code
-  return __atomic_compare_exchange(c, &expected, &desired, 0, ok, fail) ? 1 : 0;
+  return __atomic_compare_exchange(cell, &expected, &desired, 0, success_order,
+                                   fail)
+             ? 1
+             : 0;
 }
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type, readability-non-const-parameter): C11 declaration; the atomic builtin requires a non-const address
-static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   // NOLINTNEXTLINE(modernize-use-bool-literals, readability-implicit-bool-conversion): C11 has no bool literal and _Bool cannot be named in shared C/C++ code
-  return __atomic_compare_exchange_n(p, &expected, desired, 0, order,
+  return __atomic_compare_exchange_n(pointer, &expected, desired, 0, order,
                                      __ATOMIC_RELAXED)
              ? 1
              : 0;
@@ -286,14 +299,14 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 /* Shared memory: x86-64                                                     */
 /* ------------------------------------------------------------------------- */
 
-static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   uint64_t value;
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("mfence" ::: "memory");
   }
   __asm__ __volatile__("movq %1, %0"
                        : "=r"(value)
-                       : "m"(*(const uint64_t *)p)
+                       : "m"(*(const uint64_t *)pointer)
                        : "memory");
   return value;
 }
@@ -304,43 +317,52 @@ static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
  * untouched.  The write is intentional and the mappings are writable, so this
  * backend takes a mutable pointer even though the hook semantically loads.
  */
-static inline mpmc_cell mpmc_load_cell(mpmc_cell *p, int order) {
-  uint64_t lo = 0, hi = 0, desired_lo = 0, desired_hi = 0;
+static inline mpmc_cell mpmc_load_cell(mpmc_cell *pointer, int order) {
+  uint64_t low = 0;
+  uint64_t high = 0;
+  uint64_t desired_lo = 0;
+  uint64_t desired_hi = 0;
   mpmc_cell value;
   __asm__ __volatile__("lock cmpxchg16b %0"
-                       : "+m"(*(volatile mpmc_cell *)p), "+a"(lo), "+d"(hi)
+                       : "+m"(*(volatile mpmc_cell *)pointer), "+a"(low),
+                         "+d"(high)
                        : "b"(desired_lo), "c"(desired_hi)
                        : "cc", "memory");
-  value.marker = lo;
-  value.payload = hi;
+  value.marker = low;
+  value.payload = high;
   (void)order;
   return value;
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
-static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok,
-                                     int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
+                                     uint64_t expected_payload,
+                                     uint64_t desired_marker,
+                                     uint64_t desired_payload,
+                                     int success_order, int fail) {
   unsigned char success;
-  uint64_t lo = em, hi = ep, desired_lo = dm, desired_hi = dp;
+  uint64_t low = expected_marker;
+  uint64_t high = expected_payload;
+  uint64_t desired_lo = desired_marker;
+  uint64_t desired_hi = desired_payload;
   __asm__ __volatile__("lock cmpxchg16b %1\n\t"
                        "sete %0"
-                       : "=q"(success), "+m"(*(volatile mpmc_cell *)c),
-                         "+a"(lo), "+d"(hi)
+                       : "=q"(success), "+m"(*(volatile mpmc_cell *)cell),
+                         "+a"(low), "+d"(high)
                        : "b"(desired_lo), "c"(desired_hi)
                        : "cc", "memory");
-  (void)ok;
+  (void)success_order;
   (void)fail;
   return success ? 1 : 0;
 }
 
-static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   unsigned char success;
   uint64_t previous = expected;
   __asm__ __volatile__("lock cmpxchgq %3, %1\n\t"
                        "sete %0"
-                       : "=q"(success), "+m"(*p), "+a"(previous)
+                       : "=q"(success), "+m"(*pointer), "+a"(previous)
                        : "r"(desired)
                        : "cc", "memory");
   (void)order;
@@ -354,12 +376,12 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 /* Shared memory: arm64 with LSE (CASPAL, acquire-release + DMB ISH)         */
 /* ------------------------------------------------------------------------- */
 
-static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   uint64_t value;
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
-  __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(p) : "memory");
+  __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(pointer) : "memory");
   return value;
 }
 
@@ -368,51 +390,57 @@ static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
  * a full `dmb ish` after the instruction.  The load uses the same RMW with a
  * zero expected/desired pair: a non-zero cell is never modified.
  */
-static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
   mpmc_cell value;
-  uint64_t lo, hi;
+  uint64_t low;
+  uint64_t high;
   __asm__ __volatile__("mov x0, xzr\n\t"
                        "mov x1, xzr\n\t"
                        "mov x2, xzr\n\t"
                        "mov x3, xzr\n\t"
                        "caspal x0, x1, x2, x3, [%[ptr]]\n\t"
-                       "mov %[lo], x0\n\t"
-                       "mov %[hi], x1\n\t"
+                       "mov %[low], x0\n\t"
+                       "mov %[high], x1\n\t"
                        "dmb ish\n\t"
-                       : [lo] "=&r"(lo), [hi] "=&r"(hi)
-                       : [ptr] "r"(p)
+                       : [low] "=&r"(low), [high] "=&r"(high)
+                       : [ptr] "r"(pointer)
                        : "x0", "x1", "x2", "x3", "cc", "memory");
-  value.marker = lo;
-  value.payload = hi;
+  value.marker = low;
+  value.payload = high;
   (void)order;
   return value;
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
-static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok,
-                                     int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
+                                     uint64_t expected_payload,
+                                     uint64_t desired_marker,
+                                     uint64_t desired_payload,
+                                     int success_order, int fail) {
   uint64_t success;
   __asm__ __volatile__(
-      "mov x0, %[em]\n\t"
-      "mov x1, %[ep]\n\t"
-      "mov x2, %[dm]\n\t"
-      "mov x3, %[dp]\n\t"
+      "mov x0, %[expected_marker]\n\t"
+      "mov x1, %[expected_payload]\n\t"
+      "mov x2, %[desired_marker]\n\t"
+      "mov x3, %[desired_payload]\n\t"
       "caspal x0, x1, x2, x3, [%[ptr]]\n\t"
-      "cmp x0, %[em]\n\t"
-      "ccmp x1, %[ep], #0, eq\n\t"
+      "cmp x0, %[expected_marker]\n\t"
+      "ccmp x1, %[expected_payload], #0, eq\n\t"
       "cset %w[success], eq\n\t"
       "dmb ish\n\t"
       : [success] "=r"(success)
-      : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep), [dm] "r"(dm), [dp] "r"(dp)
+      : [ptr] "r"(cell), [expected_marker] "r"(expected_marker),
+        [expected_payload] "r"(expected_payload),
+        [desired_marker] "r"(desired_marker),
+        [desired_payload] "r"(desired_payload)
       : "x0", "x1", "x2", "x3", "cc", "memory");
-  (void)ok;
+  (void)success_order;
   (void)fail;
   return success;
 }
 
 // NOLINTNEXTLINE(readability-non-const-parameter): the atomic builtin requires a non-const address
-static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   /* LSE has a single-instruction 64-bit compare-and-swap.  Using it instead
    * of an LDXR/STXR loop keeps the hint CAS out of the exclusive-reservation
@@ -420,7 +448,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
   uint64_t observed = expected;
   __asm__ __volatile__("casal %[observed], %[desired], [%[ptr]]"
                        : [observed] "+r"(observed)
-                       : [ptr] "r"(p), [desired] "r"(desired)
+                       : [ptr] "r"(pointer), [desired] "r"(desired)
                        : "cc", "memory");
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
@@ -435,12 +463,12 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 /* Shared memory: baseline arm64 (LDXP/STXP validated load and strong CAS)   */
 /* ------------------------------------------------------------------------- */
 
-static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
+static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   uint64_t value;
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
-  __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(p) : "memory");
+  __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(pointer) : "memory");
   return value;
 }
 
@@ -450,38 +478,41 @@ static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
  * observed pair back unchanged, which is also what validates a mismatch in
  * the CAS below.
  */
-static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
+static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
   mpmc_cell value;
-  uint64_t lo, hi;
+  uint64_t low;
+  uint64_t high;
   __asm__ __volatile__("1:\n\t"
                        "ldaxp x0, x1, [%[ptr]]\n\t"
                        "stlxp w2, x0, x1, [%[ptr]]\n\t"
                        "cbnz w2, 1b\n\t"
-                       "mov %[lo], x0\n\t"
-                       "mov %[hi], x1\n\t"
+                       "mov %[low], x0\n\t"
+                       "mov %[high], x1\n\t"
                        "dmb ish\n\t"
-                       : [lo] "=&r"(lo), [hi] "=&r"(hi)
-                       : [ptr] "r"(p)
+                       : [low] "=&r"(low), [high] "=&r"(high)
+                       : [ptr] "r"(pointer)
                        : "x0", "x1", "x2", "cc", "memory");
-  value.marker = lo;
-  value.payload = hi;
+  value.marker = low;
+  value.payload = high;
   (void)order;
   return value;
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
-static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
-                                     uint64_t dm, uint64_t dp, int ok,
-                                     int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
+                                     uint64_t expected_payload,
+                                     uint64_t desired_marker,
+                                     uint64_t desired_payload,
+                                     int success_order, int fail) {
   uint32_t success;
   __asm__ __volatile__(
       "1:\n\t"
       "ldaxp x0, x1, [%[ptr]]\n\t"
-      "cmp x0, %[em]\n\t"
-      "ccmp x1, %[ep], #0, eq\n\t"
+      "cmp x0, %[expected_marker]\n\t"
+      "ccmp x1, %[expected_payload], #0, eq\n\t"
       "b.ne 2f\n\t"
-      "mov x2, %[dm]\n\t"
-      "mov x3, %[dp]\n\t"
+      "mov x2, %[desired_marker]\n\t"
+      "mov x3, %[desired_payload]\n\t"
       "stlxp w4, x2, x3, [%[ptr]]\n\t"
       "cbnz w4, 1b\n\t"
       "mov %w[success], #1\n\t"
@@ -498,14 +529,17 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
       "3:\n\t"
       "dmb ish\n\t"
       : [success] "=&r"(success)
-      : [ptr] "r"(c), [em] "r"(em), [ep] "r"(ep), [dm] "r"(dm), [dp] "r"(dp)
+      : [ptr] "r"(cell), [expected_marker] "r"(expected_marker),
+        [expected_payload] "r"(expected_payload),
+        [desired_marker] "r"(desired_marker),
+        [desired_payload] "r"(desired_payload)
       : "x0", "x1", "x2", "x3", "x4", "cc", "memory");
-  (void)ok;
+  (void)success_order;
   (void)fail;
   return success;
 }
 
-static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
+static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   /* ARMv8.0 has no LSE CAS.  Use an acquire/release LL/SC loop; a failed
    * compare clears the reservation with CLREX.  The seq_cst barrier is after
@@ -526,7 +560,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
       "mov %w[success], #0\n\t"
       "3:\n\t"
       : [observed] "=&r"(observed), [success] "=&r"(success)
-      : [ptr] "r"(p), [expected] "r"(expected), [desired] "r"(desired)
+      : [ptr] "r"(pointer), [expected] "r"(expected), [desired] "r"(desired)
       : "x3", "cc", "memory");
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
