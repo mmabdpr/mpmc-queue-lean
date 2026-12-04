@@ -42,6 +42,17 @@ constexpr std::uint32_t kVersion = 1;
 constexpr std::uint16_t kKindArray = 1;
 constexpr std::uint16_t kKindRecords = 2;
 constexpr std::uint16_t kKindDocument = 3;
+
+auto kind_name(std::uint16_t kind) -> const char * {
+  if (kind == kKindArray) {
+    return "array";
+  }
+  if (kind == kKindRecords) {
+    return "records";
+  }
+  return "document";
+}
+
 constexpr std::uint16_t kFlagLast = 1;
 constexpr std::uint64_t kHashOffset = UINT64_C(0xcbf29ce484222325);
 constexpr std::uint64_t kHashPrime = UINT64_C(0x100000001b3);
@@ -491,10 +502,13 @@ auto parse_size(const char *text) -> std::uint64_t {
   std::uint64_t multiplier = 1;
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
-    multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30U
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20U
-                                                   : UINT64_C(1) << 10U);
+    if (*end == 'g' || *end == 'G') {
+      multiplier = UINT64_C(1) << 30U;
+    } else if (*end == 'm' || *end == 'M') {
+      multiplier = UINT64_C(1) << 20U;
+    } else {
+      multiplier = UINT64_C(1) << 10U;
+    }
     ++end;
   }
   if (*end == 'i' || *end == 'I') {
@@ -567,8 +581,12 @@ auto main(int argc, char **argv) -> int {
       }
     }
 
-    const std::uint64_t width =
-        state.kind == kKindArray ? 8 : (state.kind == kKindRecords ? 32 : 1);
+    std::uint64_t width = 1;
+    if (state.kind == kKindArray) {
+      width = 8;
+    } else if (state.kind == kKindRecords) {
+      width = 32;
+    }
     if ((width > 1 && (state.total % width != 0 || state.chunk % width != 0)) ||
         state.chunk == 0 || state.chunk > (UINT64_C(1) << 30U) - kHeaderBytes ||
         slots < 2 || slots > (UINT64_C(1) << 24U) ||
@@ -576,7 +594,7 @@ auto main(int argc, char **argv) -> int {
       throw std::runtime_error("invalid geometry or object width");
     }
     state.chunk_count =
-        state.total / state.chunk + (state.total % state.chunk != 0);
+        state.total / state.chunk + (state.total % state.chunk != 0 ? 1U : 0U);
     if (state.chunk_count == 0 || state.chunk_count > UINT32_MAX) {
       throw std::runtime_error("object needs too many chunks");
     }
@@ -624,11 +642,8 @@ auto main(int argc, char **argv) -> int {
 
     std::printf("06_large_object: kind=%s bytes=%" PRIu64 " chunks=%" PRIu64
                 " chunk=%" PRIu64 " slots=%" PRIu64 " stream=%" PRIx64 "\n",
-                state.kind == kKindArray
-                    ? "array"
-                    : (state.kind == kKindRecords ? "records" : "document"),
-                state.total, state.chunk_count, state.chunk, slots,
-                state.stream_id);
+                kind_name(state.kind), state.total, state.chunk_count,
+                state.chunk, slots, state.stream_id);
     const mpmc::shm::status removed = mpmc::shm::channel::remove(name.data());
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {

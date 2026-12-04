@@ -36,9 +36,13 @@ Checks:
   - "portability-*"
 
   # Selected readability checks; the rest of the family stays off.
+  - "readability-avoid-nested-conditional-operator"
   - "readability-braces-around-statements"
   - "readability-const-return-type"
   - "readability-container-size-empty"
+  - "readability-convert-member-functions-to-static"
+  - "readability-implicit-bool-conversion"
+  - "readability-make-member-function-const"
   - "readability-misleading-indentation"
   - "readability-non-const-parameter"
   - "readability-static-definition-in-anonymous-namespace"
@@ -50,6 +54,7 @@ Checks:
   - "readability-simplify-boolean-expr"
   - "readability-static-accessed-through-instance"
   - "readability-uppercase-literal-suffix"
+  - "readability-use-anyofallof"
 
   # The whole modernize family is enabled.  Shared C headers that must also
   # compile as C keep line-local NOLINT exceptions for the C++-only spellings

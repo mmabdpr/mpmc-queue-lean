@@ -111,8 +111,8 @@ struct ours {
 
 struct reference {
   explicit reference(std::size_t) : q(std::make_unique<Q>()) {}
-  auto push(u64 v) -> bool { return q->try_push(v); }
-  auto pop(u64 &v) -> bool { return q->try_pop(v); }
+  [[nodiscard]] auto push(u64 v) const -> bool { return q->try_push(v); }
+  [[nodiscard]] auto pop(u64 &v) const -> bool { return q->try_pop(v); }
   using Q = mpmc::mpmc_queue<u64, 4096, std::uint32_t>;
   std::unique_ptr<Q> q;
 };

@@ -204,9 +204,11 @@ public:
   }
 
 private:
-  auto connect_retry(const std::string &name, const mpmc::shm::config &config,
-                     std::unique_ptr<mpmc::shm::channel> &out, const char *what,
-                     std::string &error, std::uint64_t deadline) -> bool {
+  static auto connect_retry(const std::string &name,
+                            const mpmc::shm::config &config,
+                            std::unique_ptr<mpmc::shm::channel> &out,
+                            const char *what, std::string &error,
+                            std::uint64_t deadline) -> bool {
     for (;;) {
       try {
         out = std::make_unique<mpmc::shm::channel>(

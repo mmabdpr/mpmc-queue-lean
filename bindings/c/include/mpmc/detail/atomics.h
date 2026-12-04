@@ -124,9 +124,9 @@ static inline int mpmc_arm64_lse_available(void) {
   if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) != 0) {
     return 0;
   }
-  return value != 0;
+  return value != 0 ? 1 : 0;
 #else
-  return (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0;
+  return (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0 ? 1 : 0;
 #endif
 }
 #endif
@@ -183,12 +183,12 @@ static inline int mpmc_cell_lock_free(void) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_ATOMICS)
   /* An LSE target can fold __atomic_is_lock_free to true.  Reject a CPU
    * without HWCAP_ATOMICS before the queue's first caspal/casal executes. */
-  if (!mpmc_arm64_lse_available()) {
+  if (mpmc_arm64_lse_available() == 0) {
     return 0;
   }
 #endif
   mpmc_cell probe = {0, 0};
-  return __atomic_is_lock_free(sizeof(probe), &probe);
+  return __atomic_is_lock_free(sizeof(probe), &probe) ? 1 : 0;
 }
 #endif /* MPMC_SHM_ATOMICS */
 #endif /* MPMC_CBMC */
@@ -265,14 +265,14 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
                                      int fail) {
   mpmc_cell expected = {em, ep};
   mpmc_cell desired = {dm, dp};
-  // NOLINTNEXTLINE(modernize-use-bool-literals): C11 has no `false` literal
+  // NOLINTNEXTLINE(modernize-use-bool-literals, readability-implicit-bool-conversion): C11 has no bool literal and _Bool cannot be named in shared C/C++ code
   return __atomic_compare_exchange(c, &expected, &desired, 0, ok, fail) ? 1 : 0;
 }
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type, readability-non-const-parameter): C11 declaration; the atomic builtin requires a non-const address
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
                                     uint64_t desired, int order) {
-  // NOLINTNEXTLINE(modernize-use-bool-literals): C11 has no `false` literal
+  // NOLINTNEXTLINE(modernize-use-bool-literals, readability-implicit-bool-conversion): C11 has no bool literal and _Bool cannot be named in shared C/C++ code
   return __atomic_compare_exchange_n(p, &expected, desired, 0, order,
                                      __ATOMIC_RELAXED)
              ? 1

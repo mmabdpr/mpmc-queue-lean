@@ -555,10 +555,13 @@ static int parse_size(const char *text, uint64_t *out) {
   uint64_t multiplier = 1;
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
-    multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30U
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20U
-                                                   : UINT64_C(1) << 10U);
+    if (*end == 'g' || *end == 'G') {
+      multiplier = UINT64_C(1) << 30U;
+    } else if (*end == 'm' || *end == 'M') {
+      multiplier = UINT64_C(1) << 20U;
+    } else {
+      multiplier = UINT64_C(1) << 10U;
+    }
     ++end;
   }
   if (*end == 'i' || *end == 'I') {
@@ -645,8 +648,12 @@ int main(int argc, char **argv) {
     }
   }
 
-  const uint64_t width =
-      r.kind == KIND_ARRAY ? 8U : (r.kind == KIND_RECORDS ? 32U : 1U);
+  uint64_t width = 1;
+  if (r.kind == KIND_ARRAY) {
+    width = 8;
+  } else if (r.kind == KIND_RECORDS) {
+    width = 32;
+  }
   if ((width > 1 && (r.total % width != 0 || r.chunk % width != 0)) ||
       r.chunk == 0 || r.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
       slots < 2 || slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {

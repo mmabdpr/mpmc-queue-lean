@@ -207,7 +207,7 @@ inline auto make_geometry(std::uint64_t total_bytes, std::uint64_t chunk_bytes,
     return false;
   }
   const std::uint64_t count =
-      total_bytes / chunk_bytes + (total_bytes % chunk_bytes != 0);
+      total_bytes / chunk_bytes + (total_bytes % chunk_bytes != 0 ? 1U : 0U);
   if (count == 0 || count > kMaxChunkCount) {
     error = "object needs too many chunks";
     return false;

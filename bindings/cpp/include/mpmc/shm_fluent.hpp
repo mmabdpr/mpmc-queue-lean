@@ -371,9 +371,13 @@ inline auto compare_bytes(const std::byte *left, std::size_t left_size,
 }
 
 inline auto order_from_int(int value) noexcept -> std::strong_ordering {
-  return value < 0 ? std::strong_ordering::less
-                   : (value > 0 ? std::strong_ordering::greater
-                                : std::strong_ordering::equal);
+  if (value < 0) {
+    return std::strong_ordering::less;
+  }
+  if (value > 0) {
+    return std::strong_ordering::greater;
+  }
+  return std::strong_ordering::equal;
 }
 
 inline auto map_receive_status(status code) noexcept -> drain_status {
@@ -1102,15 +1106,12 @@ struct plan {
     if (max_length.has_value() && prefix.size() > *max_length) {
       return false;
     }
-    for (const auto &needle : needles) {
-      if (needle.size() > slot_size) {
-        return false;
-      }
-      if (max_length.has_value() && needle.size() > *max_length) {
-        return false;
-      }
-    }
-    return true;
+    const bool all_fit =
+        std::ranges::all_of(needles, [&](const std::vector<std::byte> &needle) {
+          return needle.size() <= slot_size &&
+                 (!max_length.has_value() || needle.size() <= *max_length);
+        });
+    return all_fit;
   }
 
   auto passes_filters(const std::byte *data,
@@ -1129,12 +1130,10 @@ struct plan {
         !starts_with_bytes(data, size, prefix.data(), prefix.size())) {
       return false;
     }
-    for (const auto &needle : needles) {
-      if (!contains_bytes(data, size, needle.data(), needle.size())) {
-        return false;
-      }
-    }
-    return true;
+    return std::ranges::all_of(
+        needles, [&](const std::vector<std::byte> &needle) {
+          return contains_bytes(data, size, needle.data(), needle.size());
+        });
   }
 
   [[nodiscard]] auto stop_requested() const -> bool {
@@ -1181,7 +1180,7 @@ struct plan {
   }
 
   auto release_message(mpmc_shm_message &raw,
-                       drain_result &result) noexcept -> bool {
+                       drain_result &result) const noexcept -> bool {
     if (raw.owner == nullptr) {
       return true;
     }
@@ -1214,7 +1213,7 @@ struct plan {
    * rejected it without doing so); it is counted, never retried as a release.
    */
   auto requeue_message(mpmc_shm_message &raw,
-                       drain_result &result) noexcept -> bool {
+                       drain_result &result) const noexcept -> bool {
     if (raw.owner == nullptr) {
       result.requeue_status = status::invalid;
       return false;

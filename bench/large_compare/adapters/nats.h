@@ -646,7 +646,7 @@ private:
     bool tls_required = false;
   };
 
-  [[nodiscard]] auto deadline_ns() const -> std::uint64_t {
+  [[nodiscard]] static auto deadline_ns() -> std::uint64_t {
     return 120000 * UINT64_C(1000000);
   }
 

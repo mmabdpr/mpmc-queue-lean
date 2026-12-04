@@ -327,11 +327,11 @@ public:
     return true;
   }
 
-  auto send(const std::string &bytes) -> bool {
+  [[nodiscard]] auto send(const std::string &bytes) const -> bool {
     return send_bytes(bytes.data(), bytes.size());
   }
 
-  auto send_bytes(const char *data, std::size_t length) -> bool {
+  auto send_bytes(const char *data, std::size_t length) const -> bool {
     std::size_t done = 0;
     while (done < length) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
@@ -533,7 +533,7 @@ private:
   /* Waits until the socket is readable.  Before a frame starts this is a
    * bounded idle wait; once a frame has started, reaching the frame deadline
    * is a fatal frame error instead of another retry. */
-  auto wait_readable() -> io_status {
+  [[nodiscard]] auto wait_readable() const -> io_status {
     for (;;) {
       int timeout_ms = kIdleTimeoutMs;
       const bool framed = frame_deadline_ns_ != 0;

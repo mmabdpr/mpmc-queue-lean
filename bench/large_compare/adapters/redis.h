@@ -504,9 +504,10 @@ private:
     return true;
   }
 
-  auto command_integer(fd_guard &fd, socket_reader &reader,
-                       const std::string &command, std::uint64_t deadline_ns,
-                       std::string &error) -> bool {
+  static auto command_integer(fd_guard &fd, socket_reader &reader,
+                              const std::string &command,
+                              std::uint64_t deadline_ns,
+                              std::string &error) -> bool {
     if (!write_all({fd.get(), command.data(), command.size(), deadline_ns},
                    error)) {
       return false;

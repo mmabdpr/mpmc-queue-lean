@@ -115,7 +115,7 @@ static inline void mpmc_destroy(mpmc_queue *q) { mpmc_free(q); }
 /* Publishes one value; false when full or unusable. */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
-  if (!mpmc_valid(q)) {
+  if (mpmc_valid(q) == 0) {
     return false;
   }
   uint64_t sequence = 0;
@@ -127,7 +127,7 @@ static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
-  if (!mpmc_valid(q) || value == NULL) {
+  if (mpmc_valid(q) == 0 || value == NULL) {
     return false;
   }
   uint64_t out = 0;

@@ -187,8 +187,10 @@ static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *q) {
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline int mpmc_valid(const mpmc_queue *q) {
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
-  return q != NULL && q->magic == MPMC_MAGIC && q->version == MPMC_VERSION &&
-         q->abi_tag == MPMC_ABI_TAG;
+  return (q != NULL && q->magic == MPMC_MAGIC && q->version == MPMC_VERSION &&
+          q->abi_tag == MPMC_ABI_TAG)
+             ? 1
+             : 0;
 }
 
 /*
@@ -242,7 +244,7 @@ static inline int mpmc_init_in_place(mpmc_queue *q, uint64_t capacity,
   if (limit == 0 || limit > max_limit) {
     return 0;
   }
-  if (!mpmc_cell_lock_free()) {
+  if (mpmc_cell_lock_free() == 0) {
     return 0;
   }
 
@@ -302,7 +304,7 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
     // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
-  if (!mpmc_cell_lock_free()) {
+  if (mpmc_cell_lock_free() == 0) {
     // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
@@ -320,7 +322,7 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
 
   // NOLINTNEXTLINE(modernize-use-auto, google-readability-casting): C11 has neither
   mpmc_queue *q = (mpmc_queue *)memory;
-  if (!mpmc_init_in_place(q, capacity, limit)) {
+  if (mpmc_init_in_place(q, capacity, limit) == 0) {
     MPMC_FREE(memory);
     // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
@@ -346,7 +348,7 @@ static inline void mpmc_free(mpmc_queue *q) {
  */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline uint64_t mpmc_size_approx_internal(const mpmc_queue *q) {
-  if (!mpmc_valid(q)) {
+  if (mpmc_valid(q) == 0) {
     return 0;
   }
   const uint64_t write = mpmc_load_u64(&q->write_index, __ATOMIC_RELAXED);

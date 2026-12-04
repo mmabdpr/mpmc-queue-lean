@@ -1065,8 +1065,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
     "examples/c/06_large_object.c": (
         (76, 7, 'no header providing "clock_gettime" is directly included'),
         (76, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
-        (670, 23, 'no header providing "CLOCK_REALTIME" is directly included'),
-        (697, 3, 'no header providing "pthread_t" is directly included'),
+        (677, 23, 'no header providing "CLOCK_REALTIME" is directly included'),
+        (704, 3, 'no header providing "pthread_t" is directly included'),
     ),
     "examples/cpp/03_ping_pong.cpp": (
         (44, 1, "included header types.h is not used directly"),

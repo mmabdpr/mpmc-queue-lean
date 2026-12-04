@@ -384,10 +384,13 @@ inline auto parse_size_arg(const char *text, bool &ok) -> std::uint64_t {
   std::uint64_t multiplier = 1;
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
-    multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30U
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20U
-                                                   : UINT64_C(1) << 10U);
+    if (*end == 'g' || *end == 'G') {
+      multiplier = UINT64_C(1) << 30U;
+    } else if (*end == 'm' || *end == 'M') {
+      multiplier = UINT64_C(1) << 20U;
+    } else {
+      multiplier = UINT64_C(1) << 10U;
+    }
     ++end;
   }
   if (*end == 'i' || *end == 'I') {

@@ -47,6 +47,16 @@ constexpr std::uint32_t kVersion = 1;
 constexpr std::uint16_t kKindArray = 1;
 constexpr std::uint16_t kKindRecords = 2;
 constexpr std::uint16_t kKindDocument = 3;
+
+auto kind_name(std::uint16_t kind) -> const char * {
+  if (kind == kKindArray) {
+    return "array";
+  }
+  if (kind == kKindRecords) {
+    return "records";
+  }
+  return "document";
+}
 constexpr std::uint16_t kFlagLast = 1;
 constexpr std::uint64_t kHashOffset = UINT64_C(0xcbf29ce484222325);
 constexpr std::uint64_t kHashPrime = UINT64_C(0x100000001b3);
@@ -572,7 +582,8 @@ auto run_once(const options &opts, std::uint64_t sequence) -> result {
   if (quotient > UINT32_MAX) {
     throw std::runtime_error("object needs too many chunks");
   }
-  const std::uint64_t chunk_count = quotient + (opts.bytes % opts.chunk != 0);
+  const std::uint64_t chunk_count =
+      quotient + (opts.bytes % opts.chunk != 0 ? 1U : 0U);
   if (chunk_count == 0 || chunk_count > UINT32_MAX) {
     throw std::runtime_error("object needs too many chunks");
   }
@@ -679,10 +690,13 @@ auto parse_size(const char *text) -> std::uint64_t {
   std::uint64_t multiplier = 1;
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
-    multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30U
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20U
-                                                   : UINT64_C(1) << 10U);
+    if (*end == 'g' || *end == 'G') {
+      multiplier = UINT64_C(1) << 30U;
+    } else if (*end == 'm' || *end == 'M') {
+      multiplier = UINT64_C(1) << 20U;
+    } else {
+      multiplier = UINT64_C(1) << 10U;
+    }
     ++end;
   }
   if (*end == 'i' || *end == 'I') {
@@ -788,8 +802,12 @@ auto main(int argc, char **argv) -> int try {
         opts.verify != "none") {
       throw std::runtime_error("invalid --verify");
     }
-    const std::uint64_t width =
-        opts.kind == kKindArray ? 8 : (opts.kind == kKindRecords ? 32 : 1);
+    std::uint64_t width = 1;
+    if (opts.kind == kKindArray) {
+      width = 8;
+    } else if (opts.kind == kKindRecords) {
+      width = 32;
+    }
     if ((width > 1 && (opts.bytes % width != 0 || opts.chunk % width != 0)) ||
         opts.chunk == 0 || opts.chunk > (UINT64_C(1) << 30U) - kHeaderBytes ||
         opts.slots < 2 || opts.slots > (UINT64_C(1) << 24U) ||
@@ -803,7 +821,8 @@ auto main(int argc, char **argv) -> int try {
     if (quotient > UINT32_MAX) {
       throw std::runtime_error("object needs too many chunks");
     }
-    const std::uint64_t chunk_count = quotient + (opts.bytes % opts.chunk != 0);
+    const std::uint64_t chunk_count =
+        quotient + (opts.bytes % opts.chunk != 0 ? 1U : 0U);
     if (chunk_count == 0 || chunk_count > UINT32_MAX) {
       throw std::runtime_error("object needs too many chunks");
     }
@@ -854,12 +873,9 @@ auto main(int argc, char **argv) -> int try {
                 "min=%.3f max=%.3f chunks=%" PRIu64 " peak_rss=%" PRIu64
                 " p50=%s p95=%s p99=%s ns\n",
                 opts.bytes, opts.chunk, opts.slots, opts.api.c_str(),
-                opts.verify.c_str(),
-                opts.kind == kKindArray
-                    ? "array"
-                    : (opts.kind == kKindRecords ? "records" : "document"),
-                median, sorted.front(), sorted.back(), chunk_count, peak,
-                p50.data(), p95.data(), p99.data());
+                opts.verify.c_str(), kind_name(opts.kind), median,
+                sorted.front(), sorted.back(), chunk_count, peak, p50.data(),
+                p95.data(), p99.data());
 
     if (!opts.json.empty()) {
       std::ofstream out(opts.json);
@@ -872,11 +888,7 @@ auto main(int argc, char **argv) -> int try {
           << "  \"slots\": " << opts.slots << ",\n"
           << R"(  "api": ")" << opts.api << "\",\n"
           << R"(  "verify": ")" << opts.verify << "\",\n"
-          << R"(  "kind": ")"
-          << (opts.kind == kKindArray
-                  ? "array"
-                  : (opts.kind == kKindRecords ? "records" : "document"))
-          << "\",\n"
+          << R"(  "kind": ")" << kind_name(opts.kind) << "\",\n"
           << "  \"reps\": " << opts.reps << ",\n"
           << "  \"warmup\": " << opts.warmup << ",\n"
           << "  \"chunks\": " << chunk_count << ",\n"

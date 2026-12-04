@@ -323,11 +323,11 @@ public:
     }
   }
 
-  auto send(const std::string &bytes) -> bool {
+  [[nodiscard]] auto send(const std::string &bytes) const -> bool {
     return send_bytes(bytes.data(), bytes.size());
   }
 
-  auto send_bytes(const char *data, std::size_t length) -> bool {
+  auto send_bytes(const char *data, std::size_t length) const -> bool {
     std::size_t done = 0;
     while (done < length) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t

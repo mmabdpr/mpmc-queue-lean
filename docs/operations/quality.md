@@ -104,13 +104,16 @@ The clang-tidy root profile enables `clang-diagnostic`, every check in the
 `performance`, and `portability` families, and `hicpp-signed-bitwise` (the LLVM
 18 name of the signed-bitwise check). It also enables a selected `readability`
 subset:
-`readability-braces-around-statements`,
-`readability-const-return-type`, `readability-container-size-empty`,
+`readability-avoid-nested-conditional-operator`,
+`readability-braces-around-statements`, `readability-const-return-type`,
+`readability-container-size-empty`,
+`readability-convert-member-functions-to-static`,
+`readability-implicit-bool-conversion`, `readability-make-member-function-const`,
 `readability-misleading-indentation`, `readability-non-const-parameter`,
 `readability-static-definition-in-anonymous-namespace`, the full
 `readability-redundant-*` family, `readability-simplify-boolean-expr`,
-`readability-static-accessed-through-instance`, and
-`readability-uppercase-literal-suffix`. `WarningsAsErrors` is `*`, and the
+`readability-static-accessed-through-instance`,
+`readability-uppercase-literal-suffix`, and `readability-use-anyofallof`. `WarningsAsErrors` is `*`, and the
 header filter covers first-party headers. POSIX and Darwin feature-test macros
 (`_GNU_SOURCE`, `_DEFAULT_SOURCE`, `_DARWIN_C_SOURCE`, `_POSIX_C_SOURCE`) are
 allowed by name in `bugprone-reserved-identifier`, `cert-dcl37-c`, and
@@ -276,6 +279,20 @@ and the arm64 LSE path) and `control_store` in
 must be non-const, so adding `const` does not compile. Each site carries a
 line-local `readability-non-const-parameter` NOLINT naming the builtin
 requirement; the rest of the check remains active.
+
+`readability-implicit-bool-conversion` is enabled. Its findings were fixed
+with explicit comparisons (`== 0` for integer status helpers) and `? 1 : 0`
+returns in the shared C headers. The one remaining site is the constant weak
+argument of `__atomic_compare_exchange`/`__atomic_compare_exchange_n` in
+`detail/atomics.h`: C11 has no `bool` literal and `_Bool` cannot be named in
+both C11 and C++, so the line carries a check-specific NOLINT naming both
+constraints. `readability-make-member-function-const` is enabled; the seven
+methods it reported are now `const`.
+`readability-convert-member-functions-to-static` is enabled; the three adapter
+helpers that used no object state are now `static`. `readability-avoid-nested-conditional-operator` is enabled; the
+nested unit and kind ternaries became `if`/`else` chains or a `kind_name`
+helper without changing their values. `readability-use-anyofallof` is enabled;
+the two needle loops now use `std::ranges::all_of` with the same predicates.
 
 The whole `modernize-*` family is enabled. The previous named removals
 (`use-trailing-return-type`, `use-nodiscard`, `avoid-c-arrays`,
