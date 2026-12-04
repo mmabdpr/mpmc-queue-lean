@@ -3,6 +3,9 @@
 [default.extend-identifiers]
 # LLVM clang-analyzer-optin.* check namespace; "optin" is not "option".
 optin = "optin"
+# Ruff's CPY001 copyright-notice rule is named by its exact rule code in the
+# embedded-Python fragment ignore list and its documentation.
+CPY001 = "CPY001"
 # Hypothesis names, benchmark labels, and test vectors used by the existing
 # sources.
 hge = "hge"

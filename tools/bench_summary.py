@@ -9,10 +9,12 @@ The final gate still requires the preregistered 30-pair bootstrap/Holm
 analysis; a point-estimate verdict here is clearly labelled provisional.
 
 The runner records each requested artifact in ``expected-artifacts.txt``
-before launching the corresponding cell.  Malformed records, empty summary
-objects, rows that report failed runs, whitespace-only JSONL, missing declared
-artifacts, and declared artifacts without a validated row are evidence
-problems; the summary is still written before the tool exits nonzero.
+before launching the corresponding cell.  A missing or empty manifest,
+malformed records, empty summary objects, rows without an explicit
+``failed_runs`` count, rows that report failed runs, non-positive published
+measurements, whitespace-only JSONL, missing declared artifacts, and declared
+artifacts without a validated row are evidence problems; the summary is still
+written before the tool exits nonzero.
 """
 
 import csv
@@ -45,7 +47,7 @@ def _validated_header(
     producers = data.get("producers")
     consumers = data.get("consumers")
     payload = data.get("payload_bytes", 0)
-    failed = summary.get("failed_runs", 0) if isinstance(summary, dict) else 0
+    failed = summary.get("failed_runs") if isinstance(summary, dict) else None
     checks = (
         (not isinstance(mode, str) or not mode, "missing mode"),
         (
@@ -64,7 +66,7 @@ def _validated_header(
         ),
         (
             not isinstance(failed, int) or isinstance(failed, bool) or failed < 0,
-            "invalid failed_runs count",
+            "missing or invalid failed_runs count",
         ),
     )
     for invalid, problem in checks:
@@ -147,7 +149,7 @@ def _summary_metric(summary: dict[str, Any], mode: str) -> float | None:
         not isinstance(value, (int, float))
         or isinstance(value, bool)
         or not math.isfinite(value)
-        or value < 0
+        or value <= 0
     ):
         return None
     return float(value)
@@ -223,7 +225,7 @@ def expected_artifacts(results: Path) -> tuple[list[str], list[str]]:
     """Read the runner's declared artifact names and validate their shape."""
     path = results / EXPECTED_ARTIFACTS
     if not path.exists():
-        return [], []
+        return [], [f"{EXPECTED_ARTIFACTS}: missing artifact manifest"]
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as error:
@@ -238,6 +240,8 @@ def expected_artifacts(results: Path) -> tuple[list[str], list[str]]:
             problems.append(f"{EXPECTED_ARTIFACTS}: invalid artifact name {name!r}")
             continue
         names.append(name)
+    if not names:
+        problems.append(f"{EXPECTED_ARTIFACTS}: artifact manifest declares no files")
     return names, problems
 
 

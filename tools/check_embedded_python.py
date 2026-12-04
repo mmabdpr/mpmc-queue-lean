@@ -8,9 +8,12 @@ a shell heredoc or a workflow ``python3 -c`` argument would otherwise reach the
 quality gate unnoticed.  This tool extracts every ``PY`` heredoc and every
 single-line ``python3 -c`` argument from the tracked shell inputs and from the
 ``run:`` blocks of the tracked GitHub workflows, parses each body with the
-CPython 3.11 grammar, and runs the pinned Ruff ``E``/``F``/``W``/``B``/``UP``/
-``S`` checks over it.  It never executes a snippet, never requires its runtime
-arguments, and never writes to the repository.
+CPython 3.11 grammar, and lints it with the repository's own Ruff configuration
+(``select = ["ALL"]``, Python 3.11, line length 88).  Only rules that describe a
+standalone module rather than a host-owned fragment are ignored, by exact rule
+code; every other rule applies as it does to a tracked ``.py`` file.  It never
+executes a snippet, never requires its runtime arguments, and never writes to
+the repository.
 
 Workflow diagnostics name the file, job, step, and line.  A snippet that cannot
 satisfy a rule because of its embedding form carries a reviewed, per-snippet
@@ -31,7 +34,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURE_VERSION = (3, 11)
-RUFF_LINE_LENGTH = 100
+# Rules that describe a standalone module file, not a fragment embedded in a
+# shell heredoc or workflow argument.  The host file carries the SPDX header,
+# the fragment is not a package, its public documentation belongs to the
+# enclosing command, its argv-derived values are not typed API, and it raises
+# SystemExit protocol diagnostics rather than library exceptions.  The parent
+# shell also owns file handles and glob expansion, so pathlib/context-manager
+# rewrites would change the host command rather than the fragment's meaning.
+# Every other repository Ruff rule applies unchanged.
+FRAGMENT_IGNORES = frozenset(
+    {
+        "ANN001",
+        "ANN201",
+        "CPY001",
+        "D100",
+        "D103",
+        "EM101",
+        "I001",
+        "INP001",
+        "PTH123",
+        "PTH207",
+        "Q001",
+        "SIM115",
+        "TRY003",
+    }
+)
 PY_DELIMITER = "PY"
 SHELL_SUFFIXES = (".sh", ".bash")
 SHELL_DIRECTIVE = "# shellcheck shell="
@@ -560,23 +587,20 @@ def _exemption_for(snippet: Snippet) -> RuffExemption | None:
 
 def _ruff_command(ruff: str, exemption: RuffExemption | None) -> list[str]:
     """Build the non-mutating Ruff command for one snippet."""
+    ignored = set(FRAGMENT_IGNORES)
+    if exemption is not None:
+        ignored.update(exemption.rules)
     command = [
         ruff,
         "check",
-        "--isolated",
         "--no-cache",
-        "--select",
-        "E,F,W,B,UP,S",
-        "--target-version",
-        "py311",
-        f"--line-length={RUFF_LINE_LENGTH}",
         "--output-format",
         "concise",
         "--stdin-filename",
         "embedded_snippet.py",
     ]
-    if exemption is not None:
-        command.extend(["--ignore", ",".join(sorted(exemption.rules))])
+    if ignored:
+        command.extend(["--ignore", ",".join(sorted(ignored))])
     command.append("-")
     return command
 

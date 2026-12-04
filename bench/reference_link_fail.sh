@@ -59,10 +59,43 @@ if ! "${cxx}" -std=c++17 "${include_flags[@]}" -c \
   exit 1
 fi
 
-# The executable link must fail: the declared members have no definitions.
-if "${cxx}" "${tmp}/reference_user.o" -o "${tmp}/reference_user"; then
-  echo "FAIL: stub-backed executable linked; the reference is not un-linkable" >&2
+# Control link: a translation unit that includes the same header but never
+# names a reference member must link.  This proves a later linker failure is
+# caused by the unresolved queue members, not by a missing runtime or a bad
+# compiler invocation.
+cat >"${tmp}/control.cpp" <<'EOF'
+#define MPMC_REFERENCE_ANALYSIS_ONLY 1
+#include <mpmc/mpmc_queue.hpp>
+
+int main() { return 0; }
+EOF
+if ! "${cxx}" -std=c++17 "${include_flags[@]}" \
+  "${tmp}/control.cpp" -o "${tmp}/control"; then
+  echo "FAIL: control program using the reference header did not link" >&2
   exit 1
 fi
 
-echo "reference_link_fail: analysis compile succeeded and link was rejected"
+# The executable link must fail with unresolved declarations of both queue
+# operations.  Any other linker failure is not evidence for the stub.
+if "${cxx}" "${tmp}/reference_user.o" -o "${tmp}/reference_user" \
+  >"${tmp}/link.stdout" 2>"${tmp}/link.stderr"; then
+  echo "FAIL: stub-backed executable linked; the reference is not un-linkable" >&2
+  exit 1
+fi
+if ! grep -Eq 'Undefined symbols|undefined reference' "${tmp}/link.stderr" &&
+  ! grep -Eq 'Undefined symbols|undefined reference' "${tmp}/link.stdout"; then
+  echo "FAIL: link failed without unresolved-symbol diagnostics" >&2
+  cat "${tmp}/link.stderr" >&2
+  exit 1
+fi
+for symbol in try_push try_pop; do
+  if ! grep -Fq "$symbol" "${tmp}/link.stderr" &&
+    ! grep -Fq "$symbol" "${tmp}/link.stdout"; then
+    echo "FAIL: link diagnostics do not name the unresolved $symbol symbol" >&2
+    cat "${tmp}/link.stderr" >&2
+    exit 1
+  fi
+done
+
+echo "reference_link_fail: analysis compile and control link succeeded; link" \
+  "failed on both unresolved queue symbols"

@@ -33,7 +33,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -835,6 +835,142 @@ def covered_source_paths(bazel: str) -> set[str]:
     return covered
 
 
+def parse_execution_log(text: str) -> list[dict[str, Any]]:
+    """Parse Bazel's concatenated JSON execution-log objects."""
+    objects: list[dict[str, Any]] = []
+    decoder = json.JSONDecoder()
+    index = 0
+    while index < len(text):
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            break
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except json.JSONDecodeError as error:
+            msg = f"malformed Bazel execution log: {error}"
+            raise AlertQueryError(msg) from error
+        if not isinstance(value, dict):
+            msg = "Bazel execution log contains a non-object entry"
+            raise AlertQueryError(msg)
+        objects.append(value)
+    if not objects:
+        msg = "Bazel execution log is empty"
+        raise AlertQueryError(msg)
+    return objects
+
+
+def _first_party_paths(
+    paths: set[str],
+    execution_root: Path | None = None,
+    repo_root: Path = ROOT,
+) -> set[str]:
+    """Return repository-relative first-party paths from one path set.
+
+    Bazel compiles ``hdrs`` through ``bazel-out/.../_virtual_includes``
+    symlinks.  The compiler depfile records those symlink paths, so resolve
+    them back to the workspace source they are evidence for.  Only a symlink
+    that stays inside ``repo_root`` is accepted; a generated or external file
+    never becomes first-party coverage.
+    """
+    first_party: set[str] = set()
+    for path in paths:
+        if path.startswith(("external/", "/")):
+            continue
+        if path.startswith("bazel-out/"):
+            if execution_root is None:
+                continue
+            try:
+                resolved = (execution_root / path).resolve()
+                relative = resolved.relative_to(repo_root.resolve())
+            except (OSError, ValueError):
+                continue
+            if relative.parts:
+                first_party.add(relative.as_posix())
+            continue
+        if "/" in path and not Path(path).name.startswith("._"):
+            first_party.add(path)
+    return first_party
+
+
+def _depfile_paths(text: str) -> set[str]:
+    """Return the dependency paths from one makefile-style depfile."""
+    flattened = text.replace("\\\n", " ")
+    _, _, dependencies = flattened.partition(":")
+    return {word for word in dependencies.split() if word}
+
+
+def execution_log_coverage(
+    execution_log: Path,
+    execution_root: Path,
+    tracked: list[str],
+    repo_root: Path = ROOT,
+) -> tuple[set[str], list[str]]:
+    """Return actual compiled sources and actively included headers.
+
+    The log is produced by the same Bazel invocation CodeQL traced, so a
+    ``CppCompile`` entry is an action the extractor saw.  A cached action did
+    not run and cannot be evidence.  The compiler's depfile, not the declared
+    Bazel inputs, proves which first-party headers were actually included.
+    Bazel virtual-include symlinks in a depfile are resolved to the workspace
+    source they point at.
+    """
+    try:
+        text = execution_log.read_text(encoding="utf-8")
+    except OSError as error:
+        msg = f"cannot read Bazel execution log {execution_log}: {error}"
+        raise AlertQueryError(msg) from error
+    objects = parse_execution_log(text)
+    source_suffixes = {".c", ".cc", ".cpp", ".cxx"}
+    covered: set[str] = set()
+    problems: list[str] = []
+    actions = 0
+    for entry in objects:
+        if entry.get("mnemonic") != "CppCompile":
+            continue
+        actions += 1
+        label = entry.get("targetLabel", "<unknown>")
+        if entry.get("cacheHit"):
+            problems.append(f"compile action was served from cache: {label}")
+        if entry.get("exitCode") != 0:
+            problems.append(
+                f"compile action failed with {entry.get('exitCode')}: {label}"
+            )
+        inputs = {
+            item["path"]
+            for item in entry.get("inputs", [])
+            if isinstance(item, dict) and isinstance(item.get("path"), str)
+        }
+        covered.update(
+            path
+            for path in _first_party_paths(inputs)
+            if Path(path).suffix.lower() in source_suffixes
+        )
+        depfiles = [
+            output
+            for output in entry.get("listedOutputs", [])
+            if isinstance(output, str) and output.endswith(".d")
+        ]
+        if not depfiles:
+            problems.append(f"compile action has no depfile: {label}")
+            continue
+        for depfile in depfiles:
+            path = execution_root / depfile
+            try:
+                dependencies = _depfile_paths(path.read_text(encoding="utf-8"))
+            except OSError as error:
+                problems.append(f"cannot read depfile {depfile}: {error}")
+                continue
+            covered.update(
+                path
+                for path in _first_party_paths(dependencies, execution_root, repo_root)
+                if path in set(tracked)
+            )
+    if actions == 0:
+        problems.append("execution log contains no CppCompile action")
+    return covered, problems
+
+
 def _arch_gated_target_failures(bazel: str) -> list[str]:
     """Verify every platform-restricted exclusion still names a gated target."""
     failures: list[str] = []
@@ -902,28 +1038,55 @@ def inventory_failures(
     return failures
 
 
-def run_inventory(bazel: str) -> int:
-    """Check that every tracked first-party C/C++ file has extraction evidence."""
+def run_inventory(
+    bazel: str,
+    execution_log: Path | None = None,
+    execution_root: Path | None = None,
+) -> int:
+    """Check that every tracked first-party C/C++ file has extraction evidence.
+
+    With ``--execution-log`` the coverage comes from the same build CodeQL
+    traced: executed ``CppCompile`` actions and their depfiles.  Without it,
+    the declared ``aquery`` inputs remain the local fallback; CI always passes
+    the execution log.
+    """
+    if execution_log is not None and execution_root is None:
+        print(
+            "codeql-inventory: --execution-log requires --execution-root",
+            file=sys.stderr,
+        )
+        return 1
     try:
-        covered = covered_source_paths(bazel)
         tracked = tracked_cpp_files()
         arch_failures = _arch_gated_target_failures(bazel)
+        if execution_log is not None:
+            covered, execution_failures = execution_log_coverage(
+                execution_log, cast("Path", execution_root), tracked
+            )
+        else:
+            covered = covered_source_paths(bazel)
+            execution_failures = []
     except AlertQueryError as error:
         print(f"codeql-inventory: {error}", file=sys.stderr)
         return 1
-    failures = arch_failures + inventory_failures(
-        tracked,
-        covered,
-        INVENTORY_EXCLUSIONS,
-        host_arch=platform.machine(),
+    failures = (
+        execution_failures
+        + arch_failures
+        + inventory_failures(
+            tracked,
+            covered,
+            INVENTORY_EXCLUSIONS,
+            host_arch=platform.machine(),
+        )
     )
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
     compiled = len(set(tracked) & covered)
+    mode = "executed compile actions" if execution_log else "declared compile actions"
     print(
-        f"codeql-inventory: {compiled} tracked C/C++ file(s) in actual compile "
-        f"actions ({len(INVENTORY_EXCLUSIONS)} reasoned exclusions, "
+        f"codeql-inventory: {compiled} tracked C/C++ file(s) in {mode} "
+        f"({len(INVENTORY_EXCLUSIONS)} reasoned exclusions, "
         f"{len(INVENTORY_ARCH_EXCLUSIONS)} architecture-gated)"
     )
     return 0
@@ -1614,6 +1777,70 @@ def _inventory_selftest(failures: list[str]) -> None:
     )
     if not any("no reason" in failure for failure in unreasoned):
         failures.append("reasonless exclusion was not reported")
+    _execution_log_selftest(failures)
+
+
+def _execution_log_selftest(failures: list[str]) -> None:
+    """Exercise executed-action, depfile, virtual-include, and cache checks."""
+    with tempfile.TemporaryDirectory(prefix="codeql-execution-selftest-") as tmp:
+        root = Path(tmp)
+        included = root / "src/include/mpmc.h"
+        included.parent.mkdir(parents=True)
+        included.write_text("/* header */\n", encoding="utf-8")
+        virtual = root / "bazel-out/bin/_virtual_includes/pkg/mpmc.h"
+        virtual.parent.mkdir(parents=True)
+        virtual.symlink_to(included)
+        depfile = root / "bazel-out/x.d"
+        depfile.parent.mkdir(parents=True, exist_ok=True)
+        depfile.write_text(
+            "x.o: bindings/c/src/mpmc.c bindings/c/include/mpmc.h "
+            "bazel-out/bin/_virtual_includes/pkg/mpmc.h\n",
+            encoding="utf-8",
+        )
+        entry = {
+            "mnemonic": "CppCompile",
+            "targetLabel": "//bindings/c:mpmc",
+            "exitCode": 0,
+            "cacheHit": False,
+            "inputs": [
+                {"path": "bindings/c/src/mpmc.c"},
+                {"path": "external/sdk/header.h"},
+            ],
+            "listedOutputs": ["bazel-out/x.d", "bazel-out/x.o"],
+        }
+        log = root / "execution.json"
+        log.write_text(json.dumps(entry), encoding="utf-8")
+        actual_tracked = [
+            "bindings/c/src/mpmc.c",
+            "bindings/c/include/mpmc.h",
+            "src/include/mpmc.h",
+        ]
+        covered_actual, actual_problems = execution_log_coverage(
+            log, root, actual_tracked, repo_root=root
+        )
+        if actual_problems or covered_actual != set(actual_tracked):
+            failures.append(
+                "execution-log coverage did not use depfile inclusions or "
+                "virtual-include sources: "
+                f"{sorted(covered_actual)} {actual_problems}"
+            )
+        cached = dict(entry, cacheHit=True)
+        log.write_text(json.dumps(cached), encoding="utf-8")
+        _, cached_problems = execution_log_coverage(log, root, actual_tracked)
+        if not any("cache" in problem for problem in cached_problems):
+            failures.append("cached compile action was accepted as execution evidence")
+        failed = dict(entry, exitCode=1)
+        log.write_text(json.dumps(failed), encoding="utf-8")
+        _, failed_problems = execution_log_coverage(log, root, actual_tracked)
+        if not any("failed" in problem for problem in failed_problems):
+            failures.append("failed compile action was accepted as execution evidence")
+        log.write_text("{not json", encoding="utf-8")
+        try:
+            parse_execution_log(log.read_text(encoding="utf-8"))
+        except AlertQueryError:
+            pass
+        else:
+            failures.append("malformed execution log was accepted")
 
 
 def selftest() -> int:
@@ -1707,6 +1934,16 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - CLI branches
         help="Bazel/Bazelisk executable used by --inventory (default: bazel)",
     )
     parser.add_argument(
+        "--execution-log",
+        type=Path,
+        help="Bazel JSON execution log from the CodeQL-traced build",
+    )
+    parser.add_argument(
+        "--execution-root",
+        type=Path,
+        help="Bazel execution root containing the depfiles named in the log",
+    )
+    parser.add_argument(
         "--selftest",
         action="store_true",
         help="run the offline self-test instead of querying the API",
@@ -1715,7 +1952,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - CLI branches
     if args.selftest:
         return selftest()
     if args.inventory:
-        return run_inventory(args.bazel)
+        return run_inventory(args.bazel, args.execution_log, args.execution_root)
     if args.record_provenance is not None and args.provenance_dir is not None:
         parser.error("--record-provenance and --provenance-dir are exclusive")
     if args.repo is None or args.ref is None or args.sha is None:

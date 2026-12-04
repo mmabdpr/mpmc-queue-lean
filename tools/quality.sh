@@ -88,7 +88,7 @@ for file in "${tracked_files[@]}"; do
     *.md)
       markdown_files+=("$file")
       ;;
-    *.yml | *.yaml | .yamllint | .clang-format | .clang-tidy)
+    *.yml | *.yaml | .yamllint | .clang-format | .clang-tidy | cmake/.gersemirc)
       yaml_files+=("$file")
       ;;
     *.toml)
@@ -127,7 +127,7 @@ for file in "${tracked_files[@]}"; do
   fi
 done
 required_shell_inputs=(tools/quality/toolchains.env)
-required_yaml_inputs=(.yamllint .clang-format .clang-tidy)
+required_yaml_inputs=(.yamllint .clang-format .clang-tidy cmake/.gersemirc)
 required_cmake_inputs=(
   cmake/mpmcConfig.cmake.in
   cmake/mpmcConfigVersion.cmake.in

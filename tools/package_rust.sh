@@ -62,7 +62,13 @@ block = '''include = [
 ]'''
 if not re.search(r"^include = \[", text, re.MULTILINE):
     raise SystemExit("Cargo.toml has no include list")
-text = re.sub(r"^include = \[.*?^\]", block, text, count=1, flags=re.MULTILINE | re.DOTALL)
+text = re.sub(
+    r"^include = \[.*?^\]",
+    block,
+    text,
+    count=1,
+    flags=re.MULTILINE | re.DOTALL,
+)
 path.write_text(text)
 PY
 

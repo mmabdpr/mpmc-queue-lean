@@ -158,6 +158,8 @@ jobs:
           python3 -m py_compile tools/bench_large_compare.py \
             tools/summarize_large_compare.py tools/clean_shm_sidecars.py
           python3 tools/summarize_large_compare.py --selftest
+          python3 tools/bench_large_compare.py --selftest
+          tools/test_bench_summary.sh
 
       - name: Document golden reference
         run: |
@@ -259,6 +261,7 @@ jobs:
             //bench:large_object_bench_copy_smoke \
             //bench:shm_latency_selftest \
             //bench:shm_latency_smoke \
+            //bench:reference_link_fail \
             //bench/comparators/... \
             //bench/large_compare/... \
             --test_output=errors

@@ -888,6 +888,47 @@ def run_logged(command: list[str], log_path: Path) -> tuple[int, float]:
     return returncode, time.monotonic() - started
 
 
+def _measured_row_problems(rows: list[JsonObject], cell: CellSpec) -> list[str]:
+    """Return identity, status, error, and completion violations for measured rows."""
+    problems: list[str] = []
+    if len(rows) == 1:
+        problems.extend(
+            row_identity_problems(
+                rows[0], expected_row(cell, streams=1, index=0, warmup=False)
+            )
+        )
+    for row in rows:
+        if row.get("status") != "pass":
+            problems.append(f"measured status is {row.get('status')!r}")
+        if row.get("error"):
+            problems.append(f"measured error is {row.get('error')!r}")
+        completion = row.get("completion_ns")
+        if (
+            not isinstance(completion, int)
+            or isinstance(completion, bool)
+            or completion <= 0
+        ):
+            problems.append("measured completion_ns is not a positive integer")
+    return problems
+
+
+def _warmup_row_problems(rows: list[JsonObject], cell: CellSpec) -> list[str]:
+    """Return identity, status, and error violations for warmup rows."""
+    problems: list[str] = []
+    if len(rows) == 1:
+        problems.extend(
+            row_identity_problems(
+                rows[0], expected_row(cell, streams=1, index=0, warmup=True)
+            )
+        )
+    for row in rows:
+        if row.get("status") != "warmup":
+            problems.append(f"warmup status is {row.get('status')!r}")
+        if row.get("error"):
+            problems.append(f"warmup error is {row.get('error')!r}")
+    return problems
+
+
 def row_contract_problems(
     measured: list[JsonObject],
     warmups: list[JsonObject],
@@ -906,35 +947,8 @@ def row_contract_problems(
         )
     if returncode != 0:
         problems.append(f"worker exited with {returncode}")
-    if len(measured) == 1:
-        problems.extend(
-            row_identity_problems(
-                measured[0], expected_row(cell, streams=1, index=0, warmup=False)
-            )
-        )
-    if len(warmups) == 1:
-        problems.extend(
-            row_identity_problems(
-                warmups[0], expected_row(cell, streams=1, index=0, warmup=True)
-            )
-        )
-    for row in measured:
-        if row.get("status") != "pass":
-            problems.append(f"measured status is {row.get('status')!r}")
-        if row.get("error"):
-            problems.append(f"measured error is {row.get('error')!r}")
-        completion = row.get("completion_ns")
-        if (
-            not isinstance(completion, int)
-            or isinstance(completion, bool)
-            or completion <= 0
-        ):
-            problems.append("measured completion_ns is not a positive integer")
-    problems.extend(
-        f"warmup status is {row.get('status')!r}"
-        for row in warmups
-        if row.get("status") not in ("pass", "warmup")
-    )
+    problems.extend(_measured_row_problems(measured, cell))
+    problems.extend(_warmup_row_problems(warmups, cell))
     return problems
 
 
@@ -978,7 +992,8 @@ def run_row(
         and not problems
         and len(measured) == 1
         and all(row.get("status") == "pass" for row in measured)
-        and all(row.get("status") in ("pass", "warmup") for row in warmups)
+        and all(row.get("status") == "warmup" for row in warmups)
+        and all(not row.get("error") for row in warmups)
     )
     print(f"    exit={returncode} elapsed={elapsed:.2f}s", flush=True)
     return passed
@@ -1177,7 +1192,9 @@ def aggregate_row(
     pass_ = (
         not failure
         and len(rows) == FOUR_STREAMS
-        and all(row.get("status") == "pass" for row in rows)
+        and all(
+            row.get("status") == ("warmup" if state.warmup else "pass") for row in rows
+        )
         and all(bool(row.get("warmup")) == state.warmup for row in rows)
     )
     started = 0
@@ -1431,9 +1448,11 @@ def component_problems(
     )
     if bool(row.get("warmup")) != warmup:
         problems.append(f"warmup={bool(row.get('warmup'))} expected {warmup}")
-    allowed_status = ("pass", "warmup") if warmup else ("pass",)
-    if row.get("status") not in allowed_status:
-        problems.append(f"status={row.get('status')} expected {allowed_status}")
+    expected_status = "warmup" if warmup else "pass"
+    if row.get("status") != expected_status:
+        problems.append(f"status={row.get('status')} expected {expected_status!r}")
+    if row.get("error"):
+        problems.append(f"error={row.get('error')!r}")
     try:
         started_ns = int(row.get("started_ns", 0))
         finished_ns = int(row.get("finished_ns", 0))
@@ -1484,8 +1503,6 @@ def finalize_components(
         row["rep"] = attempt.cell.rep
         row["warmup"] = warmup
         row["label"] = component_label(attempt, index)
-        if warmup and row.get("status") == "warmup":
-            row["status"] = "pass"
         rows.append(row)
     return rows, failure
 
@@ -1495,7 +1512,7 @@ def component_failures(rows: list[JsonObject]) -> str:
     failures = [
         f"stream {index}: {row.get('error', 'failed')}"
         for index, row in enumerate(rows)
-        if row.get("status") != "pass"
+        if row.get("status") not in ("pass", "warmup")
     ]
     return "; ".join(failures)
 
@@ -1775,6 +1792,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="run the audit-only sidecar inspection afterwards",
     )
     parser.add_argument("--out", type=Path, default=Path(".bench/large-compare"))
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="run the offline row-contract self-test and exit",
+    )
     return parser
 
 
@@ -2100,11 +2122,167 @@ def run_sidecar_cleanup(context: RunContext) -> bool:
     return cleanup.returncode == 0
 
 
+@dataclass(frozen=True)
+class SelfTestRowSpec:
+    """One synthetic row shape for the runner contract self-test."""
+
+    stream_index: int = 0
+    streams: int = 1
+    warmup: bool = False
+    status: str = "pass"
+    error: str = ""
+
+
+def _selftest_row(cell: CellSpec, spec: SelfTestRowSpec) -> JsonObject:
+    """Return one synthetic harness row for the runner contract self-test."""
+    bytes_ = parse_size(cell.size)
+    chunk = parse_size(cell.chunk)
+    chunks, window = expected_geometry(bytes_, chunk)
+    return {
+        "schema": "large_compare/1",
+        "adapter": cell.adapter,
+        "kind": cell.kind,
+        "track": cell.track,
+        "bytes": bytes_,
+        "chunk": chunk,
+        "chunks": chunks,
+        "window": window,
+        "slots": slots_for(window),
+        "prezero": cell.prezero,
+        "stream_count": spec.streams,
+        "stream_index": spec.stream_index,
+        "rep": cell.rep,
+        "stream_id": seed_hex(
+            measured_or_warmup_seed(cell.seed, spec.stream_index, warmup=spec.warmup)
+        ),
+        "warmup": spec.warmup,
+        "status": spec.status,
+        "error": spec.error,
+        "completion_ns": 1000,
+        "started_ns": 1,
+        "finished_ns": 2,
+        "barrier_wait_ns": 0,
+    }
+
+
+def runner_selftest() -> int:
+    """Prove the runner rejects error rows and keeps one status contract."""
+    cell = CellSpec(
+        adapter="mpmc",
+        kind="document",
+        track="object",
+        size="1M",
+        chunk="64K",
+        rep=0,
+        seed=1,
+        prezero=False,
+    )
+    failures: list[str] = []
+
+    def expect(label: str, *, condition: bool) -> None:
+        """Record one failed self-test condition."""
+        if not condition:
+            failures.append(label)
+
+    measured = _selftest_row(cell, SelfTestRowSpec())
+    warmup = _selftest_row(cell, SelfTestRowSpec(warmup=True, status="warmup"))
+    expect(
+        "valid measured/warmup contract rejected",
+        condition=not row_contract_problems([measured], [warmup], 0, cell, 1),
+    )
+    measured_error = dict(measured, error="boom")
+    expect(
+        "measured error accepted",
+        condition=any(
+            "measured error" in problem
+            for problem in row_contract_problems([measured_error], [], 0, cell, 0)
+        ),
+    )
+    warmup_error = dict(warmup, error="boom")
+    expect(
+        "warmup error accepted",
+        condition=any(
+            "warmup error" in problem
+            for problem in row_contract_problems([measured], [warmup_error], 0, cell, 1)
+        ),
+    )
+    warmup_pass = dict(warmup, status="pass")
+    expect(
+        "warmup pass status accepted",
+        condition=any(
+            "warmup status" in problem
+            for problem in row_contract_problems([measured], [warmup_pass], 0, cell, 1)
+        ),
+    )
+    expect(
+        "component error accepted",
+        condition=any(
+            "error=" in problem
+            for problem in component_problems(measured_error, cell, 0, warmup=False)
+        ),
+    )
+    expect(
+        "warmup component status accepted",
+        condition=any(
+            "status=" in problem
+            for problem in component_problems(warmup_pass, cell, 0, warmup=True)
+        ),
+    )
+    four_measured = [
+        _selftest_row(
+            cell,
+            SelfTestRowSpec(stream_index=index, streams=FOUR_STREAMS, status="pass"),
+        )
+        for index in range(FOUR_STREAMS)
+    ]
+    aggregate = aggregate_row(
+        cell, "selftest", four_measured, AggregateState(warmup=False, failure="")
+    )
+    expect(
+        "measured aggregate was not pass",
+        condition=aggregate.get("status") == "pass",
+    )
+    failed = aggregate_row(
+        cell,
+        "selftest",
+        four_measured,
+        AggregateState(warmup=False, failure="component error"),
+    )
+    expect("failed aggregate was not fail", condition=failed.get("status") == "fail")
+    four_warmups = [
+        _selftest_row(
+            cell,
+            SelfTestRowSpec(
+                stream_index=index,
+                streams=FOUR_STREAMS,
+                warmup=True,
+                status="warmup",
+            ),
+        )
+        for index in range(FOUR_STREAMS)
+    ]
+    warmup_aggregate = aggregate_row(
+        cell, "selftest", four_warmups, AggregateState(warmup=True, failure="")
+    )
+    expect(
+        "warmup aggregate was not pass",
+        condition=warmup_aggregate.get("status") == "pass",
+    )
+    if failures:
+        for failure in failures:
+            print(f"runner selftest: {failure}", file=sys.stderr)
+        return 1
+    print("runner selftest: ok (row status, error, warmup, and aggregate contract)")
+    return 0
+
+
 def main() -> int:
     """Run the requested large-object comparison matrix and write artifacts."""
     signal.signal(signal.SIGTERM, _interrupt)
     signal.signal(signal.SIGINT, _interrupt)
     args = build_parser().parse_args()
+    if args.selftest:
+        return runner_selftest()
     args.runner_lock = acquire_runner_lock()  # held until process exit
     selection = selection_from(args)
     out_dir = output_dir(args)

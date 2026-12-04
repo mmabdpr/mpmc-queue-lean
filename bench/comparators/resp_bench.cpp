@@ -767,6 +767,8 @@ auto selftest_partial_parse(const char *reply, u64 deadline_ms,
   return ok;
 }
 
+auto run_bitmap_selftest() -> int;
+
 auto run_selftest() -> int {
   int failures = 0;
   const auto expect = [&failures](const char *name, bool ok) {
@@ -1052,6 +1054,7 @@ auto run_selftest() -> int {
              !measured_run_total(std::numeric_limits<std::uint32_t>::max(),
                                  std::numeric_limits<std::uint32_t>::max(),
                                  &run_total));
+  failures += run_bitmap_selftest();
 
   if (failures != 0) {
     std::printf("resp_bench: selftest failed: %d check(s)\n", failures);
@@ -1571,10 +1574,12 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
     }
     if (!combined.empty()) {
       std::vector<std::uint8_t> local(combined.size(), 0);
-      /* Header and counts reads are checked above; a valid record always
-       * carries this fixed-size bitmap. */
-      // NOLINTNEXTLINE(clang-analyzer-unix.Stream): fixed record layout.
-      if (std::fread(local.data(), 1, local.size(), file) != local.size()) {
+      /* The header and count reads above established the stream position.
+       * A short bitmap read is a truncated record; a read error is reported
+       * by ferror.  Neither is an acceptable fixed-layout outcome. */
+      const std::size_t bitmap_items =
+          std::fread(local.data(), 1, local.size(), file);
+      if (bitmap_items != local.size() || std::ferror(file) != 0) {
         (void)std::fclose(file);
         result.ok = false;
         result.error = "truncated bitmap";
@@ -1583,6 +1588,15 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
       for (std::size_t i = 0; i < combined.size(); ++i) {
         combined[i] |= local[i];
       }
+    }
+    /* A valid record ends exactly after its bitmap.  Probe the stream state
+     * instead of assuming the fixed layout consumed the whole file. */
+    const int trailing = std::fgetc(file);
+    if (trailing != EOF || std::ferror(file) != 0) {
+      (void)std::fclose(file);
+      result.ok = false;
+      result.error = trailing == EOF ? "bitmap read error" : "trailing bytes";
+      break;
     }
     (void)std::fclose(file);
     result.count += header.count;
@@ -1626,6 +1640,114 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
     result.error = "verification errors";
   }
   return result;
+}
+
+auto run_bitmap_selftest() -> int {
+  int failures = 0;
+  const auto expect = [&failures](const char *name, bool ok) {
+    if (!ok) {
+      (void)std::fprintf(stderr, "selftest FAIL: %s\n", name);
+      ++failures;
+    }
+  };
+  std::array<char, 4096> template_path{};
+  // The selftest runs before any benchmark worker exists, so the host
+  // environment is read single-threaded.
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): selftest runs before worker start.
+  const char *base = std::getenv("TEST_TMPDIR");
+  if (base == nullptr) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): selftest runs before worker start.
+    base = std::getenv("TMPDIR");
+  }
+  if (base == nullptr) {
+    base = "/tmp";
+  }
+  (void)std::snprintf(template_path.data(), template_path.size(),
+                      "%s/mpmc-bitmap-selftest.XXXXXX", base);
+  char *directory = ::mkdtemp(template_path.data());
+  if (directory == nullptr) {
+    expect("create temporary directory", false);
+    return failures;
+  }
+  const std::string dir(directory);
+  options opts;
+  opts.work_dir = dir;
+  opts.producers = 1;
+  opts.consumers = 1;
+  opts.payload = 64;
+  opts.per_producer = 1;
+  const auto write_record = [&dir](const char *name, bool header_ok,
+                                   bool counts_ok, bool bitmap_ok,
+                                   bool trailing) {
+    const std::string path = dir + "/" + name;
+    FILE *file = std::fopen(path.c_str(), "wb");
+    if (file == nullptr) {
+      return false;
+    }
+    const consumer_file_header record{kConsumerFileMagic, 1, 1, 1, 0, 0, 0.0};
+    const std::uint64_t count_value = 1;
+    const std::uint8_t bitmap_value = 0x01;
+    bool ok = true;
+    if (header_ok) {
+      ok = std::fwrite(&record, sizeof(record), 1, file) == 1;
+    } else {
+      ok = std::fwrite(&record, 1, 3, file) == 3;
+    }
+    if (ok && counts_ok) {
+      ok = std::fwrite(&count_value, sizeof(count_value), 1, file) == 1;
+    }
+    if (ok && bitmap_ok) {
+      ok = std::fwrite(&bitmap_value, 1, 1, file) == 1;
+    }
+    if (ok && trailing) {
+      const std::uint8_t extra = 0;
+      ok = std::fwrite(&extra, 1, 1, file) == 1;
+    }
+    if (std::fclose(file) != 0) {
+      ok = false;
+    }
+    return ok;
+  };
+  if (!write_record("rep0.c0.bin", true, true, true, false)) {
+    expect("write valid record", false);
+    return failures;
+  }
+  const aggregate valid = read_bitmaps(opts, 0);
+  expect("valid record accepted",
+         valid.ok && valid.error.empty() && valid.count == 1 &&
+             valid.duplicates == 0 && valid.errors == 0);
+  if (!write_record("rep0.c0.bin", true, true, false, false)) {
+    expect("write truncated bitmap", false);
+    return failures;
+  }
+  const aggregate truncated_bitmap = read_bitmaps(opts, 0);
+  expect("truncated bitmap rejected",
+         !truncated_bitmap.ok && truncated_bitmap.error == "truncated bitmap");
+  if (!write_record("rep0.c0.bin", true, false, false, false)) {
+    expect("write truncated counts", false);
+    return failures;
+  }
+  const aggregate truncated_counts = read_bitmaps(opts, 0);
+  expect("truncated counts rejected",
+         !truncated_counts.ok && truncated_counts.error == "truncated counts");
+  if (!write_record("rep0.c0.bin", false, false, false, false)) {
+    expect("write truncated header", false);
+    return failures;
+  }
+  const aggregate truncated_header = read_bitmaps(opts, 0);
+  expect("truncated header rejected",
+         !truncated_header.ok &&
+             truncated_header.error == "bad consumer header");
+  if (!write_record("rep0.c0.bin", true, true, true, true)) {
+    expect("write trailing byte", false);
+    return failures;
+  }
+  const aggregate trailing = read_bitmaps(opts, 0);
+  expect("trailing byte rejected",
+         !trailing.ok && trailing.error == "trailing bytes");
+  (void)std::remove((dir + "/rep0.c0.bin").c_str());
+  (void)::rmdir(dir.c_str());
+  return failures;
 }
 
 auto median(std::vector<double> values) -> double {

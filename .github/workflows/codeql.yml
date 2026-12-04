@@ -38,6 +38,13 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    # One compiler configuration for the traced build and the inventory
+    # checker.  Bazel's auto-configured C/C++ toolchain reads CC/CXX, and the
+    # inventory step inherits the same values instead of querying a different
+    # default toolchain.
+    env:
+      CC: clang-18
+      CXX: clang++-18
     strategy:
       fail-fast: false
       matrix:
@@ -108,9 +115,6 @@ jobs:
 
       - name: Build C and C++
         if: matrix.language == 'c-cpp'
-        env:
-          CC: clang-18
-          CXX: clang++-18
         run: |
           bazelisk shutdown
           bazelisk build -c dbg \
@@ -118,6 +122,7 @@ jobs:
             --nouse_action_cache \
             --noremote_accept_cached \
             --noremote_upload_local_results \
+            --execution_log_json_file="$RUNNER_TEMP/codeql-execution.json" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
             //bench/... //bench:shm_fluent_bench //bench:compare \
@@ -126,17 +131,24 @@ jobs:
       - name: Check first-party C/C++ inventory
         if: matrix.language == 'c-cpp'
         run: |
-          python3 tools/check_codeql_alerts.py --inventory --bazel bazelisk
+          execution_root="$(bazelisk info execution_root)"
+          python3 tools/check_codeql_alerts.py --inventory --bazel bazelisk \
+            --execution-log "$RUNNER_TEMP/codeql-execution.json" \
+            --execution-root "$execution_root"
 
       - name: Build C#
         if: matrix.language == 'csharp'
         # The solution includes Mpmc.Lean.Package so the packaging project is
         # compiled and visible to the extractor.  Mpmc.Lean.NegativeFixture is
-        # intentionally not in the solution: it only compiles with a negative
-        # define and is exercised by tools/test_csharp_negative.sh.
-        run: >-
-          dotnet build bindings/csharp/Mpmc.Lean.slnx
-          -c Debug --no-incremental /p:UseSharedCompilation=false
+        # not in the solution because its negative branches are expected to
+        # fail; build its positive-control branch separately so the extractor
+        # sees the fixture's default (#else) program too.
+        run: |
+          dotnet build bindings/csharp/Mpmc.Lean.slnx \
+            -c Debug --no-incremental /p:UseSharedCompilation=false
+          dotnet build \
+            bindings/csharp/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj \
+            -c Debug --no-incremental /p:UseSharedCompilation=false
 
       - name: Analyze
         id: analyze

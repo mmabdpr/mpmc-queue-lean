@@ -26,6 +26,8 @@ tools/clang_format.sh
 python3 tools/clang_tidy.py
 python3 -m py_compile tools/bench_large_compare.py tools/summarize_large_compare.py tools/clean_shm_sidecars.py
 python3 tools/summarize_large_compare.py --selftest
+python3 tools/bench_large_compare.py --selftest
+tools/test_bench_summary.sh
 python3 tools/document_reference.py > "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'chunked-wire: 0x327cc9a6152af18d' "${TMPDIR:-/tmp}/mpmc-document.txt"
@@ -51,6 +53,7 @@ cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
   --all-targets --locked
 tools/package_rust.sh
 tools/test_csharp.sh
+tools/test_csharp_static.sh
 tools/verify_cbmc.sh
 ```
 
@@ -74,8 +77,11 @@ bazel-bin/bench/large_compare/large_compare run \
   `tools/quality/install_tools.sh` supports those hosts and installs the
   hash-locked Python requirements with `--require-hashes`. It also audits every
   tracked `Cargo.lock` with pinned `cargo-audit` 0.23.0 and runs the pinned
-  REUSE 6.3.0 licence lint. Every C# restore path applies `NuGetAudit` over all
-  direct and transitive packages and treats `NU1901`--`NU1904` as errors.
+  REUSE 6.3.0 licence lint. The `CI` jobs `C# Linux x64`,
+  `C# Linux arm64 LSE`, `C# Linux arm64 baseline`, and `C# static checks`, plus
+  the `macOS CI` job `C# macOS arm64`, apply `NuGetAudit` over all direct and
+  transitive packages from the shared `bindings/csharp` props and config, and
+  treat `NU1900` and `NU1901`--`NU1905` as errors.
 - `python3 tools/clang_tidy.py` self-tests the enabled Annex-K
   `DeprecatedOrUnsafeBufferHandling` check (one probe must report it, one
   line-local suppression must not), then fails when a tracked first-party
@@ -85,14 +91,16 @@ bazel-bin/bench/large_compare/large_compare run \
 - CodeQL covers `c-cpp` (manual Bazel extraction over bindings, examples,
   consumers, and bench targets, including the manual `shm_fluent_bench` and
   `compare` targets), `csharp` (manual solution build including the packaging
-  project; the intentionally uncompilable negative fixture stays outside the
-  solution), `python` (no build), `actions` (no build), and `rust` (no build,
-  using the Rust extractor in the pinned CodeQL bundle). The C/C++ cell also
-  runs `python3 tools/check_codeql_alerts.py --inventory`; every tracked
-  first-party C/C++ file must appear as an input to an actual `CppCompile`
-  action in the extraction configuration or be a reasoned exclusion (the five
-  CBMC harnesses and the arm64-only `lse_gate` source, whose gated target is
-  rechecked).
+  project, plus a separate extraction build of the negative fixture's
+  positive-control branch), `python` (no build), `actions` (no build), and
+  `rust` (no build, using the Rust extractor in the pinned CodeQL bundle). The
+  C/C++ cell writes an execution log from the extraction build and runs
+  `python3 tools/check_codeql_alerts.py --inventory --execution-log ...
+  --execution-root ...`; every tracked first-party C/C++ file must appear as a
+  source or an actually included header in an executed `CppCompile` action, or
+  be a reasoned exclusion (the five CBMC harnesses and the arm64-only
+  `lse_gate` source, whose gated target is rechecked). Cached or failed actions
+  and declared-only inputs are not accepted.
 - `//bench/large_compare/...` covers the golden selftest, the barrier and
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.

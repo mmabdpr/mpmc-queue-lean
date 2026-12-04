@@ -61,9 +61,16 @@ Rust crate, creates a draft, verifies the draft bytes, and publishes.
 
 ## Dependency and licence gates
 
-The `Quality` workflow runs the pinned Rust advisory audit and the REUSE licence
-lint, and every C# restore path applies the NuGet audit settings with
-`NU1901`--`NU1904` as errors. These checks are part of the `Quality` result the
+The `CI` workflow's `C# Linux x64`, `C# Linux arm64 LSE`,
+`C# Linux arm64 baseline`, and `C# static checks` jobs, and the `macOS CI`
+workflow's `C# macOS arm64` job, run the C# restore and build paths. Every one
+of them applies the shared fail-closed NuGet audit from
+`bindings/csharp/Directory.Build.props` and the explicit `auditSources` in
+`bindings/csharp/NuGet.config`, with `NU1900` and `NU1901`--`NU1905` as errors;
+`bench/csharp` and `examples/csharp` import that props file and restore through
+the same config explicitly because they sit outside the binding directory. The
+`Quality` workflow runs the pinned Rust advisory audit and the REUSE licence
+lint. These checks are part of the `CI`, `macOS CI`, and `Quality` results the
 release workflow requires, so a release cannot bypass a vulnerability, a
 missing SPDX header, or a NuGet advisory. See
 [Source quality](quality.md#dependency-and-licence-audits).
@@ -91,8 +98,8 @@ instance has moved to a later commit. A missing or failed run, a failed API
 call, or unusable JSON also fails, so a zero-alert result is accepted only after
 the exact run and attempt's evidence exists. CodeQL analyzes `c-cpp` (manual
 Bazel build of the bindings, C/C++ examples, consumers, and bench targets),
-`csharp` (manual build of the .NET solution including the packaging project;
-the intentionally uncompilable negative fixture stays outside the solution),
+`csharp` (manual build of the .NET solution including the packaging project,
+then a separate build of the negative fixture's positive-control branch),
 `python` (no build), `actions` (no build), and `rust` (no build).
 
 ## Assets

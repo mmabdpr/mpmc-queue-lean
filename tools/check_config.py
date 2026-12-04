@@ -37,7 +37,7 @@ JSONC_SUFFIXES = {".jsonc"}
 # Bazel writes a JSON lockfile whose suffix is not `.json`.
 JSON_FILENAMES = {"MODULE.bazel.lock"}
 TOML_SUFFIXES = {".toml"}
-XML_SUFFIXES = {".csproj", ".props", ".slnx", ".targets", ".xml"}
+XML_SUFFIXES = {".csproj", ".props", ".slnx", ".targets", ".xml", ".config"}
 GLOBAL_JSON = "global.json"
 GLOBAL_SDK_VERSION = "11.0.100"
 GLOBAL_ROLL_FORWARD = "disable"
@@ -50,6 +50,7 @@ XML_ROOT_ELEMENTS = {
     ".props": "Project",
     ".slnx": "Solution",
     ".targets": "Project",
+    ".config": "configuration",
 }
 
 
@@ -502,6 +503,7 @@ def _selftest_xml_roots() -> list[str]:
         ('<Project Sdk="Microsoft.NET.Sdk" />', "fixture.csproj", ".csproj"),
         ("<Solution />", "fixture.slnx", ".slnx"),
         ('<Project xmlns="urn:example" />', "fixture.props", ".props"),
+        ("<configuration />", "NuGet.config", ".config"),
     )
     for text, label, suffix in valid:
         try:
@@ -515,6 +517,7 @@ def _selftest_xml_roots() -> list[str]:
     invalid = (
         ("project root with props suffix", "<Target />", ".props"),
         ("project root with solution suffix", "<Project />", ".slnx"),
+        ("project root with NuGet config suffix", "<Project />", ".config"),
     )
     for label, text, suffix in invalid:
         try:

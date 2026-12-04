@@ -92,6 +92,51 @@ cat >"$tmp/failed/failed.json" <<'EOF'
 EOF
 run_expect failed-runs "reports 1 failed run(s)" "$tmp/failed"
 
+# failed_runs must be declared: an absent count is not zero failures.
+mkdir -p "$tmp/no-failed-runs"
+cat >"$tmp/no-failed-runs/missing.json" <<'EOF'
+{
+  "mode": "throughput",
+  "implementation": "mpmc-shm",
+  "producers": 1,
+  "consumers": 1,
+  "payload_bytes": 64,
+  "summary": {
+    "msg_per_s_median": 1000000,
+    "measured_runs": 1
+  }
+}
+EOF
+printf 'missing.json\n' >"$tmp/no-failed-runs/expected-artifacts.txt"
+run_expect missing-failed-runs "missing or invalid failed_runs count" \
+  "$tmp/no-failed-runs"
+
+# A zero measurement is not positive evidence.
+mkdir -p "$tmp/zero-measurement"
+cat >"$tmp/zero-measurement/zero.json" <<'EOF'
+{
+  "mode": "throughput",
+  "implementation": "mpmc-shm",
+  "producers": 1,
+  "consumers": 1,
+  "payload_bytes": 64,
+  "summary": {
+    "msg_per_s_median": 0,
+    "failed_runs": 0,
+    "measured_runs": 1
+  }
+}
+EOF
+printf 'zero.json\n' >"$tmp/zero-measurement/expected-artifacts.txt"
+run_expect zero-measurement "summary has no usable throughput median" \
+  "$tmp/zero-measurement"
+
+# The runner's artifact manifest must be present.  Without it there is no
+# declared matrix to compare the records against.
+mkdir -p "$tmp/no-manifest"
+valid_record >"$tmp/no-manifest/valid.json"
+run_expect missing-manifest "missing artifact manifest" "$tmp/no-manifest"
+
 # A whitespace-only JSONL file is not silently empty evidence.
 mkdir -p "$tmp/whitespace"
 valid_record >"$tmp/whitespace/valid.json"

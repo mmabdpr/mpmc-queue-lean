@@ -20,11 +20,15 @@ headers that the preprocessor never reaches, such as headers behind an
 inactive branch.  Public installed headers are additionally required to be
 reachable from an explicit header profile.
 
-On Linux, a second `misc-include-cleaner` pass runs over a copy of the tree
-with every `misc-include-cleaner` NOLINT removed.  The macOS SDK header model
-needs those annotations; the audit proves they do not hide first-party
-findings on the host where the model is complete.  A synthetic self-test
-exercises the stripping logic on every host.
+On Linux and macOS, a second `misc-include-cleaner` pass runs over a copy of
+the tree with every `misc-include-cleaner` NOLINT removed.  On Linux any
+finding is a failure.  On macOS the LLVM 18 SDK model cannot map several
+POSIX/BSD and C++ symbols even when the declaring header is included directly,
+so the pass must reproduce exactly the reviewed diagnostics listed in
+``DARWIN_INCLUDE_CLEANER_ALLOWLIST``.  A new diagnostic means an annotation
+hides a new finding; a stale allowlist entry means the annotation or source
+changed without a review, and both fail.  A synthetic self-test exercises the
+stripping and allowlist logic on every host.
 """
 
 from __future__ import annotations
@@ -824,6 +828,220 @@ def run_tidy(
 
 
 INCLUDE_CLEANER_CHECK = "misc-include-cleaner"
+INCLUDE_CLEANER_DIAGNOSTIC = re.compile(
+    r"^(?P<path>.+?):(?P<line>\d+):(?P<column>\d+): error: "
+    r"(?P<message>.+?) \[misc-include-cleaner(?:,[^\]]*)?\]$"
+)
+# Exact diagnostics the annotation-stripped Darwin audit must reproduce.
+# Every entry is (line, column, message) for one reviewed
+# `misc-include-cleaner` diagnostic collected with LLVM 18.1.8 and the
+# macOS 15 SDK, where the standard header model cannot map the named
+# POSIX/BSD or C++ symbol even though the declaring header is included
+# directly.  A finding outside this table is a new hidden first-party
+# finding; an entry this audit no longer reproduces is stale.  Both fail,
+# so a source or toolchain change cannot silently widen the exception.
+DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
+    "bench/bench_header.c": (
+        (78, 3, 'no header providing "clock_gettime" is directly included'),
+        (78, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (105, 40, 'no header providing "pthread_t" is directly included'),
+        (147, 7, 'no header providing "_Exit" is directly included'),
+    ),
+    "bench/comparators/nats_bench.cpp": (
+        (44, 1, "included header new is not used directly"),
+        (53, 1, "included header types.h is not used directly"),
+        (68, 35, 'no header providing "UINT64_C" is directly included'),
+        (338, 13, 'no header providing "ssize_t" is directly included'),
+        (550, 14, 'no header providing "pollfd" is directly included'),
+        (553, 23, 'no header providing "POLLIN" is directly included'),
+        (556, 27, 'no header providing "poll" is directly included'),
+        (1038, 3, 'no header providing "pid_t" is directly included'),
+        (1066, 5, 'no header providing "fcntl" is directly included'),
+        (1066, 14, 'no header providing "F_SETFD" is directly included'),
+        (1129, 36, 'no header providing "SIGKILL" is directly included'),
+    ),
+    "bench/comparators/resp_bench.cpp": (
+        (54, 1, "included header types.h is not used directly"),
+        (334, 13, 'no header providing "ssize_t" is directly included'),
+        (628, 14, 'no header providing "pollfd" is directly included'),
+        (631, 23, 'no header providing "POLLIN" is directly included'),
+        (634, 13, 'no header providing "poll" is directly included'),
+        (1348, 22, 'no header providing "PATH_MAX" is directly included'),
+        (1350, 9, 'no header providing "realpath" is directly included'),
+        (1371, 3, 'no header providing "pid_t" is directly included'),
+        (1378, 21, 'no header providing "fcntl" is directly included'),
+        (1378, 31, 'no header providing "F_GETFD" is directly included'),
+        (1381, 15, 'no header providing "F_SETFD" is directly included'),
+        (1382, 64, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1494, 36, 'no header providing "SIGKILL" is directly included'),
+    ),
+    "bench/large_compare/main.cpp": (
+        (39, 1, "included header types.h is not used directly"),
+        (54, 20, 'no header providing "PATH_MAX" is directly included'),
+        (59, 9, 'no header providing "realpath" is directly included'),
+        (274, 39, 'no header providing "pid_t" is directly included'),
+        (316, 11, 'no header providing "ssize_t" is directly included'),
+        (397, 50, 'no header providing "UINT64_C" is directly included'),
+        (853, 3, 'no header providing "sigset_t" is directly included'),
+        (858, 27, 'no header providing "SIG_SETMASK" is directly included'),
+        (860, 21, 'no header providing "SIGPIPE" is directly included'),
+        (993, 23, 'no header providing "SIGHUP" is directly included'),
+        (995, 23, 'no header providing "SIGQUIT" is directly included'),
+    ),
+    "bench/shm/fluent_bench.cpp": (
+        (166, 28, 'no header providing "UINT64_C" is directly included'),
+    ),
+    "bench/shm/large_object_bench.cpp": (
+        (45, 34, 'no header providing "UINT64_C" is directly included'),
+    ),
+    "bench/shm/shm_bench.cpp": (
+        (69, 1, "included header types.h is not used directly"),
+        (122, 3, 'no header providing "pid_t" is directly included'),
+        (922, 22, 'no header providing "PATH_MAX" is directly included'),
+        (924, 9, 'no header providing "realpath" is directly included'),
+        (945, 21, 'no header providing "fcntl" is directly included'),
+        (945, 31, 'no header providing "F_GETFD" is directly included'),
+        (948, 15, 'no header providing "F_SETFD" is directly included'),
+        (949, 64, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1019, 10, 'no header providing "pollfd" is directly included'),
+        (1022, 19, 'no header providing "POLLIN" is directly included'),
+        (1026, 23, 'no header providing "poll" is directly included'),
+        (1040, 11, 'no header providing "ssize_t" is directly included'),
+        (1093, 36, 'no header providing "SIGKILL" is directly included'),
+        (2098, 44, 'no header providing "X_OK" is directly included'),
+    ),
+    "bindings/c/src/mpmc_shm.c": (
+        (86, 1, "included header file.h is not used directly"),
+        (90, 1, "included header types.h is not used directly"),
+        (130, 1, 'no header providing "static_assert" is directly included'),
+        (314, 3, 'no header providing "dev_t" is directly included'),
+        (316, 3, 'no header providing "ino_t" is directly included'),
+        (362, 7, 'no header providing "clock_gettime" is directly included'),
+        (362, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (377, 9, 'no header providing "nanosleep" is directly included'),
+        (425, 12, 'no header providing "open" is directly included'),
+        (425, 33, 'no header providing "O_RDONLY" is directly included'),
+        (425, 44, 'no header providing "O_CLOEXEC" is directly included'),
+        (425, 56, 'no header providing "O_NOFOLLOW" is directly included'),
+        (431, 5, 'no header providing "ssize_t" is directly included'),
+        (1003, 66, 'no header providing "off_t" is directly included'),
+        (1056, 68, 'no header providing "LOCK_NB" is directly included'),
+        (1058, 9, 'no header providing "flock" is directly included'),
+        (1102, 32, 'no header providing "LOCK_EX" is directly included'),
+        (1107, 32, 'no header providing "LOCK_SH" is directly included'),
+        (1117, 9, 'no header providing "openat" is directly included'),
+        (1117, 30, 'no header providing "O_RDWR" is directly included'),
+        (1117, 39, 'no header providing "O_CREAT" is directly included'),
+        (1133, 39, 'no header providing "AT_SYMLINK_NOFOLLOW" is directly included'),
+        (1217, 42, 'no header providing "O_DIRECTORY" is directly included'),
+        (1357, 21, 'no header providing "LOCK_UN" is directly included'),
+        (1497, 45, 'no header providing "S_IFMT" is directly included'),
+        (1530, 15, 'no header providing "fcntl" is directly included'),
+        (1530, 25, 'no header providing "F_GETFD" is directly included'),
+        (1535, 20, 'no header providing "F_SETFD" is directly included'),
+        (1535, 63, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1577, 46, 'no header providing "O_EXCL" is directly included'),
+        (1711, 8, 'no header providing "pthread_once_t" is directly included'),
+    ),
+    "bindings/c/tests/test_exhaustion_concurrent.c": (
+        (80, 3, 'no header providing "pthread_t" is directly included'),
+        (92, 7, 'no header providing "_Exit" is directly included'),
+    ),
+    "bindings/c/tests/test_mixed.c": (
+        (49, 5, 'no header providing "abort" is directly included'),
+        (106, 51, 'no header providing "pthread_t" is directly included'),
+        (152, 7, 'no header providing "_Exit" is directly included'),
+    ),
+    "bindings/c/tests/test_shm_core.c": (
+        (27, 1, "included header types.h is not used directly"),
+        (146, 3, 'no header providing "pid_t" is directly included'),
+        (173, 33, 'no header providing "O_RDWR" is directly included'),
+        (204, 40, 'no header providing "O_CREAT" is directly included'),
+        (204, 50, 'no header providing "O_EXCL" is directly included'),
+        (304, 12, 'no header providing "ssize_t" is directly included'),
+    ),
+    "bindings/c/tests/test_shm_lifecycle_stress.c": (
+        (36, 1, "included header types.h is not used directly"),
+        (89, 10, 'no header providing "dirent" is directly included'),
+        (194, 3, 'no header providing "pid_t" is directly included'),
+        (260, 31, 'no header providing "O_RDWR" is directly included'),
+        (275, 16, 'no header providing "SIGPIPE" is directly included'),
+    ),
+    "bindings/c/tests/test_shm_process.c": (
+        (29, 1, "included header types.h is not used directly"),
+        (210, 3, 'no header providing "pid_t" is directly included'),
+        (229, 3, 'no header providing "ssize_t" is directly included'),
+    ),
+    "bindings/c/tests/test_shm_requeue.c": (
+        (29, 1, "included header types.h is not used directly"),
+        (234, 3, 'no header providing "pid_t" is directly included'),
+    ),
+    "bindings/c/tests/test_shm_sizes.c": (
+        (29, 1, "included header types.h is not used directly"),
+        (206, 3, 'no header providing "pid_t" is directly included'),
+        (226, 3, 'no header providing "ssize_t" is directly included'),
+    ),
+    "bindings/c/tests/test_stress.c": (
+        (76, 9, 'no header providing "abort" is directly included'),
+        (120, 3, 'no header providing "clock_gettime" is directly included'),
+        (120, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (140, 37, 'no header providing "pthread_t" is directly included'),
+        (162, 35, 'no header providing "size_t" is directly included'),
+        (218, 7, 'no header providing "_Exit" is directly included'),
+    ),
+    "bindings/cpp/include/mpmc/shm_fluent.hpp": (
+        (286, 24, 'no header providing "UINT64_C" is directly included'),
+        (300, 34, 'no header providing "UINT32_C" is directly included'),
+    ),
+    "bindings/cpp/tests/test_shm_cpp.cpp": (
+        (30, 1, "included header wait.h is not used directly"),
+    ),
+    "bindings/cpp/tests/test_shm_fluent.cpp": (
+        (39, 1, "included header types.h is not used directly"),
+        (263, 24, 'no header providing "UINT64_C" is directly included'),
+        (273, 23, 'no header providing "UINT32_C" is directly included'),
+        (1412, 5, 'no header providing "pid_t" is directly included'),
+        (2345, 54, 'no header providing "UINT16_C" is directly included'),
+    ),
+    "examples/c/01_job_queue.c": (
+        (41, 7, 'no header providing "abort" is directly included'),
+    ),
+    "examples/c/02_worker_pool.c": (
+        (64, 7, 'no header providing "strerror_r" is directly included'),
+        (139, 22, 'no header providing "pthread_t" is directly included'),
+    ),
+    "examples/c/03_ping_pong.c": (
+        (49, 1, "included header types.h is not used directly"),
+        (73, 7, 'no header providing "strerror_r" is directly included'),
+        (98, 7, 'no header providing "clock_gettime" is directly included'),
+        (98, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (110, 9, 'no header providing "nanosleep" is directly included'),
+        (332, 3, 'no header providing "pid_t" is directly included'),
+    ),
+    "examples/c/04_zero_copy.c": (
+        (103, 7, 'no header providing "clock_gettime" is directly included'),
+        (103, 21, 'no header providing "CLOCK_REALTIME" is directly included'),
+    ),
+    "examples/c/05_backpressure.c": (
+        (63, 7, 'no header providing "clock_gettime" is directly included'),
+        (63, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (75, 9, 'no header providing "nanosleep" is directly included'),
+        (81, 21, 'no header providing "CLOCK_REALTIME" is directly included'),
+    ),
+    "examples/c/06_large_object.c": (
+        (76, 7, 'no header providing "clock_gettime" is directly included'),
+        (76, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (670, 23, 'no header providing "CLOCK_REALTIME" is directly included'),
+        (697, 3, 'no header providing "pthread_t" is directly included'),
+    ),
+    "examples/cpp/03_ping_pong.cpp": (
+        (44, 1, "included header types.h is not used directly"),
+        (181, 5, 'no header providing "pid_t" is directly included'),
+    ),
+    "examples/cpp/06_large_object.cpp": (
+        (40, 34, 'no header providing "UINT64_C" is directly included'),
+    ),
+}
 NOLINT_DIRECTIVE = re.compile(
     r"NOLINT(?P<kind>BEGIN|END|NEXTLINE)?(?P<checks>\s*\([^)]*\))?"
 )
@@ -930,8 +1148,53 @@ def _run_include_cleaner(
     return source, result.returncode, result.stdout + result.stderr
 
 
+def _include_cleaner_diagnostics(
+    output: str, copy_root: Path
+) -> tuple[set[str], list[str]]:
+    """Return the exact diagnostics in one audit output and unparsed errors."""
+    prefix = f"{copy_root}/"
+    found: set[str] = set()
+    malformed: list[str] = []
+    for raw in output.splitlines():
+        if INCLUDE_CLEANER_CHECK not in raw:
+            continue
+        line = raw.removeprefix(prefix)
+        match = INCLUDE_CLEANER_DIAGNOSTIC.match(line)
+        if match is None:
+            if " error: " in line:
+                malformed.append(raw)
+            continue
+        found.add(
+            f"{match.group('path')}:{match.group('line')}:"
+            f"{match.group('column')}: {match.group('message')}"
+        )
+    return found, malformed
+
+
+def _flat_include_cleaner_allowlist(
+    allowlist: dict[str, tuple[tuple[int, int, str], ...]],
+) -> set[str]:
+    """Return one canonical ``path:line:column: message`` entry per diagnostic."""
+    return {
+        f"{path}:{line}:{column}: {message}"
+        for path, entries in allowlist.items()
+        for line, column, message in entries
+    }
+
+
+def _include_cleaner_difference(
+    observed: set[str], allowlist: set[str]
+) -> tuple[list[str], list[str]]:
+    """Return the new and stale diagnostics for one exact allowlist."""
+    return sorted(observed - allowlist), sorted(allowlist - observed)
+
+
 def include_cleaner_audit(
-    tidy: str, units: list[TranslationUnit], execution_root: Path, jobs: int
+    tidy: str,
+    units: list[TranslationUnit],
+    execution_root: Path,
+    jobs: int,
+    allowlist: dict[str, tuple[tuple[int, int, str], ...]],
 ) -> None:
     """Prove the include-cleaner annotations hide no first-party finding.
 
@@ -939,9 +1202,14 @@ def include_cleaner_audit(
     `misc-include-cleaner` NOLINT, and analyzes each unit with the copy as the
     working directory.  Relative include roots therefore resolve inside the
     copy, while Bazel output roots still resolve through the execution root.
+    Linux expects no diagnostic.  Darwin must reproduce exactly the reviewed
+    SDK-model allowlist; an extra or missing entry fails.
     """
+    expected = _flat_include_cleaner_allowlist(allowlist)
+    observed: set[str] = set()
+    failures: list[tuple[str, str]] = []
     with tempfile.TemporaryDirectory(prefix="mpmc-include-cleaner-") as tmp:
-        copy_root = Path(tmp)
+        copy_root = Path(tmp).resolve()
         for path in tracked_first_party_files():
             copy_source = copy_root / path
             copy_source.parent.mkdir(parents=True, exist_ok=True)
@@ -949,7 +1217,6 @@ def include_cleaner_audit(
             copy_source.write_text(
                 strip_include_cleaner_nolints(text), encoding="utf-8"
             )
-        failures: list[tuple[str, str]] = []
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             pending = [
                 pool.submit(
@@ -963,25 +1230,47 @@ def include_cleaner_audit(
             ]
             for future in as_completed(pending):
                 failed_source, returncode, output = future.result()
-                if returncode != 0:
+                found, malformed = _include_cleaner_diagnostics(output, copy_root)
+                observed.update(found)
+                if malformed:
+                    failures.append((failed_source, "\n".join(malformed)))
+                elif returncode != 0 and not found:
                     failures.append((failed_source, output))
-        for failed_source, output in failures:
-            print(
-                f"clang-tidy include-cleaner audit: {failed_source}",
-                file=sys.stderr,
-            )
-            print(output, file=sys.stderr)
-        if failures:
-            msg = (
-                f"clang-tidy: include-cleaner audit found findings in "
-                f"{len(failures)} of {len(units)} units after annotations "
-                "were stripped"
-            )
-            raise SystemExit(msg)
-    print(
-        "clang-tidy: include-cleaner audit: "
-        f"{len(units)} units passed with annotations stripped"
-    )
+    new, stale = _include_cleaner_difference(observed, expected)
+    for diagnostic in new:
+        print(
+            f"clang-tidy include-cleaner audit: new diagnostic: {diagnostic}",
+            file=sys.stderr,
+        )
+    for diagnostic in stale:
+        print(
+            f"clang-tidy include-cleaner audit: stale allowlist entry: {diagnostic}",
+            file=sys.stderr,
+        )
+    for failed_source, output in failures:
+        print(
+            f"clang-tidy include-cleaner audit: {failed_source}",
+            file=sys.stderr,
+        )
+        print(output, file=sys.stderr)
+    if failures or new or stale:
+        msg = (
+            "clang-tidy: include-cleaner audit failed after annotations were "
+            f"stripped ({len(new)} new, {len(stale)} stale, "
+            f"{len(failures)} unparsed)"
+        )
+        raise SystemExit(msg)
+    if expected:
+        print(
+            "clang-tidy: include-cleaner audit: "
+            f"{len(units)} units reproduced {len(expected)} reviewed "
+            "Darwin SDK-model diagnostics"
+        )
+    else:
+        print(
+            "clang-tidy: include-cleaner audit: "
+            f"{len(units)} units passed with annotations stripped"
+        )
 
 
 # The self-test deliberately declares the checked function itself, without a
@@ -1140,6 +1429,49 @@ def run_include_cleaner_selftest(tidy: str) -> None:
         raise SystemExit(msg)
 
 
+def run_include_cleaner_allowlist_selftest() -> None:
+    """Prove the Darwin audit compares exact diagnostics and rejects drift."""
+    copy_root = Path(tempfile.gettempdir()) / "mpmc-include-cleaner-fixture"
+    output = (
+        f'{copy_root}/probe.c:4:7: error: no header providing "pid_t" is '
+        "directly included [misc-include-cleaner,-warnings-as-errors]\n"
+        f"{copy_root}/probe.c:9:2: error: included header new is not used "
+        "directly [misc-include-cleaner]\n"
+    )
+    observed, malformed = _include_cleaner_diagnostics(output, copy_root)
+    expected = {
+        'probe.c:4:7: no header providing "pid_t" is directly included',
+        "probe.c:9:2: included header new is not used directly",
+    }
+    if malformed or observed != expected:
+        msg = (
+            "clang-tidy: include-cleaner allowlist self-test did not parse the "
+            f"fixture diagnostics: observed={observed}, malformed={malformed}"
+        )
+        raise SystemExit(msg)
+    if _include_cleaner_difference(observed, expected) != ([], []):
+        msg = "clang-tidy: include-cleaner allowlist self-test rejected an exact match"
+        raise SystemExit(msg)
+    new, stale = _include_cleaner_difference(
+        observed | {"probe.c:12:1: new finding"}, expected
+    )
+    if new != ["probe.c:12:1: new finding"] or stale:
+        msg = (
+            "clang-tidy: include-cleaner allowlist self-test did not reject a "
+            f"new diagnostic: new={new}, stale={stale}"
+        )
+        raise SystemExit(msg)
+    new, stale = _include_cleaner_difference(
+        observed, expected | {"probe.c:20:1: stale finding"}
+    )
+    if new or stale != ["probe.c:20:1: stale finding"]:
+        msg = (
+            "clang-tidy: include-cleaner allowlist self-test did not reject a "
+            f"stale entry: new={new}, stale={stale}"
+        )
+        raise SystemExit(msg)
+
+
 def run_selftest(tidy: str) -> None:
     """Prove the Annex-K check is active and a line-local NOLINT is honored."""
     with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-selftest-") as tmp:
@@ -1245,7 +1577,8 @@ def main() -> int:
         default="auto",
         help=(
             "run the annotation-stripped include-cleaner audit; auto runs it "
-            "on Linux, where the SDK header model gaps do not apply"
+            "on Linux with zero findings and on macOS against the reviewed "
+            "SDK-model diagnostic allowlist"
         ),
     )
     args = parser.parse_args()
@@ -1264,6 +1597,8 @@ def main() -> int:
     print(f"clang-tidy: self-test: {MODERNIZE_CHECK} is active for a probe")
     run_include_cleaner_selftest(args.tidy)
     print("clang-tidy: self-test: include-cleaner annotations are strippable")
+    run_include_cleaner_allowlist_selftest()
+    print("clang-tidy: self-test: include-cleaner allowlist rejects drift")
 
     execution_root = Path(run_bazel(["info", "execution_root"]).strip())
     units = compile_actions(execution_root)
@@ -1274,13 +1609,20 @@ def main() -> int:
 
     audit_mode = args.include_cleaner_audit
     if audit_mode == "always" or (
-        audit_mode == "auto" and sys.platform.startswith("linux")
+        audit_mode == "auto" and sys.platform.startswith(("linux", "darwin"))
     ):
-        include_cleaner_audit(args.tidy, units, execution_root, args.jobs)
+        darwin = sys.platform == "darwin"
+        include_cleaner_audit(
+            args.tidy,
+            units,
+            execution_root,
+            args.jobs,
+            DARWIN_INCLUDE_CLEANER_ALLOWLIST if darwin else {},
+        )
     else:
         print(
-            "clang-tidy: include-cleaner audit: skipped on this host "
-            "(the macOS SDK model gaps are the documented exception)"
+            "clang-tidy: include-cleaner audit: skipped on this unsupported "
+            "host (Linux and macOS are the audited hosts)"
         )
 
     line_filter = first_party_line_filter()

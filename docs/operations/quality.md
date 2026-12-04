@@ -32,13 +32,17 @@ their transitive dependencies are hash-locked in
 `quality.sh` enumerates every tracked path once and fails if `git ls-files`
 fails or returns nothing; the Python checks run over exactly the tracked `*.py`
 paths from that inventory. `tools/clang_format.sh` uses the same fail-closed
-pattern: it writes the tracked C/C++ inventory to a temporary file, fails on a
-Git error, rejects an empty inventory, and only then invokes clang-format.
+pattern: it writes the tracked C/C++ and `.inc` inventory to a temporary file,
+fails on a Git error, rejects an empty inventory, and only then invokes
+clang-format. It excludes only the generator-owned
+`bindings/c/include/mpmc/detail/kernel.inc`, whose exact bytes are checked by
+the generation digest gate, and fails if that file disappears from the
+inventory.
 It runs the Rust advisory and REUSE gates, then checks
 shell, Actions, YAML, Starlark, Markdown, text, Python (including `PY` heredocs
 and `python3 -c` arguments in tracked shell inputs and workflows), TOML, every
 tracked CMake input and install template, JSON (including
-`MODULE.bazel.lock`), JSONC, and MSBuild XML.
+`MODULE.bazel.lock`), JSONC, and MSBuild XML and `NuGet.config`.
 
 ## Prerequisites
 
@@ -70,7 +74,7 @@ lane or a matching host.
 | --- | --- | --- |
 | Shell | ShellCheck, shfmt | Every tracked `*.sh`/`*.bash` file plus any non-`.sh` shell input whose first line is `# shellcheck shell=` (including `tools/quality/toolchains.env`); 2-space, case-indented |
 | Actions | actionlint, zizmor | Workflows and composite actions; offline |
-| YAML | yamllint | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files: syntax, duplicate keys, document-start, 120-column line length, indentation, whitespace |
+| YAML | yamllint | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files and `cmake/.gersemirc`: syntax, duplicate keys, document-start, 120-column line length, indentation, whitespace |
 | Starlark | buildifier | Formatting and lint warnings |
 | Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose and headings at 120 columns and skips tables/code blocks; MD060 uses `compact` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight` |
 | Links | Lychee | Offline tracked Markdown with anchor-only fragment checks; online external links are excluded because remote state is unbounded and transient |
@@ -78,11 +82,11 @@ lane or a matching host.
 | Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
 | Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
 | Python | Ruff, mypy | Tracked `*.py` paths only; Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
-| Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs and in the `run:` blocks of tracked workflows with the CPython 3.11 grammar; reports the file, job, step, line, and syntax error; runs the pinned Ruff `E`/`F` checks over the same snippets without executing them |
+| Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs and in the `run:` blocks of tracked workflows with the CPython 3.11 grammar; reports the file, job, step, line, and syntax error; lints the same snippets with the repository Ruff configuration (`select = ["ALL"]`, Python 3.11, 88 columns), ignoring only exact fragment-shaped rule codes such as missing annotations, module docstrings, package placement, and host-owned imports or file handles; never executes a snippet |
 | TOML | Taplo | Format and schema-free lint |
 | CMake | gersemi | Safe formatting and parse check for every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file, including the installed-package templates in `cmake/` |
-| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and the `Project`/`Solution` root element of each tracked MSBuild file; no general JSON, TOML, or XML schema is enforced |
-| C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
+| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and the `Project` or `Solution` root element of each tracked MSBuild file and the `configuration` root of each tracked `NuGet.config`; no general JSON, TOML, or XML schema is enforced |
+| C/C++ format | clang-format | LLVM base, 2-space, 80 columns; every tracked C/C++ source, header, and `.inc` file, except the generator-owned `bindings/c/include/mpmc/detail/kernel.inc`, whose byte identity is enforced by the generation digest gate instead of a formatter |
 | C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
 | C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors |
 | Dependency advisories | cargo-audit | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail |
@@ -210,33 +214,29 @@ suppressions for these checks. A deliberately swapped probe outside them is
 still reported, and the unsuppressed-diagnostic audit below fails if a
 generated site moves or a new diagnostic appears.
 
-`misc-include-cleaner` is enabled. On Linux the tool runs a second audit over a
-copy of the first-party tree with every `misc-include-cleaner` NOLINT
-(including `NOLINTBEGIN`/`NOLINTEND` pairs and bare `NOLINT`s) removed, then
-runs each unit with `--checks=-*,misc-include-cleaner`. Any finding fails the
-gate, so the macOS model suppressions cannot hide a first-party Linux finding.
-The mechanism is covered by a synthetic self-test on every host; macOS skips
-the tree-wide audit because the SDK model gaps are exactly what the
-annotations document. Genuine missing direct includes were added
-to every first-party source and header that needed one: C `<stdint.h>`,
-`<stddef.h>`, and `<assert.h>`, the C++ standard headers (`<cstdint>`,
-`<cstddef>`, `<exception>`, `<utility>`, `<system_error>`, `<ratio>`,
-`<algorithm>`, `<sys/time.h>`, `<sched.h>`, and `<mach-o/dyld.h>`), and the
-project headers that declare the symbols each translation unit uses. The
-remaining diagnostics are the LLVM 18 macOS SDK model gap, not missing
-includes: even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
-`<sys/stat.h>`, `<signal.h>`, `<poll.h>`, `<time.h>`, `<pthread.h>`,
-`<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols it declares
-(for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`, `pollfd`,
-`CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the C++
-model does not map the `UINT*_C` macros or placement `new`. The check has
-133 line-local `misc-include-cleaner` directives: 128 `NOLINTNEXTLINE`
+`misc-include-cleaner` is enabled. The tool runs a second audit over a copy
+of the first-party tree with every `misc-include-cleaner` NOLINT (including
+`NOLINTBEGIN`/`NOLINTEND` pairs and bare `NOLINT`s) removed, then runs each
+unit with `--checks=-*,misc-include-cleaner`. On Linux any finding fails the
+gate, so no annotation can hide a first-party Linux finding. On macOS the
+audit must reproduce exactly the reviewed diagnostic allowlist in
+`tools/clang_tidy.py`; a new diagnostic or a stale allowlist entry fails. The
+allowlist is 146 exact `path:line:column: message` diagnostics compiled from
+the LLVM 18.1.8 macOS 15 run: even a direct `<sys/types.h>`, `<fcntl.h>`,
+`<sys/file.h>`, `<sys/stat.h>`, `<signal.h>`, `<poll.h>`, `<time.h>`,
+`<pthread.h>`, `<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols
+it declares (for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`,
+`pollfd`, `CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the
+C++ model does not map the `UINT*_C` macros or placement `new`. The repository
+has 133 line-local `misc-include-cleaner` directives: 128 `NOLINTNEXTLINE`
 comments, one trailing `NOLINT` in a macro, and four directives forming two
 `NOLINTBEGIN`/`NOLINTEND` pairs around short local sequences. They name the
 header and symbol the model misses. There is no global exception for the
-check. Remove those suppressions only after the LLVM macOS SDK header model
-maps the named symbols and a full re-run reports no `misc-include-cleaner`
-finding at the site; a pin bump alone is not the removal condition.
+check. Remove a suppression only after the LLVM macOS header model maps the
+named symbol and the Darwin audit reports the diagnostic as stale; a pin bump
+alone is not the removal condition. A synthetic self-test proves the stripper,
+the exact-diagnostic parser, new-finding rejection, and stale-entry rejection
+on every host.
 
 `readability-redundant-declaration` is enabled. The macOS SDK
 `<sys/sysctl.h>` redeclaration of `sysctlbyname` is suppressed by a
@@ -445,29 +445,39 @@ python3 tools/check_config.py
 `shell_files` contains every tracked `*.sh`/`*.bash` file and every non-`.sh`
 tracked file whose first line is `# shellcheck shell=`. `yaml_files` contains
 every tracked `*.yml`/`*.yaml` file and the exact paths `.yamllint`,
-`.clang-format`, and `.clang-tidy`; yamllint parses the latter three as YAML
-configurations, while clang-format and clang-tidy validate their own semantics
-in the C/C++ lanes. `cmake_files` contains every tracked `CMakeLists.txt`,
-`CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file. `cmake/.gersemirc` sets
-the 2-space indentation and 100-column line length that keep the install
-templates aligned with the bytes the installer renders.
+`.clang-format`, `.clang-tidy`, and `cmake/.gersemirc`; yamllint parses the
+latter four as YAML configurations, while clang-format, clang-tidy, and gersemi
+validate their own semantics in the C/C++ and CMake lanes. `cmake_files`
+contains every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and
+`*.cmake.in` file. `cmake/.gersemirc` sets the 2-space indentation and
+100-column line length that keep the install templates aligned with the bytes
+the installer renders.
 
 `tools/check_embedded_python.py` extracts `PY` heredocs and single-line
 `python3 -c` arguments from those shell inputs and from the `run:` blocks of
 `.github/workflows/*.yml`, parses each body with the CPython 3.11 grammar, and
-runs `ruff check --isolated --select E,F,W,B,UP,S --target-version py311
---line-length=100` over it through standard input. It never executes a
-snippet. The snippets currently need no Ruff exemptions; a snippet that
-genuinely cannot satisfy a rule because of its embedding form would carry an
-exact-source exemption with a concrete reason, and the tool fails if an
-exemption no longer matches a tracked snippet, so a stale suppression cannot
-survive.
+lints it with the repository `pyproject.toml` Ruff configuration through
+standard input. Embedded fragments therefore use `select = ["ALL"]`, the same
+88-column limit and Python 3.11 target as a tracked `.py` file. Only rules that
+describe a standalone module rather than a host-owned fragment are ignored, by
+exact code: `ANN001`, `ANN201`, `CPY001`, `D100`, `D103`, `EM101`, `I001`,
+`INP001`, `PTH123`, `PTH207`, `Q001`, `SIM115`, and `TRY003`. The host shell or
+workflow owns SPDX headers, imports, `argv` types, path expansion, and open file
+handles, so those rules would rewrite the host command rather than the
+fragment. Every other rule applies unchanged, and a snippet-specific Ruff
+exemption still requires the exact source digest and a stated reason; an unused
+exemption fails the gate. Ruff's formatter and mypy are not applied to these
+fragments: the formatter would rewrite the enclosing shell/workflow layout as
+if it were Python, and mypy cannot resolve names the host shell supplies.
+Tracked `.py` files remain covered by Ruff lint, Ruff format, and mypy strict.
+The tool never executes a snippet.
 
 `tools/check_config.py` parses every tracked JSON, JSONC, TOML, and MSBuild XML
 file and applies only the targeted checks listed in the table. TOML uses
 `tomllib`; no TOML schema is loaded. XML root-element checks are not a schema:
-they require `Project` for `.csproj`, `.props`, and `.targets`, and `Solution`
-for `.slnx`, but do not validate element names or attributes.
+they require `Project` for `.csproj`, `.props`, and `.targets`, `Solution` for
+`.slnx`, and `configuration` for `NuGet.config`, but do not validate element
+names or attributes.
 
 ### Generated files and fail-closed guards
 
@@ -698,21 +708,31 @@ The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
 library target, not a binary: it defines `MPMC_REFERENCE_ANALYSIS_ONLY` and
 compiles `bench/compare.cpp` against the un-linkable analysis-only stub so
 CodeQL sees the file without producing a
-runnable program that could be mistaken for comparison evidence. The C/C++
-cell then runs `tools/check_codeql_alerts.py --inventory`, which uses
-`bazel aquery -c dbg` over the same target graph and requires each tracked
-first-party C/C++ file to be an input of an actual `CppCompile` action. A
-target-only `deps()` count is not extraction evidence. The exclusions are the
-five CBMC harnesses, which are CBMC proof inputs rather than Bazel compile
-actions, and the arm64-only `bindings/c/tests/test_lse_gate.c`: its
-`//bindings/c/tests:lse_gate` target is rechecked as
-`target_compatible_with @platforms//cpu:arm64`, the x86_64 CodeQL cell cannot
-compile it, and the arm64 CI cells build and run that target. C# extraction
-builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
+runnable program that could be mistaken for comparison evidence. The analyze
+job exports the same Bazel `CC`/`CXX` values to the extraction build and the
+inventory step, so the checked actions use the compiler configuration CodeQL
+traced. The C/C++
+cell writes `--execution_log_json_file` from the extraction build, then runs
+`tools/check_codeql_alerts.py --inventory --execution-log ... --execution-root
+...`. That checker requires each tracked first-party C/C++ file to be a source
+input or an actually included header in an executed `CppCompile` action: it
+rejects cached and failed actions, reads the compiler depfile for each action,
+and resolves Bazel virtual-include symlinks to the workspace source they
+represent. A target-only `deps()` count and a declared `aquery` input are not
+extraction evidence; the `aquery` input path remains only as the local fallback
+when no execution log is supplied. The exclusions are the five CBMC harnesses,
+which are CBMC proof inputs rather than Bazel compile actions, and the arm64-only
+`bindings/c/tests/test_lse_gate.c`: its `//bindings/c/tests:lse_gate` target is
+rechecked as `target_compatible_with @platforms//cpu:arm64`, the x86_64 CodeQL
+cell cannot compile it, and the arm64 CI cells build and run that target. C#
+extraction builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
 `UseSharedCompilation=false`; the solution includes `Mpmc.Lean.Package`, while
 `Mpmc.Lean.NegativeFixture` is intentionally uncompilable outside its negative
 cases, is excluded from the solution, and is exercised by
-`tools/test_csharp_negative.sh`.
+`tools/test_csharp_negative.sh`. The CodeQL C# cell then compiles that fixture
+project separately with `--no-incremental /p:UseSharedCompilation=false` so the
+positive-control branch is extracted as well; the fixture publishes no package
+and is never part of the release solution.
 
 The `CodeQL open alerts` job uses `if: always() && !cancelled()`, so a failed
 or skipped analysis cell cannot leave the required check skipped. It fails
@@ -820,8 +840,11 @@ These checks are deliberately not quality gates:
 - clang-tidy over the strict-warning and sanitizer configurations. The
   production `-c opt`/`NDEBUG` configuration is analyzed; the macOS lane
   covers `__APPLE__` branches in that configuration.
-- Lean formatting and Markdown formatting; Markdown linting checks structure
-  and does not reformat prose.
+- Lean formatting and Markdown formatting. The Lean job gates
+  `lake --wfail build`, `lake --wfail lint --builtin-lint`, and the test
+  executables, but does not run a Lean source formatter. Markdown is checked by
+  the linter for structure and local links, not reformatted; no Markdown
+  formatter is part of the gate.
 
 ## Documented exceptions
 
@@ -831,7 +854,8 @@ intentional interop/API choices. They do not cover a real finding in the queue,
 channel, ABI, or proof.
 
 - `_typos.toml` accepts Lean hypothesis names, benchmark labels, test vectors,
-  and the verbatim `declatory` spelling in CPAL-1.0.
+  the `CPY001` Ruff rule identifier, and the verbatim `declatory` spelling in
+  CPAL-1.0.
 - `pyproject.toml` runs Ruff with `select = ["ALL"]`. The only global ignores
   are CLI output (`T20`) and the two rules the formatter owns (`COM812`,
   `ISC001`); docstring, exception-message, boolean-argument, complexity, and
@@ -851,10 +875,12 @@ channel, ABI, or proof.
   `set_target_properties` layout; the former `# gersemi: off`/`# gersemi: on`
   regions were removed. The installer no longer strips formatting directives,
   and the rendered installed package keeps the same CMake semantics.
-- `tools/check_embedded_python.py` currently needs no Ruff exemptions for the
-  embedded snippets. A snippet that genuinely cannot satisfy a rule because of
-  its embedding form would carry an exact-source exemption naming the rules,
-  the snippet, and the reason; an unused exemption fails the gate.
+- `tools/check_embedded_python.py` applies the repository Ruff configuration
+  and ignores only the exact fragment-shaped codes listed in
+  [Profiles](#profiles); it currently needs no per-snippet Ruff exemption. A
+  snippet that genuinely cannot satisfy a rule because of its embedding form
+  would carry an exact-source exemption naming the rules, the snippet, and the
+  reason; an unused exemption fails the gate.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
   disables. MD013 bounds prose and headings at 120 columns; tables and code
   blocks remain unwrapped because their layout is structural, not prose. MD060
@@ -890,9 +916,12 @@ The source/config matrix jobs are `Quality (source and config, Linux x86_64)`,
 `C/C++ static analysis (macOS 15)`. The source/config job also runs the Rust,
 npm, and Python dependency audits and the REUSE licence lint. Existing
 `Lean proofs and generated files`, `Rust ...`, and `C# static checks` jobs run
-the language-specific additions; every C# restore path under `bindings/csharp`
-applies the NuGet audit settings, and the package-smoke consumer applies them
-through its generated props.
+the language-specific additions. The `CI` jobs `C# Linux x64`,
+`C# Linux arm64 LSE`, `C# Linux arm64 baseline`, and `C# static checks`, plus
+the `macOS CI` job `C# macOS arm64`, restore and build the C# projects with the
+shared fail-closed NuGet audit from `bindings/csharp/Directory.Build.props` and
+`bindings/csharp/NuGet.config`; the package-smoke consumer applies the same
+settings through its generated props.
 
 Every development-branch push runs `CI`, `macOS CI`, `Quality`, and `CodeQL` on
 the exact branch head; the pull request runs validate the merge result. The
