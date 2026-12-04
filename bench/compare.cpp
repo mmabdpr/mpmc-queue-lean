@@ -52,6 +52,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -120,13 +121,48 @@ struct reference {
 };
 
 template <class Q>
-auto run_once(int producers, int consumers, u64 per_producer) -> double {
+void producer_worker(Q &queue, std::atomic<bool> &start,
+                     std::atomic<u64> &ready, u64 per_producer,
+                     int producer_index) {
+  ready.fetch_add(1, std::memory_order_release);
+  while (!start.load(std::memory_order_acquire)) {
+    spin_pause();
+  }
+  for (u64 i = 0; i < per_producer; ++i) {
+    const u64 value = static_cast<u64>(producer_index) * per_producer + i;
+    while (!queue.push(value)) {
+      spin_pause();
+    }
+  }
+}
+
+template <class Q>
+void consumer_worker(Q &queue, std::atomic<bool> &start,
+                     std::atomic<u64> &ready, u64 count) {
+  ready.fetch_add(1, std::memory_order_release);
+  while (!start.load(std::memory_order_acquire)) {
+    spin_pause();
+  }
+  u64 value = 0;
+  for (u64 i = 0; i < count; ++i) {
+    while (!queue.pop(value)) {
+      spin_pause();
+    }
+  }
+}
+
+inline void validate_topology(int producers, int consumers, u64 per_producer) {
   if (producers <= 0 || consumers <= 0 ||
       per_producer > UINT64_MAX / static_cast<u64>(producers) ||
       producers > INT_MAX - consumers) {
     (void)std::fprintf(stderr, "invalid topology or work size\n");
     std::_Exit(1);
   }
+}
+
+template <class Q>
+auto run_once(int producers, int consumers, u64 per_producer) -> double {
+  validate_topology(producers, consumers, per_producer);
   Q queue(4096);
   const u64 total = per_producer * static_cast<u64>(producers);
   const u64 per_consumer = total / static_cast<u64>(consumers);
@@ -138,34 +174,14 @@ auto run_once(int producers, int consumers, u64 per_producer) -> double {
   threads.reserve(producers + consumers);
 
   for (int producer_index = 0; producer_index < producers; ++producer_index) {
-    threads.emplace_back([&, producer_index] {
-      ready.fetch_add(1, std::memory_order_release);
-      while (!start.load(std::memory_order_acquire)) {
-        spin_pause();
-      }
-      for (u64 i = 0; i < per_producer; ++i) {
-        const u64 value = static_cast<u64>(producer_index) * per_producer + i;
-        while (!queue.push(value)) {
-          spin_pause();
-        }
-      }
-    });
+    threads.emplace_back(producer_worker<Q>, std::ref(queue), std::ref(start),
+                         std::ref(ready), per_producer, producer_index);
   }
   for (int consumer_index = 0; consumer_index < consumers; ++consumer_index) {
     const u64 count =
         per_consumer + (consumer_index < static_cast<int>(remainder) ? 1 : 0);
-    threads.emplace_back([&, count] {
-      ready.fetch_add(1, std::memory_order_release);
-      while (!start.load(std::memory_order_acquire)) {
-        spin_pause();
-      }
-      u64 value = 0;
-      for (u64 i = 0; i < count; ++i) {
-        while (!queue.pop(value)) {
-          spin_pause();
-        }
-      }
-    });
+    threads.emplace_back(consumer_worker<Q>, std::ref(queue), std::ref(start),
+                         std::ref(ready), count);
   }
 
   const u64 expected =
