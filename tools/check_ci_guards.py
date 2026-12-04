@@ -75,15 +75,15 @@ KERNEL_INCLUDE = "bindings/c/include"
 # rewrites the generated directive names.
 KERNEL_EXPECTED_DIAGNOSTICS_C = (
     (21, "bugprone-easily-swappable-parameters"),
-    (99, "bugprone-easily-swappable-parameters"),
+    (113, "bugprone-easily-swappable-parameters"),
 )
 KERNEL_EXPECTED_DIAGNOSTICS_CXX = (
     (20, "misc-use-anonymous-namespace"),
     (20, "modernize-use-trailing-return-type"),
     (21, "bugprone-easily-swappable-parameters"),
-    (98, "misc-use-anonymous-namespace"),
-    (98, "modernize-use-trailing-return-type"),
-    (99, "bugprone-easily-swappable-parameters"),
+    (112, "misc-use-anonymous-namespace"),
+    (112, "modernize-use-trailing-return-type"),
+    (113, "bugprone-easily-swappable-parameters"),
 )
 CLANG_TIDY_TIMEOUT_SECONDS = 300
 X86_64_MACHINES = frozenset({"x86_64", "amd64"})

@@ -76,8 +76,8 @@ Checks:
   # C11 parse; there is no family-wide disable.
   - "google-*"
 
-  # The cppcoreguidelines family is listed check by check because four
-  # rewrites are still outstanding: avoid-goto, avoid-magic-numbers,
+  # The cppcoreguidelines family is listed check by check because three
+  # rewrites are still outstanding: avoid-magic-numbers,
   # pro-bounds-pointer-arithmetic, and pro-type-vararg.  A family glob would
   # silently re-enable them.  The checks below are enabled and covered by the
   # family selftest.
@@ -85,6 +85,7 @@ Checks:
   - "cppcoreguidelines-avoid-capturing-lambda-coroutines"
   - "cppcoreguidelines-avoid-const-or-ref-data-members"
   - "cppcoreguidelines-avoid-do-while"
+  - "cppcoreguidelines-avoid-goto"
   - "cppcoreguidelines-avoid-non-const-global-variables"
   - "cppcoreguidelines-avoid-reference-coroutine-parameters"
   - "cppcoreguidelines-c-copy-assignment-signature"

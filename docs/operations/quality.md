@@ -224,11 +224,13 @@ with an explicit `(void)` cast, and the two generated `loadCell` locals are
 `const`, so the generator no longer needs dead-store or const-correctness
 suppressions. The generated body also spells the queue parameter `queue`, the
 virtual registers `reg0`..`reg8`, and each register initializer on its own
-line, and it renders a conditional branch as a guarded `goto` plus an explicit
-fall-through `goto`; these changes satisfy `readability-identifier-length` and
-`readability-isolate-declaration` and reduce the measured cognitive complexity
-without changing the fixed-slot call sequence, the memory orders, or any
-branch target. The entry-point directives are comments added while rendering,
+line, and it renders a conditional branch as a state assignment with the
+fall-through target as the default and the taken target as the override; the
+generated entry points run a `for (;;)`/`switch` dispatch loop instead of
+`goto`, so `cppcoreguidelines-avoid-goto` has no remaining site. These changes
+satisfy `readability-identifier-length` and `readability-isolate-declaration`
+and reduce the measured cognitive complexity without changing the fixed-slot
+call sequence, the memory orders, or any branch target. The entry-point directives are comments added while rendering,
 not part of `kernelText`; the formatted body itself is what the digest covers.
 The code-generation change updates that digest and therefore the shm ABI hash,
 but the `mpmc_cell`, `mpmc_slot`, and `mpmc_queue` sizes and offsets are
@@ -400,17 +402,18 @@ C/C++ implementation, which must remain valid C11, so `static_cast` cannot be
 used there. There is no family-wide or check-wide google exception.
 
 The `cppcoreguidelines-*` family is enabled check by check, not through a
-family glob, because four rewrites remain outstanding. The current full-family
-measurement on LLVM 18 reports 1,329 `avoid-magic-numbers`, 1,120
-`pro-type-vararg`, 495 `pro-bounds-pointer-arithmetic`, and 28 `avoid-goto`
-findings. Their deferred reasons are production numeric literals,
-printf-style benchmark writers, C ABI pointer arithmetic, and
-generated kernel guarded-cleanup goto. Those four checks stay out of the
+family glob, because three rewrites remain outstanding. The current
+full-family measurement on LLVM 18 reports 1,329 `avoid-magic-numbers`, 1,120
+`pro-type-vararg`, and 495 `pro-bounds-pointer-arithmetic` findings. Their
+deferred reasons are production numeric literals, printf-style benchmark
+writers, and C ABI pointer arithmetic. Those three checks stay out of the
 profile until their rewrites are reviewed, and the self-test fails if the
 enabled set differs from the probe table or if the installed family contains
-an unclassified check.
+an unclassified check. `avoid-goto` is enabled: the 28 generated-kernel `goto`
+statements were replaced by a `switch`-based state dispatch loop in
+`Mpmc/Codegen.lean`, and the generated header contains no `goto`.
 `tools/clang_tidy.py` compiles one deliberately flagged probe for each of the
-36 enabled checks, including the checks that currently have no production
+37 enabled checks, including the checks that currently have no production
 finding, and removes the probes afterward.
 
 The enabled checks were fixed rather than suppressed. `avoid-do-while` drove
@@ -500,10 +503,11 @@ are handled at the reporting line:
   in a `NOLINTBEGIN`/`NOLINTEND` pair for
   `bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
   `modernize-use-trailing-return-type`. The generated body uses `queue`,
-  `reg0`..`reg8`, one register declaration per line, and guarded-goto branches
-  with an explicit fall-through, satisfying the identifier-length and
-  isolate-declaration checks and reducing cognitive complexity without
-  changing slot order or memory orders. The four generated `casHint` stores
+  `reg0`..`reg8`, one register declaration per line, and a `switch`-based state
+  dispatch loop with no `goto`, satisfying the identifier-length,
+  isolate-declaration, and avoid-goto checks and reducing cognitive complexity
+  without changing slot order or memory orders. The four generated `casHint`
+  stores
   whose result register is never read discard the result with an explicit
   `(void)` cast, and the two generated `loadCell` locals are `const`; neither
   needs a suppression. The directives are outside the digested formatted body.
@@ -1063,8 +1067,9 @@ channel, ABI, or proof.
   `NOLINTBEGIN`/`NOLINTEND` pair for
   `bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
   `modernize-use-trailing-return-type`. The generated identifiers, one
-  declaration per line, and guarded-goto branches satisfy the readability
-  checks without changing the fixed-slot sequence or memory orders. Dead
+  declaration per line, and the `switch`-based state dispatch loop with no
+  `goto` satisfy the readability and avoid-goto checks without changing the
+  fixed-slot sequence or memory orders. Dead
   `casHint` results use an explicit `(void)` discard and generated
   `loadCell` locals are `const`, so no dead-store or const-correctness
   suppression remains. The directives are outside the digested formatted body,

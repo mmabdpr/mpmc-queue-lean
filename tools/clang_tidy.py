@@ -126,10 +126,9 @@ FAMILY_PROBES = (
     ),
 )
 # The cppcoreguidelines checks are enabled individually rather than through
-# the family glob because these four rewrites are still outstanding.  Each
+# the family glob because these three rewrites are still outstanding.  Each
 # reason must appear in docs/operations/quality.md.
 CPPCOREGUIDELINES_DEFERRED = {
-    "cppcoreguidelines-avoid-goto": "generated kernel guarded-cleanup goto",
     "cppcoreguidelines-avoid-magic-numbers": "production numeric literals",
     "cppcoreguidelines-pro-bounds-pointer-arithmetic": "C ABI pointer arithmetic",
     "cppcoreguidelines-pro-type-vararg": "printf-style benchmark writers",
@@ -172,6 +171,17 @@ CPPCOREGUIDELINES_PROBES = (
         "cppcoreguidelines",
         "cppcoreguidelines-avoid-do-while",
         "void probe_do_while(int value) { do { --value; } while (value > 0); }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-avoid-goto",
+        "void probe_goto(int value) {\n"
+        "  if (value > 0) {\n"
+        "    goto done;\n"
+        "  }\n"
+        "done:\n"
+        "  (void)value;\n"
+        "}\n",
     ),
     FamilyProbe(
         "cppcoreguidelines",

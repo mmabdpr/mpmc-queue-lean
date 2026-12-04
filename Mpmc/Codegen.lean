@@ -86,8 +86,10 @@ def casHintStr (deadResult : Bool) (r : Nat) (which : Hint) (expected desired : 
 
 /-- Greedily pack a call's arguments into 80-column lines, indenting
     continuations under the first argument.  This mirrors clang-format's LLVM
-    style for the fixed generated call and signature shapes. -/
-def formatCall (head : String) (args : List String) (tail : String) : List String :=
+    style for the fixed generated call and signature shapes.  `indent` is the
+    indentation the caller adds to every line, so the width check uses the
+    final column rather than the fragment length. -/
+def formatCall (indent : Nat) (head : String) (args : List String) (tail : String) : List String :=
   let continuation := String.ofList (List.replicate head.length ' ')
   let rec go (remaining : List String) (line : String) (acc : List String) : List String :=
     match remaining with
@@ -95,7 +97,7 @@ def formatCall (head : String) (args : List String) (tail : String) : List Strin
     | arg :: rest =>
       let separator := if line == head then "" else ", "
       let candidate := line ++ separator ++ arg
-      if line != head && candidate.length > 80 then
+      if line != head && candidate.length + indent > 80 then
         go rest (continuation ++ arg) (acc ++ [line ++ ","])
       else go rest candidate acc
   go args head []
@@ -114,7 +116,7 @@ def opLines (readsAfter : List Nat) (op : Op) : List String :=
       "  reg" ++ toString m ++ " = _cell.marker;", "  reg" ++ toString p ++ " = _cell.payload;",
       "}"]
   | .casCell r slot em ep dm dp okOrd failOrd =>
-    formatCall ("reg" ++ toString r ++ " = mpmc_cas_cell(")
+    formatCall 6 ("reg" ++ toString r ++ " = mpmc_cas_cell(")
       ["&mpmc_slots(queue)[" ++ exprStr slot ++ "].value", exprStr em, exprStr ep, exprStr dm,
         exprStr dp, ordStr okOrd, ordStr failOrd]
       ");"
@@ -135,15 +137,17 @@ def opReads : Op → List Nat
   | .casHint _ _ expected desired _ => exprRegs expected ++ exprRegs desired
   | .storeOut _ e => exprRegs e
 
-/-- Render a branch as a guarded `goto` followed by the fall-through `goto`.
-    The two targets are the same as the `if`/`else` spelling, but the explicit
-    fall-through keeps the emitted function under the cognitive-complexity
-    threshold without changing the program or its memory orders. -/
+/-- Render a terminator as one state transition inside the dispatch loop.
+    A branch assigns the fall-through target first and overrides it when the
+    condition holds, which avoids an `else` arm and keeps the generated
+    function under the cognitive-complexity threshold.  Every block that does
+    not return ends with `break`, so the loop dispatches the selected block
+    without any `goto` in the generated C. -/
 def termLines : Term → List String
-  | .goto b => ["goto L" ++ toString b ++ ";"]
+  | .goto b => ["state = UINT64_C(" ++ toString b ++ ");", "break;"]
   | .branch c t f =>
-    ["if " ++ exprStr c ++ " {", "  goto L" ++ toString t ++ ";", "}",
-      "goto L" ++ toString f ++ ";"]
+    ["state = UINT64_C(" ++ toString f ++ ");", "if " ++ exprStr c ++ " {",
+      "  state = UINT64_C(" ++ toString t ++ ");", "}", "break;"]
   | .ret e => ["return " ++ exprStr e ++ ";"]
   | .trap => ["__builtin_trap();"]
 
@@ -164,11 +168,9 @@ def opBlockLines (ops : List Op) (term : Term) : List String :=
   go ops.reverse (termReads term) []
 
 def blockLines (i : Nat) (b : Block) : List String :=
-  let label := "L" ++ toString i ++ ":"
-  if b.ops.isEmpty then [label] ++ (termLines b.term).map (fun line => "  " ++ line)
-  else
-    [label] ++ (opBlockLines b.ops b.term).map (fun line => "  " ++ line) ++
-      (termLines b.term).map (fun line => "  " ++ line)
+  let label := "    case UINT64_C(" ++ toString i ++ "):"
+  let body := opBlockLines b.ops b.term ++ termLines b.term
+  [label] ++ body.map (fun line => "      " ++ line)
 
 def blockStr (i : Nat) (b : Block) : String :=
   String.intercalate "\n" (blockLines i b)
@@ -186,7 +188,7 @@ def programStr (p : Program) : String :=
       valueParam ++
       outParams
   let signature :=
-    String.intercalate "\n" (formatCall ("static inline uint64_t " ++ p.name ++ "(") params ") {")
+    String.intercalate "\n" (formatCall 0 ("static inline uint64_t " ++ p.name ++ "(") params ") {")
   let regs :=
     String.intercalate "\n"
       ((List.range p.regCount).map (fun i => "  uint64_t reg" ++ toString i ++ " = 0;"))
@@ -197,7 +199,11 @@ def programStr (p : Program) : String :=
           match p.blocks[i]? with
           | some b => blockStr i b
           | none => ""))
-  signature ++ "\n" ++ regs ++ "\n  goto L" ++ toString p.entry ++ ";\n" ++ blocks ++ "\n}"
+  signature ++ "\n" ++ regs ++ "\n  uint64_t state = UINT64_C(" ++ toString p.entry ++ ");\n" ++
+    "  for (;;) {\n" ++
+    "    switch (state) {\n" ++
+    blocks ++
+    "\n    default:\n      __builtin_trap();\n    }\n  }\n}"
 
 /-- The generated kernel entry points keep the fixed shared-memory ABI
     parameter order, so C's swappable-parameter warning is expected across the
