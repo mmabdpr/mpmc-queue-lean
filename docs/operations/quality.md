@@ -258,12 +258,12 @@ were split without changing initializer order or evaluation.
 LLVM-convention guard derived from their path, including
 `MPMC_DETAIL_KERNEL_INC` for the generated kernel. LLVM 18's check builds its
 preferred guard from the absolute checkout path for headers outside an
-`include/` directory, which would make the guard machine-specific. The 21
-benchmark, reference, and test-support headers therefore keep a stable
-hand-written guard and carry a line-local
-`NOLINT(llvm-header-guard)` naming the path-embedding defect. The two
-`bench/reference` shims are covered as well; the previously unguarded shim now
-has `MPMC_REFERENCE_MPMC_MPMC_QUEUE_HPP`. These are proved false positives,
+`include/` directory, which would make the guard machine-specific. The 22 benchmark,
+reference, and test-support headers therefore keep a stable hand-written guard
+and carry a line-local
+`NOLINT(llvm-header-guard)` naming the path-embedding defect. The previously
+unguarded reference shim now has
+`MPMC_REFERENCE_MPMC_MPMC_QUEUE_HPP`. These are proved false positives,
 not a family disable, and a header without a guard is still reported.
 
 `misc-include-cleaner` is enabled. The tool runs a second audit over a copy
