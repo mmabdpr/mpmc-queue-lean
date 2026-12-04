@@ -42,9 +42,7 @@ void require_write(int result) {
     }                                                                          \
   } while (0)
 
-auto main() -> int try {
-  mpmc::queue queue(4);
-
+void check_fifo(mpmc::queue &queue) {
   for (std::uint64_t i = 0; i < 4; ++i) {
     CHECK(queue.push(1000 + i));
   }
@@ -55,45 +53,43 @@ auto main() -> int try {
     CHECK(queue.pop(value));
     CHECK(value == 1000 + i);
   }
-  {
-    std::uint64_t value = 0;
-    CHECK(!queue.pop(value));
-  }
+  std::uint64_t value = 0;
+  CHECK(!queue.pop(value));
+}
 
+void check_move_construct(mpmc::queue &queue) {
   mpmc::queue moved(std::move(queue));
   CHECK(moved.push(42));
-  {
-    std::uint64_t out = 0;
-    CHECK(moved.pop(out));
-    CHECK(out == 42);
-  }
-  // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+  std::uint64_t out = 0;
+  CHECK(moved.pop(out));
+  CHECK(out == 42);
+  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!queue.push(1));
-  {
-    std::uint64_t out = 0;
-    CHECK(!queue.pop(out));
-  }
+  std::uint64_t empty_out = 0;
+  CHECK(!queue.pop(empty_out));
+}
 
-  {
-    mpmc::queue queue_a(4);
-    mpmc::queue queue_b(4);
-    CHECK(queue_a.push(11));
-    CHECK(queue_b.push(22));
-    queue_a = std::move(queue_b); // destroys a's nonempty queue, takes b's
-    std::uint64_t out = 0;
-    CHECK(queue_a.pop(out));
-    CHECK(out == 22);
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
-    CHECK(!queue_b.push(33)); // moved-from
-    /* Move through an alias so the deliberate self-move is not mistaken for a
-     * typo by -Wself-move. */
-    mpmc::queue &self = queue_a;
-    queue_a = std::move(self); // self-move must leave a usable
-    CHECK(queue_a.push(44));
-    CHECK(queue_a.pop(out));
-    CHECK(out == 44);
-  }
+void check_move_assign() {
+  mpmc::queue queue_a(4);
+  mpmc::queue queue_b(4);
+  CHECK(queue_a.push(11));
+  CHECK(queue_b.push(22));
+  queue_a = std::move(queue_b); // destroys a's nonempty queue, takes b's
+  std::uint64_t out = 0;
+  CHECK(queue_a.pop(out));
+  CHECK(out == 22);
+  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  CHECK(!queue_b.push(33)); // moved-from
+  /* Move through an alias so the deliberate self-move is not mistaken for a
+   * typo by -Wself-move. */
+  mpmc::queue &self = queue_a;
+  queue_a = std::move(self); // self-move must leave a usable
+  CHECK(queue_a.push(44));
+  CHECK(queue_a.pop(out));
+  CHECK(out == 44);
+}
 
+void check_invalid_geometry() {
   bool invalid_threw = false;
   try {
     const mpmc::queue invalid(3);
@@ -101,6 +97,14 @@ auto main() -> int try {
     invalid_threw = true;
   }
   CHECK(invalid_threw);
+}
+
+auto main() -> int try {
+  mpmc::queue queue(4);
+  check_fifo(queue);
+  check_move_construct(queue);
+  check_move_assign();
+  check_invalid_geometry();
 
   if (failures != 0) {
     require_write(std::fprintf(stderr, "%d failure(s)\n", failures));
