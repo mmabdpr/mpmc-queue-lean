@@ -682,7 +682,9 @@ are outside that boundary.
 
 ```sh
 lake build
-if grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean; then exit 1; fi
+grep_status=0
+grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean || grep_status=$?
+test "$grep_status" -eq 1  # 1 means no match; a grep error must fail
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
