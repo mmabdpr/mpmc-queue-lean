@@ -16,8 +16,7 @@
 
 #define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(3337966274801312337)
 
-// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters): unavoidable machine-generated exception: the fixed-register IR, anonymous namespace, const-correctness rewrites, and fixed ABI parameter order cannot carry line-local annotations
-static inline uint64_t mpmc_kernel_push(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t value, uint64_t *out0) {
+static inline uint64_t mpmc_kernel_push(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t value, uint64_t *out0) { // NOLINT(bugprone-easily-swappable-parameters)
   uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0;
   goto L0;
 L0:
@@ -39,7 +38,7 @@ L3:
 L4:
   *out0 = r0;
   r7 = ((r0) + (UINT64_C(1)));
-  r6 = mpmc_cas_u64(&q->write_index, r0, r7, __ATOMIC_RELEASE);
+  r6 = mpmc_cas_u64(&q->write_index, r0, r7, __ATOMIC_RELEASE); // NOLINT(clang-analyzer-deadcode.DeadStores)
   return UINT64_C(0);
 L5:
   r1 = ((r0) - (r1));
@@ -48,7 +47,7 @@ L6:
   return UINT64_C(1);
 L7:
   r7 = ((r0) + (UINT64_C(1)));
-  r6 = mpmc_cas_u64(&q->write_index, r0, r7, __ATOMIC_RELEASE);
+  r6 = mpmc_cas_u64(&q->write_index, r0, r7, __ATOMIC_RELEASE); // NOLINT(clang-analyzer-deadcode.DeadStores)
   goto L0;
 L8:
   if ((UINT64_C(9223372036854775808)) < (r1)) { goto L7; } else { goto L10; }
@@ -58,7 +57,7 @@ L10:
   goto L0;
 }
 
-static inline uint64_t mpmc_kernel_pop(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t *out0, uint64_t *out1) {
+static inline uint64_t mpmc_kernel_pop(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t *out0, uint64_t *out1) { // NOLINT(bugprone-easily-swappable-parameters)
   uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0;
   goto L0;
 L0:
@@ -78,14 +77,14 @@ L4:
   *out0 = r3;
   *out1 = r0;
   r7 = ((r0) + (UINT64_C(1)));
-  r6 = mpmc_cas_u64(&q->read_index, r0, r7, __ATOMIC_RELEASE);
+  r6 = mpmc_cas_u64(&q->read_index, r0, r7, __ATOMIC_RELEASE); // NOLINT(clang-analyzer-deadcode.DeadStores)
   return UINT64_C(0);
 L5:
   r1 = ((r1) - (r0));
   if ((r1) < (UINT64_C(9223372036854775808))) { goto L6; } else { goto L9; }
 L6:
   r7 = ((r0) + (UINT64_C(1)));
-  r6 = mpmc_cas_u64(&q->read_index, r0, r7, __ATOMIC_RELEASE);
+  r6 = mpmc_cas_u64(&q->read_index, r0, r7, __ATOMIC_RELEASE); // NOLINT(clang-analyzer-deadcode.DeadStores)
   goto L0;
 L7:
   r4 = ((((r0) + (capacity))) << (UINT64_C(1)));
@@ -97,6 +96,4 @@ L8:
 L9:
   goto L0;
 }
-// NOLINTEND(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters)
-
 #endif /* MPMC_LEAN_KERNEL_INC */

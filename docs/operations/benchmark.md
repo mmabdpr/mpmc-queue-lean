@@ -103,7 +103,10 @@ builds it and runs the mpmc smokes plus a four-stream mpmc cell through the
 Python runner, while macOS CI also tests the Rust iceoryx2 adapter and runs a
 two-process odd-tail smoke. A separate Linux CI job starts Redis and pinned
 NATS 2.15.3, runs a small mpmc/Redis/NATS smoke with a short tail, and requires
-a forced NATS disconnect to produce a failed row. It does not publish
+a forced NATS disconnect to produce a failed row. The disconnect check reads the
+broker's `/varz` `in_msgs` counter through the tracked, self-tested
+`tools/parse_nats_varz.py`; malformed or incomplete broker JSON fails the step
+instead of being treated as zero traffic. It does not publish
 throughput and does not run the full four-adapter matrix. The latest clean
 macOS 1P1C and paired results are in
 [`bench/large_compare/README.md#latest-clean-macos-run`](../../bench/large_compare/README.md#latest-clean-macos-run);

@@ -48,6 +48,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Pin Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12.3'
+
       - name: Pin Node for Markdown tooling
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -62,7 +67,6 @@ jobs:
           sudo apt-get install -y python3-venv
 
       - name: Check toolchain versions
-        if: runner.os == 'Linux'
         run: |
           source tools/quality/toolchains.env
           require_version python3 "$PYTHON_VERSION" "$(python3 --version 2>&1)"
@@ -98,6 +102,11 @@ jobs:
 
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
+      - name: Pin Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12.3'
+
       - name: Install Clang 18 and host toolchain
         run: |
           sudo apt-get update
@@ -106,6 +115,7 @@ jobs:
       - name: Toolchain
         run: |
           source tools/quality/toolchains.env
+          require_version python3 "$PYTHON_VERSION" "$(python3 --version 2>&1)"
           require_version "$CC" "$CLANG_VERSION" "$("$CC" --version)"
           require_version "$CXX" "$CLANG_VERSION" "$("$CXX" --version)"
           require_version gcc "$GCC_VERSION" "$(gcc --version)"
@@ -148,6 +158,11 @@ jobs:
           CLANG_TIDY: clang-tidy-18
         run: python3 tools/clang_tidy.py --jobs 4
 
+      - name: Audit generated kernel suppressions
+        run: |
+          python3 tools/check_ci_guards.py kernel-diagnostics \
+            --clang-tidy clang-tidy-18 --root "$PWD"
+
   cpp_static_macos:
     name: C/C++ static analysis (macOS 15)
     runs-on: macos-15
@@ -162,6 +177,11 @@ jobs:
 
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
+      - name: Pin Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12.3'
+
       - name: Install LLVM 18
         run: |
           brew install llvm@18
@@ -170,6 +190,7 @@ jobs:
       - name: Toolchain
         run: |
           source tools/quality/toolchains.env
+          require_version python3 "$PYTHON_VERSION" "$(python3 --version 2>&1)"
           require_version "$CC" "$APPLE_CLANG_VERSION" "$("$CC" --version)"
           require_version "$CXX" "$APPLE_CLANG_VERSION" "$("$CXX" --version)"
           require_version clang-tidy "$HOMEBREW_LLVM_VERSION" \
@@ -188,3 +209,9 @@ jobs:
         run: |
           CLANG_TIDY="$(brew --prefix llvm@18)/bin/clang-tidy" \
             python3 tools/clang_tidy.py --jobs 4
+
+      - name: Audit generated kernel suppressions
+        run: |
+          python3 tools/check_ci_guards.py kernel-diagnostics \
+            --clang-tidy "$(brew --prefix llvm@18)/bin/clang-tidy" \
+            --root "$PWD"

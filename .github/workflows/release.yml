@@ -58,10 +58,29 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Pin Go for Bazelisk
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.3'
+          cache: false
+
       - name: Install Bazelisk
         run: |
+          set -euo pipefail
+          go_version="$(go version)"
+          if [[ "$go_version" != *"go1.27.3"* ]]; then
+            echo "Go runtime is $go_version, expected go1.27.3" >&2
+            exit 1
+          fi
           go install github.com/bazelbuild/bazelisk@v1.31.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          gobin="$(go env GOPATH)/bin"
+          module_version="$(go version -m "$gobin/bazelisk" | \
+            awk '$2 == "github.com/bazelbuild/bazelisk" { print $3 }')"
+          if [[ "$module_version" != v1.31.0 ]]; then
+            echo "bazelisk module version is $module_version, expected v1.31.0" >&2
+            exit 1
+          fi
+          echo "$gobin" >> "$GITHUB_PATH"
 
       - name: Validate tag and versions
         id: metadata
@@ -90,6 +109,7 @@ jobs:
           echo "Release $TAG: version $version at $commit"
 
       - name: Require green push CI for the tagged commit
+        id: green_ci
         shell: bash
         env:
           COMMIT: ${{ steps.metadata.outputs.commit }}
@@ -103,9 +123,12 @@ jobs:
                 --event=push \
                 --branch=main \
                 --commit="$COMMIT" \
-                --limit=1 \
-                --json status,conclusion,headSha,url)"
-              if [[ "$runs" == "[]" ]]; then
+                --limit=100 \
+                --json databaseId,attempt,status,conclusion,headSha,url,event,headBranch,workflowName)"
+              count="$(jq --arg commit "$COMMIT" '
+                [.[] | select(.event == "push" and .headBranch == "main" and
+                  .headSha == $commit)] | length' <<<"$runs")"
+              if (( count == 0 )); then
                 if (( SECONDS >= deadline )); then
                   echo "::error::No main-branch $workflow run appeared for $COMMIT." >&2
                   exit 1
@@ -113,16 +136,33 @@ jobs:
                 sleep 15
                 continue
               fi
-              head_sha="$(jq -r '.[0].headSha // ""' <<<"$runs")"
+              if (( count != 1 )); then
+                echo "::error::$workflow has $count push runs for $COMMIT on main; refusing an ambiguous run." >&2
+                exit 1
+              fi
+              run="$(jq -c --arg commit "$COMMIT" '
+                [.[] | select(.event == "push" and .headBranch == "main" and
+                  .headSha == $commit)] | .[0]' <<<"$runs")"
+              head_sha="$(jq -r '.headSha' <<<"$run")"
+              run_id="$(jq -r '.databaseId | tostring' <<<"$run")"
+              attempt="$(jq -r '.attempt | tostring' <<<"$run")"
               if [[ "$head_sha" != "$COMMIT" ]]; then
                 echo "::error::$workflow query returned $head_sha, expected $COMMIT." >&2
                 exit 1
               fi
-              status="$(jq -r '.[0].status' <<<"$runs")"
-              conclusion="$(jq -r '.[0].conclusion // ""' <<<"$runs")"
+              if [[ ! "$run_id" =~ ^[1-9][0-9]*$ || ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
+                echo "::error::$workflow returned invalid run id '$run_id' or attempt '$attempt'." >&2
+                exit 1
+              fi
+              status="$(jq -r '.status' <<<"$run")"
+              conclusion="$(jq -r '.conclusion // ""' <<<"$run")"
               if [[ "$status" == completed ]]; then
                 if [[ "$conclusion" == success ]]; then
-                  echo "$workflow succeeded for $COMMIT."
+                  echo "$workflow succeeded for $COMMIT (run $run_id attempt $attempt)."
+                  if [[ "$workflow" == codeql.yml ]]; then
+                    echo "codeql_run_id=$run_id" >> "$GITHUB_OUTPUT"
+                    echo "codeql_run_attempt=$attempt" >> "$GITHUB_OUTPUT"
+                  fi
                   break
                 fi
                 echo "::error::$workflow concluded $conclusion for $COMMIT." >&2
@@ -136,17 +176,35 @@ jobs:
             done
           done
 
-      - name: Require exact-run analyses and no open alerts for the release commit
+      - name: Download exact CodeQL provenance and require zero open alerts
         shell: bash
         env:
           COMMIT: ${{ steps.metadata.outputs.commit }}
+          CODEQL_RUN_ID: ${{ steps.green_ci.outputs.codeql_run_id }}
+          CODEQL_RUN_ATTEMPT: ${{ steps.green_ci.outputs.codeql_run_attempt }}
         run: |
           set -euo pipefail
-          # Same checker and category list as codeql.yml: the release commit
-          # must have one successful analysis per category at refs/heads/main
-          # before a zero-alert result is accepted.
+          if [[ ! "$CODEQL_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Missing or invalid CodeQL run id '$CODEQL_RUN_ID'." >&2
+            exit 1
+          fi
+          if [[ ! "$CODEQL_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Missing or invalid CodeQL attempt '$CODEQL_RUN_ATTEMPT'." >&2
+            exit 1
+          fi
+          provenance="$RUNNER_TEMP/codeql-provenance"
+          rm -rf "$provenance"
+          mkdir -p "$provenance"
+          for language in c-cpp csharp python actions rust; do
+            gh run download "$CODEQL_RUN_ID" \
+              --repo "$GH_REPO" \
+              --name "codeql-provenance-$CODEQL_RUN_ATTEMPT-$language" \
+              --dir "$provenance/$language"
+          done
           python3 tools/check_codeql_alerts.py \
-            --repo "$GH_REPO" --ref refs/heads/main --sha "$COMMIT"
+            --repo "$GH_REPO" --ref refs/heads/main --sha "$COMMIT" \
+            --provenance-dir "$provenance" \
+            --run-id "$CODEQL_RUN_ID" --run-attempt "$CODEQL_RUN_ATTEMPT"
 
       - name: Build release notes and archives
         shell: bash

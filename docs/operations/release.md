@@ -49,14 +49,15 @@ git push origin "v$version"
 ```
 
 The tag starts the release workflow. It checks the tag is annotated and
-reachable from `origin/main`, that all version sources agree, that `CI`,
-`macOS CI`, `Quality`, and `CodeQL` passed for the tagged commit, that the
-newest analysis for every CodeQL category is the tagged commit with zero
-results, a valid upload identity, and the reviewed CLI version, and that no
-open code-scanning alert exists at `refs/heads/main`. It then builds and
-verifies the archives, runs the source archive's Bazel suite and
-install/consumer checks, stages and tests the Rust crate, creates a draft,
-verifies the draft bytes, and publishes.
+reachable from `origin/main`, that all version sources agree, and that exactly
+one completed successful push run exists for each of `CI`, `macOS CI`,
+`Quality`, and `CodeQL` on `main` at the tagged commit. It records that CodeQL
+run id and attempt, downloads only the `codeql-provenance-<attempt>-<language>`
+artifacts from it, and requires the same exact SARIF provenance and zero open
+alerts as the CodeQL workflow. It never selects an older successful run or a
+newer same-commit upload. It then builds and verifies the archives, runs the
+source archive's Bazel suite and install/consumer checks, stages and tests the
+Rust crate, creates a draft, verifies the draft bytes, and publishes.
 
 ## Dependency and licence gates
 
@@ -69,21 +70,30 @@ missing SPDX header, or a NuGet advisory. See
 
 ## CodeQL gate
 
-The release check runs `tools/check_codeql_alerts.py` with
-`--ref refs/heads/main --sha <tagged commit>`, the same checker and category
-list as `codeql.yml`. For each category (`c-cpp`, `csharp`, `python`, `actions`,
-and `rust`) it takes the newest analysis at that ref and requires it to be the
-tagged commit with a coherent `analysis_key`/category, a non-empty SARIF upload
-id, no error, zero results, and the reviewed CodeQL CLI version. An older
-same-commit analysis cannot satisfy the gate. It then fails on every open
-CodeQL alert at the ref, including an alert whose most recent instance has moved
-to a later commit. A missing or failed analysis, a failed API call, or unusable
-JSON also fails, so a zero-alert result is accepted only after the exact run's
-evidence exists. CodeQL analyzes `c-cpp` (manual Bazel build of the bindings,
-C/C++ examples, consumers, and bench targets), `csharp` (manual build of the
-.NET solution including the packaging project; the intentionally uncompilable
-negative fixture stays outside the solution), `python` (no build), `actions`
-(no build), and `rust` (no build).
+The release check first identifies the single completed successful push run of
+`codeql.yml` for the tagged commit on `main`, records its run id and attempt,
+and downloads the five provenance artifacts whose names carry that attempt. It
+then runs `tools/check_codeql_alerts.py` with
+`--ref refs/heads/main --sha <tagged commit> --provenance-dir <artifacts>
+--run-id <id> --run-attempt <attempt>`, the same checker and category list as
+`codeql.yml`.
+
+For each expected language (`c-cpp`, `csharp`, `python`, `actions`, and `rust`)
+the checker requires exactly one provenance record from that run and attempt,
+with the independently expected analysis key `.github/workflows/codeql.yml:analyze`
+and category `<key>/language:<language>`. It re-queries the recorded SARIF
+upload, requires `processing_status: complete` with no errors, and requires
+exactly one filtered analysis for the tagged commit with the reviewed CodeQL
+CLI version, zero results, a positive rule count, and no error. Missing,
+duplicate, extra, stale, failed, or unprepared records fail. It then fails on
+every open CodeQL alert at the ref, including an alert whose most recent
+instance has moved to a later commit. A missing or failed run, a failed API
+call, or unusable JSON also fails, so a zero-alert result is accepted only after
+the exact run and attempt's evidence exists. CodeQL analyzes `c-cpp` (manual
+Bazel build of the bindings, C/C++ examples, consumers, and bench targets),
+`csharp` (manual build of the .NET solution including the packaging project;
+the intentionally uncompilable negative fixture stays outside the solution),
+`python` (no build), `actions` (no build), and `rust` (no build).
 
 ## Assets
 
@@ -113,9 +123,9 @@ Do not publish a crate version that differs from the tagged C/Lean version.
 If verification fails before publication, check for a draft or published
 release. A draft may be replaced by re-running the workflow with the same tag.
 If the source needs a change, update `main`, wait for `CI`, `macOS CI`,
-`Quality`, and `CodeQL`, confirm the newest analysis per category is the exact
-`main` commit and that no open code-scanning alert exists at the ref, then
-delete and recreate the unpublished tag.
+`Quality`, and `CodeQL`, confirm each workflow has one completed successful push
+run for the exact `main` commit and that the CodeQL provenance artifacts for
+that run and attempt are clean, then delete and recreate the unpublished tag.
 
 A failed `publish` job does not prove the release is unpublished; check
 `gh release view` first. Once published, do not move or reuse the tag; publish a

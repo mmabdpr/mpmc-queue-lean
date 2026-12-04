@@ -2567,7 +2567,7 @@ theorem reserve_ticket_created {slotSize dataLimit freeLimit : Nat}
 
 omit [DecidableEq Owner] in
 /-- `receive` creates exactly one live message ticket. -/
-theorem receive_ticket_created {_slotSize _dataLimit _freeLimit : Nat}
+private theorem receive_ticket_created_impl {_slotSize _dataLimit _freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner}
     {d : Descriptor slots} {rest : List (Descriptor slots)}
     (_hdataq : s.dataq = d :: rest)
@@ -2579,6 +2579,20 @@ theorem receive_ticket_created {_slotSize _dataLimit _freeLimit : Nat}
   subst hs'
   simp [liveTickets, messageTicket]
   omega
+
+omit [DecidableEq Owner] in
+/-- `receive` creates exactly one live message ticket. -/
+theorem receive_ticket_created {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner}
+    {d : Descriptor slots} {rest : List (Descriptor slots)}
+    (hdataq : s.dataq = d :: rest)
+    (hs' : s' = { s with
+      status := pointUpdate s.status d.slot (.reading o)
+      dataq := rest
+      messages := ⟨o, d.slot, d.len⟩ :: s.messages }) :
+    (liveTickets s').length = (liveTickets s).length + 1 :=
+  receive_ticket_created_impl (_slotSize := slotSize) (_dataLimit := dataLimit)
+    (_freeLimit := freeLimit) hdataq hs'
 
 omit [DecidableEq Owner] in
 /-- `publishOk` consumes exactly one live reservation ticket. -/
@@ -3288,3 +3302,18 @@ theorem requeue_nonok_status {slotSize dataLimit freeLimit : Nat}
       exact ⟨m, hm, by simp [pointUpdate]⟩
   | requeueFull o m hm howner hfull =>
       exact ⟨m, hm, by simp [pointUpdate]⟩
+
+omit [DecidableEq Owner] in
+/-- Consumer check: `receive_ticket_created` keeps its named size and limit
+    arguments even though the implementation does not need them. -/
+example {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner}
+    {d : Descriptor slots} {rest : List (Descriptor slots)}
+    (hdataq : s.dataq = d :: rest)
+    (hs' : s' = { s with
+      status := pointUpdate s.status d.slot (.reading o)
+      dataq := rest
+      messages := ⟨o, d.slot, d.len⟩ :: s.messages }) :
+    (liveTickets s').length = (liveTickets s).length + 1 :=
+  receive_ticket_created (slotSize := slotSize) (dataLimit := dataLimit)
+    (freeLimit := freeLimit) hdataq hs'

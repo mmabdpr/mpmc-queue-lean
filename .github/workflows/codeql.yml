@@ -139,10 +139,45 @@ jobs:
           -c Debug --no-incremental /p:UseSharedCompilation=false
 
       - name: Analyze
+        id: analyze
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: /language:${{ matrix.language }}
           wait-for-processing: true
+
+      # The action's wait-for-processing can time out and still succeed, so the
+      # checker records the exact sarif-id returned by this attempt only after
+      # the upload reports complete and its filtered analysis record matches
+      # the reviewed key, category, ref, commit, CLI, rule count, and zero
+      # results.
+      - name: Record SARIF provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          LANGUAGE: ${{ matrix.language }}
+          SARIF_ID: ${{ steps.analyze.outputs.sarif-id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          if [ -z "$SARIF_ID" ]; then
+            echo "analyze step returned no sarif-id" >&2
+            exit 1
+          fi
+          python3 tools/check_codeql_alerts.py \
+            --record-provenance "$RUNNER_TEMP/codeql-provenance.json" \
+            --language "$LANGUAGE" --sarif-id "$SARIF_ID" \
+            --repo "$REPO" --ref "$REF" --sha "$SHA" \
+            --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"
+
+      - name: Upload SARIF provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codeql-provenance-${{ github.run_attempt }}-${{ matrix.language }}
+          path: ${{ runner.temp }}/codeql-provenance.json
+          if-no-files-found: error
+          retention-days: 1
 
   alerts:
     name: CodeQL open alerts
@@ -154,6 +189,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       security-events: read
     steps:
@@ -167,13 +203,24 @@ jobs:
           echo "CodeQL analysis matrix result: ${{ needs.analyze.result }}" >&2
           exit 1
 
-      - name: Require exact-run analyses and zero open alerts
+      - name: Download this attempt's SARIF provenance
+        if: needs.analyze.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: codeql-provenance-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/codeql-provenance
+
+      - name: Require exact SARIF provenance and zero open alerts
         if: needs.analyze.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           python3 tools/check_codeql_alerts.py \
-            --repo "$REPO" --ref "$REF" --sha "$SHA"
+            --repo "$REPO" --ref "$REF" --sha "$SHA" \
+            --provenance-dir "$RUNNER_TEMP/codeql-provenance" \
+            --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"

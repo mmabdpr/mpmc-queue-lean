@@ -53,6 +53,25 @@ def exprStr : Expr → String
   | .ult a b => "((" ++ exprStr a ++ ") < (" ++ exprStr b ++ "))"
   | .ule a b => "((" ++ exprStr a ++ ") <= (" ++ exprStr b ++ "))"
 
+/-- Registers read by an expression.  The generator uses this only to decide
+    whether a `casHint` result is dead in its block; it never changes the
+    emitted algorithm text or the kernel digest. -/
+def exprRegs : Expr → List Nat
+  | .var n => [n]
+  | .param _ => []
+  | .lit _ => []
+  | .add a b => exprRegs a ++ exprRegs b
+  | .sub a b => exprRegs a ++ exprRegs b
+  | .mul a b => exprRegs a ++ exprRegs b
+  | .band a b => exprRegs a ++ exprRegs b
+  | .bor a b => exprRegs a ++ exprRegs b
+  | .shl a b => exprRegs a ++ exprRegs b
+  | .shr a b => exprRegs a ++ exprRegs b
+  | .eq a b => exprRegs a ++ exprRegs b
+  | .ne a b => exprRegs a ++ exprRegs b
+  | .ult a b => exprRegs a ++ exprRegs b
+  | .ule a b => exprRegs a ++ exprRegs b
+
 def opStr : Op → String
   | .set r e => "r" ++ toString r ++ " = " ++ exprStr e ++ ";"
   | .loadCell m p slot ord =>
@@ -73,6 +92,16 @@ def opStr : Op → String
       ");"
   | .storeOut which e => "*out" ++ toString which ++ " = " ++ exprStr e ++ ";"
 
+/-- Registers read by an operation. -/
+def opReads : Op → List Nat
+  | .set _ e => exprRegs e
+  | .loadCell _ _ slot _ => exprRegs slot
+  | .casCell _ slot em ep dm dp _ _ =>
+      exprRegs slot ++ exprRegs em ++ exprRegs ep ++ exprRegs dm ++ exprRegs dp
+  | .loadHint _ _ _ => []
+  | .casHint _ _ expected desired _ => exprRegs expected ++ exprRegs desired
+  | .storeOut _ e => exprRegs e
+
 def termStr : Term → String
   | .goto b => "goto L" ++ toString b ++ ";"
   | .branch c t f =>
@@ -81,13 +110,22 @@ def termStr : Term → String
   | .ret e => "return " ++ exprStr e ++ ";"
   | .trap => "__builtin_trap();"
 
-def blockStr (i : Nat) (b : Block) : String :=
+/-- Registers read by a terminator. -/
+def termReads : Term → List Nat
+  | .goto _ => []
+  | .branch c _ _ => exprRegs c
+  | .ret e => exprRegs e
+  | .trap => []
+
+def blockLines (i : Nat) (b : Block) : List String :=
   let label := "L" ++ toString i ++ ":"
-  let body := String.intercalate "\n  " (b.ops.map opStr)
-  if body.isEmpty then
-    label ++ "\n  " ++ termStr b.term
+  if b.ops.isEmpty then
+    [label, termStr b.term]
   else
-    label ++ "\n  " ++ body ++ "\n  " ++ termStr b.term
+    [label] ++ b.ops.map opStr ++ [termStr b.term]
+
+def blockStr (i : Nat) (b : Block) : String :=
+  String.intercalate "\n  " (blockLines i b)
 
 def programStr (p : Program) : String :=
   let valueParam := if p.params.contains .value then ", uint64_t value" else ""
@@ -112,6 +150,68 @@ def programStr (p : Program) : String :=
   signature ++ "\n" ++ regs ++ "\n  goto L" ++ toString p.entry ++ ";\n" ++
     blocks ++ "\n}"
 
+/-- The generated kernel entry points keep the fixed shared-memory ABI
+    parameter order. -/
+def swapParameterDirective : String :=
+  "// NOLINT(bugprone-easily-swappable-parameters)"
+
+/-- A `casHint` that overwrites a register no later instruction in its block
+    reads leaves a dead store in the generated C. -/
+def deadStoreDirective : String :=
+  "// NOLINT(clang-analyzer-deadcode.DeadStores)"
+
+def opLine (readsAfter : List Nat) (op : Op) : String :=
+  let line := opStr op
+  match op with
+  | .casHint r _ _ _ _ =>
+      if readsAfter.contains r then line else line ++ " " ++ deadStoreDirective
+  | _ => line
+
+/-- Render one block, annotating only the generated sites that the reviewed
+    clang-tidy profile reports.  The annotations are comments and do not enter
+    `kernelText` or the kernel digest. -/
+def annotatedOpLines (ops : List Op) (term : Term) : List String :=
+  let rec go (remaining : List Op) (readsAfter : List Nat) (lines : List String) :
+      List String :=
+    match remaining with
+    | [] => lines
+    | op :: rest =>
+        go rest (opReads op ++ readsAfter) (opLine readsAfter op :: lines)
+  go ops.reverse (termReads term) []
+
+def annotatedBlockLines (i : Nat) (b : Block) : List String :=
+  let label := "L" ++ toString i ++ ":"
+  if b.ops.isEmpty then
+    [label, termStr b.term]
+  else
+    [label] ++ annotatedOpLines b.ops b.term ++ [termStr b.term]
+
+def annotatedBlockStr (i : Nat) (b : Block) : String :=
+  String.intercalate "\n  " (annotatedBlockLines i b)
+
+def annotatedProgramStr (p : Program) : String :=
+  let valueParam := if p.params.contains .value then ", uint64_t value" else ""
+  let outParams :=
+    String.join ((List.range p.outCount).map
+      (fun i => ", uint64_t *out" ++ toString i))
+  let signature :=
+    "static inline uint64_t " ++ p.name ++ "(struct mpmc_queue *q" ++
+    ", uint64_t capacity, uint64_t mask, uint64_t limit" ++
+    valueParam ++ outParams ++ ") { " ++ swapParameterDirective
+  let regs :=
+    "  uint64_t " ++
+    String.intercalate ", "
+      ((List.range p.regCount).map (fun i => "r" ++ toString i ++ " = 0")) ++
+    ";"
+  let blocks :=
+    String.intercalate "\n" ((List.range p.blocks.length).map
+      (fun i =>
+        match p.blocks[i]? with
+        | some b => annotatedBlockStr i b
+        | none => ""))
+  signature ++ "\n" ++ regs ++ "\n  goto L" ++ toString p.entry ++ ";\n" ++
+    blocks ++ "\n}"
+
 def kernelText : String :=
   programStr pushProgram ++ "\n\n" ++ programStr popProgram
 
@@ -127,18 +227,6 @@ def kernelDigest : Nat :=
 def banner : String :=
   "/* Generated by `lake exe mpmc-codegen` from Mpmc/Kernel.lean.\n" ++
   "   Do not edit by hand; regenerate and commit. */\n\n"
-
-/-- Narrow suppressions for the generated kernel text itself.  The directives
-    are emitted around, not inside, `kernelText` so the kernel digest and the
-    shm ABI hash stay unchanged.  A C++ translation unit that includes the
-    generated header sees machine-written `static` helpers and `_cell` copies
-    that trip style checks, and its kernel entry points keep the fixed ABI
-    parameter order; the algorithm text is not hand-editable. -/
-def kernelSuppressionBegin : String :=
-  "// NOLINTBEGIN(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters): unavoidable machine-generated exception: the fixed-register IR, anonymous namespace, const-correctness rewrites, and fixed ABI parameter order cannot carry line-local annotations\n"
-
-def kernelSuppressionEnd : String :=
-  "// NOLINTEND(clang-analyzer-deadcode.DeadStores, misc-use-anonymous-namespace, misc-const-correctness, bugprone-easily-swappable-parameters)\n"
 
 def digestDefine : String :=
   "#define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(" ++
@@ -156,8 +244,8 @@ def render : String :=
   " */\n\n" ++
   "#ifndef MPMC_LEAN_KERNEL_INC\n" ++
   "#define MPMC_LEAN_KERNEL_INC\n\n" ++
-  banner ++ digestDefine ++ kernelSuppressionBegin ++ kernelText ++ "\n" ++
-  kernelSuppressionEnd ++
+  banner ++ digestDefine ++
+  annotatedProgramStr pushProgram ++ "\n\n" ++ annotatedProgramStr popProgram ++
   "\n#endif /* MPMC_LEAN_KERNEL_INC */\n"
 
 end Mpmc.Codegen

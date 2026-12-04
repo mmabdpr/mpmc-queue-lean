@@ -453,7 +453,8 @@ theorem BuildScan.cons {n : Nat} {kind : Fin n → Kind}
   simpa using BuildScan.append h1 h2
 
 
-theorem push_horizon_exhausted_phase {n C limit k : Nat} {kind : Fin n → Kind}
+private theorem push_horizon_exhausted_phase_impl {n C limit k : Nat}
+    {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
     (hi : Inv C limit s) (hg : GRef C limit kind s g)
     (_hC : 0 < C) (_hpow : C = 2 ^ k) (_hCmax : C ≤ 2 ^ 24)
@@ -488,6 +489,18 @@ theorem push_horizon_exhausted_phase {n C limit k : Nat} {kind : Fin n → Kind}
     simp only [GStep, programOf, hk, hp, hst] at hs
     rw [hs]
     simp [updLocal]
+
+theorem push_horizon_exhausted_phase {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hi : Inv C limit s) (hg : GRef C limit kind s g)
+    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
+    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
+    (hk : kind i = .push)
+    (hp : (g.locals i).phase = Phase.running 0 1)
+    (hstep : GStep kind g i g')
+    (hge : limit ≤ ((g.locals i).regs rHint).toNat) :
+    (g'.locals i).phase = Phase.running 9 0 :=
+  push_horizon_exhausted_phase_impl hi hg hC hpow hCmax hbound hlimitC hk hp hstep hge
 
 theorem push_horizon_tag {n C limit k : Nat} {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
@@ -2779,7 +2792,7 @@ theorem closeLin_outcomes {n : Nat} (id : OpId n) (ret : Nat) (l : List (LinOp n
   simp only [execOp, upd]
   exact ite_eq_right hx
 
-theorem push_success_regs {n C limit : Nat} {kind : Fin n → Kind}
+private theorem push_success_regs_impl {n C limit _k : Nat} {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
     (hg : GRef C limit kind s g) (hk : kind i = .push) (hstep : GStep kind g i g')
     (hstage : pushStage C (g.locals i) = .success) :
@@ -2874,7 +2887,15 @@ theorem push_success_regs {n C limit : Nat} {kind : Fin n → Kind}
   | returned v => simp_all [pushStage]
   | trapped => simp_all [pushStage]
 
-theorem pop_success_regs {n C limit : Nat} {kind : Fin n → Kind}
+theorem push_success_regs {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hg : GRef C limit kind s g) (hk : kind i = .push) (hstep : GStep kind g i g')
+    (hstage : pushStage C (g.locals i) = .success) :
+    (g'.locals i).regs rHint = (g.locals i).regs rHint ∧
+    (g'.locals i).regs rPayload = (g.locals i).regs rPayload :=
+  push_success_regs_impl (_k := k) hg hk hstep hstage
+
+private theorem pop_success_regs_impl {n C limit _k : Nat} {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
     (hg : GRef C limit kind s g) (hk : kind i = .pop) (hstep : GStep kind g i g')
     (hstage : popStage C (g.locals i) = .success) :
@@ -2966,11 +2987,18 @@ theorem pop_success_regs {n C limit : Nat} {kind : Fin n → Kind}
   | returned v => simp_all [popStage]
   | trapped => simp_all [popStage]
 
+theorem pop_success_regs {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hg : GRef C limit kind s g) (hk : kind i = .pop) (hstep : GStep kind g i g')
+    (hstage : popStage C (g.locals i) = .success) :
+    (g'.locals i).regs rHint = (g.locals i).regs rHint ∧
+    (g'.locals i).regs rPayload = (g.locals i).regs rPayload :=
+  pop_success_regs_impl (_k := k) hg hk hstep hstage
 
 /-- A neutral kernel step preserves the outcome/register link: the registers
 the success-path output stores copy are untouched by any step whose stage is
 the outcome's stage. -/
-theorem OutcomeRegs.step {n C limit : Nat} {kind : Fin n → Kind}
+private theorem OutcomeRegs.step_impl {n C limit _k : Nat} {kind : Fin n → Kind}
     {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
     (hg : GRef C limit kind s g) (hstep : GStep kind g i g')
     {o : OpOutcome}
@@ -2988,7 +3016,7 @@ theorem OutcomeRegs.step {n C limit : Nat} {kind : Fin n → Kind}
               have hs : pushStage C (g.locals i) = .success := by
                 rw [hk] at hstage
                 simpa [threadStage, stageOfOutcome] using hstage
-              have hmono := push_success_regs hg hk hstep hs
+              have hmono := push_success_regs (k := 0) hg hk hstep hs
               simpa [OutcomeRegs] using (hmono.1.trans hregs)
           | popped h p => simp [OutcomeRegs]
           | helped => simp [OutcomeRegs]
@@ -2999,7 +3027,7 @@ theorem OutcomeRegs.step {n C limit : Nat} {kind : Fin n → Kind}
               have hs : popStage C (g.locals i) = .success := by
                 rw [hk] at hstage
                 simpa [threadStage, stageOfOutcome] using hstage
-              have hmono := pop_success_regs hg hk hstep hs
+              have hmono := pop_success_regs (k := 0) hg hk hstep hs
               exact ⟨hmono.1.trans hregs.1, hmono.2.trans hregs.2⟩
           | pushed h => simp [OutcomeRegs]
           | helped => simp [OutcomeRegs]
@@ -3007,8 +3035,18 @@ theorem OutcomeRegs.step {n C limit : Nat} {kind : Fin n → Kind}
       | helpR => simp [OutcomeRegs]
   | failure k => simp [OutcomeRegs]
 
+theorem OutcomeRegs.step {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hg : GRef C limit kind s g) (hstep : GStep kind g i g')
+    {o : OpOutcome}
+    (hkind : OutcomeKind (kind i) o)
+    (hstage : threadStage C (kind i) (g.locals i) = stageOfOutcome o)
+    (hregs : OutcomeRegs (n := n) o (g.locals i)) :
+    OutcomeRegs (n := n) o (g'.locals i) :=
+  OutcomeRegs.step_impl (_k := k) hg hstep hkind hstage hregs
 
-theorem StepClass.ret_outputs {kind : Kind} {C : Nat} {loc loc' : Local}
+private theorem StepClass.ret_outputs_impl {_n : Nat} {kind : Kind} {C : Nat}
+    {loc loc' : Local}
     {status : UInt64} (h : StepClass kind C loc loc' (.ret status)) :
     RetOutputs kind C loc := by
   rcases h with ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _, _, _⟩ | ⟨h, _, _, _⟩ | ⟨h, _, _, _⟩ |
@@ -3022,6 +3060,12 @@ theorem StepClass.ret_outputs {kind : Kind} {C : Nat} {loc loc' : Local}
   · cases h
   · cases h
   · obtain ⟨v, hv, hro⟩ := h; exact hro
+
+theorem StepClass.ret_outputs {n : Nat} {kind : Kind} {C : Nat}
+    {loc loc' : Local} {status : UInt64}
+    (h : StepClass kind C loc loc' (.ret status)) :
+    RetOutputs kind C loc :=
+  StepClass.ret_outputs_impl (_n := n) h
 
 /-- A return observation: the position, the linearized record, the thread,
 the returned status, and the registers the caller observes. -/
@@ -3067,7 +3111,7 @@ theorem RetObs.sound {n C limit : Nat} {kind : Fin n → Kind}
     have hth := halign.thread i
     simp only [AlignThread, alignThreadImpl, hph] at hth
     obtain ⟨hstageO, hkindO, hregsO⟩ := hth
-    have hro := StepClass.ret_outputs hclass
+    have hro := StepClass.ret_outputs (n := n) hclass
     rw [hout] at hstageO hkindO hregsO
     rw [hkindO] at hstageO hro
     simp only [RetOutputs] at hro
@@ -3080,7 +3124,7 @@ theorem RetObs.sound {n C limit : Nat} {kind : Fin n → Kind}
     have hth := halign.thread i
     simp only [AlignThread, alignThreadImpl, hph] at hth
     obtain ⟨hstageO, hkindO, hregsO⟩ := hth
-    have hro := StepClass.ret_outputs hclass
+    have hro := StepClass.ret_outputs (n := n) hclass
     rw [hout] at hstageO hkindO hregsO
     rw [hkindO] at hstageO hro
     simp only [RetOutputs] at hro
@@ -3676,7 +3720,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
       refine ⟨st.advance, BuildScan.stutterStep (i := i) (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
       simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
-      exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
+      exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (k := 0) (n := n) hg hstep hkindO hstageO hregsO⟩
       · simp [BuildState.advance_linOps, StepTag.clientEvents]
       · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
     · -- help
@@ -3685,14 +3729,14 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inl rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
         simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
-        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
+        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (k := 0) (n := n) hg hstep hkindO hstageO hregsO⟩
         · simp [BuildState.advance_linOps, StepTag.clientEvents]
         · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
       · rw [hhelp]
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inr rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
         simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
-        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
+        exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (k := 0) (n := n) hg hstep hkindO hstageO hregsO⟩
         · simp [BuildState.advance_linOps, StepTag.clientEvents]
         · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
     · exfalso; rw [hstageO] at hpre; exact stageOfOutcome_ne_pre o.outcome hpre
@@ -4274,6 +4318,21 @@ theorem initial_linearizable {n C limit k : Nat} {kind : Fin n → Kind}
   intro i
   simp [initialGState, startLocal]
 
+/-- Consumer check: the public declarations keep the named arguments from the
+    pre-lean-kernel interface even when the implementation does not need them. -/
+example {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hi : Inv C limit s) (hg : GRef C limit kind s g)
+    (hC : 0 < C) (hpow : C = 2 ^ k) (hCmax : C ≤ 2 ^ 24)
+    (hbound : limit < 2 ^ 63) (hlimitC : limit + C ≤ 2 ^ 63)
+    (hk : kind i = .push)
+    (hp : (g.locals i).phase = Phase.running 0 1)
+    (hstep : GStep kind g i g')
+    (hge : limit ≤ ((g.locals i).regs rHint).toNat) :
+    (g'.locals i).phase = Phase.running 9 0 :=
+  push_horizon_exhausted_phase hi hg (hC := hC) (hpow := hpow)
+    hCmax hbound hlimitC hk hp hstep hge
+
 theorem trace_linearizable {n C limit k : Nat} {kind : Fin n → Kind}
     {vals : Fin n → UInt64} {g' : GState n} {ms : List (Move n)}
     (hp : GPathTrace kind (initialGState C limit vals) ms g')
@@ -4303,5 +4362,34 @@ theorem trace_linearizable {n C limit k : Nat} {kind : Fin n → Kind}
   intro i
   simp [initialGState, startLocal]
 
+example {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hg : GRef C limit kind s g) (hk : kind i = .push) (hstep : GStep kind g i g')
+    (hstage : pushStage C (g.locals i) = .success) :
+    (g'.locals i).regs rHint = (g.locals i).regs rHint ∧
+    (g'.locals i).regs rPayload = (g.locals i).regs rPayload :=
+  push_success_regs (k := k) hg hk hstep hstage
+
+example {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hg : GRef C limit kind s g) (hk : kind i = .pop) (hstep : GStep kind g i g')
+    (hstage : popStage C (g.locals i) = .success) :
+    (g'.locals i).regs rHint = (g.locals i).regs rHint ∧
+    (g'.locals i).regs rPayload = (g.locals i).regs rPayload :=
+  pop_success_regs (k := k) hg hk hstep hstage
+
+example {n C limit k : Nat} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g g' : GState n} {i : Fin n}
+    (hg : GRef C limit kind s g) (hstep : GStep kind g i g')
+    {o : OpOutcome} (hkind : OutcomeKind (kind i) o)
+    (hstage : threadStage C (kind i) (g.locals i) = stageOfOutcome o)
+    (hregs : OutcomeRegs (n := n) o (g.locals i)) :
+    OutcomeRegs (n := n) o (g'.locals i) :=
+  OutcomeRegs.step (n := n) (k := k) hg hstep hkind hstage hregs
+
+example {n : Nat} {kind : Kind} {C : Nat} {loc loc' : Local} {status : UInt64}
+    (h : StepClass kind C loc loc' (.ret status)) :
+    RetOutputs kind C loc :=
+  StepClass.ret_outputs (n := n) h
 
 end Mpmc

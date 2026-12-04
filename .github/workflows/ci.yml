@@ -73,27 +73,62 @@ jobs:
 
       - name: Audit proof sources
         run: |
-          if grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean; then
+          audit_no_match() {
+            label=$1
+            pattern=$2
+            file=$3
+            status=0
+            grep -qE "$pattern" "$file" || status=$?
+            if [ "$status" -gt 1 ]; then
+              echo "grep failed while checking $label" >&2
+              exit 1
+            fi
+            if [ "$status" -eq 0 ]; then
+              echo "$label" >&2
+              exit 1
+            fi
+          }
+          status=0
+          grep_matches="$(grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean)" || \
+            status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "grep failed while scanning proof sources for sorry/admit" >&2
+            exit 1
+          fi
+          if [ "$status" -eq 0 ]; then
+            printf '%s\n' "$grep_matches" >&2
             echo "proof sources contain sorry or admit" >&2
             exit 1
           fi
-          if grep -rnE '\baxiom\b' Mpmc Mpmc.lean; then
+          status=0
+          grep_matches="$(grep -rnE '\baxiom\b' Mpmc Mpmc.lean)" || \
+            status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "grep failed while scanning proof sources for axioms" >&2
+            exit 1
+          fi
+          if [ "$status" -eq 0 ]; then
+            printf '%s\n' "$grep_matches" >&2
             echo "proof sources declare an axiom" >&2
             exit 1
           fi
           lake env lean -DwarningAsError=true scripts/CheckAxioms.lean \
             > "$RUNNER_TEMP/axioms.log"
-          checked="$(grep -cE 'depends on axioms|does not depend on any axioms' "$RUNNER_TEMP/axioms.log" || true)"
+          grep_status=0
+          checked="$(grep -cE 'depends on axioms|does not depend on any axioms' \
+            "$RUNNER_TEMP/axioms.log")" || grep_status=$?
+          if [ "$grep_status" -gt 1 ]; then
+            cat "$RUNNER_TEMP/axioms.log" >&2
+            echo "grep failed while counting axiom audit results" >&2
+            exit 1
+          fi
           if [ "$checked" -lt 150 ]; then
             cat "$RUNNER_TEMP/axioms.log" >&2
             echo "axiom audit produced only $checked results" >&2
             exit 1
           fi
-          if grep -q 'sorryAx' "$RUNNER_TEMP/axioms.log"; then
-            cat "$RUNNER_TEMP/axioms.log" >&2
-            echo "a checked theorem depends on sorryAx" >&2
-            exit 1
-          fi
+          audit_no_match "a checked theorem depends on sorryAx" \
+            'sorryAx' "$RUNNER_TEMP/axioms.log"
           allowed='propext|Classical\.choice|Quot\.sound'
           axiom_re="depends on axioms: \\\\[(${allowed})(, (${allowed}))*\\\\]$"
           if ! awk -v re="$axiom_re" \
@@ -472,7 +507,17 @@ jobs:
         if: matrix.name == 'Linux arm64 stable'
         run: |
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
-          git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
+          status=0
+          git ls-files -z '*.rs' > "$RUNNER_TEMP/rust-sources" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "git ls-files failed while enumerating Rust sources" >&2
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/rust-sources" ]; then
+            echo "git ls-files reported no Rust sources" >&2
+            exit 1
+          fi
+          xargs -0 rustfmt --edition 2021 --check < "$RUNNER_TEMP/rust-sources"
           cargo clippy --manifest-path bindings/rust/Cargo.toml \
             --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
           RUSTDOCFLAGS="-D warnings" cargo doc \
@@ -656,6 +701,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/nats.tar.gz" -C "$RUNNER_TEMP/nats" --strip-components=1
           "$RUNNER_TEMP/nats/nats-server" --version
 
+      - name: Self-test NATS /varz parser
+        run: python3 tools/parse_nats_varz.py --selftest
+
       - name: Start brokers
         run: |
           mkdir -p "$RUNNER_TEMP/lc-brokers"
@@ -725,14 +773,8 @@ jobs:
 
       - name: Broker disconnect must fail the row
         run: |
-          read_nats_in_msgs() {
-            python3 - <<'PY'
-          import json
-          import sys
-          print(json.load(sys.stdin).get("in_msgs", 0))
-          PY
-          }
-          baseline=$(curl -fsS http://127.0.0.1:8222/varz | read_nats_in_msgs)
+          baseline_json=$(curl -fsS http://127.0.0.1:8222/varz)
+          baseline=$(printf '%s' "$baseline_json" | python3 tools/parse_nats_varz.py)
           measured_threshold=$((baseline + 64))
           set +e
           python3 tools/bench_large_compare.py --no-build \
@@ -752,15 +794,22 @@ jobs:
             sleep 0.05
           done
           for _ in $(seq 1 100); do
-            current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
-              read_nats_in_msgs 2>/dev/null || echo 0)
-            if [ "$current" -gt "$measured_threshold" ]; then
-              break
+            if current_json=$(curl -fsS http://127.0.0.1:8222/varz); then
+              current=$(printf '%s' "$current_json" | \
+                python3 tools/parse_nats_varz.py)
+              if [ "$current" -gt "$measured_threshold" ]; then
+                break
+              fi
             fi
             sleep 0.05
           done
-          current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
-            read_nats_in_msgs 2>/dev/null || echo 0)
+          if ! current_json=$(curl -fsS http://127.0.0.1:8222/varz); then
+            echo "could not read NATS /varz after starting the transfer" >&2
+            kill "$runner" 2>/dev/null || true
+            exit 1
+          fi
+          current=$(printf '%s' "$current_json" | \
+            python3 tools/parse_nats_varz.py)
           if [ "$current" -le "$measured_threshold" ]; then
             echo "measured NATS traffic never started" >&2
             kill "$runner" 2>/dev/null || true

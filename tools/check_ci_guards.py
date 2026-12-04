@@ -1,28 +1,40 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
-"""Fail-closed CI guards for generated files and the atomic backend audit.
+"""Fail-closed CI guards for generated files, atomics, and kernel suppressions.
 
-``generated`` first proves that the generated kernel and trace paths are
-tracked, then captures ``git status`` output into a separate command whose exit
-status is checked.  A failed Git call, an empty tracked-file list, or non-empty
-status output fails the guard; command substitution can no longer turn a Git
-failure into a clean result.
+``generated`` compares the exact generator-owned file set with ``git ls-files``
+and then captures ``git status`` into a separate command whose exit status is
+checked.  A missing or unexpected generated file, a failed Git call, or
+non-empty status output fails the guard; command substitution can no longer
+turn a Git failure into a clean result.
 
 ``atomics`` runs ``tools/check_shm_atomics.sh`` in required mode.  The audit's
 exit 77 means "no disassembler, compiler support, or host architecture", which
 is a skip for a local developer but a failure on a supported required CI
 runner, so it is reported as an error here.
 
-``--selftest`` exercises both policies with injected runners and a simulated
-exit 77 without touching the repository or invoking a compiler.
+``kernel-diagnostics`` audits the generated kernel's clang-tidy exceptions.
+It runs clang-tidy on the real include tree and requires a clean result, then
+runs it on a temporary copy with every ``NOLINT`` comment in ``kernel.inc``
+removed and requires exactly the reviewed generated diagnostics.  A new
+diagnostic, a moved site, or a suppression that hides more than the reviewed
+lines fails the audit.
+
+``--selftest`` exercises all policies with injected runners and synthetic
+output, without touching the repository or invoking a compiler.
 """
 
 from __future__ import annotations
 
 import argparse
+import platform
+import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,10 +43,37 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
-GENERATED_PATHS = ("bindings/c/include/mpmc/detail/kernel.inc",)
-GENERATED_PATTERNS = ("bindings/c/tests/kernel_trace*.txt",)
+GENERATED_FILES = (
+    "bindings/c/include/mpmc/detail/kernel.inc",
+    "bindings/c/tests/kernel_trace.txt",
+    "bindings/c/tests/kernel_trace_exhaust.txt",
+    "bindings/c/tests/kernel_trace_fuzz_1.txt",
+    "bindings/c/tests/kernel_trace_fuzz_2.txt",
+    "bindings/c/tests/kernel_trace_fuzz_3.txt",
+    "bindings/c/tests/kernel_trace_fuzz_4.txt",
+    "bindings/c/tests/kernel_trace_fuzz_5.txt",
+    "bindings/c/tests/kernel_trace_fuzz_6.txt",
+)
 ATOMICS_SCRIPT = ROOT / "tools/check_shm_atomics.sh"
 ATOMICS_SKIP = 77
+KERNEL_INC = "bindings/c/include/mpmc/detail/kernel.inc"
+KERNEL_SOURCE = "bindings/c/src/mpmc_shm.c"
+KERNEL_INCLUDE = "bindings/c/include"
+KERNEL_EXPECTED_DIAGNOSTICS = (
+    (19, "bugprone-easily-swappable-parameters"),
+    (41, "clang-analyzer-deadcode.DeadStores"),
+    (50, "clang-analyzer-deadcode.DeadStores"),
+    (60, "bugprone-easily-swappable-parameters"),
+    (80, "clang-analyzer-deadcode.DeadStores"),
+    (87, "clang-analyzer-deadcode.DeadStores"),
+)
+CLANG_TIDY_TIMEOUT_SECONDS = 300
+X86_64_MACHINES = frozenset({"x86_64", "amd64"})
+NOLINT_COMMENT = re.compile(r"[ \t]*// NOLINT(?:NEXTLINE|BEGIN|END)?\([^)]*\)[^\n]*")
+DIAGNOSTIC_LINE = re.compile(
+    r"^(?P<path>.+?):(?P<line>\d+):\d+: (?:error|warning): "
+    r".* \[(?P<checks>[^\]]+)\]$"
+)
 
 
 @dataclass(frozen=True)
@@ -46,18 +85,30 @@ class CommandResult:
     stderr: str
 
 
-def _run(command: Sequence[str]) -> CommandResult:
-    """Run one command in the repository root without raising on failure."""
+@dataclass(frozen=True)
+class Diagnostic:
+    """One clang-tidy diagnostic parsed from text output."""
+
+    path: str
+    line: int
+    check: str
+
+
+def _run(command: Sequence[str], cwd: Path = ROOT) -> CommandResult:
+    """Run one command without raising on failure."""
     try:
         result = subprocess.run(  # noqa: S603 - fixed argument vector, no shell
             command,
-            cwd=ROOT,
+            cwd=cwd,
             check=False,
             capture_output=True,
             text=True,
+            timeout=CLANG_TIDY_TIMEOUT_SECONDS,
         )
     except OSError as error:
         return CommandResult(127, "", str(error))
+    except subprocess.TimeoutExpired as error:
+        return CommandResult(124, "", f"timed out: {error}")
     return CommandResult(result.returncode, result.stdout, result.stderr)
 
 
@@ -66,18 +117,33 @@ def _git(arguments: Sequence[str]) -> CommandResult:
     return _run(["git", *arguments])
 
 
+def _nul_listed(text: str) -> list[str]:
+    """Split NUL-separated ``git ls-files -z`` output."""
+    return [name for name in text.split("\0") if name]
+
+
 def generated_failures(
     run_git: Callable[[Sequence[str]], CommandResult],
 ) -> list[str]:
-    """Return the fail-closed failures for the generated-file check."""
-    paths = [*GENERATED_PATHS, *GENERATED_PATTERNS]
-    listed = run_git(["ls-files", "--error-unmatch", "--", *paths])
+    """Return the fail-closed failures for the exact generated-file set."""
+    listed = run_git(["ls-files", "-z", "--", *GENERATED_FILES])
     if listed.returncode != 0:
         detail = listed.stderr.strip() or "no error output"
         return [f"git ls-files failed with exit {listed.returncode}: {detail}"]
-    if not listed.stdout.strip():
-        return ["git ls-files reported no generated files"]
-    status = run_git(["status", "--porcelain", "--", *paths])
+    actual = set(_nul_listed(listed.stdout))
+    expected = set(GENERATED_FILES)
+    missing = sorted(expected - actual)
+    unexpected = sorted(actual - expected)
+    if missing or unexpected:
+        failures = []
+        if missing:
+            failures.append("generated file set is missing: " + ", ".join(missing))
+        if unexpected:
+            failures.append(
+                "generated file set has unexpected entries: " + ", ".join(unexpected)
+            )
+        return failures
+    status = run_git(["status", "--porcelain", "--", *GENERATED_FILES])
     if status.returncode != 0:
         detail = status.stderr.strip() or "no error output"
         return [f"git status failed with exit {status.returncode}: {detail}"]
@@ -104,8 +170,138 @@ def atomics_failures(returncode: int, stderr: str) -> list[str]:
     return [f"atomic backend audit failed with exit {returncode}: {detail}"]
 
 
+def strip_kernel_suppressions(text: str) -> str:
+    """Remove every ``NOLINT`` comment from generated kernel text."""
+    return NOLINT_COMMENT.sub("", text)
+
+
+def parse_diagnostics(text: str) -> list[Diagnostic]:
+    """Parse clang-tidy error and warning lines, rejecting unknown shapes."""
+    diagnostics: list[Diagnostic] = []
+    for line in text.splitlines():
+        if ": error:" not in line and ": warning:" not in line:
+            continue
+        match = DIAGNOSTIC_LINE.match(line)
+        if match is None:
+            msg = f"unrecognized clang-tidy diagnostic: {line}"
+            raise ValueError(msg)
+        checks = match.group("checks").split(",", 1)[0].strip()
+        diagnostics.append(
+            Diagnostic(
+                path=match.group("path"),
+                line=int(match.group("line")),
+                check=checks,
+            )
+        )
+    return diagnostics
+
+
+def _kernel_diagnostic_set(diagnostics: Sequence[Diagnostic]) -> set[tuple[int, str]]:
+    """Return the reviewed (line, check) pairs for the generated header."""
+    return {
+        (diagnostic.line, diagnostic.check)
+        for diagnostic in diagnostics
+        if diagnostic.path.endswith("mpmc/detail/kernel.inc")
+    }
+
+
+def kernel_audit_failures(
+    real: CommandResult,
+    stripped: CommandResult,
+) -> list[str]:
+    """Compare the real and unsuppressed clang-tidy results with the review."""
+    failures: list[str] = []
+    try:
+        real_diagnostics = parse_diagnostics(real.stdout + real.stderr)
+        stripped_diagnostics = parse_diagnostics(stripped.stdout + stripped.stderr)
+    except ValueError as error:
+        return [str(error)]
+    if real.returncode != 0:
+        failures.append(
+            f"clang-tidy on the real include tree failed with exit {real.returncode}"
+        )
+    if real_diagnostics:
+        failures.append(
+            "clang-tidy on the real include tree still reports "
+            f"{len(real_diagnostics)} diagnostic(s)"
+        )
+    stripped_set = _kernel_diagnostic_set(stripped_diagnostics)
+    expected = set(KERNEL_EXPECTED_DIAGNOSTICS)
+    missing = sorted(expected - stripped_set)
+    unexpected = sorted(stripped_set - expected)
+    if stripped.returncode == 0:
+        failures.append(
+            "clang-tidy on the unsuppressed include tree unexpectedly succeeded"
+        )
+    if missing:
+        failures.append(
+            "unsuppressed kernel is missing reviewed diagnostics: "
+            + ", ".join(f"{line}:{check}" for line, check in missing)
+        )
+    if unexpected:
+        failures.append(
+            "unsuppressed kernel has unreviewed diagnostics: "
+            + ", ".join(f"{line}:{check}" for line, check in unexpected)
+        )
+    if len(stripped_diagnostics) != len(stripped_set):
+        failures.append("unsuppressed kernel reports diagnostics outside " + KERNEL_INC)
+    return failures
+
+
+def _tidy_command(
+    clang_tidy: str,
+    include: Path,
+    root: Path,
+    cflags: Sequence[str],
+) -> list[str]:
+    """Build the reviewed clang-tidy invocation for the shm translation unit."""
+    return [
+        clang_tidy,
+        "--header-filter=.*",
+        KERNEL_SOURCE,
+        "--",
+        "-std=c11",
+        f"-I{include}",
+        f"-I{root / 'bindings/c/src'}",
+        *cflags,
+    ]
+
+
+def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
+    """Audit that only the reviewed generated lines need suppressions."""
+    root = Path(root_text).resolve()
+    extra_flags = shlex.split(cflags)
+    if platform.machine() in X86_64_MACHINES:
+        extra_flags.append("-mcx16")
+    real = _run(
+        _tidy_command(clang_tidy, root / KERNEL_INCLUDE, root, extra_flags),
+        cwd=root,
+    )
+    with tempfile.TemporaryDirectory(prefix="mpmc-kernel-diagnostics-") as temp:
+        include = Path(temp) / "include"
+        shutil.copytree(root / KERNEL_INCLUDE, include)
+        kernel = include / "mpmc/detail/kernel.inc"
+        kernel.write_text(
+            strip_kernel_suppressions(kernel.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+        stripped = _run(
+            _tidy_command(clang_tidy, include, root, extra_flags),
+            cwd=root,
+        )
+    failures = kernel_audit_failures(real, stripped)
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        return 1
+    print(
+        "ci-guards: generated kernel needs exactly the reviewed site-specific "
+        "suppressions"
+    )
+    return 0
+
+
 def run_generated() -> int:
-    """Check the generated kernel and traces are tracked and unchanged."""
+    """Check the exact generator-owned file set is tracked and unchanged."""
     failures = generated_failures(_git)
     if failures:
         print("\n".join(failures), file=sys.stderr)
@@ -139,12 +335,79 @@ def _fake_git(
     return run_git
 
 
+def _tracked_list(names: Sequence[str]) -> CommandResult:
+    """Return a successful NUL-separated ``git ls-files`` result."""
+    return CommandResult(0, "".join(f"{name}\0" for name in names), "")
+
+
+def _diagnostic_output(
+    diagnostics: Sequence[tuple[int, str]],
+) -> str:
+    """Return synthetic clang-tidy output for the given kernel diagnostics."""
+    prefix = "include/mpmc/detail/kernel.inc"
+    return "\n".join(
+        f"{prefix}:{line}:1: error: generated diagnostic [{check},-warnings-as-errors]"
+        for line, check in diagnostics
+    )
+
+
+def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901 - scenarios
+    """Exercise suppression stripping, diagnostic parsing, and the audit."""
+    source = (
+        "int a; // NOLINT(alpha)\n"
+        "int b;\n"
+        "// NOLINTNEXTLINE(beta)\n"
+        "int c;\n"
+        "// NOLINTBEGIN(gamma, delta)\n"
+        "int d;\n"
+        "// NOLINTEND(gamma, delta)\n"
+    )
+    stripped = strip_kernel_suppressions(source)
+    if stripped != "int a;\nint b;\n\nint c;\n\nint d;\n\n":
+        failures.append(f"kernel suppression stripping produced {stripped!r}")
+    try:
+        parsed = parse_diagnostics(_diagnostic_output([(19, "alpha")]))
+    except ValueError as error:
+        failures.append(f"diagnostic parsing rejected valid output: {error}")
+    else:
+        expected_line = KERNEL_EXPECTED_DIAGNOSTICS[0][0]
+        if parsed[0].line != expected_line or parsed[0].check != "alpha":
+            failures.append(f"diagnostic parsing returned {parsed[0]!r}")
+    try:
+        parse_diagnostics("kernel.inc:19:1: error: malformed")
+    except ValueError:
+        pass
+    else:
+        failures.append("malformed diagnostic output did not fail closed")
+    clean_real = CommandResult(0, "", "")
+    exact_stripped = CommandResult(
+        1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS), ""
+    )
+    if kernel_audit_failures(clean_real, exact_stripped):
+        failures.append("reviewed kernel diagnostics were rejected")
+    dirty_real = CommandResult(1, _diagnostic_output([(19, "alpha")]), "")
+    if not kernel_audit_failures(dirty_real, exact_stripped):
+        failures.append("a real-tree diagnostic was accepted")
+    missing = KERNEL_EXPECTED_DIAGNOSTICS[:-1]
+    if not kernel_audit_failures(
+        clean_real, CommandResult(1, _diagnostic_output(missing), "")
+    ):
+        failures.append("a missing reviewed diagnostic was accepted")
+    extra = (*KERNEL_EXPECTED_DIAGNOSTICS, (99, "alpha"))
+    if not kernel_audit_failures(
+        clean_real, CommandResult(1, _diagnostic_output(extra), "")
+    ):
+        failures.append("an unreviewed kernel diagnostic was accepted")
+    if not kernel_audit_failures(clean_real, CommandResult(0, "", "")):
+        failures.append("a clean unsuppressed kernel was accepted")
+
+
 def _selftest_failures() -> list[str]:
     """Return every failure of the guard policy self-test."""
     failures: list[str] = []
     clean = _fake_git(
         [
-            CommandResult(0, "bindings/c/include/mpmc/detail/kernel.inc\n", ""),
+            _tracked_list(GENERATED_FILES),
             CommandResult(0, "", ""),
         ]
     )
@@ -159,12 +422,22 @@ def _selftest_failures() -> list[str]:
             CommandResult(0, "", ""),
             CommandResult(0, "", ""),
         ],
+        "missing generated trace": [
+            _tracked_list(GENERATED_FILES[:-1]),
+            CommandResult(0, "", ""),
+        ],
+        "unexpected generated file": [
+            _tracked_list(
+                [*GENERATED_FILES, "bindings/c/tests/kernel_trace_extra.txt"]
+            ),
+            CommandResult(0, "", ""),
+        ],
         "git status failure": [
-            CommandResult(0, "kernel.inc\n", ""),
+            _tracked_list(GENERATED_FILES),
             CommandResult(1, "", "status boom"),
         ],
         "dirty generated file": [
-            CommandResult(0, "kernel.inc\n", ""),
+            _tracked_list(GENERATED_FILES),
             CommandResult(0, " M kernel.inc\n", ""),
         ],
     }
@@ -177,6 +450,7 @@ def _selftest_failures() -> list[str]:
         failures.append("failed atomic audit was accepted")
     if not atomics_failures(ATOMICS_SKIP, "no disassembler"):
         failures.append("required-runner atomic skip was accepted")
+    _selftest_kernel(failures)
     return failures
 
 
@@ -188,14 +462,15 @@ def selftest() -> int:
             print(f"selftest: {failure}", file=sys.stderr)
         return 1
     print(
-        "ci-guards selftest: ok (separate Git status, dirty/tracked fixtures, "
-        "atomic failure and required-runner skip)"
+        "ci-guards selftest: ok (exact generated set, separate Git status, "
+        "dirty/missing/extra fixtures, atomic failure and required-runner skip, "
+        "kernel suppression stripping, exact generated diagnostics)"
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the generated-file guard, the atomic audit, or the self-test."""
+    """Run one guard mode, or the offline self-test."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     subparsers = parser.add_subparsers(dest="mode")
     subparsers.add_parser("generated", help="check generated files are clean")
@@ -203,6 +478,17 @@ def main(argv: list[str] | None = None) -> int:
     atomics.add_argument("--cc", required=True, help="C compiler command")
     atomics.add_argument("--root", required=True, help="source root")
     atomics.add_argument("--cflags", default="", help="extra compiler flags")
+    diagnostics = subparsers.add_parser(
+        "kernel-diagnostics",
+        help="audit the generated kernel's site-specific suppressions",
+    )
+    diagnostics.add_argument(
+        "--clang-tidy",
+        default="clang-tidy",
+        help="clang-tidy executable (default: clang-tidy)",
+    )
+    diagnostics.add_argument("--root", required=True, help="source root")
+    diagnostics.add_argument("--cflags", default="", help="extra compiler flags")
     parser.add_argument(
         "--selftest",
         action="store_true",
@@ -215,7 +501,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_generated()
     if args.mode == "atomics":
         return run_atomics(args.cc, args.root, args.cflags)
-    parser.error("choose generated or atomics, or pass --selftest")
+    if args.mode == "kernel-diagnostics":
+        return run_kernel_diagnostics(args.clang_tidy, args.root, args.cflags)
+    parser.error("choose generated, atomics, or kernel-diagnostics, or --selftest")
     return 1
 
 

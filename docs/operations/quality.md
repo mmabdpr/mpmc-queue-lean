@@ -44,15 +44,15 @@ tracked CMake input and install template, JSON (including
 
 | Check | Requirement |
 | --- | --- |
-| Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`); the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
+| Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`), and every Quality matrix cell pins and asserts Python 3.12.3; the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
 | Rust advisories | `cargo-audit` 0.23.0, installed from the SHA-256-verified release asset; RustSec advisory database network access; no Rust compiler |
 | npm advisories | `npm` from the pinned Node 24.23.0; npm registry access; the committed `tools/quality/package-lock.json` |
 | Python advisories | `pip-audit` 2.10.1 from the hash-locked Python requirements; PyPI advisory data network access |
 | Licensing | REUSE 6.3.0 from the hash-locked Python requirements |
 | NuGet audit | .NET SDK 11.0.100; `NuGetAudit`, `NuGetAuditMode=all`, and `NU1900`/`NU1901`--`NU1904`/`NU1905` as errors in `bindings/csharp/Directory.Build.props`; explicit `nuget.org` `<auditSources>` in `bindings/csharp/NuGet.config` and the generated package-smoke consumer config |
 | C/C++ format | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS |
-| C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
-| C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Bazelisk 1.31.0 with Bazel 9.3.3 |
+| C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3 |
+| C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3 |
 | C/C++ host toolchain | `gcc` and `g++` remain installed for Bazel host tools on Linux; Clang is the selected compiler |
 | arm64 lanes | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain, and their exact versions are asserted against `tools/quality/toolchains.env` |
 
@@ -197,12 +197,17 @@ adjacent arguments were role-specific, and the fnv and hash helpers use a
 distinct accumulator type. The public 16-byte atomic helpers in
 `bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
 `impl.h` carry narrow `NOLINTBEGIN`/`NOLINTEND` blocks because their argument
-order is the compiled ABI. The generator adds this check to the existing
-NOLINT block it emits around `bindings/c/include/mpmc/detail/kernel.inc`; the
-directives stay outside the digested kernel text, so the kernel digest and the
-shared-memory ABI hash are unchanged. Those fixed-ABI and generated blocks are
-the only remaining suppressions for this check. A deliberately swapped probe
-outside them is still reported.
+order is the compiled ABI. The generator emits only a trailing
+`// NOLINT(bugprone-easily-swappable-parameters)` on the two generated kernel
+entry points and a trailing
+`// NOLINT(clang-analyzer-deadcode.DeadStores)` on the four generated
+`casHint` stores whose result register is never read. Those directives are
+comments added while rendering, not part of `kernelText`, so the kernel digest
+and the shared-memory ABI hash are unchanged. Those fixed-ABI declarations and
+the six reviewed generated sites are the only remaining suppressions for these
+checks. A deliberately swapped probe outside them is still reported, and the
+unsuppressed-diagnostic audit below fails if a generated site moves or a new
+diagnostic appears.
 
 `misc-include-cleaner` is enabled. On Linux the tool runs a second audit over a
 copy of the first-party tree with every `misc-include-cleaner` NOLINT
@@ -302,14 +307,16 @@ are handled at the reporting line:
   end-pointer plus range checks instead of `sscanf`.
 - Direct diagnostic or artifact I/O calls that intentionally discard their
   result use an explicit `(void)` cast, the CERT ERR33-C acknowledgement.
-- Generated kernel IR: `Mpmc/Codegen.lean` wraps the generated text in a
-  narrow `NOLINTBEGIN`/`NOLINTEND` for the style checks that machine-written
-  `static` helpers and cell copies trip, and for the kernel's fixed ABI
-  parameter order. This is an unavoidable machine-generated exception: the
-  fixed-register IR, anonymous namespace, const-correctness rewrites, and fixed
-  ABI parameter order cannot carry line-local annotations. The reason string
-  says so, and the directives are emitted outside the digested kernel text, so
-  the kernel digest and shm ABI hash are unchanged.
+- Generated kernel IR: `Mpmc/Codegen.lean` emits site-specific trailing
+  suppressions only for the two generated entry-point parameter lists
+  (`bugprone-easily-swappable-parameters`) and the four generated `casHint`
+  stores whose result register is never read
+  (`clang-analyzer-deadcode.DeadStores`). The comments are added by the
+  renderer and are not part of the digested text, so the kernel digest and shm
+  ABI hash are unchanged. `check_ci_guards.py kernel-diagnostics` strips every
+  `NOLINT` from a temporary copy of `kernel.inc` and requires exactly those six
+  reviewed diagnostics, while the real tree must be clean; an unannotated
+  future diagnostic, a moved line, or an over-broad suppression fails.
 
 The child profile does not disable thread-safety checks. The shm lifecycle
 stress test reads its iteration count from the environment before forking its
@@ -440,11 +447,13 @@ The CI Lean job regenerates the kernel include and trace vectors, then runs:
 python3 tools/check_ci_guards.py generated
 ```
 
-The guard runs `git ls-files --error-unmatch` on every generated path as a
-separate command, so a failed listing is an error instead of an empty match,
-and it captures `git status --porcelain` into its own command before testing
-whether the output is empty. A failed `git status` therefore cannot pass as a
-clean substitution.
+The guard compares the exact generator-owned set -- `kernel.inc` plus
+`kernel_trace.txt`, `kernel_trace_exhaust.txt`, and `kernel_trace_fuzz_1.txt`
+through `kernel_trace_fuzz_6.txt` -- with `git ls-files -z` as a separate
+command. A missing trace, an unexpected extra entry, or a failed listing fails
+instead of becoming an empty match. It then captures `git status --porcelain`
+for those exact paths into its own command before testing whether the output is
+empty, so a failed `git status` cannot pass as a clean substitution.
 
 The C/C++ CI cells run the atomic audit through the same tool:
 
@@ -452,11 +461,28 @@ The C/C++ CI cells run the atomic audit through the same tool:
 python3 tools/check_ci_guards.py atomics --cc "$CC" --root "$PWD" --cflags ""
 ```
 
-`tools/check_shm_atomics.sh` keeps exit 77 for a local host without a
-disassembler or architecture support, but the CI wrapper treats 77 as a
-failure because the required hosted runners are supported. Both policies have
-injected-runner self-tests in `tools/check_ci_guards.py --selftest`; no
-compiler or repository mutation is needed.
+`tools/check_shm_atomics.sh` distinguishes a pattern that is legitimately
+absent from a search that failed: every `grep` decision goes through a helper
+that treats exit 1 as "not found" and exit 2 or worse as a fatal audit error.
+The arm64 feature probe captures the compiler's macro output and exit status
+before searching it, so a compiler failure cannot look like a baseline ARM
+build. Exit 77 remains for a local host without a disassembler or architecture
+support, but the CI wrapper treats 77 as a failure because the required hosted
+runners are supported.
+
+The C/C++ cells also run the generated-kernel suppression audit after
+`tools/clang_tidy.py`:
+
+```sh
+python3 tools/check_ci_guards.py kernel-diagnostics \
+  --clang-tidy clang-tidy-18 --root "$PWD"
+```
+
+It requires the real include tree to be clean and the unsuppressed copy to
+report exactly the six reviewed diagnostics. Both policies, the suppression
+stripper, and the diagnostic parser have offline self-tests in
+`tools/check_ci_guards.py --selftest`; no compiler or repository mutation is
+needed.
 
 ## Dependency and licence audits
 
@@ -660,23 +686,36 @@ cases, is excluded from the solution, and is exercised by
 
 The `CodeQL open alerts` job uses `if: always() && !cancelled()`, so a failed
 or skipped analysis cell cannot leave the required check skipped. It fails
-explicitly unless `needs.analyze.result` is `success`, then queries the
-code-scanning analyses API for the event ref. For each expected category
-(`c-cpp`, `csharp`, `python`, `actions`, `rust`) it takes the newest analysis,
-requires its commit to be the exact event SHA, validates that the category is
-`<analysis_key>/language:<language>`, requires a non-empty SARIF upload id and
-no `error`, requires `results_count` to be zero, and requires the reported CLI
-version to be the reviewed `2.27.4`. An older same-commit upload or a newer
-upload for another commit therefore cannot satisfy the gate. Only after that
-evidence exists does it query open alerts at the same ref and reject every open
-CodeQL alert, including one whose most recent instance has moved to a later
-commit. A missing category, a failed, displaced, or unprepared analysis, an
-empty or unusable API response, or any open alert fails the gate. The ref is
-`refs/pull/<number>/merge` and the merge commit for a pull request, the branch
-ref and head commit for a push or dispatch, and the default branch for the
-scheduled run. The release gate requires the four push workflows to succeed
-for the tagged commit and applies the same checker and category list to that
-exact commit at `refs/heads/main`.
+explicitly unless `needs.analyze.result` is `success`. Each matrix analysis job
+then records a provenance artifact after the `Analyze` step: the checker uses
+the action's `sarif-id` output, requires the upload's
+`processing_status` to be `complete` with no errors, and requires exactly one
+analysis filtered by that SARIF id. The record must match the independently
+expected key `.github/workflows/codeql.yml:analyze`, category
+`<key>/language:<language>`, the exact ref and commit, tool `CodeQL`, CLI
+`2.27.4`, zero results, and a positive rule count. The artifact name includes
+the workflow attempt and language, and the aggregate job downloads only the
+`codeql-provenance-<attempt>-*` artifacts for its own run.
+
+The aggregate gate requires exactly one provenance document per expected
+language (`c-cpp`, `csharp`, `python`, `actions`, `rust`) and rejects missing,
+duplicate, extra, or stale documents. It validates every document's run id,
+attempt, ref, commit, workflow, key, and category against the gate's own
+workflow identity, then re-queries each recorded SARIF upload and its filtered
+analysis before querying open alerts. There is no newest-record selection: an
+older upload for the same commit or a newer upload for another commit cannot
+satisfy the gate. Every open CodeQL alert at the ref fails, including one whose
+most recent instance has moved to a later commit. A missing, failed, displaced,
+or unprepared upload, a malformed or unusable API response, or any open alert
+fails the gate. The ref is `refs/pull/<number>/merge` and the merge commit for a
+pull request, the branch ref and head commit for a push or dispatch, and the
+default branch for the scheduled run.
+
+The release gate requires exactly one completed successful push run for each of
+the four workflows on `main` for the tagged commit, records the CodeQL run id
+and attempt, downloads the provenance artifacts carrying that attempt, and then
+runs the same checker with `--run-id` and `--run-attempt`. It never selects an
+older successful run or a newer same-commit upload.
 
 ## Pinning and compatibility lanes
 
@@ -700,11 +739,13 @@ installing it, and check its `--version`; the macOS lane uses the Homebrew
 Bazelisk 1.31.0 and Bazel 9.3.3 are pinned exactly; the Bazelisk composite
 action requires the caller to set `BAZELISK_VERSION`, installs that release,
 and verifies the installed binary's recorded module version so an unset or
-mistyped pin fails instead of falling back to `@v`. The action uses
-`setup-go` `1.27.x`, so the Go toolchain itself is a moving compatibility band
-rather than a hash. It exposes both `bazelisk` and a `bazel` symlink, and the
-CodeQL C/C++ cell invokes the installed `bazelisk` executable for the
-extraction build and compile-action inventory.
+mistyped pin fails instead of falling back to `@v`. The action pins
+`setup-go` to the exact `1.27.3` runtime that Bazelisk 1.31.0's `go.mod`
+requires and asserts the `go version` output before installing; the release
+workflow uses the same exact Go pin and module-version assertion. The action
+exposes both `bazelisk` and a `bazel` symlink, and the CodeQL C/C++ cell
+invokes the installed `bazelisk` executable for the extraction build and
+compile-action inventory.
 
 The CodeQL action is pinned by commit `33d7b85da1a04171e211befe2c739303b9a4c066`,
 which is tag `v4.39.3`. At that commit, `src/defaults.json` selects
@@ -731,8 +772,11 @@ else: Ubuntu 24.04 `clang-18`/`clang-tidy-18` 18.1.3, GCC 13.3.0, Python
 3.12.3, Homebrew `llvm@18` 18.1.8, and Apple Clang 17.0.0 from the `macos-15`
 runner image. These are version-checked compatibility lanes, not pinned or
 hash-verified artifacts: an apt or runner-image update fails the job instead of
-silently changing the compiler. `setup-go` `1.27.x` remains a moving
-compatibility band as well.
+silently changing the compiler. Python is pinned to `3.12.3` with
+`setup-python` in every Quality matrix cell on Linux and macOS, and each cell
+asserts the exact version before running the Python tools. The Go runtime for
+Bazelisk is pinned to `1.27.3` and asserted in both the composite action and the
+release workflow.
 
 ## Deferred checks
 
@@ -788,12 +832,13 @@ channel, ABI, or proof.
   table pipe. `tools/check_config.py` rejects a disabled MD060 or a style
   outside the four values accepted by Markdownlint 0.42.2 (`any`, `aligned`,
   `compact`, and `tight`).
-- `Mpmc/Codegen.lean` emits one narrow `NOLINTBEGIN`/`NOLINTEND` block around
-  the generated kernel text for
-  `clang-analyzer-deadcode.DeadStores`, `misc-use-anonymous-namespace`,
-  `misc-const-correctness`, and `bugprone-easily-swappable-parameters`. The
-  directives live outside the digested text, so the kernel digest and shm ABI
-  hash are unchanged.
+- `Mpmc/Codegen.lean` emits six site-specific trailing comments: two
+  `bugprone-easily-swappable-parameters` suppressions on the generated kernel
+  entry points and four `clang-analyzer-deadcode.DeadStores` suppressions on
+  generated `casHint` stores whose result register is never read. The comments
+  are not part of the digested text, so the kernel digest and shm ABI hash are
+  unchanged, and `check_ci_guards.py kernel-diagnostics` requires exactly the
+  six diagnostics after stripping every `NOLINT` from a temporary copy.
 - `verification/cbmc` harnesses leave their proof inputs uninitialized by
   design, so the analyzer's uninitialized-value findings on those reads carry
   line-local `NOLINT`s. `tools/verify_cbmc.sh` remains their semantic gate.

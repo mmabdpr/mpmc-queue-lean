@@ -7,11 +7,11 @@ description: Install the pinned Bazelisk binary with the Go toolchain.
 runs:
   using: composite
   steps:
-    # Match Bazelisk 1.31's go.mod so the install does not trigger an implicit
-    # toolchain download.
+    # Bazelisk 1.31.0's go.mod requires go 1.27.3.  Pin that exact patch so a
+    # moving 1.27.x band cannot silently change the build tool runtime.
     - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
       with:
-        go-version: '1.27.x'
+        go-version: '1.27.3'
         cache: false
 
     - name: Install Bazelisk
@@ -20,6 +20,11 @@ runs:
       # user input, so appending it to GITHUB_PATH is safe.
       run: | # zizmor: ignore[github-env] path derives from trusted RUNNER_TEMP only
         : "${BAZELISK_VERSION:?the caller workflow must set BAZELISK_VERSION}"
+        go_version=$(go version)
+        if [[ "$go_version" != *"go1.27.3"* ]]; then
+          echo "bazelisk: Go runtime is '${go_version}', expected go1.27.3" >&2
+          exit 1
+        fi
         gobin="${RUNNER_TEMP}/bazelisk-bin"
         mkdir -p "$gobin"
         GOBIN="$gobin" go install "github.com/bazelbuild/bazelisk@v${BAZELISK_VERSION}"

@@ -185,7 +185,17 @@ jobs:
         run: |
           rustup component add rustfmt clippy
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
-          git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
+          status=0
+          git ls-files -z '*.rs' > "$RUNNER_TEMP/rust-sources" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "git ls-files failed while enumerating Rust sources" >&2
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/rust-sources" ]; then
+            echo "git ls-files reported no Rust sources" >&2
+            exit 1
+          fi
+          xargs -0 rustfmt --edition 2021 --check < "$RUNNER_TEMP/rust-sources"
           cargo clippy --manifest-path bindings/rust/Cargo.toml \
             --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
