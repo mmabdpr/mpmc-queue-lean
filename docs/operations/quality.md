@@ -505,13 +505,20 @@ digests `tools/quality/package-lock.json` before and after the audit and fails
 if it changed. A registry, lockfile, or parse error fails the gate, and
 `quality.sh` includes a malformed-lock probe that must fail.
 
-The committed lock currently reports `GHSA-238p-pmpm-9mq7` (KaTeX prototype
-pollution, low) through `markdownlint-cli2` -> `markdownlint` ->
-`micromark-extension-math` -> `katex`. The gate stays blocking; `quality.sh`
-fails until that finding is resolved by a reviewed lock update or an explicitly
-documented exception. `markdownlint` imports only the syntax extension from
-`micromark-extension-math`, not its KaTeX-backed HTML renderer, but that
-reachability argument is not an accepted exception by itself.
+`tools/quality/package.json` pins `katex` to `0.18.2` with an npm `overrides`
+entry. `0.18.2` is the first release that fixes `GHSA-238p-pmpm-9mq7` (KaTeX
+prototype pollution, low); the unmodified `micromark-extension-math@3.1.0`
+dependency range still resolves to the vulnerable 0.16.x line. The override is
+the smallest fixed version and leaves the direct `markdownlint-cli2` pin, the
+low audit threshold, and the no-allowlist policy unchanged. `markdownlint`
+imports only the syntax extension from `micromark-extension-math`, not the
+KaTeX-backed HTML renderer, so the override is a reviewed transitive update
+rather than a runtime dependency change. Regenerate the lock after changing the
+override:
+
+```sh
+npm install --package-lock-only --ignore-scripts
+```
 
 ### Python advisory gate
 
@@ -681,9 +688,9 @@ Linux arm64, and macOS arm64 assets for every one of them. Python tools
 dependencies are locked in `tools/quality/requirements.txt` and installed with
 `--require-hashes`; the universal lock covers the CPython 3.11--3.14 wheels used
 by the supported hosts, and `pip-audit --version` is asserted exactly.
-Markdown tooling uses a committed `package-lock.json` and `npm ci`; the same
-lock is audited with `npm audit --package-lock-only`. Actions pins Node
-`24.23.0`.
+Markdown tooling uses a committed `package-lock.json` and `npm ci`, with
+`katex` overridden to `0.18.2`; the same lock is audited with `npm audit
+--package-lock-only`. Actions pins Node `24.23.0`.
 
 `clang-format` is 18.1.8 on every host. The Linux lanes download the
 architecture's 18.1.8 wheel, verify the reviewed SHA-256 value before
