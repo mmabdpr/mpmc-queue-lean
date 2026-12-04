@@ -142,6 +142,90 @@ static void join_all(pthread_t *threads, unsigned count) {
   }
 }
 
+static int start_consumers(shared_state *shared, pthread_t *consumers,
+                           consumer_arg *args, unsigned *started) {
+  for (unsigned i = 0; i < CONSUMERS; ++i) {
+    args[i].shared = shared;
+    args[i].index = i;
+    const int err =
+        pthread_create(&consumers[i], NULL, consumer_main, &args[i]);
+    if (err != 0) {
+      char error[128];
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+      (void)fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n",
+                    i, error_text(err, error, sizeof(error)));
+      return 1;
+    }
+    ++*started;
+  }
+  return 0;
+}
+
+static int start_producers(shared_state *shared, pthread_t *producers,
+                           producer_arg *args, unsigned *started) {
+  for (unsigned i = 0; i < PRODUCERS; ++i) {
+    args[i].shared = shared;
+    args[i].first_id = (uint64_t)i * ITEMS_PER_PRODUCER;
+    const int err =
+        pthread_create(&producers[i], NULL, producer_main, &args[i]);
+    if (err != 0) {
+      char error[128];
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+      (void)fprintf(stderr, "02_worker_pool: producer %u: pthread_create: %s\n",
+                    i, error_text(err, error, sizeof(error)));
+      return 1;
+    }
+    ++*started;
+  }
+  return 0;
+}
+
+static int verify_delivery(const shared_state *shared) {
+  int result = 0;
+  uint64_t missing = 0;
+  uint64_t duplicated = 0;
+  for (uint64_t id = 0; id < TOTAL_ITEMS; ++id) {
+    if (shared->seen[id] == 0) {
+      ++missing;
+    } else if (shared->seen[id] > 1) {
+      ++duplicated;
+    }
+  }
+  if (missing != 0 || duplicated != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr,
+                  "02_worker_pool: %" PRIu64 " missing, %" PRIu64
+                  " duplicated job ID(s)\n",
+                  missing, duplicated);
+    result = 1;
+  }
+  if (atomic_load_explicit(&shared->invalid, memory_order_relaxed)) {
+    (void)fputs("02_worker_pool: consumer saw an out-of-range job ID\n",
+                stderr);
+    result = 1;
+  }
+  if (atomic_load_explicit(&shared->remaining, memory_order_relaxed) != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(
+        stderr, "02_worker_pool: %u job(s) never claimed\n",
+        atomic_load_explicit(&shared->remaining, memory_order_relaxed));
+    result = 1;
+  }
+  uint64_t delivered = 0;
+  for (unsigned i = 0; i < CONSUMERS; ++i) {
+    delivered += shared->consumed[i];
+  }
+  if (delivered != TOTAL_ITEMS) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr,
+                  "02_worker_pool: consumers recorded %" PRIu64
+                  " jobs, expected %" PRIu64 "\n",
+                  delivered, (uint64_t)TOTAL_ITEMS);
+    result = 1;
+  }
+  return result;
+}
+
 int main(void) {
   shared_state shared;
   memset(&shared, 0, sizeof(shared));
@@ -172,40 +256,12 @@ int main(void) {
   int result = 0;
 
   /* Start consumers first so producers find a drain immediately. */
-  for (unsigned i = 0; i < CONSUMERS; ++i) {
-    consumer_args[i].shared = &shared;
-    consumer_args[i].index = i;
-    int err =
-        pthread_create(&consumers[i], NULL, consumer_main, &consumer_args[i]);
-    if (err != 0) {
-      char error[128];
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n",
-                    i, error_text(err, error, sizeof(error)));
-      result = 1;
-      break;
-    }
-    ++consumers_started;
-  }
+  result =
+      start_consumers(&shared, consumers, consumer_args, &consumers_started);
   if (result == 0) {
-    for (unsigned i = 0; i < PRODUCERS; ++i) {
-      producer_args[i].shared = &shared;
-      producer_args[i].first_id = (uint64_t)i * ITEMS_PER_PRODUCER;
-      int err =
-          pthread_create(&producers[i], NULL, producer_main, &producer_args[i]);
-      if (err != 0) {
-        char error[128];
-        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-        (void)fprintf(stderr,
-                      "02_worker_pool: producer %u: pthread_create: %s\n", i,
-                      error_text(err, error, sizeof(error)));
-        result = 1;
-        break;
-      }
-      ++producers_started;
-    }
+    result =
+        start_producers(&shared, producers, producer_args, &producers_started);
   }
-
   if (result != 0) {
     /* Let the threads that do exist leave instead of waiting forever. */
     atomic_store_explicit(&shared.stop, true, memory_order_relaxed);
@@ -215,47 +271,7 @@ int main(void) {
   join_all(consumers, consumers_started);
 
   if (result == 0) {
-    uint64_t missing = 0;
-    uint64_t duplicated = 0;
-    for (uint64_t id = 0; id < TOTAL_ITEMS; ++id) {
-      if (shared.seen[id] == 0) {
-        ++missing;
-      } else if (shared.seen[id] > 1) {
-        ++duplicated;
-      }
-    }
-    if (missing != 0 || duplicated != 0) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr,
-                    "02_worker_pool: %" PRIu64 " missing, %" PRIu64
-                    " duplicated job ID(s)\n",
-                    missing, duplicated);
-      result = 1;
-    }
-    if (atomic_load_explicit(&shared.invalid, memory_order_relaxed)) {
-      (void)fputs("02_worker_pool: consumer saw an out-of-range job ID\n",
-                  stderr);
-      result = 1;
-    }
-    if (atomic_load_explicit(&shared.remaining, memory_order_relaxed) != 0) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(
-          stderr, "02_worker_pool: %u job(s) never claimed\n",
-          atomic_load_explicit(&shared.remaining, memory_order_relaxed));
-      result = 1;
-    }
-    uint64_t delivered = 0;
-    for (unsigned i = 0; i < CONSUMERS; ++i) {
-      delivered += shared.consumed[i];
-    }
-    if (delivered != TOTAL_ITEMS) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr,
-                    "02_worker_pool: consumers recorded %" PRIu64
-                    " jobs, expected %" PRIu64 "\n",
-                    delivered, (uint64_t)TOTAL_ITEMS);
-      result = 1;
-    }
+    result = verify_delivery(&shared);
   }
 
   free(shared.seen);

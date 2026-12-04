@@ -347,6 +347,64 @@ static int cancel_reservation(mpmc_shm *channel) {
   return 0;
 }
 
+static int run_in_place_frames(mpmc_shm *channel) {
+  /* One frame at a time, validated in place. */
+  for (uint64_t sequence = 0; sequence < 48; ++sequence) {
+    if (produce_in_place(channel, sequence) != 0 ||
+        consume_in_place(channel, sequence) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int run_burst(mpmc_shm *channel) {
+  /* A burst exercises several reserved slots in flight. */
+  for (uint64_t i = 0; i < BURST_FRAMES; ++i) {
+    if (produce_in_place(channel, 48 + i) != 0) {
+      return -1;
+    }
+  }
+  for (uint64_t i = 0; i < BURST_FRAMES; ++i) {
+    if (consume_in_place(channel, 48 + i) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int check_empty(mpmc_shm *channel) {
+  mpmc_shm_message message;
+  memset(&message, 0, sizeof(message));
+  if (mpmc_shm_try_recv(channel, &message) != MPMC_SHM_EMPTY) {
+    (void)fputs("04_zero_copy: channel not empty at shutdown\n", stderr);
+    return -1;
+  }
+  return 0;
+}
+
+static int run_scenarios(mpmc_shm *channel) {
+  int result = 0;
+  if (run_in_place_frames(channel) != 0) {
+    result = 1;
+  }
+  if (result == 0 && run_burst(channel) != 0) {
+    result = 1;
+  }
+  /* Secondary path for frames that already live in local memory. */
+  if (result == 0 && copy_path_roundtrip(channel, 1000) != 0) {
+    result = 1;
+  }
+  /* Error path: a reservation that is not published must be cancelled. */
+  if (result == 0 && cancel_reservation(channel) != 0) {
+    result = 1;
+  }
+  if (result == 0 && check_empty(channel) != 0) {
+    result = 1;
+  }
+  return result;
+}
+
 int main(void) {
   char name[128];
   if (make_name(name, sizeof(name)) != 0) {
@@ -366,48 +424,7 @@ int main(void) {
     return 1;
   }
 
-  int result = 0;
-
-  /* One frame at a time, validated in place. */
-  for (uint64_t sequence = 0; sequence < 48 && result == 0; ++sequence) {
-    if (produce_in_place(channel, sequence) != 0 ||
-        consume_in_place(channel, sequence) != 0) {
-      result = 1;
-    }
-  }
-
-  /* A burst exercises several reserved slots in flight. */
-  if (result == 0) {
-    for (uint64_t i = 0; i < BURST_FRAMES && result == 0; ++i) {
-      if (produce_in_place(channel, 48 + i) != 0) {
-        result = 1;
-      }
-    }
-    for (uint64_t i = 0; i < BURST_FRAMES && result == 0; ++i) {
-      if (consume_in_place(channel, 48 + i) != 0) {
-        result = 1;
-      }
-    }
-  }
-
-  /* Secondary path for frames that already live in local memory. */
-  if (result == 0 && copy_path_roundtrip(channel, 1000) != 0) {
-    result = 1;
-  }
-
-  /* Error path: a reservation that is not published must be cancelled. */
-  if (result == 0 && cancel_reservation(channel) != 0) {
-    result = 1;
-  }
-
-  if (result == 0) {
-    mpmc_shm_message message;
-    memset(&message, 0, sizeof(message));
-    if (mpmc_shm_try_recv(channel, &message) != MPMC_SHM_EMPTY) {
-      (void)fputs("04_zero_copy: channel not empty at shutdown\n", stderr);
-      result = 1;
-    }
-  }
+  const int result = run_scenarios(channel);
 
   mpmc_shm_close(channel);
   (void)mpmc_shm_remove(name, NULL); /* NOT_FOUND means cleanup is done */

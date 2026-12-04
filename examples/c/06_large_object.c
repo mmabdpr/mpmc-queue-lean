@@ -485,6 +485,36 @@ static void *consumer_main(void *argument) {
   return NULL;
 }
 
+struct reserve_request {
+  uint64_t index;
+  uint64_t deadline;
+};
+
+static int reserve_slot(state *state, struct reserve_request request,
+                        void **buffer, uint64_t *capacity,
+                        mpmc_shm_ticket *ticket) {
+  for (;;) {
+    if (atomic_load(&state->failed)) {
+      return 1;
+    }
+    const mpmc_shm_status status =
+        mpmc_shm_try_reserve(state->channel, buffer, capacity, ticket);
+    if (status == MPMC_SHM_OK) {
+      return 0;
+    }
+    if (status == MPMC_SHM_NO_BUFFER) {
+      if (monotonic_ms() > request.deadline) {
+        set_error(state, "producer timed out at chunk %" PRIu64, request.index);
+        return 1;
+      }
+      sched_yield();
+      continue;
+    }
+    set_error(state, "reserve failed: %s", mpmc_shm_strerror(status));
+    return 1;
+  }
+}
+
 static int producer(state *state) {
   uint64_t hash = HASH_OFFSET;
   uint64_t deadline = monotonic_ms() + WAIT_MS;
@@ -493,33 +523,17 @@ static int producer(state *state) {
     if (atomic_load(&state->failed)) {
       return 1;
     }
-    uint64_t offset = index * state->chunk;
-    uint64_t payload = state->total - offset < state->chunk
-                           ? state->total - offset
-                           : state->chunk;
+    const uint64_t offset = index * state->chunk;
+    const uint64_t payload = state->total - offset < state->chunk
+                                 ? state->total - offset
+                                 : state->chunk;
 
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
     memset(&ticket, 0, sizeof(ticket));
-    for (;;) {
-      if (atomic_load(&state->failed)) {
-        return 1;
-      }
-      mpmc_shm_status status =
-          mpmc_shm_try_reserve(state->channel, &buffer, &capacity, &ticket);
-      if (status == MPMC_SHM_OK) {
-        break;
-      }
-      if (status == MPMC_SHM_NO_BUFFER) {
-        if (monotonic_ms() > deadline) {
-          set_error(state, "producer timed out at chunk %" PRIu64, index);
-          return 1;
-        }
-        sched_yield();
-        continue;
-      }
-      set_error(state, "reserve failed: %s", mpmc_shm_strerror(status));
+    if (reserve_slot(state, (struct reserve_request){index, deadline}, &buffer,
+                     &capacity, &ticket) != 0) {
       return 1;
     }
     if (buffer == NULL || capacity < HEADER_BYTES + payload) {
@@ -541,7 +555,7 @@ static int producer(state *state) {
                                  .index = (uint32_t)index,
                                  .last = index + 1 == state->chunk_count,
                                  .checksum = hash});
-    mpmc_shm_status status =
+    const mpmc_shm_status status =
         mpmc_shm_publish(state->channel, &ticket, HEADER_BYTES + payload);
     if (status != MPMC_SHM_OK) {
       set_error(state, "publish failed: %s", mpmc_shm_strerror(status));
@@ -605,6 +619,185 @@ static void usage(FILE *out) {
               out);
 }
 
+enum parse_result { PARSE_OK, PARSE_HELP, PARSE_ERROR };
+
+static int parse_slots_value(const char *text, uint64_t *slots) {
+  char *end = NULL;
+  if (text[0] < '0' || text[0] > '9') {
+    return 0;
+  }
+  *slots = strtoull(text, &end, 10);
+  return end != text && *end == '\0';
+}
+
+/* Returns -1 after printing a value error, -2 for an unknown or incomplete
+ * option, 0 for a flag, and 1 when the option consumed the next argument. */
+static int apply_option(state *state, const char *name, const char *value,
+                        uint64_t *slots) {
+  if (strcmp(name, "--bytes") == 0) {
+    if (value == NULL) {
+      return -2;
+    }
+    if (!parse_size(value, &state->total)) {
+      (void)fputs("invalid --bytes\n", stderr);
+      return -1;
+    }
+    return 1;
+  }
+  if (strcmp(name, "--chunk") == 0) {
+    if (value == NULL) {
+      return -2;
+    }
+    if (!parse_size(value, &state->chunk)) {
+      (void)fputs("invalid --chunk\n", stderr);
+      return -1;
+    }
+    return 1;
+  }
+  if (strcmp(name, "--slots") == 0) {
+    if (value == NULL) {
+      return -2;
+    }
+    if (!parse_slots_value(value, slots)) {
+      (void)fputs("invalid --slots\n", stderr);
+      return -1;
+    }
+    return 1;
+  }
+  if (strcmp(name, "--kind") == 0) {
+    if (value == NULL) {
+      return -2;
+    }
+    if (strcmp(value, "array") == 0) {
+      state->kind = KIND_ARRAY;
+    } else if (strcmp(value, "records") == 0) {
+      state->kind = KIND_RECORDS;
+    } else if (strcmp(value, "document") == 0) {
+      state->kind = KIND_DOCUMENT;
+    } else {
+      (void)fputs("invalid --kind\n", stderr);
+      return -1;
+    }
+    return 1;
+  }
+  return -2;
+}
+
+static int parse_arguments(int argc, char **argv, state *state,
+                           uint64_t *slots) {
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--help") == 0) {
+      usage(stdout);
+      return PARSE_HELP;
+    }
+    const char *value = i + 1 < argc ? argv[i + 1] : NULL;
+    const int effect = apply_option(state, argv[i], value, slots);
+    if (effect == -2) {
+      usage(stderr);
+      return PARSE_ERROR;
+    }
+    if (effect < 0) {
+      return PARSE_ERROR;
+    }
+    i += effect;
+  }
+  return PARSE_OK;
+}
+
+static int validate_geometry(state *state, uint64_t slots) {
+  uint64_t width = 1;
+  if (state->kind == KIND_ARRAY) {
+    width = 8;
+  } else if (state->kind == KIND_RECORDS) {
+    width = 32;
+  }
+  if ((width > 1 && (state->total % width != 0 || state->chunk % width != 0)) ||
+      state->chunk == 0 ||
+      state->chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES || slots < 2 ||
+      slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {
+    (void)fputs("invalid geometry or object width\n", stderr);
+    return 2;
+  }
+  state->chunk_count =
+      state->total / state->chunk + (state->total % state->chunk != 0);
+  if (state->chunk_count == 0 || state->chunk_count > UINT32_MAX) {
+    (void)fputs("object needs too many chunks\n", stderr);
+    return 2;
+  }
+  const uint64_t slot_size = state->chunk + HEADER_BYTES;
+  if (slot_size > MPMC_SHM_MAX_SLOT_SIZE ||
+      slots > MPMC_SHM_MAX_BYTES / slot_size) {
+    (void)fputs("channel geometry exceeds the mapping limit\n", stderr);
+    return 2;
+  }
+  return 0;
+}
+
+static int open_channel(state *state, char *name, uint64_t slots) {
+  struct timespec now;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
+  (void)clock_gettime(CLOCK_REALTIME, &now);
+  state->stream_id = ((uint64_t)(uint32_t)getpid() << 32U) ^
+                     (uint64_t)now.tv_sec ^ ((uint64_t)now.tv_nsec << 17U);
+  const int name_written =
+      snprintf(name, MPMC_SHM_NAME_MAX + 1, "mpmc-large-%ld-%" PRIx64,
+               (long)getpid(), state->stream_id);
+  if (name_written < 0 || (size_t)name_written >= MPMC_SHM_NAME_MAX + 1) {
+    (void)fputs("06_large_object: channel name too long\n", stderr);
+    return 1;
+  }
+  const mpmc_shm_config config = {
+      .size = sizeof(config),
+      .peers = MPMC_SHM_PEERS_SAME_UID,
+      .slots = slots,
+      .slot_size = state->chunk + HEADER_BYTES,
+  };
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+  (void)fprintf(stderr, "06_large_object: channel=%s\n", name);
+  mpmc_shm_status status = MPMC_SHM_INVALID;
+  state->channel = mpmc_shm_connect(name, &config, &status);
+  if (state->channel == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "connect failed: %s\n", mpmc_shm_strerror(status));
+    return 1;
+  }
+  return 0;
+}
+
+static int run_and_report(state *state, const char *name, uint64_t slots) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
+  pthread_t consumer;
+  if (pthread_create(&consumer, NULL, consumer_main, state) != 0) {
+    (void)fputs("could not create consumer thread\n", stderr);
+    mpmc_shm_close(state->channel);
+    (void)mpmc_shm_remove(name, NULL);
+    return 1;
+  }
+  const int failed = producer(state);
+  pthread_join(consumer, NULL);
+  if (failed || atomic_load(&state->failed)) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "06_large_object failed: %s\n",
+                  state->error[0] != '\0' ? state->error : "producer failed");
+    mpmc_shm_close(state->channel);
+    (void)mpmc_shm_remove(name, NULL);
+    return 1;
+  }
+
+  printf("06_large_object: kind=%s bytes=%" PRIu64 " chunks=%" PRIu64
+         " chunk=%" PRIu64 " slots=%" PRIu64 " stream=%" PRIx64 "\n",
+         kind_name(state->kind), state->total, state->chunk_count, state->chunk,
+         slots, state->stream_id);
+  mpmc_shm_close(state->channel);
+  const mpmc_shm_status status = mpmc_shm_remove(name, NULL);
+  if (status != MPMC_SHM_OK && status != MPMC_SHM_NOT_FOUND) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "warning: remove %s returned %s\n", name,
+                  mpmc_shm_strerror(status));
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   state state;
   memset(&state, 0, sizeof(state));
@@ -616,130 +809,17 @@ int main(int argc, char **argv) {
   uint64_t slots = 2;
   state.kind = KIND_DOCUMENT;
 
-  for (int i = 1; i < argc; ++i) {
-    if (strcmp(argv[i], "--bytes") == 0 && i + 1 < argc) {
-      if (!parse_size(argv[++i], &state.total)) {
-        (void)fputs("invalid --bytes\n", stderr);
-        return 2;
-      }
-    } else if (strcmp(argv[i], "--chunk") == 0 && i + 1 < argc) {
-      if (!parse_size(argv[++i], &state.chunk)) {
-        (void)fputs("invalid --chunk\n", stderr);
-        return 2;
-      }
-    } else if (strcmp(argv[i], "--slots") == 0 && i + 1 < argc) {
-      char *end = NULL;
-      if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
-        (void)fputs("invalid --slots\n", stderr);
-        return 2;
-      }
-      slots = strtoull(argv[++i], &end, 10);
-      if (end == argv[i] || *end != '\0') {
-        (void)fputs("invalid --slots\n", stderr);
-        return 2;
-      }
-    } else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) {
-      if (strcmp(argv[++i], "array") == 0) {
-        state.kind = KIND_ARRAY;
-      } else if (strcmp(argv[i], "records") == 0) {
-        state.kind = KIND_RECORDS;
-      } else if (strcmp(argv[i], "document") == 0) {
-        state.kind = KIND_DOCUMENT;
-      } else {
-        (void)fputs("invalid --kind\n", stderr);
-        return 2;
-      }
-    } else if (strcmp(argv[i], "--help") == 0) {
-      usage(stdout);
-      return 0;
-    } else {
-      usage(stderr);
-      return 2;
-    }
+  const int parsed = parse_arguments(argc, argv, &state, &slots);
+  if (parsed != PARSE_OK) {
+    return parsed == PARSE_HELP ? 0 : 2;
   }
-
-  uint64_t width = 1;
-  if (state.kind == KIND_ARRAY) {
-    width = 8;
-  } else if (state.kind == KIND_RECORDS) {
-    width = 32;
+  const int invalid = validate_geometry(&state, slots);
+  if (invalid != 0) {
+    return invalid;
   }
-  if ((width > 1 && (state.total % width != 0 || state.chunk % width != 0)) ||
-      state.chunk == 0 || state.chunk > MPMC_SHM_MAX_SLOT_SIZE - HEADER_BYTES ||
-      slots < 2 || slots > MPMC_SHM_MAX_SLOTS || (slots & (slots - 1)) != 0) {
-    (void)fputs("invalid geometry or object width\n", stderr);
-    return 2;
-  }
-  state.chunk_count =
-      state.total / state.chunk + (state.total % state.chunk != 0);
-  if (state.chunk_count == 0 || state.chunk_count > UINT32_MAX) {
-    (void)fputs("object needs too many chunks\n", stderr);
-    return 2;
-  }
-  uint64_t slot_size = state.chunk + HEADER_BYTES;
-  if (slot_size > MPMC_SHM_MAX_SLOT_SIZE ||
-      slots > MPMC_SHM_MAX_BYTES / slot_size) {
-    (void)fputs("channel geometry exceeds the mapping limit\n", stderr);
-    return 2;
-  }
-
-  struct timespec now;
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
-  (void)clock_gettime(CLOCK_REALTIME, &now);
-  state.stream_id = ((uint64_t)(uint32_t)getpid() << 32U) ^
-                    (uint64_t)now.tv_sec ^ ((uint64_t)now.tv_nsec << 17U);
   char name[MPMC_SHM_NAME_MAX + 1];
-  int name_written = snprintf(name, sizeof(name), "mpmc-large-%ld-%" PRIx64,
-                              (long)getpid(), state.stream_id);
-  if (name_written < 0 || (size_t)name_written >= sizeof(name)) {
-    (void)fputs("06_large_object: channel name too long\n", stderr);
+  if (open_channel(&state, name, slots) != 0) {
     return 1;
   }
-  mpmc_shm_config config = {
-      .size = sizeof(config),
-      .peers = MPMC_SHM_PEERS_SAME_UID,
-      .slots = slots,
-      .slot_size = slot_size,
-  };
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-  (void)fprintf(stderr, "06_large_object: channel=%s\n", name);
-  mpmc_shm_status status = MPMC_SHM_INVALID;
-  state.channel = mpmc_shm_connect(name, &config, &status);
-  if (state.channel == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-    (void)fprintf(stderr, "connect failed: %s\n", mpmc_shm_strerror(status));
-    return 1;
-  }
-
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
-  pthread_t consumer;
-  if (pthread_create(&consumer, NULL, consumer_main, &state) != 0) {
-    (void)fputs("could not create consumer thread\n", stderr);
-    mpmc_shm_close(state.channel);
-    (void)mpmc_shm_remove(name, NULL);
-    return 1;
-  }
-  int failed = producer(&state);
-  pthread_join(consumer, NULL);
-  if (failed || atomic_load(&state.failed)) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-    (void)fprintf(stderr, "06_large_object failed: %s\n",
-                  state.error[0] != '\0' ? state.error : "producer failed");
-    mpmc_shm_close(state.channel);
-    (void)mpmc_shm_remove(name, NULL);
-    return 1;
-  }
-
-  printf("06_large_object: kind=%s bytes=%" PRIu64 " chunks=%" PRIu64
-         " chunk=%" PRIu64 " slots=%" PRIu64 " stream=%" PRIx64 "\n",
-         kind_name(state.kind), state.total, state.chunk_count, state.chunk,
-         slots, state.stream_id);
-  mpmc_shm_close(state.channel);
-  status = mpmc_shm_remove(name, NULL);
-  if (status != MPMC_SHM_OK && status != MPMC_SHM_NOT_FOUND) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-    (void)fprintf(stderr, "warning: remove %s returned %s\n", name,
-                  mpmc_shm_strerror(status));
-  }
-  return 0;
+  return run_and_report(&state, name, slots);
 }

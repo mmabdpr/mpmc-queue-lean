@@ -184,6 +184,179 @@ static mpmc_shm_status send_with_deadline(mpmc_shm *channel,
   }
 }
 
+static int check_full_send(mpmc_shm *channel) {
+  /* Explicit backpressure: fill, observe the immediate failure, drain. */
+  for (uint64_t i = 0; i < SLOTS; ++i) {
+    if (send_value(channel, i) != 0) {
+      return -1;
+    }
+  }
+  payload rejected;
+  rejected.sequence = 99;
+  rejected.stamp = 99;
+  const mpmc_shm_status status =
+      mpmc_shm_send(channel, &rejected, (uint64_t)sizeof(rejected));
+  if (status != MPMC_SHM_NO_BUFFER) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr,
+                  "05_backpressure: full-channel send returned %s, "
+                  "expected MPMC_SHM_NO_BUFFER\n",
+                  mpmc_shm_strerror(status));
+    return -1;
+  }
+  return 0;
+}
+
+static int check_full_reserve(mpmc_shm *channel) {
+  void *buffer = NULL;
+  uint64_t capacity = 0;
+  mpmc_shm_ticket ticket;
+  memset(&ticket, 0, sizeof(ticket));
+  const mpmc_shm_status status =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  if (status != MPMC_SHM_NO_BUFFER) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "05_backpressure: full-channel reserve returned %s\n",
+                  mpmc_shm_strerror(status));
+    if (status == MPMC_SHM_OK) {
+      (void)mpmc_shm_cancel(channel, &ticket);
+    }
+    return -1;
+  }
+  puts("05_backpressure: full after 8 sends; send/reserve returned "
+       "MPMC_SHM_NO_BUFFER without blocking");
+  return 0;
+}
+
+static int check_drain_refill(mpmc_shm *channel) {
+  for (uint64_t i = 0; i < 4; ++i) {
+    if (receive_value(channel, i) != 0) {
+      return -1;
+    }
+  }
+  for (uint64_t i = SLOTS; i < SLOTS + 4; ++i) {
+    if (send_value(channel, i) != 0) {
+      return -1;
+    }
+  }
+  for (uint64_t i = 4; i < SLOTS + 4; ++i) {
+    if (receive_value(channel, i) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int check_retry_timeout(mpmc_shm *channel) {
+  /* Retry loop: without a consumer, waiting cannot make room. */
+  for (uint64_t i = 0; i < SLOTS; ++i) {
+    if (send_value(channel, 100 + i) != 0) {
+      return -1;
+    }
+  }
+  const mpmc_shm_status status = send_with_deadline(
+      channel, (send_request){.value = 1000, .timeout_ms = RETRY_MS});
+  if (status != MPMC_SHM_TIMEOUT) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr,
+                  "05_backpressure: retry loop returned %s, "
+                  "expected the helper's timeout\n",
+                  mpmc_shm_strerror(status));
+    return -1;
+  }
+  printf("05_backpressure: retry loop gave up after %u ms with no consumer; "
+         "draining a slot frees capacity\n",
+         RETRY_MS);
+  return 0;
+}
+
+static int check_drain_capacity(mpmc_shm *channel) {
+  if (receive_value(channel, 100) != 0) {
+    return -1;
+  }
+  if (send_value(channel, 108) != 0) {
+    return -1;
+  }
+  for (uint64_t expected = 101; expected <= 108; ++expected) {
+    if (receive_value(channel, expected) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int check_remove_live(mpmc_shm *channel, const char *name,
+                             mpmc_shm_status *error) {
+  /* Removal with a live handle retires the object; operations observe it. */
+  const mpmc_shm_status removed = mpmc_shm_remove(name, error);
+  if (removed != MPMC_SHM_OK) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "05_backpressure: remove while live: %s\n",
+                  mpmc_shm_strerror(removed));
+    return -1;
+  }
+  payload late;
+  late.sequence = 109;
+  late.stamp = 109;
+  const mpmc_shm_status status =
+      mpmc_shm_send(channel, &late, (uint64_t)sizeof(late));
+  if (status != MPMC_SHM_REMOVED) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "05_backpressure: send after remove: %s\n",
+                  mpmc_shm_strerror(status));
+    return -1;
+  }
+  return 0;
+}
+
+static int check_reserve_after_remove(mpmc_shm *channel) {
+  void *buffer = NULL;
+  uint64_t capacity = 0;
+  mpmc_shm_ticket ticket;
+  memset(&ticket, 0, sizeof(ticket));
+  const mpmc_shm_status status =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  if (status != MPMC_SHM_REMOVED) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "05_backpressure: reserve after remove: %s\n",
+                  mpmc_shm_strerror(status));
+    if (status == MPMC_SHM_OK) {
+      (void)mpmc_shm_cancel(channel, &ticket);
+    }
+    return -1;
+  }
+  return 0;
+}
+
+static int check_receive_after_remove(mpmc_shm *channel) {
+  mpmc_shm_message message;
+  memset(&message, 0, sizeof(message));
+  const mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
+  if (status != MPMC_SHM_REMOVED) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "05_backpressure: receive after remove: %s\n",
+                  mpmc_shm_strerror(status));
+    if (status == MPMC_SHM_OK) {
+      (void)mpmc_shm_release(channel, &message);
+    }
+    return -1;
+  }
+  return 0;
+}
+
+static int run_scenarios(mpmc_shm *channel, const char *name,
+                         mpmc_shm_status *error) {
+  if (check_full_send(channel) != 0 || check_full_reserve(channel) != 0 ||
+      check_drain_refill(channel) != 0 || check_retry_timeout(channel) != 0 ||
+      check_drain_capacity(channel) != 0 ||
+      check_remove_live(channel, name, error) != 0 ||
+      check_reserve_after_remove(channel) != 0 ||
+      check_receive_after_remove(channel) != 0) {
+    return -1;
+  }
+  return 0;
+}
+
 int main(void) {
   char name[128];
   if (make_name(name, sizeof(name)) != 0) {
@@ -203,177 +376,15 @@ int main(void) {
     return 1;
   }
 
-  int result = 0;
+  int result = run_scenarios(channel, name, &error) == 0 ? 0 : 1;
 
-  /* Explicit backpressure: fill, observe the immediate failure, drain. */
-  for (uint64_t i = 0; i < SLOTS; ++i) {
-    if (send_value(channel, i) != 0) {
-      result = 1;
-      goto done;
-    }
-  }
-  {
-    payload rejected;
-    rejected.sequence = 99;
-    rejected.stamp = 99;
-    mpmc_shm_status status =
-        mpmc_shm_send(channel, &rejected, (uint64_t)sizeof(rejected));
-    if (status != MPMC_SHM_NO_BUFFER) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr,
-                    "05_backpressure: full-channel send returned %s, "
-                    "expected MPMC_SHM_NO_BUFFER\n",
-                    mpmc_shm_strerror(status));
-      result = 1;
-      goto done;
-    }
-  }
-  {
-    void *buffer = NULL;
-    uint64_t capacity = 0;
-    mpmc_shm_ticket ticket;
-    memset(&ticket, 0, sizeof(ticket));
-    mpmc_shm_status status =
-        mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
-    if (status != MPMC_SHM_NO_BUFFER) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr,
-                    "05_backpressure: full-channel reserve returned %s\n",
-                    mpmc_shm_strerror(status));
-      if (status == MPMC_SHM_OK) {
-        (void)mpmc_shm_cancel(channel, &ticket);
-      }
-      result = 1;
-      goto done;
-    }
-  }
-  puts("05_backpressure: full after 8 sends; send/reserve returned "
-       "MPMC_SHM_NO_BUFFER without blocking");
-
-  for (uint64_t i = 0; i < 4; ++i) {
-    if (receive_value(channel, i) != 0) {
-      result = 1;
-      goto done;
-    }
-  }
-  for (uint64_t i = SLOTS; i < SLOTS + 4; ++i) {
-    if (send_value(channel, i) != 0) {
-      result = 1;
-      goto done;
-    }
-  }
-  for (uint64_t i = 4; i < SLOTS + 4; ++i) {
-    if (receive_value(channel, i) != 0) {
-      result = 1;
-      goto done;
-    }
-  }
-
-  /* Retry loop: without a consumer, waiting cannot make room. */
-  for (uint64_t i = 0; i < SLOTS; ++i) {
-    if (send_value(channel, 100 + i) != 0) {
-      result = 1;
-      goto done;
-    }
-  }
-  {
-    mpmc_shm_status status = send_with_deadline(
-        channel, (send_request){.value = 1000, .timeout_ms = RETRY_MS});
-    if (status != MPMC_SHM_TIMEOUT) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr,
-                    "05_backpressure: retry loop returned %s, "
-                    "expected the helper's timeout\n",
-                    mpmc_shm_strerror(status));
-      result = 1;
-      goto done;
-    }
-  }
-  printf("05_backpressure: retry loop gave up after %u ms with no consumer; "
-         "draining a slot frees capacity\n",
-         RETRY_MS);
-
-  if (receive_value(channel, 100) != 0) {
-    result = 1;
-    goto done;
-  }
-  if (send_value(channel, 108) != 0) {
-    result = 1;
-    goto done;
-  }
-  for (uint64_t expected = 101; expected <= 108; ++expected) {
-    if (receive_value(channel, expected) != 0) {
-      result = 1;
-      goto done;
-    }
-  }
-
-  /* Removal with a live handle retires the object; operations observe it. */
-  {
-    mpmc_shm_status status = mpmc_shm_remove(name, &error);
-    if (status != MPMC_SHM_OK) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr, "05_backpressure: remove while live: %s\n",
-                    mpmc_shm_strerror(status));
-      result = 1;
-      goto done;
-    }
-    payload late;
-    late.sequence = 109;
-    late.stamp = 109;
-    status = mpmc_shm_send(channel, &late, (uint64_t)sizeof(late));
-    if (status != MPMC_SHM_REMOVED) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr, "05_backpressure: send after remove: %s\n",
-                    mpmc_shm_strerror(status));
-      result = 1;
-      goto done;
-    }
-  }
-  {
-    void *buffer = NULL;
-    uint64_t capacity = 0;
-    mpmc_shm_ticket ticket;
-    memset(&ticket, 0, sizeof(ticket));
-    mpmc_shm_status status =
-        mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
-    if (status != MPMC_SHM_REMOVED) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr, "05_backpressure: reserve after remove: %s\n",
-                    mpmc_shm_strerror(status));
-      if (status == MPMC_SHM_OK) {
-        (void)mpmc_shm_cancel(channel, &ticket);
-      }
-      result = 1;
-      goto done;
-    }
-  }
-  {
-    mpmc_shm_message message;
-    memset(&message, 0, sizeof(message));
-    mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
-    if (status != MPMC_SHM_REMOVED) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr, "05_backpressure: receive after remove: %s\n",
-                    mpmc_shm_strerror(status));
-      if (status == MPMC_SHM_OK) {
-        (void)mpmc_shm_release(channel, &message);
-      }
-      result = 1;
-      goto done;
-    }
-  }
-
-done:
   mpmc_shm_close(channel);
-  {
-    mpmc_shm_status cleanup = mpmc_shm_remove(name, NULL);
-    if (result == 0 && cleanup != MPMC_SHM_NOT_FOUND) {
-      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-      (void)fprintf(stderr, "05_backpressure: cleanup remove returned %s\n",
-                    mpmc_shm_strerror(cleanup));
-      result = 1;
-    }
+  const mpmc_shm_status cleanup = mpmc_shm_remove(name, NULL);
+  if (result == 0 && cleanup != MPMC_SHM_NOT_FOUND) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "05_backpressure: cleanup remove returned %s\n",
+                  mpmc_shm_strerror(cleanup));
+    result = 1;
   }
 
   if (result != 0) {
