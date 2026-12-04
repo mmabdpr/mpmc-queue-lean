@@ -131,9 +131,16 @@ jobs:
             'sorryAx' "$RUNNER_TEMP/axioms.log"
           allowed='propext|Classical\.choice|Quot\.sound'
           axiom_re="depends on axioms: \\\\[(${allowed})(, (${allowed}))*\\\\]$"
-          if ! awk -v re="$axiom_re" \
+          awk_status=0
+          awk -v re="$axiom_re" \
             'NF && $0 !~ re && !/does not depend on any axioms$/ { bad = 1 } END { exit bad }' \
-            "$RUNNER_TEMP/axioms.log"; then
+            "$RUNNER_TEMP/axioms.log" || awk_status=$?
+          if [ "$awk_status" -gt 1 ]; then
+            cat "$RUNNER_TEMP/axioms.log" >&2
+            echo "awk failed while checking axiom dependencies" >&2
+            exit 1
+          fi
+          if [ "$awk_status" -eq 1 ]; then
             cat "$RUNNER_TEMP/axioms.log" >&2
             echo "unexpected axiom dependency" >&2
             exit 1
