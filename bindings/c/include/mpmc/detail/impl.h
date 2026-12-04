@@ -43,6 +43,13 @@
 #include <stdatomic.h> /* __ATOMIC_* constants */
 #endif
 
+/* This header is the shared C/C++ implementation surface.  It must remain a
+ * valid C11 translation unit, so C++-only spellings (`auto`, `nullptr`,
+ * trailing return types, `using`) and std::array are not applicable.  The
+ * ABI constants stay macros because the same tokens are used in the C ABI
+ * translation unit and may be consumed by the preprocessor. */
+// NOLINTBEGIN(modernize-avoid-c-arrays, modernize-macro-to-enum, modernize-use-auto, modernize-use-nullptr, modernize-use-trailing-return-type, modernize-use-using): shared C/C++ implementation must stay valid C11
+
 #define MPMC_MAGIC UINT64_C(0x4d504d434c45414e) /* "MPMCLEAN" */
 /* Layout/ABI version, independent of the release version. */
 #define MPMC_VERSION 1U
@@ -319,5 +326,7 @@ static inline uint64_t mpmc_size_approx_internal(const mpmc_queue *q) {
  * the public header and the C ABI translation unit both include this file.
  */
 #include "kernel.inc" // IWYU pragma: export
+
+// NOLINTEND(modernize-avoid-c-arrays, modernize-macro-to-enum, modernize-use-auto, modernize-use-nullptr, modernize-use-trailing-return-type, modernize-use-using)
 
 #endif /* MPMC_DETAIL_IMPL_H */

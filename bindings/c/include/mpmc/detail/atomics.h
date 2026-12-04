@@ -11,6 +11,12 @@
 #ifndef MPMC_DETAIL_ATOMICS_H
 #define MPMC_DETAIL_ATOMICS_H
 
+/* These hooks are shared C/C++ header-only code: the same tokens must remain
+ * a valid C11 translation unit for the C consumer and the shared-memory
+ * implementation.  The modernize rewrites below are C++-only spellings or
+ * would require <stdbool.h> here, so they are false positives in this file. */
+// NOLINTBEGIN(modernize-redundant-void-arg, modernize-use-bool-literals, modernize-use-nullptr, modernize-use-trailing-return-type): shared C/C++ atomic hooks must stay valid C11
+
 /*
  * The four hand-written atomic hooks called by the generated kernel:
  *
@@ -520,5 +526,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
 #endif /* backend */
+
+// NOLINTEND(modernize-redundant-void-arg, modernize-use-bool-literals, modernize-use-nullptr, modernize-use-trailing-return-type)
 
 #endif /* MPMC_DETAIL_ATOMICS_H */

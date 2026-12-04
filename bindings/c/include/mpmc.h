@@ -41,6 +41,12 @@
  * C++ users get mpmc::queue from this header.
  */
 
+/* This section is the C11-compatible public API.  The installed C consumer
+ * compiles it as C and the header profile compiles the same tokens as C++, so
+ * the C++-only spellings that the modernize checks suggest cannot be used
+ * here: `using`, trailing return types, `nullptr`, and the C++ standard
+ * header spellings would break the C11 parse. */
+// NOLINTBEGIN(modernize-deprecated-headers, modernize-use-nullptr, modernize-use-trailing-return-type, modernize-use-using): C11-compatible public API parsed as both C and C++
 #ifndef __cplusplus
 #include <stdbool.h>
 #endif
@@ -124,6 +130,8 @@ static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
 }
 
 #endif /* MPMC_LINKED */
+
+// NOLINTEND(modernize-deprecated-headers, modernize-use-nullptr, modernize-use-trailing-return-type, modernize-use-using)
 
 /* -------------------------------------------------------------------------
  * C++ RAII wrapper

@@ -49,35 +49,11 @@ Checks:
   - "readability-static-accessed-through-instance"
   - "readability-uppercase-literal-suffix"
 
-  # The modernize family is enabled, then narrowed to the checks that are
-  # actionable in this low-level, C-ABI-compatible codebase.  Every retained
-  # removal is a named production-wide exception; there is no family-wide
-  # disable.
+  # The whole modernize family is enabled.  Shared C headers that must also
+  # compile as C keep line-local or tightly scoped NOLINT exceptions for the
+  # C++-only spellings and for fixed-ABI arrays; there is no family-wide
+  # disable and no check is removed because of its finding count.
   - "modernize-*"
-  # 5394 findings: pervasive return-type style with no safety effect.
-  - "-modernize-use-trailing-return-type"
-  # 1068 findings: [[nodiscard]] is an API-by-API design decision.
-  - "-modernize-use-nodiscard"
-  # 1065 findings: fixed-size C arrays are part of the ABI and static storage.
-  - "-modernize-avoid-c-arrays"
-  # 451 findings: many macros are consumed by the preprocessor or the C ABI.
-  - "-modernize-macro-to-enum"
-  # 347 findings: readability-only conversion of format and JSON literals.
-  - "-modernize-raw-string-literal"
-  # 266 findings: using-declaration style only.
-  - "-modernize-use-using"
-  # 203 findings: braced-initializer style only.
-  - "-modernize-return-braced-init-list"
-  # 134 findings: shared C/C++ interfaces use NULL for C compatibility.
-  - "-modernize-use-nullptr"
-  # 121 findings: explicit types are preferred in the low-level hot paths.
-  - "-modernize-use-auto"
-  # 47 findings: shared headers intentionally include the C spelling.
-  - "-modernize-deprecated-headers"
-  # 20 findings: `(void)` parameter lists keep shared headers valid as C.
-  - "-modernize-redundant-void-arg"
-  # 20 findings: integer flags are used for the C ABI rather than bool.
-  - "-modernize-use-bool-literals"
 
 WarningsAsErrors: '*'
 HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'

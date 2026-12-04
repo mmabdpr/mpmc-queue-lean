@@ -16,7 +16,7 @@
 
 #define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(3337966274801312337)
 
-static inline uint64_t mpmc_kernel_push(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t value, uint64_t *out0) { // NOLINT(bugprone-easily-swappable-parameters)
+static inline uint64_t mpmc_kernel_push(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t value, uint64_t *out0) { // NOLINT(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)
   uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0;
   goto L0;
 L0:
@@ -24,7 +24,7 @@ L0:
   if ((r0) < (limit)) { goto L1; } else { goto L9; }
 L1:
   r8 = ((r0) & (mask));
-  { mpmc_cell _cell = mpmc_load_cell(&mpmc_slots(q)[r8].value, __ATOMIC_SEQ_CST); r2 = _cell.marker; r3 = _cell.payload; }
+  { mpmc_cell _cell = mpmc_load_cell(&mpmc_slots(q)[r8].value, __ATOMIC_SEQ_CST); r2 = _cell.marker; r3 = _cell.payload; } // NOLINT(misc-const-correctness)
   r1 = ((r2) >> (UINT64_C(1)));
   if ((r1) == (r0)) { goto L2; } else { goto L5; }
 L2:
@@ -57,7 +57,7 @@ L10:
   goto L0;
 }
 
-static inline uint64_t mpmc_kernel_pop(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t *out0, uint64_t *out1) { // NOLINT(bugprone-easily-swappable-parameters)
+static inline uint64_t mpmc_kernel_pop(struct mpmc_queue *q, uint64_t capacity, uint64_t mask, uint64_t limit, uint64_t *out0, uint64_t *out1) { // NOLINT(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)
   uint64_t r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0;
   goto L0;
 L0:
@@ -65,7 +65,7 @@ L0:
   if ((r0) < (limit)) { goto L1; } else { goto L8; }
 L1:
   r8 = ((r0) & (mask));
-  { mpmc_cell _cell = mpmc_load_cell(&mpmc_slots(q)[r8].value, __ATOMIC_SEQ_CST); r2 = _cell.marker; r3 = _cell.payload; }
+  { mpmc_cell _cell = mpmc_load_cell(&mpmc_slots(q)[r8].value, __ATOMIC_SEQ_CST); r2 = _cell.marker; r3 = _cell.payload; } // NOLINT(misc-const-correctness)
   r1 = ((r2) >> (UINT64_C(1)));
   if ((r1) == (r0)) { goto L2; } else { goto L5; }
 L2:

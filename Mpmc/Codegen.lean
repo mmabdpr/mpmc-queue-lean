@@ -158,20 +158,30 @@ def programStr (p : Program) : String :=
   programStrWith "" blockStr p
 
 /-- The generated kernel entry points keep the fixed shared-memory ABI
-    parameter order. -/
+    parameter order.  The signature must stay valid C11, so the
+    C++-only anonymous-namespace and trailing-return-type rewrites cannot
+    apply; those are suppressed at the generated line. -/
 def swapParameterDirective : String :=
-  "// NOLINT(bugprone-easily-swappable-parameters)"
+  "// NOLINT(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)"
 
 /-- A `casHint` that overwrites a register no later instruction in its block
     reads leaves a dead store in the generated C. -/
 def deadStoreDirective : String :=
   "// NOLINT(clang-analyzer-deadcode.DeadStores)"
 
+/-- The `loadCell` local mirrors the digested Lean cell value.  Qualifying it
+    `const` would change the digested kernel text and therefore the shared
+    ABI hash without changing behaviour, so the generated line keeps the
+    reviewed declaration. -/
+def constCellDirective : String :=
+  "// NOLINT(misc-const-correctness)"
+
 def opLine (readsAfter : List Nat) (op : Op) : String :=
   let line := opStr op
   match op with
   | .casHint r _ _ _ _ =>
       if readsAfter.contains r then line else line ++ " " ++ deadStoreDirective
+  | .loadCell _ _ _ _ => line ++ " " ++ constCellDirective
   | _ => line
 
 /-- Render one block, annotating only the generated sites that the reviewed

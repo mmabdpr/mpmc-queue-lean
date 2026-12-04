@@ -77,6 +77,12 @@
 extern "C" {
 #endif
 
+/* This is the C11 public API header.  It is parsed as C by installed
+ * consumers and as C++ only by the header profile, so the modernize fixes for
+ * `using` and trailing return types would break the C parse.  The public
+ * constants stay macros because downstream C code may use them in `#if`. */
+// NOLINTBEGIN(modernize-macro-to-enum, modernize-use-trailing-return-type, modernize-use-using): C11 public API parsed as both C and C++
+
 /* Public names are 1..MPMC_SHM_NAME_MAX bytes, without '/' or NUL, and are
  * not exactly '.' or '..'. */
 #define MPMC_SHM_NAME_MAX 200U
@@ -325,6 +331,8 @@ mpmc_shm_atomic_backend mpmc_shm_atomic_backend_class(void);
 
 /* Static text for every status; never returns NULL. */
 const char *mpmc_shm_strerror(mpmc_shm_status status);
+
+// NOLINTEND(modernize-macro-to-enum, modernize-use-trailing-return-type, modernize-use-using)
 
 #ifdef __cplusplus
 } /* extern "C" */
