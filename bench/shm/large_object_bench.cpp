@@ -95,7 +95,7 @@ struct run {
   std::atomic<bool> failed{false};
   std::mutex error_mutex;
   std::string error;
-  // NOLINTNEXTLINE(modernize-avoid-c-arrays): unique_ptr<T[]> is the array-ownership specialization, not a C array
+  // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): unique_ptr<T[]> is the array-ownership specialization, not a C array
   std::unique_ptr<std::atomic<std::uint64_t>[]> published;
   std::uint64_t ring_size = 0;
   bool latency_enabled = false;
@@ -604,6 +604,11 @@ void produce(run &state) {
 struct channel_guard {
   std::string name;
   bool armed = true;
+  channel_guard() = default;
+  channel_guard(const channel_guard &) = delete;
+  auto operator=(const channel_guard &) -> channel_guard & = delete;
+  channel_guard(channel_guard &&) = delete;
+  auto operator=(channel_guard &&) -> channel_guard & = delete;
   ~channel_guard() {
     if (armed) {
       const auto status = mpmc::shm::channel::remove(name);
@@ -663,7 +668,7 @@ auto run_once(const options &opts, std::uint64_t sequence) -> result {
   state.latency_enabled =
       chunk_count <= state.ring_size || opts.slots < state.ring_size;
   state.published =
-      // NOLINTNEXTLINE(modernize-avoid-c-arrays): make_unique<T[]> is the array-ownership specialization, not a C array
+      // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): make_unique<T[]> is the array-ownership specialization, not a C array
       std::make_unique<std::atomic<std::uint64_t>[]>(state.ring_size);
   for (std::uint64_t i = 0; i < state.ring_size; ++i) {
     state.published[i].store(0);
@@ -772,7 +777,7 @@ void usage() {
 }
 
 auto peak_rss_bytes() -> std::uint64_t {
-  struct rusage usage;
+  struct rusage usage {};
   if (getrusage(RUSAGE_SELF, &usage) != 0) {
     return 0;
   }

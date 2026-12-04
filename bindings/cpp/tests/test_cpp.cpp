@@ -19,7 +19,9 @@
 
 namespace {
 
-int failures = 0;
+struct test_counters {
+  static inline int failures = 0;
+};
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
@@ -32,15 +34,16 @@ void require_write(int result) {
 
 /* Report and stop: a failed check invalidates every later prerequisite, and
  * `std::abort()` makes that path visibly non-continuing to static analysis. */
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): assertion macro preserves __FILE__, __LINE__, and expression text; C++17 has no source_location
 #define CHECK(cond)                                                            \
-  do {                                                                         \
+  [&] {                                                                        \
     if (!(cond)) {                                                             \
       require_write(std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,         \
                                  __LINE__, #cond));                            \
-      ++failures;                                                              \
+      ++test_counters::failures;                                               \
       std::abort();                                                            \
     }                                                                          \
-  } while (0)
+  }()
 
 void check_fifo(mpmc::queue &queue) {
   for (std::uint64_t i = 0; i < 4; ++i) {
@@ -106,8 +109,9 @@ auto main() -> int try {
   check_move_assign();
   check_invalid_geometry();
 
-  if (failures != 0) {
-    require_write(std::fprintf(stderr, "%d failure(s)\n", failures));
+  if (test_counters::failures != 0) {
+    require_write(
+        std::fprintf(stderr, "%d failure(s)\n", test_counters::failures));
     return 1;
   }
   std::puts("cpp: ok");

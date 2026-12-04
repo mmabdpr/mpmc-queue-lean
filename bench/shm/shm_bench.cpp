@@ -33,9 +33,11 @@
  *       build-shm-final2/libmpmc.a -lpthread -o .bench/build/shm_bench
  */
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): feature-test macro must be defined before system headers
 #define _DARWIN_C_SOURCE 1
 #endif
 #ifndef _POSIX_C_SOURCE
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): feature-test macro must be defined before system headers
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -169,6 +171,7 @@ auto write_latency_evidence(const std::string &path, const latency_shape &shape,
  * -Wformat-nonliteral, which cannot see through a wrapper. */
 // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style diagnostic helper
 __attribute__((format(printf, 1, 2))) void die(const char *format, ...) {
+  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
   va_list args;
   va_start(args, format);
   (void)std::fprintf(stderr, "shm_bench: ");
@@ -239,13 +242,20 @@ auto parse_line_double(const char *line, const char *prefix,
  * instead of leaving a partial file that looks like evidence. */
 class artifact_writer {
 public:
-  explicit artifact_writer(FILE *file) : file_(file) {}
+  explicit artifact_writer(gsl::owner<FILE *> file) : file_(file) {}
   artifact_writer(const artifact_writer &) = delete;
   auto operator=(const artifact_writer &) -> artifact_writer & = delete;
-  ~artifact_writer() = default;
+  artifact_writer(artifact_writer &&) = delete;
+  auto operator=(artifact_writer &&) -> artifact_writer & = delete;
+  ~artifact_writer() {
+    if (file_ != nullptr) {
+      (void)std::fclose(file_);
+    }
+  }
 
   // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
   __attribute__((format(printf, 2, 3))) void write(const char *format, ...) {
+    // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
     va_list args;
     va_start(args, format);
     if (std::vfprintf(file_, format, args) < 0) {
@@ -267,7 +277,7 @@ public:
   }
 
 private:
-  FILE *file_;
+  gsl::owner<FILE *> file_;
   bool ok_ = true;
 };
 
@@ -545,7 +555,7 @@ auto verify_received(const options &opts, u64 expected_len,
   if (expected_len == 0) {
     return true;
   }
-  mpmc_bench::message_header header;
+  mpmc_bench::message_header header{};
   if (!mpmc_bench::read_message_header(message.data, message.len, &header)) {
     return false;
   }
@@ -711,7 +721,7 @@ auto write_consumer_bitmap(const options &opts,
                            const consumer_file_header &header,
                            const std::vector<u64> &counts,
                            const std::vector<std::uint8_t> &bitmap) -> bool {
-  FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(opts.bitmap.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "shm_bench: cannot write bitmap %s: %s\n",
                        opts.bitmap.c_str(),
@@ -784,7 +794,7 @@ auto worker_consumer(const options &opts) -> int {
   const double end_time = mpmc_bench::now_seconds();
 
   if (!opts.bitmap.empty()) {
-    consumer_file_header header;
+    consumer_file_header header{};
     header.magic = kConsumerFileMagic;
     header.producers = opts.producers;
     header.per_producer = opts.per_producer;
@@ -1041,8 +1051,8 @@ auto spawn_worker(const std::string &self,
   }
   std::vector<char *> argv;
   argv.reserve(arguments.size() + 1);
-  for (const std::string &argument : arguments) {
-    argv.push_back(const_cast<char *>(argument.c_str()));
+  for (std::string &argument : arguments) {
+    argv.push_back(argument.data());
   }
   argv.push_back(nullptr);
 
@@ -1086,7 +1096,7 @@ auto spawn_worker(const std::string &self,
 auto read_byte_with_timeout(int descriptor, std::uint8_t *byte,
                             int timeout_ms) -> bool {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
-  struct pollfd poller;
+  struct pollfd poller {};
   poller.fd = descriptor;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
   poller.events = POLLIN;
@@ -1232,11 +1242,11 @@ auto read_bitmap_file(const options &opts, std::uint32_t rep,
   std::array<char, 1024> path{};
   (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                       opts.work_dir.c_str(), rep, consumer_index);
-  FILE *file = std::fopen(path.data(), "rb");
+  gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
   if (file == nullptr) {
     return "missing consumer bitmap";
   }
-  consumer_file_header header;
+  consumer_file_header header{};
   if (std::fread(&header, sizeof(header), 1, file) != 1 ||
       header.magic != kConsumerFileMagic) {
     (void)std::fclose(file);
@@ -1318,7 +1328,7 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> bitmap_aggregate {
 
   for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
        ++consumer_index) {
-    consumer_file_header header;
+    consumer_file_header header{};
     const std::string error = read_bitmap_file(opts, rep, consumer_index,
                                                &combined, &totals, &header);
     if (!error.empty()) {
@@ -1550,7 +1560,7 @@ auto latency_samples_valid(const std::vector<double> &samples) -> bool {
 auto read_latency_evidence(const std::string &path,
                            const latency_shape &expected,
                            latency_evidence *out) -> latency_evidence_status {
-  FILE *file = std::fopen(path.c_str(), "rb");
+  gsl::owner<FILE *> file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
     return latency_evidence_status::missing;
   }
@@ -1591,7 +1601,7 @@ auto read_latency_evidence(const std::string &path,
 auto write_latency_evidence(const std::string &path, const latency_shape &shape,
                             double seconds,
                             const std::vector<double> &samples) -> bool {
-  FILE *file = std::fopen(path.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(path.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "shm_bench: cannot write result %s: %s\n",
                        path.c_str(), mpmc_bench::error_text(errno).c_str());
@@ -1649,7 +1659,7 @@ auto run_latency_selftest() -> int {
   };
   const auto write_text = [](const std::string &file_path,
                              const std::string &text) {
-    FILE *file = std::fopen(file_path.c_str(), "wb");
+    gsl::owner<FILE *> file = std::fopen(file_path.c_str(), "wb");
     if (file == nullptr) {
       return false;
     }
@@ -2101,7 +2111,7 @@ auto write_json(const options &opts, const std::vector<run_result> &runs,
   json_stats stats;
   collect_json_stats(opts, runs, &stats);
 
-  FILE *file = std::fopen(opts.json.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(opts.json.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "shm_bench: cannot write %s: %s\n",
                        opts.json.c_str(),

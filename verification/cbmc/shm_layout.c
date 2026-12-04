@@ -74,7 +74,9 @@ static void check_queue_layout(const mpmc_shm_test_layout *out) {
 int main(void) {
   check_fixed_layout();
 
+  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): CBMC input model; an initializer would remove the explored input space
   uint64_t slots;
+  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): CBMC input model; an initializer would remove the explored input space
   uint64_t slot_size;
   mpmc_shm_test_layout out;
   // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): CBMC input model.

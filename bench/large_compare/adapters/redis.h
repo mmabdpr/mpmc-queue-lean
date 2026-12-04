@@ -267,14 +267,17 @@ public:
     fill(frame_.data() + kHeaderBytes, payload_len);
     encode_header(frame_.data(), header);
     const std::uint64_t framed = kHeaderBytes + payload_len;
-    const std::string prefix = "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.data_key) +
-                               "$" + std::to_string(framed) + "\r\n";
+    std::string prefix = "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.data_key) + "$" +
+                         std::to_string(framed) + "\r\n";
+    std::array<char, 2> crlf{};
+    crlf[0] = '\r';
+    crlf[1] = '\n';
     std::array<struct iovec, 3> vectors{};
-    vectors[0].iov_base = const_cast<char *>(prefix.data());
+    vectors[0].iov_base = prefix.data();
     vectors[0].iov_len = prefix.size();
     vectors[1].iov_base = frame_.data();
     vectors[1].iov_len = static_cast<std::size_t>(framed);
-    vectors[2].iov_base = const_cast<char *>("\r\n");
+    vectors[2].iov_base = crlf.data();
     vectors[2].iov_len = 2;
     if (!writev_all({data_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("Redis LPUSH write failed with a partially written command");
@@ -351,14 +354,17 @@ public:
     }
     std::array<std::uint8_t, 8> count{};
     put_u64(count.data(), bytes);
-    const std::string prefix =
+    std::string prefix =
         "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.ack_key) + "$8\r\n";
+    std::array<char, 2> crlf{};
+    crlf[0] = '\r';
+    crlf[1] = '\n';
     std::array<struct iovec, 3> vectors{};
-    vectors[0].iov_base = const_cast<char *>(prefix.data());
+    vectors[0].iov_base = prefix.data();
     vectors[0].iov_len = prefix.size();
     vectors[1].iov_base = count.data();
     vectors[1].iov_len = count.size();
-    vectors[2].iov_base = const_cast<char *>("\r\n");
+    vectors[2].iov_base = crlf.data();
     vectors[2].iov_len = 2;
     if (!writev_all({ack_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("Redis ack LPUSH write failed");

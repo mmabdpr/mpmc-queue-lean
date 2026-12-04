@@ -36,7 +36,7 @@
 enum { HEADER_BYTES = 64U };
 #define MAGIC UINT64_C(0x4d504d434c415247)
 enum { VERSION = 1U, KIND_ARRAY = 1U, KIND_RECORDS = 2U, KIND_DOCUMENT = 3U };
-// NOLINTNEXTLINE(modernize-macro-to-enum): the flag is used in bitwise expressions and keeps its unsigned type; a C enum constant is int
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum): the flag is used in bitwise expressions and keeps its unsigned type; a C enum constant is int
 #define FLAG_LAST 1U
 #define HASH_OFFSET UINT64_C(0xcbf29ce484222325)
 #define HASH_PRIME UINT64_C(0x100000001b3)
@@ -85,6 +85,7 @@ set_error(state *state, const char *format, ...) {
   if (atomic_exchange(&state->failed, 1) != 0) {
     return;
   }
+  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
   va_list args;
   va_start(args, format);
   int written = vsnprintf(state->error, sizeof(state->error), format, args);
@@ -766,7 +767,7 @@ static int open_channel(state *state, char *name, uint64_t slots) {
 
 static int run_and_report(state *state, const char *name, uint64_t slots) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
-  pthread_t consumer;
+  pthread_t consumer = 0;
   if (pthread_create(&consumer, NULL, consumer_main, state) != 0) {
     (void)fputs("could not create consumer thread\n", stderr);
     mpmc_shm_close(state->channel);

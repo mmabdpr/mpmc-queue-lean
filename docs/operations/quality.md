@@ -399,6 +399,61 @@ non-existent `uint64`. The only remaining suppressions are line-local
 C/C++ implementation, which must remain valid C11, so `static_cast` cannot be
 used there. There is no family-wide or check-wide google exception.
 
+The `cppcoreguidelines-*` family is enabled check by check, not through a
+family glob, because four rewrites remain outstanding. The current full-family
+measurement on LLVM 18 reports 1,329 `avoid-magic-numbers`, 1,120
+`pro-type-vararg`, 495 `pro-bounds-pointer-arithmetic`, and 28 `avoid-goto`
+findings. Their deferred reasons are production numeric literals,
+printf-style benchmark writers, C ABI pointer arithmetic, and
+generated kernel guarded-cleanup goto. Those four checks stay out of the
+profile until their rewrites are reviewed, and the self-test fails if the
+enabled set differs from the probe table or if the installed family contains
+an unclassified check.
+`tools/clang_tidy.py` compiles one deliberately flagged probe for each of the
+36 enabled checks, including the checks that currently have no production
+finding, and removes the probes afterward.
+
+The enabled checks were fixed rather than suppressed. `avoid-do-while` drove
+the C++ `CHECK`/`CHECK_STATUS` macros to immediately invoked lambdas and the
+two supervisor retry loops to `for (;;)` with an explicit `EINTR` break.
+`special-member-functions`, `owning-memory`, `pro-type-member-init`,
+`init-variables`, `use-default-member-init`, and `prefer-member-initializer`
+drove explicit deleted moves, defaulted destructors, zero-initialized locals,
+and member-initializer lists. `avoid-const-or-ref-data-members`,
+`missing-std-forward`, and `rvalue-reference-param-not-moved` drove worker and
+channel state to pointer members and forwarding at the callback boundary.
+`pro-bounds-constant-array-index` uses `.at()` where the bounds are dynamic;
+the two CRC table indexes are provably masked and keep `operator[]` with a
+line-local reason because `.at()` would make a `noexcept` function potentially
+throwing. `pro-type-const-cast`, `pro-type-reinterpret-cast`, and
+`pro-type-cstyle-cast` drove `const_cast` removal, byte views through
+`reinterpret_cast` where the representation is intentional, and `void*`-free
+`static_cast` chains elsewhere. `pro-type-static-cast-downcast`,
+`pro-type-union-access`, `slicing`, `virtual-class-destructor`,
+`explicit-virtual-functions`, and `c-copy-assignment-signature` had no
+production finding and are covered by their probes.
+
+The remaining line-local exceptions are fixed-ABI or C11 constraints:
+
+- The shared C headers keep `cppcoreguidelines-macro-to-enum` and
+  `cppcoreguidelines-macro-usage` NOLINTs on public constants that downstream C
+  code may use in `#if`; a C enum constant is `int` and cannot preserve the
+  unsigned type. The same headers keep
+  `cppcoreguidelines-pro-type-cstyle-cast` NOLINTs where the file must remain
+  valid C11, and the C ABI allocator/deallocator sites keep
+  `cppcoreguidelines-no-malloc` and `cppcoreguidelines-owning-memory` reasons
+  because C11 has no RAII.
+- `_POSIX_C_SOURCE` and `_DARWIN_C_SOURCE` keep
+  `cppcoreguidelines-macro-usage` reasons because feature-test macros must
+  precede the headers they select.
+- The benchmark's `FILE*` owners use a local zero-overhead `gsl::owner` marker
+  because the support library is not a dependency; the `artifact_writer`
+  destructor now closes a stream that `finish()` did not consume. The C++
+  `live_count` owner is a `std::unique_ptr`, while messages retain a
+  non-owning raw pointer and the manual outstanding-message count.
+- The supervisor's signal flag is a function-local static exposed by
+  `supervisor_interrupted()` rather than a mutable namespace-scope global.
+
 `clang-analyzer-deadcode.DeadStores`,
 `clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are
 enabled. The generated kernel explicitly discards its unused CAS results rather

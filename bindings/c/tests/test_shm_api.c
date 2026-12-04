@@ -157,7 +157,7 @@ static void check_remove_errors(mpmc_shm_status *err) {
 static void check_accessors(void) {
   CHECK(mpmc_shm_strerror(MPMC_SHM_OK) != NULL);
   CHECK(strcmp(mpmc_shm_strerror(MPMC_SHM_OK), "ok") == 0);
-  mpmc_shm_status unknown_status;
+  mpmc_shm_status unknown_status = MPMC_SHM_OK;
   memset(&unknown_status, 0xFF, sizeof(unknown_status));
   CHECK(mpmc_shm_strerror(unknown_status) != NULL);
   CHECK(mpmc_shm_capacity(NULL) == 0);

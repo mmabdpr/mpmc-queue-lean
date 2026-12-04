@@ -36,7 +36,7 @@
 namespace large_compare {
 
 inline auto now_ns() -> std::uint64_t {
-  struct timespec wait_time;
+  struct timespec wait_time {};
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
   return static_cast<std::uint64_t>(wait_time.tv_sec) * UINT64_C(1000000000) +
          static_cast<std::uint64_t>(wait_time.tv_nsec);
@@ -84,7 +84,7 @@ inline auto timeval_ns(const struct timeval &value) -> std::uint64_t {
 
 inline auto self_usage() -> usage {
   usage out;
-  struct rusage info;
+  struct rusage info {};
   if (getrusage(RUSAGE_SELF, &info) != 0) {
     return out;
   }
@@ -170,10 +170,12 @@ inline auto pid_usage(pid_t pid) -> usage {
 #if defined(__linux__)
   (void)read_linux_pid_usage(pid, out);
 #elif defined(__APPLE__)
-  struct rusage_info_v4 info;
+  struct rusage_info_v4 info {};
   std::memset(&info, 0, sizeof(info));
-  if (proc_pid_rusage(pid, RUSAGE_INFO_V4,
-                      reinterpret_cast<rusage_info_t *>(&info)) == 0) {
+  if (proc_pid_rusage(
+          pid, RUSAGE_INFO_V4,
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sysctl rusage_info_t is a void** ABI parameter
+          reinterpret_cast<rusage_info_t *>(&info)) == 0) {
     /* These fields are Mach absolute-time ticks, not nanoseconds. */
     out.cpu_ns = mach_ticks_to_ns(info.ri_user_time + info.ri_system_time);
     out.rss_bytes = info.ri_phys_footprint;

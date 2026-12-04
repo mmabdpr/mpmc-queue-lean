@@ -12,6 +12,7 @@ int main(void) {
    * harness explores every capacity.  The analyzer necessarily reports the
    * first read as uninitialized; that is the intended CBMC input model.
    */
+  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): CBMC input model; an initializer would remove the explored input space
   uint64_t cap;
   // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): CBMC input model.
   size_t bytes = mpmc_queue_bytes(cap);

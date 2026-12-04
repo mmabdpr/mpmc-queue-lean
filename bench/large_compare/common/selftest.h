@@ -378,14 +378,14 @@ inline auto payload_selftest(std::string &error) -> bool {
       }
       for (const std::uint64_t position :
            {UINT64_C(0), (length / 2) & ~UINT64_C(7), length - 8}) {
-        tail[position] ^= 1U;
+        tail.at(position) ^= 1U;
         if (!expect(!check_payload(kKindArray,
                                    {UINT64_C(0x0123456789abcdef), offset},
                                    tail.data(), length),
                     "array offset corruption accepted", error)) {
           return false;
         }
-        tail[position] ^= 1U;
+        tail.at(position) ^= 1U;
       }
     }
   }
@@ -415,6 +415,12 @@ inline auto payload_selftest(std::string &error) -> bool {
 struct test_socket_pair {
   std::array<int, 2> fds = {-1, -1};
 
+  test_socket_pair() = default;
+  test_socket_pair(const test_socket_pair &) = delete;
+  auto operator=(const test_socket_pair &) -> test_socket_pair & = delete;
+  test_socket_pair(test_socket_pair &&) = delete;
+  auto operator=(test_socket_pair &&) -> test_socket_pair & = delete;
+
   ~test_socket_pair() { close_all(); }
 
   void close_all() {
@@ -427,8 +433,8 @@ struct test_socket_pair {
   }
 
   auto release(int index) -> int {
-    const int descriptor = fds[index];
-    fds[index] = -1;
+    const int descriptor = fds.at(static_cast<std::size_t>(index));
+    fds.at(static_cast<std::size_t>(index)) = -1;
     return descriptor;
   }
 
@@ -617,6 +623,7 @@ inline auto nats_ack_selftest(std::string &error) -> bool {
         nats_detail::poll_ack(reader_fd, reader, "ack", "1", state, bytes,
                               now_ns() + UINT64_C(2000000000), local);
     const std::uint64_t expected =
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): test wire bytes are an object representation
         get_u64(reinterpret_cast<const std::uint8_t *>("ABCDEFGH"));
     if (!expect(complete == 1, "split NATS ack did not complete", error) ||
         !expect(bytes == expected, "split NATS ack value mismatch", error)) {
@@ -815,10 +822,11 @@ inline auto redis_ack_reply_selftest(std::string &error) -> bool {
   std::array<std::uint8_t, 8> payload{};
   put_u64(payload.data(), UINT64_C(0x1122334455667788));
   if (!write_text(pair.fds[1], "$8\r\n", error) ||
-      !write_text(pair.fds[1],
-                  std::string(reinterpret_cast<char *>(payload.data()), 8) +
-                      "\r\n",
-                  error)) {
+      !write_text(
+          pair.fds[1],
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): test wire bytes are an object representation
+          std::string(reinterpret_cast<char *>(payload.data()), 8) + "\r\n",
+          error)) {
     return false;
   }
   std::array<std::uint8_t, 8> out{};

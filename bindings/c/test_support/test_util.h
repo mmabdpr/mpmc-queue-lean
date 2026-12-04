@@ -18,6 +18,7 @@
  * Shared assertion helper for the C tests. Each translation unit gets its own
  * failure counter.
  */
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): per-translation-unit test failure counter is intentionally mutable
 static int failures = 0;
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */

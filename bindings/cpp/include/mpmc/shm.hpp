@@ -48,8 +48,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace mpmc::shm {
 
@@ -172,10 +174,8 @@ struct live_count {
   std::atomic<std::int64_t> outstanding{0};
 };
 
-inline auto live_count_new() -> live_count * { return new live_count(); }
-
-inline void live_count_delete(const live_count *const count) noexcept {
-  delete count;
+inline auto live_count_new() -> std::unique_ptr<live_count> {
+  return std::make_unique<live_count>();
 }
 
 inline void live_count_acquire(live_count *count) noexcept {
@@ -343,7 +343,7 @@ public:
       throw error(status::invalid_name);
     }
 
-    detail::live_count *live = detail::live_count_new();
+    auto live = detail::live_count_new();
 
     mpmc_shm_config shm_config{};
     shm_config.size = static_cast<std::uint32_t>(sizeof(shm_config));
@@ -355,10 +355,9 @@ public:
     mpmc_shm *handle =
         mpmc_shm_connect(c_name.data(), &shm_config, &error_status);
     if (handle == nullptr) {
-      detail::live_count_delete(live);
       throw error(to_status(error_status));
     }
-    return {handle, live};
+    return {handle, std::move(live)};
   }
 
   /*
@@ -398,7 +397,7 @@ public:
   auto operator=(const channel &) -> channel & = delete;
 
   channel(channel &&other) noexcept
-      : handle_(other.handle_), live_(other.live_) {
+      : handle_(other.handle_), live_(std::move(other.live_)) {
     other.handle_ = nullptr;
     other.live_ = nullptr;
   }
@@ -407,7 +406,7 @@ public:
     if (this != &other) {
       reset();
       handle_ = other.handle_;
-      live_ = other.live_;
+      live_ = std::move(other.live_);
       other.handle_ = nullptr;
       other.live_ = nullptr;
     }
@@ -484,8 +483,8 @@ public:
 
     std::uint64_t len = 0;
     try {
-      len = static_cast<std::uint64_t>(
-          callback(static_cast<std::uint8_t *>(buffer), capacity));
+      len = static_cast<std::uint64_t>(std::forward<F>(callback)(
+          static_cast<std::uint8_t *>(buffer), capacity));
     } catch (...) {
       (void)mpmc_shm_cancel(handle, &ticket);
       throw;
@@ -518,27 +517,26 @@ public:
     mpmc_shm_message raw{};
     const status received = to_status(mpmc_shm_try_recv(handle_, &raw));
     if (received == status::ok) {
-      out.adopt(raw, live_);
+      out.adopt(raw, live_.get());
     }
     return received;
   }
 
 private:
-  channel(mpmc_shm *handle, detail::live_count *live) noexcept
-      : handle_(handle), live_(live) {}
+  channel(mpmc_shm *handle, std::unique_ptr<detail::live_count> live) noexcept
+      : handle_(handle), live_(std::move(live)) {}
 
   void reset() noexcept {
     if (handle_ != nullptr) {
-      detail::live_count_check_closed(live_);
+      detail::live_count_check_closed(live_.get());
       mpmc_shm_close(handle_);
     }
-    detail::live_count_delete(live_);
+    live_.reset();
     handle_ = nullptr;
-    live_ = nullptr;
   }
 
   mpmc_shm *handle_ = nullptr;
-  detail::live_count *live_ = nullptr;
+  std::unique_ptr<detail::live_count> live_;
 };
 
 } // namespace mpmc::shm

@@ -70,6 +70,7 @@
 #error "MPMC shared-memory atomics are implemented only for x86-64 and arm64"
 #endif
 #else
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_ATOMIC_BACKEND_ID 0U
 #define MPMC_ATOMIC_BACKEND_BITSET (UINT64_C(1) << 0U)
 #endif /* MPMC_SHM_ATOMICS */
@@ -377,7 +378,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
 /* ------------------------------------------------------------------------- */
 
 static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
-  uint64_t value;
+  uint64_t value = 0;
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
@@ -391,9 +392,9 @@ static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
  * zero expected/desired pair: a non-zero cell is never modified.
  */
 static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
-  mpmc_cell value;
-  uint64_t low;
-  uint64_t high;
+  mpmc_cell value = {0, 0};
+  uint64_t low = 0;
+  uint64_t high = 0;
   __asm__ __volatile__("mov x0, xzr\n\t"
                        "mov x1, xzr\n\t"
                        "mov x2, xzr\n\t"
@@ -417,7 +418,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
                                      uint64_t desired_marker,
                                      uint64_t desired_payload,
                                      int success_order, int fail) {
-  uint64_t success;
+  uint64_t success = 0;
   __asm__ __volatile__(
       "mov x0, %[expected_marker]\n\t"
       "mov x1, %[expected_payload]\n\t"
@@ -464,7 +465,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
 /* ------------------------------------------------------------------------- */
 
 static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
-  uint64_t value;
+  uint64_t value = 0;
   if (order == __ATOMIC_SEQ_CST) {
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
@@ -479,9 +480,9 @@ static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
  * the CAS below.
  */
 static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
-  mpmc_cell value;
-  uint64_t low;
-  uint64_t high;
+  mpmc_cell value = {0, 0};
+  uint64_t low = 0;
+  uint64_t high = 0;
   __asm__ __volatile__("1:\n\t"
                        "ldaxp x0, x1, [%[ptr]]\n\t"
                        "stlxp w2, x0, x1, [%[ptr]]\n\t"

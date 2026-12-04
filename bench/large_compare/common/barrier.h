@@ -37,6 +37,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 namespace large_compare {
 
@@ -48,12 +49,12 @@ inline constexpr std::size_t kBarrierBytes = 4096;
 
 /* Natural alignment already matches the documented offsets. */
 struct barrier_layout {
-  std::uint64_t magic;
-  std::uint32_t version;
-  std::uint32_t count;
-  std::uint64_t ready_mask;
-  std::uint64_t go;
-  std::uint64_t abort;
+  std::uint64_t magic = 0;
+  std::uint32_t version = 0;
+  std::uint32_t count = 0;
+  std::uint64_t ready_mask = 0;
+  std::uint64_t go = 0;
+  std::uint64_t abort = 0;
   std::array<std::uint8_t, 24> reserved{};
 };
 
@@ -108,7 +109,7 @@ public:
       error = std::string("open external barrier failed: ") + error_text(errno);
       return false;
     }
-    struct stat info;
+    struct stat info {};
     bool succeeded = true;
     if (::fstat(descriptor, &info) != 0) {
       error = std::string("stat external barrier failed: ") + error_text(errno);
@@ -134,6 +135,7 @@ public:
     }
     close();
     base_ = static_cast<std::uint8_t *>(base);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): mapped barrier storage has the fixed barrier layout
     header_ = reinterpret_cast<barrier_layout *>(base_);
     const std::uint64_t magic =
         __atomic_load_n(&header_->magic, __ATOMIC_ACQUIRE);
@@ -272,7 +274,7 @@ public:
           error = "start deadline exceeded";
           return false;
         }
-        if (!poll(error)) {
+        if (!std::forward<Poll>(poll)(error)) {
           return false;
         }
       }
@@ -317,6 +319,8 @@ public:
 
   barrier_abort_guard(const barrier_abort_guard &) = delete;
   auto operator=(const barrier_abort_guard &) -> barrier_abort_guard & = delete;
+  barrier_abort_guard(barrier_abort_guard &&) = delete;
+  auto operator=(barrier_abort_guard &&) -> barrier_abort_guard & = delete;
 
   void release() { released_ = true; }
 
@@ -337,6 +341,8 @@ public:
 
   barrier_admin(const barrier_admin &) = delete;
   auto operator=(const barrier_admin &) -> barrier_admin & = delete;
+  barrier_admin(barrier_admin &&) = delete;
+  auto operator=(barrier_admin &&) -> barrier_admin & = delete;
 
   auto create(const std::string &path, std::uint32_t count,
               std::string &error) -> bool {
@@ -378,6 +384,7 @@ public:
     }
     close();
     base_ = static_cast<std::uint8_t *>(base);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): mapped barrier storage has the fixed barrier layout
     header_ = reinterpret_cast<barrier_layout *>(base_);
     count_ = count;
     std::memset(base_, 0, kBarrierBytes);

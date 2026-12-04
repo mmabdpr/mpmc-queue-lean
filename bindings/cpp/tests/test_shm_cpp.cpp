@@ -80,8 +80,10 @@ static_assert(noexcept(mpmc::shm::channel::remove(std::string_view{})),
 
 namespace {
 
-int failures = 0;
-int name_counter = 0;
+struct test_counters {
+  static inline int failures = 0;
+  static inline int name_counter = 0;
+};
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
@@ -92,18 +94,20 @@ void require_write(int result) {
 
 /* Report and stop: a failed check invalidates every later prerequisite, and
  * `std::abort()` makes that path visibly non-continuing to static analysis. */
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): assertion macro preserves __FILE__, __LINE__, and expression text; C++17 has no source_location
 #define CHECK(cond)                                                            \
-  do {                                                                         \
+  [&] {                                                                        \
     if (!(cond)) {                                                             \
       require_write(std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,         \
                                  __LINE__, #cond));                            \
-      ++failures;                                                              \
+      ++test_counters::failures;                                               \
       std::abort();                                                            \
     }                                                                          \
-  } while (0)
+  }()
 
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): assertion macro preserves __FILE__, __LINE__, and expression text; C++17 has no source_location
 #define CHECK_STATUS(expr, expected)                                           \
-  do {                                                                         \
+  [&] {                                                                        \
     const mpmc::shm::status status_ = (expr);                                  \
     if (status_ != (expected)) {                                               \
       const std::string status_text = mpmc::shm::strerror(status_);            \
@@ -112,16 +116,16 @@ void require_write(int result) {
           stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n", __FILE__,    \
           __LINE__, #expr, static_cast<int>(status_), status_text.c_str(),     \
           static_cast<int>(expected), expected_text.c_str()));                 \
-      ++failures;                                                              \
+      ++test_counters::failures;                                               \
       std::abort();                                                            \
     }                                                                          \
-  } while (0)
+  }()
 
 auto make_name(const char *tag) -> std::string {
   std::array<char, 160> buffer{};
-  const int written =
-      std::snprintf(buffer.data(), buffer.size(), "shm-cpp-%ld-%d-%s",
-                    static_cast<long>(getpid()), ++name_counter, tag);
+  const int written = std::snprintf(
+      buffer.data(), buffer.size(), "shm-cpp-%ld-%d-%s",
+      static_cast<long>(getpid()), ++test_counters::name_counter, tag);
   if (written < 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     std::abort();
   }
@@ -140,39 +144,39 @@ void cleanup(const std::string &name) {
 template <typename F>
 void expect_error(mpmc::shm::status expected, F &&callback) {
   try {
-    callback();
+    std::forward<F>(callback)();
     require_write(std::fprintf(
         stderr, "FAIL: expected error %d (%s), none thrown\n",
         static_cast<int>(expected), mpmc::shm::strerror(expected)));
-    ++failures;
+    ++test_counters::failures;
   } catch (const mpmc::shm::error &e) {
     if (e.code() != expected) {
       require_write(std::fprintf(
           stderr, "FAIL: error code %d (%s), expected %d (%s)\n",
           static_cast<int>(e.code()), e.what(), static_cast<int>(expected),
           mpmc::shm::strerror(expected)));
-      ++failures;
+      ++test_counters::failures;
     }
     if (std::strcmp(e.what(), mpmc::shm::strerror(expected)) != 0) {
       require_write(std::fprintf(stderr,
                                  "FAIL: error text '%s', expected '%s'\n",
                                  e.what(), mpmc::shm::strerror(expected)));
-      ++failures;
+      ++test_counters::failures;
     }
   } catch (const std::exception &e) {
     require_write(
         std::fprintf(stderr, "FAIL: wrong exception type: %s\n", e.what()));
-    ++failures;
+    ++test_counters::failures;
   }
 }
 
 template <typename F> void run_test(const char *name, F &&callback) {
   try {
-    callback();
+    std::forward<F>(callback)();
   } catch (const std::exception &e) {
     require_write(std::fprintf(stderr, "FAIL %s: unexpected exception: %s\n",
                                name, e.what()));
-    ++failures;
+    ++test_counters::failures;
   }
 }
 
@@ -766,7 +770,7 @@ static void test_debug_close_with_live_message() {
 
   const pid_t pid = fork();
   if (pid < 0) {
-    ++failures;
+    ++test_counters::failures;
     return;
   }
   if (pid == 0) {
@@ -814,8 +818,9 @@ auto main() -> int {
   run_test("debug_close_with_live_message", test_debug_close_with_live_message);
 #endif
 
-  if (failures != 0) {
-    require_write(std::fprintf(stderr, "%d shm C++ failure(s)\n", failures));
+  if (test_counters::failures != 0) {
+    require_write(std::fprintf(stderr, "%d shm C++ failure(s)\n",
+                               test_counters::failures));
     return 1;
   }
   std::puts("shm_cpp: ok");

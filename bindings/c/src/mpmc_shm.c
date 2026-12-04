@@ -100,6 +100,7 @@
 
 #ifdef MPMC_SHM_TESTING
 #include "shm_test_hooks.h"
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static uint64_t mpmc_shm_test_release_attempt_count;
 #endif
 
@@ -153,7 +154,7 @@ enum { MPMC_SHM_RECOVERY_VERSION = 1U, MPMC_SHM_RECOVERY_OFFSET = 1024U };
 enum { MPMC_SHM_HEADER_BYTES = 4096U };
 #define MPMC_SHM_DATA_OFFSET (UINT64_C(64) * 1024)
 enum { MPMC_SHM_GUARD_BYTES = 2048U, MPMC_SHM_SLOT_ALIGN = 128U };
-// NOLINTNEXTLINE(modernize-macro-to-enum): the shift count keeps its unsigned type; a C enum constant is int and reintroduces signed bitwise operands
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum): the shift count keeps its unsigned type; a C enum constant is int and reintroduces signed bitwise operands
 #define MPMC_SHM_DESCRIPTOR_SLOT_BITS 24U
 #define MPMC_SHM_DESCRIPTOR_SLOT_MASK                                          \
   ((UINT64_C(1) << MPMC_SHM_DESCRIPTOR_SLOT_BITS) - 1)
@@ -378,8 +379,11 @@ static void mpmc_shm_sleep_ms(unsigned milliseconds) {
 }
 
 #ifdef MPMC_SHM_TESTING
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static int mpmc_shm_test_crash_armed = MPMC_SHM_TEST_CRASH_NONE;
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static int mpmc_shm_test_shm_open_eexist = 0;
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static int mpmc_shm_test_fallocate_failure = 0;
 
 /* A hook armed by a test terminates the process immediately.  The kernel
@@ -1764,9 +1768,11 @@ static void mpmc_shm_write_prefix(mpmc_shm_prefix *prefix, const char *name,
  * shipped object free of outlined __atomic_* helpers (e.g. the non-LSE
  * __aarch64_ldadd8_relax helper).  The child therefore observes a new epoch
  * and inherited handles remain stale. */
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static volatile uint64_t mpmc_shm_process_epoch = 1;
-// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_once_t
+// NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-avoid-non-const-global-variables): macOS SDK header model does not map <pthread.h> to pthread_once_t; test seam and process-lifetime state must be mutable
 static pthread_once_t mpmc_shm_atfork_once = PTHREAD_ONCE_INIT;
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static int mpmc_shm_atfork_error = 0;
 
 static void mpmc_shm_atfork_child(void) {

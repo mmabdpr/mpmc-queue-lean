@@ -38,7 +38,10 @@
 
 namespace large_compare {
 
-inline volatile std::sig_atomic_t g_supervisor_interrupted = 0;
+inline auto supervisor_interrupted() noexcept -> volatile std::sig_atomic_t & {
+  static volatile std::sig_atomic_t interrupted = 0;
+  return interrupted;
+}
 
 struct run_config {
   std::string self_path;
@@ -426,6 +429,8 @@ public:
 
   attempt(const attempt &) = delete;
   auto operator=(const attempt &) -> attempt & = delete;
+  attempt(attempt &&) = delete;
+  auto operator=(attempt &&) -> attempt & = delete;
 
   control_region control;
   worker_config base;
@@ -471,53 +476,58 @@ public:
        * child explicitly during normal cleanup. */
       if (spawn_worker_subcommand) {
         ::execl(self_path.c_str(), self_path.c_str(), "worker", "--config",
-                config_paths[index].c_str(), static_cast<char *>(nullptr));
+                config_paths.at(index).c_str(), static_cast<char *>(nullptr));
       } else {
         ::execl(self_path.c_str(), self_path.c_str(), "--config",
-                config_paths[index].c_str(), static_cast<char *>(nullptr));
+                config_paths.at(index).c_str(), static_cast<char *>(nullptr));
       }
       ::_exit(127);
     }
-    pids[index] = pid;
+    pids.at(index) = pid;
     return true;
   }
 
   auto reap_nonblocking(int index) -> bool {
-    if (reaped[index] || pids[index] <= 0) {
+    if (reaped.at(index) || pids.at(index) <= 0) {
       return true;
     }
-    struct rusage info;
-    pid_t result;
-    do {
-      result = ::wait4(pids[index], &status[index], WNOHANG, &info);
-    } while (result < 0 && errno == EINTR);
-    if (result == pids[index]) {
-      usage[index] = info;
-      reaped[index] = true;
+    struct rusage info {};
+    pid_t result = -1;
+    for (;;) {
+      result = ::wait4(pids.at(index), &status.at(index), WNOHANG, &info);
+      if (result >= 0 || errno != EINTR) {
+        break;
+      }
+    }
+    if (result == pids.at(index)) {
+      usage.at(index) = info;
+      reaped.at(index) = true;
       return true;
     }
     if (result < 0 && errno == ECHILD) {
       /* Already reaped elsewhere: do not treat a missing status as success. */
-      status[index] = -1;
-      reaped[index] = true;
+      status.at(index) = -1;
+      reaped.at(index) = true;
       return true;
     }
     return result == 0;
   }
 
-  [[nodiscard]] auto exited(int index) const -> bool { return reaped[index]; }
+  [[nodiscard]] auto exited(int index) const -> bool {
+    return reaped.at(index);
+  }
 
   [[nodiscard]] auto exit_ok(int index) const -> bool {
     /* The Darwin WIFEXITED/WEXITSTATUS macros cast their argument to int*
      * (for historical union-wait compatibility), which would otherwise drop
      * this member function's const qualification.  Test a mutable copy. */
-    int raw = status[index];
-    return reaped[index] && WIFEXITED(raw) && WEXITSTATUS(raw) == 0;
+    int raw = status.at(index);
+    return reaped.at(index) && WIFEXITED(raw) && WEXITSTATUS(raw) == 0;
   }
 
   [[nodiscard]] auto all_reaped() const -> bool {
     for (int i = 0; i < 2; ++i) {
-      if (pids[i] > 0 && !reaped[i]) {
+      if (pids.at(i) > 0 && !reaped.at(i)) {
         return false;
       }
     }
@@ -539,9 +549,9 @@ public:
 
   void signal_workers(int signal_number) {
     for (int i = 0; i < 2; ++i) {
-      if (pids[i] > 0 && !reaped[i]) {
-        if (::kill(-pids[i], signal_number) != 0) {
-          (void)::kill(pids[i], signal_number);
+      if (pids.at(i) > 0 && !reaped.at(i)) {
+        if (::kill(-pids.at(i), signal_number) != 0) {
+          (void)::kill(pids.at(i), signal_number);
         }
       }
     }
@@ -560,18 +570,21 @@ public:
       }
     }
     for (int i = 0; i < 2; ++i) {
-      if (pids[i] > 0 && !reaped[i]) {
-        struct rusage info;
-        pid_t result;
-        do {
-          result = ::wait4(pids[i], &status[i], 0, &info);
-        } while (result < 0 && errno == EINTR);
+      if (pids.at(i) > 0 && !reaped.at(i)) {
+        struct rusage info {};
+        pid_t result = -1;
+        for (;;) {
+          result = ::wait4(pids.at(i), &status.at(i), 0, &info);
+          if (result >= 0 || errno != EINTR) {
+            break;
+          }
+        }
         if (result < 0 && errno != ECHILD) {
           wait_error_ = std::string("wait4 failed: ") + error_text(errno);
         } else {
-          usage[i] = info;
+          usage.at(i) = info;
         }
-        reaped[i] = true;
+        reaped.at(i) = true;
       }
     }
   }
@@ -794,21 +807,21 @@ inline auto prepare_attempt(attempt &state, const run_config &config,
   const std::string prefix = config.artifact_dir.empty()
                                  ? out.run_id
                                  : config.artifact_dir + "/" + out.run_id;
-  state.stats_paths[0] = prefix + "-consumer.stats";
-  state.stats_paths[1] = prefix + "-producer.stats";
-  state.config_paths[0] = prefix + "-consumer.conf";
-  state.config_paths[1] = prefix + "-producer.conf";
-  state.base.stats_path = state.stats_paths[1];
+  state.stats_paths.at(0) = prefix + "-consumer.stats";
+  state.stats_paths.at(1) = prefix + "-producer.stats";
+  state.config_paths.at(0) = prefix + "-consumer.conf";
+  state.config_paths.at(1) = prefix + "-producer.conf";
+  state.base.stats_path = state.stats_paths.at(1);
 
   worker_config consumer = state.base;
   consumer.producer = false;
-  consumer.stats_path = state.stats_paths[0];
+  consumer.stats_path = state.stats_paths.at(0);
   worker_config producer = state.base;
   producer.producer = true;
-  producer.stats_path = state.stats_paths[1];
+  producer.stats_path = state.stats_paths.at(1);
 
-  if (!write_worker_config(state.config_paths[0], consumer, error) ||
-      !write_worker_config(state.config_paths[1], producer, error)) {
+  if (!write_worker_config(state.config_paths.at(0), consumer, error) ||
+      !write_worker_config(state.config_paths.at(1), producer, error)) {
     out.error = error;
     return false;
   }
@@ -859,7 +872,7 @@ inline auto check_worker_health(attempt &state, std::string &error,
 
 inline auto poll_ready_workers(attempt &state, const external_barrier &barrier,
                                std::string &error) -> bool {
-  if (g_supervisor_interrupted != 0) {
+  if (supervisor_interrupted() != 0) {
     error = "interrupted";
     return false;
   }
@@ -896,7 +909,7 @@ inline auto poll_barrier_workers(attempt &state, std::uint64_t &polls,
   if ((polls++ & 0xffU) != 0) {
     return true;
   }
-  if (g_supervisor_interrupted != 0) {
+  if (supervisor_interrupted() != 0) {
     error = "interrupted";
     return false;
   }
@@ -961,7 +974,7 @@ inline auto start_workers(attempt &state, external_barrier &barrier,
 
 inline auto poll_transfer(attempt &state, bool &both_exited,
                           std::string &error) -> bool {
-  if (g_supervisor_interrupted != 0) {
+  if (supervisor_interrupted() != 0) {
     error = "interrupted";
     return false;
   }
@@ -1145,8 +1158,10 @@ inline void attach_consumer_stats(row &out, const stat_summary &stats) {
 
 inline void attach_worker_stats(row &out, const attempt &state,
                                 std::uint64_t chunk_count, bool warmup) {
-  const stat_summary producer_stats = read_stat_summary(state.stats_paths[1]);
-  const stat_summary consumer_stats = read_stat_summary(state.stats_paths[0]);
+  const stat_summary producer_stats =
+      read_stat_summary(state.stats_paths.at(1));
+  const stat_summary consumer_stats =
+      read_stat_summary(state.stats_paths.at(0));
   if (!producer_stats.present || !consumer_stats.present) {
     out.error = "worker stats are missing";
   }
@@ -1252,26 +1267,26 @@ inline auto run_once(const run_config &config, const geometry &geo,
 }
 
 struct jsonl_record {
-  const std::string &path;
-  const std::string &line;
+  const std::string *path;
+  const std::string *line;
 };
 
 inline auto write_jsonl(const jsonl_record &record,
                         std::string &error) -> bool {
-  if (record.path.empty()) {
-    if (std::fputs(record.line.c_str(), stdout) < 0 ||
+  if (record.path->empty()) {
+    if (std::fputs(record.line->c_str(), stdout) < 0 ||
         std::fflush(stdout) != 0) {
       error = "could not write result to stdout";
       return false;
     }
     return true;
   }
-  std::ofstream out(record.path, std::ios::app);
+  std::ofstream out(*record.path, std::ios::app);
   if (!out) {
     error = "could not open the JSONL result file";
     return false;
   }
-  out << record.line;
+  out << *record.line;
   out.flush();
   if (!out) {
     error = "could not write the JSONL result";
@@ -1363,7 +1378,7 @@ inline auto run_repetition(const run_config &config, const geometry &geo,
     progress.measured_times.push_back(result.completion_ns);
   }
   const std::string line = row_json(result);
-  if (!write_jsonl({config.jsonl_path, line}, error)) {
+  if (!write_jsonl({&config.jsonl_path, &line}, error)) {
     return false;
   }
   if (!succeeded) {
@@ -1378,7 +1393,7 @@ inline auto run_repetitions(const run_config &config, const geometry &geo,
                             std::string &error) -> bool {
   std::uint64_t sequence = 0;
   for (std::uint32_t rep = 0; rep < config.warmup_reps + config.reps; ++rep) {
-    if (g_supervisor_interrupted != 0) {
+    if (supervisor_interrupted() != 0) {
       error = "interrupted";
       return false;
     }
@@ -1388,7 +1403,7 @@ inline auto run_repetitions(const run_config &config, const geometry &geo,
                         progress, error)) {
       return false;
     }
-    if (g_supervisor_interrupted != 0) {
+    if (supervisor_interrupted() != 0) {
       error = "interrupted";
       return false;
     }

@@ -33,7 +33,9 @@ namespace {
 constexpr std::uint64_t kCapacity = 1024;
 constexpr std::uint64_t kFirstJob = 1000;
 
-int failures = 0;
+struct test_counters {
+  static inline int failures = 0;
+};
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
@@ -42,16 +44,17 @@ void require_write(int result) {
   }
 }
 
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): assertion macro preserves __FILE__, __LINE__, and expression text; C++17 has no source_location
 #define CHECK(cond)                                                            \
-  do {                                                                         \
+  [&] {                                                                        \
     if (!(cond)) {                                                             \
-      if (failures < 10) {                                                     \
+      if (test_counters::failures < 10) {                                      \
         require_write(std::fprintf(stderr, "01_job_queue: FAIL %s:%d: %s\n",   \
                                    __FILE__, __LINE__, #cond));                \
       }                                                                        \
-      ++failures;                                                              \
+      ++test_counters::failures;                                               \
     }                                                                          \
-  } while (0)
+  }()
 
 auto fill(mpmc::queue &jobs) -> bool {
   // Fill exactly to capacity with distinct, ordered job IDs.
@@ -116,8 +119,9 @@ auto main() -> int {
     }
     check_empty_and_reuse(jobs);
 
-    if (failures != 0) {
-      (void)std::fprintf(stderr, "01_job_queue: %d failure(s)\n", failures);
+    if (test_counters::failures != 0) {
+      (void)std::fprintf(stderr, "01_job_queue: %d failure(s)\n",
+                         test_counters::failures);
       return 1;
     }
   } catch (const std::exception &e) {

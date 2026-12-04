@@ -204,7 +204,7 @@ public:
           std::string("shm_open failed: ") + large_compare::error_text(errno);
       return false;
     }
-    struct stat info;
+    struct stat info {};
     bool succeeded = true;
     /* POSIX shm may round the backing size up to a page. The header check
      * below validates the logical extent, and the mapping uses `bytes`. */
@@ -324,7 +324,7 @@ public:
         error = "supervisor requested abort";
         return false;
       }
-      struct timespec wait_time;
+      struct timespec wait_time {};
       clock_gettime(CLOCK_MONOTONIC, &wait_time);
       const std::uint64_t now =
           static_cast<std::uint64_t>(wait_time.tv_sec) * UINT64_C(1000000000) +
@@ -389,6 +389,7 @@ public:
   void set_error(bool producer, const std::string &message) {
     const std::size_t base =
         producer ? kCtlProducerErrorText : kCtlConsumerErrorText;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): fixed ABI control-region bytes
     char *text = reinterpret_cast<char *>(word(base));
     if (text != nullptr) {
       std::memset(text, 0, kErrorTextBytes);
@@ -407,6 +408,7 @@ public:
   [[nodiscard]] auto error_text(bool producer) const -> std::string {
     const std::size_t base =
         producer ? kCtlProducerErrorText : kCtlConsumerErrorText;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): fixed ABI control-region bytes
     const char *text = reinterpret_cast<const char *>(word(base));
     if (text == nullptr) {
       return {};

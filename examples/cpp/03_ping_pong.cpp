@@ -72,8 +72,8 @@ struct message_fields {
 };
 
 struct exchange_channels {
-  mpmc::shm::channel &to_child;
-  mpmc::shm::channel &to_parent;
+  mpmc::shm::channel *to_child = nullptr;
+  mpmc::shm::channel *to_parent = nullptr;
 };
 
 static_assert(sizeof(wire_message) <= kSlotSize,
@@ -181,12 +181,12 @@ auto parent_exchange(
     pid_t child) -> bool {
   const auto self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
-    if (!send_message(channels.to_child, make_message({kPing, sequence, self}),
+    if (!send_message(*channels.to_child, make_message({kPing, sequence, self}),
                       "parent")) {
       return false;
     }
     wire_message pong{};
-    if (!receive_message(channels.to_parent, pong, "parent")) {
+    if (!receive_message(*channels.to_parent, pong, "parent")) {
       return false;
     }
     if (pong.sender != static_cast<std::uint64_t>(child)) {
@@ -209,7 +209,7 @@ auto child_exchange(const exchange_channels &channels, pid_t parent) -> bool {
   const auto self = static_cast<std::uint64_t>(getpid());
   for (std::uint64_t sequence = 0; sequence < kRounds; ++sequence) {
     wire_message ping{};
-    if (!receive_message(channels.to_child, ping, "child")) {
+    if (!receive_message(*channels.to_child, ping, "child")) {
       return false;
     }
     if (ping.sender != static_cast<std::uint64_t>(parent)) {
@@ -224,8 +224,8 @@ auto child_exchange(const exchange_channels &channels, pid_t parent) -> bool {
     if (!validate_message(ping, kPing, sequence, "child")) {
       return false;
     }
-    if (!send_message(channels.to_parent, make_message({kPong, sequence, self}),
-                      "child")) {
+    if (!send_message(*channels.to_parent,
+                      make_message({kPong, sequence, self}), "child")) {
       return false;
     }
   }
@@ -238,6 +238,12 @@ auto child_exchange(const exchange_channels &channels, pid_t parent) -> bool {
 struct name_guard {
   std::string to_child;
   std::string to_parent;
+
+  name_guard() = default;
+  name_guard(const name_guard &) = delete;
+  auto operator=(const name_guard &) -> name_guard & = delete;
+  name_guard(name_guard &&) = delete;
+  auto operator=(name_guard &&) -> name_guard & = delete;
 
   ~name_guard() {
     (void)mpmc::shm::channel::remove(to_child);
@@ -290,7 +296,7 @@ auto main() -> int try {
         uplink.reset();
         down.emplace(mpmc::shm::channel::connect(to_child, config));
         uplink.emplace(mpmc::shm::channel::connect(to_parent, config));
-        result = child_exchange({*down, *uplink}, getppid()) ? 0 : 1;
+        result = child_exchange({&*down, &*uplink}, getppid()) ? 0 : 1;
       } catch (const std::exception &e) {
         (void)std::fprintf(stderr, "03_ping_pong: child: %s\n", e.what());
         result = 1;
@@ -300,7 +306,7 @@ auto main() -> int try {
       std::_Exit(result);
     }
 
-    if (!parent_exchange({*down, *uplink}, child)) {
+    if (!parent_exchange({&*down, &*uplink}, child)) {
       ++failures;
       // Do not leave a peer blocked in receive while this run unwinds.
       (void)kill(child, SIGTERM);

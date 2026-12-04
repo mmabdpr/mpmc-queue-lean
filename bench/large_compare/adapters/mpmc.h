@@ -35,6 +35,11 @@ public:
 
   explicit mpmc_transport(options opts) : opts_(std::move(opts)) {}
 
+  mpmc_transport(const mpmc_transport &) = delete;
+  auto operator=(const mpmc_transport &) -> mpmc_transport & = delete;
+  mpmc_transport(mpmc_transport &&) = delete;
+  auto operator=(mpmc_transport &&) -> mpmc_transport & = delete;
+
   ~mpmc_transport() override { close(); }
 
   [[nodiscard]] auto name() const -> const char * override { return "mpmc"; }

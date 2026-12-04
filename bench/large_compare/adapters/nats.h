@@ -72,13 +72,13 @@ inline auto find_key(const std::string &json, const char *key,
 }
 
 struct json_u64_target {
-  std::uint64_t &value;
-  bool &found;
+  std::uint64_t *value;
+  bool *found;
 };
 
 inline auto find_json_u64(const std::string &json, const char *key,
                           json_u64_target target) -> bool {
-  target.found = false;
+  *target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
     return true;
@@ -108,8 +108,8 @@ inline auto find_json_u64(const std::string &json, const char *key,
       *end != '\r') {
     return false;
   }
-  target.value = parsed;
-  target.found = true;
+  *target.value = parsed;
+  *target.found = true;
   return true;
 }
 
@@ -172,13 +172,13 @@ inline auto find_json_string(const std::string &json, const char *key,
 }
 
 struct json_bool_target {
-  bool &value;
-  bool &found;
+  bool *value;
+  bool *found;
 };
 
 inline auto find_json_bool(const std::string &json, const char *key,
                            json_bool_target target) -> bool {
-  target.found = false;
+  *target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
     return true;
@@ -196,13 +196,13 @@ inline auto find_json_bool(const std::string &json, const char *key,
     ++position;
   }
   if (json.compare(position, 4, "true") == 0) {
-    target.value = true;
-    target.found = true;
+    *target.value = true;
+    *target.found = true;
     return true;
   }
   if (json.compare(position, 5, "false") == 0) {
-    target.value = false;
-    target.found = true;
+    *target.value = false;
+    *target.found = true;
     return true;
   }
   return false;
@@ -217,19 +217,19 @@ inline auto parse_info_line(const std::string &line, info_fields &out,
   }
   const std::string json = line.substr(5);
   if (!find_json_u64(json, "max_payload",
-                     {out.max_payload, out.has_max_payload}) ||
+                     {&out.max_payload, &out.has_max_payload}) ||
       !find_json_u64(json, "max_pending",
-                     {out.max_pending, out.has_max_pending}) ||
+                     {&out.max_pending, &out.has_max_pending}) ||
       !find_json_u64(json, "max_control_line",
-                     {out.max_control_line, out.has_max_control_line}) ||
+                     {&out.max_control_line, &out.has_max_control_line}) ||
       !find_json_string(json, "version", out.version, out.has_version) ||
       !find_json_string(json, "server_id", out.server_id, out.has_server_id) ||
       !find_json_string(json, "server_name", out.server_name,
                         out.has_server_name) ||
       !find_json_bool(json, "auth_required",
-                      {out.auth_required, out.has_auth_required}) ||
+                      {&out.auth_required, &out.has_auth_required}) ||
       !find_json_bool(json, "tls_required",
-                      {out.tls_required, out.has_tls_required})) {
+                      {&out.tls_required, &out.has_tls_required})) {
     error = "malformed NATS INFO";
     return false;
   }
@@ -243,7 +243,7 @@ inline auto parse_msg_line(const std::string &line, const std::string &subject,
   std::size_t found = 0;
   for (std::size_t i = 0; i < line.size() && found < 3; ++i) {
     if (line[i] == ' ') {
-      positions[found++] = i;
+      positions.at(found++) = i;
     }
   }
   if (found != 3) {
@@ -468,19 +468,22 @@ public:
       set_terminal(error);
       return -1;
     }
-    const std::string prefix =
+    std::string prefix =
         "PUB " + opts_.subject + " " + std::to_string(framed) + "\r\n";
     if (!check_control_line(prefix, error) ||
         !check_pending_limit(framed, prefix.size(), error)) {
       set_terminal(error);
       return -1;
     }
+    std::array<char, 2> crlf{};
+    crlf[0] = '\r';
+    crlf[1] = '\n';
     std::array<struct iovec, 3> vectors{};
-    vectors[0].iov_base = const_cast<char *>(prefix.data());
+    vectors[0].iov_base = prefix.data();
     vectors[0].iov_len = prefix.size();
     vectors[1].iov_base = frame_.data();
     vectors[1].iov_len = static_cast<std::size_t>(framed);
-    vectors[2].iov_base = const_cast<char *>("\r\n");
+    vectors[2].iov_base = crlf.data();
     vectors[2].iov_len = 2;
     if (!writev_all({data_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("NATS PUB write failed");
@@ -537,18 +540,21 @@ public:
     }
     std::array<std::uint8_t, 8> count{};
     put_u64(count.data(), bytes);
-    const std::string prefix = "PUB " + opts_.ack_subject + " 8\r\n";
+    std::string prefix = "PUB " + opts_.ack_subject + " 8\r\n";
     if (!check_control_line(prefix, error) ||
         !check_pending_limit(8, prefix.size(), error)) {
       set_terminal(error);
       return -1;
     }
+    std::array<char, 2> crlf{};
+    crlf[0] = '\r';
+    crlf[1] = '\n';
     std::array<struct iovec, 3> vectors{};
-    vectors[0].iov_base = const_cast<char *>(prefix.data());
+    vectors[0].iov_base = prefix.data();
     vectors[0].iov_len = prefix.size();
     vectors[1].iov_base = count.data();
     vectors[1].iov_len = count.size();
-    vectors[2].iov_base = const_cast<char *>("\r\n");
+    vectors[2].iov_base = crlf.data();
     vectors[2].iov_len = 2;
     if (!writev_all({ack_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("NATS ack PUB write failed");

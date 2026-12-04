@@ -441,7 +441,7 @@ auto failed_runs(const std::vector<run_result> &runs) -> std::size_t {
 
 auto write_json(const options &opts, const std::vector<run_result> &runs,
                 const std::vector<double> &rates, double med) -> bool {
-  FILE *file = std::fopen(opts.json.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(opts.json.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "kernel_bench: cannot write %s: %s\n",
                        opts.json.c_str(),

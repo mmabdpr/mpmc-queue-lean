@@ -161,7 +161,7 @@ inline auto wait_fd(const poll_request &request) -> int {
     if (remaining > 100) {
       remaining = 100;
     }
-    struct pollfd entry;
+    struct pollfd entry {};
     entry.fd = request.fd;
     entry.events = request.events;
     entry.revents = 0;
@@ -294,7 +294,7 @@ inline auto connect_unix(const std::string &path, std::string &error) -> int {
     ::close(descriptor);
     return -1;
   }
-  struct sockaddr_un address;
+  struct sockaddr_un address {};
   std::memset(&address, 0, sizeof(address));
   address.sun_family = AF_UNIX;
   if (path.size() >= sizeof(address.sun_path)) {
@@ -302,8 +302,9 @@ inline auto connect_unix(const std::string &path, std::string &error) -> int {
     error = "Unix socket path is too long";
     return -1;
   }
-  std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+  std::memcpy(&address.sun_path[0], path.c_str(), path.size() + 1);
   const int result =
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): POSIX socket address representation
       ::connect(descriptor, reinterpret_cast<struct sockaddr *>(&address),
                 sizeof(address));
   if (result != 0) {
@@ -322,7 +323,7 @@ inline auto connect_unix(const std::string &path, std::string &error) -> int {
 
 inline auto connect_tcp(const std::string &host, int port,
                         std::string &error) -> int {
-  struct addrinfo hints;
+  struct addrinfo hints {};
   std::memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -524,6 +525,7 @@ private:
         error = "socket line is too long";
         return -1;
       }
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
       line.assign(reinterpret_cast<const char *>(buffer_.data() + begin_),
                   length);
       begin_ = i + 1;

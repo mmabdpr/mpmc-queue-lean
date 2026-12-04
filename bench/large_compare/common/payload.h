@@ -38,7 +38,7 @@ struct record_fields {
 };
 
 inline auto record_value(const record_position &position) -> record_fields {
-  record_fields fields;
+  record_fields fields{};
   fields.key = position.index;
   fields.value = position.index * kValuePrime;
   fields.tag = position.stream_id;

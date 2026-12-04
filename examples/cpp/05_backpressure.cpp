@@ -50,7 +50,9 @@ struct event {
 
 static_assert(sizeof(event) <= kSlotSize, "event must fit one slot");
 
-int failures = 0;
+struct test_counters {
+  static inline int failures = 0;
+};
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
@@ -59,17 +61,18 @@ void require_write(int result) {
   }
 }
 
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): assertion macro preserves __FILE__, __LINE__, and expression text; C++17 has no source_location
 #define CHECK(cond)                                                            \
-  do {                                                                         \
+  [&] {                                                                        \
     if (!(cond)) {                                                             \
-      if (failures < 10) {                                                     \
+      if (test_counters::failures < 10) {                                      \
         require_write(std::fprintf(stderr,                                     \
                                    "05_backpressure: FAIL %s:%d: %s\n",        \
                                    __FILE__, __LINE__, #cond));                \
       }                                                                        \
-      ++failures;                                                              \
+      ++test_counters::failures;                                               \
     }                                                                          \
-  } while (0)
+  }()
 
 auto payload_byte(std::uint32_t sequence, std::size_t offset) -> std::uint8_t {
   const std::size_t mixed = static_cast<std::size_t>(sequence) * 13U + offset;
@@ -81,7 +84,7 @@ auto make_event(std::uint32_t sequence) -> event {
   value.sequence = sequence;
   value.tag = kTag;
   for (std::size_t i = 0; i < sizeof(value.payload); ++i) {
-    value.payload[i] = payload_byte(sequence, i);
+    value.payload.at(i) = payload_byte(sequence, i);
   }
   return value;
 }
@@ -95,7 +98,7 @@ auto matches(const event &value, std::uint32_t sequence) -> bool {
     return false;
   }
   for (std::size_t i = 0; i < sizeof(value.payload); ++i) {
-    if (value.payload[i] != payload_byte(sequence, i)) {
+    if (value.payload.at(i) != payload_byte(sequence, i)) {
       (void)std::fprintf(
           stderr, "05_backpressure: event %u payload mismatch at byte %llu\n",
           static_cast<unsigned>(sequence), static_cast<unsigned long long>(i));
@@ -120,6 +123,12 @@ auto make_name() -> std::string {
 
 struct name_guard {
   std::string name;
+
+  name_guard() = default;
+  name_guard(const name_guard &) = delete;
+  auto operator=(const name_guard &) -> name_guard & = delete;
+  name_guard(name_guard &&) = delete;
+  auto operator=(name_guard &&) -> name_guard & = delete;
 
   ~name_guard() { (void)mpmc::shm::channel::remove(name); }
 };
@@ -241,8 +250,9 @@ auto main() -> int try {
     return 1;
   }
 
-  if (failures != 0) {
-    (void)std::fprintf(stderr, "05_backpressure: %d failure(s)\n", failures);
+  if (test_counters::failures != 0) {
+    (void)std::fprintf(stderr, "05_backpressure: %d failure(s)\n",
+                       test_counters::failures);
     return 1;
   }
 

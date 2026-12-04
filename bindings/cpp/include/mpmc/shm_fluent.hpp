@@ -300,6 +300,7 @@ constexpr auto make_crc_table() noexcept -> std::array<std::uint32_t, 256> {
       const std::uint32_t mask = UINT32_C(0) - (value & UINT32_C(1));
       value = (value >> 1U) ^ (UINT32_C(0xedb88320) & mask);
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): index is bounded by the loop; at() would make this noexcept function throwing
     table[index] = value;
   }
   return table;
@@ -312,6 +313,7 @@ inline auto crc32_bytes(const std::byte *data,
   /* IEEE CRC-32, reflected polynomial 0xEDB88320; CRC-32("") == 0. */
   std::uint32_t crc = UINT32_C(0xffffffff);
   for (std::size_t i = 0; i < size; ++i) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): masked index is bounded; at() would make this noexcept function throwing
     crc = (crc >> 8U) ^ crc_table[(crc ^ byte_value(data[i])) & UINT32_C(0xff)];
   }
   return ~crc;
@@ -428,6 +430,8 @@ struct state {
 
   state(const state &) = delete;
   auto operator=(const state &) -> state & = delete;
+  state(state &&) = delete;
+  auto operator=(state &&) -> state & = delete;
 
   auto forked() const noexcept -> bool {
     return fork_epoch == nullptr || *fork_epoch != epoch;
@@ -725,7 +729,8 @@ public:
     const std::size_t length = size_;
     try {
       for (std::size_t i = 0; i < length; ++i) {
-        visitor(std::byte{std::to_integer<unsigned char>(bytes[i])});
+        std::invoke(std::forward<F>(visitor),
+                    std::byte{std::to_integer<unsigned char>(bytes[i])});
       }
     } catch (...) {
       visiting_ = previous;
@@ -871,7 +876,8 @@ public:
     static_assert(std::is_invocable_v<F &, std::byte>,
                   "for_each_byte visitor must accept std::byte by value");
     for (std::size_t i = 0; i < size_; ++i) {
-      visitor(std::byte{std::to_integer<unsigned char>(data_[i])});
+      std::invoke(std::forward<F>(visitor),
+                  std::byte{std::to_integer<unsigned char>(data_[i])});
     }
   }
 
@@ -1356,7 +1362,7 @@ struct plan {
   }
 
   template <typename Action>
-  auto handle_message(Action &action, mpmc_shm_message &raw,
+  auto handle_message(Action &&action, mpmc_shm_message &raw,
                       drain_result &result, status received, mpmc_shm *handle,
                       std::uint64_t capacity, std::uint64_t slot_size,
                       std::chrono::microseconds &backoff,
@@ -1381,6 +1387,7 @@ struct plan {
     }
 
     const auto size = static_cast<std::size_t>(raw.len);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): byte view of the C ABI buffer; std::byte has the same object representation
     const auto *data = reinterpret_cast<const std::byte *>(raw.data);
 
     if (!passes_filters(data, size)) {
@@ -1397,7 +1404,7 @@ struct plan {
     borrow_ref borrow(*channel_state, channel_state, &raw, data, size);
     flow action_flow = flow::next;
     try {
-      action_flow = std::invoke(action, borrow);
+      action_flow = std::invoke(std::forward<Action>(action), borrow);
     } catch (...) {
       if (!borrow.transferred()) {
         /* The callback failed; release best-effort and propagate.  A
@@ -1436,7 +1443,7 @@ struct plan {
   }
 
   template <typename Action>
-  auto handle_disposition(Action &action, mpmc_shm_message &raw,
+  auto handle_disposition(Action &&action, mpmc_shm_message &raw,
                           drain_result &result, status received,
                           mpmc_shm *handle, std::uint64_t capacity,
                           std::uint64_t slot_size,
@@ -1459,6 +1466,7 @@ struct plan {
     }
 
     const auto size = static_cast<std::size_t>(raw.len);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): byte view of the C ABI buffer; std::byte has the same object representation
     const auto *data = reinterpret_cast<const std::byte *>(raw.data);
 
     if (!passes_filters(data, size)) {
@@ -1478,7 +1486,7 @@ struct plan {
         /* The façade's lifetime ends here, before the native disposition.
          * It deliberately has no token, state owner, or pinnable borrow. */
         disposition_borrow facade(data, size);
-        chosen = std::invoke(action, facade);
+        chosen = std::invoke(std::forward<Action>(action), facade);
       }
     } catch (...) {
       /* The callback failed; release best-effort and propagate.  There is
@@ -1526,7 +1534,7 @@ struct plan {
   }
 
   template <typename Action>
-  [[nodiscard]] auto run(Action &action, bool blocking) -> drain_result {
+  [[nodiscard]] auto run(Action &&action, bool blocking) -> drain_result {
     if (auto early = preflight(); early.has_value()) {
       return *early;
     }
@@ -1569,8 +1577,9 @@ struct plan {
         continue;
       }
 
-      if (auto step = handle_message(action, raw, result, received, handle,
-                                     capacity, slot_size, backoff, spins);
+      if (auto step = handle_message(std::forward<Action>(action), raw, result,
+                                     received, handle, capacity, slot_size,
+                                     backoff, spins);
           step.has_value()) {
         return finish(*step);
       }
@@ -1584,7 +1593,7 @@ struct plan {
    * requeues implicitly.
    */
   template <typename Action>
-  [[nodiscard]] auto run_disposition(Action &action,
+  [[nodiscard]] auto run_disposition(Action &&action,
                                      bool blocking) -> drain_result {
     if (auto early = preflight(); early.has_value()) {
       return *early;
@@ -1628,8 +1637,9 @@ struct plan {
         continue;
       }
 
-      if (auto step = handle_disposition(action, raw, result, received, handle,
-                                         capacity, slot_size, backoff, spins);
+      if (auto step = handle_disposition(std::forward<Action>(action), raw,
+                                         result, received, handle, capacity,
+                                         slot_size, backoff, spins);
           step.has_value()) {
         return finish(*step);
       }
@@ -1649,6 +1659,7 @@ struct plan {
  */
 class [[nodiscard]] recipe {
 public:
+  ~recipe() = default;
   recipe(recipe &&) noexcept = default;
   recipe(const recipe &) = default;
   auto operator=(recipe &&) noexcept -> recipe & = default;
@@ -1846,7 +1857,7 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "for_each_borrowed action must return fluent::flow");
     detail::plan execution = plan_;
-    return execution.run(action, true);
+    return execution.run(std::forward<Action>(action), true);
   }
 
   template <typename Action>
@@ -1857,7 +1868,7 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "for_each_borrowed action must return fluent::flow");
     detail::plan execution = std::move(plan_);
-    return execution.run(action, true);
+    return execution.run(std::forward<Action>(action), true);
   }
 
   /*
@@ -1875,7 +1886,7 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "try_for_each_borrowed action must return fluent::flow");
     detail::plan execution = plan_;
-    return execution.run(action, false);
+    return execution.run(std::forward<Action>(action), false);
   }
 
   template <typename Action>
@@ -1887,7 +1898,7 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "try_for_each_borrowed action must return fluent::flow");
     detail::plan execution = std::move(plan_);
-    return execution.run(action, false);
+    return execution.run(std::forward<Action>(action), false);
   }
 
   /*
@@ -1909,7 +1920,7 @@ public:
                        disposition>,
         "for_each_disposition action must return fluent::disposition");
     detail::plan execution = plan_;
-    return execution.run_disposition(action, true);
+    return execution.run_disposition(std::forward<Action>(action), true);
   }
 
   template <typename Action>
@@ -1922,7 +1933,7 @@ public:
                        disposition>,
         "for_each_disposition action must return fluent::disposition");
     detail::plan execution = std::move(plan_);
-    return execution.run_disposition(action, true);
+    return execution.run_disposition(std::forward<Action>(action), true);
   }
 
   template <typename Action>
@@ -1937,7 +1948,7 @@ public:
         "try_for_each_disposition action must return "
         "fluent::disposition");
     detail::plan execution = plan_;
-    return execution.run_disposition(action, false);
+    return execution.run_disposition(std::forward<Action>(action), false);
   }
 
   template <typename Action>
@@ -1952,7 +1963,7 @@ public:
         "try_for_each_disposition action must return "
         "fluent::disposition");
     detail::plan execution = std::move(plan_);
-    return execution.run_disposition(action, false);
+    return execution.run_disposition(std::forward<Action>(action), false);
   }
 
   [[nodiscard]] auto valid() const noexcept -> bool {

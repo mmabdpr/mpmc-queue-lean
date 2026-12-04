@@ -43,10 +43,12 @@ constexpr std::uint64_t kJobsPerProducer = 20000;
 constexpr std::uint64_t kTotalJobs = kProducerCount * kJobsPerProducer;
 constexpr std::uint64_t kShutdown = std::numeric_limits<std::uint64_t>::max();
 
-std::atomic<int> errors{0};
+struct error_counter {
+  static inline std::atomic<int> errors{0};
+};
 
 void note_error(const char *what) {
-  if (errors.fetch_add(1, std::memory_order_relaxed) == 0) {
+  if (error_counter::errors.fetch_add(1, std::memory_order_relaxed) == 0) {
     (void)std::fprintf(stderr, "02_worker_pool: %s\n", what);
   }
 }
@@ -57,6 +59,8 @@ public:
   thread_group() = default;
   thread_group(const thread_group &) = delete;
   auto operator=(const thread_group &) -> thread_group & = delete;
+  thread_group(thread_group &&) = delete;
+  auto operator=(thread_group &&) -> thread_group & = delete;
 
   ~thread_group() { join(); }
 
@@ -171,7 +175,7 @@ auto verify_jobs(const std::vector<std::atomic<unsigned char>> &seen,
                        static_cast<unsigned long long>(kTotalJobs));
     ++failures;
   }
-  if (errors.load(std::memory_order_relaxed) != 0) {
+  if (error_counter::errors.load(std::memory_order_relaxed) != 0) {
     ++failures;
   }
   return failures;

@@ -101,6 +101,7 @@ auto frame_checksum(const frame_header &header,
   frame_header canonical = header;
   canonical.checksum = 0;
   const std::uint32_t hash = fnv1a(
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire frame bytes are an object representation
       reinterpret_cast<const std::uint8_t *>(&canonical), sizeof(canonical));
   return fnv1a_update(hash, payload, header.payload_bytes);
 }
@@ -269,6 +270,12 @@ auto make_name() -> std::string {
 
 struct name_guard {
   std::string name;
+
+  name_guard() = default;
+  name_guard(const name_guard &) = delete;
+  auto operator=(const name_guard &) -> name_guard & = delete;
+  name_guard(name_guard &&) = delete;
+  auto operator=(name_guard &&) -> name_guard & = delete;
 
   ~name_guard() { (void)mpmc::shm::channel::remove(name); }
 };

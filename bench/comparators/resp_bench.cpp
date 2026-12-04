@@ -107,6 +107,7 @@ struct options {
 // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style diagnostic helper
 __attribute__((noreturn, format(printf, 1, 2))) void die(const char *format,
                                                          ...) {
+  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
   va_list args;
   va_start(args, format);
   (void)std::fprintf(stderr, "resp_bench: ");
@@ -231,13 +232,20 @@ auto measured_run_total(std::uint32_t warmup, std::uint32_t reps,
  * instead of leaving a partial file that looks like evidence. */
 class artifact_writer {
 public:
-  explicit artifact_writer(FILE *file) : file_(file) {}
+  explicit artifact_writer(gsl::owner<FILE *> file) : file_(file) {}
   artifact_writer(const artifact_writer &) = delete;
   auto operator=(const artifact_writer &) -> artifact_writer & = delete;
-  ~artifact_writer() = default;
+  artifact_writer(artifact_writer &&) = delete;
+  auto operator=(artifact_writer &&) -> artifact_writer & = delete;
+  ~artifact_writer() {
+    if (file_ != nullptr) {
+      (void)std::fclose(file_);
+    }
+  }
 
   // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
   __attribute__((format(printf, 2, 3))) void write(const char *format, ...) {
+    // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
     va_list args;
     va_start(args, format);
     if (std::vfprintf(file_, format, args) < 0) {
@@ -259,7 +267,7 @@ public:
   }
 
 private:
-  FILE *file_;
+  gsl::owner<FILE *> file_;
   bool ok_ = true;
 };
 
@@ -287,6 +295,11 @@ public:
    * the reply parser over a socket pair without a Redis server. */
   explicit redis_connection(int descriptor) : fd_(descriptor) {}
 
+  redis_connection(const redis_connection &) = delete;
+  auto operator=(const redis_connection &) -> redis_connection & = delete;
+  redis_connection(redis_connection &&) = delete;
+  auto operator=(redis_connection &&) -> redis_connection & = delete;
+
   ~redis_connection() { close(); }
 
   auto connect_unix(const std::string &path) -> bool {
@@ -296,14 +309,15 @@ public:
                          mpmc_bench::error_text(errno).c_str());
       return false;
     }
-    sockaddr_un address;
+    sockaddr_un address{};
     std::memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     if (path.size() >= sizeof(address.sun_path)) {
       (void)std::fprintf(stderr, "resp_bench: socket path too long\n");
       return false;
     }
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    std::memcpy(&address.sun_path[0], path.c_str(), path.size() + 1);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): POSIX socket address representation
     if (::connect(fd_, reinterpret_cast<sockaddr *>(&address),
                   sizeof(address)) != 0) {
       (void)std::fprintf(stderr, "resp_bench: connect(%s): %s\n", path.c_str(),
@@ -363,7 +377,7 @@ public:
           return false;
         }
       }
-      const char character = buffer_[begin_++];
+      const char character = buffer_.at(begin_++);
       if (character == '\0') {
         /* A NUL byte cannot appear in a RESP protocol line; accepting it
          * would let a truncated or desynchronised stream look valid. */
@@ -373,7 +387,7 @@ public:
         if (begin_ == end_ && !fill()) {
           return false;
         }
-        if (buffer_[begin_] != '\n') {
+        if (buffer_.at(begin_) != '\n') {
           /* A bare CR is not a line terminator and must not be folded into
            * the line: the frame is malformed. */
           return false;
@@ -635,7 +649,7 @@ private:
       const u64 remaining_ms =
           (frame_deadline_ns_ - now + 999999ULL) / 1000000ULL;
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
-      struct pollfd poller;
+      struct pollfd poller {};
       poller.fd = fd_;
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
       poller.events = POLLIN;
@@ -1211,9 +1225,11 @@ auto worker_producer(const options &opts) -> int {
                 (opts.payload + kFrameOverhead));
     for (u64 i = 0; i < batch; ++i) {
       fill_producer_payload(opts, sent + i, &payload);
-      append_lpush(&out, opts.list,
-                   std::string(reinterpret_cast<char *>(payload.data()),
-                               static_cast<std::size_t>(opts.payload)));
+      append_lpush(
+          &out, opts.list,
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
+          std::string(reinterpret_cast<char *>(payload.data()),
+                      static_cast<std::size_t>(opts.payload)));
     }
     append_command(&out, {"LLEN", opts.list});
     if (!connection.send(out)) {
@@ -1262,12 +1278,14 @@ void account_message(const options &opts, const std::string &message,
     return;
   }
   if (opts.payload != 0) {
-    mpmc_bench::message_header header;
+    mpmc_bench::message_header header{};
     bool succeeded = mpmc_bench::read_message_header(
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
         reinterpret_cast<const std::uint8_t *>(message.data()), message.size(),
         &header);
     if (succeeded && opts.verify == "full") {
       succeeded = mpmc_bench::verify_message(
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
           reinterpret_cast<const std::uint8_t *>(message.data()),
           message.size(), {header.producer, header.sequence});
     }
@@ -1343,7 +1361,7 @@ auto receive_batch(redis_connection *connection, const options &opts,
 auto write_consumer_bitmap(const options &opts,
                            const consumer_file_header &header,
                            const consumer_accounting &state) -> bool {
-  FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(opts.bitmap.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "resp_bench: cannot write bitmap %s: %s\n",
                        opts.bitmap.c_str(),
@@ -1404,7 +1422,7 @@ auto worker_consumer(const options &opts) -> int {
 
   const double end_time = mpmc_bench::now_seconds();
   if (!opts.bitmap.empty()) {
-    consumer_file_header header;
+    consumer_file_header header{};
     header.magic = kConsumerFileMagic;
     header.producers = opts.producers;
     header.per_producer = opts.per_producer;
@@ -1487,8 +1505,8 @@ auto spawn_worker(const std::string &self,
   }
   std::vector<char *> argv;
   argv.reserve(arguments.size() + 1);
-  for (const std::string &argument : arguments) {
-    argv.push_back(const_cast<char *>(argument.c_str()));
+  for (std::string &argument : arguments) {
+    argv.push_back(argument.data());
   }
   argv.push_back(nullptr);
   const pid_t pid = fork();
@@ -1527,7 +1545,7 @@ auto spawn_worker(const std::string &self,
 auto read_byte_with_timeout(int descriptor, std::uint8_t *byte,
                             int timeout_ms) -> bool {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
-  struct pollfd poller;
+  struct pollfd poller {};
   poller.fd = descriptor;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
   poller.events = POLLIN;
@@ -1635,11 +1653,11 @@ auto read_consumer_file(const options &opts, std::uint32_t rep,
   std::array<char, 1024> path{};
   (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                       opts.work_dir.c_str(), rep, consumer_index);
-  FILE *file = std::fopen(path.data(), "rb");
+  gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
   if (file == nullptr) {
     return "missing consumer bitmap";
   }
-  consumer_file_header header;
+  consumer_file_header header{};
   if (std::fread(&header, sizeof(header), 1, file) != 1 ||
       std::ferror(file) != 0 || header.magic != kConsumerFileMagic) {
     (void)std::fclose(file);
@@ -1743,7 +1761,7 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
        ++consumer_index) {
-    consumer_file_header header;
+    consumer_file_header header{};
     const std::string error = read_consumer_file(opts, rep, consumer_index,
                                                  &combined, &totals, &header);
     if (!error.empty()) {
@@ -1795,7 +1813,7 @@ struct record_flags {
 auto write_bitmap_record(const std::string &dir, const char *name,
                          record_flags flags) -> bool {
   const std::string path = dir + "/" + name;
-  FILE *file = std::fopen(path.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(path.c_str(), "wb");
   if (file == nullptr) {
     return false;
   }
@@ -2306,7 +2324,7 @@ auto write_resp_json(const options &opts, const std::vector<run_result> &runs,
   if (opts.json.empty()) {
     return true;
   }
-  FILE *file = std::fopen(opts.json.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(opts.json.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "resp_bench: cannot write %s: %s\n",
                        opts.json.c_str(),

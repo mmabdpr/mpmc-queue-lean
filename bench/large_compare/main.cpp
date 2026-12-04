@@ -81,7 +81,7 @@ auto executable_path(const char *argv0) -> std::string {
 
 void on_signal(int signal_number) {
   (void)signal_number;
-  large_compare::g_supervisor_interrupted = 1;
+  large_compare::supervisor_interrupted() = 1;
 }
 
 void usage() {
@@ -1179,7 +1179,7 @@ constexpr std::array<command_entry, 6> kCommands{{
 
 auto main(int argc, char **argv) -> int try {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to sigset_t
-  sigset_t empty_mask;
+  sigset_t empty_mask{};
   sigemptyset(&empty_mask);
   /* `pthread_sigmask` is the thread-safe form of `sigprocmask`; this runs on
    * the main thread before any worker is created. */

@@ -85,7 +85,7 @@ extern "C" {
 
 /* Public names are 1..MPMC_SHM_NAME_MAX bytes, without '/' or NUL, and are
  * not exactly '.' or '..'. */
-// NOLINTNEXTLINE(modernize-macro-to-enum): public C ABI/preprocessor constant
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): public C ABI/preprocessor constant
 #define MPMC_SHM_NAME_MAX 200U
 
 /* Capacity is a power of two in [2, 2^24].  Slot size is in [1, 1 GiB]. */
@@ -108,7 +108,7 @@ extern "C" {
  * creator's header. Baseline arm64 LL/SC is experimental and makes no
  * lock-freedom claim.
  */
-// NOLINTNEXTLINE(modernize-macro-to-enum): public ABI/preprocessor constant
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): public ABI/preprocessor constant
 #define MPMC_SHM_KERNEL_ABI_SCHEME 1U
 
 #define MPMC_SHM_ATOMIC_ABI_NONE UINT64_C(0)

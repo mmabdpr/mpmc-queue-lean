@@ -125,6 +125,287 @@ FAMILY_PROBES = (
         "}\n",
     ),
 )
+# The cppcoreguidelines checks are enabled individually rather than through
+# the family glob because these four rewrites are still outstanding.  Each
+# reason must appear in docs/operations/quality.md.
+CPPCOREGUIDELINES_DEFERRED = {
+    "cppcoreguidelines-avoid-goto": "generated kernel guarded-cleanup goto",
+    "cppcoreguidelines-avoid-magic-numbers": "production numeric literals",
+    "cppcoreguidelines-pro-bounds-pointer-arithmetic": "C ABI pointer arithmetic",
+    "cppcoreguidelines-pro-type-vararg": "printf-style benchmark writers",
+}
+# One probe per enabled cppcoreguidelines check.  A check without a probe is
+# rejected by the self-test, so adding an entry here and to `.clang-tidy` is
+# the only way to enable a new family member.
+CPPCOREGUIDELINES_PROBES = (
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-avoid-c-arrays",
+        "void probe_c_array() { int values[3] = {}; (void)values; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-avoid-capturing-lambda-coroutines",
+        "#include <coroutine>\n"
+        "struct probe_task {\n"
+        "  struct promise_type {\n"
+        "    auto get_return_object() -> probe_task { return {}; }\n"
+        "    auto initial_suspend() -> std::suspend_never { return {}; }\n"
+        "    auto final_suspend() noexcept -> std::suspend_never { return {}; }\n"
+        "    void return_void() {}\n"
+        "    void unhandled_exception() {}\n"
+        "  };\n"
+        "};\n"
+        "auto probe_lambda(int value) -> probe_task {\n"
+        "  auto body = [value]() -> probe_task { co_return; };\n"
+        "  (void)body;\n"
+        "  co_return;\n"
+        "}\n",
+        "c++20",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-avoid-const-or-ref-data-members",
+        "struct probe_ref_member { int &value; };\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-avoid-do-while",
+        "void probe_do_while(int value) { do { --value; } while (value > 0); }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-avoid-non-const-global-variables",
+        "int probe_global = 0;\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-avoid-reference-coroutine-parameters",
+        "#include <coroutine>\n"
+        "struct probe_task {\n"
+        "  struct promise_type {\n"
+        "    auto get_return_object() -> probe_task { return {}; }\n"
+        "    auto initial_suspend() -> std::suspend_never { return {}; }\n"
+        "    auto final_suspend() noexcept -> std::suspend_never { return {}; }\n"
+        "    void return_void() {}\n"
+        "    void unhandled_exception() {}\n"
+        "  };\n"
+        "};\n"
+        "auto probe_reference(int &value) -> probe_task {\n"
+        "  (void)value;\n"
+        "  co_return;\n"
+        "}\n",
+        "c++20",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-c-copy-assignment-signature",
+        "struct probe_assignment { void operator=(const probe_assignment &) {} };\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-explicit-virtual-functions",
+        "struct probe_base { virtual void run() {} "
+        "virtual ~probe_base() = default; };\n"
+        "struct probe_derived : probe_base { virtual void run() {} };\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-init-variables",
+        "auto probe_uninitialized() -> int { int value; return value; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-interfaces-global-init",
+        "extern int probe_external;\nint probe_global_interface = probe_external;\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-macro-to-enum",
+        "#define PROBE_MACRO_CONSTANT 1\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-macro-usage",
+        "#define PROBE_FUNCTION_MACRO(x) ((x) + 1)\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-misleading-capture-default-by-value",
+        "struct probe_capture {\n"
+        "  int value;\n"
+        "  auto run() { return [=] { return value; }; }\n"
+        "};\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-missing-std-forward",
+        "template <typename T> void probe_forward(T &&value) { (void)value; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-narrowing-conversions",
+        "auto probe_narrowing(double value) -> int { return value; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-no-malloc",
+        "#include <cstdlib>\n"
+        "void probe_malloc() { void *memory = std::malloc(4); std::free(memory); }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-no-suspend-with-lock",
+        "#include <coroutine>\n"
+        "#include <mutex>\n"
+        "struct probe_task {\n"
+        "  struct promise_type {\n"
+        "    auto get_return_object() -> probe_task { return {}; }\n"
+        "    auto initial_suspend() -> std::suspend_never { return {}; }\n"
+        "    auto final_suspend() noexcept -> std::suspend_never { return {}; }\n"
+        "    void return_void() {}\n"
+        "    void unhandled_exception() {}\n"
+        "  };\n"
+        "};\n"
+        "struct probe_awaiter {\n"
+        "  auto await_ready() const noexcept -> bool { return true; }\n"
+        "  void await_suspend(std::coroutine_handle<>) const noexcept {}\n"
+        "  void await_resume() const noexcept {}\n"
+        "};\n"
+        "auto probe_suspend(std::mutex &mutex) -> probe_task {\n"
+        "  std::unique_lock<std::mutex> lock(mutex);\n"
+        "  co_await probe_awaiter{};\n"
+        "}\n",
+        "c++20",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-noexcept-destructor",
+        "struct probe_destructor { ~probe_destructor() noexcept(1 == 2) {} };\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-noexcept-move-operations",
+        "struct probe_move { probe_move(probe_move &&) {} };\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-noexcept-swap",
+        "struct probe_swap {};\nvoid swap(probe_swap &, probe_swap &) {}\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-non-private-member-variables-in-classes",
+        "class probe_members {\n"
+        "public:\n"
+        "  int value;\n"
+        "private:\n"
+        "  int hidden;\n"
+        "public:\n"
+        "  void run() { (void)hidden; }\n"
+        "};\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-owning-memory",
+        "void probe_owning() { int *value = new int(1); delete value; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-prefer-member-initializer",
+        "struct probe_initializer {\n"
+        "  int value;\n"
+        "  probe_initializer() { value = 1; }\n"
+        "};\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-bounds-array-to-pointer-decay",
+        "void take_pointer(int *);\n"
+        "void probe_decay() { int values[4] = {}; take_pointer(values); }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-bounds-constant-array-index",
+        "auto probe_index(int index) -> int {\n"
+        "  int values[4] = {};\n"
+        "  return values[index];\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-type-const-cast",
+        "void probe_const_cast(const int *value) {\n"
+        "  (void)const_cast<int *>(value);\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-type-cstyle-cast",
+        "void probe_cstyle(int *value) { (void)(char *)value; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-type-member-init",
+        "struct probe_member_init { int value; };\n"
+        "void probe_member_use() { probe_member_init instance; (void)instance; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-type-reinterpret-cast",
+        "void probe_reinterpret(int *value) {\n"
+        "  (void)reinterpret_cast<char *>(value);\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-type-static-cast-downcast",
+        "struct probe_base { virtual ~probe_base() = default; };\n"
+        "struct probe_derived : probe_base {};\n"
+        "void probe_downcast(probe_base *value) {\n"
+        "  (void)static_cast<probe_derived *>(value);\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-pro-type-union-access",
+        "union probe_union { int integer; float real; };\n"
+        "auto probe_union_access(probe_union value) -> float { return value.real; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-rvalue-reference-param-not-moved",
+        "struct probe_rvalue {};\n"
+        "void probe_rvalue_param(probe_rvalue &&value) { (void)value; }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-slicing",
+        "struct probe_slice_base { int value; };\n"
+        "struct probe_slice_derived : probe_slice_base { int extra; };\n"
+        "void take_slice(probe_slice_base);\n"
+        "void probe_slice(probe_slice_derived value) { take_slice(value); }\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-special-member-functions",
+        "struct probe_special { ~probe_special() {} };\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-use-default-member-init",
+        "struct probe_default_init {\n"
+        "  int value;\n"
+        "  probe_default_init() : value(1) {}\n"
+        "};\n",
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
+        "cppcoreguidelines-virtual-class-destructor",
+        "struct probe_virtual { virtual void run() {} ~probe_virtual() {} };\n",
+    ),
+)
+CPPCOREGUIDELINES_CHECKS = tuple(probe.check for probe in CPPCOREGUIDELINES_PROBES)
 # Every header installed by tools/install.sh.  These are the headers a
 # downstream consumer can include directly, so each one must be covered by an
 # explicit header profile or by the include graph rooted at one.
@@ -898,29 +1179,29 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (44, 1, "included header new is not used directly"),
         (53, 1, "included header types.h is not used directly"),
         (68, 35, 'no header providing "UINT64_C" is directly included'),
-        (338, 13, 'no header providing "ssize_t" is directly included'),
-        (550, 14, 'no header providing "pollfd" is directly included'),
-        (553, 23, 'no header providing "POLLIN" is directly included'),
-        (556, 27, 'no header providing "poll" is directly included'),
-        (1056, 3, 'no header providing "pid_t" is directly included'),
-        (1084, 5, 'no header providing "fcntl" is directly included'),
-        (1084, 14, 'no header providing "F_SETFD" is directly included'),
-        (1151, 32, 'no header providing "SIGKILL" is directly included'),
+        (351, 13, 'no header providing "ssize_t" is directly included'),
+        (563, 14, 'no header providing "pollfd" is directly included'),
+        (566, 23, 'no header providing "POLLIN" is directly included'),
+        (569, 27, 'no header providing "poll" is directly included'),
+        (1073, 3, 'no header providing "pid_t" is directly included'),
+        (1101, 5, 'no header providing "fcntl" is directly included'),
+        (1101, 14, 'no header providing "F_SETFD" is directly included'),
+        (1168, 32, 'no header providing "SIGKILL" is directly included'),
     ),
     "bench/comparators/resp_bench.cpp": (
         (54, 1, "included header types.h is not used directly"),
-        (334, 13, 'no header providing "ssize_t" is directly included'),
-        (638, 14, 'no header providing "pollfd" is directly included'),
-        (641, 23, 'no header providing "POLLIN" is directly included'),
-        (644, 13, 'no header providing "poll" is directly included'),
-        (1431, 22, 'no header providing "PATH_MAX" is directly included'),
-        (1433, 9, 'no header providing "realpath" is directly included'),
-        (1454, 3, 'no header providing "pid_t" is directly included'),
-        (1461, 21, 'no header providing "fcntl" is directly included'),
-        (1461, 39, 'no header providing "F_GETFD" is directly included'),
-        (1464, 23, 'no header providing "F_SETFD" is directly included'),
-        (1465, 64, 'no header providing "FD_CLOEXEC" is directly included'),
-        (1576, 32, 'no header providing "SIGKILL" is directly included'),
+        (348, 13, 'no header providing "ssize_t" is directly included'),
+        (652, 14, 'no header providing "pollfd" is directly included'),
+        (655, 23, 'no header providing "POLLIN" is directly included'),
+        (658, 13, 'no header providing "poll" is directly included'),
+        (1449, 22, 'no header providing "PATH_MAX" is directly included'),
+        (1451, 9, 'no header providing "realpath" is directly included'),
+        (1472, 3, 'no header providing "pid_t" is directly included'),
+        (1479, 21, 'no header providing "fcntl" is directly included'),
+        (1479, 39, 'no header providing "F_GETFD" is directly included'),
+        (1482, 23, 'no header providing "F_SETFD" is directly included'),
+        (1483, 64, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1594, 32, 'no header providing "SIGKILL" is directly included'),
     ),
     "bench/large_compare/main.cpp": (
         (39, 1, "included header types.h is not used directly"),
@@ -942,53 +1223,53 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (45, 34, 'no header providing "UINT64_C" is directly included'),
     ),
     "bench/shm/shm_bench.cpp": (
-        (70, 1, "included header types.h is not used directly"),
-        (123, 3, 'no header providing "pid_t" is directly included'),
-        (992, 22, 'no header providing "PATH_MAX" is directly included'),
-        (994, 9, 'no header providing "realpath" is directly included'),
-        (1015, 21, 'no header providing "fcntl" is directly included'),
-        (1015, 39, 'no header providing "F_GETFD" is directly included'),
-        (1018, 23, 'no header providing "F_SETFD" is directly included'),
-        (1019, 64, 'no header providing "FD_CLOEXEC" is directly included'),
-        (1089, 10, 'no header providing "pollfd" is directly included'),
-        (1092, 19, 'no header providing "POLLIN" is directly included'),
-        (1096, 23, 'no header providing "poll" is directly included'),
-        (1111, 11, 'no header providing "ssize_t" is directly included'),
-        (1159, 32, 'no header providing "SIGKILL" is directly included'),
-        (2507, 44, 'no header providing "X_OK" is directly included'),
+        (72, 1, "included header types.h is not used directly"),
+        (125, 3, 'no header providing "pid_t" is directly included'),
+        (1002, 22, 'no header providing "PATH_MAX" is directly included'),
+        (1004, 9, 'no header providing "realpath" is directly included'),
+        (1025, 21, 'no header providing "fcntl" is directly included'),
+        (1025, 39, 'no header providing "F_GETFD" is directly included'),
+        (1028, 23, 'no header providing "F_SETFD" is directly included'),
+        (1029, 64, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1099, 10, 'no header providing "pollfd" is directly included'),
+        (1102, 19, 'no header providing "POLLIN" is directly included'),
+        (1106, 23, 'no header providing "poll" is directly included'),
+        (1121, 11, 'no header providing "ssize_t" is directly included'),
+        (1169, 32, 'no header providing "SIGKILL" is directly included'),
+        (2517, 44, 'no header providing "X_OK" is directly included'),
     ),
     "bindings/c/src/mpmc_shm.c": (
         (86, 1, "included header file.h is not used directly"),
         (90, 1, "included header types.h is not used directly"),
-        (130, 1, 'no header providing "static_assert" is directly included'),
-        (314, 3, 'no header providing "dev_t" is directly included'),
-        (316, 3, 'no header providing "ino_t" is directly included'),
-        (362, 7, 'no header providing "clock_gettime" is directly included'),
-        (362, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
-        (377, 9, 'no header providing "nanosleep" is directly included'),
-        (425, 20, 'no header providing "open" is directly included'),
-        (425, 41, 'no header providing "O_RDONLY" is directly included'),
-        (425, 52, 'no header providing "O_CLOEXEC" is directly included'),
-        (425, 64, 'no header providing "O_NOFOLLOW" is directly included'),
-        (431, 5, 'no header providing "ssize_t" is directly included'),
-        (1020, 35, 'no header providing "off_t" is directly included'),
-        (1074, 68, 'no header providing "LOCK_NB" is directly included'),
-        (1076, 9, 'no header providing "flock" is directly included'),
-        (1121, 40, 'no header providing "LOCK_EX" is directly included'),
-        (1126, 40, 'no header providing "LOCK_SH" is directly included'),
-        (1136, 9, 'no header providing "openat" is directly included'),
-        (1136, 30, 'no header providing "O_RDWR" is directly included'),
-        (1136, 39, 'no header providing "O_CREAT" is directly included'),
-        (1153, 39, 'no header providing "AT_SYMLINK_NOFOLLOW" is directly included'),
-        (1238, 42, 'no header providing "O_DIRECTORY" is directly included'),
-        (1343, 27, 'no header providing "LOCK_UN" is directly included'),
-        (1551, 57, 'no header providing "S_IFMT" is directly included'),
-        (1587, 15, 'no header providing "fcntl" is directly included'),
-        (1587, 33, 'no header providing "F_GETFD" is directly included'),
-        (1591, 28, 'no header providing "F_SETFD" is directly included'),
-        (1592, 50, 'no header providing "FD_CLOEXEC" is directly included'),
-        (1635, 54, 'no header providing "O_EXCL" is directly included'),
-        (1769, 8, 'no header providing "pthread_once_t" is directly included'),
+        (131, 1, 'no header providing "static_assert" is directly included'),
+        (315, 3, 'no header providing "dev_t" is directly included'),
+        (317, 3, 'no header providing "ino_t" is directly included'),
+        (363, 7, 'no header providing "clock_gettime" is directly included'),
+        (363, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (378, 9, 'no header providing "nanosleep" is directly included'),
+        (429, 20, 'no header providing "open" is directly included'),
+        (429, 41, 'no header providing "O_RDONLY" is directly included'),
+        (429, 52, 'no header providing "O_CLOEXEC" is directly included'),
+        (429, 64, 'no header providing "O_NOFOLLOW" is directly included'),
+        (435, 5, 'no header providing "ssize_t" is directly included'),
+        (1024, 35, 'no header providing "off_t" is directly included'),
+        (1078, 68, 'no header providing "LOCK_NB" is directly included'),
+        (1080, 9, 'no header providing "flock" is directly included'),
+        (1125, 40, 'no header providing "LOCK_EX" is directly included'),
+        (1130, 40, 'no header providing "LOCK_SH" is directly included'),
+        (1140, 9, 'no header providing "openat" is directly included'),
+        (1140, 30, 'no header providing "O_RDWR" is directly included'),
+        (1140, 39, 'no header providing "O_CREAT" is directly included'),
+        (1157, 39, 'no header providing "AT_SYMLINK_NOFOLLOW" is directly included'),
+        (1242, 42, 'no header providing "O_DIRECTORY" is directly included'),
+        (1347, 27, 'no header providing "LOCK_UN" is directly included'),
+        (1555, 57, 'no header providing "S_IFMT" is directly included'),
+        (1591, 15, 'no header providing "fcntl" is directly included'),
+        (1591, 33, 'no header providing "F_GETFD" is directly included'),
+        (1595, 28, 'no header providing "F_SETFD" is directly included'),
+        (1596, 50, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1639, 54, 'no header providing "O_EXCL" is directly included'),
+        (1774, 8, 'no header providing "pthread_once_t" is directly included'),
     ),
     "bindings/c/tests/test_exhaustion_concurrent.c": (
         (80, 3, 'no header providing "pthread_t" is directly included'),
@@ -1045,13 +1326,13 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
     ),
     "bindings/cpp/tests/test_shm_fluent.cpp": (
         (39, 1, "included header types.h is not used directly"),
-        (259, 24, 'no header providing "UINT64_C" is directly included'),
-        (269, 23, 'no header providing "UINT32_C" is directly included'),
-        (1667, 27, 'no header providing "pid_t" is directly included'),
-        (2788, 42, 'no header providing "UINT16_C" is directly included'),
+        (263, 24, 'no header providing "UINT64_C" is directly included'),
+        (273, 23, 'no header providing "UINT32_C" is directly included'),
+        (1671, 27, 'no header providing "pid_t" is directly included'),
+        (2792, 42, 'no header providing "UINT16_C" is directly included'),
     ),
     "examples/c/01_job_queue.c": (
-        (49, 5, 'no header providing "abort" is directly included'),
+        (50, 5, 'no header providing "abort" is directly included'),
     ),
     "examples/c/02_worker_pool.c": (
         (64, 7, 'no header providing "strerror_r" is directly included'),
@@ -1078,8 +1359,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
     "examples/c/06_large_object.c": (
         (76, 7, 'no header providing "clock_gettime" is directly included'),
         (76, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
-        (739, 23, 'no header providing "CLOCK_REALTIME" is directly included'),
-        (769, 3, 'no header providing "pthread_t" is directly included'),
+        (740, 23, 'no header providing "CLOCK_REALTIME" is directly included'),
+        (770, 3, 'no header providing "pthread_t" is directly included'),
     ),
     "examples/cpp/03_ping_pong.cpp": (
         (44, 1, "included header types.h is not used directly"),
@@ -1629,7 +1910,7 @@ def run_family_selftest(tidy: str) -> None:
     with tempfile.TemporaryDirectory(prefix="mpmc-family-selftest-") as tmp:
         directory = Path(tmp)
         for probe in FAMILY_PROBES:
-            source = directory / f"{probe.family}-probe.cpp"
+            source = directory / f"{probe.family}-{probe.check}-probe.cpp"
             source.write_text(probe.source, encoding="utf-8")
             result = subprocess.run(  # noqa: S603 - fixed argv, no shell
                 [
@@ -1650,6 +1931,99 @@ def run_family_selftest(tidy: str) -> None:
                 msg = (
                     f"clang-tidy: {probe.family} self-test did not report the "
                     f"active {probe.check} check:\n{output}"
+                )
+                raise SystemExit(msg)
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+
+
+def run_cppcoreguidelines_selftest(tidy: str) -> None:
+    """Prove every enabled cppcoreguidelines check is active and complete."""
+    config_text = ROOT_CONFIG.read_text(encoding="utf-8")
+    docs_text = QUALITY_DOCS.read_text(encoding="utf-8")
+    enabled = set(
+        re.findall(
+            r'^\s*-\s*"(cppcoreguidelines-[^"]+)"\s*$',
+            config_text,
+            re.MULTILINE,
+        )
+    )
+    expected = set(CPPCOREGUIDELINES_CHECKS)
+    deferred = set(CPPCOREGUIDELINES_DEFERRED)
+    if re.search(r'^\s*-\s*"cppcoreguidelines-\*"\s*$', config_text, re.MULTILINE):
+        msg = "clang-tidy: cppcoreguidelines self-test rejects the family glob"
+        raise SystemExit(msg)
+    if enabled != expected:
+        missing = sorted(expected - enabled)
+        extra = sorted(enabled - expected)
+        msg = (
+            "clang-tidy: cppcoreguidelines self-test: enabled checks do not "
+            f"match the probe table; missing={missing}, extra={extra}"
+        )
+        raise SystemExit(msg)
+    overlap = sorted(enabled & deferred)
+    if overlap:
+        msg = (
+            "clang-tidy: cppcoreguidelines self-test: deferred checks are "
+            f"still enabled: {overlap}"
+        )
+        raise SystemExit(msg)
+    for check, reason in CPPCOREGUIDELINES_DEFERRED.items():
+        if reason not in docs_text:
+            msg = (
+                "clang-tidy: cppcoreguidelines self-test: deferred reason for "
+                f"{check} is missing from docs/operations/quality.md: {reason!r}"
+            )
+            raise SystemExit(msg)
+
+    listed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [
+            tidy,
+            "--list-checks",
+            "-checks=-*,cppcoreguidelines-*",
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    available = {
+        line.strip()
+        for line in (listed.stdout + listed.stderr).splitlines()
+        if line.strip().startswith("cppcoreguidelines-")
+    }
+    if available != expected | deferred:
+        missing = sorted((expected | deferred) - available)
+        extra = sorted(available - expected - deferred)
+        msg = (
+            "clang-tidy: cppcoreguidelines self-test: profile checks do not "
+            f"match the installed family; missing={missing}, extra={extra}"
+        )
+        raise SystemExit(msg)
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-cppcoreguidelines-selftest-") as tmp:
+        directory = Path(tmp)
+        for probe in CPPCOREGUIDELINES_PROBES:
+            source = directory / f"{probe.check}-probe.cpp"
+            source.write_text(probe.source, encoding="utf-8")
+            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                [
+                    tidy,
+                    f"--config-file={ROOT_CONFIG}",
+                    "--quiet",
+                    str(source),
+                    "--",
+                    f"-std={probe.std}",
+                ],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            output = result.stdout + result.stderr
+            if probe.check not in output or result.returncode == 0:
+                msg = (
+                    "clang-tidy: cppcoreguidelines self-test did not report "
+                    f"the active {probe.check} check:\n{output}"
                 )
                 raise SystemExit(msg)
             print(f"clang-tidy: self-test: {probe.check} is active for a probe")
@@ -1697,6 +2071,7 @@ def main() -> int:
     run_check_specific_selftest(args.tidy)
     print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")
     run_family_selftest(args.tidy)
+    run_cppcoreguidelines_selftest(args.tidy)
     run_include_cleaner_selftest(args.tidy)
     print("clang-tidy: self-test: include-cleaner annotations are strippable")
     run_include_cleaner_allowlist_selftest()

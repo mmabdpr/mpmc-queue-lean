@@ -53,13 +53,13 @@
 // NOLINTNEXTLINE(modernize-macro-to-enum): public C ABI/preprocessor constant
 #define MPMC_MAGIC UINT64_C(0x4d504d434c45414e) /* "MPMCLEAN" */
 /* Layout/ABI version, independent of the release version. */
-// NOLINTNEXTLINE(modernize-macro-to-enum): public C ABI/preprocessor constant
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): public C ABI/preprocessor constant
 #define MPMC_VERSION 1U
-// NOLINTNEXTLINE(modernize-macro-to-enum): public C ABI/preprocessor constant
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): public C ABI/preprocessor constant
 #define MPMC_ABI_TAG 1U
-// NOLINTNEXTLINE(modernize-macro-to-enum): public C ABI/preprocessor constant
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): public C ABI/preprocessor constant
 #define MPMC_HEADER_BYTES 384U
-// NOLINTNEXTLINE(modernize-macro-to-enum): public C ABI/preprocessor constant
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): public C ABI/preprocessor constant
 #define MPMC_SLOT_BYTES 128U
 
 /* Largest accepted capacity (2^24 slots, 2 GiB of slot storage). */
@@ -77,15 +77,21 @@ typedef enum mpmc_kernel_status {
 } mpmc_kernel_status;
 
 #if defined(__cplusplus)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_ALIGNAS(n) alignas(n)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_ALIGNOF(T) alignof(T)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_ALIGNED_ALLOC(alignment, size)                                    \
   std::aligned_alloc((alignment), (size))
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_MEMSET(ptr, value, size) std::memset((ptr), (value), (size))
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_FREE(ptr) std::free(ptr)
 #else
 #define MPMC_ALIGNAS(n) _Alignas(n)
 #define MPMC_ALIGNOF(T) _Alignof(T)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_ALIGNED_ALLOC(alignment, size) aligned_alloc((alignment), (size))
 #define MPMC_MEMSET(ptr, value, size) memset((ptr), (value), (size))
 #define MPMC_FREE(ptr) free(ptr)
@@ -114,7 +120,7 @@ static_assert(MPMC_ALIGNOF(mpmc_cell) == 16, "cell must be 16-byte aligned");
 // NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_slot {
   MPMC_ALIGNAS(MPMC_SLOT_BYTES) mpmc_cell value;
-  // NOLINTNEXTLINE(modernize-avoid-c-arrays): fixed 128-byte ABI slot layout
+  // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): fixed 128-byte ABI slot layout
   uint8_t pad[MPMC_SLOT_BYTES - sizeof(mpmc_cell)];
 } mpmc_slot;
 
@@ -142,15 +148,15 @@ struct mpmc_queue {
   uint64_t slot_bytes;   /* +40  */
   uint64_t header_bytes; /* +48  */
   uint64_t abi_tag;      /* +56  */
-  // NOLINTNEXTLINE(modernize-avoid-c-arrays): fixed ABI padding member
+  // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): fixed ABI padding member
   uint8_t pad0[64]; /* +64  */
 
   uint64_t write_index; /* +128 */
-  // NOLINTNEXTLINE(modernize-avoid-c-arrays): fixed ABI padding member
+  // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): fixed ABI padding member
   uint8_t pad1[120]; /* +136 */
 
   uint64_t read_index; /* +256 */
-  // NOLINTNEXTLINE(modernize-avoid-c-arrays): fixed ABI padding member
+  // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): fixed ABI padding member
   uint8_t pad2[120]; /* +264 */
 
   /*
@@ -171,13 +177,13 @@ static_assert(MPMC_HEADER_BYTES % MPMC_SLOT_BYTES == 0,
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline mpmc_slot *mpmc_slots(mpmc_queue *queue) {
-  // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
+  // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
   return (mpmc_slot *)((uint8_t *)queue + MPMC_HEADER_BYTES);
 }
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *queue) {
-  // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
+  // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
   return (const mpmc_slot *)((const uint8_t *)queue + MPMC_HEADER_BYTES);
 }
 
@@ -207,7 +213,7 @@ static inline size_t mpmc_queue_bytes(uint64_t capacity) {
   if (capacity > (SIZE_MAX - MPMC_HEADER_BYTES) / MPMC_SLOT_BYTES) {
     return 0;
   }
-  // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
+  // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
   return (size_t)MPMC_HEADER_BYTES + (size_t)capacity * MPMC_SLOT_BYTES;
 }
 
@@ -230,7 +236,7 @@ static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
   if (queue == NULL) {
     return 0;
   }
-  // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
+  // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
   if (((uintptr_t)queue & (MPMC_SLOT_BYTES - 1)) != 0) {
     return 0;
   }
@@ -250,7 +256,7 @@ static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
 
   MPMC_MEMSET(queue, 0, MPMC_HEADER_BYTES);
   queue->version = MPMC_VERSION;
-  // NOLINTNEXTLINE(google-readability-casting): C11 has no static_cast
+  // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
   queue->cell_bytes = (uint32_t)sizeof(mpmc_cell);
   queue->capacity = capacity;
   queue->mask = capacity - 1;
@@ -313,6 +319,7 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
     // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
   void *memory = MPMC_ALIGNED_ALLOC(128, bytes);
   // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
   if (memory == NULL) {
@@ -320,9 +327,10 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
     return NULL;
   }
 
-  // NOLINTNEXTLINE(modernize-use-auto, google-readability-casting): C11 has neither
+  // NOLINTNEXTLINE(modernize-use-auto, google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has neither
   mpmc_queue *queue = (mpmc_queue *)memory;
   if (mpmc_init_in_place(queue, capacity, limit) == 0) {
+    // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
     MPMC_FREE(memory);
     // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
@@ -337,6 +345,7 @@ static inline void mpmc_free(mpmc_queue *queue) {
     return;
   }
   queue->magic = 0;
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, cppcoreguidelines-owning-memory): C ABI deallocator; C11 has no RAII
   MPMC_FREE(queue);
 }
 

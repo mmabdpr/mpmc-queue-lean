@@ -115,7 +115,7 @@ typedef struct kernel_observation {
 static const char *oracle_push(struct oracle_state *state,
                                push_operation operation,
                                kernel_observation observed) {
-  mpmc_kernel_status expected;
+  mpmc_kernel_status expected = MPMC_KERNEL_OK;
   uint64_t expected_seq = 0;
   if (state->w >= operation.limit) {
     expected = MPMC_KERNEL_EXHAUSTED;
@@ -142,7 +142,7 @@ static const char *oracle_push(struct oracle_state *state,
  * as `oracle_push`. */
 static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
                               kernel_observation observed) {
-  mpmc_kernel_status expected;
+  mpmc_kernel_status expected = MPMC_KERNEL_OK;
   uint64_t expected_seq = 0;
   uint64_t expected_value = 0;
   if (state->r >= limit) {

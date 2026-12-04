@@ -18,9 +18,11 @@
  */
 
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): feature-test macro must be defined before system headers
 #define _DARWIN_C_SOURCE 1
 #endif
 #ifndef _POSIX_C_SOURCE
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): feature-test macro must be defined before system headers
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -48,6 +50,16 @@
 #include <sched.h>
 #include <sys/sysinfo.h>
 #endif
+
+/*
+ * The C++ Core Guidelines support library is not a benchmark dependency.
+ * clang-tidy's owning-memory check recognizes the standard `gsl::owner`
+ * marker, whose definition is a zero-overhead alias, so provide the marker
+ * locally for raw stdio handles that a function owns and closes.
+ */
+namespace gsl {
+template <typename T> using owner = T;
+} // namespace gsl
 
 namespace mpmc_bench {
 
@@ -143,14 +155,14 @@ inline auto bitmap_bytes_for(std::uint64_t bits, std::size_t *bytes) -> bool {
 /* Clock.  CLOCK_MONOTONIC is the only clock used for measurement.     */
 
 inline auto now_seconds() -> double {
-  struct timespec wait_time;
+  struct timespec wait_time {};
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
   return static_cast<double>(wait_time.tv_sec) +
          static_cast<double>(wait_time.tv_nsec) * 1e-9;
 }
 
 inline auto now_nanos() -> std::uint64_t {
-  struct timespec wait_time;
+  struct timespec wait_time {};
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
   return static_cast<std::uint64_t>(wait_time.tv_sec) * 1000000000ULL +
          static_cast<std::uint64_t>(wait_time.tv_nsec);
@@ -220,7 +232,7 @@ pattern_for(std::uint64_t len) -> const std::vector<std::uint8_t> & {
 
 inline void fill_header(std::uint8_t *destination,
                         const message_identity &identity) {
-  message_header header;
+  message_header header{};
   header.sequence = identity.sequence;
   header.producer = identity.producer;
   header.tag = kPayloadTag;
@@ -255,7 +267,7 @@ inline auto verify_message(const std::uint8_t *source, std::uint64_t len,
   if (len < sizeof(message_header)) {
     return false;
   }
-  message_header header;
+  message_header header{};
   std::memcpy(&header, source, sizeof(header));
   if (header.tag != kPayloadTag || header.producer != expected.producer ||
       header.sequence != expected.sequence) {

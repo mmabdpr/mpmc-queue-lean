@@ -37,6 +37,11 @@ using fill_fn = std::function<void(std::uint8_t *, std::uint64_t)>;
 
 class transport {
 public:
+  transport() = default;
+  transport(const transport &) = default;
+  auto operator=(const transport &) -> transport & = default;
+  transport(transport &&) = default;
+  auto operator=(transport &&) -> transport & = default;
   virtual ~transport() = default;
 
   [[nodiscard]] virtual auto name() const -> const char * = 0;

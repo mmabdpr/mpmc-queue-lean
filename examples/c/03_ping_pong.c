@@ -387,7 +387,7 @@ int main(void) {
   }
 
   int child_status = 0;
-  pid_t waited;
+  pid_t waited = -1;
   do {
     waited = waitpid(pid, &child_status, 0);
   } while (waited < 0 && errno == EINTR);

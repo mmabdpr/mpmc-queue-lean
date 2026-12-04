@@ -120,6 +120,7 @@ struct options {
 // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style diagnostic helper
 __attribute__((noreturn, format(printf, 1, 2))) void die(const char *format,
                                                          ...) {
+  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
   va_list args;
   va_start(args, format);
   (void)std::fprintf(stderr, "nats_bench: ");
@@ -230,13 +231,20 @@ auto ensure_dir(const std::string &path) -> bool {
  * instead of leaving a partial file that looks like evidence. */
 class artifact_writer {
 public:
-  explicit artifact_writer(FILE *file) : file_(file) {}
+  explicit artifact_writer(gsl::owner<FILE *> file) : file_(file) {}
   artifact_writer(const artifact_writer &) = delete;
   auto operator=(const artifact_writer &) -> artifact_writer & = delete;
-  ~artifact_writer() = default;
+  artifact_writer(artifact_writer &&) = delete;
+  auto operator=(artifact_writer &&) -> artifact_writer & = delete;
+  ~artifact_writer() {
+    if (file_ != nullptr) {
+      (void)std::fclose(file_);
+    }
+  }
 
   // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
   __attribute__((format(printf, 2, 3))) void write(const char *format, ...) {
+    // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
     va_list args;
     va_start(args, format);
     if (std::vfprintf(file_, format, args) < 0) {
@@ -258,7 +266,7 @@ public:
   }
 
 private:
-  FILE *file_;
+  gsl::owner<FILE *> file_;
   bool ok_ = true;
 };
 
@@ -282,6 +290,11 @@ public:
    * the frame parser over a socket pair without a NATS server. */
   explicit nats_client(int descriptor) : fd_(descriptor) {}
 
+  nats_client(const nats_client &) = delete;
+  auto operator=(const nats_client &) -> nats_client & = delete;
+  nats_client(nats_client &&) = delete;
+  auto operator=(nats_client &&) -> nats_client & = delete;
+
   ~nats_client() {
     if (fd_ >= 0) {
       ::close(fd_);
@@ -289,7 +302,7 @@ public:
   }
 
   auto connect(const std::string &host, int port, std::string *info) -> bool {
-    addrinfo hints;
+    addrinfo hints{};
     std::memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -547,7 +560,7 @@ private:
             remaining_ms, static_cast<u64>(std::numeric_limits<int>::max())));
       }
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
-      struct pollfd poller;
+      struct pollfd poller {};
       poller.fd = fd_;
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
       poller.events = POLLIN;
@@ -883,9 +896,11 @@ auto worker_producer(const options &opts) -> int {
               {static_cast<std::uint32_t>(opts.index), sent + i});
         }
       }
-      append_pub(&out, opts.subject,
-                 std::string(reinterpret_cast<char *>(payload.data()),
-                             static_cast<std::size_t>(opts.payload)));
+      append_pub(
+          &out, opts.subject,
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
+          std::string(reinterpret_cast<char *>(payload.data()),
+                      static_cast<std::size_t>(opts.payload)));
     }
     if (!client.send(out)) {
       return 5;
@@ -920,12 +935,14 @@ auto account_message(const options &opts, const std::string &payload,
     return false;
   }
   if (opts.payload != 0) {
-    mpmc_bench::message_header header;
+    mpmc_bench::message_header header{};
     bool succeeded = mpmc_bench::read_message_header(
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
         reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size(),
         &header);
     if (succeeded && opts.verify == "full") {
       succeeded = mpmc_bench::verify_message(
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
           reinterpret_cast<const std::uint8_t *>(payload.data()),
           payload.size(), {header.producer, header.sequence});
     }
@@ -950,7 +967,7 @@ auto account_message(const options &opts, const std::string &payload,
 auto write_consumer_bitmap(const options &opts,
                            const consumer_file_header &header,
                            const consumer_accounting &state) -> bool {
-  FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(opts.bitmap.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "nats_bench: cannot write bitmap %s: %s\n",
                        opts.bitmap.c_str(),
@@ -1033,7 +1050,7 @@ auto worker_consumer(const options &opts) -> int {
    * 200 ms socket timeout would inflate the run wall time. */
   const double end_time = last_message_time;
   if (!opts.bitmap.empty()) {
-    consumer_file_header header;
+    consumer_file_header header{};
     header.magic = kConsumerFileMagic;
     header.producers = opts.producers;
     header.per_producer = opts.per_producer;
@@ -1103,7 +1120,7 @@ auto spawn(const options &opts, bool producer, std::uint32_t index,
 auto read_byte_with_timeout(int descriptor, std::uint8_t *byte,
                             int timeout_ms) -> bool {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
-  struct pollfd poller;
+  struct pollfd poller {};
   poller.fd = descriptor;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
   poller.events = POLLIN;
@@ -1209,11 +1226,11 @@ auto read_consumer_file(const options &opts, std::uint32_t rep,
   std::array<char, 1024> path{};
   (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                       opts.work_dir.c_str(), rep, consumer_index);
-  FILE *file = std::fopen(path.data(), "rb");
+  gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
   if (file == nullptr) {
     return "missing consumer bitmap";
   }
-  consumer_file_header header;
+  consumer_file_header header{};
   if (std::fread(&header, sizeof(header), 1, file) != 1 ||
       std::ferror(file) != 0 || header.magic != kConsumerFileMagic) {
     (void)std::fclose(file);
@@ -1317,7 +1334,7 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
        ++consumer_index) {
-    consumer_file_header header;
+    consumer_file_header header{};
     const std::string error = read_consumer_file(opts, rep, consumer_index,
                                                  &combined, &totals, &header);
     if (!error.empty()) {
@@ -1369,7 +1386,7 @@ struct record_flags {
 auto write_bitmap_record(const std::string &dir, const char *name,
                          record_flags flags) -> bool {
   const std::string path = dir + "/" + name;
-  FILE *file = std::fopen(path.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(path.c_str(), "wb");
   if (file == nullptr) {
     return false;
   }
@@ -1844,7 +1861,7 @@ auto write_nats_json(const options &opts, const std::vector<run_result> &runs,
   if (opts.json.empty()) {
     return true;
   }
-  FILE *file = std::fopen(opts.json.c_str(), "wb");
+  gsl::owner<FILE *> file = std::fopen(opts.json.c_str(), "wb");
   if (file == nullptr) {
     (void)std::fprintf(stderr, "nats_bench: cannot write %s: %s\n",
                        opts.json.c_str(),
