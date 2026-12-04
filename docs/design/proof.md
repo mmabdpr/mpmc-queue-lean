@@ -576,10 +576,11 @@ and queue exhaustion are modeled as states, not progress guarantees.
   through `KernelSim`, `KernelTrace`, and `KernelBuild` (§8).
 - **C printer (`Mpmc/Codegen.lean`).** The printer is unverified. The generated C is checked in, `lake exe mpmc-codegen`
   regenerates it, and CI rejects drift with `git status --porcelain`; CI also rejects drift in the checked-in traces. The
-  digest is FNV-1a over the exact formatted body shipped in `kernel.inc`; the two entry-point `NOLINTNEXTLINE` lines are
-  outside the digested text. The code-generation change that removed the generated const-correctness and dead-store
-  suppressions changes the digest and therefore the shm ABI hash, while the fixed cell/slot/queue layout is unchanged and
-  remains pinned by `static_assert`s and `test_layout.c`.
+  digest is FNV-1a over the exact formatted body shipped in `kernel.inc`; the two entry-point
+  `NOLINTBEGIN`/`NOLINTEND` pairs are outside the digested text. The code-generation changes that renamed the generated
+  identifiers, split register declarations, and replaced the generated branch `else` with an explicit fall-through change
+  the digest and therefore the shm ABI hash, while the fixed cell/slot/queue layout, slot order, and memory orders are
+  unchanged and remain pinned by `static_assert`s and `test_layout.c`.
 - **C compiler and in-process atomics.** `mpmc_cell` is 16 bytes and 16-byte aligned (`static_assert`s); 16-byte atomicity
   and lock-freedom are trusted from the platform and checked at creation. `mpmc_create` checks CPUID CX16 on x86-64 and
   refuses to run unless the platform lock-free check passes; Clang uses `__atomic_is_lock_free` on an aligned probe.
