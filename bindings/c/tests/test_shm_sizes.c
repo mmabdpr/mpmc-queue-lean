@@ -171,27 +171,62 @@ static int parent_produce(mpmc_shm *channel, uint8_t *buffer,
   return 0;
 }
 
+static int open_size_case(const char *name, const size_case *test,
+                          mpmc_shm_config *cfg, mpmc_shm **parent,
+                          uint8_t **buffer) {
+  mpmc_shm_status err = MPMC_SHM_OK;
+  *parent = mpmc_shm_connect(name, cfg, &err);
+  CHECK(*parent != NULL);
+  if (*parent == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n",
+                  test->slot_size, mpmc_shm_strerror(err));
+    return 1;
+  }
+  *buffer = (uint8_t *)malloc((size_t)test->slot_size);
+  CHECK(*buffer != NULL);
+  if (*buffer == NULL) {
+    mpmc_shm_close(*parent);
+    (void)mpmc_shm_remove(name, NULL);
+    return 1;
+  }
+  return 0;
+}
+
+static void run_size_handshake(mpmc_shm *parent, uint8_t *buffer,
+                               const size_case *test, int *ready_pipe) {
+  close(ready_pipe[1]);
+  uint8_t ready = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
+  ssize_t got = read(ready_pipe[0], &ready, 1);
+  close(ready_pipe[0]);
+  CHECK(got == 1 && ready == 1);
+  if (got == 1 && ready == 1) {
+    CHECK(parent_produce(parent, buffer,
+                         (produce_spec){test->slot_size, test->count}) == 0);
+  }
+}
+
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
+static void finish_size_case(pid_t pid, mpmc_shm *parent, uint8_t *buffer,
+                             const char *name) {
+  int child_status = 0;
+  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+  free(buffer);
+  mpmc_shm_close(parent);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
 static void run_case(const size_case *test) {
   char name[96];
   mpmc_test_format(name, sizeof(name), "shm-sizes-%ld-%" PRIu64, (long)getpid(),
                    test->slot_size);
   mpmc_shm_config cfg =
       mpmc_test_config((mpmc_test_geometry){16, test->slot_size});
-  mpmc_shm_status err = MPMC_SHM_OK;
-
-  mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(parent != NULL);
-  if (parent == NULL) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-    (void)fprintf(stderr, "parent: connect %" PRIu64 " failed: %s\n",
-                  test->slot_size, mpmc_shm_strerror(err));
-    return;
-  }
-  uint8_t *buffer = (uint8_t *)malloc((size_t)test->slot_size);
-  CHECK(buffer != NULL);
-  if (buffer == NULL) {
-    mpmc_shm_close(parent);
-    (void)mpmc_shm_remove(name, NULL);
+  mpmc_shm *parent = NULL;
+  uint8_t *buffer = NULL;
+  if (open_size_case(name, test, &cfg, &parent, &buffer) != 0) {
     return;
   }
 
@@ -221,25 +256,8 @@ static void run_case(const size_case *test) {
     _exit(result);
   }
 
-  close(ready_pipe[1]);
-  uint8_t ready = 0;
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-  ssize_t got = read(ready_pipe[0], &ready, 1);
-  close(ready_pipe[0]);
-  CHECK(got == 1 && ready == 1);
-
-  if (got == 1 && ready == 1) {
-    CHECK(parent_produce(parent, buffer,
-                         (produce_spec){test->slot_size, test->count}) == 0);
-  }
-
-  int child_status = 0;
-  CHECK(waitpid(pid, &child_status, 0) == pid);
-  CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
-
-  free(buffer);
-  mpmc_shm_close(parent);
-  (void)mpmc_shm_remove(name, NULL);
+  run_size_handshake(parent, buffer, test, ready_pipe);
+  finish_size_case(pid, parent, buffer, name);
 }
 
 int main(void) {

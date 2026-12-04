@@ -16,53 +16,90 @@
 
 #include <stdio.h>
 
+static void fill_fifo(mpmc_queue *queue) {
+  for (uint64_t i = 0; i < 4; ++i) {
+    CHECK(mpmc_push(queue, 100 + i));
+  }
+}
+
+static void drain_fifo(mpmc_queue *queue) {
+  for (uint64_t i = 0; i < 4; ++i) {
+    uint64_t value = 0;
+    CHECK(mpmc_pop(queue, &value));
+    CHECK(value == 100 + i);
+  }
+}
+
+static void check_fifo_fill_drain(mpmc_queue *queue) {
+  CHECK(mpmc_size_approx_internal(queue) == 0);
+  fill_fifo(queue);
+  CHECK(!mpmc_push(queue, 999));
+  CHECK(mpmc_size_approx_internal(queue) == 4);
+  drain_fifo(queue);
+}
+
+static void check_fifo_empty_preserves(mpmc_queue *queue) {
+  uint64_t value = 77;
+  CHECK(!mpmc_pop(queue, &value));
+  CHECK(value == 77);
+  CHECK(mpmc_size_approx_internal(queue) == 0);
+}
+
+static void check_fifo_single_value(mpmc_queue *queue) {
+  CHECK(mpmc_push(queue, 7));
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 7);
+  CHECK(!mpmc_pop(queue, &value));
+}
+
+static void send_boundary_values(mpmc_queue *queue) {
+  CHECK(mpmc_push(queue, 0));
+  CHECK(mpmc_push(queue, UINT64_MAX));
+  CHECK(mpmc_push(queue, UINT64_C(1) << 63U));
+}
+
+static void check_boundary_values(mpmc_queue *queue) {
+  uint64_t value = 1;
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 0);
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == UINT64_MAX);
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == (UINT64_C(1) << 63U));
+}
+
+static void check_fifo_boundary_values(mpmc_queue *queue) {
+  send_boundary_values(queue);
+  check_boundary_values(queue);
+}
+
 static void test_basic_fifo(void) {
   mpmc_queue *queue = mpmc_create(4);
   CHECK(queue != NULL);
   if (queue == NULL) {
     return;
   }
-  CHECK(mpmc_size_approx_internal(queue) == 0);
 
-  for (uint64_t i = 0; i < 4; ++i) {
-    CHECK(mpmc_push(queue, 100 + i));
-  }
-  CHECK(!mpmc_push(queue, 999));
-  CHECK(mpmc_size_approx_internal(queue) == 4);
-
-  for (uint64_t i = 0; i < 4; ++i) {
-    uint64_t value = 0;
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 100 + i);
-  }
-  {
-    uint64_t value = 77;
-    CHECK(!mpmc_pop(queue, &value));
-    CHECK(value == 77);
-  }
-  CHECK(mpmc_size_approx_internal(queue) == 0);
-
-  CHECK(mpmc_push(queue, 7));
-  {
-    uint64_t value = 0;
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 7);
-    CHECK(!mpmc_pop(queue, &value));
-  }
-  CHECK(mpmc_push(queue, 0));
-  CHECK(mpmc_push(queue, UINT64_MAX));
-  CHECK(mpmc_push(queue, UINT64_C(1) << 63U));
-  {
-    uint64_t value = 1;
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 0);
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == UINT64_MAX);
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == (UINT64_C(1) << 63U));
-  }
-
+  check_fifo_fill_drain(queue);
+  check_fifo_empty_preserves(queue);
+  check_fifo_single_value(queue);
+  check_fifo_boundary_values(queue);
   mpmc_destroy(queue);
+}
+
+static void run_wraparound_round(mpmc_queue *queue, uint64_t round) {
+  for (uint64_t i = 0; i < 8; ++i) {
+    CHECK(mpmc_push(queue, round * 8 + i));
+  }
+  CHECK(!mpmc_push(queue, 0));
+  for (uint64_t i = 0; i < 8; ++i) {
+    uint64_t value = 0;
+    CHECK(mpmc_pop(queue, &value));
+    CHECK(value == round * 8 + i);
+  }
+  uint64_t value = 0;
+  CHECK(!mpmc_pop(queue, &value));
 }
 
 static void test_wraparound(void) {
@@ -72,21 +109,26 @@ static void test_wraparound(void) {
     return;
   }
   for (uint64_t round = 0; round < 1000; ++round) {
-    for (uint64_t i = 0; i < 8; ++i) {
-      CHECK(mpmc_push(queue, round * 8 + i));
-    }
-    CHECK(!mpmc_push(queue, 0));
-    for (uint64_t i = 0; i < 8; ++i) {
-      uint64_t value = 0;
-      CHECK(mpmc_pop(queue, &value));
-      CHECK(value == round * 8 + i);
-    }
-    {
-      uint64_t value = 0;
-      CHECK(!mpmc_pop(queue, &value));
-    }
+    run_wraparound_round(queue, round);
   }
   mpmc_destroy(queue);
+}
+
+static void check_exhaustion_fill(mpmc_queue *queue) {
+  for (uint64_t i = 0; i < 6; ++i) {
+    CHECK(mpmc_push(queue, i));
+  }
+  CHECK(!mpmc_push(queue, 6));
+}
+
+static void check_exhaustion_drain(mpmc_queue *queue) {
+  for (uint64_t i = 0; i < 6; ++i) {
+    uint64_t value = 0;
+    CHECK(mpmc_pop(queue, &value));
+    CHECK(value == i);
+  }
+  uint64_t value = 0;
+  CHECK(!mpmc_pop(queue, &value));
 }
 
 static void test_exhaustion(void) {
@@ -95,21 +137,18 @@ static void test_exhaustion(void) {
   if (queue == NULL) {
     return;
   }
-  for (uint64_t i = 0; i < 6; ++i) {
-    CHECK(mpmc_push(queue, i));
-  }
-  CHECK(!mpmc_push(queue, 6));
-
-  for (uint64_t i = 0; i < 6; ++i) {
-    uint64_t value = 0;
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == i);
-  }
-  {
-    uint64_t value = 0;
-    CHECK(!mpmc_pop(queue, &value));
-  }
+  check_exhaustion_fill(queue);
+  check_exhaustion_drain(queue);
   mpmc_destroy(queue);
+}
+
+static void check_min_capacity_drain(mpmc_queue *queue) {
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 1);
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 2);
+  CHECK(!mpmc_pop(queue, &value));
 }
 
 static void test_min_capacity(void) {
@@ -121,15 +160,13 @@ static void test_min_capacity(void) {
   CHECK(mpmc_push(queue, 1));
   CHECK(mpmc_push(queue, 2));
   CHECK(!mpmc_push(queue, 3));
-  {
-    uint64_t value = 0;
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 1);
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 2);
-    CHECK(!mpmc_pop(queue, &value));
-  }
+  check_min_capacity_drain(queue);
   mpmc_destroy(queue);
+}
+
+static void check_mixed_pop(mpmc_queue *queue, uint64_t expected) {
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value) && value == expected);
 }
 
 static void test_mixed_calls(void) {
@@ -138,17 +175,44 @@ static void test_mixed_calls(void) {
   if (queue == NULL) {
     return;
   }
-  uint64_t value = 0;
   CHECK(mpmc_push(queue, 1));
-  CHECK(mpmc_pop(queue, &value) && value == 1);
+  check_mixed_pop(queue, 1);
   CHECK(mpmc_push(queue, 2));
   CHECK(mpmc_push(queue, 3));
-  CHECK(mpmc_pop(queue, &value) && value == 2);
+  check_mixed_pop(queue, 2);
   CHECK(mpmc_push(queue, 4));
-  CHECK(mpmc_pop(queue, &value) && value == 3);
-  CHECK(mpmc_pop(queue, &value) && value == 4);
+  check_mixed_pop(queue, 3);
+  check_mixed_pop(queue, 4);
+  uint64_t value = 0;
   CHECK(!mpmc_pop(queue, &value));
   mpmc_destroy(queue);
+}
+
+static void check_help_stale_write(mpmc_queue *queue) {
+  CHECK(mpmc_push(queue, 10)); /* write_index = 1 */
+  __atomic_store_n(&queue->write_index, 0, __ATOMIC_RELAXED); /* stale hint */
+  CHECK(
+      mpmc_push(queue, 11)); /* the helper advances 0 -> 1, then pushes at 1 */
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 10); /* read_index = 1, cell 0 reset */
+}
+
+static void check_help_stale_read(mpmc_queue *queue) {
+  __atomic_store_n(&queue->read_index, 0, __ATOMIC_RELAXED); /* stale hint */
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value)); /* the helper advances 0 -> 1 */
+  CHECK(value == 11);
+}
+
+static void check_help_marker_ahead(mpmc_queue *queue) {
+  /* Move the write hint back by one full ring: slot 1 now carries position
+   * 5, which is ahead of hint 1.  This forces the marker-ahead help path. */
+  __atomic_store_n(&queue->write_index, 1, __ATOMIC_RELAXED);
+  CHECK(mpmc_push(queue, 12));
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 12);
 }
 
 static void test_helping(void) {
@@ -157,30 +221,9 @@ static void test_helping(void) {
   if (queue == NULL) {
     return;
   }
-  CHECK(mpmc_push(queue, 10)); /* write_index = 1 */
-  __atomic_store_n(&queue->write_index, 0, __ATOMIC_RELAXED); /* stale hint */
-  CHECK(
-      mpmc_push(queue, 11)); /* the helper advances 0 -> 1, then pushes at 1 */
-  {
-    uint64_t value = 0;
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 10); /* read_index = 1, cell 0 reset */
-  }
-  __atomic_store_n(&queue->read_index, 0, __ATOMIC_RELAXED); /* stale hint */
-  {
-    uint64_t value = 0;
-    CHECK(mpmc_pop(queue, &value)); /* the helper advances 0 -> 1 */
-    CHECK(value == 11);
-  }
-  /* Move the write hint back by one full ring: slot 1 now carries position
-   * 5, which is ahead of hint 1.  This forces the marker-ahead help path. */
-  __atomic_store_n(&queue->write_index, 1, __ATOMIC_RELAXED);
-  CHECK(mpmc_push(queue, 12));
-  {
-    uint64_t value = 0;
-    CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 12);
-  }
+  check_help_stale_write(queue);
+  check_help_stale_read(queue);
+  check_help_marker_ahead(queue);
   mpmc_destroy(queue);
 }
 
@@ -224,29 +267,41 @@ static void test_abi_validation(void) {
   mpmc_destroy(queue);
 }
 
-static void test_invalid(void) {
+static void check_invalid_create_sizes(void) {
   CHECK(mpmc_create(0) == NULL);
   CHECK(mpmc_create(1) == NULL);
   CHECK(mpmc_create(3) == NULL);
   CHECK(mpmc_create(6) == NULL);
   CHECK(mpmc_create(UINT64_C(1) << 25U) == NULL);
   CHECK(mpmc_create(UINT64_MAX) == NULL);
+}
+
+static void check_invalid_new_limits(void) {
   CHECK(mpmc_new(4, 0) == NULL);
   CHECK(mpmc_new(4, UINT64_C(1) << 63U) == NULL);
+}
+
+static void check_invalid_null_ops(void) {
   CHECK(!mpmc_push(NULL, 1));
-  {
-    uint64_t value = 123;
-    CHECK(!mpmc_pop(NULL, &value));
-    CHECK(value == 123);
+  uint64_t value = 123;
+  CHECK(!mpmc_pop(NULL, &value));
+  CHECK(value == 123);
+}
+
+static void check_invalid_pop_message(void) {
+  mpmc_queue *queue = mpmc_create(4);
+  CHECK(queue != NULL);
+  if (queue != NULL) {
+    CHECK(!mpmc_pop(queue, NULL));
+    mpmc_destroy(queue);
   }
-  {
-    mpmc_queue *queue = mpmc_create(4);
-    CHECK(queue != NULL);
-    if (queue != NULL) {
-      CHECK(!mpmc_pop(queue, NULL));
-      mpmc_destroy(queue);
-    }
-  }
+}
+
+static void test_invalid(void) {
+  check_invalid_create_sizes();
+  check_invalid_new_limits();
+  check_invalid_null_ops();
+  check_invalid_pop_message();
   mpmc_destroy(NULL);
 }
 

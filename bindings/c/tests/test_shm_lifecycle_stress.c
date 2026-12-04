@@ -159,11 +159,126 @@ static int child_attach(const char *name, const mpmc_shm_config *cfg,
   return 0;
 }
 
+struct iteration_paths {
+  char sidecar_dir[4096];
+  char lock_path[4200];
+  char live_path[4200];
+  char internal[40];
+};
+
+struct attach_pipes {
+  int start[2];
+  int attached[2];
+  int release[2];
+};
+
+static void prepare_paths(const char *name, mpmc_shm *creator,
+                          struct iteration_paths *paths) {
+  char lock_name[64];
+  char live_name[64];
+  CHECK(mpmc_shm_test_internal_name(name, paths->internal,
+                                    sizeof(paths->internal)) == MPMC_SHM_OK);
+  CHECK(mpmc_shm_test_sidecar_paths(
+            creator, paths->sidecar_dir, sizeof(paths->sidecar_dir), lock_name,
+            sizeof(lock_name), live_name, sizeof(live_name)) == MPMC_SHM_OK);
+  mpmc_test_format(paths->lock_path, sizeof(paths->lock_path), "%s/%s",
+                   paths->sidecar_dir, lock_name);
+  mpmc_test_format(paths->live_path, sizeof(paths->live_path), "%s/%s",
+                   paths->sidecar_dir, live_name);
+}
+
+static void spawn_attachers(
+    const char *name, const mpmc_shm_config *cfg, struct attach_pipes *pipes,
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
+    pid_t children[STRESS_CHILDREN], int *spawned) {
+  *spawned = 0;
+  for (int i = 0; i < STRESS_CHILDREN; ++i) {
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid < 0) {
+      break;
+    }
+    if (pid == 0) {
+      close(pipes->start[1]);
+      close(pipes->attached[0]);
+      close(pipes->release[1]);
+      int result = child_attach(name, cfg, pipes->start[0], pipes->attached[1],
+                                pipes->release[0]);
+      _exit(result);
+    }
+    children[(*spawned)++] = pid;
+  }
+  close(pipes->start[0]);
+  close(pipes->attached[1]);
+  close(pipes->release[0]);
+}
+
+struct signal_spec {
+  unsigned count;
+  char value;
+};
+
+static void write_signal(int descriptor, struct signal_spec spec) {
+  for (unsigned i = 0; i < spec.count; ++i) {
+    CHECK(write(descriptor, &spec.value, 1) == 1);
+  }
+}
+
+struct attached_reader {
+  int descriptor;
+  unsigned expected;
+};
+
+static int count_attached(struct attached_reader reader) {
+  int attached = 0;
+  for (unsigned i = 0; i < reader.expected; ++i) {
+    char byte = 0;
+    CHECK(read(reader.descriptor, &byte, 1) == 1);
+    if (byte == 'x') {
+      ++attached;
+    }
+  }
+  return attached;
+}
+
+static void remove_if_due(int iteration, const char *name,
+                          mpmc_shm_status *err) {
+  /* Every few rounds, retire the channel while the attachers still hold it.
+   * remove must mark, not unlink. */
+  if ((iteration % 3) == 0) {
+    mpmc_shm_status remove_status = mpmc_shm_remove(name, err);
+    CHECK(remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND);
+  }
+}
+
+static void wait_for_children(const pid_t *children, int spawned) {
+  for (int i = 0; i < spawned; ++i) {
+    int status = 0;
+    CHECK(waitpid(children[i], &status, 0) == children[i]);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
+}
+
+static void cleanup_round(const char *name,
+                          const struct iteration_paths *paths) {
+  /* Idempotent cleanup, then verify nothing about this round persists. */
+  (void)mpmc_shm_remove(name, NULL);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
+  int descriptor = shm_open(paths->internal, O_RDWR, 0);
+  CHECK(descriptor < 0);
+  if (descriptor >= 0) {
+    close(descriptor);
+    (void)shm_unlink(paths->internal);
+  }
+  (void)unlink(paths->live_path);
+  (void)unlink(paths->lock_path);
+  struct stat metadata;
+  CHECK(stat(paths->live_path, &metadata) != 0);
+  CHECK(stat(paths->lock_path, &metadata) != 0);
+}
+
 static void run_iteration(int iteration, const mpmc_shm_config *cfg,
-                          char *sidecar_dir, size_t sidecar_dir_cap,
-                          char *lock_path, size_t lock_cap, char *live_path,
-                          size_t live_cap, char *internal,
-                          size_t internal_cap) {
+                          struct iteration_paths *paths) {
   char name[96];
   mpmc_test_format(name, sizeof(name), "shm-stress-%ld-%d", (long)getpid(),
                    iteration);
@@ -173,101 +288,39 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
   if (creator == NULL) {
     return;
   }
-  char lock_name[64];
-  char live_name[64];
-  CHECK(mpmc_shm_test_internal_name(name, internal, internal_cap) ==
-        MPMC_SHM_OK);
-  CHECK(mpmc_shm_test_sidecar_paths(creator, sidecar_dir, sidecar_dir_cap,
-                                    lock_name, sizeof(lock_name), live_name,
-                                    sizeof(live_name)) == MPMC_SHM_OK);
-  mpmc_test_format(lock_path, lock_cap, "%s/%s", sidecar_dir, lock_name);
-  mpmc_test_format(live_path, live_cap, "%s/%s", sidecar_dir, live_name);
+  prepare_paths(name, creator, paths);
 
-  int start_pipe[2];
-  int attached_pipe[2];
-  int release_pipe[2];
-  CHECK(pipe(start_pipe) == 0);
-  CHECK(pipe(attached_pipe) == 0);
-  CHECK(pipe(release_pipe) == 0);
+  struct attach_pipes pipes;
+  CHECK(pipe(pipes.start) == 0);
+  CHECK(pipe(pipes.attached) == 0);
+  CHECK(pipe(pipes.release) == 0);
 
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t children[STRESS_CHILDREN];
   int spawned = 0;
-  for (int i = 0; i < STRESS_CHILDREN; ++i) {
-    pid_t pid = fork();
-    CHECK(pid >= 0);
-    if (pid < 0) {
-      break;
-    }
-    if (pid == 0) {
-      close(start_pipe[1]);
-      close(attached_pipe[0]);
-      close(release_pipe[1]);
-      int result = child_attach(name, cfg, start_pipe[0], attached_pipe[1],
-                                release_pipe[0]);
-      _exit(result);
-    }
-    children[spawned++] = pid;
-  }
-  close(start_pipe[0]);
-  close(attached_pipe[1]);
-  close(release_pipe[0]);
+  spawn_attachers(name, cfg, &pipes, children, &spawned);
   /* Each child opens its own .live handle; the creator stays alive until every
    * attacher reports success, so all of them attach to this generation. */
   char signal = 'x';
-  for (int i = 0; i < spawned; ++i) {
-    CHECK(write(start_pipe[1], &signal, 1) == 1);
-  }
-  close(start_pipe[1]);
+  write_signal(pipes.start[1], (struct signal_spec){(unsigned)spawned, signal});
+  close(pipes.start[1]);
 
-  int attached = 0;
-  for (int i = 0; i < spawned; ++i) {
-    char byte = 0;
-    CHECK(read(attached_pipe[0], &byte, 1) == 1);
-    if (byte == 'x') {
-      ++attached;
-    }
-  }
-  close(attached_pipe[0]);
+  int attached = count_attached(
+      (struct attached_reader){pipes.attached[0], (unsigned)spawned});
+  close(pipes.attached[0]);
   CHECK(spawned == STRESS_CHILDREN);
   CHECK(attached == spawned);
 
-  /* Every few rounds, retire the channel while the attachers still hold it.
-   * remove must mark, not unlink. */
-  if ((iteration % 3) == 0) {
-    mpmc_shm_status remove_status = mpmc_shm_remove(name, &err);
-    CHECK(remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND);
-  }
+  remove_if_due(iteration, name, &err);
 
   /* The creator's last close races with the attachers' SH locks. */
   mpmc_shm_close(creator);
-  creator = NULL;
 
-  for (int i = 0; i < spawned; ++i) {
-    CHECK(write(release_pipe[1], &signal, 1) == 1);
-  }
-  close(release_pipe[1]);
-
-  for (int i = 0; i < spawned; ++i) {
-    int status = 0;
-    CHECK(waitpid(children[i], &status, 0) == children[i]);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-  }
-
-  /* Idempotent cleanup, then verify nothing about this round persists. */
-  (void)mpmc_shm_remove(name, NULL);
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
-  int descriptor = shm_open(internal, O_RDWR, 0);
-  CHECK(descriptor < 0);
-  if (descriptor >= 0) {
-    close(descriptor);
-    (void)shm_unlink(internal);
-  }
-  (void)unlink(live_path);
-  (void)unlink(lock_path);
-  struct stat metadata;
-  CHECK(stat(live_path, &metadata) != 0);
-  CHECK(stat(lock_path, &metadata) != 0);
+  write_signal(pipes.release[1],
+               (struct signal_spec){(unsigned)spawned, signal});
+  close(pipes.release[1]);
+  wait_for_children(children, spawned);
+  cleanup_round(name, paths);
 }
 
 int main(void) {
@@ -278,14 +331,9 @@ int main(void) {
   int before = count_open_fds();
   CHECK(before >= 0);
 
-  char sidecar_dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
-  char internal[40];
+  struct iteration_paths paths;
   for (int i = 0; i < iterations; ++i) {
-    run_iteration(i, &cfg, sidecar_dir, sizeof(sidecar_dir), lock_path,
-                  sizeof(lock_path), live_path, sizeof(live_path), internal,
-                  sizeof(internal));
+    run_iteration(i, &cfg, &paths);
   }
 
   int after = count_open_fds();

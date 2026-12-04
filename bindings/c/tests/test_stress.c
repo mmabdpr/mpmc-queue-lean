@@ -65,44 +65,58 @@ static void *producer_main(void *opaque) {
   return NULL;
 }
 
+static void check_consumed_value(const consumer_arg *arg, uint64_t value) {
+  if (value >= arg->total) {
+    (void)fputs("consumer: value out of range\n", stderr);
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to abort
+    abort();
+  }
+  if (arg->payload[value] != (value ^ UINT64_C(0x9e3779b97f4a7c15))) {
+    (void)fputs("consumer: payload publication violation\n", stderr);
+    abort();
+  }
+}
+
+static void check_producer_order(consumer_arg *arg, uint64_t value) {
+  const uint64_t producer = value / arg->per_producer;
+  if (producer >= arg->producers ||
+      (arg->last[producer] != UINT64_MAX && value <= arg->last[producer])) {
+    (void)fputs("consumer: per-producer order violation\n", stderr);
+    abort();
+  }
+  arg->last[producer] = value;
+}
+
+static void check_single_fifo(consumer_arg *arg, uint64_t value) {
+  if (arg->producers == 1 && arg->consumers == 1) {
+    if (value != arg->expected) {
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+      (void)fprintf(stderr,
+                    "consumer: FIFO violation: got %" PRIu64
+                    ", expected %" PRIu64 "\n",
+                    value, arg->expected);
+      abort();
+    }
+    ++arg->expected;
+  }
+}
+
+static int consume_value(consumer_arg *arg, uint64_t value) {
+  check_consumed_value(arg, value);
+  check_producer_order(arg, value);
+  check_single_fifo(arg, value);
+  atomic_fetch_add_explicit(&arg->counts[value], 1, memory_order_relaxed);
+  const uint64_t done =
+      atomic_fetch_add_explicit(arg->consumed, 1, memory_order_acq_rel) + 1;
+  return done == arg->total;
+}
+
 static void *consumer_main(void *opaque) {
   consumer_arg *arg = (consumer_arg *)opaque;
   for (;;) {
     uint64_t value = 0;
     if (mpmc_pop(arg->q, &value)) {
-      if (value >= arg->total) {
-        (void)fputs("consumer: value out of range\n", stderr);
-        // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to abort
-        abort();
-      }
-      if (arg->payload[value] != (value ^ UINT64_C(0x9e3779b97f4a7c15))) {
-        (void)fputs("consumer: payload publication violation\n", stderr);
-        abort();
-      }
-      {
-        const uint64_t producer = value / arg->per_producer;
-        if (producer >= arg->producers || (arg->last[producer] != UINT64_MAX &&
-                                           value <= arg->last[producer])) {
-          (void)fputs("consumer: per-producer order violation\n", stderr);
-          abort();
-        }
-        arg->last[producer] = value;
-      }
-      if (arg->producers == 1 && arg->consumers == 1) {
-        if (value != arg->expected) {
-          // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-          (void)fprintf(stderr,
-                        "consumer: FIFO violation: got %" PRIu64
-                        ", expected %" PRIu64 "\n",
-                        value, arg->expected);
-          abort();
-        }
-        ++arg->expected;
-      }
-      atomic_fetch_add_explicit(&arg->counts[value], 1, memory_order_relaxed);
-      const uint64_t done =
-          atomic_fetch_add_explicit(arg->consumed, 1, memory_order_acq_rel) + 1;
-      if (done == arg->total) {
+      if (consume_value(arg, value)) {
         return NULL;
       }
     } else if (atomic_load_explicit(arg->consumed, memory_order_acquire) >=
@@ -121,33 +135,86 @@ static double now_seconds(void) {
   return (double)wait_time.tv_sec + (double)wait_time.tv_nsec * 1e-9;
 }
 
-int main(int argc, char **argv) {
-  const uint64_t producers = argc > 1 ? strtoull(argv[1], NULL, 10) : 2;
-  const uint64_t consumers = argc > 2 ? strtoull(argv[2], NULL, 10) : 2;
-  const uint64_t per_producer = argc > 3 ? strtoull(argv[3], NULL, 10) : 250000;
-  const uint64_t capacity = argc > 4 ? strtoull(argv[4], NULL, 10) : 1024;
+struct stress_config {
+  uint64_t producers;
+  uint64_t consumers;
+  uint64_t per_producer;
+  uint64_t capacity;
+};
 
-  if (producers == 0 || consumers == 0 || per_producer == 0) {
+static int validate_config(const struct stress_config *cfg, uint64_t *total) {
+  if (cfg->producers == 0 || cfg->consumers == 0 || cfg->per_producer == 0) {
     (void)fputs("stress: producers, consumers, and work must be positive\n",
                 stderr);
     return 1;
   }
-  if (producers > UINT64_MAX / per_producer) {
+  if (cfg->producers > UINT64_MAX / cfg->per_producer) {
     (void)fputs("stress: work size overflows\n", stderr);
     return 1;
   }
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
-  if (producers > SIZE_MAX / sizeof(pthread_t) ||
-      consumers > SIZE_MAX / sizeof(pthread_t) ||
-      producers > SIZE_MAX / sizeof(producer_arg) ||
-      consumers > SIZE_MAX / sizeof(consumer_arg) ||
-      (consumers != 0 && producers > SIZE_MAX / consumers / sizeof(uint64_t))) {
+  if (cfg->producers > SIZE_MAX / sizeof(pthread_t) ||
+      cfg->consumers > SIZE_MAX / sizeof(pthread_t) ||
+      cfg->producers > SIZE_MAX / sizeof(producer_arg) ||
+      cfg->consumers > SIZE_MAX / sizeof(consumer_arg) ||
+      (cfg->consumers != 0 &&
+       cfg->producers > SIZE_MAX / cfg->consumers / sizeof(uint64_t))) {
     (void)fputs("stress: thread count too large\n", stderr);
     return 1;
   }
-  const uint64_t total = producers * per_producer;
-  if (total > (UINT64_C(1) << 32U)) {
+  *total = cfg->producers * cfg->per_producer;
+  if (*total > (UINT64_C(1) << 32U)) {
     (void)fputs("stress: total too large\n", stderr);
+    return 1;
+  }
+  return 0;
+}
+
+static void join_workers(pthread_t *prod, uint64_t producers, pthread_t *cons,
+                         uint64_t consumers) {
+  for (uint64_t producer_index = 0; producer_index < producers;
+       ++producer_index) {
+    pthread_join(prod[producer_index], NULL);
+  }
+  for (uint64_t consumer_index = 0; consumer_index < consumers;
+       ++consumer_index) {
+    pthread_join(cons[consumer_index], NULL);
+  }
+}
+
+struct discrepancy {
+  uint64_t missing;
+  uint64_t duplicates;
+};
+
+static struct discrepancy count_discrepancies(const _Atomic uint32_t *counts,
+                                              uint64_t total) {
+  struct discrepancy result = {0, 0};
+  for (uint64_t i = 0; i < total; ++i) {
+    const uint32_t count =
+        atomic_load_explicit(&counts[i], memory_order_relaxed);
+    if (count == 0) {
+      ++result.missing;
+    } else if (count != 1) {
+      result.duplicates += count - 1;
+    }
+  }
+  return result;
+}
+
+int main(int argc, char **argv) {
+  const struct stress_config cfg = {
+      argc > 1 ? strtoull(argv[1], NULL, 10) : 2,
+      argc > 2 ? strtoull(argv[2], NULL, 10) : 2,
+      argc > 3 ? strtoull(argv[3], NULL, 10) : 250000,
+      argc > 4 ? strtoull(argv[4], NULL, 10) : 1024,
+  };
+  const uint64_t producers = cfg.producers;
+  const uint64_t consumers = cfg.consumers;
+  const uint64_t per_producer = cfg.per_producer;
+  const uint64_t capacity = cfg.capacity;
+  uint64_t total = 0;
+  if (validate_config(&cfg, &total) != 0) {
     return 1;
   }
 
@@ -242,27 +309,12 @@ int main(int argc, char **argv) {
   }
 
   const double start = now_seconds();
-  for (uint64_t producer_index = 0; producer_index < producers;
-       ++producer_index) {
-    pthread_join(prod[producer_index], NULL);
-  }
-  for (uint64_t consumer_index = 0; consumer_index < consumers;
-       ++consumer_index) {
-    pthread_join(cons[consumer_index], NULL);
-  }
+  join_workers(prod, producers, cons, consumers);
   const double elapsed = now_seconds() - start;
 
-  uint64_t duplicates = 0;
-  uint64_t missing = 0;
-  for (uint64_t i = 0; i < total; ++i) {
-    const uint32_t count =
-        atomic_load_explicit(&counts[i], memory_order_relaxed);
-    if (count == 0) {
-      ++missing;
-    } else if (count != 1) {
-      duplicates += count - 1;
-    }
-  }
+  const struct discrepancy difference = count_discrepancies(counts, total);
+  const uint64_t missing = difference.missing;
+  const uint64_t duplicates = difference.duplicates;
 
   const double rate = (double)total / elapsed / 1e6;
   printf("stress: %" PRIu64 "P/%" PRIu64 "C, %" PRIu64 " values, cap %" PRIu64

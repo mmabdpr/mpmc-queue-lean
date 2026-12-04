@@ -22,6 +22,28 @@
 
 #include <stdio.h>
 
+static void check_two_items(mpmc_queue *queue) {
+  CHECK(mpmc_push(queue, 11));
+  CHECK(mpmc_push(queue, 22));
+  CHECK(mpmc_size_approx_internal(queue) == 2);
+}
+
+static void check_drain_two(mpmc_queue *queue) {
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 11);
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 22);
+  CHECK(!mpmc_pop(queue, &value));
+}
+
+static void check_wrap_fill(mpmc_queue *queue) {
+  for (uint64_t i = 0; i < 4; ++i) {
+    CHECK(mpmc_push(queue, 100 + i));
+  }
+  CHECK(!mpmc_push(queue, 999));
+}
+
 int main(void) {
   mpmc_queue *queue = mpmc_create(4);
   CHECK(queue != NULL);
@@ -29,21 +51,9 @@ int main(void) {
     return 1;
   }
 
-  CHECK(mpmc_push(queue, 11));
-  CHECK(mpmc_push(queue, 22));
-  CHECK(mpmc_size_approx_internal(queue) == 2);
-
-  uint64_t value = 0;
-  CHECK(mpmc_pop(queue, &value));
-  CHECK(value == 11);
-  CHECK(mpmc_pop(queue, &value));
-  CHECK(value == 22);
-  CHECK(!mpmc_pop(queue, &value));
-
-  for (uint64_t i = 0; i < 4; ++i) {
-    CHECK(mpmc_push(queue, 100 + i));
-  }
-  CHECK(!mpmc_push(queue, 999));
+  check_two_items(queue);
+  check_drain_two(queue);
+  check_wrap_fill(queue);
 
   mpmc_destroy(queue);
   printf("header_only: %s\n", failures == 0 ? "ok" : "failed");

@@ -172,55 +172,66 @@ static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
 /* Prove the negative case: a status or sequence mismatch is reported and
  * does not advance the oracle.  This mode runs on every invocation, so the
  * existing Bazel trace targets exercise it without a new fixture file. */
-static void run_oracle_selftest(void) {
-  uint64_t values[2] = {0, 0};
-  struct oracle_state state = {0, 0, values};
-
+static void check_oracle_push_rejections(struct oracle_state *state,
+                                         const uint64_t *values) {
   /* capacity 2, limit 10: the model expects OK, so FULL must be rejected. */
-  CHECK(oracle_push(&state, (push_operation){2, 10, 7},
+  CHECK(oracle_push(state, (push_operation){2, 10, 7},
                     (kernel_observation){MPMC_KERNEL_FULL, 0, 0}) != NULL);
-  CHECK(state.w == 0);
-  CHECK(state.r == 0);
+  CHECK(state->w == 0);
+  CHECK(state->r == 0);
   CHECK(values[0] == 0);
+}
 
+static void check_oracle_push_ok(struct oracle_state *state,
+                                 const uint64_t *values) {
   /* A matching OK advances the oracle. */
-  CHECK(oracle_push(&state, (push_operation){2, 10, 7},
+  CHECK(oracle_push(state, (push_operation){2, 10, 7},
                     (kernel_observation){MPMC_KERNEL_OK, 0, 0}) == NULL);
-  CHECK(state.w == 1);
+  CHECK(state->w == 1);
   CHECK(values[0] == 7);
+}
 
+static void check_oracle_bad_sequence(struct oracle_state *state,
+                                      const uint64_t *values) {
   /* A wrong sequence must not write the value or advance W. */
-  CHECK(oracle_push(&state, (push_operation){2, 10, 9},
+  CHECK(oracle_push(state, (push_operation){2, 10, 9},
                     (kernel_observation){MPMC_KERNEL_OK, 0, 2}) != NULL);
-  CHECK(state.w == 1);
+  CHECK(state->w == 1);
   CHECK(values[1] == 0);
+}
 
+static void check_oracle_pop_rejections(struct oracle_state *state) {
   /* A pop status mismatch must not advance R. */
-  CHECK(oracle_pop(&state, 10, (kernel_observation){MPMC_KERNEL_EMPTY, 0, 0}) !=
+  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_EMPTY, 0, 0}) !=
         NULL);
-  CHECK(state.r == 0);
+  CHECK(state->r == 0);
 
   /* A wrong popped value must not advance R. */
-  CHECK(oracle_pop(&state, 10, (kernel_observation){MPMC_KERNEL_OK, 9, 0}) !=
+  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 9, 0}) !=
         NULL);
-  CHECK(state.r == 0);
+  CHECK(state->r == 0);
+}
 
+static void check_oracle_pop_ok(struct oracle_state *state) {
   /* A matching pop advances the oracle. */
-  CHECK(oracle_pop(&state, 10, (kernel_observation){MPMC_KERNEL_OK, 7, 0}) ==
+  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 7, 0}) ==
         NULL);
-  CHECK(state.r == 1);
+  CHECK(state->r == 1);
+}
 
+static void check_oracle_boundaries(struct oracle_state *state) {
   /* The full and exhausted boundaries are checked before any mutation. */
-  state.r = 0;
-  CHECK(oracle_push(&state, (push_operation){1, 10, 11},
+  state->r = 0;
+  CHECK(oracle_push(state, (push_operation){1, 10, 11},
                     (kernel_observation){MPMC_KERNEL_OK, 0, 1}) != NULL);
-  CHECK(state.w == 1);
-  state.w = 10;
-  CHECK(oracle_push(&state, (push_operation){1, 10, 12},
+  CHECK(state->w == 1);
+  state->w = 10;
+  CHECK(oracle_push(state, (push_operation){1, 10, 12},
                     (kernel_observation){MPMC_KERNEL_OK, 0, 10}) != NULL);
-  CHECK(state.w == 10);
+  CHECK(state->w == 10);
+}
 
-  /* Complete-decimal operand grammar. */
+static void check_invalid_parse(void) {
   uint64_t parsed = 0;
   CHECK(!parse_push_value("", &parsed));
   CHECK(!parse_push_value("+1", &parsed));
@@ -228,9 +239,28 @@ static void run_oracle_selftest(void) {
   CHECK(!parse_push_value(" 1", &parsed));
   CHECK(!parse_push_value("12x", &parsed));
   CHECK(!parse_push_value("18446744073709551616", &parsed));
+}
+
+static void check_valid_parse(void) {
+  uint64_t parsed = 0;
   CHECK(parse_push_value("0", &parsed) && parsed == 0);
   CHECK(parse_push_value("18446744073709551615", &parsed) &&
         parsed == UINT64_MAX);
+}
+
+static void run_oracle_selftest(void) {
+  uint64_t values[2] = {0, 0};
+  struct oracle_state state = {0, 0, values};
+
+  check_oracle_push_rejections(&state, values);
+  check_oracle_push_ok(&state, values);
+  check_oracle_bad_sequence(&state, values);
+  check_oracle_pop_rejections(&state);
+  check_oracle_pop_ok(&state);
+  check_oracle_boundaries(&state);
+  /* Complete-decimal operand grammar. */
+  check_invalid_parse();
+  check_valid_parse();
 }
 
 /* Replay the operations after the two header lines.  Returns nonzero after
