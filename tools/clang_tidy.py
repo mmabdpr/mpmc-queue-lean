@@ -111,6 +111,19 @@ FAMILY_PROBES = (
         "google-runtime-int",
         "long long google_probe(long long value) { return value; }\n",
     ),
+    FamilyProbe(
+        "readability",
+        "readability-function-cognitive-complexity",
+        "auto readability_probe(int value) -> int {\n"
+        "  int total = 0;\n"
+        "  for (int i = 0; i < value; ++i) {\n"
+        + "".join(
+            f"    if (i == {step}) {{ total += {step}; }}\n" for step in range(1, 14)
+        )
+        + "  }\n"
+        "  return total;\n"
+        "}\n",
+    ),
 )
 # Every header installed by tools/install.sh.  These are the headers a
 # downstream consumer can include directly, so each one must be covered by an
