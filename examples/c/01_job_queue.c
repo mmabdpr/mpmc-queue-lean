@@ -36,7 +36,8 @@
 #define CAPACITY UINT64_C(1024)
 enum { EXTRA_ROUNDS = 4U };
 
-static int fail(mpmc_queue *queue, const char *format, ...) {
+__attribute__((format(printf, 2, 3))) static int fail(mpmc_queue *queue,
+                                                      const char *format, ...) {
   va_list args;
   va_start(args, format);
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes a fixed prefix to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS

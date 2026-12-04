@@ -1051,7 +1051,7 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (2788, 42, 'no header providing "UINT16_C" is directly included'),
     ),
     "examples/c/01_job_queue.c": (
-        (48, 5, 'no header providing "abort" is directly included'),
+        (49, 5, 'no header providing "abort" is directly included'),
     ),
     "examples/c/02_worker_pool.c": (
         (64, 7, 'no header providing "strerror_r" is directly included'),
