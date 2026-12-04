@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -64,20 +65,26 @@ enum control_word : std::uint8_t {
 };
 
 inline constexpr std::size_t kErrorTextWords = 8;
-inline constexpr std::size_t kErrorTextBytes = kErrorTextWords * 8;
+inline constexpr std::size_t kErrorTextBytes =
+    kErrorTextWords * sizeof(std::uint64_t);
+inline constexpr std::uint64_t kControlWordBits =
+    sizeof(std::uint64_t) * CHAR_BIT;
+inline constexpr std::uint64_t kControlMaxChunkCount = UINT64_C(1) << 24U;
+inline constexpr std::uint64_t kControlMaxWindow = 64;
+inline constexpr std::size_t kControlUniqueNameBytes = 64;
 
 inline auto control_bitmap_words(std::uint64_t chunk_count) -> std::uint64_t {
-  return (chunk_count + 63) / 64;
+  return (chunk_count + kControlWordBits - 1) / kControlWordBits;
 }
 
 inline auto control_size_words(std::uint64_t chunk_count, std::uint64_t window,
                                std::uint64_t &words) -> bool {
-  if (chunk_count == 0 || chunk_count > (UINT64_C(1) << 24U)) {
+  if (chunk_count == 0 || chunk_count > kControlMaxChunkCount) {
     return false;
   }
   /* Timestamps use a W-entry ring. The credit window bounds outstanding
    * chunks, so an entry cannot be overwritten while its chunk is in flight. */
-  if (window == 0 || window > 64 || window > chunk_count) {
+  if (window == 0 || window > kControlMaxWindow || window > chunk_count) {
     return false;
   }
   const std::uint64_t bitmap = control_bitmap_words(chunk_count);
@@ -101,7 +108,7 @@ inline void control_store(std::uint64_t *pointer, std::uint64_t value,
 }
 
 inline auto control_unique_name(std::uint64_t sequence) -> std::string {
-  std::array<char, 64> buffer{};
+  std::array<char, kControlUniqueNameBytes> buffer{};
   (void)std::snprintf(buffer.data(), buffer.size(), "/lcc-%lx-%x",
                       static_cast<unsigned long>(::getpid()),
                       static_cast<unsigned>(sequence));
@@ -133,7 +140,8 @@ public:
       error = "invalid control geometry";
       return false;
     }
-    const std::size_t bytes = static_cast<std::size_t>(words) * 8;
+    const std::size_t bytes =
+        static_cast<std::size_t>(words) * sizeof(std::uint64_t);
     const int descriptor =
         ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (descriptor < 0) {
@@ -197,7 +205,8 @@ public:
       error = "invalid control geometry";
       return false;
     }
-    const std::size_t bytes = static_cast<std::size_t>(words) * 8;
+    const std::size_t bytes =
+        static_cast<std::size_t>(words) * sizeof(std::uint64_t);
     const int descriptor = ::shm_open(name.c_str(), O_RDWR, 0);
     if (descriptor < 0) {
       error =
@@ -209,7 +218,8 @@ public:
     /* POSIX shm may round the backing size up to a page. The header check
      * below validates the logical extent, and the mapping uses `bytes`. */
     if (::fstat(descriptor, &info) != 0 ||
-        static_cast<std::uint64_t>(info.st_size) < words * 8) {
+        static_cast<std::uint64_t>(info.st_size) <
+            words * sizeof(std::uint64_t)) {
       error = "control region is too small";
       succeeded = false;
     }
@@ -248,7 +258,8 @@ public:
 
   void close(bool unlink) {
     if (base_ != nullptr) {
-      ::munmap(base_, static_cast<std::size_t>(size_words_) * 8);
+      ::munmap(base_,
+               static_cast<std::size_t>(size_words_) * sizeof(std::uint64_t));
       base_ = nullptr;
     }
     if (owner_ && unlink && !name_.empty()) {

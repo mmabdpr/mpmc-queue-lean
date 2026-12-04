@@ -72,11 +72,15 @@ static void *run_worker(void *arg) {
   return NULL;
 }
 
+static const double kNanosecondsPerSecond = 1e9;
+static const double kMicrosecondsPerSecond = 1e6;
+
 static double now_seconds(void) {
   struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
-  return (double)wait_time.tv_sec + (double)wait_time.tv_nsec / 1e9;
+  return (double)wait_time.tv_sec +
+         (double)wait_time.tv_nsec / kNanosecondsPerSecond;
 }
 
 int main(int argc, char **argv) {
@@ -181,7 +185,8 @@ int main(int argc, char **argv) {
   printf("%" PRIu64 "P/%" PRIu64 "C cap %" PRIu64 ": %" PRIu64
          " values in %.3f s, %.1f M transfers/s, %.2f ns/transfer\n",
          producers, consumers, capacity, total, seconds,
-         (double)total / seconds / 1e6, seconds * 1e9 / (double)total);
+         (double)total / seconds / kMicrosecondsPerSecond,
+         seconds * kNanosecondsPerSecond / (double)total);
 
   free((void *)threads);
   free(args);

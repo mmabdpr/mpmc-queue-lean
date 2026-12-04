@@ -51,7 +51,16 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { ROUNDS = 100U };
+enum {
+  ROUNDS = 100U,
+  TEXT_BYTES = 48,
+  NAME_BYTES = 96,
+  SLOTS = 8,
+  POLL_LIMIT = 10000U,
+  PATH_BYTES = 128,
+  MS_PER_SECOND = 1000,
+  NS_PER_MS = 1000000L,
+};
 #define SLOT_SIZE UINT64_C(64)
 #define WAIT_MS UINT64_C(3000)
 
@@ -86,7 +95,7 @@ typedef struct wire_message {
   uint32_t kind;
   uint32_t round;
   uint64_t sequence;
-  uint8_t text[48];
+  uint8_t text[TEXT_BYTES];
 } wire_message;
 
 _Static_assert(sizeof(wire_message) == SLOT_SIZE,
@@ -104,8 +113,8 @@ static uint64_t now_ms(void) {
 
 static void sleep_ms(long milliseconds) {
   struct timespec delay;
-  delay.tv_sec = milliseconds / 1000;
-  delay.tv_nsec = (milliseconds % 1000) * 1000000L;
+  delay.tv_sec = milliseconds / MS_PER_SECOND;
+  delay.tv_nsec = (milliseconds % MS_PER_SECOND) * NS_PER_MS;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to nanosleep
   (void)nanosleep(&delay, NULL);
 }
@@ -118,7 +127,7 @@ static int make_names(char *request, size_t request_capacity, char *reply,
   }
   const uint64_t nonce = (uint64_t)wait_time.tv_sec * UINT64_C(1000000000) +
                          (uint64_t)wait_time.tv_nsec;
-  char base[96];
+  char base[NAME_BYTES];
   int written = snprintf(base, sizeof(base), "mpmc-pingpong-%ld-%016" PRIx64,
                          (long)getpid(), nonce);
   if (written < 0 || (size_t)written >= sizeof(base)) {
@@ -142,7 +151,7 @@ static mpmc_shm_config make_config(void) {
   mpmc_shm_config config;
   memset(&config, 0, sizeof(config));
   config.size = (uint32_t)sizeof(config);
-  config.slots = 8;
+  config.slots = SLOTS;
   config.slot_size = SLOT_SIZE;
   config.peers = MPMC_SHM_PEERS_SAME_UID;
   return config;
@@ -158,7 +167,7 @@ static void fill_text(uint8_t *text, size_t capacity, const char *word,
 }
 
 static int check_text(const wire_message *message, const char *word) {
-  uint8_t expected[48];
+  uint8_t expected[TEXT_BYTES];
   memset(expected, 0, sizeof(expected));
   int written = snprintf((char *)expected, sizeof(expected), "%s %u", word,
                          message->round);
@@ -170,7 +179,7 @@ static int check_text(const wire_message *message, const char *word) {
 
 static int send_message(mpmc_shm *channel, const wire_message *message,
                         const char *role) {
-  for (unsigned attempt = 0; attempt < 10000U; ++attempt) {
+  for (unsigned attempt = 0; attempt < POLL_LIMIT; ++attempt) {
     mpmc_shm_status status =
         mpmc_shm_send(channel, message, (uint64_t)sizeof(*message));
     if (status == MPMC_SHM_OK) {
@@ -235,7 +244,7 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
                     mpmc_shm_strerror(status));
       return -1;
     }
-    if (now_ms() >= deadline || ++attempts > 10000U) {
+    if (now_ms() >= deadline || ++attempts > POLL_LIMIT) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "%s: timed out waiting for %s round %u\n", role,
                     kind == KIND_PING ? "ping" : "pong", round);
@@ -298,8 +307,8 @@ static int child_run(const char *request_name, const char *reply_name,
 }
 
 int main(void) {
-  char request_name[128];
-  char reply_name[128];
+  char request_name[PATH_BYTES];
+  char reply_name[PATH_BYTES];
   if (make_names(request_name, sizeof(request_name), reply_name,
                  sizeof(reply_name)) != 0) {
     (void)fputs("03_ping_pong: could not build unique channel names\n", stderr);
@@ -331,7 +340,7 @@ int main(void) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   pid_t pid = fork();
   if (pid < 0) {
-    char error_buffer[128];
+    char error_buffer[PATH_BYTES];
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "03_ping_pong: fork failed: %s\n",
                   error_text(errno, error_buffer, sizeof(error_buffer)));
@@ -392,7 +401,7 @@ int main(void) {
     waited = waitpid(pid, &child_status, 0);
   } while (waited < 0 && errno == EINTR);
   if (waited != pid) {
-    char error_buffer[128];
+    char error_buffer[PATH_BYTES];
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "03_ping_pong: waitpid failed: %s\n",
                   error_text(errno, error_buffer, sizeof(error_buffer)));

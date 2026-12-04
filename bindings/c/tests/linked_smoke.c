@@ -10,17 +10,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum { SENTINEL = 7 };
+
 int main(void) {
   mpmc_queue *queue = mpmc_create(4);
   if (queue == NULL) {
     return 1;
   }
-  if (!mpmc_push(queue, 7)) {
+  if (!mpmc_push(queue, SENTINEL)) {
     mpmc_destroy(queue);
     return 2;
   }
   uint64_t value = 0;
-  if (!mpmc_pop(queue, &value) || value != 7) {
+  if (!mpmc_pop(queue, &value) || value != SENTINEL) {
     mpmc_destroy(queue);
     return 3;
   }

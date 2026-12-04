@@ -64,6 +64,11 @@ namespace {
 using u64 = std::uint64_t;
 using clock_type = std::chrono::steady_clock;
 
+constexpr int kDecimalBase = 10;
+constexpr std::size_t kDefaultSlots = 4096;
+constexpr double kMicrosecondsPerSecond = 1e6;
+constexpr u64 kDefaultPerProducer = 2000000;
+
 inline void spin_pause() {
 #if defined(__aarch64__)
   asm volatile("yield" ::: "memory");
@@ -74,7 +79,7 @@ inline void spin_pause() {
 
 auto parse_int(const char *text) -> int {
   char *end = nullptr;
-  const std::int64_t value = std::strtol(text, &end, 10);
+  const std::int64_t value = std::strtol(text, &end, kDecimalBase);
   if (end == text || *end != '\0' || value < INT_MIN || value > INT_MAX) {
     (void)std::fprintf(stderr, "invalid integer argument: %s\n", text);
     std::_Exit(1);
@@ -94,10 +99,10 @@ auto parse_u64(const char *text, u64 *out) -> bool {
       return false;
     }
     const u64 digit = static_cast<u64>(*cursor - '0');
-    if (value > (std::numeric_limits<u64>::max() - digit) / 10) {
+    if (value > (std::numeric_limits<u64>::max() - digit) / kDecimalBase) {
       return false;
     }
-    value = value * 10 + digit;
+    value = value * kDecimalBase + digit;
   }
   *out = value;
   return true;
@@ -116,7 +121,7 @@ struct reference {
     return q->try_push(value);
   }
   [[nodiscard]] auto pop(u64 &value) const -> bool { return q->try_pop(value); }
-  using Q = mpmc::mpmc_queue<u64, 4096, std::uint32_t>;
+  using Q = mpmc::mpmc_queue<u64, kDefaultSlots, std::uint32_t>;
   std::unique_ptr<Q> q;
 };
 
@@ -163,7 +168,7 @@ inline void validate_topology(int producers, int consumers, u64 per_producer) {
 template <class Q>
 auto run_once(int producers, int consumers, u64 per_producer) -> double {
   validate_topology(producers, consumers, per_producer);
-  Q queue(4096);
+  Q queue(kDefaultSlots);
   const u64 total = per_producer * static_cast<u64>(producers);
   const u64 per_consumer = total / static_cast<u64>(consumers);
   const u64 remainder = total % static_cast<u64>(consumers);
@@ -196,7 +201,7 @@ auto run_once(int producers, int consumers, u64 per_producer) -> double {
   }
   const auto end = clock_type::now();
   const double seconds = std::chrono::duration<double>(end - begin).count();
-  return static_cast<double>(total) / seconds / 1e6;
+  return static_cast<double>(total) / seconds / kMicrosecondsPerSecond;
 }
 
 struct comparison_setup {
@@ -257,7 +262,7 @@ void compare_pair(const comparison_setup &setup, comparison_rates &rates) {
 
 auto main(int argc, char **argv) -> int try {
   const int rounds = argc > 1 ? parse_int(argv[1]) : 5;
-  u64 per = 2000000;
+  u64 per = kDefaultPerProducer;
   if (argc > 2 && !parse_u64(argv[2], &per)) {
     (void)std::fprintf(stderr, "invalid per-producer work value: %s\n",
                        argv[2]);

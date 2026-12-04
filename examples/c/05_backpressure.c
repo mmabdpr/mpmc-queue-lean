@@ -43,7 +43,17 @@
 
 #define SLOTS UINT64_C(8)
 #define SLOT_SIZE UINT64_C(16)
-enum { RETRY_MS = 25U };
+enum {
+  RETRY_MS = 25U,
+  MS_PER_SECOND = 1000,
+  NS_PER_MS = 1000000L,
+  REJECTED_SEQUENCE = 99,
+  BASE_SEQUENCE = 100,
+  FIRST_DRAINED_SEQUENCE = 101,
+  LAST_SEQUENCE = 108,
+  LATE_SEQUENCE = 109,
+  NAME_BYTES = 128,
+};
 
 typedef struct payload {
   uint64_t sequence;
@@ -69,8 +79,8 @@ static uint64_t now_ms(void) {
 
 static void sleep_ms(long milliseconds) {
   struct timespec delay;
-  delay.tv_sec = milliseconds / 1000;
-  delay.tv_nsec = (milliseconds % 1000) * 1000000L;
+  delay.tv_sec = milliseconds / MS_PER_SECOND;
+  delay.tv_nsec = (milliseconds % MS_PER_SECOND) * NS_PER_MS;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to nanosleep
   (void)nanosleep(&delay, NULL);
 }
@@ -192,8 +202,8 @@ static int check_full_send(mpmc_shm *channel) {
     }
   }
   payload rejected;
-  rejected.sequence = 99;
-  rejected.stamp = 99;
+  rejected.sequence = REJECTED_SEQUENCE;
+  rejected.stamp = REJECTED_SEQUENCE;
   const mpmc_shm_status status =
       mpmc_shm_send(channel, &rejected, (uint64_t)sizeof(rejected));
   if (status != MPMC_SHM_NO_BUFFER) {
@@ -250,7 +260,7 @@ static int check_drain_refill(mpmc_shm *channel) {
 static int check_retry_timeout(mpmc_shm *channel) {
   /* Retry loop: without a consumer, waiting cannot make room. */
   for (uint64_t i = 0; i < SLOTS; ++i) {
-    if (send_value(channel, 100 + i) != 0) {
+    if (send_value(channel, BASE_SEQUENCE + i) != 0) {
       return -1;
     }
   }
@@ -271,13 +281,14 @@ static int check_retry_timeout(mpmc_shm *channel) {
 }
 
 static int check_drain_capacity(mpmc_shm *channel) {
-  if (receive_value(channel, 100) != 0) {
+  if (receive_value(channel, BASE_SEQUENCE) != 0) {
     return -1;
   }
-  if (send_value(channel, 108) != 0) {
+  if (send_value(channel, LAST_SEQUENCE) != 0) {
     return -1;
   }
-  for (uint64_t expected = 101; expected <= 108; ++expected) {
+  for (uint64_t expected = FIRST_DRAINED_SEQUENCE; expected <= LAST_SEQUENCE;
+       ++expected) {
     if (receive_value(channel, expected) != 0) {
       return -1;
     }
@@ -296,8 +307,8 @@ static int check_remove_live(mpmc_shm *channel, const char *name,
     return -1;
   }
   payload late;
-  late.sequence = 109;
-  late.stamp = 109;
+  late.sequence = LATE_SEQUENCE;
+  late.stamp = LATE_SEQUENCE;
   const mpmc_shm_status status =
       mpmc_shm_send(channel, &late, (uint64_t)sizeof(late));
   if (status != MPMC_SHM_REMOVED) {
@@ -358,7 +369,7 @@ static int run_scenarios(mpmc_shm *channel, const char *name,
 }
 
 int main(void) {
-  char name[128];
+  char name[NAME_BYTES];
   if (make_name(name, sizeof(name)) != 0) {
     (void)fputs("05_backpressure: could not build a unique channel name\n",
                 stderr);

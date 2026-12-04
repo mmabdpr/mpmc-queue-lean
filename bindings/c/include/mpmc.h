@@ -106,7 +106,7 @@ static inline mpmc_queue *mpmc_create(uint64_t capacity) {
     // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
-  return mpmc_new(capacity, (UINT64_C(1) << 63U) - capacity);
+  return mpmc_new(capacity, (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity);
 }
 
 /* Frees a queue. Requires quiescence; NULL is a no-op. */

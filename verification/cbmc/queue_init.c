@@ -31,7 +31,7 @@ int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 }
 #endif
 
-enum { CAPACITY = 2 };
+enum { CAPACITY = 2, LIMIT = 100 };
 
 int main(void) {
   size_t bytes = MPMC_HEADER_BYTES + CAPACITY * MPMC_SLOT_BYTES;
@@ -39,13 +39,13 @@ int main(void) {
   __CPROVER_assume(queue != NULL);
   __CPROVER_assume(((uintptr_t)queue & 127U) == 0);
   memset(queue, 0xA5, bytes);
-  int initialized = mpmc_init_in_place(queue, CAPACITY, 100);
+  int initialized = mpmc_init_in_place(queue, CAPACITY, LIMIT);
   assert(initialized);
   assert(queue->magic == 0);
   assert(queue->version == MPMC_VERSION);
   assert(queue->capacity == CAPACITY);
   assert(queue->mask == CAPACITY - 1);
-  assert(queue->limit == 100);
+  assert(queue->limit == LIMIT);
   assert(queue->slot_bytes == MPMC_SLOT_BYTES);
   assert(queue->header_bytes == MPMC_HEADER_BYTES);
   assert(queue->abi_tag == MPMC_ABI_TAG);

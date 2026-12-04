@@ -89,6 +89,43 @@ namespace {
 using u64 = std::uint64_t;
 
 constexpr std::uint32_t kConsumerFileMagic = 0x53484331U; /* "SHC1" */
+constexpr u64 kBase36Radix = 36;
+constexpr u64 kLatencySlotSlack = 8;
+constexpr u64 kMinimumSlots = 64;
+constexpr u64 kLargePayloadThreshold = 1ULL << 20U;
+constexpr u64 kLargePayloadSlots = 256;
+constexpr u64 kDefaultSlots = 4096;
+constexpr u64 kSmallPayloadMax = 64;
+constexpr u64 kMediumPayloadMax = 4096;
+constexpr u64 kSmallPayloadTotal = 8000000ULL;
+constexpr u64 kMediumPayloadTotal = 4000000ULL;
+constexpr u64 kLargePayloadTotal = 32768ULL;
+constexpr unsigned kPrivateDirMode = 0700;
+constexpr u64 kSendSpinYieldMask = 1023U;
+constexpr u64 kRecvSpinYieldMask = 8191U;
+constexpr int kPlacementExit = 9;
+constexpr int kProducerSendExit = 5;
+constexpr int kConsumerWriteExit = 6;
+constexpr int kConsumerMismatchExit = 7;
+constexpr int kPongSendExit = 8;
+constexpr std::size_t kPathBufferBytes = 4096;
+constexpr std::size_t kBitmapPathBytes = 1024;
+constexpr std::size_t kLatencyLineBytes = 512;
+constexpr int kChildDupExit = 120;
+constexpr int kChildExecExit = 121;
+constexpr int kReapSleepUs = 100;
+constexpr double kMedianFactor = 0.5;
+constexpr int kReadyTimeoutMs = 120000;
+constexpr std::uint32_t kConsumerIndexModulus = 14;
+constexpr double kEvidenceSeconds = 0.001;
+constexpr double kEvidenceTolerance = 1e-12;
+constexpr u64 kCheckedAddLeft = 7;
+constexpr u64 kCheckedAddRight = 5;
+constexpr u64 kCheckedAddSum = 12;
+constexpr double kNanosecondsPerSecond = 1e9;
+constexpr double kLatencyFactor = 2.0;
+constexpr double kBytesPerGiB = 1073741824.0;
+constexpr double kMicrosecondsPerSecond = 1e6;
 
 struct options {
   std::string mode = "throughput";
@@ -298,8 +335,8 @@ auto base36(std::uint64_t value) -> std::string {
   }
   std::string text;
   while (value != 0) {
-    text.push_back(digits[value % 36]);
-    value /= 36;
+    text.push_back(digits[value % kBase36Radix]);
+    value /= kBase36Radix;
   }
   std::reverse(text.begin(), text.end());
   return text;
@@ -308,30 +345,30 @@ auto base36(std::uint64_t value) -> std::string {
 auto derived_slots(const options &opts) -> u64 {
   if (opts.mode == "latency") {
     u64 target = 0;
-    if (!mpmc_bench::checked_add_u64(opts.batch, 8, &target)) {
+    if (!mpmc_bench::checked_add_u64(opts.batch, kLatencySlotSlack, &target)) {
       return UINT64_MAX;
     }
-    return std::max<u64>(64, target);
+    return std::max<u64>(kMinimumSlots, target);
   }
-  if (opts.payload >= (1ULL << 20U)) {
-    return 256;
+  if (opts.payload >= kLargePayloadThreshold) {
+    return kLargePayloadSlots;
   }
-  return 4096;
+  return kDefaultSlots;
 }
 
 auto derived_slot_size(const options &opts) -> u64 {
-  return std::max<u64>(64, opts.payload);
+  return std::max<u64>(kMinimumSlots, opts.payload);
 }
 
 auto derived_messages(const options &opts) -> u64 {
   /* Total work is held roughly constant across producer counts. */
   u64 total = 0;
-  if (opts.payload <= 64) {
-    total = 8000000ULL;
-  } else if (opts.payload <= 4096) {
-    total = 4000000ULL;
+  if (opts.payload <= kSmallPayloadMax) {
+    total = kSmallPayloadTotal;
+  } else if (opts.payload <= kMediumPayloadMax) {
+    total = kMediumPayloadTotal;
   } else {
-    total = 32768ULL;
+    total = kLargePayloadTotal;
   }
   const u64 per = total / std::max<std::uint32_t>(1, opts.producers);
   return std::max<u64>(1, per);
@@ -412,7 +449,7 @@ auto ensure_dir(const std::string &path) -> bool {
   if (path.empty()) {
     return false;
   }
-  if (::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST) {
+  if (::mkdir(path.c_str(), kPrivateDirMode) == 0 || errno == EEXIST) {
     return true;
   }
   return false;
@@ -476,7 +513,7 @@ auto send_with_retry(mpmc_shm *channel, const options &opts,
       return false;
     }
     mpmc_bench::spin_pause();
-    if ((++spins & 1023U) == 0) {
+    if ((++spins & kSendSpinYieldMask) == 0) {
       sched_yield();
     }
   }
@@ -525,7 +562,7 @@ auto send_reserved(mpmc_shm *channel, const options &opts,
       return false;
     }
     mpmc_bench::spin_pause();
-    if ((++spins & 1023U) == 0) {
+    if ((++spins & kSendSpinYieldMask) == 0) {
       sched_yield();
     }
   }
@@ -599,7 +636,7 @@ auto recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
       return recv_result::error;
     }
     mpmc_bench::spin_pause();
-    if ((++spins & 8191U) == 0) {
+    if ((++spins & kRecvSpinYieldMask) == 0) {
       if (mpmc_bench::now_nanos() >= deadline) {
         return recv_result::timeout;
       }
@@ -638,7 +675,7 @@ auto report_placement_error(const options &opts, std::uint64_t offset) -> int {
   (void)std::fprintf(stderr, "shm_bench: core placement %d + %llu exceeds %d\n",
                      opts.core_base, static_cast<unsigned long long>(offset),
                      INT_MAX);
-  return 9;
+  return kPlacementExit;
 }
 
 auto worker_ready() -> bool {
@@ -675,7 +712,7 @@ auto worker_producer(const options &opts) -> int {
   for (u64 sequence = 0; sequence < opts.messages_per_producer; ++sequence) {
     if (!send_one(channel, opts, {opts.index, sequence}, &scratch)) {
       mpmc_shm_close(channel);
-      return 5;
+      return kProducerSendExit;
     }
   }
   mpmc_shm_close(channel);
@@ -804,11 +841,12 @@ auto worker_consumer(const options &opts) -> int {
     header.end_time = end_time;
     if (!write_consumer_bitmap(opts, header, counts, bitmap)) {
       mpmc_shm_close(channel);
-      return 6;
+      return kConsumerWriteExit;
     }
   }
   mpmc_shm_close(channel);
-  return (tally.errors == 0 && tally.duplicates == 0) ? 0 : 7;
+  return (tally.errors == 0 && tally.duplicates == 0) ? 0
+                                                      : kConsumerMismatchExit;
 }
 
 /* Batched ping-pong.  Two channels: request and acknowledgement. */
@@ -857,8 +895,9 @@ auto ping_batch(const options &opts, u64 batch_index,
   if (measured) {
     const double batch_end = mpmc_bench::now_seconds();
     if (opts.batch != 0) {
-      state->samples.push_back((batch_end - batch_start) * 1e9 /
-                               (2.0 * static_cast<double>(opts.batch)));
+      state->samples.push_back(
+          (batch_end - batch_start) * kNanosecondsPerSecond /
+          (kLatencyFactor * static_cast<double>(opts.batch)));
     }
   }
   return true;
@@ -923,7 +962,7 @@ auto worker_ping(const options &opts) -> int {
   }
   mpmc_shm_close(request);
   mpmc_shm_close(ack);
-  return failed ? 7 : 0;
+  return failed ? kConsumerMismatchExit : 0;
 }
 
 auto worker_pong(const options &opts) -> int {
@@ -977,12 +1016,12 @@ auto worker_pong(const options &opts) -> int {
                          static_cast<unsigned long long>(expected));
       mpmc_shm_close(request);
       mpmc_shm_close(ack);
-      return 7;
+      return kConsumerMismatchExit;
     }
     if (!send_one(ack, opts, {1, sequence}, &scratch)) {
       mpmc_shm_close(request);
       mpmc_shm_close(ack);
-      return 8;
+      return kPongSendExit;
     }
   }
   mpmc_shm_close(request);
@@ -994,7 +1033,7 @@ auto worker_pong(const options &opts) -> int {
 /* Process spawning.                                                   */
 
 auto self_path() -> std::string {
-  std::array<char, 4096> buffer{};
+  std::array<char, kPathBufferBytes> buffer{};
 #if defined(__APPLE__)
   std::uint32_t size = buffer.size();
   if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
@@ -1068,13 +1107,13 @@ auto spawn_worker(const std::string &self,
     close(start_pipe[1]);
     if (ready_pipe[1] != 3) {
       if (dup2(ready_pipe[1], 3) < 0) {
-        _exit(120);
+        _exit(kChildDupExit);
       }
       close(ready_pipe[1]);
     }
     if (start_pipe[0] != 4) {
       if (dup2(start_pipe[0], 4) < 0) {
-        _exit(120);
+        _exit(kChildDupExit);
       }
       close(start_pipe[0]);
     }
@@ -1082,7 +1121,7 @@ auto spawn_worker(const std::string &self,
     fcntl(3, F_SETFD, 0);
     fcntl(4, F_SETFD, 0);
     execv(self.c_str(), argv.data());
-    _exit(121);
+    _exit(kChildExecExit);
   }
   close(ready_pipe[1]);
   close(start_pipe[0]);
@@ -1201,7 +1240,7 @@ auto wait_children(std::vector<child_handle> *children,
       kill_remaining(children, reaped, &outcome);
       break;
     }
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    std::this_thread::sleep_for(std::chrono::microseconds(kReapSleepUs));
   }
   close_child_fds(children);
   return outcome;
@@ -1217,7 +1256,7 @@ auto median(std::vector<double> values) -> double {
   std::sort(values.begin(), values.end());
   const std::size_t middle = values.size() / 2;
   if (values.size() % 2 == 0) {
-    return 0.5 * (values[middle - 1] + values[middle]);
+    return kMedianFactor * (values[middle - 1] + values[middle]);
   }
   return values[middle];
 }
@@ -1239,7 +1278,7 @@ auto read_bitmap_file(const options &opts, std::uint32_t rep,
                       std::vector<std::uint8_t> *combined,
                       std::vector<u64> *totals,
                       consumer_file_header *header_out) -> std::string {
-  std::array<char, 1024> path{};
+  std::array<char, kBitmapPathBytes> path{};
   (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                       opts.work_dir.c_str(), rep, consumer_index);
   gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
@@ -1366,7 +1405,8 @@ auto wait_workers_ready(std::vector<child_handle> *children) -> bool {
   bool all_ready = true;
   for (const child_handle &child : *children) {
     std::uint8_t byte = 0;
-    if (!read_byte_with_timeout(child.ready_fd, &byte, 120000) || byte != 1) {
+    if (!read_byte_with_timeout(child.ready_fd, &byte, kReadyTimeoutMs) ||
+        byte != 1) {
       (void)std::fprintf(stderr, "shm_bench: worker not ready\n");
       all_ready = false;
       break;
@@ -1431,7 +1471,7 @@ auto run_throughput_once(const std::string &self, const options &opts,
        ++consumer_index) {
     const u64 quota = total_quota / opts.consumers +
                       (consumer_index < total_quota % opts.consumers ? 1 : 0);
-    std::array<char, 1024> bitmap{};
+    std::array<char, kBitmapPathBytes> bitmap{};
     (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, consumer_index);
     std::vector<std::string> args;
@@ -1451,7 +1491,8 @@ auto run_throughput_once(const std::string &self, const options &opts,
     args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
     args.push_back("--core-base=" + std::to_string(opts.core_base));
     args.push_back("--index=" +
-                   std::to_string((opts.producers + consumer_index) % 14));
+                   std::to_string((opts.producers + consumer_index) %
+                                  kConsumerIndexModulus));
     children.push_back(spawn_worker(self, args));
   }
 
@@ -1566,7 +1607,7 @@ auto read_latency_evidence(const std::string &path,
   }
   latency_parse_state state;
   bool malformed = false;
-  std::array<char, 512> line{};
+  std::array<char, kLatencyLineBytes> line{};
   while (std::fgets(line.data(), line.size(), file) != nullptr) {
     if (!consume_latency_line(&state, line.data())) {
       malformed = true;
@@ -1678,7 +1719,8 @@ auto run_latency_selftest() -> int {
   const std::vector<double> samples{10.0, 11.0};
   const latency_shape shape{2, 2, 1};
 
-  expect(write_latency_evidence(path("written.txt"), shape, 0.001, samples),
+  expect(write_latency_evidence(path("written.txt"), shape, kEvidenceSeconds,
+                                samples),
          "write a valid result");
   latency_evidence parsed;
   expect(read_latency_evidence(path("written.txt"), shape, &parsed) ==
@@ -1688,7 +1730,8 @@ auto run_latency_selftest() -> int {
              parsed.shape.warmup_batches == 1,
          "retain valid scalar fields");
   expect(parsed.samples.size() == 2, "retain every sample");
-  expect(std::fabs(parsed.seconds - 0.001) < 1e-12, "retain seconds");
+  expect(std::fabs(parsed.seconds - kEvidenceSeconds) < kEvidenceTolerance,
+         "retain seconds");
 
   struct duplicate_case {
     const char *name;
@@ -1776,8 +1819,8 @@ auto run_latency_selftest() -> int {
 
   const std::string blocker = path("blocker");
   expect(write_text(blocker, "blocked"), "create the write blocker");
-  expect(!write_latency_evidence(path("blocker/result.txt"), shape, 0.001,
-                                 samples),
+  expect(!write_latency_evidence(path("blocker/result.txt"), shape,
+                                 kEvidenceSeconds, samples),
          "reject an unwritable result path");
 
   u64 parsed_u64 = 0;
@@ -1796,7 +1839,8 @@ auto run_latency_selftest() -> int {
   u64 sum = 0;
   expect(!mpmc_bench::checked_add_u64(UINT64_MAX, 1, &sum),
          "reject a wrapping repetition total");
-  expect(mpmc_bench::checked_add_u64(7, 5, &sum) && sum == 12,
+  expect(mpmc_bench::checked_add_u64(kCheckedAddLeft, kCheckedAddRight, &sum) &&
+             sum == kCheckedAddSum,
          "add repetition totals");
 
   for (const std::string &file : files) {
@@ -1830,7 +1874,7 @@ auto run_latency_once(const std::string &self, const options &opts,
   remove_channel(request_name);
   remove_channel(ack_name);
 
-  std::array<char, 1024> result_path{};
+  std::array<char, kBitmapPathBytes> result_path{};
   (void)std::snprintf(result_path.data(), result_path.size(),
                       "%s/rep%u.ping.txt", opts.work_dir.c_str(), rep);
   (void)std::remove(result_path.data());
@@ -1884,7 +1928,8 @@ auto run_latency_once(const std::string &self, const options &opts,
   bool all_ready = true;
   for (const child_handle &child : children) {
     std::uint8_t byte = 0;
-    if (!read_byte_with_timeout(child.ready_fd, &byte, 120000) || byte != 1) {
+    if (!read_byte_with_timeout(child.ready_fd, &byte, kReadyTimeoutMs) ||
+        byte != 1) {
       all_ready = false;
       break;
     }
@@ -1923,8 +1968,8 @@ auto run_latency_once(const std::string &self, const options &opts,
       /* The parser requires positive factors and a representable product. */
       const u64 denominator = evidence.shape.batch * evidence.shape.batches;
       result.seconds = evidence.seconds;
-      result.half_rtt_ns =
-          evidence.seconds * 1e9 / (2.0 * static_cast<double>(denominator));
+      result.half_rtt_ns = evidence.seconds * kNanosecondsPerSecond /
+                           (kLatencyFactor * static_cast<double>(denominator));
       result.sample_median_ns = median(evidence.samples);
       result.sample_min_ns =
           *std::min_element(evidence.samples.begin(), evidence.samples.end());
@@ -2054,7 +2099,7 @@ void write_json_runs(artifact_writer *writer, const options &opts,
                               : 0.0;
       writer->write(R"(, "msg_per_s": %.9g, "gib_per_s": %.9g)", rate,
                     rate * static_cast<double>(credited_payload) /
-                        1073741824.0);
+                        kBytesPerGiB);
     } else {
       writer->write(", \"half_rtt_ns\": %.9g, \"sample_median_ns\": %.9g"
                     ", \"sample_min_ns\": %.9g, \"sample_max_ns\": %.9g",
@@ -2083,9 +2128,9 @@ void write_json_summary(artifact_writer *writer, const options &opts,
                   median_or_zero(stats.throughput),
                   min_or_zero(stats.throughput), max_or_zero(stats.throughput),
                   median_or_zero(stats.throughput) *
-                      static_cast<double>(credited_payload) / 1073741824.0,
+                      static_cast<double>(credited_payload) / kBytesPerGiB,
                   median_or_zero(stats.throughput) > 0.0
-                      ? 1e9 / median_or_zero(stats.throughput)
+                      ? kNanosecondsPerSecond / median_or_zero(stats.throughput)
                       : 0.0,
                   stats.throughput.size(), failed_run_count(runs));
   } else {
@@ -2410,9 +2455,10 @@ void print_run_result(const options &opts, const run_result &result,
     std::printf(
         "run %llu%s: %s %.6f s  %.2f M msg/s  %.2f GiB/s  %.1f ns/msg  %s\n",
         static_cast<unsigned long long>(rep), warmup ? " (warmup)" : "",
-        result.ok ? "ok" : "FAIL", result.seconds, rate / 1e6,
-        rate * static_cast<double>(credited_payload) / 1073741824.0,
-        rate > 0.0 ? 1e9 / rate : 0.0,
+        result.ok ? "ok" : "FAIL", result.seconds,
+        rate / kMicrosecondsPerSecond,
+        rate * static_cast<double>(credited_payload) / kBytesPerGiB,
+        rate > 0.0 ? kNanosecondsPerSecond / rate : 0.0,
         result.error.empty() ? "" : result.error.c_str());
   } else {
     std::printf("run %llu%s: %s  half-RTT %.1f ns  batch median %.1f ns  %s\n",
@@ -2480,19 +2526,21 @@ void print_run_summary(const options &opts, const run_totals &totals,
         "summary %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, max "
         "%.2f), %.2f GiB/s, %.1f ns/msg, failed %zu/%u\n",
         opts.producers, opts.consumers,
-        static_cast<unsigned long long>(opts.payload), med / 1e6,
+        static_cast<unsigned long long>(opts.payload),
+        med / kMicrosecondsPerSecond,
         totals.throughputs.empty()
             ? 0.0
             : *std::min_element(totals.throughputs.begin(),
                                 totals.throughputs.end()) /
-                  1e6,
+                  kMicrosecondsPerSecond,
         totals.throughputs.empty()
             ? 0.0
             : *std::max_element(totals.throughputs.begin(),
                                 totals.throughputs.end()) /
-                  1e6,
-        med * static_cast<double>(credited_payload) / 1073741824.0,
-        med > 0.0 ? 1e9 / med : 0.0, totals.failures, opts.reps);
+                  kMicrosecondsPerSecond,
+        med * static_cast<double>(credited_payload) / kBytesPerGiB,
+        med > 0.0 ? kNanosecondsPerSecond / med : 0.0, totals.failures,
+        opts.reps);
   } else {
     const double med = median(totals.latencies);
     std::printf(

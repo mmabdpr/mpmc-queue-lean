@@ -65,6 +65,11 @@
 /* Largest accepted capacity (2^24 slots, 2 GiB of slot storage). */
 #define MPMC_MAX_CAPACITY (UINT64_C(1) << 24U)
 
+/* The publication limit is 2^63 - capacity, keeping the wraparound
+ * arithmetic representable in the signed half of the sequence. */
+// NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): the shift count keeps its unsigned type; a C enum constant is int and reintroduces signed bitwise operands
+#define MPMC_LIMIT_SHIFT 63U
+
 /* Status codes returned by the generated kernel.  The public API maps
  * these to a single boolean; the differential tests inspect them. */
 // Shared kernel ABI status width; `using` cannot parse as C11.
@@ -105,12 +110,14 @@ typedef enum mpmc_kernel_status {
  */
 // NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_cell {
-  MPMC_ALIGNAS(16) uint64_t marker;
+  MPMC_ALIGNAS(2U * sizeof(uint64_t)) uint64_t marker;
   uint64_t payload;
 } mpmc_cell;
 
-static_assert(sizeof(mpmc_cell) == 16, "cell must be 16 bytes");
-static_assert(MPMC_ALIGNOF(mpmc_cell) == 16, "cell must be 16-byte aligned");
+static_assert(sizeof(mpmc_cell) == 2U * sizeof(uint64_t),
+              "cell must be two words");
+static_assert(MPMC_ALIGNOF(mpmc_cell) == 2U * sizeof(uint64_t),
+              "cell must be two-word aligned");
 
 /*
  * One 128-byte slot.  The atomic cell occupies the first 16 bytes; the rest
@@ -149,15 +156,15 @@ struct mpmc_queue {
   uint64_t header_bytes; /* +48  */
   uint64_t abi_tag;      /* +56  */
   // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): fixed ABI padding member
-  uint8_t pad0[64]; /* +64  */
+  uint8_t pad0[MPMC_SLOT_BYTES / 2U]; /* +64  */
 
   uint64_t write_index; /* +128 */
   // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): fixed ABI padding member
-  uint8_t pad1[120]; /* +136 */
+  uint8_t pad1[MPMC_SLOT_BYTES - sizeof(uint64_t)]; /* +136 */
 
   uint64_t read_index; /* +256 */
   // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): fixed ABI padding member
-  uint8_t pad2[120]; /* +264 */
+  uint8_t pad2[MPMC_SLOT_BYTES - sizeof(uint64_t)]; /* +264 */
 
   /*
    * The slot array follows this header at offset MPMC_HEADER_BYTES.  It is
@@ -166,9 +173,9 @@ struct mpmc_queue {
    */
 };
 
-static_assert(offsetof(struct mpmc_queue, write_index) == 128,
+static_assert(offsetof(struct mpmc_queue, write_index) == MPMC_SLOT_BYTES,
               "write index must start a cache line");
-static_assert(offsetof(struct mpmc_queue, read_index) == 256,
+static_assert(offsetof(struct mpmc_queue, read_index) == 2U * sizeof(mpmc_slot),
               "read index must start a cache line");
 static_assert(sizeof(struct mpmc_queue) == MPMC_HEADER_BYTES,
               "header size must be exact");

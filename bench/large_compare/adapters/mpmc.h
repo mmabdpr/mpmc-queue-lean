@@ -22,6 +22,9 @@
 
 namespace large_compare {
 
+inline constexpr int kDefaultOpenDeadlineMs = 30000;
+inline constexpr std::size_t kConfigJsonBytes = 512;
+
 class mpmc_transport final : public transport {
 public:
   struct options {
@@ -29,7 +32,7 @@ public:
     std::string ack_name;
     std::uint64_t slots = 2;
     std::uint64_t slot_size = 0;
-    std::uint64_t open_deadline_ms = 30000;
+    std::uint64_t open_deadline_ms = kDefaultOpenDeadlineMs;
     std::string first_touch = "unknown";
   };
 
@@ -134,7 +137,7 @@ public:
       error = "mpmc ack channel is not open";
       return -1;
     }
-    std::array<std::uint8_t, 8> payload{};
+    std::array<std::uint8_t, kWordBytes> payload{};
     put_u64(payload.data(), bytes);
     const mpmc::shm::status status =
         ack_->try_send(payload.data(), payload.size());
@@ -164,7 +167,7 @@ public:
       error = std::string("mpmc ack receive: ") + mpmc::shm::strerror(status);
       return -1;
     }
-    if (message.size() != 8) {
+    if (message.size() != kWordBytes) {
       error = "mpmc ack has the wrong size";
       return -1;
     }
@@ -188,7 +191,7 @@ public:
   }
 
   [[nodiscard]] auto config_json() const -> std::string override {
-    std::array<char, 512> buffer{};
+    std::array<char, kConfigJsonBytes> buffer{};
     (void)std::snprintf(
         buffer.data(), buffer.size(),
         "{\"data\":\"%s\",\"ack\":\"%s\",\"slots\":%llu,"

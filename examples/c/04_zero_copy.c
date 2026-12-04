@@ -43,7 +43,19 @@
 enum { FRAME_PAYLOAD = 160U };
 #define FRAME_MAGIC UINT32_C(0x4d504d43) /* "MPMC" */
 #define FRAME_VERSION UINT16_C(1)
-enum { FRAME_WIDTH = 640U, FRAME_HEIGHT = 360U, BURST_FRAMES = 32U };
+enum {
+  FRAME_WIDTH = 640U,
+  FRAME_HEIGHT = 360U,
+  BURST_FRAMES = 32U,
+  FRAME_HEADER_BYTES = 32U,
+  PATTERN_A = 31U,
+  PATTERN_B = 7U,
+  PATTERN_C = 11U,
+  COPY_STEP = 29U,
+  ZERO_COPY_ROUNDS = 48U,
+  COPY_ROUNDS = 1000U,
+  NAME_BYTES = 128U,
+};
 
 typedef struct frame_header {
   uint32_t magic;
@@ -61,7 +73,8 @@ typedef struct frame_identity {
   uint64_t checksum;
 } frame_identity;
 
-_Static_assert(sizeof(frame_header) == 32, "frame header must stay 32 bytes");
+_Static_assert(sizeof(frame_header) == FRAME_HEADER_BYTES,
+               "frame header must stay 32 bytes");
 _Static_assert(sizeof(frame_header) + FRAME_PAYLOAD <= SLOT_SIZE,
                "frame must fit in one slot");
 
@@ -75,7 +88,7 @@ static uint64_t fnv1a(const uint8_t *data, size_t length) {
 }
 
 static uint8_t pixel_value(uint64_t sequence, size_t index) {
-  return (uint8_t)(sequence * 31U + index * 7U + 11U);
+  return (uint8_t)(sequence * PATTERN_A + index * PATTERN_B + PATTERN_C);
 }
 
 static void fill_payload(uint8_t *payload, uint64_t sequence) {
@@ -216,7 +229,7 @@ static int validate_in_place(const mpmc_shm_message *message,
                   sequence);
     return -1;
   }
-  for (size_t i = 0; i < FRAME_PAYLOAD; i += 29) {
+  for (size_t i = 0; i < FRAME_PAYLOAD; i += COPY_STEP) {
     if (payload[i] != pixel_value(header.sequence, i)) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr,
@@ -349,7 +362,7 @@ static int cancel_reservation(mpmc_shm *channel) {
 
 static int run_in_place_frames(mpmc_shm *channel) {
   /* One frame at a time, validated in place. */
-  for (uint64_t sequence = 0; sequence < 48; ++sequence) {
+  for (uint64_t sequence = 0; sequence < ZERO_COPY_ROUNDS; ++sequence) {
     if (produce_in_place(channel, sequence) != 0 ||
         consume_in_place(channel, sequence) != 0) {
       return -1;
@@ -361,12 +374,12 @@ static int run_in_place_frames(mpmc_shm *channel) {
 static int run_burst(mpmc_shm *channel) {
   /* A burst exercises several reserved slots in flight. */
   for (uint64_t i = 0; i < BURST_FRAMES; ++i) {
-    if (produce_in_place(channel, 48 + i) != 0) {
+    if (produce_in_place(channel, ZERO_COPY_ROUNDS + i) != 0) {
       return -1;
     }
   }
   for (uint64_t i = 0; i < BURST_FRAMES; ++i) {
-    if (consume_in_place(channel, 48 + i) != 0) {
+    if (consume_in_place(channel, ZERO_COPY_ROUNDS + i) != 0) {
       return -1;
     }
   }
@@ -392,7 +405,7 @@ static int run_scenarios(mpmc_shm *channel) {
     result = 1;
   }
   /* Secondary path for frames that already live in local memory. */
-  if (result == 0 && copy_path_roundtrip(channel, 1000) != 0) {
+  if (result == 0 && copy_path_roundtrip(channel, COPY_ROUNDS) != 0) {
     result = 1;
   }
   /* Error path: a reservation that is not published must be cancelled. */
@@ -406,7 +419,7 @@ static int run_scenarios(mpmc_shm *channel) {
 }
 
 int main(void) {
-  char name[128];
+  char name[NAME_BYTES];
   if (make_name(name, sizeof(name)) != 0) {
     (void)fputs("04_zero_copy: could not build a unique channel name\n",
                 stderr);

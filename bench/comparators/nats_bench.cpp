@@ -60,6 +60,32 @@ namespace {
 
 using u64 = std::uint64_t;
 constexpr std::uint32_t kConsumerFileMagic = 0x4e415431U; /* "NAT1" */
+constexpr u64 kDecimalBase = 10;
+constexpr u64 kBitmapPaddingBits = 7;
+constexpr unsigned kPrivateDirMode = 0700;
+constexpr int kSocketBufferBytes = 4 * 1024 * 1024;
+constexpr std::size_t kMsgFieldMin = 4;
+constexpr std::size_t kMsgFieldMax = 5;
+constexpr unsigned char kPrintableMax = 127;
+constexpr std::size_t kReadBufferBytes = 1U << 16U;
+constexpr int kPartialTimeoutMs = 50;
+constexpr unsigned kSleepUs = 100;
+constexpr int kProducerExit = 5;
+constexpr int kConsumerWriteExit = 6;
+constexpr int kConsumerMismatchExit = 7;
+constexpr std::size_t kPathBufferBytes = 4096;
+constexpr std::size_t kBitmapPathBytes = 1024;
+constexpr int kReadyTimeoutMs = 60000;
+constexpr u64 kMaxPort = 65535;
+constexpr u64 kLargePayloadThreshold = 1U << 20U;
+constexpr u64 kSmallPayloadCount = 4096;
+constexpr u64 kLargePayloadCount = 1000000;
+constexpr u64 kDefaultPayload = 64;
+constexpr double kMedianFactor = 0.5;
+constexpr std::uint32_t kMeasuredWarmup = 5;
+constexpr std::uint32_t kLegalRunTotal = 7;
+constexpr double kMicrosecondsPerSecond = 1e6;
+constexpr double kBytesPerGiB = 1073741824.0;
 
 /* Hard safety bound for a protocol-declared message size.  The benchmark
  * payloads are far smaller than this; the limit keeps a corrupt server frame
@@ -161,10 +187,10 @@ auto parse_msg_bytes(const char *text, u64 *out) -> bool {
       return false;
     }
     const auto digit = static_cast<u64>(*cursor - '0');
-    if (value > (std::numeric_limits<u64>::max() - digit) / 10) {
+    if (value > (std::numeric_limits<u64>::max() - digit) / kDecimalBase) {
       return false;
     }
-    value = value * 10 + digit;
+    value = value * kDecimalBase + digit;
   }
   *out = value;
   return true;
@@ -187,7 +213,7 @@ auto checked_mul(u64 left, u64 right, u64 *product) -> bool {
 /* Byte size of the verification bitmap covering `bits` sequences.  Returns
  * false when the padded bit count or the byte count is not representable. */
 auto bitmap_bytes_for(u64 bits, std::size_t *bytes) -> bool {
-  if (bits > std::numeric_limits<u64>::max() - 7) {
+  if (bits > std::numeric_limits<u64>::max() - kBitmapPaddingBits) {
     return false;
   }
   const u64 wanted = (bits + 7) / 8;
@@ -223,7 +249,7 @@ auto measured_run_total(std::uint32_t warmup, std::uint32_t reps,
 }
 
 auto ensure_dir(const std::string &path) -> bool {
-  return ::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST;
+  return ::mkdir(path.c_str(), kPrivateDirMode) == 0 || errno == EEXIST;
 }
 
 /* Checked writer for a requested artifact.  Every formatted write and the
@@ -324,7 +350,7 @@ public:
     freeaddrinfo(result);
     int one = 1;
     setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    int buffer = 4 * 1024 * 1024;
+    int buffer = kSocketBufferBytes;
     setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
     setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
     std::string line;
@@ -509,7 +535,7 @@ private:
   static auto parse_msg_header(const std::string &line, u64 *bytes) -> bool {
     std::vector<std::string> fields;
     split(line, ' ', &fields);
-    if (fields.size() != 4 && fields.size() != 5) {
+    if (fields.size() != kMsgFieldMin && fields.size() != kMsgFieldMax) {
       return false;
     }
     for (const std::string &field : fields) {
@@ -518,7 +544,7 @@ private:
       }
       for (const char character : field) {
         const auto byte = static_cast<unsigned char>(character);
-        if (byte <= ' ' || byte == 127) {
+        if (byte <= ' ' || byte == kPrintableMax) {
           return false;
         }
       }
@@ -647,7 +673,7 @@ private:
   }
 
   int fd_ = -1;
-  std::array<char, 1U << 16U> buffer_{};
+  std::array<char, kReadBufferBytes> buffer_{};
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
   std::string pending_;
@@ -761,16 +787,17 @@ auto run_selftest() -> int {
     return client.read_message(&message) == -1;
   }());
   expect("mid-frame timeout",
-         selftest_partial_frame("MSG bench 1 5\r\nhel", 50,
+         selftest_partial_frame("MSG bench 1 5\r\nhel", kPartialTimeoutMs,
                                 [](nats_client &client) {
                                   std::string message;
                                   return client.read_message(&message) == -1;
                                 }));
   expect("mid-header timeout",
-         selftest_partial_frame("MSG ben", 50, [](nats_client &client) {
-           std::string message;
-           return client.read_message(&message) == -1;
-         }));
+         selftest_partial_frame("MSG ben", kPartialTimeoutMs,
+                                [](nats_client &client) {
+                                  std::string message;
+                                  return client.read_message(&message) == -1;
+                                }));
   expect("bare lf header",
          selftest_stream("MSG bench 1 5\nhello\r\n", [](nats_client &client) {
            std::string message;
@@ -817,7 +844,8 @@ auto run_selftest() -> int {
                                    !measured_run_total(3, 0, &run_total));
   expect("legal run total",
          measured_run_total(0, 1, &run_total) && run_total == 1 &&
-             measured_run_total(2, 5, &run_total) && run_total == 7);
+             measured_run_total(2, kMeasuredWarmup, &run_total) &&
+             run_total == kLegalRunTotal);
   expect("run total overflow",
          !measured_run_total(std::numeric_limits<std::uint32_t>::max(), 1,
                              &run_total) &&
@@ -874,7 +902,7 @@ auto worker_producer(const options &opts) -> int {
     while (opts.state->published.load(std::memory_order_acquire) -
                opts.state->received.load(std::memory_order_acquire) >
            opts.window) {
-      std::this_thread::sleep_for(std::chrono::microseconds(100));
+      std::this_thread::sleep_for(std::chrono::microseconds(kSleepUs));
     }
     std::string out;
     if (!producer_buffer_fits(batch, opts.payload)) {
@@ -903,7 +931,7 @@ auto worker_producer(const options &opts) -> int {
                       static_cast<std::size_t>(opts.payload)));
     }
     if (!client.send(out)) {
-      return 5;
+      return kProducerExit;
     }
     opts.state->published.fetch_add(batch, std::memory_order_acq_rel);
     sent += batch;
@@ -1059,10 +1087,11 @@ auto worker_consumer(const options &opts) -> int {
     header.errors = state.errors;
     header.end_time = end_time;
     if (!write_consumer_bitmap(opts, header, state)) {
-      return 6;
+      return kConsumerWriteExit;
     }
   }
-  return (state.errors == 0 && state.duplicates == 0) ? 0 : 7;
+  return (state.errors == 0 && state.duplicates == 0) ? 0
+                                                      : kConsumerMismatchExit;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1203,7 +1232,7 @@ auto wait_children(std::vector<child_handle> *children, int timeout_ms,
       kill_remaining(children, &state, first_bad);
       break;
     }
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    std::this_thread::sleep_for(std::chrono::microseconds(kSleepUs));
   }
   close_child_fds(children);
   return state.all_zero;
@@ -1223,7 +1252,7 @@ auto read_consumer_file(const options &opts, std::uint32_t rep,
                         std::vector<std::uint8_t> *combined,
                         std::vector<u64> *totals,
                         consumer_file_header *header_out) -> std::string {
-  std::array<char, 1024> path{};
+  std::array<char, kBitmapPathBytes> path{};
   (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                       opts.work_dir.c_str(), rep, consumer_index);
   gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
@@ -1417,7 +1446,7 @@ auto write_bitmap_record(const std::string &dir, const char *name,
 
 auto run_bitmap_selftest() -> int {
   int failures = 0;
-  std::array<char, 4096> template_path{};
+  std::array<char, kPathBufferBytes> template_path{};
   // The selftest runs before any benchmark worker exists, so the host
   // environment is read single-threaded.
   // NOLINTNEXTLINE(concurrency-mt-unsafe): selftest runs before worker start.
@@ -1441,7 +1470,7 @@ auto run_bitmap_selftest() -> int {
   opts.work_dir = dir;
   opts.producers = 1;
   opts.consumers = 1;
-  opts.payload = 64;
+  opts.payload = kDefaultPayload;
   opts.per_producer = 1;
   if (!write_bitmap_record(dir, "rep0.c0.bin", {true, true, true, false})) {
     expect_bitmap(&failures, "write valid record", false);
@@ -1494,7 +1523,7 @@ auto median(std::vector<double> values) -> double {
   std::sort(values.begin(), values.end());
   const std::size_t middle = values.size() / 2;
   if (values.size() % 2 == 0) {
-    return 0.5 * (values[middle - 1] + values[middle]);
+    return kMedianFactor * (values[middle - 1] + values[middle]);
   }
   return values[middle];
 }
@@ -1546,7 +1575,7 @@ auto run_once(const options &opts, std::uint32_t rep,
   }
   for (std::uint32_t consumer_index = 0; consumer_index < run_opts.consumers;
        ++consumer_index) {
-    std::array<char, 1024> bitmap{};
+    std::array<char, kBitmapPathBytes> bitmap{};
     (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
                         run_opts.work_dir.c_str(), rep, consumer_index);
     children.push_back(spawn(run_opts, false, consumer_index, bitmap.data()));
@@ -1555,7 +1584,8 @@ auto run_once(const options &opts, std::uint32_t rep,
   bool all_ready = true;
   for (const child_handle &child : children) {
     std::uint8_t byte = 0;
-    if (!read_byte_with_timeout(child.ready_fd, &byte, 60000) || byte != 1) {
+    if (!read_byte_with_timeout(child.ready_fd, &byte, kReadyTimeoutMs) ||
+        byte != 1) {
       all_ready = false;
       break;
     }
@@ -1699,7 +1729,7 @@ auto apply_special_option(options *opts, const option_pair &option) -> bool {
     return false;
   }
   const u64 parsed = parse_u64_option(option);
-  if (parsed == 0 || parsed > 65535) {
+  if (parsed == 0 || parsed > kMaxPort) {
     die("--port must be between 1 and 65535");
   }
   opts->port = static_cast<int>(parsed);
@@ -1774,7 +1804,8 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
 
 void apply_orchestrator_defaults(options *opts) {
   if (opts->count == 0) {
-    opts->count = opts->payload >= (1U << 20U) ? 4096 : 1000000;
+    opts->count = opts->payload >= kLargePayloadThreshold ? kSmallPayloadCount
+                                                          : kLargePayloadCount;
   }
   opts->per_producer = opts->count;
   if (opts->work_dir.empty()) {
@@ -1805,8 +1836,8 @@ void print_nats_run(const options &opts, const run_result &result,
           : 0.0;
   std::printf("run %u%s: %s %.6f s  %.2f M msg/s  %.3f GiB/s  %s\n", rep,
               warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-              result.seconds, rate / 1e6,
-              rate * static_cast<double>(opts.payload) / 1073741824.0,
+              result.seconds, rate / kMicrosecondsPerSecond,
+              rate * static_cast<double>(opts.payload) / kBytesPerGiB,
               result.error.c_str());
   (void)std::fflush(stdout);
 }
@@ -1839,10 +1870,15 @@ void print_nats_summary(const options &opts, const std::vector<double> &rates,
       "summary nats %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, "
       "max %.2f), %.3f GiB/s, failed %zu/%u\n",
       opts.producers, opts.consumers,
-      static_cast<unsigned long long>(opts.payload), med / 1e6,
-      rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()) / 1e6,
-      rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()) / 1e6,
-      med * static_cast<double>(opts.payload) / 1073741824.0, failures,
+      static_cast<unsigned long long>(opts.payload),
+      med / kMicrosecondsPerSecond,
+      rates.empty() ? 0.0
+                    : *std::min_element(rates.begin(), rates.end()) /
+                          kMicrosecondsPerSecond,
+      rates.empty() ? 0.0
+                    : *std::max_element(rates.begin(), rates.end()) /
+                          kMicrosecondsPerSecond,
+      med * static_cast<double>(opts.payload) / kBytesPerGiB, failures,
       opts.reps);
 }
 

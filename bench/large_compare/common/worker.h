@@ -23,6 +23,8 @@
 
 namespace large_compare {
 
+inline constexpr double kP50Quantile = 0.50;
+
 struct worker_result {
   std::string role;
   bool measured = false;
@@ -612,7 +614,7 @@ inline auto write_worker_stats(const std::string &path,
       << "transport_config=" << result.transport_config << '\n'
       << "error=" << json_escape(result.error) << '\n';
   const auto write_summary = [&](const char *name, const histogram &values) {
-    out << name << "_p50_ns=" << values.percentile(0.50) << '\n'
+    out << name << "_p50_ns=" << values.percentile(kP50Quantile) << '\n'
         << name << "_p99_ns=" << values.reported_p99() << '\n'
         << name << "_max_ns=" << values.max() << '\n'
         << name << "_samples=" << values.count() << '\n'
@@ -672,7 +674,7 @@ inline auto run_worker(const worker_config &config, std::string &error) -> int {
   if (!make_geometry(config.bytes, config.chunk, config.kind, geo, error)) {
     return 1;
   }
-  if (config.window == 0 || config.window > 64) {
+  if (config.window == 0 || config.window > kMaxCreditWindow) {
     error = "invalid credit window";
     return 1;
   }

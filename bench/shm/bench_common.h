@@ -63,6 +63,22 @@ template <typename T> using owner = T;
 
 namespace mpmc_bench {
 
+constexpr std::size_t kErrorBufferBytes = 256;
+constexpr std::uint64_t kDecimalBase = 10;
+constexpr std::uint64_t kBitmapPaddingBits = 7;
+constexpr double kNanosecondsToSeconds = 1e-9;
+constexpr std::uint64_t kNanosecondsPerSecond = 1000000000ULL;
+constexpr std::uint64_t kTimerProbeCount = 200000;
+constexpr double kTimerBestUnset = 1e12;
+constexpr std::uint32_t kPayloadMultiplierA = 31U;
+constexpr unsigned kPayloadShift = 8U;
+constexpr std::uint32_t kPayloadMultiplierB = 7U;
+constexpr std::uint32_t kPayloadSeed = 0x5aU;
+constexpr std::uint32_t kPayloadMask = 0xffU;
+constexpr std::size_t kHostBufferBytes = 256;
+constexpr std::size_t kMachineBufferBytes = 128;
+constexpr std::size_t kJsonEscapeSlackBytes = 8;
+
 /*
  * `std::strerror` returns a pointer into a process-global buffer, so
  * concurrent error paths can overwrite each other's text.  `strerror_r`
@@ -70,7 +86,7 @@ namespace mpmc_bench {
  * different signatures, so both are handled explicitly.
  */
 inline auto error_text(int error) -> std::string {
-  std::array<char, 256> buffer{};
+  std::array<char, kErrorBufferBytes> buffer{};
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
   const char *text = strerror_r(error, buffer.data(), buffer.size());
   return std::string(text);
@@ -98,10 +114,10 @@ inline auto parse_u64(const char *text, std::uint64_t *out) -> bool {
       return false;
     }
     const auto digit = static_cast<std::uint64_t>(*cursor - '0');
-    if (value > (UINT64_MAX - digit) / 10) {
+    if (value > (UINT64_MAX - digit) / kDecimalBase) {
       return false;
     }
-    value = value * 10 + digit;
+    value = value * kDecimalBase + digit;
   }
   *out = value;
   return true;
@@ -140,10 +156,11 @@ inline auto checked_mul_u64(std::uint64_t left, std::uint64_t right,
 /* Byte size of a verification bitmap covering `bits` sequences.  Returns
  * false when the padded bit count or the byte count is not representable. */
 inline auto bitmap_bytes_for(std::uint64_t bits, std::size_t *bytes) -> bool {
-  if (bits > UINT64_MAX - 7) {
+  if (bits > UINT64_MAX - kBitmapPaddingBits) {
     return false;
   }
-  const std::uint64_t wanted = (bits + 7) / 8;
+  const std::uint64_t wanted =
+      (bits + kBitmapPaddingBits) / (kBitmapPaddingBits + 1U);
   if (wanted > static_cast<std::uint64_t>(SIZE_MAX)) {
     return false;
   }
@@ -158,13 +175,13 @@ inline auto now_seconds() -> double {
   struct timespec wait_time {};
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
   return static_cast<double>(wait_time.tv_sec) +
-         static_cast<double>(wait_time.tv_nsec) * 1e-9;
+         static_cast<double>(wait_time.tv_nsec) * kNanosecondsToSeconds;
 }
 
 inline auto now_nanos() -> std::uint64_t {
   struct timespec wait_time {};
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
-  return static_cast<std::uint64_t>(wait_time.tv_sec) * 1000000000ULL +
+  return static_cast<std::uint64_t>(wait_time.tv_sec) * kNanosecondsPerSecond +
          static_cast<std::uint64_t>(wait_time.tv_nsec);
 }
 
@@ -174,8 +191,9 @@ inline auto now_nanos() -> std::uint64_t {
  * same value and per-operation differences are quantized.  Batched
  * measurements are the only honest central value on such a clock.
  */
-inline auto estimate_timer_quantum_ns(std::uint64_t probes = 200000) -> double {
-  double best = 1e12;
+inline auto
+estimate_timer_quantum_ns(std::uint64_t probes = kTimerProbeCount) -> double {
+  double best = kTimerBestUnset;
   std::uint64_t previous = now_nanos();
   for (std::uint64_t i = 0; i < probes; ++i) {
     const std::uint64_t current = now_nanos();
@@ -187,7 +205,7 @@ inline auto estimate_timer_quantum_ns(std::uint64_t probes = 200000) -> double {
       previous = current;
     }
   }
-  return best == 1e12 ? 0.0 : best;
+  return best == kTimerBestUnset ? 0.0 : best;
 }
 
 /* ------------------------------------------------------------------ */
@@ -222,8 +240,10 @@ pattern_for(std::uint64_t len) -> const std::vector<std::uint8_t> & {
         len > sizeof(message_header) ? len - sizeof(message_header) : 0;
     cached.resize(static_cast<std::size_t>(body));
     for (std::uint64_t i = 0; i < body; ++i) {
-      cached[static_cast<std::size_t>(i)] =
-          static_cast<std::uint8_t>((i * 31U + (i >> 8U) * 7U + 0x5aU) & 0xffU);
+      cached[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(
+          (i * kPayloadMultiplierA +
+           (i >> kPayloadShift) * kPayloadMultiplierB + kPayloadSeed) &
+          kPayloadMask);
     }
     cached_len = len;
   }
@@ -361,7 +381,7 @@ inline auto cpu_count() -> int {
 
 inline auto host_description() -> std::string {
 #if defined(__APPLE__)
-  std::array<char, 256> os_version{};
+  std::array<char, kHostBufferBytes> os_version{};
   std::size_t os_size = os_version.size();
   std::string product = "macOS";
   if (sysctlbyname("kern.osproductversion", os_version.data(), &os_size,
@@ -369,7 +389,7 @@ inline auto host_description() -> std::string {
     product += ' ';
     product += os_version.data();
   }
-  std::array<char, 128> machine{};
+  std::array<char, kMachineBufferBytes> machine{};
   std::size_t machine_size = machine.size();
   if (sysctlbyname("hw.model", machine.data(), &machine_size, nullptr, 0) ==
       0) {
@@ -379,7 +399,7 @@ inline auto host_description() -> std::string {
   }
   return product;
 #elif defined(__linux__)
-  std::array<char, 256> buffer{};
+  std::array<char, kErrorBufferBytes> buffer{};
   FILE *file = std::fopen("/etc/os-release", "r");
   std::string os = "Linux";
   if (file != nullptr) {
@@ -449,7 +469,7 @@ inline auto read_all(int descriptor, void *data, std::size_t length) -> bool {
 
 inline auto json_escape(const std::string &value) -> std::string {
   std::string out;
-  out.reserve(value.size() + 8);
+  out.reserve(value.size() + kJsonEscapeSlackBytes);
   for (const char character : value) {
     switch (character) {
     case '"':

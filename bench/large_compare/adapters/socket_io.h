@@ -30,6 +30,10 @@
 
 namespace large_compare {
 
+inline constexpr std::size_t kSocketBufferBytes = 512;
+inline constexpr std::uint64_t kSocketBufferMaxBytes = UINT64_C(1) << 20U;
+inline constexpr std::uint64_t kPollMaxWaitMs = 100;
+
 class fd_guard {
 public:
   fd_guard() = default;
@@ -158,8 +162,8 @@ inline auto wait_fd(const poll_request &request) -> int {
     if (remaining == 0) {
       remaining = 1;
     }
-    if (remaining > 100) {
-      remaining = 100;
+    if (remaining > kPollMaxWaitMs) {
+      remaining = kPollMaxWaitMs;
     }
     struct pollfd entry {};
     entry.fd = request.fd;
@@ -377,9 +381,9 @@ struct read_budget {
 
 class socket_reader {
 public:
-  socket_reader() { buffer_.resize(512); }
+  socket_reader() { buffer_.resize(kSocketBufferBytes); }
   explicit socket_reader(int descriptor) : fd_(descriptor) {
-    buffer_.resize(512);
+    buffer_.resize(kSocketBufferBytes);
   }
 
   void set_fd(int descriptor) {
@@ -387,7 +391,7 @@ public:
     begin_ = 0;
     end_ = 0;
     if (buffer_.empty()) {
-      buffer_.resize(512);
+      buffer_.resize(kSocketBufferBytes);
     }
   }
 
@@ -549,7 +553,7 @@ private:
         end_ -= begin_;
         begin_ = 0;
       } else {
-        if (buffer_.size() >= (UINT64_C(1) << 20U)) {
+        if (buffer_.size() >= kSocketBufferMaxBytes) {
           error = "socket line buffer is full";
           return false;
         }

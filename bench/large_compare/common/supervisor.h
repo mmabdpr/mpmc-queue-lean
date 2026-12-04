@@ -38,6 +38,22 @@
 
 namespace large_compare {
 
+inline constexpr std::uint64_t kPageBytes = 4096;
+inline constexpr std::uint64_t kDefaultBytes = UINT64_C(64) << 20U;
+inline constexpr std::uint64_t kDefaultChunkBytes = UINT64_C(4) << 20U;
+inline constexpr std::uint32_t kDefaultReps = 5;
+inline constexpr std::uint64_t kPageMask = kPageBytes - 1;
+inline constexpr std::uint64_t kMpmcAckBytes = UINT64_C(64) * 8;
+inline constexpr std::uint64_t kMappingSlackBytes = UINT64_C(16) << 20U;
+inline constexpr std::uint64_t kMappingCapBytes = UINT64_C(60) << 30U;
+inline constexpr int kChildExecFailure = 127;
+inline constexpr unsigned kUsPerMs = 1000;
+inline constexpr unsigned kPollSliceUs = 200;
+inline constexpr unsigned kTransferSliceUs = 500;
+inline constexpr unsigned kPollMask = 0xffU;
+inline constexpr std::size_t kRunIdBytes = 192;
+inline constexpr std::size_t kArtifactNameBytes = 256;
+
 inline auto supervisor_interrupted() noexcept -> volatile std::sig_atomic_t & {
   static volatile std::sig_atomic_t interrupted = 0;
   return interrupted;
@@ -46,17 +62,17 @@ inline auto supervisor_interrupted() noexcept -> volatile std::sig_atomic_t & {
 struct run_config {
   std::string self_path;
   std::string adapter = "mpmc";
-  std::uint64_t bytes = UINT64_C(64) << 20U;
-  std::uint64_t chunk = UINT64_C(4) << 20U;
+  std::uint64_t bytes = kDefaultBytes;
+  std::uint64_t chunk = kDefaultChunkBytes;
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
   bool prezero = false;
   std::uint32_t rep_index = 0;
-  std::uint32_t reps = 5;
+  std::uint32_t reps = kDefaultReps;
   std::uint32_t warmup_reps = 1;
   std::uint64_t window_override = 0;
   std::uint64_t slots_override = 0;
-  std::uint64_t deadline_ms = 120000;
+  std::uint64_t deadline_ms = kDefaultDeadlineMs;
   std::uint64_t stream_id = 0;
   std::string jsonl_path;
   std::string artifact_dir;
@@ -69,7 +85,7 @@ struct run_config {
   std::string redis_data_key;
   std::string redis_ack_key;
   std::string nats_host = "127.0.0.1";
-  int nats_port = 4222;
+  int nats_port = kDefaultNatsPort;
   std::string nats_subject;
   std::string nats_ack_subject;
   std::string iceoryx_service;
@@ -165,10 +181,10 @@ inline auto json_number_field(const std::string &json,
   while (position < json.size() && json[position] >= '0' &&
          json[position] <= '9') {
     const auto digit = static_cast<std::uint64_t>(json[position] - '0');
-    if (value > (UINT64_MAX - digit) / 10) {
+    if (value > (UINT64_MAX - digit) / kDecimalBase) {
       return 0;
     }
-    value = value * 10 + digit;
+    value = value * kDecimalBase + digit;
     any = true;
     ++position;
   }
@@ -312,7 +328,7 @@ inline auto row_json(const row &value) -> std::string {
       << ",\"producer_ns\":" << value.producer_ns
       << ",\"consumer_ns\":" << value.consumer_ns
       << ",\"ack_drain_ns\":" << value.ack_drain_ns
-      << ",\"gib_s\":" << format_double(value.gib_s, 6)
+      << ",\"gib_s\":" << format_double(value.gib_s, kDefaultPrecision)
       << ",\"producer_cpu_ns\":" << value.producer_cpu_ns
       << ",\"consumer_cpu_ns\":" << value.consumer_cpu_ns
       << ",\"producer_rss_bytes\":" << value.producer_rss_bytes
@@ -363,21 +379,21 @@ inline auto preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
   /* The library adds alignment, queue metadata, and guards. Page-align each
    * slot and reserve one metadata page per slot plus a fixed headroom. */
   const std::uint64_t slot =
-      (geo.chunk_bytes + kHeaderBytes + 4095) & ~UINT64_C(4095);
+      (geo.chunk_bytes + kHeaderBytes + kPageMask) & ~kPageMask;
   if (sizing.slots == 0 || slot > UINT64_MAX / sizing.slots) {
     error = "invalid mpmc slot geometry";
     return false;
   }
   const std::uint64_t data_bytes = sizing.slots * slot;
-  const std::uint64_t metadata = sizing.slots * 4096;
-  const std::uint64_t ack_bytes = UINT64_C(64) * 8;
-  if (data_bytes > UINT64_MAX - metadata - ack_bytes - (UINT64_C(16) << 20U)) {
+  const std::uint64_t metadata = sizing.slots * kPageBytes;
+  const std::uint64_t ack_bytes = kMpmcAckBytes;
+  if (data_bytes > UINT64_MAX - metadata - ack_bytes - kMappingSlackBytes) {
     error = "mpmc mapping size overflow";
     return false;
   }
   const std::uint64_t required =
-      data_bytes + metadata + ack_bytes + (UINT64_C(16) << 20U);
-  if (required > (UINT64_C(60) << 30U)) {
+      data_bytes + metadata + ack_bytes + kMappingSlackBytes;
+  if (required > kMappingCapBytes) {
     error = "mpmc mapping exceeds the default 64 GiB cap";
     return false;
   }
@@ -387,7 +403,7 @@ inline auto preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
     const std::uint64_t available = static_cast<std::uint64_t>(info.f_bavail) *
                                     static_cast<std::uint64_t>(info.f_frsize);
     if (available < required) {
-      std::array<char, 192> buffer{};
+      std::array<char, kRunIdBytes> buffer{};
       std::snprintf(buffer.data(), buffer.size(),
                     "insufficient /dev/shm: need %llu bytes, have %llu",
                     static_cast<unsigned long long>(required),
@@ -481,7 +497,7 @@ public:
         ::execl(self_path.c_str(), self_path.c_str(), "--config",
                 config_paths.at(index).c_str(), static_cast<char *>(nullptr));
       }
-      ::_exit(127);
+      ::_exit(kChildExecFailure);
     }
     pids.at(index) = pid;
     return true;
@@ -541,7 +557,7 @@ public:
         (void)reap_nonblocking(i);
       }
       if (!all_reaped()) {
-        ::usleep(1000);
+        ::usleep(kUsPerMs);
       }
     }
     return all_reaped();
@@ -679,7 +695,7 @@ inline auto fill_row_metadata(row &out, const run_config &config,
     /* Preserve the historical row value for --warmup repetitions. */
     out.stream_id = make_stream_id(sequence, rep, warmup);
   }
-  std::array<char, 192> run_id{};
+  std::array<char, kRunIdBytes> run_id{};
   (void)std::snprintf(run_id.data(), run_id.size(),
                       "%s-%s-%s-%llu-%llu-r%u-%s-%llx",
                       config.label.empty() ? "run" : config.label.c_str(),
@@ -899,14 +915,14 @@ inline auto wait_for_workers_ready(attempt &state,
       ready = true;
       return true;
     }
-    ::usleep(200);
+    ::usleep(kPollSliceUs);
   }
   return true;
 }
 
 inline auto poll_barrier_workers(attempt &state, std::uint64_t &polls,
                                  std::string &error) -> bool {
-  if ((polls++ & 0xffU) != 0) {
+  if ((polls++ & kPollMask) != 0) {
     return true;
   }
   if (supervisor_interrupted() != 0) {
@@ -1014,7 +1030,7 @@ inline void wait_for_transfer(attempt &state, const run_config &config,
     if (!poll_transfer(state, both_exited, error)) {
       break;
     }
-    ::usleep(500);
+    ::usleep(kTransferSliceUs);
   }
   if (!both_exited && error.empty()) {
     error = "transfer deadline exceeded";
@@ -1306,7 +1322,7 @@ inline void ensure_artifact_directory(run_config &config) {
     const std::filesystem::path base =
         std::filesystem::temp_directory_path(ignored);
     if (!ignored) {
-      std::array<char, 256> name{};
+      std::array<char, kArtifactNameBytes> name{};
       (void)std::snprintf(name.data(), name.size(), "large_compare-%ld-%llu",
                           static_cast<long>(::getpid()),
                           static_cast<unsigned long long>(now_ns()));
@@ -1341,7 +1357,7 @@ inline auto prepare_run_geometry(const run_config &config, geometry &geo,
   }
   credits.window = config.window_override != 0 ? config.window_override
                                                : credit_window(geo.chunk_count);
-  if (credits.window == 0 || credits.window > 64 ||
+  if (credits.window == 0 || credits.window > kMaxCreditWindow ||
       credits.window > geo.chunk_count) {
     error = "invalid credit window";
     return false;

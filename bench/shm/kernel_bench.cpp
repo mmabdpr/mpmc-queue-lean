@@ -43,6 +43,10 @@ namespace {
 
 using u64 = std::uint64_t;
 
+constexpr double kMedianQuantile = 0.5;
+constexpr double kMicrosecondsPerSecond = 1e6;
+constexpr double kNanosecondsPerSecond = 1e9;
+
 struct options {
   std::uint32_t producers = 1;
   std::uint32_t consumers = 1;
@@ -70,7 +74,7 @@ auto median(std::vector<double> values) -> double {
   std::sort(values.begin(), values.end());
   const std::size_t middle = values.size() / 2;
   if (values.size() % 2 == 0) {
-    return 0.5 * (values[middle - 1] + values[middle]);
+    return kMedianQuantile * (values[middle - 1] + values[middle]);
   }
   return values[middle];
 }
@@ -382,9 +386,9 @@ void print_run(std::uint64_t rep, bool warmup, const run_result &result,
   std::printf(
       "run %llu%s: %s %.6f s  %.2f M transfer/s  %.1f ns/transfer%s%s\n",
       static_cast<unsigned long long>(rep), warmup ? " (warmup)" : "",
-      result.ok ? "ok" : "FAIL", result.seconds, rate / 1e6,
-      rate > 0.0 ? 1e9 / rate : 0.0, result.error.empty() ? "" : "  ",
-      result.error.c_str());
+      result.ok ? "ok" : "FAIL", result.seconds, rate / kMicrosecondsPerSecond,
+      rate > 0.0 ? kNanosecondsPerSecond / rate : 0.0,
+      result.error.empty() ? "" : "  ", result.error.c_str());
 }
 
 struct run_collection {
@@ -424,8 +428,10 @@ void print_summary(const options &opts, double med,
                    const std::vector<double> &rates, std::size_t failures) {
   std::printf("summary %uP/%uC: median %.2f M transfer/s (min %.2f, max "
               "%.2f), %.1f ns, failed %zu/%u\n",
-              opts.producers, opts.consumers, med / 1e6, min_rate(rates) / 1e6,
-              max_rate(rates) / 1e6, med > 0.0 ? 1e9 / med : 0.0, failures,
+              opts.producers, opts.consumers, med / kMicrosecondsPerSecond,
+              min_rate(rates) / kMicrosecondsPerSecond,
+              max_rate(rates) / kMicrosecondsPerSecond,
+              med > 0.0 ? kNanosecondsPerSecond / med : 0.0, failures,
               opts.reps);
 }
 
@@ -484,8 +490,8 @@ auto write_json(const options &opts, const std::vector<run_result> &runs,
                      "\"ns_per_transfer_median\": %.9g, "
                      "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
                      med, min_rate(rates), max_rate(rates),
-                     med > 0.0 ? 1e9 / med : 0.0, rates.size(),
-                     failed_runs(runs));
+                     med > 0.0 ? kNanosecondsPerSecond / med : 0.0,
+                     rates.size(), failed_runs(runs));
   (void)std::fprintf(file, "}\n");
   int artifact_error = 0;
   if (std::ferror(file) != 0) {

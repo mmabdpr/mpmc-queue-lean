@@ -35,6 +35,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+enum {
+  NAME_BYTES = 64,
+  SLOTS = 4,
+  SLOT_BYTES = 64,
+  TICKET_COUNT = 8,
+  CHILD_CONNECT_FAILED = 90,
+  CHILD_RECV_FAILED = 91,
+  CHILD_CRASH_POINT = 92,
+};
+
 static void cleanup_name(const char *name) {
   (void)mpmc_shm_remove(name, NULL);
 }
@@ -104,9 +114,10 @@ static void check_empty_requeue(mpmc_shm *channel) {
 }
 
 static void test_requeue_order_and_payload(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-requeue", "order");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS, SLOT_BYTES});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
@@ -158,11 +169,12 @@ static void check_retired_requeue(mpmc_shm *channel, const char *name) {
 }
 
 static void test_requeue_wrong_owner_and_retired(void) {
-  char name[64];
-  char other_name[64];
+  char name[NAME_BYTES];
+  char other_name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-requeue", "owner");
   mpmc_test_name(other_name, sizeof(other_name), "shm-requeue", "other");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS, SLOT_BYTES});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *other = mpmc_shm_connect(other_name, &cfg, &err);
@@ -212,9 +224,10 @@ static void check_abi_mismatch_remove(const char *name,
 }
 
 static void test_generation_fenced_remove(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-generation", "remove");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS, SLOT_BYTES});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *first = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *peer = mpmc_shm_connect(name, &cfg, &err);
@@ -259,16 +272,16 @@ static void run_requeue_crash_child(const char *name,
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *inherited = mpmc_shm_connect(name, cfg, &err);
   if (inherited == NULL) {
-    _exit(90);
+    _exit(CHILD_CONNECT_FAILED);
   }
   mpmc_shm_message message;
   memset(&message, 0, sizeof(message));
   if (mpmc_shm_try_recv(inherited, &message) != MPMC_SHM_OK) {
-    _exit(91);
+    _exit(CHILD_RECV_FAILED);
   }
   mpmc_shm_test_set_crash_point(MPMC_SHM_TEST_CRASH_AFTER_REQUEUE);
   (void)mpmc_shm_requeue(inherited, &message);
-  _exit(92);
+  _exit(CHILD_CRASH_POINT);
 }
 
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
@@ -281,9 +294,10 @@ static void check_requeue_crash_status(pid_t child) {
 }
 
 static void test_crash_after_requeue(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-requeue", "crash");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS, SLOT_BYTES});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   CHECK(parent != NULL);
@@ -315,7 +329,7 @@ static void test_crash_after_requeue(void) {
 }
 
 static uint64_t count_free_slots(mpmc_shm *channel, uint64_t limit) {
-  mpmc_shm_ticket tickets[8];
+  mpmc_shm_ticket tickets[TICKET_COUNT];
   uint64_t count = 0;
   if (limit > sizeof(tickets) / sizeof(tickets[0])) {
     return 0;
@@ -374,7 +388,7 @@ static void check_corrupt_requeue(const char *name,
   mpmc_shm_message message;
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
-  message.len = 65; /* defensive corruption after a real receive */
+  message.len = SLOT_BYTES + 1U; /* defensive corruption after a real receive */
   CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_CORRUPT);
   CHECK(message.owner == NULL);
   CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_INVALID);
@@ -384,8 +398,9 @@ static void check_corrupt_requeue(const char *name,
 }
 
 static void test_requeue_accepted_failures(void) {
-  char name[64];
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
+  char name[NAME_BYTES];
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS, SLOT_BYTES});
   mpmc_test_name(name, sizeof(name), "shm-requeue", "exhausted");
   check_exhausted_requeue(name, &cfg);
   mpmc_test_name(name, sizeof(name), "shm-requeue", "corrupt");

@@ -27,7 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { THREADS = 4, PER_THREAD = 100, LIMIT = 200 };
+enum { THREADS = 4, PER_THREAD = 100, LIMIT = 200, CAPACITY = 256 };
 
 typedef struct {
   mpmc_queue *q;
@@ -62,7 +62,7 @@ static void *push_main(void *opaque) {
 int main(void) {
   /* Capacity exceeds LIMIT so pushes are never blocked by FULL; the only
    * stopping condition is the horizon. */
-  mpmc_queue *queue = mpmc_new(256, LIMIT);
+  mpmc_queue *queue = mpmc_new(CAPACITY, LIMIT);
   if (queue == NULL) {
     (void)fputs("exhaustion: create failed\n", stderr);
     return 1;

@@ -50,6 +50,11 @@ namespace {
 
 using large_compare::run_config;
 
+constexpr std::uint32_t kBarrierWaitMs = 5000;
+constexpr std::uint32_t kBarrierTimeoutWaitMs = 20;
+constexpr std::uint64_t kStreamSmokeDeadlineMs = 20000;
+constexpr std::size_t kStreamIdBytes = 32;
+
 auto executable_path(const char *argv0) -> std::string {
 #if defined(__APPLE__)
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <limits.h> to PATH_MAX
@@ -193,7 +198,7 @@ auto assign_nats_port(const std::string &value, run_config &config,
   bool succeeded = false;
   const std::uint64_t parsed =
       large_compare::parse_u64_arg(value.c_str(), succeeded);
-  if (!succeeded || parsed > 65535) {
+  if (!succeeded || parsed > UINT16_MAX) {
     error = "invalid --nats-port";
     return false;
   }
@@ -550,7 +555,7 @@ auto barrier_happy_case() -> bool {
     const pid_t pid = ::fork();
     if (pid == 0) {
       ::close(fds[0]);
-      ::_exit(barrier_child_main(path, {count, index, 5000, fds[1]}));
+      ::_exit(barrier_child_main(path, {count, index, kBarrierWaitMs, fds[1]}));
     }
     if (pid < 0) {
       barrier_failure("fork", large_compare::error_text(errno));
@@ -621,7 +626,7 @@ auto barrier_abort_case() -> bool {
     const pid_t pid = ::fork();
     if (pid == 0) {
       ::close(fds[0]);
-      ::_exit(barrier_child_main(path, {count, index, 5000, fds[1]}));
+      ::_exit(barrier_child_main(path, {count, index, kBarrierWaitMs, fds[1]}));
     }
     if (pid < 0) {
       barrier_failure("fork abort", large_compare::error_text(errno));
@@ -678,7 +683,7 @@ auto barrier_timeout_case() -> bool {
   const pid_t pid = ::fork();
   if (pid == 0) {
     ::close(fds[0]);
-    ::_exit(barrier_child_main(path, {1, 0, 20, fds[1]}));
+    ::_exit(barrier_child_main(path, {1, 0, kBarrierTimeoutWaitMs, fds[1]}));
   }
   if (pid < 0) {
     barrier_failure("fork timeout", large_compare::error_text(errno));
@@ -848,13 +853,13 @@ auto stream_child_config(const stream_smoke_context &context,
   large_compare::run_config config;
   config.self_path = context.self_path;
   config.adapter = "mpmc";
-  config.bytes = UINT64_C(1) << 20U;
-  config.chunk = UINT64_C(1) << 20U;
+  config.bytes = UINT64_C(1) << large_compare::kMibShift;
+  config.chunk = UINT64_C(1) << large_compare::kMibShift;
   config.kind = large_compare::kKindDocument;
   config.track = "object";
   config.reps = 1;
   config.warmup_reps = 0;
-  config.deadline_ms = 20000;
+  config.deadline_ms = kStreamSmokeDeadlineMs;
   config.stream_id = context.seed;
   config.barrier_file = context.barrier_path;
   config.stream_index = index;
@@ -931,7 +936,7 @@ void read_stream_row(const std::string &path, std::vector<std::string> &lines) {
 
 auto check_stream_row(const std::string &row, std::uint32_t index,
                       const stream_smoke_context &context,
-                      const std::array<char, 32> &expected_id,
+                      const std::array<char, kStreamIdBytes> &expected_id,
                       std::uint64_t go_store) -> bool {
   const std::string status = large_compare::json_string_field(row, "status");
   const std::string stream_id =
@@ -960,7 +965,7 @@ auto check_stream_row(const std::string &row, std::uint32_t index,
 
 auto verify_stream_rows(const stream_smoke_context &context,
                         std::uint64_t go_store) -> bool {
-  std::array<char, 32> expected_id{};
+  std::array<char, kStreamIdBytes> expected_id{};
   (void)std::snprintf(expected_id.data(), expected_id.size(), "0x%llx",
                       static_cast<unsigned long long>(context.seed));
   bool succeeded = true;

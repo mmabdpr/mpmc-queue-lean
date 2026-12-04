@@ -16,6 +16,14 @@
 
 #include <stdio.h>
 
+enum {
+  SLOTS = 8,
+  LIMIT = 6,
+  ROUNDS = 1000,
+  SENTINEL = 77,
+  UNTOUCHED = 123,
+};
+
 static void fill_fifo(mpmc_queue *queue) {
   for (uint64_t i = 0; i < 4; ++i) {
     CHECK(mpmc_push(queue, 100 + i));
@@ -39,9 +47,9 @@ static void check_fifo_fill_drain(mpmc_queue *queue) {
 }
 
 static void check_fifo_empty_preserves(mpmc_queue *queue) {
-  uint64_t value = 77;
+  uint64_t value = SENTINEL;
   CHECK(!mpmc_pop(queue, &value));
-  CHECK(value == 77);
+  CHECK(value == SENTINEL);
   CHECK(mpmc_size_approx_internal(queue) == 0);
 }
 
@@ -89,40 +97,40 @@ static void test_basic_fifo(void) {
 }
 
 static void run_wraparound_round(mpmc_queue *queue, uint64_t round) {
-  for (uint64_t i = 0; i < 8; ++i) {
-    CHECK(mpmc_push(queue, round * 8 + i));
+  for (uint64_t i = 0; i < SLOTS; ++i) {
+    CHECK(mpmc_push(queue, round * SLOTS + i));
   }
   CHECK(!mpmc_push(queue, 0));
-  for (uint64_t i = 0; i < 8; ++i) {
+  for (uint64_t i = 0; i < SLOTS; ++i) {
     uint64_t value = 0;
     CHECK(mpmc_pop(queue, &value));
-    CHECK(value == round * 8 + i);
+    CHECK(value == round * SLOTS + i);
   }
   uint64_t value = 0;
   CHECK(!mpmc_pop(queue, &value));
 }
 
 static void test_wraparound(void) {
-  mpmc_queue *queue = mpmc_create(8);
+  mpmc_queue *queue = mpmc_create(SLOTS);
   CHECK(queue != NULL);
   if (queue == NULL) {
     return;
   }
-  for (uint64_t round = 0; round < 1000; ++round) {
+  for (uint64_t round = 0; round < ROUNDS; ++round) {
     run_wraparound_round(queue, round);
   }
   mpmc_destroy(queue);
 }
 
 static void check_exhaustion_fill(mpmc_queue *queue) {
-  for (uint64_t i = 0; i < 6; ++i) {
+  for (uint64_t i = 0; i < LIMIT; ++i) {
     CHECK(mpmc_push(queue, i));
   }
   CHECK(!mpmc_push(queue, 6));
 }
 
 static void check_exhaustion_drain(mpmc_queue *queue) {
-  for (uint64_t i = 0; i < 6; ++i) {
+  for (uint64_t i = 0; i < LIMIT; ++i) {
     uint64_t value = 0;
     CHECK(mpmc_pop(queue, &value));
     CHECK(value == i);
@@ -132,7 +140,7 @@ static void check_exhaustion_drain(mpmc_queue *queue) {
 }
 
 static void test_exhaustion(void) {
-  mpmc_queue *queue = mpmc_new(8, 6);
+  mpmc_queue *queue = mpmc_new(SLOTS, LIMIT);
   CHECK(queue != NULL);
   if (queue == NULL) {
     return;
@@ -246,7 +254,7 @@ static void test_horizon(void) {
   {
     uint64_t value = 0;
     CHECK(mpmc_pop(queue, &value));
-    CHECK(value == 123); /* reset marker 2*(w+C) must not overflow */
+    CHECK(value == UNTOUCHED); /* reset marker 2*(w+C) must not overflow */
   }
   mpmc_destroy(queue);
 }
@@ -283,9 +291,9 @@ static void check_invalid_new_limits(void) {
 
 static void check_invalid_null_ops(void) {
   CHECK(!mpmc_push(NULL, 1));
-  uint64_t value = 123;
+  uint64_t value = UNTOUCHED;
   CHECK(!mpmc_pop(NULL, &value));
-  CHECK(value == 123);
+  CHECK(value == UNTOUCHED);
 }
 
 static void check_invalid_pop_message(void) {

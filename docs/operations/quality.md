@@ -364,9 +364,10 @@ The remaining exceptions are proved false positives, not style choices:
   and the C11 constraint that makes the rewrite impossible. The installed C
   consumer compiles the same tokens as C11, so those rewrites cannot be
   applied to the file.
-- `MPMC_SHM_DESCRIPTOR_SLOT_BITS` and the example's `FLAG_LAST` stay macros:
-  they participate in bitwise and shift expressions whose result type depends
-  on the macro's unsigned type, and a C enum constant is `int`.
+- `MPMC_LIMIT_SHIFT`, `MPMC_SHM_DESCRIPTOR_SLOT_BITS`, and the example's
+  `FLAG_LAST` stay macros: they participate in bitwise and shift expressions
+  whose result type depends on the macro's unsigned type, and a C enum
+  constant is `int`.
 - POSIX and SDK symbols (`PATH_MAX`, `sigemptyset`, `kill`, `realpath`,
   `SIGKILL`) keep the C header spelling the include model resolves; each such
   include carries a line-local `modernize-deprecated-headers` NOLINT.
@@ -402,19 +403,22 @@ C/C++ implementation, which must remain valid C11, so `static_cast` cannot be
 used there. There is no family-wide or check-wide google exception.
 
 The `cppcoreguidelines-*` family is enabled check by check, not through a
-family glob, because three rewrites remain outstanding. The current
-full-family measurement on LLVM 18 reports 1,329 `avoid-magic-numbers`, 1,120
-`pro-type-vararg`, and 495 `pro-bounds-pointer-arithmetic` findings. Their
-deferred reasons are production numeric literals, printf-style benchmark
-writers, and C ABI pointer arithmetic. Those three checks stay out of the
-profile until their rewrites are reviewed, and the self-test fails if the
-enabled set differs from the probe table or if the installed family contains
-an unclassified check. `avoid-goto` is enabled: the 28 generated-kernel `goto`
-statements were replaced by a `switch`-based state dispatch loop in
-`Mpmc/Codegen.lean`, and the generated header contains no `goto`.
-`tools/clang_tidy.py` compiles one deliberately flagged probe for each of the
-37 enabled checks, including the checks that currently have no production
-finding, and removes the probes afterward.
+family glob, because two rewrites remain outstanding. The current full-family
+measurement on LLVM 18 reports 1,120 `pro-type-vararg` and 495
+`pro-bounds-pointer-arithmetic` findings. Their deferred reasons are
+printf-style benchmark writers and C ABI pointer arithmetic. Those two checks
+stay out of the profile until their rewrites are reviewed, and the self-test
+fails if the enabled set differs from the probe table or if the installed
+family contains an unclassified check. `avoid-goto` is enabled: the 28
+generated-kernel `goto` statements were replaced by a `switch`-based state
+dispatch loop in `Mpmc/Codegen.lean`, and the generated header contains no
+`goto`. `avoid-magic-numbers` is enabled: its 1,329 production findings across
+64 files were replaced with named constants, `sizeof`/`offsetof`/`CHAR_BIT`
+expressions, and standard integer-limit macros rather than suppressed; the
+public headers, generated kernel, examples, tests, and benchmarks all use the
+named values. `tools/clang_tidy.py` compiles one deliberately flagged probe
+for each of the 38 enabled checks, including the checks that currently have no
+production finding, and removes the probes afterward.
 
 The enabled checks were fixed rather than suppressed. `avoid-do-while` drove
 the C++ `CHECK`/`CHECK_STATUS` macros to immediately invoked lambdas and the
@@ -492,6 +496,10 @@ are handled at the reporting line:
   first failed prerequisite.
 - The benchmark printf-style `die` helpers carry a line-local
   `cert-dcl50-cpp` NOLINT because they intentionally mirror `printf`.
+- The C++ exception-propagation fixture throws an `int` on purpose; that site
+  carries a line-local
+  `cert-err09-cpp`/`cert-err61-cpp`/`misc-throw-by-value-catch-by-reference`
+  NOLINT naming the deliberate non-standard exception.
 - C fixtures cast `pthread_t` containers explicitly when passing them to
   `free`; that is the explicit conversion
   `bugprone-multi-level-implicit-pointer-conversion` asks for.

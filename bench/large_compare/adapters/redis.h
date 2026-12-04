@@ -32,6 +32,13 @@ namespace large_compare {
 
 namespace redis_detail {
 
+inline constexpr std::size_t kRedisKeyBufferBytes = 4096;
+inline constexpr int kDefaultBlockTimeoutMs = 50;
+inline constexpr std::size_t kTimeoutBufferBytes = 32;
+inline constexpr double kMsPerSecond = 1000.0;
+inline constexpr unsigned kDataSocketBufferBytes = 4U << 20U;
+inline constexpr unsigned kAckSocketBufferBytes = 1U << 20U;
+
 struct reply_header {
   char type = 0;          /* '+', ':', '$', or '*' */
   std::int64_t value = 0; /* integer value or bulk/array length; -1 is nil */
@@ -138,7 +145,7 @@ inline auto read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
   if (key_result < 0) {
     return -1;
   }
-  std::array<std::uint8_t, 4096> key{};
+  std::array<std::uint8_t, kRedisKeyBufferBytes> key{};
   if (key_header.type != '$' || key_header.value < 0 ||
       static_cast<std::uint64_t>(key_header.value) > key.size()) {
     error = "invalid Redis array key element";
@@ -195,12 +202,13 @@ inline auto read_ack_reply(socket_reader &reader, std::uint8_t *out,
   if (header.type == '$' && header.value == -1) {
     return 0;
   }
-  if (header.type != '$' || header.value != 8) {
+  if (header.type != '$' ||
+      header.value != static_cast<std::int64_t>(kWordBytes)) {
     error = "Redis ack has the wrong size";
     return -1;
   }
   const int body =
-      read_bulk_body(reader, out, 8, header.value, deadline_ns, error);
+      read_bulk_body(reader, out, kWordBytes, header.value, deadline_ns, error);
   if (body == 0) {
     return -2;
   }
@@ -218,7 +226,7 @@ public:
     std::uint64_t chunk = 0;
     /* Server-side BRPOP timeout. It bounds an empty poll without relying on
      * a client-side deadline or a second destructive command. */
-    int block_timeout_ms = 50;
+    int block_timeout_ms = redis_detail::kDefaultBlockTimeoutMs;
     std::uint64_t pipeline_depth = 4;
   };
 
@@ -227,7 +235,7 @@ public:
       opts_.pipeline_depth = 1;
     }
     if (opts_.block_timeout_ms <= 0) {
-      opts_.block_timeout_ms = 50;
+      opts_.block_timeout_ms = redis_detail::kDefaultBlockTimeoutMs;
     }
     frame_.resize(static_cast<std::size_t>(opts_.chunk + kHeaderBytes));
     block_timeout_ = format_timeout(opts_.block_timeout_ms);
@@ -352,7 +360,7 @@ public:
       error = "redis ack connection is not open";
       return -1;
     }
-    std::array<std::uint8_t, 8> count{};
+    std::array<std::uint8_t, kWordBytes> count{};
     put_u64(count.data(), bytes);
     std::string prefix =
         "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.ack_key) + "$8\r\n";
@@ -396,7 +404,7 @@ public:
       }
       ack_pending_ = true;
     }
-    std::array<std::uint8_t, 8> payload{};
+    std::array<std::uint8_t, kWordBytes> payload{};
     const int result = redis_detail::read_ack_reply(ack_reader_, payload.data(),
                                                     deadline_ns, error);
     if (result == -2) {
@@ -441,9 +449,10 @@ public:
 
 private:
   static auto format_timeout(int milliseconds) -> std::string {
-    std::array<char, 32> buffer{};
+    std::array<char, redis_detail::kTimeoutBufferBytes> buffer{};
     (void)std::snprintf(buffer.data(), buffer.size(), "%.3f",
-                        static_cast<double>(milliseconds) / 1000.0);
+                        static_cast<double>(milliseconds) /
+                            redis_detail::kMsPerSecond);
     return {buffer.data()};
   }
 
@@ -478,8 +487,12 @@ private:
       return false;
     }
     ack_.reset(ack_fd);
-    tune_socket_buffers({data_.get(), 4U << 20U, 4U << 20U}, data_tuning_);
-    tune_socket_buffers({ack_.get(), 1U << 20U, 1U << 20U}, ack_tuning_);
+    tune_socket_buffers({data_.get(), redis_detail::kDataSocketBufferBytes,
+                         redis_detail::kDataSocketBufferBytes},
+                        data_tuning_);
+    tune_socket_buffers({ack_.get(), redis_detail::kAckSocketBufferBytes,
+                         redis_detail::kAckSocketBufferBytes},
+                        ack_tuning_);
     buffer_error_ = data_tuning_.error;
     if (!ack_tuning_.error.empty()) {
       if (!buffer_error_.empty()) {

@@ -34,28 +34,28 @@ int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 }
 #endif
 
-enum { CAPACITY = 2 };
+enum { CAPACITY = 2, LIMIT = 100 };
 
 int main(void) {
   const uint64_t value0 = 0x1111111111111111U;
   const uint64_t value1 = 0x2222222222222222U;
   uint64_t out = 0;
   uint64_t seq = 0;
-  static _Alignas(128) unsigned char
+  static _Alignas(MPMC_SLOT_BYTES) unsigned char
       storage[MPMC_HEADER_BYTES + CAPACITY * MPMC_SLOT_BYTES];
   mpmc_queue *queue = (mpmc_queue *)storage;
 
-  int initialized = mpmc_init_in_place(queue, CAPACITY, 100);
+  int initialized = mpmc_init_in_place(queue, CAPACITY, LIMIT);
   assert(initialized);
   mpmc_publish_in_place(queue);
 
-  assert(mpmc_kernel_push(queue, CAPACITY, CAPACITY - 1, 100, value0, &seq) ==
+  assert(mpmc_kernel_push(queue, CAPACITY, CAPACITY - 1, LIMIT, value0, &seq) ==
          0);
   assert(seq == 0);
-  assert(mpmc_kernel_push(queue, CAPACITY, CAPACITY - 1, 100, value1, &seq) ==
+  assert(mpmc_kernel_push(queue, CAPACITY, CAPACITY - 1, LIMIT, value1, &seq) ==
          0);
   assert(seq == 1);
-  assert(mpmc_kernel_push(queue, CAPACITY, CAPACITY - 1, 100, value0, &seq) ==
+  assert(mpmc_kernel_push(queue, CAPACITY, CAPACITY - 1, LIMIT, value0, &seq) ==
          1);
 
   assert(mpmc_kernel_pop(queue, CAPACITY, CAPACITY - 1, 100, &out, &seq) == 0);

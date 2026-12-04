@@ -27,27 +27,29 @@ extern void mpmc_destroy(mpmc_queue *queue);
 extern bool mpmc_push(mpmc_queue *queue, uint64_t value);
 extern bool mpmc_pop(mpmc_queue *queue, uint64_t *value);
 
+enum { CAPACITY = 4, VALUE_BASE = 100, SENTINEL = 999 };
+
 int main(void) {
-  mpmc_queue *queue = mpmc_create(4);
+  mpmc_queue *queue = mpmc_create(CAPACITY);
   if (queue == NULL) {
     (void)fputs("ffi: create failed\n", stderr);
     return 1;
   }
-  for (uint64_t i = 0; i < 4; ++i) {
-    if (!mpmc_push(queue, 100 + i)) {
+  for (uint64_t i = 0; i < CAPACITY; ++i) {
+    if (!mpmc_push(queue, VALUE_BASE + i)) {
       (void)fputs("ffi: push failed\n", stderr);
       mpmc_destroy(queue);
       return 1;
     }
   }
-  if (mpmc_push(queue, 999)) {
+  if (mpmc_push(queue, SENTINEL)) {
     (void)fputs("ffi: full push succeeded\n", stderr);
     mpmc_destroy(queue);
     return 1;
   }
-  for (uint64_t i = 0; i < 4; ++i) {
+  for (uint64_t i = 0; i < CAPACITY; ++i) {
     uint64_t value = 0;
-    if (!mpmc_pop(queue, &value) || value != 100 + i) {
+    if (!mpmc_pop(queue, &value) || value != VALUE_BASE + i) {
       (void)fputs("ffi: pop mismatch\n", stderr);
       mpmc_destroy(queue);
       return 1;

@@ -41,7 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PRODUCERS = 2U, CONSUMERS = 3U };
+enum { PRODUCERS = 2U, CONSUMERS = 3U, ERROR_BYTES = 128 };
 #define ITEMS_PER_PRODUCER UINT64_C(10000)
 #define TOTAL_ITEMS (PRODUCERS * ITEMS_PER_PRODUCER)
 #define CAPACITY UINT64_C(256)
@@ -150,7 +150,7 @@ static int start_consumers(shared_state *shared, pthread_t *consumers,
     const int err =
         pthread_create(&consumers[i], NULL, consumer_main, &args[i]);
     if (err != 0) {
-      char error[128];
+      char error[ERROR_BYTES];
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n",
                     i, error_text(err, error, sizeof(error)));
@@ -169,7 +169,7 @@ static int start_producers(shared_state *shared, pthread_t *producers,
     const int err =
         pthread_create(&producers[i], NULL, producer_main, &args[i]);
     if (err != 0) {
-      char error[128];
+      char error[ERROR_BYTES];
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "02_worker_pool: producer %u: pthread_create: %s\n",
                     i, error_text(err, error, sizeof(error)));

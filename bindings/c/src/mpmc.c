@@ -37,7 +37,7 @@ mpmc_queue *mpmc_create(uint64_t capacity) {
       (capacity & (capacity - 1)) != 0) {
     return NULL;
   }
-  return mpmc_new(capacity, (UINT64_C(1) << 63U) - capacity);
+  return mpmc_new(capacity, (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity);
 }
 
 void mpmc_destroy(mpmc_queue *queue) { mpmc_free(queue); }

@@ -52,7 +52,26 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { STRESS_CHILDREN = 32, STRESS_DEFAULT_ITERS = 8 };
+enum {
+  STRESS_CHILDREN = 32,
+  STRESS_DEFAULT_ITERS = 8,
+  MAP_RETRY_ATTEMPTS = 128,
+  SEND_RETRY_ATTEMPTS = 16,
+  DECIMAL_BASE = 10,
+  MAX_ITERATIONS = 100000,
+  PATH_BYTES = 4096,
+  LONG_PATH_BYTES = 4200,
+  INTERNAL_BYTES = 40,
+  NAME_BYTES = 64,
+  LONG_NAME_BYTES = 96,
+  GEOMETRY_SLOTS = 8,
+  GEOMETRY_SLOT_BYTES = 64,
+  EXIT_START_READ = 11,
+  EXIT_CONNECT = 12,
+  EXIT_ATTACH_REPORT = 13,
+  EXIT_RELEASE = 14,
+  EXIT_REPORT = 15,
+};
 
 static int stress_iterations(void) {
   /* Read during single-threaded startup: `main` calls this before any
@@ -64,12 +83,12 @@ static int stress_iterations(void) {
     return STRESS_DEFAULT_ITERS;
   }
   char *end = NULL;
-  long parsed = strtol(value, &end, 10);
+  long parsed = strtol(value, &end, DECIMAL_BASE);
   if (end == value || *end != '\0' || parsed < 0) {
     return STRESS_DEFAULT_ITERS;
   }
-  if (parsed > 100000) {
-    parsed = 100000;
+  if (parsed > MAX_ITERATIONS) {
+    parsed = MAX_ITERATIONS;
   }
   return (int)parsed;
 }
@@ -102,7 +121,7 @@ static int count_open_fds(void) {
 
 static mpmc_shm *connect_retry(const char *name, const mpmc_shm_config *cfg,
                                mpmc_shm_status *status) {
-  for (unsigned attempt = 0; attempt < 128; ++attempt) {
+  for (unsigned attempt = 0; attempt < MAP_RETRY_ATTEMPTS; ++attempt) {
     mpmc_shm *channel = mpmc_shm_connect(name, cfg, status);
     if (channel != NULL) {
       return channel;
@@ -119,7 +138,7 @@ static int child_attach(const char *name, const mpmc_shm_config *cfg,
                         int start_fd, int attached_fd, int release_fd) {
   char signal = 0;
   if (read(start_fd, &signal, 1) != 1) {
-    _exit(11);
+    _exit(EXIT_START_READ);
   }
   close(start_fd);
   mpmc_shm_status status = MPMC_SHM_OK;
@@ -131,14 +150,14 @@ static int child_attach(const char *name, const mpmc_shm_config *cfg,
        * therefore a test failure, not a protocol failure. */
       close(attached_fd);
       close(release_fd);
-      _exit(15);
+      _exit(EXIT_REPORT);
     }
     close(attached_fd);
     close(release_fd);
-    _exit(12);
+    _exit(EXIT_CONNECT);
   }
   uint64_t value = (uint64_t)getpid();
-  for (unsigned attempt = 0; attempt < 16; ++attempt) {
+  for (unsigned attempt = 0; attempt < SEND_RETRY_ATTEMPTS; ++attempt) {
     mpmc_shm_status send = mpmc_shm_send(channel, &value, sizeof(value));
     if (send == MPMC_SHM_OK || send == MPMC_SHM_REMOVED) {
       break;
@@ -147,12 +166,12 @@ static int child_attach(const char *name, const mpmc_shm_config *cfg,
   }
   if (write(attached_fd, &signal, 1) != 1) {
     mpmc_shm_close(channel);
-    _exit(13);
+    _exit(EXIT_ATTACH_REPORT);
   }
   close(attached_fd);
   if (read(release_fd, &signal, 1) != 1) {
     mpmc_shm_close(channel);
-    _exit(14);
+    _exit(EXIT_RELEASE);
   }
   close(release_fd);
   mpmc_shm_close(channel);
@@ -160,10 +179,10 @@ static int child_attach(const char *name, const mpmc_shm_config *cfg,
 }
 
 struct iteration_paths {
-  char sidecar_dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
-  char internal[40];
+  char sidecar_dir[PATH_BYTES];
+  char lock_path[LONG_PATH_BYTES];
+  char live_path[LONG_PATH_BYTES];
+  char internal[INTERNAL_BYTES];
 };
 
 struct attach_pipes {
@@ -174,8 +193,8 @@ struct attach_pipes {
 
 static void prepare_paths(const char *name, mpmc_shm *creator,
                           struct iteration_paths *paths) {
-  char lock_name[64];
-  char live_name[64];
+  char lock_name[NAME_BYTES];
+  char live_name[NAME_BYTES];
   CHECK(mpmc_shm_test_internal_name(name, paths->internal,
                                     sizeof(paths->internal)) == MPMC_SHM_OK);
   CHECK(mpmc_shm_test_sidecar_paths(
@@ -279,7 +298,7 @@ static void cleanup_round(const char *name,
 
 static void run_iteration(int iteration, const mpmc_shm_config *cfg,
                           struct iteration_paths *paths) {
-  char name[96];
+  char name[LONG_NAME_BYTES];
   mpmc_test_format(name, sizeof(name), "shm-stress-%ld-%d", (long)getpid(),
                    iteration);
   mpmc_shm_status err = MPMC_SHM_OK;
@@ -326,7 +345,8 @@ static void run_iteration(int iteration, const mpmc_shm_config *cfg,
 int main(void) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGPIPE
   (void)signal(SIGPIPE, SIG_IGN);
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){GEOMETRY_SLOTS, GEOMETRY_SLOT_BYTES});
   int iterations = stress_iterations();
   int before = count_open_fds();
   CHECK(before >= 0);

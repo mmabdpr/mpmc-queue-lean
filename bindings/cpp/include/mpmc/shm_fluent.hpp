@@ -262,6 +262,13 @@ struct [[nodiscard]] drain_result {
 
 namespace detail {
 
+inline constexpr unsigned kBitsPerByte = 8U;
+inline constexpr unsigned kByteMask = 0xffU;
+inline constexpr std::size_t kCrcTableEntries = 256;
+inline constexpr unsigned kCrcBitsPerByte = 8U;
+inline constexpr std::size_t kCacheLineBytes = 64;
+inline constexpr unsigned kYieldSpins = 64;
+
 template <std::integral T>
 constexpr auto byteswap_integral(T value) noexcept -> T {
   static_assert(!std::is_same_v<T, bool>, "bool is not a valid byte-swap type");
@@ -269,8 +276,9 @@ constexpr auto byteswap_integral(T value) noexcept -> T {
   auto source = static_cast<unsigned_type>(value);
   unsigned_type result = 0;
   for (std::size_t i = 0; i < sizeof(unsigned_type); ++i) {
-    result = static_cast<unsigned_type>((result << 8U) | (source & 0xffU));
-    source = static_cast<unsigned_type>(source >> 8U);
+    result = static_cast<unsigned_type>((result << kBitsPerByte) |
+                                        (source & kByteMask));
+    source = static_cast<unsigned_type>(source >> kBitsPerByte);
   }
   return static_cast<T>(result);
 }
@@ -291,11 +299,12 @@ inline auto hash_bytes(const std::byte *data,
   return hash;
 }
 
-constexpr auto make_crc_table() noexcept -> std::array<std::uint32_t, 256> {
-  std::array<std::uint32_t, 256> table{};
-  for (std::uint32_t index = 0; index < 256; ++index) {
+constexpr auto
+make_crc_table() noexcept -> std::array<std::uint32_t, kCrcTableEntries> {
+  std::array<std::uint32_t, kCrcTableEntries> table{};
+  for (std::uint32_t index = 0; index < kCrcTableEntries; ++index) {
     std::uint32_t value = index;
-    for (int bit = 0; bit < 8; ++bit) {
+    for (unsigned bit = 0; bit < kCrcBitsPerByte; ++bit) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT32_C
       const std::uint32_t mask = UINT32_C(0) - (value & UINT32_C(1));
       value = (value >> 1U) ^ (UINT32_C(0xedb88320) & mask);
@@ -313,8 +322,10 @@ inline auto crc32_bytes(const std::byte *data,
   /* IEEE CRC-32, reflected polynomial 0xEDB88320; CRC-32("") == 0. */
   std::uint32_t crc = UINT32_C(0xffffffff);
   for (std::size_t i = 0; i < size; ++i) {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): masked index is bounded; at() would make this noexcept function throwing
-    crc = (crc >> 8U) ^ crc_table[(crc ^ byte_value(data[i])) & UINT32_C(0xff)];
+    crc =
+        (crc >> kBitsPerByte) ^
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): masked index is bounded; at() would make this noexcept function throwing
+        crc_table[(crc ^ byte_value(data[i])) & UINT32_C(0xff)];
   }
   return ~crc;
 }
@@ -412,8 +423,8 @@ struct state {
   std::uint64_t epoch = 0;
   /* Written only on explicit pin/retain and on a failed recycle.  Keep these
    * atomics on their own lines away from the read-mostly fields. */
-  alignas(64) std::atomic<std::uint64_t> pinned{0};
-  alignas(64) std::atomic<std::uint64_t> recycle_failures{0};
+  alignas(kCacheLineBytes) std::atomic<std::uint64_t> pinned{0};
+  alignas(kCacheLineBytes) std::atomic<std::uint64_t> recycle_failures{0};
 
   state(mpmc_shm *channel_handle, channel_extent extent, nonce gen,
         const volatile std::uint64_t *epoch_pointer,
@@ -1312,7 +1323,7 @@ struct plan {
     if (!unlimited_budget && result.attempts >= budget) {
       return drain_status::attempt_budget;
     }
-    if (spins < 64) {
+    if (spins < kYieldSpins) {
       ++spins;
       std::this_thread::yield();
       return std::nullopt;

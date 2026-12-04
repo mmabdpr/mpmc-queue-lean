@@ -21,6 +21,14 @@
 #include <stdint.h>
 #include <stdio.h>
 
+enum {
+  SLOTS = 8,
+  PUSH_VALUE = 41,
+  RANGE_BASE = 100,
+  RANGE_COUNT = 4,
+  EXIT_REMOVE_FAILED = 5,
+};
+
 /* Must match the definition in mixed_abi_inline.c. */
 typedef struct mixed_inline_range {
   uint64_t base;
@@ -36,19 +44,19 @@ extern bool mixed_lib_pop(mpmc_queue *queue, uint64_t *value);
 
 int main(void) {
   /* Header-created storage, library operations, library destruction. */
-  mpmc_queue *queue = mpmc_create(8);
+  mpmc_queue *queue = mpmc_create(SLOTS);
   if (queue == NULL) {
     (void)fputs("mixed_abi: header create failed\n", stderr);
     return 1;
   }
-  if (!mixed_lib_push(queue, 41)) {
+  if (!mixed_lib_push(queue, PUSH_VALUE)) {
     (void)fputs("mixed_abi: library push on header handle failed\n", stderr);
     mixed_lib_destroy(queue);
     return 2;
   }
   {
     uint64_t value = 0;
-    if (!mixed_lib_pop(queue, &value) || value != 41) {
+    if (!mixed_lib_pop(queue, &value) || value != PUSH_VALUE) {
       (void)fputs("mixed_abi: library pop on header handle failed\n", stderr);
       mixed_lib_destroy(queue);
       return 3;
@@ -57,17 +65,18 @@ int main(void) {
   mixed_lib_destroy(queue);
 
   /* Library-created storage, header-only operations, library destruction. */
-  queue = mixed_lib_create(8);
+  queue = mixed_lib_create(SLOTS);
   if (queue == NULL) {
     (void)fputs("mixed_abi: library create failed\n", stderr);
     return 4;
   }
-  if (mixed_inline_roundtrip(
-          queue, (mixed_inline_range){.base = 100, .count = 4}) != 0) {
+  if (mixed_inline_roundtrip(queue,
+                             (mixed_inline_range){.base = RANGE_BASE,
+                                                  .count = RANGE_COUNT}) != 0) {
     (void)fputs("mixed_abi: header operation on library handle failed\n",
                 stderr);
     mixed_lib_destroy(queue);
-    return 5;
+    return EXIT_REMOVE_FAILED;
   }
   mixed_lib_destroy(queue);
 

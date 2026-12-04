@@ -35,6 +35,26 @@
 
 namespace large_compare {
 
+inline constexpr std::size_t kErrorBufferBytes = 256;
+inline constexpr std::uint64_t kNsPerUs = 1000;
+inline constexpr std::uint64_t kRngShiftA = 13;
+inline constexpr std::uint64_t kRngShiftB = 7;
+inline constexpr std::uint64_t kRngShiftC = 17;
+inline constexpr std::uint64_t kP99MinSamples = 1000;
+inline constexpr double kP99Quantile = 0.99;
+inline constexpr std::size_t kJsonEscapeSlackBytes = 8;
+inline constexpr std::size_t kUnicodeEscapeBytes = 8;
+inline constexpr int kDefaultPrecision = 6;
+inline constexpr std::size_t kFormatBufferBytes = 64;
+inline constexpr double kNsPerSecond = 1e9;
+inline constexpr double kBytesPerGiB = 1073741824.0;
+inline constexpr unsigned kDecimalBase = 10;
+inline constexpr unsigned kHexBase = 16;
+inline constexpr unsigned kKibShift = 10;
+inline constexpr unsigned kMibShift = 20;
+inline constexpr unsigned kGibShift = 30;
+inline constexpr std::uint64_t kHistogramMaxSamples = 4000000;
+
 inline auto now_ns() -> std::uint64_t {
   struct timespec wait_time {};
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
@@ -49,7 +69,7 @@ inline auto now_ns() -> std::uint64_t {
  * different signatures, so both are handled explicitly.
  */
 inline auto error_text(int error) -> std::string {
-  std::array<char, 256> buffer{};
+  std::array<char, kErrorBufferBytes> buffer{};
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
   const char *text = strerror_r(error, buffer.data(), buffer.size());
   return std::string(text);
@@ -79,7 +99,7 @@ struct usage {
 
 inline auto timeval_ns(const struct timeval &value) -> std::uint64_t {
   return static_cast<std::uint64_t>(value.tv_sec) * UINT64_C(1000000000) +
-         static_cast<std::uint64_t>(value.tv_usec) * 1000;
+         static_cast<std::uint64_t>(value.tv_usec) * kNsPerUs;
 }
 
 inline auto self_usage() -> usage {
@@ -189,7 +209,7 @@ inline auto pid_usage(pid_t pid) -> usage {
 
 struct histogram {
   std::vector<std::uint64_t> samples;
-  std::uint64_t max_samples = 4000000;
+  std::uint64_t max_samples = kHistogramMaxSamples;
   std::uint64_t observed = 0;
   std::uint64_t maximum = 0;
   std::uint64_t rng = UINT64_C(0x9e3779b97f4a7c15);
@@ -204,9 +224,9 @@ struct histogram {
       return;
     }
     /* Deterministic reservoir sample so a capped histogram stays unbiased. */
-    rng ^= rng << 13U;
-    rng ^= rng >> 7U;
-    rng ^= rng << 17U;
+    rng ^= rng << kRngShiftA;
+    rng ^= rng >> kRngShiftB;
+    rng ^= rng << kRngShiftC;
     const std::uint64_t index = rng % observed;
     if (index < max_samples) {
       samples[static_cast<std::size_t>(index)] = value;
@@ -247,13 +267,13 @@ struct histogram {
 
   /* p99 is only meaningful with at least 1,000 observations; otherwise max. */
   [[nodiscard]] auto reported_p99() const -> std::uint64_t {
-    return observed >= 1000 ? percentile(0.99) : max();
+    return observed >= kP99MinSamples ? percentile(kP99Quantile) : max();
   }
 };
 
 inline auto json_escape(const std::string &value) -> std::string {
   std::string out;
-  out.reserve(value.size() + 8);
+  out.reserve(value.size() + kJsonEscapeSlackBytes);
   for (const char character : value) {
     switch (character) {
     case '"':
@@ -272,8 +292,9 @@ inline auto json_escape(const std::string &value) -> std::string {
       out += "\\t";
       break;
     default:
-      if (static_cast<unsigned char>(character) < 0x20) {
-        std::array<char, 8> buffer{};
+      if (static_cast<unsigned char>(character) <
+          static_cast<unsigned char>(' ')) {
+        std::array<char, kUnicodeEscapeBytes> buffer{};
         (void)std::snprintf(
             buffer.data(), buffer.size(), "\\u%04x",
             static_cast<unsigned>(static_cast<unsigned char>(character)));
@@ -286,8 +307,9 @@ inline auto json_escape(const std::string &value) -> std::string {
   return out;
 }
 
-inline auto format_double(double value, int precision = 6) -> std::string {
-  std::array<char, 64> buffer{};
+inline auto format_double(double value,
+                          int precision = kDefaultPrecision) -> std::string {
+  std::array<char, kFormatBufferBytes> buffer{};
   (void)std::snprintf(buffer.data(), buffer.size(), "%.*f", precision, value);
   return {buffer.data()};
 }
@@ -310,7 +332,7 @@ inline auto gib_per_second(std::uint64_t bytes,
     return 0.0;
   }
   return static_cast<double>(bytes) /
-         (static_cast<double>(elapsed_ns) * 1e-9 * 1073741824.0);
+         (static_cast<double>(elapsed_ns) / kNsPerSecond * kBytesPerGiB);
 }
 
 inline auto parse_u64_arg(const char *text, bool &succeeded) -> std::uint64_t {
@@ -348,16 +370,16 @@ inline auto parse_stream_id_arg(const char *text,
   if (*cursor == '\0') {
     return 0;
   }
-  const std::uint64_t base = hexadecimal ? 16 : 10;
+  const std::uint64_t base = hexadecimal ? kHexBase : kDecimalBase;
   std::uint64_t value = 0;
   for (; *cursor != '\0'; ++cursor) {
     unsigned digit = 0;
     if (*cursor >= '0' && *cursor <= '9') {
       digit = static_cast<unsigned>(*cursor - '0');
     } else if (hexadecimal && *cursor >= 'a' && *cursor <= 'f') {
-      digit = static_cast<unsigned>(*cursor - 'a') + 10;
+      digit = static_cast<unsigned>(*cursor - 'a') + kDecimalBase;
     } else if (hexadecimal && *cursor >= 'A' && *cursor <= 'F') {
-      digit = static_cast<unsigned>(*cursor - 'A') + 10;
+      digit = static_cast<unsigned>(*cursor - 'A') + kDecimalBase;
     } else {
       return 0;
     }
@@ -388,11 +410,11 @@ inline auto parse_size_arg(const char *text, bool &succeeded) -> std::uint64_t {
   if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
       *end == 'G') {
     if (*end == 'g' || *end == 'G') {
-      multiplier = UINT64_C(1) << 30U;
+      multiplier = UINT64_C(1) << kGibShift;
     } else if (*end == 'm' || *end == 'M') {
-      multiplier = UINT64_C(1) << 20U;
+      multiplier = UINT64_C(1) << kMibShift;
     } else {
-      multiplier = UINT64_C(1) << 10U;
+      multiplier = UINT64_C(1) << kKibShift;
     }
     ++end;
   }

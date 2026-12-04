@@ -39,6 +39,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+enum {
+  PATTERN_SHIFT = 8U,
+  SPIN_LIMIT = 50000000UL,
+  NAME_BYTES = 96,
+  GEOMETRY_SLOTS = 16,
+};
+
 typedef struct size_case {
   uint64_t slot_size;
   uint64_t count;
@@ -61,7 +68,7 @@ typedef struct produce_spec {
 
 static uint8_t pattern_byte(uint64_t sequence, uint64_t offset) {
   return (uint8_t)((sequence * UINT64_C(131)) ^ (offset * UINT64_C(17)) ^
-                   (offset >> 8U));
+                   (offset >> (unsigned)PATTERN_SHIFT));
 }
 
 static void fill_payload(uint8_t *bytes, payload_request request) {
@@ -114,7 +121,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
         mpmc_shm_close(channel);
         return 1;
       }
-      if (++spins > 50000000UL) {
+      if (++spins > SPIN_LIMIT) {
         // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", i);
         mpmc_shm_close(channel);
@@ -219,11 +226,11 @@ static void finish_size_case(pid_t pid, mpmc_shm *parent, uint8_t *buffer,
 }
 
 static void run_case(const size_case *test) {
-  char name[96];
+  char name[NAME_BYTES];
   mpmc_test_format(name, sizeof(name), "shm-sizes-%ld-%" PRIu64, (long)getpid(),
                    test->slot_size);
   mpmc_shm_config cfg =
-      mpmc_test_config((mpmc_test_geometry){16, test->slot_size});
+      mpmc_test_config((mpmc_test_geometry){GEOMETRY_SLOTS, test->slot_size});
   mpmc_shm *parent = NULL;
   uint8_t *buffer = NULL;
   if (open_size_case(name, test, &cfg, &parent, &buffer) != 0) {

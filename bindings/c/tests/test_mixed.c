@@ -32,6 +32,8 @@
 
 #define MIXED_MAGIC UINT64_C(0x9e3779b97f4a7c15)
 
+enum { MAX_THREADS = 64 };
+
 typedef struct {
   mpmc_queue *q;
   uint64_t id;
@@ -103,7 +105,7 @@ int main(int argc, char **argv) {
   }
   // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
-  if (threads > 64 || threads > SIZE_MAX / sizeof(pthread_t) ||
+  if (threads > MAX_THREADS || threads > SIZE_MAX / sizeof(pthread_t) ||
       threads > SIZE_MAX / sizeof(worker_arg)) {
     (void)fputs("mixed: thread count too large\n", stderr);
     return 1;

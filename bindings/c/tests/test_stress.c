@@ -128,12 +128,17 @@ static void *consumer_main(void *opaque) {
   }
 }
 
+static const double kNanosecondsToSeconds = 1e-9;
+
 static double now_seconds(void) {
   struct timespec wait_time;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_MONOTONIC
   clock_gettime(CLOCK_MONOTONIC, &wait_time);
-  return (double)wait_time.tv_sec + (double)wait_time.tv_nsec * 1e-9;
+  return (double)wait_time.tv_sec +
+         (double)wait_time.tv_nsec * kNanosecondsToSeconds;
 }
+
+enum { MAX_TOTAL_SHIFT = 32 };
 
 struct stress_config {
   uint64_t producers;
@@ -163,7 +168,7 @@ static int validate_config(const struct stress_config *cfg, uint64_t *total) {
     return 1;
   }
   *total = cfg->producers * cfg->per_producer;
-  if (*total > (UINT64_C(1) << 32U)) {
+  if (*total > (UINT64_C(1) << (unsigned)MAX_TOTAL_SHIFT)) {
     (void)fputs("stress: total too large\n", stderr);
     return 1;
   }

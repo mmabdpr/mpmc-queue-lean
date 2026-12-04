@@ -46,6 +46,15 @@ inline constexpr std::uint32_t kBarrierVersion = 1;
 inline constexpr std::uint32_t kBarrierMaxStreams = 64;
 inline constexpr std::size_t kBarrierHeaderBytes = 64;
 inline constexpr std::size_t kBarrierBytes = 4096;
+inline constexpr std::size_t kBarrierVersionOffset = 8;
+inline constexpr std::size_t kBarrierCountOffset = 12;
+inline constexpr std::size_t kBarrierReadyMaskOffset = 16;
+inline constexpr std::size_t kBarrierGoOffset = 24;
+inline constexpr std::size_t kBarrierAbortOffset = 32;
+inline constexpr std::size_t kBarrierReservedOffset = 40;
+inline constexpr std::size_t kBarrierReservedBytes =
+    kBarrierHeaderBytes - kBarrierReservedOffset;
+inline constexpr std::uint64_t kBarrierSpinMask = 0xffU;
 
 /* Natural alignment already matches the documented offsets. */
 struct barrier_layout {
@@ -55,20 +64,25 @@ struct barrier_layout {
   std::uint64_t ready_mask = 0;
   std::uint64_t go = 0;
   std::uint64_t abort = 0;
-  std::array<std::uint8_t, 24> reserved{};
+  std::array<std::uint8_t, kBarrierReservedBytes> reserved{};
 };
 
 static_assert(offsetof(barrier_layout, magic) == 0, "barrier magic offset");
-static_assert(offsetof(barrier_layout, version) == 8, "barrier version offset");
-static_assert(offsetof(barrier_layout, count) == 12, "barrier count offset");
-static_assert(offsetof(barrier_layout, ready_mask) == 16,
+static_assert(offsetof(barrier_layout, version) == kBarrierVersionOffset,
+              "barrier version offset");
+static_assert(offsetof(barrier_layout, count) == kBarrierCountOffset,
+              "barrier count offset");
+static_assert(offsetof(barrier_layout, ready_mask) == kBarrierReadyMaskOffset,
               "barrier ready_mask offset");
-static_assert(offsetof(barrier_layout, go) == 24, "barrier go offset");
-static_assert(offsetof(barrier_layout, abort) == 32, "barrier abort offset");
-static_assert(sizeof(barrier_layout) == 64, "barrier layout size");
+static_assert(offsetof(barrier_layout, go) == kBarrierGoOffset,
+              "barrier go offset");
+static_assert(offsetof(barrier_layout, abort) == kBarrierAbortOffset,
+              "barrier abort offset");
+static_assert(sizeof(barrier_layout) == kBarrierHeaderBytes,
+              "barrier layout size");
 
 inline auto barrier_full_mask(std::uint32_t count) -> std::uint64_t {
-  return count >= 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
+  return count >= kBarrierMaxStreams ? UINT64_MAX : (UINT64_C(1) << count) - 1;
 }
 
 /*
@@ -269,7 +283,7 @@ public:
       if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1)) {
         return true;
       }
-      if ((spins++ & 0xffU) == 0) {
+      if ((spins++ & kBarrierSpinMask) == 0) {
         if (now_ns() > deadline_ns) {
           error = "start deadline exceeded";
           return false;

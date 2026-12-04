@@ -85,6 +85,21 @@ struct test_counters {
   static inline int name_counter = 0;
 };
 
+constexpr std::size_t kNameBufferBytes = 160;
+constexpr std::uint64_t kStandardSlots = 4;
+constexpr std::uint64_t kStandardSlotBytes = 64;
+constexpr std::uint64_t kInvalidSlots = 3;
+constexpr std::uint64_t kTwoSlots = 2;
+constexpr std::uint64_t kSmallSlotBytes = 32;
+constexpr std::uint64_t kTinySlotBytes = 16;
+constexpr std::uint64_t kMinSlotBytes = 8;
+constexpr std::uint64_t kWrapSlots = 8;
+constexpr std::uint64_t kWrapSlotBytes = 16;
+constexpr std::uint64_t kWrapValues = 8;
+constexpr std::uint64_t kWrapRounds = 200;
+constexpr std::size_t kShortNameBytes = 5;
+constexpr int kExceptionValue = 7;
+
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
   if (result < 0) {
@@ -122,7 +137,7 @@ void require_write(int result) {
   }()
 
 auto make_name(const char *tag) -> std::string {
-  std::array<char, 160> buffer{};
+  std::array<char, kNameBufferBytes> buffer{};
   const int written = std::snprintf(
       buffer.data(), buffer.size(), "shm-cpp-%ld-%d-%s",
       static_cast<long>(getpid()), ++test_counters::name_counter, tag);
@@ -181,7 +196,8 @@ template <typename F> void run_test(const char *name, F &&callback) {
 }
 
 void test_validation() {
-  const mpmc::shm::config config = make_config(4, 64);
+  const mpmc::shm::config config =
+      make_config(kStandardSlots, kStandardSlotBytes);
 
   expect_error(mpmc::shm::status::invalid_name,
                [&] { (void)mpmc::shm::channel::connect("", config); });
@@ -196,18 +212,21 @@ void test_validation() {
                                       config);
   });
   expect_error(mpmc::shm::status::invalid_name, [&] {
-    (void)mpmc::shm::channel::connect(std::string_view("ab\0cd", 5), config);
+    (void)mpmc::shm::channel::connect(
+        std::string_view("ab\0cd", kShortNameBytes), config);
   });
 
   const std::string name = make_name("validation");
   expect_error(mpmc::shm::status::trust_not_declared, [&] {
-    (void)mpmc::shm::channel::connect(name, {4, 64, mpmc::shm::peers::none});
+    (void)mpmc::shm::channel::connect(
+        name, {kStandardSlots, kStandardSlotBytes, mpmc::shm::peers::none});
   });
   expect_error(mpmc::shm::status::invalid_config, [&] {
-    (void)mpmc::shm::channel::connect(name, make_config(3, 64));
+    (void)mpmc::shm::channel::connect(
+        name, make_config(kInvalidSlots, kStandardSlotBytes));
   });
   expect_error(mpmc::shm::status::invalid_config, [&] {
-    (void)mpmc::shm::channel::connect(name, make_config(4, 0));
+    (void)mpmc::shm::channel::connect(name, make_config(kStandardSlots, 0));
   });
   expect_error(mpmc::shm::status::invalid_config, [&] {
     (void)mpmc::shm::channel::connect(
@@ -297,7 +316,8 @@ void check_channel_empty(mpmc::shm::channel &channel) {
 void test_send_receive() {
   const std::string name = make_name("send");
   {
-    auto channel = mpmc::shm::channel::connect(name, make_config(4, 64));
+    auto channel = mpmc::shm::channel::connect(
+        name, make_config(kStandardSlots, kStandardSlotBytes));
     send_initial_messages(channel);
     check_received_first(channel);
     check_received_second(channel);
@@ -353,9 +373,12 @@ void check_int_exception_callback(mpmc::shm::channel &channel) {
   try {
     (void)channel.send_with(
         // NOLINTNEXTLINE(bugprone-std-exception-baseclass): deliberately non-std exception tests propagation and cleanup
-        [](std::uint8_t *, std::uint64_t) -> std::uint64_t { throw 7; });
+        [](std::uint8_t *, std::uint64_t) -> std::uint64_t {
+          // NOLINTNEXTLINE(cert-err09-cpp, cert-err61-cpp, misc-throw-by-value-catch-by-reference): deliberately non-std exception tests propagation and cleanup
+          throw kExceptionValue;
+        });
   } catch (int value) {
-    int_caught = value == 7;
+    int_caught = value == kExceptionValue;
   }
   CHECK(int_caught);
   mpmc::shm::message msg;
@@ -405,7 +428,8 @@ void check_length_error_callback(mpmc::shm::channel &channel) {
 void test_send_with() {
   const std::string name = make_name("send-with");
   {
-    auto channel = mpmc::shm::channel::connect(name, make_config(2, 32));
+    auto channel = mpmc::shm::channel::connect(
+        name, make_config(kTwoSlots, kSmallSlotBytes));
     check_payload_callback(channel);
     check_zero_length_callback(channel);
     check_runtime_exception_callback(channel);
@@ -498,7 +522,8 @@ void check_explicit_release(mpmc::shm::channel &channel) {
 void test_messages() {
   const std::string name = make_name("messages");
   {
-    auto channel = mpmc::shm::channel::connect(name, make_config(2, 16));
+    auto channel = mpmc::shm::channel::connect(
+        name, make_config(kTwoSlots, kTinySlotBytes));
     CHECK_STATUS(channel.try_send("first", 5), mpmc::shm::status::ok);
     CHECK_STATUS(channel.try_send("second", 6), mpmc::shm::status::ok);
 
@@ -589,7 +614,8 @@ void check_retired_requeue(mpmc::shm::channel &channel,
 void test_message_requeue() {
   const std::string name = make_name("requeue");
   {
-    auto channel = mpmc::shm::channel::connect(name, make_config(4, 64));
+    auto channel = mpmc::shm::channel::connect(
+        name, make_config(kStandardSlots, kStandardSlotBytes));
     const std::uint8_t *const original_data = requeue_alpha(channel);
     check_beta_after_requeue(channel);
     check_alpha_after_requeue(channel, original_data);
@@ -601,7 +627,8 @@ void test_message_requeue() {
 
 void check_replacement_generation(const std::string &name,
                                   mpmc::shm::nonce old_generation) {
-  auto replacement = mpmc::shm::channel::connect(name, make_config(4, 16));
+  auto replacement = mpmc::shm::channel::connect(
+      name, make_config(kStandardSlots, kTinySlotBytes));
   const mpmc::shm::nonce new_generation = replacement.generation();
   CHECK(new_generation != old_generation);
   CHECK_STATUS(mpmc::shm::channel::remove_if_generation(name, old_generation),
@@ -618,7 +645,8 @@ void test_generation_fenced_remove() {
   const std::string name = make_name("generation");
   mpmc::shm::nonce old_generation;
   {
-    auto channel = mpmc::shm::channel::connect(name, make_config(4, 16));
+    auto channel = mpmc::shm::channel::connect(
+        name, make_config(kStandardSlots, kTinySlotBytes));
     old_generation = channel.generation();
     // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
     CHECK(old_generation.lo != 0 || old_generation.hi != 0);
@@ -644,7 +672,8 @@ void test_atomic_backend() {
 }
 
 auto connect_moved_channel(const std::string &name) -> mpmc::shm::channel {
-  auto channel_a = mpmc::shm::channel::connect(name, make_config(4, 8));
+  auto channel_a = mpmc::shm::channel::connect(
+      name, make_config(kStandardSlots, kMinSlotBytes));
   CHECK_STATUS(channel_a.try_send("a", 1), mpmc::shm::status::ok);
 
   mpmc::shm::channel moved(std::move(channel_a));
@@ -659,7 +688,8 @@ auto connect_moved_channel(const std::string &name) -> mpmc::shm::channel {
 
 auto assign_moved_channel(const std::string &name,
                           mpmc::shm::channel &moved) -> mpmc::shm::channel {
-  auto channel_b = mpmc::shm::channel::connect(name, make_config(2, 8));
+  auto channel_b =
+      mpmc::shm::channel::connect(name, make_config(kTwoSlots, kMinSlotBytes));
   channel_b = std::move(moved);
   // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(moved.capacity() == 0);
@@ -694,8 +724,8 @@ void test_channel_move() {
 }
 
 void send_wrap_round(mpmc::shm::channel &channel, std::uint64_t round) {
-  for (std::uint64_t i = 0; i < 8; ++i) {
-    const std::uint64_t value = round * 8 + i;
+  for (std::uint64_t i = 0; i < kWrapValues; ++i) {
+    const std::uint64_t value = round * kWrapValues + i;
     CHECK_STATUS(channel.try_send(&value, sizeof(value)),
                  mpmc::shm::status::ok);
   }
@@ -705,13 +735,13 @@ void send_wrap_round(mpmc::shm::channel &channel, std::uint64_t round) {
 }
 
 void drain_wrap_round(mpmc::shm::channel &channel, std::uint64_t round) {
-  for (std::uint64_t i = 0; i < 8; ++i) {
+  for (std::uint64_t i = 0; i < kWrapValues; ++i) {
     mpmc::shm::message msg;
     CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::ok);
     CHECK(msg.size() == sizeof(std::uint64_t));
     std::uint64_t value = 0;
     std::memcpy(&value, msg.data(), sizeof(value));
-    CHECK(value == round * 8 + i);
+    CHECK(value == round * kWrapValues + i);
   }
   mpmc::shm::message msg;
   CHECK_STATUS(channel.try_recv(msg), mpmc::shm::status::empty);
@@ -720,8 +750,9 @@ void drain_wrap_round(mpmc::shm::channel &channel, std::uint64_t round) {
 void test_wraparound() {
   const std::string name = make_name("wrap");
   {
-    auto channel = mpmc::shm::channel::connect(name, make_config(8, 16));
-    for (std::uint64_t round = 0; round < 200; ++round) {
+    auto channel = mpmc::shm::channel::connect(
+        name, make_config(kWrapSlots, kWrapSlotBytes));
+    for (std::uint64_t round = 0; round < kWrapRounds; ++round) {
       send_wrap_round(channel, round);
       drain_wrap_round(channel, round);
     }
@@ -735,7 +766,8 @@ void check_two_handles(mpmc::shm::channel &channel_a,
   CHECK_STATUS(channel_a.try_send("one", 3), mpmc::shm::status::ok);
   CHECK_STATUS(channel_a.try_send("two", 3), mpmc::shm::status::ok);
   expect_error(mpmc::shm::status::mismatch, [&] {
-    (void)mpmc::shm::channel::connect(name, make_config(8, 16));
+    (void)mpmc::shm::channel::connect(name,
+                                      make_config(kWrapSlots, kWrapSlotBytes));
   });
   CHECK_STATUS(mpmc::shm::channel::remove(name), mpmc::shm::status::ok);
   CHECK_STATUS(channel_a.try_send("late", 4), mpmc::shm::status::removed);
@@ -755,8 +787,10 @@ void check_removed_two(mpmc::shm::channel &channel) {
 void test_two_handles_remove() {
   const std::string name = make_name("two");
   {
-    auto channel_a = mpmc::shm::channel::connect(name, make_config(4, 16));
-    auto channel_b = mpmc::shm::channel::connect(name, make_config(4, 16));
+    auto channel_a = mpmc::shm::channel::connect(
+        name, make_config(kStandardSlots, kTinySlotBytes));
+    auto channel_b = mpmc::shm::channel::connect(
+        name, make_config(kStandardSlots, kTinySlotBytes));
     check_two_handles(channel_a, channel_b, name);
     check_removed_two(channel_b);
   }
@@ -766,7 +800,7 @@ void test_two_handles_remove() {
 #if !defined(NDEBUG)
 static void test_debug_close_with_live_message() {
   const std::string name = make_name("debug-close");
-  const mpmc::shm::config config = make_config(2, 8);
+  const mpmc::shm::config config = make_config(kTwoSlots, kMinSlotBytes);
 
   const pid_t pid = fork();
   if (pid < 0) {

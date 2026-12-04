@@ -30,12 +30,35 @@ inline constexpr std::uint64_t kDocumentStringOffset = 64;
 inline constexpr std::uint64_t kDocumentStringBytes = 256;
 inline constexpr std::uint64_t kDocumentMapOffset = 320;
 inline constexpr std::uint64_t kDocumentMapEntries = 32;
+inline constexpr std::uint64_t kDocumentMapEntryBytes =
+    2 * sizeof(std::uint64_t);
 inline constexpr std::uint64_t kDocumentTreeOffset = 832;
 inline constexpr std::uint64_t kDocumentTreeNodes = 32;
+inline constexpr std::uint64_t kDocumentTreeEntryBytes =
+    3 * sizeof(std::uint64_t);
 inline constexpr std::uint64_t kDocumentGraphOffset = 1600;
 inline constexpr std::uint64_t kDocumentGraphEdges = 64;
+inline constexpr std::uint64_t kDocumentGraphEntryBytes =
+    kDocumentTreeEntryBytes;
 inline constexpr std::uint64_t kDocumentBlobOffset = 3136;
 inline constexpr std::uint64_t kDocumentBlobBytes = 960;
+inline constexpr std::uint64_t kDocumentRecordIndexOffset = 8;
+inline constexpr std::uint64_t kDocumentStreamIdOffset = 16;
+inline constexpr std::uint64_t kDocumentTotalBytesOffset = 24;
+inline constexpr std::uint64_t kDocumentFieldMaskOffset = 28;
+inline constexpr std::uint64_t kDocumentStringLengthOffset = 32;
+inline constexpr std::uint64_t kDocumentMapCountOffset = 36;
+inline constexpr std::uint64_t kDocumentTreeCountOffset = 40;
+inline constexpr std::uint64_t kDocumentGraphCountOffset = 44;
+inline constexpr std::uint64_t kDocumentFormatVersionOffset = 48;
+inline constexpr std::uint64_t kDocumentReservedOffset = 52;
+inline constexpr std::uint64_t kDocumentReserved64Offset = 56;
+inline constexpr std::uint64_t kDocumentStringBase = 0x20;
+inline constexpr std::uint64_t kDocumentStringRecordStride = 37;
+inline constexpr std::uint64_t kDocumentStringIndexStride = 17;
+inline constexpr std::uint64_t kDocumentBlobBase = 0x5a;
+inline constexpr std::uint64_t kDocumentBlobRecordStride = 31;
+inline constexpr std::uint64_t kDocumentBlobIndexStride = 17;
 
 /*
  * Generate one full document. All arithmetic is unsigned 64-bit and wraps
@@ -57,37 +80,51 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
    * so a full-record memset would write the whole record twice. */
   std::memset(out + kDocumentStringOffset + string_len, 0,
               kDocumentStringBytes - string_len);
-  std::memset(out + kDocumentMapOffset + map_count * 16, 0,
-              (kDocumentTreeOffset - kDocumentMapOffset) - map_count * 16);
-  std::memset(out + kDocumentTreeOffset + tree_nodes * 24, 0,
-              (kDocumentGraphOffset - kDocumentTreeOffset) - tree_nodes * 24);
-  std::memset(out + kDocumentGraphOffset + graph_edges * 24, 0,
-              (kDocumentBlobOffset - kDocumentGraphOffset) - graph_edges * 24);
+  std::memset(out + kDocumentMapOffset + map_count * kDocumentMapEntryBytes, 0,
+              (kDocumentTreeOffset - kDocumentMapOffset) -
+                  map_count * kDocumentMapEntryBytes);
+  std::memset(out + kDocumentTreeOffset + tree_nodes * kDocumentTreeEntryBytes,
+              0,
+              (kDocumentGraphOffset - kDocumentTreeOffset) -
+                  tree_nodes * kDocumentTreeEntryBytes);
+  std::memset(
+      out + kDocumentGraphOffset + graph_edges * kDocumentGraphEntryBytes, 0,
+      (kDocumentBlobOffset - kDocumentGraphOffset) -
+          graph_edges * kDocumentGraphEntryBytes);
 
   put_u64(out + 0, kDocumentMagic);
-  put_u64(out + 8, record_index);
-  put_u64(out + 16, stream_id);
-  put_u32(out + 24, static_cast<std::uint32_t>(kDocumentBytes));
-  put_u32(out + 28, kDocumentFieldMask);
-  put_u32(out + 32, static_cast<std::uint32_t>(string_len));
-  put_u32(out + 36, static_cast<std::uint32_t>(map_count));
-  put_u32(out + 40, static_cast<std::uint32_t>(tree_nodes));
-  put_u32(out + 44, static_cast<std::uint32_t>(graph_edges));
-  put_u32(out + 48, 1);
-  put_u32(out + 52, 0);
-  put_u64(out + 56, 0);
+  put_u64(out + kDocumentRecordIndexOffset, record_index);
+  put_u64(out + kDocumentStreamIdOffset, stream_id);
+  put_u32(out + kDocumentTotalBytesOffset,
+          static_cast<std::uint32_t>(kDocumentBytes));
+  put_u32(out + kDocumentFieldMaskOffset, kDocumentFieldMask);
+  put_u32(out + kDocumentStringLengthOffset,
+          static_cast<std::uint32_t>(string_len));
+  put_u32(out + kDocumentMapCountOffset, static_cast<std::uint32_t>(map_count));
+  put_u32(out + kDocumentTreeCountOffset,
+          static_cast<std::uint32_t>(tree_nodes));
+  put_u32(out + kDocumentGraphCountOffset,
+          static_cast<std::uint32_t>(graph_edges));
+  put_u32(out + kDocumentFormatVersionOffset, 1);
+  put_u32(out + kDocumentReservedOffset, 0);
+  put_u64(out + kDocumentReserved64Offset, 0);
 
   for (std::uint64_t j = 0; j < string_len; ++j) {
-    const std::uint64_t byte = (stream_id >> ((j % 8) * 8)) & 0xffU;
-    const std::uint64_t value = (record_index * 37 + j * 11 + byte) % 95;
-    out[kDocumentStringOffset + j] = static_cast<std::uint8_t>(0x20 + value);
+    const std::uint64_t byte =
+        (stream_id >> ((j % sizeof(std::uint64_t)) * CHAR_BIT)) & 0xffU;
+    const std::uint64_t value =
+        (record_index * kDocumentStringRecordStride + j * 11 + byte) % 95;
+    out[kDocumentStringOffset + j] =
+        static_cast<std::uint8_t>(kDocumentStringBase + value);
   }
 
   for (std::uint64_t k = 0; k < map_count; ++k) {
     const std::uint64_t key = (record_index * kValuePrime) ^ (k * kHashPrime);
     const std::uint64_t value = key ^ (stream_id + k);
-    put_u64(out + kDocumentMapOffset + k * 16, key);
-    put_u64(out + kDocumentMapOffset + k * 16 + 8, value);
+    put_u64(out + kDocumentMapOffset + k * kDocumentMapEntryBytes, key);
+    put_u64(out + kDocumentMapOffset + k * kDocumentMapEntryBytes +
+                sizeof(std::uint64_t),
+            value);
   }
 
   for (std::uint64_t node_index = 0; node_index < tree_nodes; ++node_index) {
@@ -101,9 +138,14 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
     if (2 * node_index + 2 < tree_nodes) {
       child_mask |= 2U;
     }
-    put_u64(out + kDocumentTreeOffset + node_index * 24, parent);
-    put_u64(out + kDocumentTreeOffset + node_index * 24 + 8, value);
-    put_u64(out + kDocumentTreeOffset + node_index * 24 + 16, child_mask);
+    put_u64(out + kDocumentTreeOffset + node_index * kDocumentTreeEntryBytes,
+            parent);
+    put_u64(out + kDocumentTreeOffset + node_index * kDocumentTreeEntryBytes +
+                sizeof(std::uint64_t),
+            value);
+    put_u64(out + kDocumentTreeOffset + node_index * kDocumentTreeEntryBytes +
+                2 * sizeof(std::uint64_t),
+            child_mask);
   }
 
   const std::uint64_t mask = tree_nodes - 1;
@@ -112,14 +154,20 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
     const std::uint64_t target = (record_index + edge_index * 13 + 1) & mask;
     const std::uint64_t weight =
         stream_id ^ (record_index * kValuePrime) ^ edge_index;
-    put_u64(out + kDocumentGraphOffset + edge_index * 24, source);
-    put_u64(out + kDocumentGraphOffset + edge_index * 24 + 8, target);
-    put_u64(out + kDocumentGraphOffset + edge_index * 24 + 16, weight);
+    put_u64(out + kDocumentGraphOffset + edge_index * kDocumentGraphEntryBytes,
+            source);
+    put_u64(out + kDocumentGraphOffset + edge_index * kDocumentGraphEntryBytes +
+                sizeof(std::uint64_t),
+            target);
+    put_u64(out + kDocumentGraphOffset + edge_index * kDocumentGraphEntryBytes +
+                2 * sizeof(std::uint64_t),
+            weight);
   }
 
   for (std::uint64_t i = 0; i < kDocumentBlobBytes; ++i) {
-    out[kDocumentBlobOffset + i] =
-        static_cast<std::uint8_t>(0x5a + record_index * 31 + i * 17);
+    out[kDocumentBlobOffset + i] = static_cast<std::uint8_t>(
+        kDocumentBlobBase + record_index * kDocumentBlobRecordStride +
+        i * kDocumentBlobIndexStride);
   }
 }
 

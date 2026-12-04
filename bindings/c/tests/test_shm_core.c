@@ -39,6 +39,28 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+enum {
+  TEST_NAME_BYTES = 64,
+  TEST_LONG_NAME_BYTES = 96,
+  TEST_PAYLOAD_BYTES = 32,
+  TEST_INTERNAL_BYTES = 40,
+  TEST_PATH_BYTES = 4096,
+  TEST_PATH_SLACK_BYTES = 104,
+  TEST_LONG_PATH_BYTES = TEST_PATH_BYTES + TEST_PATH_SLACK_BYTES,
+  TEST_SMALL_MAPPING_BYTES = 1088,
+  TEST_GEOMETRY_SLOTS = 4,
+  TEST_GEOMETRY_PAYLOAD = 16,
+  TEST_GEOMETRY_WIDE_SLOTS = 8,
+  TEST_GEOMETRY_WIDE_PAYLOAD = 64,
+  TEST_PAGE_BYTES = 4096,
+  TEST_FILE_MODE = 0600,
+  TEST_EXIT_MAPPING = 11,
+  TEST_EXIT_PREFIX = 12,
+  TEST_EXIT_HEADER = 13,
+  TEST_EXIT_REMOVED = 14,
+  TEST_EXIT_LIVE = 15
+};
+
 static void check_mapping_bases(const mpmc_shm *ch1, const mpmc_shm *ch2) {
   uint64_t base1 = mpmc_shm_test_mapping_base(ch1);
   uint64_t base2 = mpmc_shm_test_mapping_base(ch2);
@@ -63,9 +85,10 @@ static void check_cross_send(mpmc_shm *producer, mpmc_shm *consumer,
 }
 
 static void test_two_mappings(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "mappings");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
+  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){
+      TEST_GEOMETRY_WIDE_SLOTS, TEST_GEOMETRY_WIDE_PAYLOAD});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
@@ -113,7 +136,7 @@ static void check_corrupt_slot(mpmc_shm *channel) {
 
 static void check_healthy_queue(mpmc_shm *channel) {
   /* The queue kernel itself is still healthy. */
-  char payload[32];
+  char payload[TEST_PAYLOAD_BYTES];
   memset(payload, 0x5a, sizeof(payload));
   CHECK(mpmc_shm_send(channel, payload, sizeof(payload)) == MPMC_SHM_OK);
   mpmc_shm_message msg;
@@ -125,9 +148,10 @@ static void check_healthy_queue(mpmc_shm *channel) {
 }
 
 static void test_corrupt_descriptor(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "descriptor");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 32});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_WIDE_SLOTS, TEST_PAYLOAD_BYTES});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
@@ -170,7 +194,7 @@ static void check_prefix_unrecoverable(const char *name,
   CHECK(err == MPMC_SHM_CORRUPT);
 
   /* The unauthenticated object must still exist; clean it up explicitly. */
-  char internal[40];
+  char internal[TEST_INTERNAL_BYTES];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
   CHECK(internal[0] == '/');
@@ -200,9 +224,10 @@ static void check_prefix_recovered(const char *name,
 }
 
 static void test_manual_recovery_prefix(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "prefix");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
   (void)spawn_prefix_crash(name, &cfg);
   check_prefix_unrecoverable(name, &cfg);
   check_prefix_recovered(name, &cfg);
@@ -228,15 +253,17 @@ static void check_foreign_collision(const char *name,
 }
 
 static void test_excl_collision(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "collision");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
-  char internal[40];
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
+  char internal[TEST_INTERNAL_BYTES];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
 
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_CREAT
-  int descriptor = shm_open(internal, O_RDWR | O_CREAT | O_EXCL, 0600);
+  int descriptor =
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_CREAT and O_EXCL
+      shm_open(internal, O_RDWR | O_CREAT | O_EXCL, TEST_FILE_MODE);
   CHECK(descriptor >= 0);
   if (descriptor < 0) {
     return;
@@ -258,8 +285,8 @@ static void test_excl_collision(void) {
 static void get_sidecar_paths(const mpmc_shm *channel, char *dir,
                               size_t dir_cap, char *lock_path, size_t lock_cap,
                               char *live_path, size_t live_cap) {
-  char lock_name[64];
-  char live_name[64];
+  char lock_name[TEST_NAME_BYTES];
+  char live_name[TEST_NAME_BYTES];
   CHECK(mpmc_shm_test_sidecar_paths(channel, dir, dir_cap, lock_name,
                                     sizeof(lock_name), live_name,
                                     sizeof(live_name)) == MPMC_SHM_OK);
@@ -275,18 +302,19 @@ static void check_sidecar_files(const char *lock_path, const char *live_path) {
 }
 
 static void test_sidecar_lifecycle(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "sidecar");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
   if (channel == NULL) {
     return;
   }
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
+  char dir[TEST_PATH_BYTES];
+  char lock_path[TEST_LONG_PATH_BYTES];
+  char live_path[TEST_LONG_PATH_BYTES];
   get_sidecar_paths(channel, dir, sizeof(dir), lock_path, sizeof(lock_path),
                     live_path, sizeof(live_path));
 
@@ -378,12 +406,13 @@ static void check_crash_removed(const char *name) {
 }
 
 static void test_crash_reclaim_and_remove(void) {
-  char reclaim_name[64];
-  char remove_name[64];
+  char reclaim_name[TEST_NAME_BYTES];
+  char remove_name[TEST_NAME_BYTES];
   mpmc_test_name(reclaim_name, sizeof(reclaim_name), "shm-core",
                  "crash-reclaim");
   mpmc_test_name(remove_name, sizeof(remove_name), "shm-core", "crash-remove");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
 
   mpmc_shm_nonce generation;
   spawn_crash_after_commit(reclaim_name, &cfg, &generation);
@@ -411,22 +440,23 @@ static void check_live_record_mismatch(
 }
 
 static void test_live_record_replacement(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "live-replaced");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
   if (channel == NULL) {
     return;
   }
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
+  char dir[TEST_PATH_BYTES];
+  char lock_path[TEST_LONG_PATH_BYTES];
+  char live_path[TEST_LONG_PATH_BYTES];
   get_sidecar_paths(channel, dir, sizeof(dir), lock_path, sizeof(lock_path),
                     live_path, sizeof(live_path));
 
-  char internal[40];
+  char internal[TEST_INTERNAL_BYTES];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
   check_live_record_mismatch(name, &cfg, internal, live_path, channel);
@@ -450,8 +480,8 @@ static int prepare_sidecars(const char *name, const mpmc_shm_config *cfg,
   if (channel == NULL) {
     return 0;
   }
-  char lock_name[64];
-  char live_name[64];
+  char lock_name[TEST_NAME_BYTES];
+  char live_name[TEST_NAME_BYTES];
   int succeeded = mpmc_shm_test_internal_name(name, internal, internal_cap) ==
                       MPMC_SHM_OK &&
                   mpmc_shm_test_sidecar_paths(channel, dir, dir_cap, lock_name,
@@ -500,26 +530,27 @@ static void corrupt_bound_witness(const char *internal) {
   int descriptor = shm_open(internal, O_RDWR, 0);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
-    void *map =
-        mmap(NULL, 1088, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+    void *map = mmap(NULL, TEST_SMALL_MAPPING_BYTES, PROT_READ | PROT_WRITE,
+                     MAP_SHARED, descriptor, 0);
     CHECK(map != MAP_FAILED);
     if (map != MAP_FAILED) {
       /* Destroy the object-bound witness, not the prefix. */
       memset((uint8_t *)map + 1024, 0, 8);
-      (void)munmap(map, 1088);
+      (void)munmap(map, TEST_SMALL_MAPPING_BYTES);
     }
     close(descriptor);
   }
 }
 
 static void test_recovery_requires_bound_witness(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "recover-witness");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
-  char internal[40];
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
+  char internal[TEST_INTERNAL_BYTES];
+  char dir[TEST_PATH_BYTES];
+  char lock_path[TEST_LONG_PATH_BYTES];
+  char live_path[TEST_LONG_PATH_BYTES];
   CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
                          sizeof(dir), lock_path, sizeof(lock_path), live_path,
                          sizeof(live_path)));
@@ -639,13 +670,13 @@ static void check_prefix_crash(const char *name, const mpmc_shm_config *cfg,
 
 static void run_crash_point(const struct crash_case *crash,
                             const mpmc_shm_config *cfg) {
-  char name[96];
+  char name[TEST_LONG_NAME_BYTES];
   mpmc_test_format(name, sizeof(name), "shm-core-crash-%ld-%d", (long)getpid(),
                    crash->point);
-  char internal[40];
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
+  char internal[TEST_INTERNAL_BYTES];
+  char dir[TEST_PATH_BYTES];
+  char lock_path[TEST_LONG_PATH_BYTES];
+  char live_path[TEST_LONG_PATH_BYTES];
   CHECK(prepare_sidecars(name, cfg, internal, sizeof(internal), dir,
                          sizeof(dir), lock_path, sizeof(lock_path), live_path,
                          sizeof(live_path)));
@@ -674,7 +705,8 @@ static void test_creator_crash_points(void) {
       {MPMC_SHM_TEST_CRASH_AFTER_FREE_QUEUE_SEED, 0},
       {MPMC_SHM_TEST_CRASH_AFTER_HEADER_MAGIC, 0},
   };
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     run_crash_point(&cases[i], &cfg);
   }
@@ -694,24 +726,24 @@ static void replacement_child(
   /* Replace the .live directory entry and remove the old shm name.  The
    * parent keeps the old inode mapped and its .live fd open. */
   if (unlink(live_path) != 0 && errno != ENOENT) {
-    _exit(11);
+    _exit(TEST_EXIT_MAPPING);
   }
   if (shm_unlink(internal) != 0 && errno != ENOENT) {
-    _exit(12);
+    _exit(TEST_EXIT_PREFIX);
   }
   mpmc_shm_status child_err = MPMC_SHM_OK;
   mpmc_shm *ch2 = mpmc_shm_connect(name, cfg, &child_err);
   if (ch2 == NULL) {
-    _exit(13);
+    _exit(TEST_EXIT_HEADER);
   }
   mpmc_shm_nonce gen2 = mpmc_shm_generation(ch2);
   if (write(ready_fd, &gen2, sizeof(gen2)) != (ssize_t)sizeof(gen2)) {
-    _exit(14);
+    _exit(TEST_EXIT_REMOVED);
   }
   close(ready_fd);
   char release = 0;
   if (read(done_fd, &release, 1) != 1) {
-    _exit(15);
+    _exit(TEST_EXIT_LIVE);
   }
   close(done_fd);
   mpmc_shm_close(ch2);
@@ -753,19 +785,20 @@ static void read_child_generation(int ready_fd, const mpmc_shm_nonce *gen1) {
 }
 
 static void test_live_replaced_new_generation(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "live-newgen");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch1 != NULL);
   if (ch1 == NULL) {
     return;
   }
-  char internal[40];
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
+  char internal[TEST_INTERNAL_BYTES];
+  char dir[TEST_PATH_BYTES];
+  char lock_path[TEST_LONG_PATH_BYTES];
+  char live_path[TEST_LONG_PATH_BYTES];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
   get_sidecar_paths(ch1, dir, sizeof(dir), lock_path, sizeof(lock_path),
@@ -814,16 +847,17 @@ static void check_forced_eexist(const char *name, const mpmc_shm_config *cfg,
 static void create_foreign_object(const char *internal) {
   /* A pre-existing foreign object must not be initialized when the exclusive
    * create collides with it. */
-  int descriptor = shm_open(internal, O_RDWR | O_CREAT | O_EXCL, 0600);
+  int descriptor =
+      shm_open(internal, O_RDWR | O_CREAT | O_EXCL, TEST_FILE_MODE);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     CHECK(ftruncate(descriptor, 8192) == 0);
-    void *foreign =
-        mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+    void *foreign = mmap(NULL, TEST_PAGE_BYTES, PROT_READ | PROT_WRITE,
+                         MAP_SHARED, descriptor, 0);
     CHECK(foreign != MAP_FAILED);
     if (foreign != MAP_FAILED) {
       memcpy(foreign, "FOREIGN", 7);
-      (void)munmap(foreign, 4096);
+      (void)munmap(foreign, TEST_PAGE_BYTES);
     }
     close(descriptor);
   }
@@ -833,24 +867,26 @@ static void check_foreign_object_preserved(const char *internal) {
   int descriptor = shm_open(internal, O_RDWR, 0);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
-    void *foreign = mmap(NULL, 4096, PROT_READ, MAP_SHARED, descriptor, 0);
+    void *foreign =
+        mmap(NULL, TEST_PAGE_BYTES, PROT_READ, MAP_SHARED, descriptor, 0);
     CHECK(foreign != MAP_FAILED);
     if (foreign != MAP_FAILED) {
       CHECK(memcmp(foreign, "FOREIGN", 7) == 0);
-      (void)munmap(foreign, 4096);
+      (void)munmap(foreign, TEST_PAGE_BYTES);
     }
     close(descriptor);
   }
 }
 
 static void test_excl_eexist_hook(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "eexist-hook");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
-  char internal[40];
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
+  char internal[TEST_INTERNAL_BYTES];
+  char dir[TEST_PATH_BYTES];
+  char lock_path[TEST_LONG_PATH_BYTES];
+  char live_path[TEST_LONG_PATH_BYTES];
   CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
                          sizeof(dir), lock_path, sizeof(lock_path), live_path,
                          sizeof(live_path)));
@@ -879,14 +915,15 @@ static void test_excl_eexist_hook(void) {
 }
 
 static void test_allocation_rollback(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "alloc-rollback");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
   mpmc_shm_status err = MPMC_SHM_OK;
-  char internal[40];
-  char dir[4096];
-  char lock_path[4200];
-  char live_path[4200];
+  char internal[TEST_INTERNAL_BYTES];
+  char dir[TEST_PATH_BYTES];
+  char lock_path[TEST_LONG_PATH_BYTES];
+  char live_path[TEST_LONG_PATH_BYTES];
   CHECK(prepare_sidecars(name, &cfg, internal, sizeof(internal), dir,
                          sizeof(dir), lock_path, sizeof(lock_path), live_path,
                          sizeof(live_path)));
@@ -919,9 +956,10 @@ static void test_allocation_rollback(void) {
 }
 
 static void test_abi_gate(void) {
-  char name[64];
+  char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "abi");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_WIDE_PAYLOAD});
   mpmc_shm_status err = MPMC_SHM_OK;
 
   /* The kernel ABI is a versioned 32-bit truncation; the atomic ABI is a

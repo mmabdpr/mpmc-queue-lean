@@ -21,27 +21,29 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum { SLOTS = 8, SENTINEL = 7 };
+
 int main(void) {
-  if (sizeof(mpmc_cell) != 16) {
+  if (sizeof(mpmc_cell) != 2U * sizeof(uint64_t)) {
     return 1;
   }
-  if (sizeof(mpmc_slot) != 128) {
+  if (sizeof(mpmc_slot) != MPMC_SLOT_BYTES) {
     return 1;
   }
-  if (MPMC_ALIGNOF(mpmc_slot) != 128) {
+  if (MPMC_ALIGNOF(mpmc_slot) != MPMC_SLOT_BYTES) {
     return 1;
   }
-  if (offsetof(struct mpmc_queue, write_index) != 128) {
+  if (offsetof(struct mpmc_queue, write_index) != MPMC_SLOT_BYTES) {
     return 1;
   }
-  if (offsetof(struct mpmc_queue, read_index) != 256) {
+  if (offsetof(struct mpmc_queue, read_index) != 2U * sizeof(mpmc_slot)) {
     return 1;
   }
   if (sizeof(struct mpmc_queue) != MPMC_HEADER_BYTES) {
     return 1;
   }
 
-  mpmc_queue *queue = mpmc_create(8);
+  mpmc_queue *queue = mpmc_create(SLOTS);
   if (queue == NULL) {
     return 1;
   }
@@ -55,8 +57,8 @@ int main(void) {
     mpmc_destroy(queue);
     return 1;
   }
-  if ((const char *)&slots[7] - (const char *)&slots[0] !=
-      (ptrdiff_t)(7 * MPMC_SLOT_BYTES)) {
+  if ((const char *)&slots[SLOTS - 1] - (const char *)&slots[0] !=
+      (ptrdiff_t)(SLOTS - 1) * (ptrdiff_t)MPMC_SLOT_BYTES) {
     mpmc_destroy(queue);
     return 1;
   }
@@ -73,7 +75,7 @@ int main(void) {
       return 1;
     }
     if (mpmc_queue_bytes(1) != 0 || mpmc_queue_bytes(3) != 0 ||
-        mpmc_queue_bytes((UINT64_C(1) << 25U)) != 0) {
+        mpmc_queue_bytes(MPMC_MAX_CAPACITY << 1U) != 0) {
       return 1;
     }
     void *memory = MPMC_ALIGNED_ALLOC(128, bytes);
@@ -82,7 +84,7 @@ int main(void) {
     }
     mpmc_queue *in_place = (mpmc_queue *)memory;
     if (mpmc_init_in_place(in_place, capacity,
-                           (UINT64_C(1) << 63U) - capacity) != 1) {
+                           (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity) != 1) {
       MPMC_FREE(memory);
       return 1;
     }
@@ -95,19 +97,19 @@ int main(void) {
       MPMC_FREE(memory);
       return 1;
     }
-    if (!mpmc_push(in_place, 7)) {
+    if (!mpmc_push(in_place, SENTINEL)) {
       MPMC_FREE(memory);
       return 1;
     }
     {
       uint64_t value = 0;
-      if (!mpmc_pop(in_place, &value) || value != 7) {
+      if (!mpmc_pop(in_place, &value) || value != SENTINEL) {
         MPMC_FREE(memory);
         return 1;
       }
     }
     if (mpmc_init_in_place((mpmc_queue *)((char *)memory + 1), capacity,
-                           (UINT64_C(1) << 63U) - capacity) != 0) {
+                           (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity) != 0) {
       MPMC_FREE(memory);
       return 1;
     }

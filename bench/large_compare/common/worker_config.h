@@ -33,7 +33,7 @@ struct worker_config {
   std::string redis_ack_key;
 
   std::string nats_host = "127.0.0.1";
-  int nats_port = 4222;
+  int nats_port = kDefaultNatsPort;
   std::string nats_subject;
   std::string nats_ack_subject;
 
@@ -47,7 +47,7 @@ struct worker_config {
   std::uint64_t slots = 0;
   std::uint64_t warmup_bytes = 0;
   std::uint64_t warmup_stream_id = 0;
-  std::uint64_t deadline_ms = 120000;
+  std::uint64_t deadline_ms = kDefaultDeadlineMs;
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
   bool prezero = false;
@@ -198,7 +198,7 @@ inline auto read_worker_config(const std::string &path, worker_config &config,
     return false;
   }
   std::uint64_t port = 0;
-  if (!get_u64("nats_port", port) || port > 65535) {
+  if (!get_u64("nats_port", port) || port > UINT16_MAX) {
     error = "invalid nats port";
     return false;
   }

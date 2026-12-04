@@ -21,17 +21,22 @@
 
 #include <unistd.h>
 
+constexpr std::uint64_t kSlots = 4;
+constexpr std::uint64_t kSlotBytes = 64;
+constexpr std::byte kPayloadByte = std::byte{0xff};
+constexpr int kExitRemoveFailed = 5;
+
 auto main() -> int try {
   namespace fluent = mpmc::shm::fluent;
   const std::string name = "mpmc-consumer-fluent-" +
                            std::to_string(static_cast<std::int64_t>(getpid()));
 
-  auto producer =
-      mpmc::shm::channel::connect(name, {4, 64, mpmc::shm::peers::same_uid});
-  auto channel =
-      fluent::channel::connect(name, {4, 64, mpmc::shm::peers::same_uid});
+  auto producer = mpmc::shm::channel::connect(
+      name, {kSlots, kSlotBytes, mpmc::shm::peers::same_uid});
+  auto channel = fluent::channel::connect(
+      name, {kSlots, kSlotBytes, mpmc::shm::peers::same_uid});
 
-  const std::array<std::byte, 4> payload = {std::byte{0x00}, std::byte{0xff},
+  const std::array<std::byte, 4> payload = {std::byte{0x00}, kPayloadByte,
                                             std::byte{0x01}, std::byte{0x02}};
   if (producer.try_send(payload.data(), payload.size()) !=
       mpmc::shm::status::ok) {
@@ -43,7 +48,7 @@ auto main() -> int try {
   const auto result = channel.consume().take(1).try_for_each_borrowed(
       [&](fluent::borrow_ref &borrow) {
         if (borrow.size() != sizeof(payload) || borrow[0] != std::byte{0x00} ||
-            borrow[1] != std::byte{0xff}) {
+            borrow[1] != kPayloadByte) {
           return fluent::flow::stop;
         }
         seen = true;
@@ -71,7 +76,7 @@ auto main() -> int try {
 
   if (fluent::channel::remove(name) != mpmc::shm::status::ok) {
     (void)std::fputs("consumer-fluent: remove failed\n", stderr);
-    return 5;
+    return kExitRemoveFailed;
   }
   std::puts("consumer-fluent: ok");
   return 0;

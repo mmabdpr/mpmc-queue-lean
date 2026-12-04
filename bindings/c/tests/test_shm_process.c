@@ -40,7 +40,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { MESSAGE_COUNT = 5000U, PATTERN_BYTES = 64U };
+enum {
+  MESSAGE_COUNT = 5000U,
+  PATTERN_BYTES = 64U,
+  PATTERN_STEP = 17U,
+  SPIN_LIMIT = 5000000U,
+  NAME_BYTES = 64,
+  GEOMETRY_SLOTS = 8,
+  GEOMETRY_SLOT_BYTES = 128,
+};
 
 typedef struct test_message {
   uint64_t sequence;
@@ -50,7 +58,7 @@ typedef struct test_message {
 static void fill_message(test_message *message, uint64_t sequence) {
   message->sequence = sequence;
   for (uint64_t i = 0; i < PATTERN_BYTES; ++i) {
-    message->pattern[i] = (uint8_t)(sequence + i * 17U);
+    message->pattern[i] = (uint8_t)(sequence + i * PATTERN_STEP);
   }
 }
 
@@ -107,7 +115,7 @@ static int wait_for_message(mpmc_shm *channel, uint64_t index,
                     mpmc_shm_strerror(status));
       return 1;
     }
-    if (++spins > 5000000U) {
+    if (++spins > SPIN_LIMIT) {
       // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
       (void)fprintf(stderr, "child: timed out at %" PRIu64 "\n", index);
       return 1;
@@ -238,9 +246,10 @@ static void finish_process(mpmc_shm *parent, mpmc_shm_ticket *ticket,
 }
 
 int main(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_format(name, sizeof(name), "shm-proc-%ld", (long)getpid());
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 128});
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){GEOMETRY_SLOTS, GEOMETRY_SLOT_BYTES});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *parent = mpmc_shm_connect(name, &cfg, &err);
   if (parent == NULL) {

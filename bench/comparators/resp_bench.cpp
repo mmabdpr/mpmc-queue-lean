@@ -66,6 +66,37 @@ namespace {
 
 using u64 = std::uint64_t;
 constexpr std::uint32_t kConsumerFileMagic = 0x52454331U; /* "REC1" */
+constexpr u64 kBitmapPaddingBits = 7;
+constexpr unsigned kPrivateDirMode = 0700;
+constexpr int kSocketBufferBytes = 4 * 1024 * 1024;
+constexpr std::size_t kDiscardScratchBytes = 4096;
+constexpr std::size_t kCommandReserveBytes = 64;
+constexpr std::size_t kReadBufferBytes = 1U << 16U;
+constexpr std::int64_t kProtocolInteger = 12345;
+constexpr int kPartialTimeoutMs = 50;
+constexpr std::size_t kLimitedLineBytes = 16;
+constexpr std::size_t kProtocolLineBytes = 6;
+constexpr std::int64_t kLegalIntegerReply = 7;
+constexpr std::uint32_t kLegalRunTotal = 7;
+constexpr std::uint32_t kMeasuredWarmup = 5;
+constexpr unsigned kPollSleepUs = 50;
+constexpr int kProducerExit = 5;
+constexpr int kConsumerWriteExit = 6;
+constexpr int kConsumerMismatchExit = 7;
+constexpr std::size_t kRequestReservePerItem = 32;
+constexpr std::size_t kPathBufferBytes = 4096;
+constexpr std::size_t kBitmapPathBytes = 1024;
+constexpr int kChildDupExit = 120;
+constexpr int kChildExecExit = 121;
+constexpr int kReapSleepUs = 100;
+constexpr u64 kDefaultPayload = 64;
+constexpr double kMedianFactor = 0.5;
+constexpr u64 kLargePayloadThreshold = 1U << 20U;
+constexpr u64 kSmallPayloadCount = 16384;
+constexpr u64 kLargePayloadCount = 2000000;
+constexpr u64 kNanosecondsPerMs = 1000000ULL;
+constexpr double kMicrosecondsPerSecond = 1e6;
+constexpr double kBytesPerGiB = 1073741824.0;
 
 /* Hard safety bound for a protocol-declared bulk length.  The benchmark
  * payloads are far smaller than this; the limit keeps a corrupt server reply
@@ -153,7 +184,7 @@ auto checked_mul(u64 left, u64 right, u64 *product) -> bool {
 /* Byte size of the verification bitmap covering `bits` sequences.  Returns
  * false when the padded bit count or the byte count is not representable. */
 auto bitmap_bytes_for(u64 bits, std::size_t *bytes) -> bool {
-  if (bits > std::numeric_limits<u64>::max() - 7) {
+  if (bits > std::numeric_limits<u64>::max() - kBitmapPaddingBits) {
     return false;
   }
   const u64 wanted = (bits + 7) / 8;
@@ -281,7 +312,7 @@ auto write_binary(FILE *file, const void *data, std::size_t size,
 }
 
 auto ensure_dir(const std::string &path) -> bool {
-  return ::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST;
+  return ::mkdir(path.c_str(), kPrivateDirMode) == 0 || errno == EEXIST;
 }
 
 /* ------------------------------------------------------------------ */
@@ -324,7 +355,7 @@ public:
                          mpmc_bench::error_text(errno).c_str());
       return false;
     }
-    int buffer = 4 * 1024 * 1024;
+    int buffer = kSocketBufferBytes;
     setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
     setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
     return true;
@@ -439,7 +470,7 @@ public:
 
   /* Consume and discard `length` payload bytes without allocating. */
   auto discard_exact(std::size_t length) -> bool {
-    std::array<std::uint8_t, 4096> scratch{};
+    std::array<std::uint8_t, kDiscardScratchBytes> scratch{};
     while (length != 0) {
       const std::size_t take = std::min(length, scratch.size());
       if (!read_exact(scratch.data(), take)) {
@@ -598,7 +629,7 @@ public:
   auto command(const std::vector<std::string> &arguments, char *kind,
                std::int64_t *integer) -> bool {
     std::string encoded;
-    encoded.reserve(64);
+    encoded.reserve(kCommandReserveBytes);
     encoded += '*';
     encoded += std::to_string(arguments.size());
     encoded += "\r\n";
@@ -631,7 +662,7 @@ private:
   void start_frame() {
     if (frame_deadline_ns_ == 0) {
       frame_deadline_ns_ =
-          mpmc_bench::now_nanos() + frame_deadline_ms_ * 1000000ULL;
+          mpmc_bench::now_nanos() + frame_deadline_ms_ * kNanosecondsPerMs;
     }
   }
 
@@ -707,7 +738,7 @@ private:
   }
 
   int fd_ = -1;
-  std::array<char, 1U << 16U> buffer_{};
+  std::array<char, kReadBufferBytes> buffer_{};
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
   u64 frame_deadline_ms_ = kFrameDeadlineMs;
@@ -808,7 +839,7 @@ auto run_selftest() -> int {
                     char kind = 0;
                     std::int64_t value = 0;
                     return channel.read_reply(&kind, &value, nullptr) &&
-                           kind == ':' && value == 12345;
+                           kind == ':' && value == kProtocolInteger;
                   }));
   expect_selftest(&failures, "integer reply without output",
                   selftest_parse(":-42\r\n", [](redis_connection &channel) {
@@ -949,39 +980,42 @@ auto run_selftest() -> int {
                     char kind = 0;
                     return !channel.read_reply(&kind, nullptr, nullptr);
                   }));
-  expect_selftest(
-      &failures, "partial line times out",
-      selftest_partial_parse("+OK", 50, [](redis_connection &channel) {
-        char kind = 0;
-        return !channel.read_reply(&kind, nullptr, nullptr);
-      }));
-  expect_selftest(
-      &failures, "partial crlf times out",
-      selftest_partial_parse("+OK\r", 50, [](redis_connection &channel) {
-        char kind = 0;
-        return !channel.read_reply(&kind, nullptr, nullptr);
-      }));
-  expect_selftest(&failures, "oversized line",
-                  selftest_parse_limited("+1234567890123456789\r\n", 16,
+  expect_selftest(&failures, "partial line times out",
+                  selftest_partial_parse(
+                      "+OK", kPartialTimeoutMs, [](redis_connection &channel) {
+                        char kind = 0;
+                        return !channel.read_reply(&kind, nullptr, nullptr);
+                      }));
+  expect_selftest(&failures, "partial crlf times out",
+                  selftest_partial_parse("+OK\r", kPartialTimeoutMs,
                                          [](redis_connection &channel) {
                                            char kind = 0;
                                            return !channel.read_reply(
                                                &kind, nullptr, nullptr);
                                          }));
-  expect_selftest(
-      &failures, "partial bulk times out",
-      selftest_partial_parse("$5\r\nabc", 50, [](redis_connection &channel) {
-        char kind = 0;
-        std::string bulk;
-        return !channel.read_reply(&kind, nullptr, &bulk);
-      }));
-  expect_selftest(
-      &failures, "nul in protocol line",
-      selftest_parse_bytes(":12\0\r\n", 6, [](redis_connection &channel) {
-        char kind = 0;
-        std::int64_t value = 0;
-        return !channel.read_reply(&kind, &value, nullptr);
-      }));
+  expect_selftest(&failures, "oversized line",
+                  selftest_parse_limited(
+                      "+1234567890123456789\r\n", kLimitedLineBytes,
+                      [](redis_connection &channel) {
+                        char kind = 0;
+                        return !channel.read_reply(&kind, nullptr, nullptr);
+                      }));
+  expect_selftest(&failures, "partial bulk times out",
+                  selftest_partial_parse("$5\r\nabc", kPartialTimeoutMs,
+                                         [](redis_connection &channel) {
+                                           char kind = 0;
+                                           std::string bulk;
+                                           return !channel.read_reply(
+                                               &kind, nullptr, &bulk);
+                                         }));
+  expect_selftest(&failures, "nul in protocol line",
+                  selftest_parse_bytes(":12\0\r\n", kProtocolLineBytes,
+                                       [](redis_connection &channel) {
+                                         char kind = 0;
+                                         std::int64_t value = 0;
+                                         return !channel.read_reply(
+                                             &kind, &value, nullptr);
+                                       }));
   expect_selftest(&failures, "empty bulk is not nil",
                   selftest_parse("$0\r\n\r\n", [](redis_connection &channel) {
                     char kind = 0;
@@ -1093,7 +1127,7 @@ auto run_selftest() -> int {
                   }));
   expect_selftest(&failures, "integer command replies",
                   is_nonnegative_integer_reply(':', 0) &&
-                      is_nonnegative_integer_reply(':', 7) &&
+                      is_nonnegative_integer_reply(':', kLegalIntegerReply) &&
                       !is_nonnegative_integer_reply(':', -1) &&
                       !is_nonnegative_integer_reply('+', 0) &&
                       !is_nonnegative_integer_reply('$', 0) &&
@@ -1105,7 +1139,8 @@ auto run_selftest() -> int {
                       !measured_run_total(3, 0, &run_total));
   expect_selftest(&failures, "legal run total",
                   measured_run_total(0, 1, &run_total) && run_total == 1 &&
-                      measured_run_total(2, 5, &run_total) && run_total == 7);
+                      measured_run_total(2, kMeasuredWarmup, &run_total) &&
+                      run_total == kLegalRunTotal);
   expect_selftest(
       &failures, "run total overflow",
       !measured_run_total(std::numeric_limits<std::uint32_t>::max(), 1,
@@ -1195,7 +1230,7 @@ auto wait_for_window(redis_connection *connection, const options &opts,
       return false;
     }
     if (exceeds_window(*length, opts.window)) {
-      std::this_thread::sleep_for(std::chrono::microseconds(50));
+      std::this_thread::sleep_for(std::chrono::microseconds(kPollSleepUs));
     }
   }
   return true;
@@ -1233,21 +1268,21 @@ auto worker_producer(const options &opts) -> int {
     }
     append_command(&out, {"LLEN", opts.list});
     if (!connection.send(out)) {
-      return 5;
+      return kProducerExit;
     }
     for (u64 i = 0; i < batch; ++i) {
       std::int64_t integer = 0;
       if (!read_nonnegative_reply(&connection, &integer, "LPUSH failed")) {
-        return 5;
+        return kProducerExit;
       }
     }
     std::int64_t length = 0;
     if (!read_nonnegative_reply(&connection, &length, "LLEN failed")) {
-      return 5;
+      return kProducerExit;
     }
     sent += batch;
     if (!wait_for_window(&connection, opts, &length)) {
-      return 5;
+      return kProducerExit;
     }
   }
   return 0;
@@ -1311,7 +1346,7 @@ auto receive_batch(redis_connection *connection, const options &opts,
                    consumer_accounting *state, std::string *payload) -> bool {
   const u64 batch = std::min<u64>(opts.batch, opts.quota - state->received);
   std::string request;
-  request.reserve(static_cast<std::size_t>(batch) * 32);
+  request.reserve(static_cast<std::size_t>(batch) * kRequestReservePerItem);
   for (u64 i = 0; i < batch; ++i) {
     append_command(&request, {"RPOP", opts.list});
   }
@@ -1431,17 +1466,18 @@ auto worker_consumer(const options &opts) -> int {
     header.errors = state.errors;
     header.end_time = end_time;
     if (!write_consumer_bitmap(opts, header, state)) {
-      return 6;
+      return kConsumerWriteExit;
     }
   }
-  return (state.errors == 0 && state.duplicates == 0) ? 0 : 7;
+  return (state.errors == 0 && state.duplicates == 0) ? 0
+                                                      : kConsumerMismatchExit;
 }
 
 /* ------------------------------------------------------------------ */
 /* Orchestrator helpers.                                               */
 
 auto self_path() -> std::string {
-  std::array<char, 4096> buffer{};
+  std::array<char, kPathBufferBytes> buffer{};
 #if defined(__APPLE__)
   std::uint32_t size = buffer.size();
   if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
@@ -1518,20 +1554,20 @@ auto spawn_worker(const std::string &self,
     close(start_pipe[1]);
     if (ready_pipe[1] != 3) {
       if (dup2(ready_pipe[1], 3) < 0) {
-        _exit(120);
+        _exit(kChildDupExit);
       }
       close(ready_pipe[1]);
     }
     if (start_pipe[0] != 4) {
       if (dup2(start_pipe[0], 4) < 0) {
-        _exit(120);
+        _exit(kChildDupExit);
       }
       close(start_pipe[0]);
     }
     fcntl(3, F_SETFD, 0);
     fcntl(4, F_SETFD, 0);
     execv(self.c_str(), argv.data());
-    _exit(121);
+    _exit(kChildExecExit);
   }
   close(ready_pipe[1]);
   close(start_pipe[0]);
@@ -1630,7 +1666,7 @@ auto wait_children(std::vector<child_handle> *children, int timeout_ms,
       kill_remaining(children, &state, first_bad);
       killed = true;
     }
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    std::this_thread::sleep_for(std::chrono::microseconds(kReapSleepUs));
   }
   close_child_fds(children);
   return state.all_zero;
@@ -1650,7 +1686,7 @@ auto read_consumer_file(const options &opts, std::uint32_t rep,
                         std::vector<std::uint8_t> *combined,
                         std::vector<u64> *totals,
                         consumer_file_header *header_out) -> std::string {
-  std::array<char, 1024> path{};
+  std::array<char, kBitmapPathBytes> path{};
   (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
                       opts.work_dir.c_str(), rep, consumer_index);
   gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
@@ -1844,7 +1880,7 @@ auto write_bitmap_record(const std::string &dir, const char *name,
 
 auto run_bitmap_selftest() -> int {
   int failures = 0;
-  std::array<char, 4096> template_path{};
+  std::array<char, kPathBufferBytes> template_path{};
   // The selftest runs before any benchmark worker exists, so the host
   // environment is read single-threaded.
   // NOLINTNEXTLINE(concurrency-mt-unsafe): selftest runs before worker start.
@@ -1868,7 +1904,7 @@ auto run_bitmap_selftest() -> int {
   opts.work_dir = dir;
   opts.producers = 1;
   opts.consumers = 1;
-  opts.payload = 64;
+  opts.payload = kDefaultPayload;
   opts.per_producer = 1;
   if (!write_bitmap_record(dir, "rep0.c0.bin", {true, true, true, false})) {
     expect_bitmap(&failures, "write valid record", false);
@@ -1921,7 +1957,7 @@ auto median(std::vector<double> values) -> double {
   std::sort(values.begin(), values.end());
   const std::size_t middle = values.size() / 2;
   if (values.size() % 2 == 0) {
-    return 0.5 * (values[middle - 1] + values[middle]);
+    return kMedianFactor * (values[middle - 1] + values[middle]);
   }
   return values[middle];
 }
@@ -1965,7 +2001,7 @@ void spawn_consumers(const std::string &self, const options &opts,
        ++consumer_index) {
     const u64 quota = total / opts.consumers +
                       (consumer_index < total % opts.consumers ? 1 : 0);
-    std::array<char, 1024> bitmap{};
+    std::array<char, kBitmapPathBytes> bitmap{};
     (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
                         opts.work_dir.c_str(), rep, consumer_index);
     children->push_back(spawn_worker(
@@ -2236,7 +2272,8 @@ void apply_orchestrator_defaults(options *opts) {
     die("--socket is required");
   }
   if (opts->count == 0) {
-    opts->count = opts->payload >= (1U << 20U) ? 16384 : 2000000;
+    opts->count = opts->payload >= kLargePayloadThreshold ? kSmallPayloadCount
+                                                          : kLargePayloadCount;
   }
   opts->per_producer = opts->count;
   if (opts->work_dir.empty()) {
@@ -2267,8 +2304,8 @@ void print_resp_run(const options &opts, const run_result &result,
           : 0.0;
   std::printf("run %u%s: %s %.6f s  %.2f M msg/s  %.3f GiB/s  %s\n", rep,
               warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-              result.seconds, rate / 1e6,
-              rate * static_cast<double>(opts.payload) / 1073741824.0,
+              result.seconds, rate / kMicrosecondsPerSecond,
+              rate * static_cast<double>(opts.payload) / kBytesPerGiB,
               result.error.c_str());
   (void)std::fflush(stdout);
 }
@@ -2302,10 +2339,15 @@ void print_resp_summary(const options &opts, const std::vector<double> &rates,
       "summary redis %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, "
       "max %.2f), %.3f GiB/s, failed %zu/%u\n",
       opts.producers, opts.consumers,
-      static_cast<unsigned long long>(opts.payload), med / 1e6,
-      rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()) / 1e6,
-      rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()) / 1e6,
-      med * static_cast<double>(opts.payload) / 1073741824.0, failures,
+      static_cast<unsigned long long>(opts.payload),
+      med / kMicrosecondsPerSecond,
+      rates.empty() ? 0.0
+                    : *std::min_element(rates.begin(), rates.end()) /
+                          kMicrosecondsPerSecond,
+      rates.empty() ? 0.0
+                    : *std::max_element(rates.begin(), rates.end()) /
+                          kMicrosecondsPerSecond,
+      med * static_cast<double>(opts.payload) / kBytesPerGiB, failures,
       opts.reps);
 }
 

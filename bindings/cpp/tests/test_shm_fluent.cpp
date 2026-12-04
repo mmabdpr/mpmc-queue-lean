@@ -177,6 +177,23 @@ struct test_counters {
   static inline int name_counter = 0;
 };
 
+constexpr std::size_t kNameBufferBytes = 160;
+constexpr std::uint64_t kDefaultSlots = 4;
+constexpr std::uint64_t kDefaultSlotBytes = 64;
+constexpr std::uint64_t kLargeSlots = 8;
+constexpr std::uint64_t kTwoSlots = 2;
+constexpr std::uint64_t kInvalidSlots = 3;
+constexpr std::uint64_t kSmallSlotBytes = 32;
+constexpr std::uint64_t kTinySlotBytes = 16;
+constexpr unsigned kBitsPerByte = 8;
+constexpr std::size_t kShortNameBytes = 5;
+constexpr std::size_t kTakeMessages = 10;
+constexpr int kBudgetMessages = 5;
+constexpr int kInvalidDisposition = 99;
+constexpr int kChildConnectFailed = 80;
+constexpr int kChildFailed = 81;
+constexpr std::chrono::milliseconds kRetryDelay{20};
+
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
   if (result < 0) {
@@ -214,7 +231,7 @@ void require_write(int result) {
   }()
 
 auto make_name(const char *tag) -> std::string {
-  std::array<char, 160> buffer{};
+  std::array<char, kNameBufferBytes> buffer{};
   const int written = std::snprintf(
       buffer.data(), buffer.size(), "shm-fluent-%ld-%d-%s",
       static_cast<long>(getpid()), ++test_counters::name_counter, tag);
@@ -273,7 +290,7 @@ auto crc32_ref(std::span<const std::byte> bytes) -> std::uint32_t {
   std::uint32_t crc = UINT32_C(0xffffffff);
   for (const std::byte value : bytes) {
     crc ^= std::to_integer<std::uint8_t>(value);
-    for (int bit = 0; bit < 8; ++bit) {
+    for (unsigned bit = 0; bit < kBitsPerByte; ++bit) {
       const std::uint32_t mask = UINT32_C(0) - (crc & UINT32_C(1));
       crc = (crc >> 1U) ^ (UINT32_C(0xedb88320) & mask);
     }
@@ -351,19 +368,22 @@ void check_connect_name_validation(const shm::config &config) {
                                    config);
   });
   expect_error(shm::status::invalid_name, [&] {
-    (void)fluent::channel::connect(std::string_view("ab\0cd", 5), config);
+    (void)fluent::channel::connect(std::string_view("ab\0cd", kShortNameBytes),
+                                   config);
   });
 }
 
 void check_connect_config_validation(const std::string &name) {
   expect_error(shm::status::trust_not_declared, [&] {
-    (void)fluent::channel::connect(name, {4, 64, shm::peers::none});
+    (void)fluent::channel::connect(
+        name, {kDefaultSlots, kDefaultSlotBytes, shm::peers::none});
   });
   expect_error(shm::status::invalid_config, [&] {
-    (void)fluent::channel::connect(name, make_config(3, 64));
+    (void)fluent::channel::connect(
+        name, make_config(kInvalidSlots, kDefaultSlotBytes));
   });
   expect_error(shm::status::invalid_config, [&] {
-    (void)fluent::channel::connect(name, make_config(4, 0));
+    (void)fluent::channel::connect(name, make_config(kDefaultSlots, 0));
   });
   expect_error(shm::status::invalid_config, [&] {
     (void)fluent::channel::connect(name,
@@ -387,7 +407,8 @@ void check_connect_identity(const std::string &name,
     CHECK(channel.capacity() == raw.capacity());
     CHECK(channel.slot_size() == raw.slot_size());
     expect_error(shm::status::mismatch, [&] {
-      (void)fluent::channel::connect(name, make_config(8, 64));
+      (void)fluent::channel::connect(
+          name, make_config(kLargeSlots, kDefaultSlotBytes));
     });
   }
 }
@@ -447,7 +468,7 @@ void check_moved_channel_consume(const std::string &name,
 void test_invalid_channel_and_connection() {
   check_invalid_default_channel();
 
-  const shm::config config = make_config(4, 64);
+  const shm::config config = make_config(kDefaultSlots, kDefaultSlotBytes);
   const std::string name = make_name("validation");
   check_connect_name_validation(config);
   check_connect_config_validation(name);
@@ -540,9 +561,10 @@ void check_filter_empty_tail(const fluent::channel &channel) {
 void test_filters_take_and_builtins() {
   const std::string name = make_name("filters");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 64));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 64));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kLargeSlots, kDefaultSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kDefaultSlotBytes));
 
     send_text(producer, "aa");
     send_text(producer, "");
@@ -653,9 +675,10 @@ void verify_binary_result(const fluent::drain_result &result) {
 void test_empty_and_binary_payloads() {
   const std::string name = make_name("binary");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 64));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 64));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kLargeSlots, kDefaultSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kDefaultSlotBytes));
 
     const std::array<std::byte, 5> binary = {std::byte{0x00}, std::byte{0xff},
                                              std::byte{0x10}, std::byte{0x00},
@@ -685,9 +708,10 @@ void test_empty_and_binary_payloads() {
 void test_empty_rejected_by_first_byte() {
   const std::string name = make_name("empty-filter");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kTinySlotBytes));
 
     send_text(producer, "");
     send_text(producer, "x");
@@ -771,9 +795,10 @@ void check_empty_filters(const fluent::channel &channel) {
 void test_length_range_and_prefix_lifetime() {
   const std::string name = make_name("lengths");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 32));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kLargeSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kSmallSlotBytes));
 
     send_text(producer, "a");
     send_text(producer, "ab");
@@ -795,8 +820,10 @@ void test_length_range_and_prefix_lifetime() {
 void check_attempt_budget(const fluent::channel &channel) {
   std::uint64_t matches = 0;
   const fluent::drain_result budgeted =
-      channel.consume().attempt_budget(2).take(10).try_for_each_borrowed(
-          [&](fluent::borrow_ref &) {
+      channel.consume()
+          .attempt_budget(2)
+          .take(kTakeMessages)
+          .try_for_each_borrowed([&](fluent::borrow_ref &) {
             ++matches;
             return fluent::flow::next;
           });
@@ -811,8 +838,11 @@ void check_attempt_budget(const fluent::channel &channel) {
 
 void check_zero_budget(const fluent::channel &channel) {
   const fluent::drain_result zero =
-      channel.consume().attempt_budget(0).take(10).try_for_each_borrowed(
-          [&](fluent::borrow_ref &) { return fluent::flow::next; });
+      channel.consume()
+          .attempt_budget(0)
+          .take(kTakeMessages)
+          .try_for_each_borrowed(
+              [&](fluent::borrow_ref &) { return fluent::flow::next; });
   CHECK(zero.status == fluent::drain_status::attempt_budget);
   CHECK(zero.attempts == 0);
   CHECK(zero.receives == 0);
@@ -830,8 +860,9 @@ void check_zero_budget(const fluent::channel &channel) {
 void check_budget_tail(const fluent::channel &channel) {
   std::uint64_t drained = 0;
   const fluent::drain_result tail =
-      channel.consume().take(10).try_for_each_borrowed(
-          [&](fluent::borrow_ref &) {
+      channel.consume()
+          .take(kTakeMessages)
+          .try_for_each_borrowed([&](fluent::borrow_ref &) {
             ++drained;
             return fluent::flow::next;
           });
@@ -846,11 +877,12 @@ void check_budget_tail(const fluent::channel &channel) {
 void test_attempt_budget_and_take_zero() {
   const std::string name = make_name("budget");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 16));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kLargeSlots, kTinySlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kTinySlotBytes));
 
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < kBudgetMessages; ++i) {
       const std::string text = "m" + std::to_string(i);
       send_text(producer, text);
     }
@@ -865,17 +897,20 @@ void test_attempt_budget_and_take_zero() {
 void test_try_default_bound() {
   const std::string name = make_name("try-bound");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kTinySlotBytes));
 
     for (int i = 0; i < 4; ++i) {
       send_text(producer, "x");
     }
 
     const fluent::drain_result result =
-        channel.consume().take(10).try_for_each_borrowed(
-            [&](fluent::borrow_ref &) { return fluent::flow::next; });
+        channel.consume()
+            .take(kTakeMessages)
+            .try_for_each_borrowed(
+                [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(result.status == fluent::drain_status::empty);
     CHECK(result.attempts == 5);
     CHECK(result.receives == 4);
@@ -888,17 +923,21 @@ void test_try_default_bound() {
 void test_blocking_budget() {
   const std::string name = make_name("blocking-budget");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 16));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kLargeSlots, kTinySlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kTinySlotBytes));
 
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < kBudgetMessages; ++i) {
       send_text(producer, "b");
     }
 
     const fluent::drain_result result =
-        channel.consume().attempt_budget(3).take(10).for_each_borrowed(
-            [&](fluent::borrow_ref &) { return fluent::flow::next; });
+        channel.consume()
+            .attempt_budget(3)
+            .take(kTakeMessages)
+            .for_each_borrowed(
+                [&](fluent::borrow_ref &) { return fluent::flow::next; });
     CHECK(result.status == fluent::drain_status::attempt_budget);
     CHECK(result.attempts == 3);
     CHECK(result.receives == 3);
@@ -910,9 +949,10 @@ void test_blocking_budget() {
 
 void check_stop_flag() {
   const std::string name = make_name("stop-flag");
-  shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-  const fluent::channel channel =
-      fluent::channel::connect(name, make_config(4, 16));
+  shm::channel producer =
+      shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+  const fluent::channel channel = fluent::channel::connect(
+      name, make_config(kDefaultSlots, kTinySlotBytes));
   send_text(producer, "a");
   send_text(producer, "b");
   send_text(producer, "c");
@@ -921,7 +961,7 @@ void check_stop_flag() {
   const fluent::drain_result result =
       channel.consume()
           .stop_token(stop.get_token())
-          .take(10)
+          .take(kTakeMessages)
           .for_each_borrowed([&](fluent::borrow_ref &) {
             stop.request_stop();
             return fluent::flow::next;
@@ -936,9 +976,10 @@ void check_stop_flag() {
 
 void check_stop_predicate() {
   const std::string name = make_name("stop-predicate");
-  shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-  const fluent::channel channel =
-      fluent::channel::connect(name, make_config(4, 16));
+  shm::channel producer =
+      shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+  const fluent::channel channel = fluent::channel::connect(
+      name, make_config(kDefaultSlots, kTinySlotBytes));
   send_text(producer, "a");
   send_text(producer, "b");
 
@@ -947,7 +988,7 @@ void check_stop_predicate() {
   const fluent::drain_result result =
       channel.consume()
           .stop_when([&] { return calls >= 1; })
-          .take(10)
+          .take(kTakeMessages)
           .for_each_borrowed([&](fluent::borrow_ref &) {
             ++calls;
             ++seen;
@@ -963,15 +1004,18 @@ void check_stop_predicate() {
 
 void check_stop_action() {
   const std::string name = make_name("stop-action");
-  shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-  const fluent::channel channel =
-      fluent::channel::connect(name, make_config(4, 16));
+  shm::channel producer =
+      shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+  const fluent::channel channel = fluent::channel::connect(
+      name, make_config(kDefaultSlots, kTinySlotBytes));
   send_text(producer, "a");
   send_text(producer, "b");
 
   const fluent::drain_result result =
-      channel.consume().take(10).for_each_borrowed(
-          [&](fluent::borrow_ref &) { return fluent::flow::stop; });
+      channel.consume()
+          .take(kTakeMessages)
+          .for_each_borrowed(
+              [&](fluent::borrow_ref &) { return fluent::flow::stop; });
   CHECK(result.status == fluent::drain_status::stopped);
   CHECK(result.attempts == 1);
   CHECK(result.matches == 1);
@@ -981,9 +1025,10 @@ void check_stop_action() {
 
 void check_stop_before() {
   const std::string name = make_name("stop-before");
-  shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-  const fluent::channel channel =
-      fluent::channel::connect(name, make_config(4, 16));
+  shm::channel producer =
+      shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+  const fluent::channel channel = fluent::channel::connect(
+      name, make_config(kDefaultSlots, kTinySlotBytes));
   send_text(producer, "a");
 
   fluent::stop_source stop;
@@ -991,7 +1036,7 @@ void check_stop_before() {
   const fluent::drain_result result =
       channel.consume()
           .stop_token(stop.get_token())
-          .take(10)
+          .take(kTakeMessages)
           .for_each_borrowed(
               [&](fluent::borrow_ref &) { return fluent::flow::next; });
   CHECK(result.status == fluent::drain_status::stopped);
@@ -1079,9 +1124,10 @@ void verify_stopped_tail(const fluent::drain_result &stopped, int invocations) {
 void test_disposition_ack_and_stop() {
   const std::string name = make_name("disposition-flow");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 32));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kLargeSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kSmallSlotBytes));
 
     send_text(producer, "a");
     send_text(producer, "b");
@@ -1102,8 +1148,9 @@ void test_disposition_ack_and_stop() {
 
     int invocations = 0;
     const fluent::drain_result stopped =
-        channel.consume().take(10).for_each_disposition(
-            [&](fluent::disposition_borrow &borrow) {
+        channel.consume()
+            .take(kTakeMessages)
+            .for_each_disposition([&](fluent::disposition_borrow &borrow) {
               ++invocations;
               CHECK(text_of(borrow) == "d");
               return fluent::disposition::ack_and_stop;
@@ -1175,17 +1222,19 @@ void check_requeue_empty_payload(shm::channel &producer,
 void test_disposition_requeue_order() {
   const std::string name = make_name("disposition-requeue");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 32));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kLargeSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kSmallSlotBytes));
 
     send_text(producer, "A");
     send_text(producer, "B");
 
     std::vector<std::string> seen;
     const fluent::drain_result requeued =
-        channel.consume().take(10).try_for_each_disposition(
-            [&](fluent::disposition_borrow &borrow) {
+        channel.consume()
+            .take(kTakeMessages)
+            .try_for_each_disposition([&](fluent::disposition_borrow &borrow) {
               seen.push_back(text_of(borrow));
               return fluent::disposition::requeue;
             });
@@ -1195,8 +1244,9 @@ void test_disposition_requeue_order() {
 
     /* Requeue is a new publication event: B then A. */
     const fluent::drain_result drained =
-        channel.consume().take(10).try_for_each_disposition(
-            [&](fluent::disposition_borrow &borrow) {
+        channel.consume()
+            .take(kTakeMessages)
+            .try_for_each_disposition([&](fluent::disposition_borrow &borrow) {
               seen.push_back(text_of(borrow));
               return fluent::disposition::ack;
             });
@@ -1212,7 +1262,7 @@ void check_disposition_requeue_take(shm::channel &producer,
   /* A requeue stops the terminal but still satisfies take(1) by match. */
   send_text(producer, "take");
   const fluent::channel channel =
-      fluent::channel::connect(name, make_config(8, 32));
+      fluent::channel::connect(name, make_config(kLargeSlots, kSmallSlotBytes));
   const fluent::drain_result satisfied =
       channel.consume().take(1).try_for_each_disposition(
           [&](fluent::disposition_borrow &borrow) {
@@ -1231,7 +1281,7 @@ void check_disposition_timeout_expired(const fluent::channel &channel) {
   const fluent::drain_result expired =
       channel.consume()
           .timeout(std::chrono::milliseconds(0))
-          .take(10)
+          .take(kTakeMessages)
           .try_for_each_disposition([&](fluent::disposition_borrow &) {
             CHECK(false);
             return fluent::disposition::ack;
@@ -1337,7 +1387,7 @@ void check_disposition_borrowed_deadline(shm::channel &producer,
   const fluent::drain_result borrowed_expired =
       channel.consume()
           .timeout(std::chrono::milliseconds(0))
-          .take(10)
+          .take(kTakeMessages)
           .try_for_each_borrowed([&](fluent::borrow_ref &) {
             CHECK(false);
             return fluent::flow::next;
@@ -1365,8 +1415,10 @@ void check_disposition_deadline_after_callback(const fluent::channel &channel) {
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(1);
   const fluent::drain_result after_work =
-      channel.consume().deadline(deadline).take(10).try_for_each_disposition(
-          [&](fluent::disposition_borrow &borrow) {
+      channel.consume()
+          .deadline(deadline)
+          .take(kTakeMessages)
+          .try_for_each_disposition([&](fluent::disposition_borrow &borrow) {
             ++callbacks;
             CHECK(text_of(borrow) == "borrowed");
             std::this_thread::sleep_until(deadline +
@@ -1382,7 +1434,7 @@ void check_disposition_blocking_deadline(const fluent::channel &channel) {
   const fluent::drain_result blocking =
       channel.consume()
           .timeout(std::chrono::milliseconds(200))
-          .take(10)
+          .take(kTakeMessages)
           .for_each_disposition([&](fluent::disposition_borrow &) {
             ++blocking_callbacks;
             return fluent::disposition::ack;
@@ -1398,9 +1450,10 @@ void check_disposition_blocking_deadline(const fluent::channel &channel) {
 void test_disposition_take_requeue_and_timeout() {
   const std::string name = make_name("disposition-timeout");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 32));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kLargeSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kSmallSlotBytes));
 
     check_disposition_requeue_take(producer, name);
     check_disposition_timeout_expired(channel);
@@ -1577,10 +1630,12 @@ void test_timeout_deadline_saturation_arithmetic() {
 void check_disposition_throw(const fluent::channel &channel) {
   bool caught = false;
   try {
-    (void)channel.consume().take(10).for_each_disposition(
-        [&](fluent::disposition_borrow &) -> fluent::disposition {
-          throw std::runtime_error("disposition failed");
-        });
+    (void)channel.consume()
+        .take(kTakeMessages)
+        .for_each_disposition(
+            [&](fluent::disposition_borrow &) -> fluent::disposition {
+              throw std::runtime_error("disposition failed");
+            });
   } catch (const std::runtime_error &e) {
     caught = std::string(e.what()) == "disposition failed";
   }
@@ -1614,9 +1669,10 @@ void check_disposition_throw_followup(shm::channel &producer,
 void test_disposition_exception_cleanup() {
   const std::string name = make_name("disposition-throw");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
 
     send_text(producer, "x");
     send_text(producer, "y");
@@ -1630,9 +1686,10 @@ void test_disposition_exception_cleanup() {
 void test_disposition_invalid_enum_cleanup() {
   const std::string name = make_name("disposition-invalid");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
 
     send_text(producer, "bad");
     send_text(producer, "next");
@@ -1642,7 +1699,7 @@ void test_disposition_invalid_enum_cleanup() {
       (void)channel.consume().take(1).try_for_each_disposition(
           [&](fluent::disposition_borrow &) -> fluent::disposition {
             // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): deliberately invalid value tests callback contract enforcement
-            return static_cast<fluent::disposition>(99);
+            return static_cast<fluent::disposition>(kInvalidDisposition);
           });
     } catch (const std::invalid_argument &) {
       caught = true;
@@ -1697,9 +1754,10 @@ void verify_fork_failure_parent(const fluent::drain_result &result) {
 void test_disposition_requeue_failure_after_fork() {
   const std::string name = make_name("disposition-fork-fail");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     send_text(producer, "fork-fail");
 
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
@@ -1736,9 +1794,10 @@ auto spawn_requeue_crash_child(const std::string &name) -> pid_t {
   /* A fresh single-threaded child owns its handle; die immediately after
    * the successful requeue terminal returns. */
   fluent::channel child;
-  if (fluent::channel::try_connect(name, make_config(4, 32), child) !=
-      shm::status::ok) {
-    _exit(80);
+  if (fluent::channel::try_connect(name,
+                                   make_config(kDefaultSlots, kSmallSlotBytes),
+                                   child) != shm::status::ok) {
+    _exit(kChildConnectFailed);
   }
   const fluent::drain_result requeued =
       child.consume().take(1).try_for_each_disposition(
@@ -1747,7 +1806,7 @@ auto spawn_requeue_crash_child(const std::string &name) -> pid_t {
           });
   const bool succeeded = requeued.status == fluent::drain_status::requeued &&
                          requeued.requeues == 1;
-  _exit(succeeded ? 0 : 81);
+  _exit(succeeded ? 0 : kChildFailed);
 }
 
 void check_requeue_after_crash(shm::channel &producer) {
@@ -1764,7 +1823,8 @@ void check_requeue_after_crash(shm::channel &producer) {
 
 void test_disposition_requeue_crash_after_success() {
   const std::string name = make_name("disposition-crash");
-  shm::channel producer = shm::channel::connect(name, make_config(4, 32));
+  shm::channel producer =
+      shm::channel::connect(name, make_config(kDefaultSlots, kSmallSlotBytes));
   send_text(producer, "first");
   send_text(producer, "second");
 
@@ -1778,15 +1838,15 @@ void test_generation_fenced_remove_and_backend() {
   const std::string name = make_name("generation");
   fluent::nonce old_generation;
   {
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     old_generation = channel.generation();
     CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
                  shm::status::ok);
   }
   {
-    const fluent::channel replacement =
-        fluent::channel::connect(name, make_config(4, 32));
+    const fluent::channel replacement = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     const fluent::nonce new_generation = replacement.generation();
     CHECK(new_generation != old_generation);
     CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
@@ -1811,8 +1871,9 @@ void test_generation_fenced_remove_and_backend() {
 void check_borrow_throw(const fluent::channel &channel) {
   bool caught = false;
   try {
-    (void)channel.consume().take(10).for_each_borrowed(
-        [&](fluent::borrow_ref &) -> fluent::flow {
+    (void)channel.consume()
+        .take(kTakeMessages)
+        .for_each_borrowed([&](fluent::borrow_ref &) -> fluent::flow {
           throw std::runtime_error("action failed");
         });
   } catch (const std::runtime_error &e) {
@@ -1829,8 +1890,10 @@ void check_borrow_throw_frees_slot(shm::channel &producer,
 
   std::string seen;
   const fluent::drain_result result =
-      channel.consume().attempt_budget(10).take(10).try_for_each_borrowed(
-          [&](fluent::borrow_ref &borrow) {
+      channel.consume()
+          .attempt_budget(10)
+          .take(kTakeMessages)
+          .try_for_each_borrowed([&](fluent::borrow_ref &borrow) {
             seen += text_of(borrow);
             return fluent::flow::next;
           });
@@ -1875,9 +1938,10 @@ void check_pin_throw(shm::channel &producer, const fluent::channel &channel) {
 void test_callback_exception_releases() {
   const std::string name = make_name("throw");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(2, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
     const fluent::channel channel =
-        fluent::channel::connect(name, make_config(2, 16));
+        fluent::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
 
     send_text(producer, "a");
     send_text(producer, "b");
@@ -1938,9 +2002,10 @@ void verify_reentrant_visit(const fluent::drain_result &result,
 void test_for_each_byte_reentrant_pin() {
   const std::string name = make_name("visit-pin");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     send_text(producer, "abc");
 
     reentrant_visit_state state;
@@ -1959,9 +2024,10 @@ void test_for_each_byte_reentrant_pin() {
 void test_for_each_byte_visitor_throw() {
   const std::string name = make_name("visit-throw");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     send_text(producer, "throw");
 
     bool caught = false;
@@ -2116,9 +2182,10 @@ void check_pin_slot_reuse(shm::channel &producer,
 void test_pin_retain_release() {
   const std::string name = make_name("pin");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     CHECK(channel.outstanding() == 0);
 
     send_text(producer, "pin");
@@ -2221,9 +2288,10 @@ void check_temporary_pin(shm::channel &producer,
 void test_pin_move_assignment_and_destructor() {
   const std::string name = make_name("pin-move");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
 
     send_text(producer, "one");
     send_text(producer, "two");
@@ -2294,9 +2362,10 @@ void release_across_threads(pinned_pair &pins, const fluent::channel &channel,
 void test_pinned_cross_thread_release() {
   const std::string name = make_name("pin-thread");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
 
     send_text(producer, "thread-1");
     send_text(producer, "thread-2");
@@ -2322,9 +2391,10 @@ void test_pinned_outlives_channel() {
   const std::string name = make_name("pin-outlive");
   std::optional<fluent::pinned_borrow> survivor;
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     send_text(producer, "outlive");
 
     const fluent::drain_result result =
@@ -2351,9 +2421,10 @@ void test_recipe_outlives_channel() {
   const std::string name = make_name("recipe-outlive");
   std::optional<fluent::recipe> lazy;
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 32));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 32));
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
     send_text(producer, "lazy");
     lazy = channel.consume().take(1);
     CHECK(lazy->valid());
@@ -2448,12 +2519,14 @@ void test_compare() {
   const std::string name_a = make_name("compare-a");
   const std::string name_b = make_name("compare-b");
   {
-    shm::channel producer_a = shm::channel::connect(name_a, make_config(8, 16));
-    shm::channel producer_b = shm::channel::connect(name_b, make_config(8, 16));
-    const fluent::channel channel_a =
-        fluent::channel::connect(name_a, make_config(8, 16));
-    const fluent::channel channel_b =
-        fluent::channel::connect(name_b, make_config(8, 16));
+    shm::channel producer_a =
+        shm::channel::connect(name_a, make_config(kLargeSlots, kTinySlotBytes));
+    shm::channel producer_b =
+        shm::channel::connect(name_b, make_config(kLargeSlots, kTinySlotBytes));
+    const fluent::channel channel_a = fluent::channel::connect(
+        name_a, make_config(kLargeSlots, kTinySlotBytes));
+    const fluent::channel channel_b = fluent::channel::connect(
+        name_b, make_config(kLargeSlots, kTinySlotBytes));
 
     compare_pair(producer_a, producer_b, channel_a, channel_b,
                  {"abc", "abc", 0});
@@ -2474,9 +2547,10 @@ void test_compare() {
 void test_removed() {
   const std::string name = make_name("removed");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kTinySlotBytes));
     send_text(producer, "kept");
 
     CHECK_STATUS(shm::channel::remove(name), shm::status::ok);
@@ -2517,8 +2591,8 @@ auto fork_child_is_closed(pinned_pair &pins, fluent::channel &channel,
   const fluent::drain_result child_result =
       channel.consume().try_for_each_borrowed(
           [](fluent::borrow_ref &) { return fluent::flow::next; });
-  const shm::status try_status =
-      fluent::channel::try_connect(name, make_config(4, 16), channel);
+  const shm::status try_status = fluent::channel::try_connect(
+      name, make_config(kDefaultSlots, kTinySlotBytes), channel);
   /* A single-threaded child may close the inherited handle and reconnect;
    * try_connect replaces a forked `out` on success. */
   const bool epoch_changed = epoch != nullptr && *epoch == parent_epoch + 1;
@@ -2569,8 +2643,10 @@ void release_parent_pins(pid_t pid, pinned_pair &pins,
 
 void test_forked_fails_closed() {
   const std::string name = make_name("fork");
-  shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-  fluent::channel channel = fluent::channel::connect(name, make_config(4, 16));
+  shm::channel producer =
+      shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+  fluent::channel channel = fluent::channel::connect(
+      name, make_config(kDefaultSlots, kTinySlotBytes));
   send_text(producer, "fork-1");
   send_text(producer, "fork-2");
 
@@ -2611,9 +2687,10 @@ void test_forked_fails_closed() {
 void test_recipe_snapshot_survives_reset() {
   const std::string name = make_name("snapshot");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(4, 16));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(4, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kDefaultSlots, kTinySlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kTinySlotBytes));
     send_text(producer, "one");
 
     std::optional<fluent::recipe> recipe = channel.consume().take(1);
@@ -2641,12 +2718,14 @@ void test_recipe_rebind_does_not_change_handle() {
   const std::string name_a = make_name("rebind-a");
   const std::string name_b = make_name("rebind-b");
   {
-    shm::channel producer_a = shm::channel::connect(name_a, make_config(2, 16));
-    shm::channel producer_b = shm::channel::connect(name_b, make_config(2, 16));
-    const fluent::channel channel_a =
-        fluent::channel::connect(name_a, make_config(2, 16));
-    const fluent::channel channel_b =
-        fluent::channel::connect(name_b, make_config(2, 16));
+    shm::channel producer_a =
+        shm::channel::connect(name_a, make_config(kTwoSlots, kTinySlotBytes));
+    shm::channel producer_b =
+        shm::channel::connect(name_b, make_config(kTwoSlots, kTinySlotBytes));
+    const fluent::channel channel_a = fluent::channel::connect(
+        name_a, make_config(kTwoSlots, kTinySlotBytes));
+    const fluent::channel channel_b = fluent::channel::connect(
+        name_b, make_config(kTwoSlots, kTinySlotBytes));
     send_text(producer_a, "a");
     send_text(producer_b, "b");
 
@@ -2742,9 +2821,10 @@ void check_conjunction_tail(const fluent::channel &channel) {
 void test_filter_conjunction_and_conflicts() {
   const std::string name = make_name("conjunction");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(8, 16));
-    const fluent::channel channel =
-        fluent::channel::connect(name, make_config(8, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kLargeSlots, kTinySlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kLargeSlots, kTinySlotBytes));
     send_text(producer, "a");
     send_text(producer, "ab");
     send_text(producer, "abc");
@@ -2762,20 +2842,20 @@ void test_stop_token_wakes_blocking_terminal() {
   const std::string name = make_name("stop-wake");
   {
     const shm::channel producer =
-        shm::channel::connect(name, make_config(2, 16));
+        shm::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
     const fluent::channel channel =
-        fluent::channel::connect(name, make_config(2, 16));
+        fluent::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
     (void)producer;
 
     fluent::stop_source stop;
     std::thread stopper([&] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      std::this_thread::sleep_for(kRetryDelay);
       stop.request_stop();
     });
     const fluent::drain_result result =
         channel.consume()
             .stop_token(stop.get_token())
-            .take(10)
+            .take(kTakeMessages)
             .for_each_borrowed(
                 [](fluent::borrow_ref &) { return fluent::flow::next; });
     stopper.join();
@@ -2807,9 +2887,10 @@ void verify_typed_borrow(fluent::borrow_ref &borrow) {
 void test_typed_loads() {
   const std::string name = make_name("loads");
   {
-    shm::channel producer = shm::channel::connect(name, make_config(2, 16));
+    shm::channel producer =
+        shm::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
     const fluent::channel channel =
-        fluent::channel::connect(name, make_config(2, 16));
+        fluent::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
     const std::array<std::byte, 4> bytes = {std::byte{0x01}, std::byte{0x02},
                                             std::byte{0x03}, std::byte{0x04}};
     send_bytes(producer, bytes);

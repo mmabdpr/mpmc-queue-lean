@@ -11,6 +11,8 @@
 #include "common/document.h"
 #include "common/frame.h"
 
+#include <climits>
+#include <cstddef>
 #include <cstdint>
 
 namespace large_compare {
@@ -49,26 +51,27 @@ inline auto record_value(const record_position &position) -> record_fields {
 inline auto fill_payload(std::uint16_t kind, const payload_position &position,
                          std::uint8_t *data, std::uint64_t len) -> bool {
   if (kind == kKindArray) {
-    if (len % 8 != 0) {
+    if (len % sizeof(std::uint64_t) != 0) {
       return false;
     }
-    for (std::uint64_t i = 0; i < len; i += 8) {
+    for (std::uint64_t i = 0; i < len; i += sizeof(std::uint64_t)) {
       put_u64(data + i,
-              array_value(position.stream_id, (position.offset + i) / 8));
+              array_value(position.stream_id,
+                          (position.offset + i) / sizeof(std::uint64_t)));
     }
     return true;
   }
   if (kind == kKindRecords) {
-    if (len % 32 != 0) {
+    if (len % sizeof(record_fields) != 0) {
       return false;
     }
-    for (std::uint64_t i = 0; i < len; i += 32) {
-      const record_fields fields =
-          record_value({position.stream_id, (position.offset + i) / 32});
-      put_u64(data + i + 0, fields.key);
-      put_u64(data + i + 8, fields.value);
-      put_u64(data + i + 16, fields.tag);
-      put_u64(data + i + 24, fields.check);
+    for (std::uint64_t i = 0; i < len; i += sizeof(record_fields)) {
+      const record_fields fields = record_value(
+          {position.stream_id, (position.offset + i) / sizeof(record_fields)});
+      put_u64(data + i + offsetof(record_fields, key), fields.key);
+      put_u64(data + i + offsetof(record_fields, value), fields.value);
+      put_u64(data + i + offsetof(record_fields, tag), fields.tag);
+      put_u64(data + i + offsetof(record_fields, check), fields.check);
     }
     return true;
   }
@@ -82,41 +85,42 @@ inline auto fill_payload(std::uint16_t kind, const payload_position &position,
 inline auto check_payload(std::uint16_t kind, const payload_position &position,
                           const std::uint8_t *data, std::uint64_t len) -> bool {
   if (kind == kKindArray) {
-    if (len % 8 != 0) {
+    if (len % sizeof(std::uint64_t) != 0) {
       return false;
     }
-    const std::uint64_t base = position.offset / 8;
+    const std::uint64_t base = position.offset / sizeof(std::uint64_t);
     std::uint64_t offset = 0;
     std::uint64_t diff = 0;
-    for (; offset + 32 <= len; offset += 32) {
-      const std::uint64_t index = base + offset / 8;
-      diff |= get_u64(data + offset + 0) ^
-              (position.stream_id ^ (index * kValuePrime));
-      diff |= get_u64(data + offset + 8) ^
+    for (; offset + sizeof(record_fields) <= len;
+         offset += sizeof(record_fields)) {
+      const std::uint64_t index = base + offset / sizeof(std::uint64_t);
+      diff |=
+          get_u64(data + offset) ^ (position.stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data + offset + sizeof(std::uint64_t)) ^
               (position.stream_id ^ ((index + 1) * kValuePrime));
-      diff |= get_u64(data + offset + 16) ^
+      diff |= get_u64(data + offset + 2 * sizeof(std::uint64_t)) ^
               (position.stream_id ^ ((index + 2) * kValuePrime));
-      diff |= get_u64(data + offset + 24) ^
+      diff |= get_u64(data + offset + 3 * sizeof(std::uint64_t)) ^
               (position.stream_id ^ ((index + 3) * kValuePrime));
     }
-    for (; offset < len; offset += 8) {
-      const std::uint64_t index = base + offset / 8;
+    for (; offset < len; offset += sizeof(std::uint64_t)) {
+      const std::uint64_t index = base + offset / sizeof(std::uint64_t);
       diff |=
           get_u64(data + offset) ^ (position.stream_id ^ (index * kValuePrime));
     }
     return diff == 0;
   }
   if (kind == kKindRecords) {
-    if (len % 32 != 0) {
+    if (len % sizeof(record_fields) != 0) {
       return false;
     }
-    for (std::uint64_t i = 0; i < len; i += 32) {
-      const record_fields fields =
-          record_value({position.stream_id, (position.offset + i) / 32});
-      if (get_u64(data + i + 0) != fields.key ||
-          get_u64(data + i + 8) != fields.value ||
-          get_u64(data + i + 16) != fields.tag ||
-          get_u64(data + i + 24) != fields.check) {
+    for (std::uint64_t i = 0; i < len; i += sizeof(record_fields)) {
+      const record_fields fields = record_value(
+          {position.stream_id, (position.offset + i) / sizeof(record_fields)});
+      if (get_u64(data + i + offsetof(record_fields, key)) != fields.key ||
+          get_u64(data + i + offsetof(record_fields, value)) != fields.value ||
+          get_u64(data + i + offsetof(record_fields, tag)) != fields.tag ||
+          get_u64(data + i + offsetof(record_fields, check)) != fields.check) {
         return false;
       }
     }
@@ -138,11 +142,12 @@ inline auto touch_payload(const std::uint8_t *data,
                           std::uint64_t len) -> std::uint64_t {
   std::uint64_t sink = 0;
   std::uint64_t index = 0;
-  for (; index + 8 <= len; index += 8) {
+  for (; index + sizeof(std::uint64_t) <= len; index += sizeof(std::uint64_t)) {
     sink ^= get_u64(data + index);
   }
   for (; index < len; ++index) {
-    sink ^= static_cast<std::uint64_t>(data[index]) << ((index % 8) * 8);
+    sink ^= static_cast<std::uint64_t>(data[index])
+            << ((index % sizeof(std::uint64_t)) * CHAR_BIT);
   }
   return sink;
 }

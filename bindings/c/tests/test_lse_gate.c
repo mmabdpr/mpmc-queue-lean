@@ -33,7 +33,7 @@ int main(void) {
       .size = sizeof(config),
       .peers = MPMC_SHM_PEERS_SAME_UID,
       .slots = 2,
-      .slot_size = 8,
+      .slot_size = sizeof(uint64_t),
   };
   mpmc_shm_status status = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect("lse-gate-test", &config, &status);

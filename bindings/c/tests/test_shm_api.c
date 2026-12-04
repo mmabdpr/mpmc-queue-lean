@@ -32,6 +32,20 @@
 #include <string.h>
 #include <unistd.h>
 
+enum {
+  NAME_BYTES = 64,
+  INVALID_PEERS = 99,
+  SENTINEL = 99,
+  SLOTS_SMALL = 4,
+  SLOTS_LARGE = 8,
+  SLOT_BYTES_MIN = 16,
+  SLOT_BYTES_32 = 32,
+  SLOT_BYTES_64 = 64,
+  SLOT_BYTES_MAX = 128,
+  WRAP_VALUES = 8,
+  WRAP_ROUNDS = 500,
+};
+
 static void cleanup_name(const char *name) {
   (void)mpmc_shm_remove(name, NULL);
 }
@@ -119,7 +133,7 @@ static void check_invalid_peers(const mpmc_shm_config *base, const char *name,
   }
   {
     mpmc_shm_config bad = *base;
-    bad.peers = 99;
+    bad.peers = INVALID_PEERS;
     CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
     CHECK(*err == MPMC_SHM_INVALID_CONFIG);
   }
@@ -148,7 +162,7 @@ static void check_invalid_slot_counts(const mpmc_shm_config *base,
 static void check_remove_errors(mpmc_shm_status *err) {
   CHECK(mpmc_shm_remove("bad/name", err) == MPMC_SHM_INVALID_NAME);
   CHECK(*err == MPMC_SHM_INVALID_NAME);
-  char missing[64];
+  char missing[NAME_BYTES];
   mpmc_test_name(missing, sizeof(missing), "shm-api", "missing");
   CHECK(mpmc_shm_remove(missing, err) == MPMC_SHM_NOT_FOUND);
   CHECK(*err == MPMC_SHM_NOT_FOUND);
@@ -171,8 +185,9 @@ static void test_validation(void) {
   const volatile uint64_t *epoch = mpmc_shm_fork_epoch();
   CHECK(epoch != NULL);
   CHECK(epoch == NULL || *epoch != 0);
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 64});
-  char name[64];
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_SMALL, SLOT_BYTES_64});
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "validation");
 
   check_invalid_connect_names(&cfg, &err);
@@ -235,9 +250,10 @@ static void check_ephemeral_restart(const char *name,
 }
 
 static void test_basic_and_lifecycle(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "basic");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_LARGE, SLOT_BYTES_64});
   mpmc_shm_status err = MPMC_SHM_OK;
 
   mpmc_shm *channel = connect_checked(name, &cfg, &err);
@@ -266,7 +282,7 @@ static void test_basic_and_lifecycle(void) {
 
 static void fill_slots(mpmc_shm *channel, uint64_t count) {
   for (uint64_t i = 0; i < count; ++i) {
-    char payload[32];
+    char payload[SLOT_BYTES_32];
     memset(payload, (int)('a' + i), sizeof(payload));
     CHECK_STATUS(mpmc_shm_send(channel, payload, sizeof(payload)), MPMC_SHM_OK);
   }
@@ -359,9 +375,10 @@ static void check_reserve_cancel(mpmc_shm *channel) {
 }
 
 static void test_full_empty_zero_and_tokens(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "full");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 32});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_SMALL, SLOT_BYTES_32});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = connect_checked(name, &cfg, &err);
   if (channel == NULL) {
@@ -459,9 +476,10 @@ static void check_null_calls(struct shm_pair pair) {
 }
 
 static void test_invalid_tokens(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "tokens");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){4, 16});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_SMALL, SLOT_BYTES_MIN});
   mpmc_shm_status err = MPMC_SHM_OK;
   struct shm_pair pair = connect_pair(name, &cfg, &err);
   if (pair.first == NULL || pair.second == NULL) {
@@ -478,20 +496,20 @@ static void test_invalid_tokens(void) {
 }
 
 static void send_wrap_round(mpmc_shm *channel, uint64_t round) {
-  for (uint64_t i = 0; i < 8; ++i) {
-    uint64_t value = round * 8 + i;
+  for (uint64_t i = 0; i < WRAP_VALUES; ++i) {
+    uint64_t value = round * WRAP_VALUES + i;
     CHECK_STATUS(mpmc_shm_send(channel, &value, sizeof(value)), MPMC_SHM_OK);
   }
 }
 
 static void drain_wrap_round(mpmc_shm *channel, uint64_t round) {
-  for (uint64_t i = 0; i < 8; ++i) {
+  for (uint64_t i = 0; i < WRAP_VALUES; ++i) {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     uint64_t value = 0;
     memcpy(&value, msg.data, sizeof(value));
-    CHECK(value == round * 8 + i);
+    CHECK(value == round * WRAP_VALUES + i);
     CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
   }
 }
@@ -505,15 +523,16 @@ static void run_wrap_round(mpmc_shm *channel, uint64_t round) {
 }
 
 static void test_wraparound(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "wrap");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 16});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_LARGE, SLOT_BYTES_MIN});
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = connect_checked(name, &cfg, &err);
   if (channel == NULL) {
     return;
   }
-  for (uint64_t round = 0; round < 500; ++round) {
+  for (uint64_t round = 0; round < WRAP_ROUNDS; ++round) {
     run_wrap_round(channel, round);
   }
   mpmc_shm_close(channel);
@@ -563,12 +582,15 @@ static void check_fresh_after_removal(const char *name,
 }
 
 static void test_config_mismatch(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "mismatch");
   mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm_config cfg4 = mpmc_test_config((mpmc_test_geometry){4, 64});
-  mpmc_shm_config cfg8 = mpmc_test_config((mpmc_test_geometry){8, 64});
-  mpmc_shm_config cfg128 = mpmc_test_config((mpmc_test_geometry){4, 128});
+  mpmc_shm_config cfg4 =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_SMALL, SLOT_BYTES_64});
+  mpmc_shm_config cfg8 =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_LARGE, SLOT_BYTES_64});
+  mpmc_shm_config cfg128 =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_SMALL, SLOT_BYTES_MAX});
   mpmc_shm *ch1 = connect_checked(name, &cfg4, &err);
   if (ch1 == NULL) {
     return;
@@ -624,7 +646,7 @@ static void drain_three(mpmc_shm *channel) {
     mpmc_shm_message msg;
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-    uint64_t value = 99;
+    uint64_t value = SENTINEL;
     memcpy(&value, msg.data, sizeof(value));
     CHECK(value == i);
     CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
@@ -655,9 +677,10 @@ static void check_removed_twice(mpmc_shm *channel) {
 }
 
 static void test_two_handles_and_remove_drain(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "drain");
-  mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){8, 64});
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS_LARGE, SLOT_BYTES_64});
   mpmc_shm_status err = MPMC_SHM_OK;
   struct shm_pair pair = connect_pair(name, &cfg, &err);
   if (pair.first == NULL || pair.second == NULL) {
@@ -699,7 +722,7 @@ static void drain_min_messages(mpmc_shm *channel) {
 }
 
 static void test_min_geometry(void) {
-  char name[64];
+  char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "min");
   mpmc_shm_config cfg = mpmc_test_config((mpmc_test_geometry){2, 1});
   mpmc_shm_status err = MPMC_SHM_OK;

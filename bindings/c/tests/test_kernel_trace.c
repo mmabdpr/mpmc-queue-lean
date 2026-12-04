@@ -33,6 +33,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum {
+  DECIMAL_BASE = 10,
+  LINE_BYTES = 256,
+  ORACLE_SEQUENCE = 10,
+  PUSH_PREFIX_BYTES = 5,
+};
+
 /* Parse one `name <uint64>` header line.  The grammar is deliberately
  * strict: an overflowing value, trailing junk, a sign, or a missing separator
  * is a malformed trace rather than a value to guess at. */
@@ -81,10 +88,10 @@ static int parse_push_value(const char *text, uint64_t *out) {
       return 0;
     }
     const uint64_t digit = (uint64_t)(*cursor - '0');
-    if (value > (UINT64_MAX - digit) / 10) {
+    if (value > (UINT64_MAX - digit) / DECIMAL_BASE) {
       return 0;
     }
-    value = value * 10 + digit;
+    value = value * DECIMAL_BASE + digit;
   }
   *out = value;
   return 1;
@@ -225,7 +232,7 @@ static void check_oracle_boundaries(struct oracle_state *state) {
   CHECK(oracle_push(state, (push_operation){1, 10, 11},
                     (kernel_observation){MPMC_KERNEL_OK, 0, 1}) != NULL);
   CHECK(state->w == 1);
-  state->w = 10;
+  state->w = ORACLE_SEQUENCE;
   CHECK(oracle_push(state, (push_operation){1, 10, 12},
                     (kernel_observation){MPMC_KERNEL_OK, 0, 10}) != NULL);
   CHECK(state->w == 10);
@@ -268,7 +275,7 @@ static void run_oracle_selftest(void) {
 static int replay(FILE *file, mpmc_queue *queue, uint64_t capacity,
                   uint64_t limit, struct oracle_state *state,
                   uint64_t *operations) {
-  char line[256];
+  char line[LINE_BYTES];
   while (fgets(line, sizeof(line), file) != NULL) {
     const size_t eol = strcspn(line, "\r\n");
     if (eol < sizeof(line)) {
@@ -279,9 +286,9 @@ static int replay(FILE *file, mpmc_queue *queue, uint64_t capacity,
     }
     ++*operations;
 
-    if (strncmp(line, "push ", 5) == 0) {
+    if (strncmp(line, "push ", PUSH_PREFIX_BYTES) == 0) {
       uint64_t value = 0;
-      if (!parse_push_value(line + 5, &value)) {
+      if (!parse_push_value(line + PUSH_PREFIX_BYTES, &value)) {
         // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
         (void)fprintf(stderr, "trace: malformed push operand '%s'\n", line);
         ++failures;
@@ -358,7 +365,7 @@ int main(int argc, char **argv) {
 
   uint64_t capacity = 0;
   uint64_t limit = 0;
-  char line[256];
+  char line[LINE_BYTES];
   if (fgets(line, sizeof(line), file) == NULL ||
       !parse_trace_number(line, "capacity", &capacity)) {
     (void)fputs("trace: missing capacity\n", stderr);

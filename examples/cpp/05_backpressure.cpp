@@ -41,11 +41,13 @@ namespace {
 constexpr std::uint64_t kSlots = 32;
 constexpr std::uint64_t kSlotSize = 64;
 constexpr std::uint32_t kTag = 0x00C0FFEEU;
+constexpr std::size_t kPayloadBytes = 40;
+constexpr std::uint8_t kByteMask = 0xFFU;
 
 struct event {
   std::uint32_t sequence;
   std::uint32_t tag;
-  std::array<std::uint8_t, 40> payload{};
+  std::array<std::uint8_t, kPayloadBytes> payload{};
 };
 
 static_assert(sizeof(event) <= kSlotSize, "event must fit one slot");
@@ -76,7 +78,7 @@ void require_write(int result) {
 
 auto payload_byte(std::uint32_t sequence, std::size_t offset) -> std::uint8_t {
   const std::size_t mixed = static_cast<std::size_t>(sequence) * 13U + offset;
-  return static_cast<std::uint8_t>(mixed & 0xFFU);
+  return static_cast<std::uint8_t>(mixed & kByteMask);
 }
 
 auto make_event(std::uint32_t sequence) -> event {

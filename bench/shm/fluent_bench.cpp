@@ -41,6 +41,10 @@ namespace fluent = mpmc::shm::fluent;
 namespace {
 
 constexpr std::uint64_t kSlots = 64;
+constexpr std::size_t kNameBytes = 160;
+constexpr std::uint8_t kPayloadByte = 0x5a;
+constexpr std::uint64_t kDefaultReps = 8;
+constexpr int kDecimalBase = 10;
 
 struct measurement {
   const char *mode;
@@ -57,7 +61,7 @@ struct scan_parameters {
 
 auto make_name(const char *tag) -> std::string {
   static int counter = 0;
-  std::array<char, 160> buffer{};
+  std::array<char, kNameBytes> buffer{};
   (void)std::snprintf(buffer.data(), buffer.size(),
                       "shm-fluent-bench-%ld-%d-%s", static_cast<long>(getpid()),
                       ++counter, tag);
@@ -69,7 +73,8 @@ auto config_for(std::uint64_t slot_size) -> shm::config {
 }
 
 auto fill(shm::channel &producer, std::uint64_t size) -> bool {
-  std::vector<std::uint8_t> payload(static_cast<std::size_t>(size), 0x5a);
+  std::vector<std::uint8_t> payload(static_cast<std::size_t>(size),
+                                    kPayloadByte);
   for (std::uint64_t i = 0; i < kSlots; ++i) {
     if (producer.try_send(payload.data(), payload.size()) != shm::status::ok) {
       return false;
@@ -277,9 +282,10 @@ auto run_size(const scan_parameters &params) -> bool {
 } // namespace
 
 auto main(int argc, char **argv) -> int try {
-  std::uint64_t reps = 8;
+  std::uint64_t reps = kDefaultReps;
   if (argc > 1) {
-    reps = std::max<std::uint64_t>(1, std::strtoull(argv[1], nullptr, 10));
+    reps = std::max<std::uint64_t>(
+        1, std::strtoull(argv[1], nullptr, kDecimalBase));
   }
   std::puts("mode,size,bytes,nanos,gib_s,checksum");
   for (const std::uint64_t size :

@@ -56,13 +56,15 @@ constexpr std::uint64_t kSlots = 8;
 constexpr std::uint64_t kSlotSize = 128;
 constexpr std::chrono::milliseconds kReceiveTimeout{5000};
 constexpr int kMaxEmptyPolls = 20000;
+constexpr std::size_t kTextBytes = 32;
+constexpr auto kPause = std::chrono::microseconds(250);
 
 struct wire_message {
   std::uint32_t magic;
   std::uint32_t kind;
   std::uint64_t sequence;
   std::uint64_t sender;
-  std::array<char, 32> text{};
+  std::array<char, kTextBytes> text{};
 };
 
 struct message_fields {
@@ -146,7 +148,7 @@ auto receive_message(mpmc::shm::channel &channel, wire_message &message,
       return false;
     }
     ++empty_polls;
-    std::this_thread::sleep_for(std::chrono::microseconds(250));
+    std::this_thread::sleep_for(kPause);
   }
   (void)std::fprintf(
       stderr, "03_ping_pong: %s timed out after %d empty polls (%.1f s)\n",

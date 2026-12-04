@@ -30,6 +30,11 @@
 namespace large_compare {
 namespace nats_detail {
 
+inline constexpr std::uint64_t kNatsDefaultControlLine = 4096;
+inline constexpr std::size_t kNatsMaxLineBytes = 65536;
+inline constexpr unsigned kNatsDataSocketBufferBytes = 4U << 20U;
+inline constexpr unsigned kNatsAckSocketBufferBytes = 1U << 20U;
+
 struct info_fields {
   bool has_max_payload = false;
   bool has_max_pending = false;
@@ -195,12 +200,12 @@ inline auto find_json_bool(const std::string &json, const char *key,
          (json[position] == ' ' || json[position] == '\t')) {
     ++position;
   }
-  if (json.compare(position, 4, "true") == 0) {
+  if (json.compare(position, sizeof("true") - 1, "true") == 0) {
     *target.value = true;
     *target.found = true;
     return true;
   }
-  if (json.compare(position, 5, "false") == 0) {
+  if (json.compare(position, sizeof("false") - 1, "false") == 0) {
     *target.value = false;
     *target.found = true;
     return true;
@@ -284,7 +289,7 @@ inline auto parse_msg_line(const std::string &line, const std::string &subject,
  */
 struct ack_state {
   bool body_pending = false;
-  std::array<std::uint8_t, 8> payload{};
+  std::array<std::uint8_t, kWordBytes> payload{};
   std::size_t payload_filled = 0;
   std::array<std::uint8_t, 2> crlf{};
   std::size_t crlf_filled = 0;
@@ -307,7 +312,7 @@ inline auto read_ack_header(fd_guard &guard, socket_reader &reader,
                             ack_state &state, std::uint64_t deadline_ns,
                             std::string &error) -> ack_line_status {
   std::string line;
-  const int result = reader.read_line_available(line, 65536, error);
+  const int result = reader.read_line_available(line, kNatsMaxLineBytes, error);
   if (result == 0) {
     return ack_line_status::no_data;
   }
@@ -315,7 +320,9 @@ inline auto read_ack_header(fd_guard &guard, socket_reader &reader,
     return ack_line_status::failed;
   }
   if (line == "PING") {
-    if (!write_all({guard.get(), "PONG\r\n", 6, deadline_ns}, error)) {
+    if (!write_all(
+            {guard.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline_ns},
+            error)) {
       return ack_line_status::failed;
     }
     return ack_line_status::consumed;
@@ -336,7 +343,7 @@ inline auto read_ack_header(fd_guard &guard, socket_reader &reader,
   if (!parse_msg_line(line, subject, sid, length, error)) {
     return ack_line_status::failed;
   }
-  if (length != 8) {
+  if (length != kWordBytes) {
     error = "NATS ack has the wrong size";
     return ack_line_status::failed;
   }
@@ -404,7 +411,7 @@ class nats_transport : public transport {
 public:
   struct options {
     std::string host;
-    int port = 4222;
+    int port = kDefaultNatsPort;
     std::string subject;
     std::string ack_subject;
     std::uint64_t chunk = 0;
@@ -538,11 +545,11 @@ public:
       error = "NATS ack connection is not open";
       return -1;
     }
-    std::array<std::uint8_t, 8> count{};
+    std::array<std::uint8_t, kWordBytes> count{};
     put_u64(count.data(), bytes);
     std::string prefix = "PUB " + opts_.ack_subject + " 8\r\n";
     if (!check_control_line(prefix, error) ||
-        !check_pending_limit(8, prefix.size(), error)) {
+        !check_pending_limit(kWordBytes, prefix.size(), error)) {
       set_terminal(error);
       return -1;
     }
@@ -644,7 +651,9 @@ private:
       return message_line_status::failed;
     }
     if (line == "PING") {
-      if (!write_all({data_.get(), "PONG\r\n", 6, deadline_ns}, error)) {
+      if (!write_all(
+              {data_.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline_ns},
+              error)) {
         set_terminal(error);
         return message_line_status::failed;
       }
@@ -720,12 +729,13 @@ private:
   };
 
   [[nodiscard]] static auto deadline_ns() -> std::uint64_t {
-    return 120000 * UINT64_C(1000000);
+    return kDefaultDeadlineMs * UINT64_C(1000000);
   }
 
   [[nodiscard]] auto max_control_line() const -> std::uint64_t {
     /* 4096 is the long-standing Core NATS default when INFO omits it. */
-    return limits_.has_max_control_line ? limits_.max_control_line : 4096;
+    return limits_.has_max_control_line ? limits_.max_control_line
+                                        : nats_detail::kNatsDefaultControlLine;
   }
 
   auto check_terminal(std::string &error) const -> bool {
@@ -785,7 +795,8 @@ private:
   auto read_info(socket_reader &reader, std::uint64_t deadline,
                  bool require_payload, std::string &error) -> bool {
     std::string line;
-    if (reader.read_line(line, {65536, deadline}, error) != 1) {
+    if (reader.read_line(line, {nats_detail::kNatsMaxLineBytes, deadline},
+                         error) != 1) {
       return false;
     }
     nats_detail::info_fields fields;
@@ -891,8 +902,12 @@ private:
     }
     ack_.reset(ack_fd);
 
-    tune_socket_buffers({data_.get(), 4U << 20U, 4U << 20U}, data_tuning_);
-    tune_socket_buffers({ack_.get(), 1U << 20U, 1U << 20U}, ack_tuning_);
+    tune_socket_buffers({data_.get(), nats_detail::kNatsDataSocketBufferBytes,
+                         nats_detail::kNatsDataSocketBufferBytes},
+                        data_tuning_);
+    tune_socket_buffers({ack_.get(), nats_detail::kNatsAckSocketBufferBytes,
+                         nats_detail::kNatsAckSocketBufferBytes},
+                        ack_tuning_);
     buffer_error_ = data_tuning_.error;
     if (!ack_tuning_.error.empty()) {
       if (!buffer_error_.empty()) {
@@ -927,12 +942,14 @@ private:
 
   auto wait_pong(fd_guard &guard, socket_reader &reader, std::uint64_t deadline,
                  std::string &error) -> bool {
-    if (!write_all({guard.get(), "PING\r\n", 6, deadline}, error)) {
+    if (!write_all({guard.get(), "PING\r\n", sizeof("PING\r\n") - 1, deadline},
+                   error)) {
       return false;
     }
     for (;;) {
       std::string line;
-      const int result = reader.read_line(line, {65536, deadline}, error);
+      const int result = reader.read_line(
+          line, {nats_detail::kNatsMaxLineBytes, deadline}, error);
       if (result != 1) {
         return false;
       }
@@ -940,7 +957,9 @@ private:
         return true;
       }
       if (line == "PING") {
-        if (!write_all({guard.get(), "PONG\r\n", 6, deadline}, error)) {
+        if (!write_all(
+                {guard.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline},
+                error)) {
           return false;
         }
         continue;
@@ -967,7 +986,8 @@ private:
                        std::uint64_t deadline, std::string &error) -> bool {
     for (;;) {
       std::string line;
-      const int result = reader.read_line_available(line, 65536, error);
+      const int result = reader.read_line_available(
+          line, nats_detail::kNatsMaxLineBytes, error);
       if (result == 0) {
         return true;
       }
@@ -975,7 +995,9 @@ private:
         return false;
       }
       if (line == "PING") {
-        if (!write_all({guard.get(), "PONG\r\n", 6, deadline}, error)) {
+        if (!write_all(
+                {guard.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline},
+                error)) {
           return false;
         }
         continue;

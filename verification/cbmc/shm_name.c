@@ -21,18 +21,18 @@ int main(void) {
   assert(mpmc_shm_test_validate_name(NULL) == MPMC_SHM_INVALID_NAME);
   assert(mpmc_shm_test_validate_name("") == MPMC_SHM_INVALID_NAME);
   {
-    char name200[201];
-    memset(name200, 'a', 200);
-    name200[200] = '\0';
+    char name200[MPMC_SHM_NAME_MAX + 1U];
+    memset(name200, 'a', MPMC_SHM_NAME_MAX);
+    name200[MPMC_SHM_NAME_MAX] = '\0';
     assert(mpmc_shm_test_validate_name(name200) == MPMC_SHM_OK);
-    char name201[202];
-    memset(name201, 'a', 201);
-    name201[201] = '\0';
+    char name201[MPMC_SHM_NAME_MAX + 2U];
+    memset(name201, 'a', MPMC_SHM_NAME_MAX + 1U);
+    name201[MPMC_SHM_NAME_MAX + 1U] = '\0';
     assert(mpmc_shm_test_validate_name(name201) == MPMC_SHM_INVALID_NAME);
   }
 
-  char name[202];
-  name[201] = '\0';
+  char name[MPMC_SHM_NAME_MAX + 2U];
+  name[MPMC_SHM_NAME_MAX + 1U] = '\0';
   mpmc_shm_status status = mpmc_shm_test_validate_name(name);
   if (status != MPMC_SHM_OK) {
     assert(status == MPMC_SHM_INVALID_NAME);

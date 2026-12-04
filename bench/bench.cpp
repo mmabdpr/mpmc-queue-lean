@@ -25,6 +25,12 @@
 
 namespace {
 
+constexpr int kDecimalBase = 10;
+constexpr std::uint64_t kDefaultValues = 5000000;
+constexpr std::uint64_t kDefaultCapacity = 4096;
+constexpr double kMicrosecondsPerSecond = 1e6;
+constexpr double kNanosecondsPerSecond = 1e9;
+
 inline void spin_pause() {
 #if defined(__aarch64__)
   asm volatile("yield" ::: "memory");
@@ -52,10 +58,11 @@ struct bench_state {
 
 auto parse_config(int argc, char **argv) -> bench_config {
   bench_config config{
-      argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1,
-      argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1,
-      argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 5000000,
-      argc > 4 ? std::strtoull(argv[4], nullptr, 10) : 4096,
+      argc > 1 ? std::strtoull(argv[1], nullptr, kDecimalBase) : 1,
+      argc > 2 ? std::strtoull(argv[2], nullptr, kDecimalBase) : 1,
+      argc > 3 ? std::strtoull(argv[3], nullptr, kDecimalBase) : kDefaultValues,
+      argc > 4 ? std::strtoull(argv[4], nullptr, kDecimalBase)
+               : kDefaultCapacity,
   };
   if (config.producers == 0 || config.consumers == 0 ||
       config.per_producer == 0) {
@@ -146,8 +153,9 @@ void print_result(const bench_config &config, std::uint64_t total,
   std::printf("%" PRIu64 "P/%" PRIu64 "C cap %" PRIu64 ": %" PRIu64
               " values in %.3f s, %.1f M transfers/s, %.2f ns/transfer\n",
               config.producers, config.consumers, config.capacity, total,
-              seconds, static_cast<double>(total) / seconds / 1e6,
-              seconds * 1e9 / static_cast<double>(total));
+              seconds,
+              static_cast<double>(total) / seconds / kMicrosecondsPerSecond,
+              seconds * kNanosecondsPerSecond / static_cast<double>(total));
 }
 
 } // namespace

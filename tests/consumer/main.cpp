@@ -19,15 +19,17 @@
 static_assert(std::is_nothrow_move_constructible_v<mpmc::shm::channel>,
               "mpmc/shm.hpp must expose a nothrow-movable channel");
 
+constexpr std::uint64_t kCapacity = 8;
+
 auto main() -> int try {
-  mpmc::queue queue(8);
-  for (std::uint64_t i = 0; i < 8; ++i) {
+  mpmc::queue queue(kCapacity);
+  for (std::uint64_t i = 0; i < kCapacity; ++i) {
     if (!queue.push(i)) {
       (void)std::fputs("consumer-cpp: push failed\n", stderr);
       return 1;
     }
   }
-  for (std::uint64_t i = 0; i < 8; ++i) {
+  for (std::uint64_t i = 0; i < kCapacity; ++i) {
     std::uint64_t value = 0;
     if (!queue.pop(value) || value != i) {
       (void)std::fputs("consumer-cpp: pop mismatch\n", stderr);
