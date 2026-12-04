@@ -441,6 +441,51 @@ public:
    * string so it cannot be confused with an empty `$0` payload.  Nested
    * arrays are not needed by this benchmark (BRPOP returns a flat key/value
    * pair). */
+  static auto read_integer_reply(const std::string &line,
+                                 std::int64_t *integer) -> bool {
+    std::int64_t value = 0;
+    /* Validate the integer even when the caller discards it: a partial
+     * conversion or trailing junk is a malformed reply. */
+    if (!parse_protocol_length(line.c_str() + 1, &value)) {
+      return false;
+    }
+    if (integer != nullptr) {
+      *integer = value;
+    }
+    return true;
+  }
+
+  auto read_bulk_reply(const std::string &line, std::string *bulk,
+                       bool *nil) -> bool {
+    std::int64_t length = 0;
+    if (!parse_protocol_length(line.c_str() + 1, &length)) {
+      return false;
+    }
+    if (length == -1) {
+      if (nil != nullptr) {
+        *nil = true;
+      }
+      if (bulk != nullptr) {
+        /* A nil reply carries no payload; never leave a previous value in
+         * the caller's buffer. */
+        bulk->clear();
+      }
+      return true; /* RESP defines only $-1 as a nil bulk string. */
+    }
+    if (length < 0 || length > kMaxProtocolBulkBytes) {
+      return false;
+    }
+    if (bulk != nullptr) {
+      bulk->resize(static_cast<std::size_t>(length));
+      if (length != 0 && !read_exact(bulk->data(), bulk->size())) {
+        return false;
+      }
+    } else if (!discard_exact(static_cast<std::size_t>(length))) {
+      return false;
+    }
+    return read_crlf();
+  }
+
   auto read_reply(char *kind, std::int64_t *integer, std::string *bulk,
                   bool *nil = nullptr) -> bool {
     std::string line;
@@ -457,45 +502,10 @@ public:
       return true;
     }
     if (line[0] == ':') {
-      std::int64_t value = 0;
-      /* Validate the integer even when the caller discards it: a partial
-       * conversion or trailing junk is a malformed reply. */
-      if (!parse_protocol_length(line.c_str() + 1, &value)) {
-        return false;
-      }
-      if (integer != nullptr) {
-        *integer = value;
-      }
-      return true;
+      return read_integer_reply(line, integer);
     }
     if (line[0] == '$') {
-      std::int64_t length = 0;
-      if (!parse_protocol_length(line.c_str() + 1, &length)) {
-        return false;
-      }
-      if (length == -1) {
-        if (nil != nullptr) {
-          *nil = true;
-        }
-        if (bulk != nullptr) {
-          /* A nil reply carries no payload; never leave a previous value in
-           * the caller's buffer. */
-          bulk->clear();
-        }
-        return true; /* RESP defines only $-1 as a nil bulk string. */
-      }
-      if (length < 0 || length > kMaxProtocolBulkBytes) {
-        return false;
-      }
-      if (bulk != nullptr) {
-        bulk->resize(static_cast<std::size_t>(length));
-        if (length != 0 && !read_exact(bulk->data(), bulk->size())) {
-          return false;
-        }
-      } else if (!discard_exact(static_cast<std::size_t>(length))) {
-        return false;
-      }
-      return read_crlf();
+      return read_bulk_reply(line, bulk, nil);
     }
     return false;
   }
@@ -769,302 +779,328 @@ auto selftest_partial_parse(const char *reply, u64 deadline_ms,
 
 auto run_bitmap_selftest() -> int;
 
+void expect_selftest(int *failures, const char *name, bool succeeded) {
+  if (!succeeded) {
+    std::printf("resp_bench: selftest FAIL: %s\n", name);
+    ++*failures;
+  }
+}
+
 auto run_selftest() -> int {
   int failures = 0;
-  const auto expect = [&failures](const char *name, bool succeeded) {
-    if (!succeeded) {
-      std::printf("resp_bench: selftest FAIL: %s\n", name);
-      ++failures;
-    }
-  };
 
-  expect("integer reply",
-         selftest_parse(":12345\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::int64_t value = 0;
-           return channel.read_reply(&kind, &value, nullptr) && kind == ':' &&
-                  value == 12345;
-         }));
-  expect("integer reply without output",
-         selftest_parse(":-42\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return channel.read_reply(&kind, nullptr, nullptr) && kind == ':';
-         }));
-  expect("integer trailing junk",
-         selftest_parse(":12x\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::int64_t value = 0;
-           return !channel.read_reply(&kind, &value, nullptr);
-         }));
-  expect("integer trailing junk without output",
-         selftest_parse(":12x\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return !channel.read_reply(&kind, nullptr, nullptr);
-         }));
-  expect(
-      "integer overflow",
+  expect_selftest(&failures, "integer reply",
+                  selftest_parse(":12345\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    std::int64_t value = 0;
+                    return channel.read_reply(&kind, &value, nullptr) &&
+                           kind == ':' && value == 12345;
+                  }));
+  expect_selftest(&failures, "integer reply without output",
+                  selftest_parse(":-42\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    return channel.read_reply(&kind, nullptr, nullptr) &&
+                           kind == ':';
+                  }));
+  expect_selftest(&failures, "integer trailing junk",
+                  selftest_parse(":12x\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    std::int64_t value = 0;
+                    return !channel.read_reply(&kind, &value, nullptr);
+                  }));
+  expect_selftest(&failures, "integer trailing junk without output",
+                  selftest_parse(":12x\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    return !channel.read_reply(&kind, nullptr, nullptr);
+                  }));
+  expect_selftest(
+      &failures, "integer overflow",
       selftest_parse(":9223372036854775808\r\n", [](redis_connection &channel) {
         char kind = 0;
         std::int64_t value = 0;
         return !channel.read_reply(&kind, &value, nullptr);
       }));
-  expect("simple string",
-         selftest_parse("+OK\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return channel.read_reply(&kind, nullptr, nullptr) && kind == '+';
-         }));
-  expect("error string",
-         selftest_parse("-ERR bad\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return channel.read_reply(&kind, nullptr, nullptr) && kind == '-';
-         }));
-  expect("bulk reply",
-         selftest_parse("$5\r\nhello\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::string bulk;
-           return channel.read_reply(&kind, nullptr, &bulk) && kind == '$' &&
-                  bulk == "hello";
-         }));
-  expect("bulk reply discarded",
-         selftest_parse("$5\r\nhello\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return channel.read_reply(&kind, nullptr, nullptr) && kind == '$';
-         }));
-  expect("bulk nil", selftest_parse("$-1\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return channel.read_reply(&kind, nullptr, nullptr) && kind == '$';
-         }));
-  expect("bulk malformed negative",
-         selftest_parse("$-2\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return !channel.read_reply(&kind, nullptr, nullptr);
-         }));
-  expect("bulk oversized",
-         selftest_parse("$1073741825\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           return !channel.read_reply(&kind, nullptr, nullptr);
-         }));
-  expect("bulk truncated terminator",
-         selftest_parse("$5\r\nabc\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::string bulk;
-           return !channel.read_reply(&kind, nullptr, &bulk);
-         }));
-  expect("bulk wrong terminator",
-         selftest_parse("$3\r\nabcXY", [](redis_connection &channel) {
-           char kind = 0;
-           std::string bulk;
-           return !channel.read_reply(&kind, nullptr, &bulk);
-         }));
-  expect("bulk wrong terminator discarded",
-         selftest_parse("$3\r\nabcXY", [](redis_connection &channel) {
-           char kind = 0;
-           return !channel.read_reply(&kind, nullptr, nullptr);
-         }));
-  expect("lpop value",
-         selftest_parse("$5\r\nhello\r\n", [](redis_connection &channel) {
-           std::string value;
-           bool nil = true;
-           return channel.read_lpop(&value, &nil) && !nil && value == "hello";
-         }));
-  expect("lpop nil clears output",
-         selftest_parse("$-1\r\n", [](redis_connection &channel) {
-           std::string value = "sentinel";
-           bool nil = false;
-           return channel.read_lpop(&value, &nil) && nil && value.empty();
-         }));
-  expect("lpop malformed negative",
-         selftest_parse("$-2\r\n", [](redis_connection &channel) {
-           std::string value;
-           bool nil = false;
-           return !channel.read_lpop(&value, &nil);
-         }));
-  expect("lpop wrong terminator",
-         selftest_parse("$3\r\nabcXY", [](redis_connection &channel) {
-           std::string value;
-           bool nil = false;
-           return !channel.read_lpop(&value, &nil);
-         }));
-  expect("brpop timeout clears output",
-         selftest_parse("*-1\r\n", [](redis_connection &channel) {
-           std::string value = "sentinel";
-           bool timeout = false;
-           return channel.read_brpop(&value, &timeout) && timeout &&
-                  value.empty();
-         }));
-  expect("brpop malformed negative",
-         selftest_parse("*-2\r\n", [](redis_connection &channel) {
-           std::string value;
-           bool timeout = false;
-           return !channel.read_brpop(&value, &timeout);
-         }));
-  expect("brpop pair", selftest_parse("*2\r\n$3\r\nkey\r\n$5\r\nvalue\r\n",
-                                      [](redis_connection &channel) {
-                                        std::string value;
-                                        bool timeout = false;
-                                        return channel.read_brpop(&value,
-                                                                  &timeout) &&
-                                               !timeout && value == "value";
-                                      }));
+  expect_selftest(&failures, "simple string",
+                  selftest_parse("+OK\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    return channel.read_reply(&kind, nullptr, nullptr) &&
+                           kind == '+';
+                  }));
+  expect_selftest(&failures, "error string",
+                  selftest_parse("-ERR bad\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    return channel.read_reply(&kind, nullptr, nullptr) &&
+                           kind == '-';
+                  }));
+  expect_selftest(
+      &failures, "bulk reply",
+      selftest_parse("$5\r\nhello\r\n", [](redis_connection &channel) {
+        char kind = 0;
+        std::string bulk;
+        return channel.read_reply(&kind, nullptr, &bulk) && kind == '$' &&
+               bulk == "hello";
+      }));
+  expect_selftest(
+      &failures, "bulk reply discarded",
+      selftest_parse("$5\r\nhello\r\n", [](redis_connection &channel) {
+        char kind = 0;
+        return channel.read_reply(&kind, nullptr, nullptr) && kind == '$';
+      }));
+  expect_selftest(&failures, "bulk nil",
+                  selftest_parse("$-1\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    return channel.read_reply(&kind, nullptr, nullptr) &&
+                           kind == '$';
+                  }));
+  expect_selftest(&failures, "bulk malformed negative",
+                  selftest_parse("$-2\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    return !channel.read_reply(&kind, nullptr, nullptr);
+                  }));
+  expect_selftest(
+      &failures, "bulk oversized",
+      selftest_parse("$1073741825\r\n", [](redis_connection &channel) {
+        char kind = 0;
+        return !channel.read_reply(&kind, nullptr, nullptr);
+      }));
+  expect_selftest(
+      &failures, "bulk truncated terminator",
+      selftest_parse("$5\r\nabc\r\n", [](redis_connection &channel) {
+        char kind = 0;
+        std::string bulk;
+        return !channel.read_reply(&kind, nullptr, &bulk);
+      }));
+  expect_selftest(&failures, "bulk wrong terminator",
+                  selftest_parse("$3\r\nabcXY", [](redis_connection &channel) {
+                    char kind = 0;
+                    std::string bulk;
+                    return !channel.read_reply(&kind, nullptr, &bulk);
+                  }));
+  expect_selftest(&failures, "bulk wrong terminator discarded",
+                  selftest_parse("$3\r\nabcXY", [](redis_connection &channel) {
+                    char kind = 0;
+                    return !channel.read_reply(&kind, nullptr, nullptr);
+                  }));
+  expect_selftest(
+      &failures, "lpop value",
+      selftest_parse("$5\r\nhello\r\n", [](redis_connection &channel) {
+        std::string value;
+        bool nil = true;
+        return channel.read_lpop(&value, &nil) && !nil && value == "hello";
+      }));
+  expect_selftest(&failures, "lpop nil clears output",
+                  selftest_parse("$-1\r\n", [](redis_connection &channel) {
+                    std::string value = "sentinel";
+                    bool nil = false;
+                    return channel.read_lpop(&value, &nil) && nil &&
+                           value.empty();
+                  }));
+  expect_selftest(&failures, "lpop malformed negative",
+                  selftest_parse("$-2\r\n", [](redis_connection &channel) {
+                    std::string value;
+                    bool nil = false;
+                    return !channel.read_lpop(&value, &nil);
+                  }));
+  expect_selftest(&failures, "lpop wrong terminator",
+                  selftest_parse("$3\r\nabcXY", [](redis_connection &channel) {
+                    std::string value;
+                    bool nil = false;
+                    return !channel.read_lpop(&value, &nil);
+                  }));
+  expect_selftest(&failures, "brpop timeout clears output",
+                  selftest_parse("*-1\r\n", [](redis_connection &channel) {
+                    std::string value = "sentinel";
+                    bool timeout = false;
+                    return channel.read_brpop(&value, &timeout) && timeout &&
+                           value.empty();
+                  }));
+  expect_selftest(&failures, "brpop malformed negative",
+                  selftest_parse("*-2\r\n", [](redis_connection &channel) {
+                    std::string value;
+                    bool timeout = false;
+                    return !channel.read_brpop(&value, &timeout);
+                  }));
+  expect_selftest(&failures, "brpop pair",
+                  selftest_parse("*2\r\n$3\r\nkey\r\n$5\r\nvalue\r\n",
+                                 [](redis_connection &channel) {
+                                   std::string value;
+                                   bool timeout = false;
+                                   return channel.read_brpop(&value,
+                                                             &timeout) &&
+                                          !timeout && value == "value";
+                                 }));
 
-  expect("bare cr is not a terminator",
-         selftest_parse("+OK\rX", [](redis_connection &channel) {
-           char kind = 0;
-           return !channel.read_reply(&kind, nullptr, nullptr);
-         }));
-  expect("partial line times out",
-         selftest_partial_parse("+OK", 50, [](redis_connection &channel) {
-           char kind = 0;
-           return !channel.read_reply(&kind, nullptr, nullptr);
-         }));
-  expect("partial crlf times out",
-         selftest_partial_parse("+OK\r", 50, [](redis_connection &channel) {
-           char kind = 0;
-           return !channel.read_reply(&kind, nullptr, nullptr);
-         }));
-  expect("oversized line",
-         selftest_parse_limited(
-             "+1234567890123456789\r\n", 16, [](redis_connection &channel) {
-               char kind = 0;
-               return !channel.read_reply(&kind, nullptr, nullptr);
-             }));
-  expect("partial bulk times out",
-         selftest_partial_parse("$5\r\nabc", 50, [](redis_connection &channel) {
-           char kind = 0;
-           std::string bulk;
-           return !channel.read_reply(&kind, nullptr, &bulk);
-         }));
-  expect("nul in protocol line",
-         selftest_parse_bytes(":12\0\r\n", 6, [](redis_connection &channel) {
-           char kind = 0;
-           std::int64_t value = 0;
-           return !channel.read_reply(&kind, &value, nullptr);
-         }));
-  expect("empty bulk is not nil",
-         selftest_parse("$0\r\n\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::string bulk = "sentinel";
-           bool nil = true;
-           const bool succeeded =
-               channel.read_reply(&kind, nullptr, &bulk, &nil);
-           return succeeded && kind == '$' && !nil && bulk.empty();
-         }));
-  expect("nil bulk clears output",
-         selftest_parse("$-1\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::string bulk = "sentinel";
-           bool nil = false;
-           return channel.read_reply(&kind, nullptr, &bulk, &nil) &&
-                  kind == '$' && nil && bulk.empty();
-         }));
-  expect("reset accepts integer reply",
-         selftest_parse(":0\r\n", [](redis_connection &channel) {
-           return channel.reset_list("bench");
-         }));
-  expect("reset accepts positive integer reply",
-         selftest_parse(":3\r\n", [](redis_connection &channel) {
-           return channel.reset_list("bench");
-         }));
-  expect("reset rejects simple string reply",
-         selftest_parse("+OK\r\n", [](redis_connection &channel) {
-           return !channel.reset_list("bench");
-         }));
-  expect("reset rejects error reply",
-         selftest_parse("-ERR bad\r\n", [](redis_connection &channel) {
-           return !channel.reset_list("bench");
-         }));
-  expect("reset rejects negative integer reply",
-         selftest_parse(":-1\r\n", [](redis_connection &channel) {
-           return !channel.reset_list("bench");
-         }));
-  expect("reset rejects bulk reply",
-         selftest_parse("$1\r\n0\r\n", [](redis_connection &channel) {
-           return !channel.reset_list("bench");
-         }));
-  expect("brpop rejects integer key",
-         selftest_parse(
-             "*2\r\n:1\r\n$5\r\nvalue\r\n", [](redis_connection &channel) {
-               std::string value;
-               bool timeout = true;
-               return !channel.read_brpop(&value, &timeout) && !timeout;
-             }));
-  expect("brpop rejects integer value",
-         selftest_parse(
-             "*2\r\n$3\r\nkey\r\n:2\r\n", [](redis_connection &channel) {
-               std::string value;
-               bool timeout = true;
-               return !channel.read_brpop(&value, &timeout) && !timeout;
-             }));
-  expect("brpop rejects simple string",
-         selftest_parse(
-             "*2\r\n+key\r\n$5\r\nvalue\r\n", [](redis_connection &channel) {
-               std::string value;
-               bool timeout = true;
-               return !channel.read_brpop(&value, &timeout) && !timeout;
-             }));
-  expect("brpop rejects nil key",
-         selftest_parse(
-             "*2\r\n$-1\r\n$5\r\nvalue\r\n", [](redis_connection &channel) {
-               std::string value;
-               bool timeout = true;
-               return !channel.read_brpop(&value, &timeout) && !timeout;
-             }));
-  expect("brpop rejects nil value",
-         selftest_parse(
-             "*2\r\n$3\r\nkey\r\n$-1\r\n", [](redis_connection &channel) {
-               std::string value;
-               bool timeout = true;
-               return !channel.read_brpop(&value, &timeout) && !timeout;
-             }));
-  expect("brpop rejects error key",
-         selftest_parse("*2\r\n-ERR bad\r\n$5\r\nvalue\r\n",
-                        [](redis_connection &channel) {
-                          std::string value;
-                          bool timeout = true;
-                          return !channel.read_brpop(&value, &timeout) &&
-                                 !timeout;
-                        }));
-  expect("brpop rejects error value",
-         selftest_parse(
-             "*2\r\n$3\r\nkey\r\n-ERR bad\r\n", [](redis_connection &channel) {
-               std::string value;
-               bool timeout = true;
-               return !channel.read_brpop(&value, &timeout) && !timeout;
-             }));
-  expect("empty integer",
-         selftest_parse(":\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::int64_t value = 0;
-           return !channel.read_reply(&kind, &value, nullptr);
-         }));
-  expect("whitespace integer",
-         selftest_parse(": 1\r\n", [](redis_connection &channel) {
-           char kind = 0;
-           std::int64_t value = 0;
-           return !channel.read_reply(&kind, &value, nullptr);
-         }));
-  expect("integer command replies",
-         is_nonnegative_integer_reply(':', 0) &&
-             is_nonnegative_integer_reply(':', 7) &&
-             !is_nonnegative_integer_reply(':', -1) &&
-             !is_nonnegative_integer_reply('+', 0) &&
-             !is_nonnegative_integer_reply('$', 0) &&
-             !is_nonnegative_integer_reply('*', 2) &&
-             !is_nonnegative_integer_reply('-', 0));
+  expect_selftest(&failures, "bare cr is not a terminator",
+                  selftest_parse("+OK\rX", [](redis_connection &channel) {
+                    char kind = 0;
+                    return !channel.read_reply(&kind, nullptr, nullptr);
+                  }));
+  expect_selftest(
+      &failures, "partial line times out",
+      selftest_partial_parse("+OK", 50, [](redis_connection &channel) {
+        char kind = 0;
+        return !channel.read_reply(&kind, nullptr, nullptr);
+      }));
+  expect_selftest(
+      &failures, "partial crlf times out",
+      selftest_partial_parse("+OK\r", 50, [](redis_connection &channel) {
+        char kind = 0;
+        return !channel.read_reply(&kind, nullptr, nullptr);
+      }));
+  expect_selftest(&failures, "oversized line",
+                  selftest_parse_limited("+1234567890123456789\r\n", 16,
+                                         [](redis_connection &channel) {
+                                           char kind = 0;
+                                           return !channel.read_reply(
+                                               &kind, nullptr, nullptr);
+                                         }));
+  expect_selftest(
+      &failures, "partial bulk times out",
+      selftest_partial_parse("$5\r\nabc", 50, [](redis_connection &channel) {
+        char kind = 0;
+        std::string bulk;
+        return !channel.read_reply(&kind, nullptr, &bulk);
+      }));
+  expect_selftest(
+      &failures, "nul in protocol line",
+      selftest_parse_bytes(":12\0\r\n", 6, [](redis_connection &channel) {
+        char kind = 0;
+        std::int64_t value = 0;
+        return !channel.read_reply(&kind, &value, nullptr);
+      }));
+  expect_selftest(&failures, "empty bulk is not nil",
+                  selftest_parse("$0\r\n\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    std::string bulk = "sentinel";
+                    bool nil = true;
+                    const bool succeeded =
+                        channel.read_reply(&kind, nullptr, &bulk, &nil);
+                    return succeeded && kind == '$' && !nil && bulk.empty();
+                  }));
+  expect_selftest(&failures, "nil bulk clears output",
+                  selftest_parse("$-1\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    std::string bulk = "sentinel";
+                    bool nil = false;
+                    return channel.read_reply(&kind, nullptr, &bulk, &nil) &&
+                           kind == '$' && nil && bulk.empty();
+                  }));
+  expect_selftest(&failures, "reset accepts integer reply",
+                  selftest_parse(":0\r\n", [](redis_connection &channel) {
+                    return channel.reset_list("bench");
+                  }));
+  expect_selftest(&failures, "reset accepts positive integer reply",
+                  selftest_parse(":3\r\n", [](redis_connection &channel) {
+                    return channel.reset_list("bench");
+                  }));
+  expect_selftest(&failures, "reset rejects simple string reply",
+                  selftest_parse("+OK\r\n", [](redis_connection &channel) {
+                    return !channel.reset_list("bench");
+                  }));
+  expect_selftest(&failures, "reset rejects error reply",
+                  selftest_parse("-ERR bad\r\n", [](redis_connection &channel) {
+                    return !channel.reset_list("bench");
+                  }));
+  expect_selftest(&failures, "reset rejects negative integer reply",
+                  selftest_parse(":-1\r\n", [](redis_connection &channel) {
+                    return !channel.reset_list("bench");
+                  }));
+  expect_selftest(&failures, "reset rejects bulk reply",
+                  selftest_parse("$1\r\n0\r\n", [](redis_connection &channel) {
+                    return !channel.reset_list("bench");
+                  }));
+  expect_selftest(
+      &failures, "brpop rejects integer key",
+      selftest_parse("*2\r\n:1\r\n$5\r\nvalue\r\n",
+                     [](redis_connection &channel) {
+                       std::string value;
+                       bool timeout = true;
+                       return !channel.read_brpop(&value, &timeout) && !timeout;
+                     }));
+  expect_selftest(
+      &failures, "brpop rejects integer value",
+      selftest_parse("*2\r\n$3\r\nkey\r\n:2\r\n",
+                     [](redis_connection &channel) {
+                       std::string value;
+                       bool timeout = true;
+                       return !channel.read_brpop(&value, &timeout) && !timeout;
+                     }));
+  expect_selftest(
+      &failures, "brpop rejects simple string",
+      selftest_parse("*2\r\n+key\r\n$5\r\nvalue\r\n",
+                     [](redis_connection &channel) {
+                       std::string value;
+                       bool timeout = true;
+                       return !channel.read_brpop(&value, &timeout) && !timeout;
+                     }));
+  expect_selftest(
+      &failures, "brpop rejects nil key",
+      selftest_parse("*2\r\n$-1\r\n$5\r\nvalue\r\n",
+                     [](redis_connection &channel) {
+                       std::string value;
+                       bool timeout = true;
+                       return !channel.read_brpop(&value, &timeout) && !timeout;
+                     }));
+  expect_selftest(
+      &failures, "brpop rejects nil value",
+      selftest_parse("*2\r\n$3\r\nkey\r\n$-1\r\n",
+                     [](redis_connection &channel) {
+                       std::string value;
+                       bool timeout = true;
+                       return !channel.read_brpop(&value, &timeout) && !timeout;
+                     }));
+  expect_selftest(
+      &failures, "brpop rejects error key",
+      selftest_parse("*2\r\n-ERR bad\r\n$5\r\nvalue\r\n",
+                     [](redis_connection &channel) {
+                       std::string value;
+                       bool timeout = true;
+                       return !channel.read_brpop(&value, &timeout) && !timeout;
+                     }));
+  expect_selftest(
+      &failures, "brpop rejects error value",
+      selftest_parse("*2\r\n$3\r\nkey\r\n-ERR bad\r\n",
+                     [](redis_connection &channel) {
+                       std::string value;
+                       bool timeout = true;
+                       return !channel.read_brpop(&value, &timeout) && !timeout;
+                     }));
+  expect_selftest(&failures, "empty integer",
+                  selftest_parse(":\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    std::int64_t value = 0;
+                    return !channel.read_reply(&kind, &value, nullptr);
+                  }));
+  expect_selftest(&failures, "whitespace integer",
+                  selftest_parse(": 1\r\n", [](redis_connection &channel) {
+                    char kind = 0;
+                    std::int64_t value = 0;
+                    return !channel.read_reply(&kind, &value, nullptr);
+                  }));
+  expect_selftest(&failures, "integer command replies",
+                  is_nonnegative_integer_reply(':', 0) &&
+                      is_nonnegative_integer_reply(':', 7) &&
+                      !is_nonnegative_integer_reply(':', -1) &&
+                      !is_nonnegative_integer_reply('+', 0) &&
+                      !is_nonnegative_integer_reply('$', 0) &&
+                      !is_nonnegative_integer_reply('*', 2) &&
+                      !is_nonnegative_integer_reply('-', 0));
   std::uint32_t run_total = 0;
-  expect("zero measured reps", !measured_run_total(0, 0, &run_total) &&
-                                   !measured_run_total(3, 0, &run_total));
-  expect("legal run total",
-         measured_run_total(0, 1, &run_total) && run_total == 1 &&
-             measured_run_total(2, 5, &run_total) && run_total == 7);
-  expect("run total overflow",
-         !measured_run_total(std::numeric_limits<std::uint32_t>::max(), 1,
-                             &run_total) &&
-             !measured_run_total(1, std::numeric_limits<std::uint32_t>::max(),
-                                 &run_total) &&
-             !measured_run_total(std::numeric_limits<std::uint32_t>::max(),
-                                 std::numeric_limits<std::uint32_t>::max(),
-                                 &run_total));
+  expect_selftest(&failures, "zero measured reps",
+                  !measured_run_total(0, 0, &run_total) &&
+                      !measured_run_total(3, 0, &run_total));
+  expect_selftest(&failures, "legal run total",
+                  measured_run_total(0, 1, &run_total) && run_total == 1 &&
+                      measured_run_total(2, 5, &run_total) && run_total == 7);
+  expect_selftest(
+      &failures, "run total overflow",
+      !measured_run_total(std::numeric_limits<std::uint32_t>::max(), 1,
+                          &run_total) &&
+          !measured_run_total(1, std::numeric_limits<std::uint32_t>::max(),
+                              &run_total) &&
+          !measured_run_total(std::numeric_limits<std::uint32_t>::max(),
+                              std::numeric_limits<std::uint32_t>::max(),
+                              &run_total));
   failures += run_bitmap_selftest();
 
   if (failures != 0) {
@@ -1106,6 +1142,51 @@ void append_command(std::string *out, const std::vector<std::string> &args) {
 /* ------------------------------------------------------------------ */
 /* Worker roles.                                                       */
 
+void fill_producer_payload(const options &opts, u64 sequence,
+                           std::vector<std::uint8_t> *payload) {
+  if (opts.payload < sizeof(mpmc_bench::message_header)) {
+    return;
+  }
+  if (opts.verify == "full") {
+    mpmc_bench::fill_message(
+        payload->data(), opts.payload,
+        {static_cast<std::uint32_t>(opts.index), sequence});
+  } else {
+    mpmc_bench::fill_header(payload->data(),
+                            {static_cast<std::uint32_t>(opts.index), sequence});
+  }
+}
+
+auto read_nonnegative_reply(redis_connection *connection, std::int64_t *value,
+                            const char *error) -> bool {
+  char kind = 0;
+  if (!connection->read_reply(&kind, value, nullptr) ||
+      !is_nonnegative_integer_reply(kind, *value)) {
+    (void)std::fprintf(stderr, "resp_bench: %s\n", error);
+    return false;
+  }
+  return true;
+}
+
+auto wait_for_window(redis_connection *connection, const options &opts,
+                     std::int64_t *length) -> bool {
+  while (exceeds_window(*length, opts.window)) {
+    /* Backpressure: do not let the Redis list grow without bound. */
+    std::string poll;
+    append_command(&poll, {"LLEN", opts.list});
+    if (!connection->send(poll)) {
+      return false;
+    }
+    if (!read_nonnegative_reply(connection, length, "LLEN poll failed")) {
+      return false;
+    }
+    if (exceeds_window(*length, opts.window)) {
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+  }
+  return true;
+}
+
 auto worker_producer(const options &opts) -> int {
   redis_connection connection;
   if (!connection.connect_unix(opts.socket_path)) {
@@ -1129,17 +1210,7 @@ auto worker_producer(const options &opts) -> int {
     out.reserve(static_cast<std::size_t>(batch) *
                 (opts.payload + kFrameOverhead));
     for (u64 i = 0; i < batch; ++i) {
-      if (opts.payload >= sizeof(mpmc_bench::message_header)) {
-        if (opts.verify == "full") {
-          mpmc_bench::fill_message(
-              payload.data(), opts.payload,
-              {static_cast<std::uint32_t>(opts.index), sent + i});
-        } else {
-          mpmc_bench::fill_header(
-              payload.data(),
-              {static_cast<std::uint32_t>(opts.index), sent + i});
-        }
-      }
+      fill_producer_payload(opts, sent + i, &payload);
       append_lpush(&out, opts.list,
                    std::string(reinterpret_cast<char *>(payload.data()),
                                static_cast<std::size_t>(opts.payload)));
@@ -1149,37 +1220,18 @@ auto worker_producer(const options &opts) -> int {
       return 5;
     }
     for (u64 i = 0; i < batch; ++i) {
-      char kind = 0;
       std::int64_t integer = 0;
-      if (!connection.read_reply(&kind, &integer, nullptr) ||
-          !is_nonnegative_integer_reply(kind, integer)) {
-        (void)std::fprintf(stderr, "resp_bench: LPUSH failed\n");
+      if (!read_nonnegative_reply(&connection, &integer, "LPUSH failed")) {
         return 5;
       }
     }
     std::int64_t length = 0;
-    char kind = 0;
-    if (!connection.read_reply(&kind, &length, nullptr) ||
-        !is_nonnegative_integer_reply(kind, length)) {
-      (void)std::fprintf(stderr, "resp_bench: LLEN failed\n");
+    if (!read_nonnegative_reply(&connection, &length, "LLEN failed")) {
       return 5;
     }
     sent += batch;
-    while (exceeds_window(length, opts.window)) {
-      /* Backpressure: do not let the Redis list grow without bound. */
-      std::string poll;
-      append_command(&poll, {"LLEN", opts.list});
-      if (!connection.send(poll)) {
-        return 5;
-      }
-      if (!connection.read_reply(&kind, &length, nullptr) ||
-          !is_nonnegative_integer_reply(kind, length)) {
-        (void)std::fprintf(stderr, "resp_bench: LLEN poll failed\n");
-        return 5;
-      }
-      if (exceeds_window(length, opts.window)) {
-        std::this_thread::sleep_for(std::chrono::microseconds(50));
-      }
+    if (!wait_for_window(&connection, opts, &length)) {
+      return 5;
     }
   }
   return 0;
@@ -1194,6 +1246,127 @@ struct consumer_file_header {
   u64 errors;
   double end_time;
 };
+
+struct consumer_accounting {
+  std::vector<std::uint8_t> bitmap;
+  std::vector<u64> counts;
+  u64 received = 0;
+  u64 duplicates = 0;
+  u64 errors = 0;
+};
+
+void account_message(const options &opts, const std::string &message,
+                     consumer_accounting *state) {
+  if (message.size() != opts.payload) {
+    ++state->errors;
+    return;
+  }
+  if (opts.payload != 0) {
+    mpmc_bench::message_header header;
+    bool succeeded = mpmc_bench::read_message_header(
+        reinterpret_cast<const std::uint8_t *>(message.data()), message.size(),
+        &header);
+    if (succeeded && opts.verify == "full") {
+      succeeded = mpmc_bench::verify_message(
+          reinterpret_cast<const std::uint8_t *>(message.data()),
+          message.size(), {header.producer, header.sequence});
+    }
+    if (!succeeded || header.producer >= opts.producers ||
+        header.sequence >= opts.per_producer) {
+      ++state->errors;
+      return;
+    }
+    const u64 bit =
+        static_cast<u64>(header.producer) * opts.per_producer + header.sequence;
+    const auto mask = static_cast<std::uint8_t>(1U << (bit & 7U));
+    if ((state->bitmap[bit >> 3U] & mask) != 0) {
+      ++state->duplicates;
+    } else {
+      state->bitmap[bit >> 3U] |= mask;
+    }
+    ++state->counts[header.producer];
+  }
+  ++state->received;
+}
+
+auto receive_batch(redis_connection *connection, const options &opts,
+                   consumer_accounting *state, std::string *payload) -> bool {
+  const u64 batch = std::min<u64>(opts.batch, opts.quota - state->received);
+  std::string request;
+  request.reserve(static_cast<std::size_t>(batch) * 32);
+  for (u64 i = 0; i < batch; ++i) {
+    append_command(&request, {"RPOP", opts.list});
+  }
+  if (!connection->send(request)) {
+    ++state->errors;
+    return false;
+  }
+  u64 got = 0;
+  for (u64 i = 0; i < batch; ++i) {
+    bool nil = false;
+    if (!connection->read_lpop(payload, &nil)) {
+      ++state->errors;
+      return false;
+    }
+    if (nil) {
+      continue;
+    }
+    ++got;
+    account_message(opts, *payload, state);
+    if (state->errors != 0) {
+      return false;
+    }
+  }
+  if (got < batch && got == 0) {
+    /* Drain anything still queued by the remainder of the batch before
+     * blocking: the RPOP commands already sent may still have returned
+     * nil because the list was momentarily empty. */
+    std::string brpop;
+    append_command(&brpop, {"BRPOP", opts.list, "0"});
+    if (!connection->send(brpop)) {
+      ++state->errors;
+      return false;
+    }
+    bool timeout = false;
+    if (!connection->read_brpop(payload, &timeout) || timeout) {
+      ++state->errors;
+      return false;
+    }
+    account_message(opts, *payload, state);
+    if (state->errors != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+auto write_consumer_bitmap(const options &opts,
+                           const consumer_file_header &header,
+                           const consumer_accounting &state) -> bool {
+  FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
+  if (file == nullptr) {
+    (void)std::fprintf(stderr, "resp_bench: cannot write bitmap %s: %s\n",
+                       opts.bitmap.c_str(),
+                       mpmc_bench::error_text(errno).c_str());
+    return false;
+  }
+  bool write_ok =
+      std::fwrite(&header, sizeof(header), 1, file) == 1 &&
+      write_binary(file, state.counts.data(), state.counts.size() * sizeof(u64),
+                   true) &&
+      write_binary(file, state.bitmap.data(), state.bitmap.size(), true);
+  if (std::ferror(file) != 0) {
+    write_ok = false;
+  }
+  if (std::fclose(file) != 0) {
+    write_ok = false;
+  }
+  if (!write_ok) {
+    (void)std::fprintf(stderr, "resp_bench: failed to write bitmap %s\n",
+                       opts.bitmap.c_str());
+  }
+  return write_ok;
+}
 
 auto worker_consumer(const options &opts) -> int {
   redis_connection connection;
@@ -1218,133 +1391,32 @@ auto worker_consumer(const options &opts) -> int {
     (void)std::fprintf(stderr, "resp_bench: bitmap size overflows\n");
     return 2;
   }
-  std::vector<std::uint8_t> bitmap(bitmap_bytes, 0);
-  std::vector<u64> counts(opts.producers, 0);
-  u64 received = 0;
-  u64 duplicates = 0;
-  u64 errors = 0;
+  consumer_accounting state;
+  state.bitmap.assign(bitmap_bytes, 0);
+  state.counts.assign(opts.producers, 0);
   std::string payload;
-  const auto account = [&](const std::string &message) {
-    if (message.size() != opts.payload) {
-      ++errors;
-      return;
-    }
-    if (opts.payload != 0) {
-      mpmc_bench::message_header header;
-      bool succeeded = mpmc_bench::read_message_header(
-          reinterpret_cast<const std::uint8_t *>(message.data()),
-          message.size(), &header);
-      if (succeeded && opts.verify == "full") {
-        succeeded = mpmc_bench::verify_message(
-            reinterpret_cast<const std::uint8_t *>(message.data()),
-            message.size(), {header.producer, header.sequence});
-      }
-      if (!succeeded || header.producer >= opts.producers ||
-          header.sequence >= opts.per_producer) {
-        ++errors;
-        return;
-      }
-      const u64 bit = static_cast<u64>(header.producer) * opts.per_producer +
-                      header.sequence;
-      const auto mask = static_cast<std::uint8_t>(1U << (bit & 7U));
-      if ((bitmap[bit >> 3U] & mask) != 0) {
-        ++duplicates;
-      } else {
-        bitmap[bit >> 3U] |= mask;
-      }
-      ++counts[header.producer];
-    }
-    ++received;
-  };
 
-  while (received < opts.quota) {
-    const u64 batch = std::min<u64>(opts.batch, opts.quota - received);
-    std::string request;
-    request.reserve(static_cast<std::size_t>(batch) * 32);
-    for (u64 i = 0; i < batch; ++i) {
-      append_command(&request, {"RPOP", opts.list});
-    }
-    if (!connection.send(request)) {
-      ++errors;
+  while (state.received < opts.quota) {
+    if (!receive_batch(&connection, opts, &state, &payload)) {
       break;
-    }
-    u64 got = 0;
-    for (u64 i = 0; i < batch; ++i) {
-      bool nil = false;
-      if (!connection.read_lpop(&payload, &nil)) {
-        ++errors;
-        break;
-      }
-      if (nil) {
-        continue;
-      }
-      ++got;
-      account(payload);
-      if (errors != 0) {
-        break;
-      }
-    }
-    if (errors != 0) {
-      break;
-    }
-    if (got < batch) {
-      /* Drain anything still queued by the remainder of the batch before
-       * blocking: the RPOP commands already sent may still have returned
-       * nil because the list was momentarily empty. */
-      if (got == 0) {
-        std::string brpop;
-        append_command(&brpop, {"BRPOP", opts.list, "0"});
-        if (!connection.send(brpop)) {
-          ++errors;
-          break;
-        }
-        bool timeout = false;
-        if (!connection.read_brpop(&payload, &timeout) || timeout) {
-          ++errors;
-          break;
-        }
-        account(payload);
-        if (errors != 0) {
-          break;
-        }
-      }
     }
   }
 
   const double end_time = mpmc_bench::now_seconds();
   if (!opts.bitmap.empty()) {
-    FILE *file = std::fopen(opts.bitmap.c_str(), "wb");
-    if (file == nullptr) {
-      (void)std::fprintf(stderr, "resp_bench: cannot write bitmap %s: %s\n",
-                         opts.bitmap.c_str(),
-                         mpmc_bench::error_text(errno).c_str());
-      return 6;
-    }
     consumer_file_header header;
     header.magic = kConsumerFileMagic;
     header.producers = opts.producers;
     header.per_producer = opts.per_producer;
-    header.count = received;
-    header.duplicates = duplicates;
-    header.errors = errors;
+    header.count = state.received;
+    header.duplicates = state.duplicates;
+    header.errors = state.errors;
     header.end_time = end_time;
-    bool write_ok =
-        std::fwrite(&header, sizeof(header), 1, file) == 1 &&
-        write_binary(file, counts.data(), counts.size() * sizeof(u64), true) &&
-        write_binary(file, bitmap.data(), bitmap.size(), true);
-    if (std::ferror(file) != 0) {
-      write_ok = false;
-    }
-    if (std::fclose(file) != 0) {
-      write_ok = false;
-    }
-    if (!write_ok) {
-      (void)std::fprintf(stderr, "resp_bench: failed to write bitmap %s\n",
-                         opts.bitmap.c_str());
+    if (!write_consumer_bitmap(opts, header, state)) {
       return 6;
     }
   }
-  return (errors == 0 && duplicates == 0) ? 0 : 7;
+  return (state.errors == 0 && state.duplicates == 0) ? 0 : 7;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1469,52 +1541,50 @@ auto read_byte_with_timeout(int descriptor, std::uint8_t *byte,
   return got == 1;
 }
 
-auto wait_children(std::vector<child_handle> *children, int timeout_ms,
-                   int *first_bad) -> bool {
-  std::vector<bool> reaped(children->size(), false);
-  std::size_t remaining = children->size();
+struct wait_state {
+  std::vector<bool> reaped;
+  std::size_t remaining = 0;
   bool all_zero = true;
-  const u64 deadline =
-      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ULL;
-  bool killed = false;
-  while (remaining != 0) {
-    for (std::size_t i = 0; i < children->size(); ++i) {
-      if (reaped[i]) {
-        continue;
-      }
-      int status = 0;
-      const pid_t result = waitpid((*children)[i].pid, &status, WNOHANG);
-      if (result == (*children)[i].pid) {
-        reaped[i] = true;
-        --remaining;
-        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-          all_zero = false;
-          if (first_bad != nullptr && *first_bad == 0) {
-            *first_bad = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-          }
+};
+
+void reap_children(std::vector<child_handle> *children, wait_state *state,
+                   int *first_bad) {
+  for (std::size_t i = 0; i < children->size(); ++i) {
+    if (state->reaped[i]) {
+      continue;
+    }
+    int status = 0;
+    const pid_t result = waitpid((*children)[i].pid, &status, WNOHANG);
+    if (result == (*children)[i].pid) {
+      state->reaped[i] = true;
+      --state->remaining;
+      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        state->all_zero = false;
+        if (first_bad != nullptr && *first_bad == 0) {
+          *first_bad = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
         }
       }
     }
-    if (remaining == 0) {
-      break;
-    }
-    if (!killed && mpmc_bench::now_nanos() >= deadline) {
-      for (std::size_t i = 0; i < children->size(); ++i) {
-        if (!reaped[i]) {
-          // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGKILL
-          kill((*children)[i].pid, SIGKILL);
-          waitpid((*children)[i].pid, nullptr, 0);
-        }
-      }
-      killed = true;
-      all_zero = false;
-      if (first_bad != nullptr && *first_bad == 0) {
-        *first_bad = -2;
-      }
-      remaining = 0;
-    }
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
+}
+
+void kill_remaining(std::vector<child_handle> *children, wait_state *state,
+                    int *first_bad) {
+  for (std::size_t i = 0; i < children->size(); ++i) {
+    if (!state->reaped[i]) {
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <signal.h> to SIGKILL
+      kill((*children)[i].pid, SIGKILL);
+      waitpid((*children)[i].pid, nullptr, 0);
+    }
+  }
+  state->all_zero = false;
+  if (first_bad != nullptr && *first_bad == 0) {
+    *first_bad = -2;
+  }
+  state->remaining = 0;
+}
+
+void close_child_fds(std::vector<child_handle> *children) {
   for (const child_handle &child : *children) {
     if (child.ready_fd >= 0) {
       close(child.ready_fd);
@@ -1523,7 +1593,29 @@ auto wait_children(std::vector<child_handle> *children, int timeout_ms,
       close(child.start_fd);
     }
   }
-  return all_zero;
+}
+
+auto wait_children(std::vector<child_handle> *children, int timeout_ms,
+                   int *first_bad) -> bool {
+  wait_state state;
+  state.reaped.assign(children->size(), false);
+  state.remaining = children->size();
+  const u64 deadline =
+      mpmc_bench::now_nanos() + static_cast<u64>(timeout_ms) * 1000000ULL;
+  bool killed = false;
+  while (state.remaining != 0) {
+    reap_children(children, &state, first_bad);
+    if (state.remaining == 0) {
+      break;
+    }
+    if (!killed && mpmc_bench::now_nanos() >= deadline) {
+      kill_remaining(children, &state, first_bad);
+      killed = true;
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  close_child_fds(children);
+  return state.all_zero;
 }
 
 struct aggregate {
@@ -1534,6 +1626,101 @@ struct aggregate {
   double end_time = 0.0;
   std::string error;
 };
+
+auto read_consumer_file(const options &opts, std::uint32_t rep,
+                        std::uint32_t consumer_index,
+                        std::vector<std::uint8_t> *combined,
+                        std::vector<u64> *totals,
+                        consumer_file_header *header_out) -> std::string {
+  std::array<char, 1024> path{};
+  (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
+                      opts.work_dir.c_str(), rep, consumer_index);
+  FILE *file = std::fopen(path.data(), "rb");
+  if (file == nullptr) {
+    return "missing consumer bitmap";
+  }
+  consumer_file_header header;
+  if (std::fread(&header, sizeof(header), 1, file) != 1 ||
+      std::ferror(file) != 0 || header.magic != kConsumerFileMagic) {
+    (void)std::fclose(file);
+    return "bad consumer header";
+  }
+  std::vector<u64> counts(opts.producers, 0);
+  const std::size_t count_items =
+      counts.empty()
+          ? 0
+          : std::fread(counts.data(), sizeof(u64), counts.size(), file);
+  if (count_items != counts.size() || std::ferror(file) != 0) {
+    (void)std::fclose(file);
+    return "truncated counts";
+  }
+  if (!combined->empty()) {
+    std::vector<std::uint8_t> local(combined->size(), 0);
+    /* The header and count reads above established the stream position.
+     * A short bitmap read is a truncated record; a read error is reported
+     * by ferror.  Neither is an acceptable fixed-layout outcome. */
+    const std::size_t bitmap_items =
+        std::fread(local.data(), 1, local.size(), file);
+    if (bitmap_items != local.size() || std::ferror(file) != 0) {
+      (void)std::fclose(file);
+      return "truncated bitmap";
+    }
+    for (std::size_t i = 0; i < combined->size(); ++i) {
+      (*combined)[i] |= local[i];
+    }
+  }
+  /* A valid record ends exactly after its bitmap.  Probe the stream state
+   * instead of assuming the fixed layout consumed the whole file. */
+  const int trailing = std::fgetc(file);
+  const bool probe_failed = trailing == EOF && std::ferror(file) != 0;
+  if (trailing != EOF || probe_failed) {
+    (void)std::fclose(file);
+    return probe_failed ? "bitmap read error" : "trailing bytes";
+  }
+  (void)std::fclose(file);
+  *header_out = header;
+  for (std::uint32_t producer_index = 0; producer_index < opts.producers;
+       ++producer_index) {
+    (*totals)[producer_index] += counts[producer_index];
+  }
+  return {};
+}
+
+auto check_bitmap_totals(const options &opts, u64 total,
+                         const aggregate &result,
+                         const std::vector<u64> &totals) -> std::string {
+  if (result.count != total) {
+    return "consumer count mismatch";
+  }
+  if (opts.payload == 0) {
+    return {};
+  }
+  for (std::uint32_t producer_index = 0; producer_index < opts.producers;
+       ++producer_index) {
+    if (totals[producer_index] != opts.per_producer) {
+      return "per-producer count mismatch";
+    }
+  }
+  return {};
+}
+
+auto check_bitmap_coverage(const options &opts, u64 total_bits,
+                           const std::vector<std::uint8_t> &combined)
+    -> std::string {
+  if (opts.payload == 0) {
+    return {};
+  }
+  for (std::size_t i = 0; i < combined.size(); ++i) {
+    const std::uint8_t expected =
+        (i + 1 == combined.size() && total_bits % 8 != 0)
+            ? static_cast<std::uint8_t>((1U << (total_bits % 8)) - 1U)
+            : 0xffU;
+    if ((combined[i] & expected) != expected) {
+      return "lost sequence in bitmap";
+    }
+  }
+  return {};
+}
 
 auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   aggregate result;
@@ -1556,98 +1743,33 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   std::vector<u64> totals(opts.producers, 0);
   for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
        ++consumer_index) {
-    std::array<char, 1024> path{};
-    (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
-                        opts.work_dir.c_str(), rep, consumer_index);
-    FILE *file = std::fopen(path.data(), "rb");
-    if (file == nullptr) {
-      result.ok = false;
-      result.error = "missing consumer bitmap";
-      break;
-    }
     consumer_file_header header;
-    if (std::fread(&header, sizeof(header), 1, file) != 1 ||
-        std::ferror(file) != 0 || header.magic != kConsumerFileMagic) {
-      (void)std::fclose(file);
+    const std::string error = read_consumer_file(opts, rep, consumer_index,
+                                                 &combined, &totals, &header);
+    if (!error.empty()) {
       result.ok = false;
-      result.error = "bad consumer header";
+      result.error = error;
       break;
     }
-    std::vector<u64> counts(opts.producers, 0);
-    const std::size_t count_items =
-        counts.empty()
-            ? 0
-            : std::fread(counts.data(), sizeof(u64), counts.size(), file);
-    if (count_items != counts.size() || std::ferror(file) != 0) {
-      (void)std::fclose(file);
-      result.ok = false;
-      result.error = "truncated counts";
-      break;
-    }
-    if (!combined.empty()) {
-      std::vector<std::uint8_t> local(combined.size(), 0);
-      /* The header and count reads above established the stream position.
-       * A short bitmap read is a truncated record; a read error is reported
-       * by ferror.  Neither is an acceptable fixed-layout outcome. */
-      const std::size_t bitmap_items =
-          std::fread(local.data(), 1, local.size(), file);
-      if (bitmap_items != local.size() || std::ferror(file) != 0) {
-        (void)std::fclose(file);
-        result.ok = false;
-        result.error = "truncated bitmap";
-        break;
-      }
-      for (std::size_t i = 0; i < combined.size(); ++i) {
-        combined[i] |= local[i];
-      }
-    }
-    /* A valid record ends exactly after its bitmap.  Probe the stream state
-     * instead of assuming the fixed layout consumed the whole file. */
-    const int trailing = std::fgetc(file);
-    if (trailing != EOF || std::ferror(file) != 0) {
-      (void)std::fclose(file);
-      result.ok = false;
-      result.error = trailing == EOF ? "bitmap read error" : "trailing bytes";
-      break;
-    }
-    (void)std::fclose(file);
     result.count += header.count;
     result.duplicates += header.duplicates;
     result.errors += header.errors;
     result.end_time = std::max(result.end_time, header.end_time);
-    for (std::uint32_t producer_index = 0; producer_index < opts.producers;
-         ++producer_index) {
-      totals[producer_index] += counts[producer_index];
-    }
   }
   if (!result.ok) {
     return result;
   }
-  if (result.count != total) {
+  std::string error = check_bitmap_totals(opts, total, result, totals);
+  if (!error.empty()) {
     result.ok = false;
-    result.error = "consumer count mismatch";
+    result.error = error;
     return result;
   }
-  if (opts.payload != 0) {
-    for (std::uint32_t producer_index = 0; producer_index < opts.producers;
-         ++producer_index) {
-      if (totals[producer_index] != opts.per_producer) {
-        result.ok = false;
-        result.error = "per-producer count mismatch";
-        return result;
-      }
-    }
-    for (std::size_t i = 0; i < combined.size(); ++i) {
-      const std::uint8_t expected =
-          (i + 1 == combined.size() && total_bits % 8 != 0)
-              ? static_cast<std::uint8_t>((1U << (total_bits % 8)) - 1U)
-              : 0xffU;
-      if ((combined[i] & expected) != expected) {
-        result.ok = false;
-        result.error = "lost sequence in bitmap";
-        return result;
-      }
-    }
+  error = check_bitmap_coverage(opts, total_bits, combined);
+  if (!error.empty()) {
+    result.ok = false;
+    result.error = error;
+    return result;
   }
   if (result.duplicates != 0 || result.errors != 0) {
     result.ok = false;
@@ -1656,14 +1778,54 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
   return result;
 }
 
+void expect_bitmap(int *failures, const char *name, bool succeeded) {
+  if (!succeeded) {
+    (void)std::fprintf(stderr, "selftest FAIL: %s\n", name);
+    ++*failures;
+  }
+}
+
+struct record_flags {
+  bool header_ok;
+  bool counts_ok;
+  bool bitmap_ok;
+  bool trailing;
+};
+
+auto write_bitmap_record(const std::string &dir, const char *name,
+                         record_flags flags) -> bool {
+  const std::string path = dir + "/" + name;
+  FILE *file = std::fopen(path.c_str(), "wb");
+  if (file == nullptr) {
+    return false;
+  }
+  const consumer_file_header record{kConsumerFileMagic, 1, 1, 1, 0, 0, 0.0};
+  const std::uint64_t count_value = 1;
+  const std::uint8_t bitmap_value = 0x01;
+  bool succeeded = true;
+  if (flags.header_ok) {
+    succeeded = std::fwrite(&record, sizeof(record), 1, file) == 1;
+  } else {
+    succeeded = std::fwrite(&record, 1, 3, file) == 3;
+  }
+  if (succeeded && flags.counts_ok) {
+    succeeded = std::fwrite(&count_value, sizeof(count_value), 1, file) == 1;
+  }
+  if (succeeded && flags.bitmap_ok) {
+    succeeded = std::fwrite(&bitmap_value, 1, 1, file) == 1;
+  }
+  if (succeeded && flags.trailing) {
+    const std::uint8_t extra = 0;
+    succeeded = std::fwrite(&extra, 1, 1, file) == 1;
+  }
+  if (std::fclose(file) != 0) {
+    succeeded = false;
+  }
+  return succeeded;
+}
+
 auto run_bitmap_selftest() -> int {
   int failures = 0;
-  const auto expect = [&failures](const char *name, bool succeeded) {
-    if (!succeeded) {
-      (void)std::fprintf(stderr, "selftest FAIL: %s\n", name);
-      ++failures;
-    }
-  };
   std::array<char, 4096> template_path{};
   // The selftest runs before any benchmark worker exists, so the host
   // environment is read single-threaded.
@@ -1680,7 +1842,7 @@ auto run_bitmap_selftest() -> int {
                       "%s/mpmc-bitmap-selftest.XXXXXX", base);
   char *directory = ::mkdtemp(template_path.data());
   if (directory == nullptr) {
-    expect("create temporary directory", false);
+    expect_bitmap(&failures, "create temporary directory", false);
     return failures;
   }
   const std::string dir(directory);
@@ -1690,75 +1852,45 @@ auto run_bitmap_selftest() -> int {
   opts.consumers = 1;
   opts.payload = 64;
   opts.per_producer = 1;
-  const auto write_record = [&dir](const char *name, bool header_ok,
-                                   bool counts_ok, bool bitmap_ok,
-                                   bool trailing) {
-    const std::string path = dir + "/" + name;
-    FILE *file = std::fopen(path.c_str(), "wb");
-    if (file == nullptr) {
-      return false;
-    }
-    const consumer_file_header record{kConsumerFileMagic, 1, 1, 1, 0, 0, 0.0};
-    const std::uint64_t count_value = 1;
-    const std::uint8_t bitmap_value = 0x01;
-    bool succeeded = true;
-    if (header_ok) {
-      succeeded = std::fwrite(&record, sizeof(record), 1, file) == 1;
-    } else {
-      succeeded = std::fwrite(&record, 1, 3, file) == 3;
-    }
-    if (succeeded && counts_ok) {
-      succeeded = std::fwrite(&count_value, sizeof(count_value), 1, file) == 1;
-    }
-    if (succeeded && bitmap_ok) {
-      succeeded = std::fwrite(&bitmap_value, 1, 1, file) == 1;
-    }
-    if (succeeded && trailing) {
-      const std::uint8_t extra = 0;
-      succeeded = std::fwrite(&extra, 1, 1, file) == 1;
-    }
-    if (std::fclose(file) != 0) {
-      succeeded = false;
-    }
-    return succeeded;
-  };
-  if (!write_record("rep0.c0.bin", true, true, true, false)) {
-    expect("write valid record", false);
+  if (!write_bitmap_record(dir, "rep0.c0.bin", {true, true, true, false})) {
+    expect_bitmap(&failures, "write valid record", false);
     return failures;
   }
   const aggregate valid = read_bitmaps(opts, 0);
-  expect("valid record accepted",
-         valid.ok && valid.error.empty() && valid.count == 1 &&
-             valid.duplicates == 0 && valid.errors == 0);
-  if (!write_record("rep0.c0.bin", true, true, false, false)) {
-    expect("write truncated bitmap", false);
+  expect_bitmap(&failures, "valid record accepted",
+                valid.ok && valid.error.empty() && valid.count == 1 &&
+                    valid.duplicates == 0 && valid.errors == 0);
+  if (!write_bitmap_record(dir, "rep0.c0.bin", {true, true, false, false})) {
+    expect_bitmap(&failures, "write truncated bitmap", false);
     return failures;
   }
   const aggregate truncated_bitmap = read_bitmaps(opts, 0);
-  expect("truncated bitmap rejected",
-         !truncated_bitmap.ok && truncated_bitmap.error == "truncated bitmap");
-  if (!write_record("rep0.c0.bin", true, false, false, false)) {
-    expect("write truncated counts", false);
+  expect_bitmap(&failures, "truncated bitmap rejected",
+                !truncated_bitmap.ok &&
+                    truncated_bitmap.error == "truncated bitmap");
+  if (!write_bitmap_record(dir, "rep0.c0.bin", {true, false, false, false})) {
+    expect_bitmap(&failures, "write truncated counts", false);
     return failures;
   }
   const aggregate truncated_counts = read_bitmaps(opts, 0);
-  expect("truncated counts rejected",
-         !truncated_counts.ok && truncated_counts.error == "truncated counts");
-  if (!write_record("rep0.c0.bin", false, false, false, false)) {
-    expect("write truncated header", false);
+  expect_bitmap(&failures, "truncated counts rejected",
+                !truncated_counts.ok &&
+                    truncated_counts.error == "truncated counts");
+  if (!write_bitmap_record(dir, "rep0.c0.bin", {false, false, false, false})) {
+    expect_bitmap(&failures, "write truncated header", false);
     return failures;
   }
   const aggregate truncated_header = read_bitmaps(opts, 0);
-  expect("truncated header rejected",
-         !truncated_header.ok &&
-             truncated_header.error == "bad consumer header");
-  if (!write_record("rep0.c0.bin", true, true, true, true)) {
-    expect("write trailing byte", false);
+  expect_bitmap(&failures, "truncated header rejected",
+                !truncated_header.ok &&
+                    truncated_header.error == "bad consumer header");
+  if (!write_bitmap_record(dir, "rep0.c0.bin", {true, true, true, true})) {
+    expect_bitmap(&failures, "write trailing byte", false);
     return failures;
   }
   const aggregate trailing = read_bitmaps(opts, 0);
-  expect("trailing byte rejected",
-         !trailing.ok && trailing.error == "trailing bytes");
+  expect_bitmap(&failures, "trailing byte rejected",
+                !trailing.ok && trailing.error == "trailing bytes");
   (void)std::remove((dir + "/rep0.c0.bin").c_str());
   (void)::rmdir(dir.c_str());
   return failures;
@@ -1785,6 +1917,79 @@ struct run_result {
   u64 messages = 0;
   std::string error;
 };
+
+void spawn_producers(const std::string &self, const options &opts,
+                     std::vector<child_handle> *children) {
+  for (std::uint32_t producer_index = 0; producer_index < opts.producers;
+       ++producer_index) {
+    children->push_back(spawn_worker(
+        self,
+        {"--role=producer", "--socket=" + opts.socket_path,
+         "--list=" + opts.list, "--payload=" + std::to_string(opts.payload),
+         "--count=" + std::to_string(opts.per_producer),
+         "--producers=" + std::to_string(opts.producers),
+         "--window=" + std::to_string(opts.window),
+         "--batch=" + std::to_string(opts.batch), "--verify=" + opts.verify,
+         "--index=" + std::to_string(producer_index)}));
+  }
+}
+
+struct consumer_spawn {
+  u64 total;
+  std::uint32_t rep;
+};
+
+void spawn_consumers(const std::string &self, const options &opts,
+                     consumer_spawn spec, std::vector<child_handle> *children) {
+  const u64 total = spec.total;
+  const std::uint32_t rep = spec.rep;
+  for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
+       ++consumer_index) {
+    const u64 quota = total / opts.consumers +
+                      (consumer_index < total % opts.consumers ? 1 : 0);
+    std::array<char, 1024> bitmap{};
+    (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
+                        opts.work_dir.c_str(), rep, consumer_index);
+    children->push_back(spawn_worker(
+        self,
+        {"--role=consumer", "--socket=" + opts.socket_path,
+         "--list=" + opts.list, "--payload=" + std::to_string(opts.payload),
+         "--quota=" + std::to_string(quota),
+         "--producers=" + std::to_string(opts.producers),
+         "--per-producer=" + std::to_string(opts.per_producer),
+         "--batch=" + std::to_string(opts.batch), "--verify=" + opts.verify,
+         "--bitmap=" + std::string(bitmap.data())}));
+  }
+}
+
+auto start_children(std::vector<child_handle> *children, int timeout_ms,
+                    double *start_time) -> bool {
+  bool all_ready = true;
+  for (const child_handle &child : *children) {
+    std::uint8_t byte = 0;
+    if (!read_byte_with_timeout(child.ready_fd, &byte, timeout_ms) ||
+        byte != 1) {
+      all_ready = false;
+      break;
+    }
+  }
+  *start_time = mpmc_bench::now_seconds();
+  if (all_ready) {
+    const std::uint8_t start_flag = 1;
+    for (const child_handle &child : *children) {
+      if (!mpmc_bench::write_all(child.start_fd, &start_flag, 1)) {
+        all_ready = false;
+      }
+    }
+  }
+  for (child_handle &child : *children) {
+    if (child.start_fd >= 0) {
+      close(child.start_fd);
+      child.start_fd = -1;
+    }
+  }
+  return all_ready;
+}
 
 auto run_once(const std::string &self, const options &opts, std::uint32_t rep,
               bool warmup) -> run_result {
@@ -1815,59 +2020,11 @@ auto run_once(const std::string &self, const options &opts, std::uint32_t rep,
 
   std::vector<child_handle> children;
   children.reserve(static_cast<std::size_t>(opts.producers) + opts.consumers);
-  for (std::uint32_t producer_index = 0; producer_index < opts.producers;
-       ++producer_index) {
-    children.push_back(spawn_worker(
-        self,
-        {"--role=producer", "--socket=" + opts.socket_path,
-         "--list=" + opts.list, "--payload=" + std::to_string(opts.payload),
-         "--count=" + std::to_string(opts.per_producer),
-         "--producers=" + std::to_string(opts.producers),
-         "--window=" + std::to_string(opts.window),
-         "--batch=" + std::to_string(opts.batch), "--verify=" + opts.verify,
-         "--index=" + std::to_string(producer_index)}));
-  }
-  for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
-       ++consumer_index) {
-    const u64 quota = total / opts.consumers +
-                      (consumer_index < total % opts.consumers ? 1 : 0);
-    std::array<char, 1024> bitmap{};
-    (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
-                        opts.work_dir.c_str(), rep, consumer_index);
-    children.push_back(spawn_worker(
-        self,
-        {"--role=consumer", "--socket=" + opts.socket_path,
-         "--list=" + opts.list, "--payload=" + std::to_string(opts.payload),
-         "--quota=" + std::to_string(quota),
-         "--producers=" + std::to_string(opts.producers),
-         "--per-producer=" + std::to_string(opts.per_producer),
-         "--batch=" + std::to_string(opts.batch), "--verify=" + opts.verify,
-         "--bitmap=" + std::string(bitmap.data())}));
-  }
+  spawn_producers(self, opts, &children);
+  spawn_consumers(self, opts, {total, rep}, &children);
 
-  bool all_ready = true;
-  for (const child_handle &child : children) {
-    std::uint8_t byte = 0;
-    if (!read_byte_with_timeout(child.ready_fd, &byte, 60000) || byte != 1) {
-      all_ready = false;
-      break;
-    }
-  }
-  const double start = mpmc_bench::now_seconds();
-  if (all_ready) {
-    const std::uint8_t start_flag = 1;
-    for (const child_handle &child : children) {
-      if (!mpmc_bench::write_all(child.start_fd, &start_flag, 1)) {
-        all_ready = false;
-      }
-    }
-  }
-  for (child_handle &child : children) {
-    if (child.start_fd >= 0) {
-      close(child.start_fd);
-      child.start_fd = -1;
-    }
-  }
+  double start = 0.0;
+  const bool all_ready = start_children(&children, 60000, &start);
   int first_bad = 0;
   const bool all_zero = wait_children(&children, 600000, &first_bad);
   const aggregate counts = read_bitmaps(opts, rep);
@@ -1891,6 +2048,105 @@ struct parse_outputs {
   bool *help;
 };
 
+struct option_pair {
+  std::string argument;
+  std::string value;
+};
+
+auto parse_u64_option(const option_pair &option) -> u64 {
+  u64 parsed = 0;
+  if (!parse_u64(option.value.c_str(), &parsed)) {
+    die("bad number for %s", option.argument.c_str());
+  }
+  return parsed;
+}
+
+/* Options that feed 32-bit counters must round-trip through uint32_t;
+ * reject an oversized value before narrowing it. */
+auto parse_u32_option(const option_pair &option) -> std::uint32_t {
+  const u64 parsed = parse_u64_option(option);
+  if (parsed > std::numeric_limits<std::uint32_t>::max()) {
+    die("%s exceeds the 32-bit option range", option.argument.c_str());
+  }
+  return static_cast<std::uint32_t>(parsed);
+}
+
+auto apply_worker_option(options *opts, parse_outputs outputs,
+                         const option_pair &option) -> bool {
+  if (option.argument == "--worker") {
+    opts->worker = option.value;
+    *outputs.orchestrator = false;
+    return true;
+  }
+  if (option.argument == "--role") {
+    opts->worker = option.value;
+    return true;
+  }
+  return false;
+}
+
+auto apply_count64_option(options *opts, const option_pair &option) -> bool {
+  if (option.argument == "--payload") {
+    opts->payload = parse_u64_option(option);
+  } else if (option.argument == "--count" || option.argument == "--messages") {
+    opts->count = parse_u64_option(option);
+  } else if (option.argument == "--quota") {
+    /* 64-bit: an orchestrator-computed share of a large run must fit even
+     * when producers * count exceeds uint32_t.  Zero is a valid idle
+     * consumer. */
+    opts->quota = parse_u64_option(option);
+  } else if (option.argument == "--window") {
+    opts->window = parse_u64_option(option);
+  } else if (option.argument == "--batch") {
+    opts->batch = parse_u64_option(option);
+  } else if (option.argument == "--per-producer") {
+    opts->per_producer = parse_u64_option(option);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+auto apply_count32_option(options *opts, const option_pair &option) -> bool {
+  if (option.argument == "--producers") {
+    opts->producers = parse_u32_option(option);
+  } else if (option.argument == "--consumers") {
+    opts->consumers = parse_u32_option(option);
+  } else if (option.argument == "--reps") {
+    opts->reps = parse_u32_option(option);
+  } else if (option.argument == "--warmup") {
+    opts->warmup = parse_u32_option(option);
+  } else if (option.argument == "--index") {
+    opts->index = parse_u32_option(option);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+auto apply_string_option(options *opts, const option_pair &option) -> bool {
+  if (option.argument == "--socket") {
+    opts->socket_path = option.value;
+  } else if (option.argument == "--list") {
+    opts->list = option.value;
+  } else if (option.argument == "--verify") {
+    opts->verify = option.value;
+  } else if (option.argument == "--work-dir") {
+    opts->work_dir = option.value;
+  } else if (option.argument == "--json") {
+    opts->json = option.value;
+  } else if (option.argument == "--label") {
+    opts->label = option.value;
+  } else if (option.argument == "--bitmap") {
+    opts->bitmap = option.value;
+  } else if (option.argument == "--server-version") {
+    opts->server_version = option.value;
+  } else {
+    return false;
+  }
+  return true;
+}
+
 auto parse(int argc, char **argv, parse_outputs outputs) -> options {
   options opts;
   *outputs.orchestrator = true;
@@ -1905,78 +2161,22 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
     } else if (i + 1 < argc) {
       value = argv[++i];
     }
-    const auto number = [&]() {
-      u64 parsed = 0;
-      if (!parse_u64(value.c_str(), &parsed)) {
-        die("bad number for %s", argument.c_str());
-      }
-      return parsed;
-    };
-    /* Options that feed 32-bit counters must round-trip through uint32_t;
-     * reject an oversized value before narrowing it. */
-    const auto number32 = [&]() {
-      const u64 parsed = number();
-      if (parsed > std::numeric_limits<std::uint32_t>::max()) {
-        die("%s exceeds the 32-bit option range", argument.c_str());
-      }
-      return parsed;
-    };
-    if (argument == "--worker") {
-      opts.worker = value;
-      *outputs.orchestrator = false;
-    } else if (argument == "--role") {
-      opts.worker = value;
-    } else if (argument == "--socket") {
-      opts.socket_path = value;
-    } else if (argument == "--list") {
-      opts.list = value;
-    } else if (argument == "--payload") {
-      opts.payload = number();
-    } else if (argument == "--count" || argument == "--messages") {
-      opts.count = number();
-    } else if (argument == "--quota") {
-      /* 64-bit: an orchestrator-computed share of a large run must fit even
-       * when producers * count exceeds uint32_t.  Zero is a valid idle
-       * consumer. */
-      opts.quota = number();
-    } else if (argument == "--window") {
-      opts.window = number();
-    } else if (argument == "--batch") {
-      opts.batch = number();
-    } else if (argument == "--producers") {
-      opts.producers = static_cast<std::uint32_t>(number32());
-    } else if (argument == "--consumers") {
-      opts.consumers = static_cast<std::uint32_t>(number32());
-    } else if (argument == "--reps") {
-      opts.reps = static_cast<std::uint32_t>(number32());
-    } else if (argument == "--warmup") {
-      opts.warmup = static_cast<std::uint32_t>(number32());
-    } else if (argument == "--verify") {
-      opts.verify = value;
-    } else if (argument == "--index") {
-      opts.index = static_cast<std::uint32_t>(number32());
-    } else if (argument == "--work-dir") {
-      opts.work_dir = value;
-    } else if (argument == "--json") {
-      opts.json = value;
-    } else if (argument == "--label") {
-      opts.label = value;
-    } else if (argument == "--bitmap") {
-      opts.bitmap = value;
-    } else if (argument == "--per-producer") {
-      opts.per_producer = number();
-    } else if (argument == "--server-version") {
-      opts.server_version = value;
-    } else if (argument == "--help" || argument == "-h") {
+    const option_pair option{argument, value};
+    if (apply_worker_option(&opts, outputs, option) ||
+        apply_count64_option(&opts, option) ||
+        apply_count32_option(&opts, option) ||
+        apply_string_option(&opts, option)) {
+      continue;
+    }
+    if (option.argument == "--help" || option.argument == "-h") {
       std::printf("usage: resp_bench --socket PATH [--producers N] "
                   "[--consumers N] [--payload N] [--count N] [--reps N] "
                   "[--warmup N] [--window N] [--batch N] [--json FILE]\n");
       /* Help is terminal: `main` returns before starting a benchmark. */
       *outputs.help = true;
       return opts;
-    } else {
-      die("unknown argument %s", argument.c_str());
     }
+    die("unknown argument %s", option.argument.c_str());
   }
   /* `--count 0` selects the default payload-sized count when orchestrating,
    * and `--quota 0` is a valid idle consumer when there are more consumers
@@ -2013,22 +2213,23 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
   return opts;
 }
 
-auto run_orchestrator(const options &input) -> int {
-  options opts = input;
-  if (opts.socket_path.empty()) {
+void apply_orchestrator_defaults(options *opts) {
+  if (opts->socket_path.empty()) {
     die("--socket is required");
   }
-  if (opts.count == 0) {
-    opts.count = opts.payload >= (1U << 20U) ? 16384 : 2000000;
+  if (opts->count == 0) {
+    opts->count = opts->payload >= (1U << 20U) ? 16384 : 2000000;
   }
-  opts.per_producer = opts.count;
-  if (opts.work_dir.empty()) {
-    opts.work_dir = "bench-redis-work";
+  opts->per_producer = opts->count;
+  if (opts->work_dir.empty()) {
+    opts->work_dir = "bench-redis-work";
   }
-  if (!ensure_dir(opts.work_dir)) {
-    die("cannot create %s", opts.work_dir.c_str());
+  if (!ensure_dir(opts->work_dir)) {
+    die("cannot create %s", opts->work_dir.c_str());
   }
-  const std::string self = self_path();
+}
+
+void print_resp_header(const options &opts) {
   std::printf("resp_bench: redis P=%u C=%u payload=%llu count/producer=%llu "
               "window=%llu "
               "batch=%llu verify=%s server=%s\n",
@@ -2038,33 +2239,46 @@ auto run_orchestrator(const options &input) -> int {
               static_cast<unsigned long long>(opts.window),
               static_cast<unsigned long long>(opts.batch), opts.verify.c_str(),
               opts.server_version.c_str());
+}
 
-  std::vector<run_result> runs;
-  std::vector<double> rates;
-  std::size_t failures = 0;
+void print_resp_run(const options &opts, const run_result &result,
+                    std::uint32_t rep, bool warmup) {
+  const double rate =
+      result.seconds > 0.0
+          ? static_cast<double>(result.messages) / result.seconds
+          : 0.0;
+  std::printf("run %u%s: %s %.6f s  %.2f M msg/s  %.3f GiB/s  %s\n", rep,
+              warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
+              result.seconds, rate / 1e6,
+              rate * static_cast<double>(opts.payload) / 1073741824.0,
+              result.error.c_str());
+  (void)std::fflush(stdout);
+}
+
+void run_resp_reps(const std::string &self, const options &opts,
+                   std::vector<run_result> *runs, std::vector<double> *rates,
+                   std::size_t *failures) {
   for (std::uint32_t rep = 0; rep < opts.warmup + opts.reps; ++rep) {
     const bool warmup = rep < opts.warmup;
     const std::uint32_t measured_rep = warmup ? 0 : rep - opts.warmup;
     const run_result result = run_once(self, opts, measured_rep, warmup);
-    runs.push_back(result);
-    const double rate =
-        result.seconds > 0.0
-            ? static_cast<double>(result.messages) / result.seconds
-            : 0.0;
-    std::printf("run %u%s: %s %.6f s  %.2f M msg/s  %.3f GiB/s  %s\n", rep,
-                warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-                result.seconds, rate / 1e6,
-                rate * static_cast<double>(opts.payload) / 1073741824.0,
-                result.error.c_str());
-    (void)std::fflush(stdout);
+    runs->push_back(result);
+    print_resp_run(opts, result, rep, warmup);
     if (!warmup) {
       if (result.ok) {
-        rates.push_back(rate);
+        rates->push_back(result.seconds > 0.0
+                             ? static_cast<double>(result.messages) /
+                                   result.seconds
+                             : 0.0);
       } else {
-        ++failures;
+        ++*failures;
       }
     }
   }
+}
+
+void print_resp_summary(const options &opts, const std::vector<double> &rates,
+                        std::size_t failures) {
   const double med = median(rates);
   std::printf(
       "summary redis %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, "
@@ -2075,74 +2289,92 @@ auto run_orchestrator(const options &input) -> int {
       rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()) / 1e6,
       med * static_cast<double>(opts.payload) / 1073741824.0, failures,
       opts.reps);
+}
 
-  bool json_ok = true;
-  if (!opts.json.empty()) {
-    FILE *file = std::fopen(opts.json.c_str(), "wb");
-    if (file == nullptr) {
-      (void)std::fprintf(stderr, "resp_bench: cannot write %s: %s\n",
-                         opts.json.c_str(),
-                         mpmc_bench::error_text(errno).c_str());
-      json_ok = false;
-    } else {
-      artifact_writer writer(file);
-      writer.write("{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
-      writer.write("  \"implementation\": \"redis\",\n");
-      writer.write("  \"server_version\": \"%s\",\n",
-                   mpmc_bench::json_escape(opts.server_version).c_str());
-      writer.write("  \"mode\": \"throughput\",\n");
-      writer.write("  \"producers\": %u, \"consumers\": %u,\n", opts.producers,
-                   opts.consumers);
-      writer.write("  \"payload_bytes\": %llu,\n",
-                   static_cast<unsigned long long>(opts.payload));
-      writer.write("  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
-      writer.write("  \"window\": %llu,\n",
-                   static_cast<unsigned long long>(opts.window));
-      writer.write("  \"batch\": %llu,\n",
-                   static_cast<unsigned long long>(opts.batch));
-      writer.write("  \"verify\": \"%s\",\n", opts.verify.c_str());
-      writer.write(
-          "  \"host\": \"%s\",\n",
-          mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
-      writer.write("  \"runs\": [\n");
-      for (std::size_t i = 0; i < runs.size(); ++i) {
-        const run_result &run = runs[i];
-        const double rate =
-            run.seconds > 0.0 ? static_cast<double>(run.messages) / run.seconds
-                              : 0.0;
-        writer.write("    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
-                     "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
-                     "\"%s\"}%s\n",
-                     i, run.warmup ? "true" : "false",
-                     run.ok ? "true" : "false", run.seconds, rate,
-                     mpmc_bench::json_escape(run.error).c_str(),
-                     i + 1 == runs.size() ? "" : ",");
-      }
-      writer.write("  ],\n");
-      writer.write(
-          "  \"summary\": {\"msg_per_s_median\": %.9g, "
-          "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
-          "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
-          med,
-          rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()),
-          rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()),
-          rates.size(), [&runs]() {
-            std::size_t failed = 0;
-            for (const run_result &run : runs) {
-              if (!run.warmup && !run.ok) {
-                ++failed;
-              }
-            }
-            return failed;
-          }());
-      writer.write("}\n");
-      if (!writer.finish()) {
-        (void)std::fprintf(stderr, "resp_bench: failed to write %s\n",
-                           opts.json.c_str());
-        json_ok = false;
-      }
+auto failed_run_count(const std::vector<run_result> &runs) -> std::size_t {
+  std::size_t failed = 0;
+  for (const run_result &run : runs) {
+    if (!run.warmup && !run.ok) {
+      ++failed;
     }
   }
+  return failed;
+}
+
+auto write_resp_json(const options &opts, const std::vector<run_result> &runs,
+                     const std::vector<double> &rates, double med) -> bool {
+  if (opts.json.empty()) {
+    return true;
+  }
+  FILE *file = std::fopen(opts.json.c_str(), "wb");
+  if (file == nullptr) {
+    (void)std::fprintf(stderr, "resp_bench: cannot write %s: %s\n",
+                       opts.json.c_str(),
+                       mpmc_bench::error_text(errno).c_str());
+    return false;
+  }
+  artifact_writer writer(file);
+  writer.write("{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+  writer.write("  \"implementation\": \"redis\",\n");
+  writer.write("  \"server_version\": \"%s\",\n",
+               mpmc_bench::json_escape(opts.server_version).c_str());
+  writer.write("  \"mode\": \"throughput\",\n");
+  writer.write("  \"producers\": %u, \"consumers\": %u,\n", opts.producers,
+               opts.consumers);
+  writer.write("  \"payload_bytes\": %llu,\n",
+               static_cast<unsigned long long>(opts.payload));
+  writer.write("  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
+  writer.write("  \"window\": %llu,\n",
+               static_cast<unsigned long long>(opts.window));
+  writer.write("  \"batch\": %llu,\n",
+               static_cast<unsigned long long>(opts.batch));
+  writer.write("  \"verify\": \"%s\",\n", opts.verify.c_str());
+  writer.write("  \"host\": \"%s\",\n",
+               mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
+  writer.write("  \"runs\": [\n");
+  for (std::size_t i = 0; i < runs.size(); ++i) {
+    const run_result &run = runs[i];
+    const double rate = run.seconds > 0.0
+                            ? static_cast<double>(run.messages) / run.seconds
+                            : 0.0;
+    writer.write("    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
+                 "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
+                 "\"%s\"}%s\n",
+                 i, run.warmup ? "true" : "false", run.ok ? "true" : "false",
+                 run.seconds, rate, mpmc_bench::json_escape(run.error).c_str(),
+                 i + 1 == runs.size() ? "" : ",");
+  }
+  writer.write("  ],\n");
+  writer.write(
+      "  \"summary\": {\"msg_per_s_median\": %.9g, "
+      "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
+      "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+      med, rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()),
+      rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()),
+      rates.size(), failed_run_count(runs));
+  writer.write("}\n");
+  if (!writer.finish()) {
+    (void)std::fprintf(stderr, "resp_bench: failed to write %s\n",
+                       opts.json.c_str());
+    return false;
+  }
+  return true;
+}
+
+auto run_orchestrator(const options &input) -> int {
+  options opts = input;
+  apply_orchestrator_defaults(&opts);
+  const std::string self = self_path();
+  print_resp_header(opts);
+
+  std::vector<run_result> runs;
+  std::vector<double> rates;
+  std::size_t failures = 0;
+  run_resp_reps(self, opts, &runs, &rates, &failures);
+  const double med = median(rates);
+  print_resp_summary(opts, rates, failures);
+
+  const bool json_ok = write_resp_json(opts, runs, rates, med);
   return failures == 0 && json_ok ? 0 : 1;
 }
 
