@@ -765,7 +765,12 @@ The release gate requires exactly one completed successful push run for each of
 the four workflows on `main` for the tagged commit, records the CodeQL run id
 and attempt, downloads the provenance artifacts carrying that attempt, and then
 runs the same checker with `--run-id` and `--run-attempt`. It never selects an
-older successful run or a newer same-commit upload.
+older successful run or a newer same-commit upload. Re-dispatching an older tag
+is still not a snapshot release: the original runs and provenance artifacts
+must remain retained, and the open-alert query is against the current
+`refs/heads/main`, so a later alert on `main` or artifact expiry can block a tag
+whose own analysis was clean. Release a new patch from current `main` instead
+of moving the tag.
 
 ## Pinning and compatibility lanes
 

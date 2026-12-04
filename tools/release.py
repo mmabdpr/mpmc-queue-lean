@@ -366,7 +366,12 @@ def _extract_git(commit: str, path: str, destination: Path) -> None:
         try:
             archive.extractall(destination, filter="data")
         except TypeError:
-            archive.extractall(destination)  # noqa: S202 - own git archive
+            # Python 3.11 lacks extraction filters.  S202 is a false positive:
+            # the tar stream is produced by `git archive` from this repository's
+            # own reviewed commit, so member names are Git-controlled, relative,
+            # and cannot contain `..` or an absolute prefix; no external input
+            # reaches this fallback.
+            archive.extractall(destination)  # noqa: S202 - own git-controlled tar
 
 
 def _headers_archive(commit: str, output: Path, prefix: str) -> None:

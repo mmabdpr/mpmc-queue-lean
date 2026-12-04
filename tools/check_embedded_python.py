@@ -67,6 +67,7 @@ WORKFLOW_SUFFIXES = (".yml", ".yaml")
 DIGEST_LENGTH = 16
 RUFF_VIOLATIONS = 1
 MIN_QUOTED_LENGTH = 2
+SELFTEST_SNIPPET_FORMS = 5
 HEREDOC = re.compile(
     r"(?<!<)<<(?P<strip>-?)(?![<])[ \t]*"
     r"(?P<quote>['\"]?)(?P<word>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
@@ -760,8 +761,11 @@ def _selftest_shell() -> list[str]:
         "python3 -c 'import sys; print(\"arg\")' 2>/dev/null\n"
     )
     snippets = extract_snippets(good_shell, "selftest-good.sh", "shell")
-    if len(snippets) != 5:  # noqa: PLR2004 - five documented fixture forms
-        failures.append(f"good fixture produced {len(snippets)} snippets, expected 5")
+    if len(snippets) != SELFTEST_SNIPPET_FORMS:
+        failures.append(
+            f"good fixture produced {len(snippets)} snippets, expected "
+            f"{SELFTEST_SNIPPET_FORMS}"
+        )
     for snippet in snippets:
         message = syntax_error(snippet)
         if message is not None:

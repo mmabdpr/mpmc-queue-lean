@@ -102,6 +102,18 @@ Bazel build of the bindings, C/C++ examples, consumers, and bench targets),
 then a separate build of the negative fixture's positive-control branch),
 `python` (no build), `actions` (no build), and `rust` (no build).
 
+### Re-dispatching an older tag
+
+The gate is bound to the tagged commit's exact successful push runs and their
+provenance artifacts; it never substitutes the newest analysis for another
+commit. Re-dispatching an older tag after `main` has advanced is therefore not
+a snapshot release. The four original push runs and the CodeQL provenance
+artifacts must still be retained, and the final open-alert query is against the
+current `refs/heads/main`. A later `main` analysis that introduces an open
+alert, or artifact expiry, blocks the older tag even though its own analysis
+was clean. If the old tag cannot pass, tag a new patch release from current
+`main`; never move or reuse the tag.
+
 ## Assets
 
 - `mpmc-lean-X.Y.Z.tar.gz`: complete tagged source tree.

@@ -372,7 +372,11 @@ def check_toml(path: Path) -> None:
 
 def check_xml(path: Path) -> None:
     """Parse one tracked MSBuild XML/XML project file and check its root."""
-    root = ET.parse(path).getroot()  # noqa: S314 - tracked project files
+    # S314 is a false positive here: the input is this repository's tracked
+    # build configuration, never untrusted XML, and ElementTree does not expand
+    # external entities (an external entity reference is an undefined-entity
+    # parse error), so there is no XXE path.
+    root = ET.parse(path).getroot()  # noqa: S314 - repository-tracked build XML
     validate_xml_root(root, path.name, path.suffix.lower())
 
 
@@ -508,7 +512,9 @@ def _selftest_xml_roots() -> list[str]:
     for text, label, suffix in valid:
         try:
             validate_xml_root(
-                ET.fromstring(text),  # noqa: S314 - fixed self-test fixture
+                # S314 is a false positive: these are fixed, in-process
+                # self-test literals that never contain entity declarations.
+                ET.fromstring(text),  # noqa: S314 - fixed self-test literal
                 label,
                 suffix,
             )
@@ -522,7 +528,9 @@ def _selftest_xml_roots() -> list[str]:
     for label, text, suffix in invalid:
         try:
             validate_xml_root(
-                ET.fromstring(text),  # noqa: S314 - fixed self-test fixture
+                # S314 is a false positive: fixed, in-process self-test
+                # literals without entity declarations.
+                ET.fromstring(text),  # noqa: S314 - fixed self-test literal
                 label,
                 suffix,
             )

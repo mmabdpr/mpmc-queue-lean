@@ -538,7 +538,10 @@ def bootstrap_ci(values: list[float]) -> tuple[float, float] | None:
     """Return the fixed-seed 95% bootstrap interval of the median, or None."""
     if len(values) < MIN_BOOTSTRAP_SAMPLES:
         return None
-    rng = random.Random(BOOTSTRAP_SEED)  # noqa: S311 - resampling, not crypto
+    # S311 is a false positive: this fixed-seed generator drives deterministic
+    # statistical resampling for a benchmark report; it never produces tokens,
+    # passwords, keys, or any other security-sensitive value.
+    rng = random.Random(BOOTSTRAP_SEED)  # noqa: S311 - deterministic statistics
     medians = []
     count = len(values)
     for _ in range(BOOTSTRAP_ROUNDS):

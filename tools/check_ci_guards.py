@@ -58,6 +58,15 @@ GENERATED_TRACE_GLOB = "bindings/c/tests/kernel_trace*.txt"
 GENERATED_PATHS = (*GENERATED_FILES, GENERATED_TRACE_GLOB)
 ATOMICS_SCRIPT = ROOT / "tools/check_shm_atomics.sh"
 ATOMICS_SKIP = 77
+# `check_shm_atomics.sh` reports a probe or search failure separately from a
+# missing or invalid instruction sequence.  Classifying the two here keeps an
+# infrastructure failure from reading as evidence about the atomic backend.
+ATOMICS_PROBE_FAILURE = re.compile(
+    r"(?:search failed with exit|compiler macro probe failed|"
+    r"compiler macro probe produced no output|nm failed to inspect|"
+    r"otool failed to disassemble|llvm-objdump failed to disassemble|"
+    r"objdump failed to disassemble)"
+)
 KERNEL_INC = "bindings/c/include/mpmc/detail/kernel.inc"
 KERNEL_SOURCE = "bindings/c/src/mpmc_shm.c"
 KERNEL_INCLUDE = "bindings/c/include"
@@ -169,7 +178,19 @@ def atomics_failures(returncode: int, stderr: str) -> list[str]:
                 f"required runner: {detail}"
             )
         ]
-    return [f"atomic backend audit failed with exit {returncode}: {detail}"]
+    if ATOMICS_PROBE_FAILURE.search(stderr):
+        return [
+            (
+                f"atomic backend audit probe/search failed with exit "
+                f"{returncode}: {detail}"
+            )
+        ]
+    return [
+        (
+            f"atomic backend audit found a missing or invalid sequence with "
+            f"exit {returncode}: {detail}"
+        )
+    ]
 
 
 def strip_kernel_suppressions(text: str) -> str:
@@ -416,40 +437,67 @@ def _selftest_failures() -> list[str]:
     if generated_failures(clean):
         failures.append("clean generated-file fixture reported a failure")
     cases = {
-        "git ls-files failure": [
-            CommandResult(1, "", "boom"),
-            CommandResult(0, "", ""),
-        ],
-        "empty tracked list": [
-            CommandResult(0, "", ""),
-            CommandResult(0, "", ""),
-        ],
-        "missing generated trace": [
-            _tracked_list(GENERATED_FILES[:-1]),
-            CommandResult(0, "", ""),
-        ],
-        "unexpected generated file": [
-            _tracked_list(
-                [*GENERATED_FILES, "bindings/c/tests/kernel_trace_extra.txt"]
-            ),
-            CommandResult(0, "", ""),
-        ],
-        "git status failure": [
-            _tracked_list(GENERATED_FILES),
-            CommandResult(1, "", "status boom"),
-        ],
-        "dirty generated file": [
-            _tracked_list(GENERATED_FILES),
-            CommandResult(0, " M kernel.inc\n", ""),
-        ],
+        "git ls-files failure": (
+            [
+                CommandResult(1, "", "boom"),
+                CommandResult(0, "", ""),
+            ],
+            "git ls-files failed",
+        ),
+        "empty tracked list": (
+            [
+                CommandResult(0, "", ""),
+                CommandResult(0, "", ""),
+            ],
+            "generated file set is missing",
+        ),
+        "missing generated trace": (
+            [
+                _tracked_list(GENERATED_FILES[:-1]),
+                CommandResult(0, "", ""),
+            ],
+            "generated file set is missing",
+        ),
+        "unexpected generated file": (
+            [
+                _tracked_list(
+                    [*GENERATED_FILES, "bindings/c/tests/kernel_trace_extra.txt"]
+                ),
+                CommandResult(0, "", ""),
+            ],
+            "unexpected entries",
+        ),
+        "git status failure": (
+            [
+                _tracked_list(GENERATED_FILES),
+                CommandResult(1, "", "status boom"),
+            ],
+            "git status failed",
+        ),
+        "dirty generated file": (
+            [
+                _tracked_list(GENERATED_FILES),
+                CommandResult(0, " M kernel.inc\n", ""),
+            ],
+            "not clean",
+        ),
     }
-    for label, results in cases.items():
-        if not generated_failures(_fake_git(results)):
+    for label, (results, needle) in cases.items():
+        gaps = generated_failures(_fake_git(results))
+        if not gaps:
             failures.append(f"{label} was accepted")
+        elif not any(needle in gap for gap in gaps):
+            failures.append(f"{label} was not distinguished: {gaps}")
     if atomics_failures(0, ""):
         failures.append("successful atomic audit was rejected")
-    if not atomics_failures(1, "audit failed"):
-        failures.append("failed atomic audit was accepted")
+    sequence_gaps = atomics_failures(1, "audit: x86-64 cmpxchg16b sequence is missing")
+    if not sequence_gaps or "missing or invalid sequence" not in sequence_gaps[0]:
+        failures.append(f"failed atomic audit was not classified: {sequence_gaps}")
+    probe_gaps = atomics_failures(
+        1, "audit: x86-64 cmpxchg16b search failed with exit 2"
+    )
+    if not probe_gaps or "probe/search failed" not in probe_gaps[0]:
+        failures.append(f"atomic probe failure was not distinguished: {probe_gaps}")
     if not atomics_failures(ATOMICS_SKIP, "no disassembler"):
         failures.append("required-runner atomic skip was accepted")
     _selftest_kernel(failures)
@@ -465,8 +513,9 @@ def selftest() -> int:
         return 1
     print(
         "ci-guards selftest: ok (exact generated set, separate Git status, "
-        "dirty/missing/extra fixtures, atomic failure and required-runner skip, "
-        "kernel suppression stripping, exact generated diagnostics)"
+        "dirty/missing/extra fixtures, atomic sequence and probe/search "
+        "failures distinguished, required-runner skip, kernel suppression "
+        "stripping, exact generated diagnostics)"
     )
     return 0
 

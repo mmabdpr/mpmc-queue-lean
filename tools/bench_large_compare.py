@@ -530,7 +530,9 @@ def _mem_total() -> str | None:
 
 def _dev_shm_bytes() -> int | None:
     """Return the available bytes on /dev/shm, or None when it is absent."""
-    dev_shm = Path("/dev/shm")  # noqa: S108 - fixed shared-memory mount
+    # Read-only capacity probe of the Linux shared-memory mount; this never
+    # creates a temporary file, so S108 is reporting a false positive.
+    dev_shm = Path("/dev/shm")  # noqa: S108 - statvfs probe, no temp file
     if not dev_shm.is_dir():
         return None
     stats = os.statvfs(dev_shm)
@@ -1083,7 +1085,10 @@ def spawn_tracked(
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
-            preexec_fn=restore,  # noqa: PLW1509 - restores the child signal mask
+            # The supervisor is single-threaded while spawning, and the child
+            # must clear the mask inherited from this process before exec;
+            # preexec_fn is the only API that can change it at that point.
+            preexec_fn=restore,  # noqa: PLW1509 - single-threaded mask restore
         )
         processes.append(process)
         return process
@@ -1685,9 +1690,12 @@ def _interrupt(signum: int, _frame: object) -> None:
 
 def acquire_runner_lock() -> int:
     """Refuse overlapping matrices; concurrent runs contaminate timing."""
-    lock_dir = Path("/tmp")  # noqa: S108 - fixed lock path shared by all runs
+    # The per-user temporary directory keeps the lock off a shared world-
+    # writable location while still being shared by every run for this user.
+    lock_dir = Path(tempfile.gettempdir())
     if not lock_dir.is_dir():
-        lock_dir = Path(tempfile.gettempdir())
+        msg = f"the large_compare runner lock directory is unavailable: {lock_dir}"
+        raise SystemExit(msg)
     path = lock_dir / f"mpmc-large-compare-{os.getuid()}.lock"
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:

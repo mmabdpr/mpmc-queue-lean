@@ -134,7 +134,7 @@ pub fn atomic_backend() -> AtomicBackend {
 /// [`Config::trust_peers`].  A configuration without that declaration is
 /// rejected by [`Channel::connect`] with
 /// [`ConnectError::TrustNotDeclared`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Config {
     slots: u64,
     slot_size: u64,
@@ -547,7 +547,6 @@ impl Channel {
     ///
     /// [`ConnectError::InvalidName`], [`ConnectError::TrustNotDeclared`], and
     /// the other variants of [`ConnectError`].
-    #[allow(clippy::needless_pass_by_value)] // Public builder-style API takes the config by value.
     pub fn connect(name: &str, config: Config) -> Result<Self, ConnectError> {
         connect_impl(name, &config)
     }
@@ -1203,6 +1202,40 @@ impl From<RunOutcome<()>> for DispositionOutcome {
     }
 }
 
+/// Empty-poll spin and capped exponential backoff state for one terminal.
+struct Backoff {
+    initial: Duration,
+    maximum: Duration,
+    current: Duration,
+    spins: u32,
+}
+
+impl Backoff {
+    fn new() -> Self {
+        let initial = Duration::from_micros(50);
+        Self {
+            initial,
+            maximum: Duration::from_micros(200),
+            current: initial,
+            spins: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.current = self.initial;
+        self.spins = 0;
+    }
+
+    fn advance(&mut self) {
+        if self.current < self.maximum {
+            self.current *= 2;
+            if self.current > self.maximum {
+                self.current = self.maximum;
+            }
+        }
+    }
+}
+
 /// Counters captured when a disposition terminal fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrainSnapshot {
@@ -1292,6 +1325,13 @@ enum Decision<E> {
     Continue,
     Stop(E),
     Requeue,
+}
+
+/// The effect of one received message on the drain loop.
+enum DispatchOutcome<E> {
+    Continue,
+    Done,
+    Failed(DrainError<E>),
 }
 
 impl<'a, F> Consume<'a, F>
@@ -1528,7 +1568,165 @@ where
         .map(Into::into)
     }
 
-    #[allow(clippy::too_many_lines)] // One event loop keeps drain precedence visible.
+    /// Return the terminal status that preempts the next receive, if any.
+    fn terminal_status<E>(
+        &self,
+        outcome: &RunOutcome<E>,
+        unlimited: bool,
+        budget: u64,
+    ) -> Option<(DrainStatus, bool)> {
+        if let Some(limit) = self.take {
+            if outcome.matches >= limit {
+                return Some((DrainStatus::Completed, true));
+            }
+        }
+        if self.stop_requested() {
+            return Some((DrainStatus::Stopped, false));
+        }
+        if self.deadline_reached() {
+            return Some((DrainStatus::TimedOut, false));
+        }
+        if !unlimited && outcome.attempts >= budget {
+            return Some((DrainStatus::AttemptBudget, false));
+        }
+        None
+    }
+
+    /// Wait for work, returning a terminal status when the loop must stop.
+    fn wait_for_work<E>(
+        &self,
+        outcome: &RunOutcome<E>,
+        blocking: bool,
+        unlimited: bool,
+        budget: u64,
+        backoff: &mut Backoff,
+    ) -> Option<DrainStatus> {
+        if !blocking {
+            // A non-blocking empty observation is returned even if the
+            // deadline passes during the native receive; the deadline is only
+            // checked at attempt boundaries.
+            return Some(DrainStatus::Empty);
+        }
+        // Recheck before yielding or sleeping so a concurrent stop or an
+        // expired deadline does not cost a full backoff.
+        if self.stop_requested() {
+            return Some(DrainStatus::Stopped);
+        }
+        if self.deadline_reached() {
+            return Some(DrainStatus::TimedOut);
+        }
+        if !unlimited && outcome.attempts >= budget {
+            return Some(DrainStatus::AttemptBudget);
+        }
+        if backoff.spins < 64 {
+            backoff.spins += 1;
+            std::thread::yield_now();
+            return None;
+        }
+        let sleep = match self.remaining_deadline() {
+            Some(remaining) => {
+                if remaining.is_zero() {
+                    return Some(DrainStatus::TimedOut);
+                }
+                backoff.current.min(remaining)
+            }
+            None => backoff.current,
+        };
+        std::thread::sleep(sleep);
+        backoff.advance();
+        None
+    }
+
+    /// Record a successful action stop and its release result.
+    fn finish_stop<E>(
+        &self,
+        outcome: &mut RunOutcome<E>,
+        message: Message<'_>,
+        stop: E,
+    ) -> Result<(), DrainError<E>> {
+        match message.release() {
+            Ok(()) => {
+                outcome.releases += 1;
+                outcome.status = DrainStatus::Stopped;
+                outcome.stop = Some(stop);
+                outcome.take_satisfied = self.take.is_some_and(|limit| outcome.matches >= limit);
+                Ok(())
+            }
+            Err(release) => Err(DrainError::StopRelease { stop, release }),
+        }
+    }
+
+    /// Record a requeue result and its snapshot.
+    fn finish_requeue<E>(
+        &self,
+        outcome: &mut RunOutcome<E>,
+        message: Message<'_>,
+    ) -> Result<(), DrainError<E>> {
+        match message.requeue() {
+            Ok(()) => {
+                outcome.requeues += 1;
+                outcome.status = DrainStatus::Requeued;
+                outcome.take_satisfied = self.take.is_some_and(|limit| outcome.matches >= limit);
+                Ok(())
+            }
+            Err(error) => Err(DrainError::Requeue {
+                error,
+                snapshot: DrainSnapshot {
+                    attempts: outcome.attempts,
+                    receives: outcome.receives,
+                    matches: outcome.matches,
+                    releases: outcome.releases,
+                    requeues: outcome.requeues,
+                    take_satisfied: self.take.is_some_and(|limit| outcome.matches >= limit),
+                },
+            }),
+        }
+    }
+
+    /// Apply one received message and report whether the loop continues.
+    fn dispatch_message<A, E>(
+        &self,
+        action: &mut A,
+        outcome: &mut RunOutcome<E>,
+        message: Message<'_>,
+        backoff: &mut Backoff,
+    ) -> DispatchOutcome<E>
+    where
+        A: FnMut(&[u8]) -> Decision<E>,
+    {
+        outcome.receives += 1;
+        if !self.filter.accept(&message) {
+            return match message.release() {
+                Ok(()) => {
+                    outcome.releases += 1;
+                    backoff.reset();
+                    DispatchOutcome::Continue
+                }
+                Err(error) => DispatchOutcome::Failed(DrainError::Release(error)),
+            };
+        }
+
+        outcome.matches += 1;
+        match action(&message) {
+            Decision::Continue => match message.release() {
+                Ok(()) => {
+                    outcome.releases += 1;
+                    backoff.reset();
+                    DispatchOutcome::Continue
+                }
+                Err(error) => DispatchOutcome::Failed(DrainError::Release(error)),
+            },
+            Decision::Stop(stop) => match self.finish_stop(outcome, message, stop) {
+                Ok(()) => DispatchOutcome::Done,
+                Err(error) => DispatchOutcome::Failed(error),
+            },
+            Decision::Requeue => match self.finish_requeue(outcome, message) {
+                Ok(()) => DispatchOutcome::Done,
+                Err(error) => DispatchOutcome::Failed(error),
+            },
+        }
+    }
+
     fn run<A, E>(&self, mut action: A, blocking: bool) -> Result<RunOutcome<E>, DrainError<E>>
     where
         A: FnMut(&[u8]) -> Decision<E>,
@@ -1553,31 +1751,14 @@ where
         let budget = self
             .attempt_budget
             .unwrap_or_else(|| self.channel.capacity().saturating_add(1));
-        let initial_backoff = Duration::from_micros(50);
-        let max_backoff = Duration::from_micros(200);
-        let mut backoff = initial_backoff;
-        let mut spins = 0u32;
+        let mut backoff = Backoff::new();
 
         loop {
             // Precedence is fixed: take, stop flag, deadline, attempt budget.
             // None of these preempts an in-flight action or disposition.
-            if let Some(limit) = self.take {
-                if outcome.matches >= limit {
-                    outcome.status = DrainStatus::Completed;
-                    outcome.take_satisfied = true;
-                    return Ok(outcome);
-                }
-            }
-            if self.stop_requested() {
-                outcome.status = DrainStatus::Stopped;
-                return Ok(outcome);
-            }
-            if self.deadline_reached() {
-                outcome.status = DrainStatus::TimedOut;
-                return Ok(outcome);
-            }
-            if !unlimited && outcome.attempts >= budget {
-                outcome.status = DrainStatus::AttemptBudget;
+            if let Some((status, satisfied)) = self.terminal_status(&outcome, unlimited, budget) {
+                outcome.status = status;
+                outcome.take_satisfied |= satisfied;
                 return Ok(outcome);
             }
 
@@ -1585,47 +1766,11 @@ where
             match self.channel.try_recv() {
                 Ok(None) => {
                     outcome.status = DrainStatus::Empty;
-                    if !blocking {
-                        // A non-blocking empty observation is returned even if
-                        // the deadline passes during the native receive; the
-                        // deadline is only checked at attempt boundaries.
+                    if let Some(status) =
+                        self.wait_for_work(&outcome, blocking, unlimited, budget, &mut backoff)
+                    {
+                        outcome.status = status;
                         return Ok(outcome);
-                    }
-                    // Recheck before yielding or sleeping so a concurrent stop
-                    // or an expired deadline does not cost a full backoff.
-                    if self.stop_requested() {
-                        outcome.status = DrainStatus::Stopped;
-                        return Ok(outcome);
-                    }
-                    if self.deadline_reached() {
-                        outcome.status = DrainStatus::TimedOut;
-                        return Ok(outcome);
-                    }
-                    if !unlimited && outcome.attempts >= budget {
-                        outcome.status = DrainStatus::AttemptBudget;
-                        return Ok(outcome);
-                    }
-                    if spins < 64 {
-                        spins += 1;
-                        std::thread::yield_now();
-                    } else {
-                        let sleep = match self.remaining_deadline() {
-                            Some(remaining) => {
-                                if remaining.is_zero() {
-                                    outcome.status = DrainStatus::TimedOut;
-                                    return Ok(outcome);
-                                }
-                                backoff.min(remaining)
-                            }
-                            None => backoff,
-                        };
-                        std::thread::sleep(sleep);
-                        if backoff < max_backoff {
-                            backoff *= 2;
-                            if backoff > max_backoff {
-                                backoff = max_backoff;
-                            }
-                        }
                     }
                 }
                 Err(TryRecvError::Removed) => {
@@ -1634,61 +1779,10 @@ where
                 }
                 Err(error) => return Err(DrainError::Receive(error)),
                 Ok(Some(message)) => {
-                    outcome.receives += 1;
-                    if !self.filter.accept(&message) {
-                        message.release().map_err(DrainError::Release)?;
-                        outcome.releases += 1;
-                        spins = 0;
-                        backoff = initial_backoff;
-                        continue;
-                    }
-
-                    outcome.matches += 1;
-                    let decision = action(&message);
-                    match decision {
-                        Decision::Continue => {
-                            message.release().map_err(DrainError::Release)?;
-                            outcome.releases += 1;
-                            spins = 0;
-                            backoff = initial_backoff;
-                        }
-                        Decision::Stop(stop) => {
-                            return match message.release() {
-                                Ok(()) => {
-                                    outcome.releases += 1;
-                                    outcome.status = DrainStatus::Stopped;
-                                    outcome.stop = Some(stop);
-                                    outcome.take_satisfied =
-                                        self.take.is_some_and(|limit| outcome.matches >= limit);
-                                    Ok(outcome)
-                                }
-                                Err(release) => Err(DrainError::StopRelease { stop, release }),
-                            };
-                        }
-                        Decision::Requeue => {
-                            return match message.requeue() {
-                                Ok(()) => {
-                                    outcome.requeues += 1;
-                                    outcome.status = DrainStatus::Requeued;
-                                    outcome.take_satisfied =
-                                        self.take.is_some_and(|limit| outcome.matches >= limit);
-                                    Ok(outcome)
-                                }
-                                Err(error) => Err(DrainError::Requeue {
-                                    error,
-                                    snapshot: DrainSnapshot {
-                                        attempts: outcome.attempts,
-                                        receives: outcome.receives,
-                                        matches: outcome.matches,
-                                        releases: outcome.releases,
-                                        requeues: outcome.requeues,
-                                        take_satisfied: self
-                                            .take
-                                            .is_some_and(|limit| outcome.matches >= limit),
-                                    },
-                                }),
-                            };
-                        }
+                    match self.dispatch_message(&mut action, &mut outcome, message, &mut backoff) {
+                        DispatchOutcome::Continue => {}
+                        DispatchOutcome::Done => return Ok(outcome),
+                        DispatchOutcome::Failed(error) => return Err(error),
                     }
                 }
             }
