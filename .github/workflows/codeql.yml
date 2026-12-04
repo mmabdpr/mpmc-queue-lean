@@ -21,6 +21,10 @@ on:
 
 permissions: {}
 
+env:
+  BAZELISK_VERSION: '1.31.0'
+  CODEQL_CLI_VERSION: '2.27.4'
+
 concurrency:
   group: codeql-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -38,10 +42,11 @@ jobs:
       matrix:
         # The pinned action commit 33d7b85da1a04171e211befe2c739303b9a4c066 is
         # tag v4.39.3.  At that commit, src/defaults.json sets
-        # "bundleVersion": "codeql-bundle-v2.27.4", so the action SHA pins the
-        # effective bundle; the action downloads the release asset for that
-        # reviewed bundle version.  CodeQL 2.27.4 includes the Rust extractor
-        # (generally available since 2.23.3), which uses build-mode: none.
+        # "bundleVersion": "codeql-bundle-v2.27.4" and "cliVersion": "2.27.4".
+        # The action SHA pins the available bundle, but GitHub-Dotcom feature
+        # flags can still select another default, so init passes
+        # `tools: linked` to force the reviewed bundle.  The step after init
+        # asserts the actual CLI version reported by the action.
         include:
           - language: c-cpp
             build-mode: manual
@@ -71,15 +76,25 @@ jobs:
           require_version dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version)"
 
       - name: Initialize CodeQL
+        id: codeql-init
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          tools: linked
 
-      # The composite action installs the pinned Bazelisk binary and exposes
-      # both `bazelisk` and a `bazel` symlink on PATH.  The extraction build and
-      # the inventory query below invoke `bazelisk` explicitly so the effective
-      # executable is the reviewed pin, not a runner-provided download.
+      - name: Verify linked CodeQL tools
+        env:
+          CODEQL_VERSION: ${{ steps.codeql-init.outputs.codeql-version }}
+        run: |
+          source tools/quality/toolchains.env
+          require_version CodeQL "$CODEQL_CLI_VERSION" "$CODEQL_VERSION"
+
+      # The composite action requires the workflow-level Bazelisk pin, installs
+      # that exact Bazelisk release, and verifies the installed binary's module
+      # version.  It exposes both `bazelisk` and a `bazel` symlink on PATH.  The
+      # extraction build and the inventory check below invoke `bazelisk`
+      # explicitly so the effective executable is the reviewed pin.
       - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
         if: matrix.language == 'c-cpp'
 
@@ -114,6 +129,10 @@ jobs:
 
       - name: Build C#
         if: matrix.language == 'csharp'
+        # The solution includes Mpmc.Lean.Package so the packaging project is
+        # compiled and visible to the extractor.  Mpmc.Lean.NegativeFixture is
+        # intentionally not in the solution: it only compiles with a negative
+        # define and is exercised by tools/test_csharp_negative.sh.
         run: >-
           dotnet build bindings/csharp/Mpmc.Lean.slnx
           -c Debug --no-incremental /p:UseSharedCompilation=false

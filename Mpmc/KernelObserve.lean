@@ -47,7 +47,7 @@ theorem pop_slot_empty_guard {C limit k : Nat} {s : AbsState UInt64} {sh : Share
   have hj : h % C < C := Nat.mod_lt h hC
   have hcell : kcellToCell (sh.cells (h % C)) = viewCell 0 C s (h % C) :=
     hs.hcells (h % C) hj
-  exact (pop_load_dec (_sh := sh) (_k := k) hi hC h hintLe (c := sh.cells (h % C)) hcell).2.1 ⟨hq, heven⟩
+  exact (pop_load_dec (sh := sh) (k := k) hi hC h hintLe (c := sh.cells (h % C)) hcell).2.1 ⟨hq, heven⟩
 
 /-- A push hint at or beyond the horizon certifies publication exhaustion at
 the hint test instant. -/

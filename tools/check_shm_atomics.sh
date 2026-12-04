@@ -16,7 +16,10 @@
 #   arm64 no-LSE:  ldaxp + stlxp
 #
 # Exit 0 on success, 1 on an audit failure, 77 when no disassembler or
-# architecture support is available (the CI caller treats 77 as a skip).
+# architecture support is available.  The CI workflows invoke this through
+# tools/check_ci_guards.py, which treats exit 77 as a failure on a required
+# supported runner; a developer running the script directly can treat 77 as a
+# local-only skip.
 
 set -eu
 

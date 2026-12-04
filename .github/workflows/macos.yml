@@ -77,13 +77,8 @@ jobs:
 
       - name: Atomic backend audit
         run: |
-          set +e
-          tools/check_shm_atomics.sh "$CC" "$PWD" ""
-          status=$?
-          set -e
-          if [ "$status" -ne 0 ] && [ "$status" -ne 77 ]; then
-            exit "$status"
-          fi
+          python3 tools/check_ci_guards.py atomics \
+            --cc "$CC" --root "$PWD" --cflags ""
 
       - name: Install and consumers
         run: |

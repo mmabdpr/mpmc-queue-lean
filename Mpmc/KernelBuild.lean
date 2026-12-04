@@ -139,11 +139,9 @@ def pushStage (C : Nat) (loc : Local) : Stage :=
   | _ => .pre
 
 -- The `C` argument is part of the published stage API even though the pop
--- program does not read it.  Keep the original binder name for source
--- compatibility and suppress the unused-variable linter for this declaration.
-set_option linter.unusedVariables false in
-/-- The stage of a pop thread. -/
-def popStage (C : Nat) (loc : Local) : Stage :=
+-- program does not read it.  The implementation keeps the unused binder as
+-- `_C`; the public wrapper keeps the original name for source compatibility.
+private def popStageImpl (_C : Nat) (loc : Local) : Stage :=
   match loc.phase with
   | .running 1 2 =>
       if (loc.regs rMarker).toNat / 2 = (loc.regs rHint).toNat ∧
@@ -164,6 +162,11 @@ def popStage (C : Nat) (loc : Local) : Stage :=
   | .running 8 0 => .exhausted
   | .returned _ => .done
   | _ => .pre
+
+attribute [local simp] popStageImpl
+
+/-- The stage of a pop thread. -/
+def popStage (C : Nat) (loc : Local) : Stage := popStageImpl C loc
 
 /-- The stage of a thread of either role. -/
 def threadStage (C : Nat) (kind : Kind) (loc : Local) : Stage :=
@@ -245,18 +248,23 @@ def PopSelected (loc : Local) : Prop :=
 /-! ## The scan alignment state -/
 
 -- `n` is part of the published binder list and callers pass it by name; the
--- predicate itself does not need the thread count.  Keep the source-compatible
--- signature with a declaration-local linter suppression.
-set_option linter.unusedVariables false in
+-- predicate itself does not need the thread count.  The implementation keeps
+-- the unused binder as `_n`; the public wrapper keeps the source-compatible
+-- signature without a declaration-local linter suppression.
+private def outcomeRegsImpl (_n : Nat) (o : OpOutcome) (loc : Local) : Prop :=
+  match o with
+  | .success (.push _) (.pushed h) => loc.regs rHint = UInt64.ofNat h
+  | .success .pop (.popped h p) => loc.regs rHint = UInt64.ofNat h ∧ loc.regs rPayload = p
+  | _ => True
+
+attribute [local simp] outcomeRegsImpl
+
 /-- The register link between a successful outcome and the kernel local:
 `rHint` holds the publication/consumption position and `rPayload` the popped
 value.  These are exactly the registers that the success-path output stores
 copy into `out0`/`out1`. -/
 def OutcomeRegs {n : Nat} (o : OpOutcome) (loc : Local) : Prop :=
-  match o with
-  | .success (.push _) (.pushed h) => loc.regs rHint = UInt64.ofNat h
-  | .success .pop (.popped h p) => loc.regs rHint = UInt64.ofNat h ∧ loc.regs rPayload = p
-  | _ => True
+  outcomeRegsImpl n o loc
 
 /-- The outcome's action is compatible with the thread's role. -/
 def OutcomeKind (kind : Kind) : OpOutcome → Prop
@@ -265,13 +273,9 @@ def OutcomeKind (kind : Kind) : OpOutcome → Prop
   | _ => True
 
 -- `limit` remains in the published binder list for source compatibility even
--- though the alignment relation does not inspect it; suppress the unused
--- variable warning for this declaration only.
-set_option linter.unusedVariables false in
-/-- A `BuildState` phase agrees with the kernel's local stage and, when the
-operation is already linearized, the local stage is the one recorded in the
-outcome. -/
-def AlignThread {n : Nat} (C limit : Nat) (kind : Fin n → Kind)
+-- though the alignment relation does not inspect it.  The implementation names
+-- it `_limit`; the public wrapper keeps the original name.
+private def alignThreadImpl {n : Nat} (C _limit : Nat) (kind : Fin n → Kind)
     (g : GState n) (st : BuildState n) (i : Fin n) : Prop :=
   match st.phase i with
   | .idle =>
@@ -284,6 +288,15 @@ def AlignThread {n : Nat} (C limit : Nat) (kind : Fin n → Kind)
   | .linearized o =>
       threadStage C (kind i) (g.locals i) = stageOfOutcome o.outcome ∧
       OutcomeKind (kind i) o.outcome ∧ OutcomeRegs (n := n) o.outcome (g.locals i)
+
+attribute [local simp] alignThreadImpl
+
+/-- A `BuildState` phase agrees with the kernel's local stage and, when the
+operation is already linearized, the local stage is the one recorded in the
+outcome. -/
+def AlignThread {n : Nat} (C limit : Nat) (kind : Fin n → Kind)
+    (g : GState n) (st : BuildState n) (i : Fin n) : Prop :=
+  alignThreadImpl C limit kind g st i
 
 /-- The global scan alignment: every thread's scan phase matches its kernel
 stage, and the scan state is well formed. -/
@@ -2712,7 +2725,7 @@ theorem AlignThread.congr_local {n C limit : Nat} {kind : Fin n → Kind}
     {g g' : GState n} {st : BuildState n} {i : Fin n}
     (h : AlignThread C limit kind g st i) (hloc : g'.locals i = g.locals i) :
     AlignThread C limit kind g' st i := by
-  cases hp : st.phase i <;> simp only [AlignThread, hp] at h ⊢
+  cases hp : st.phase i <;> simp only [AlignThread, alignThreadImpl, hp] at h ⊢
   · rcases h with ⟨v, hv⟩ | hv
     · exact Or.inl ⟨v, by simpa [hloc] using hv⟩
     · exact Or.inr (by simpa [hloc] using hv)
@@ -2735,12 +2748,12 @@ theorem Align.of_step {n C limit : Nat} {kind : Fin n → Kind} {g g' : GState n
   · have h := AlignThread.congr_local (ha.thread j) (hothers j hj)
     have hpj := hphase j hj
     cases hq : st.phase j
-    · simp only [AlignThread, hpj, hq] at h ⊢
+    · simp only [AlignThread, alignThreadImpl, hpj, hq] at h ⊢
       simpa using h
-    · simp only [AlignThread, hpj, hq] at h ⊢
+    · simp only [AlignThread, alignThreadImpl, hpj, hq] at h ⊢
       obtain ⟨hin, hposj, hstj⟩ := h
       exact ⟨by simpa using hin, by omega, by simpa using hstj⟩
-    · simp only [AlignThread, hpj, hq] at h ⊢
+    · simp only [AlignThread, alignThreadImpl, hpj, hq] at h ⊢
       simpa using h
 
 def OpOutcome.clientEvent : OpOutcome → ClientEvent UInt64
@@ -3052,7 +3065,7 @@ theorem RetObs.sound {n C limit : Nat} {kind : Fin n → Kind}
   constructor
   · intro v h hout
     have hth := halign.thread i
-    simp only [AlignThread, hph] at hth
+    simp only [AlignThread, alignThreadImpl, hph] at hth
     obtain ⟨hstageO, hkindO, hregsO⟩ := hth
     have hro := StepClass.ret_outputs hclass
     rw [hout] at hstageO hkindO hregsO
@@ -3065,7 +3078,7 @@ theorem RetObs.sound {n C limit : Nat} {kind : Fin n → Kind}
     exact hout0.trans UInt64.ofNat_toNat
   · intro h p hout
     have hth := halign.thread i
-    simp only [AlignThread, hph] at hth
+    simp only [AlignThread, alignThreadImpl, hph] at hth
     obtain ⟨hstageO, hkindO, hregsO⟩ := hth
     have hro := StepClass.ret_outputs hclass
     rw [hout] at hstageO hkindO hregsO
@@ -3529,12 +3542,12 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
   have hth := halign.thread i
   cases hph : st.phase i with
   | idle =>
-    simp only [AlignThread, hph] at hth
+    simp only [AlignThread, alignThreadImpl, hph] at hth
     rcases hth with ⟨v, hv⟩ | hv
     · simp [GStep, hv] at hstep
     · simp [GStep, hv] at hstep
   | invoked p =>
-    simp only [AlignThread, hph] at hth
+    simp only [AlignThread, alignThreadImpl, hph] at hth
     obtain ⟨hinput, hinvpos, hstage⟩ := hth
     rcases hclass with ⟨rfl, hst⟩ | ⟨hhelp, hst⟩ | ⟨rfl, hk, _, hst⟩ | ⟨rfl, hk, _, hst⟩ |
       ⟨rfl, hk, _, hst⟩ | ⟨rfl, hk, _, hst⟩ | ⟨hk, v, h, htag, hvv, hlink, _, hst⟩ |
@@ -3542,7 +3555,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
     · -- stutter
       refine ⟨st.advance, BuildScan.stutterStep (i := i) (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
-      simp only [AlignThread, BuildState.advance_phase, hph]
+      simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
       refine ⟨?_, ?_, ?_⟩
       · rw [hval]; exact hinput
       · simp only [BuildState.advance_pos]; omega
@@ -3554,7 +3567,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
       · rw [hhelp]
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inl rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
-        simp only [AlignThread, BuildState.advance_phase, hph]
+        simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
         refine ⟨?_, ?_, ?_⟩
         · rw [hval]; exact hinput
         · simp only [BuildState.advance_pos]; omega
@@ -3564,7 +3577,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
       · rw [hhelp]
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inr rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
-        simp only [AlignThread, BuildState.advance_phase, hph]
+        simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
         refine ⟨?_, ?_, ?_⟩
         · rw [hval]; exact hinput
         · simp only [BuildState.advance_pos]; omega
@@ -3577,7 +3590,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
           (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_linearize hwf) (by simp [BuildState.linearize_pos]) ?_ hoth ?_
       · intro j hj; rw [BuildState.linearize_phase, setFun_of_ne _ _ hj]
-      · simp only [AlignThread, BuildState.linearize_phase, setFun_same]
+      · simp only [AlignThread, alignThreadImpl, BuildState.linearize_phase, setFun_same]
         refine ⟨?_, trivial, trivial⟩
         show threadStage C (kind i) (g'.locals i) = Stage.pushFull
         rw [hk] at hst ⊢; exact hst
@@ -3590,7 +3603,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
           (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_linearize hwf) (by simp [BuildState.linearize_pos]) ?_ hoth ?_
       · intro j hj; rw [BuildState.linearize_phase, setFun_of_ne _ _ hj]
-      · simp only [AlignThread, BuildState.linearize_phase, setFun_same]
+      · simp only [AlignThread, alignThreadImpl, BuildState.linearize_phase, setFun_same]
         refine ⟨?_, trivial, trivial⟩
         show threadStage C (kind i) (g'.locals i) = Stage.popEmpty
         rw [hk] at hst ⊢; exact hst
@@ -3603,7 +3616,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
           (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_linearize hwf) (by simp [BuildState.linearize_pos]) ?_ hoth ?_
       · intro j hj; rw [BuildState.linearize_phase, setFun_of_ne _ _ hj]
-      · simp only [AlignThread, BuildState.linearize_phase, setFun_same]
+      · simp only [AlignThread, alignThreadImpl, BuildState.linearize_phase, setFun_same]
         refine ⟨?_, trivial, trivial⟩
         show threadStage C (kind i) (g'.locals i) = Stage.exhausted
         rw [hk] at hst ⊢; exact hst
@@ -3616,7 +3629,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
           (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_linearize hwf) (by simp [BuildState.linearize_pos]) ?_ hoth ?_
       · intro j hj; rw [BuildState.linearize_phase, setFun_of_ne _ _ hj]
-      · simp only [AlignThread, BuildState.linearize_phase, setFun_same]
+      · simp only [AlignThread, alignThreadImpl, BuildState.linearize_phase, setFun_same]
         refine ⟨?_, trivial, trivial⟩
         show threadStage C (kind i) (g'.locals i) = Stage.exhausted
         rw [hk] at hst ⊢; exact hst
@@ -3630,7 +3643,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
           (hinput.trans hvv.symm) hinvpos (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_linearize hwf) (by simp [BuildState.linearize_pos]) ?_ hoth ?_
       · intro j hj; rw [BuildState.linearize_phase, setFun_of_ne _ _ hj]
-      · simp only [AlignThread, BuildState.linearize_phase, setFun_same]
+      · simp only [AlignThread, alignThreadImpl, BuildState.linearize_phase, setFun_same]
         refine ⟨?_, hk, hlink⟩
         show threadStage C (kind i) (g'.locals i) = Stage.success
         rw [hk] at hst ⊢; exact hst
@@ -3643,7 +3656,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
         BuildScan.popEvent (i := i) (r := .popped h pv) (p := p) hk hph hinvpos (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_linearize hwf) (by simp [BuildState.linearize_pos]) ?_ hoth ?_
       · intro j hj; rw [BuildState.linearize_phase, setFun_of_ne _ _ hj]
-      · simp only [AlignThread, BuildState.linearize_phase, setFun_same]
+      · simp only [AlignThread, alignThreadImpl, BuildState.linearize_phase, setFun_same]
         refine ⟨?_, hk, hlinkH, hlinkP⟩
         show threadStage C (kind i) (g'.locals i) = Stage.success
         rw [hk] at hst ⊢; exact hst
@@ -3653,7 +3666,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
     · -- ret: impossible from a pre stage
       exact absurd hstage hne
   | linearized o =>
-    simp only [AlignThread, hph] at hth
+    simp only [AlignThread, alignThreadImpl, hph] at hth
     obtain ⟨hstageO, hkindO, hregsO⟩ := hth
     have hclass0 := hclass
     rcases hclass with ⟨rfl, hst⟩ | ⟨hhelp, hst⟩ | ⟨rfl, hk, hpre, _⟩ | ⟨rfl, hk, hpre, _⟩ |
@@ -3662,7 +3675,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
     · -- stutter
       refine ⟨st.advance, BuildScan.stutterStep (i := i) (BuildScan.nil _), ?_, ?_, ?_⟩
       refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
-      simp only [AlignThread, BuildState.advance_phase, hph]
+      simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
       exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
       · simp [BuildState.advance_linOps, StepTag.clientEvents]
       · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
@@ -3671,14 +3684,14 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
       · rw [hhelp]
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inl rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
-        simp only [AlignThread, BuildState.advance_phase, hph]
+        simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
         exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
         · simp [BuildState.advance_linOps, StepTag.clientEvents]
         · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
       · rw [hhelp]
         refine ⟨st.advance, BuildScan.helpStep (i := i) (Or.inr rfl) (BuildScan.nil _), ?_, ?_, ?_⟩
         refine Align.of_step halign (BuildState.wf_advance hwf) (by simp [BuildState.advance_pos]) (fun j _ => rfl) hoth ?_
-        simp only [AlignThread, BuildState.advance_phase, hph]
+        simp only [AlignThread, alignThreadImpl, BuildState.advance_phase, hph]
         exact ⟨by rw [hst]; exact hstageO, hkindO, OutcomeRegs.step (n := n) hg hstep hkindO hstageO hregsO⟩
         · simp [BuildState.advance_linOps, StepTag.clientEvents]
         · exact ⟨none, by simp [RetObs.Fits], by simp, by intro status htag; simp_all, by intro r hr; simp at hr⟩
@@ -3695,7 +3708,7 @@ theorem buildScan_step {n C limit : Nat} {kind : Fin n → Kind}
       · rw [hstageO]; exact stageOfOutcome_accepts o.outcome
       · refine Align.of_step halign (BuildState.wf_close hwf) (by simp [BuildState.close_pos]) ?_ hoth ?_
         · intro j hj; rw [BuildState.close_phase, setFun_of_ne _ _ hj]
-        · simp only [AlignThread, BuildState.close_phase, setFun_same]
+        · simp only [AlignThread, alignThreadImpl, BuildState.close_phase, setFun_same]
           obtain ⟨v, hv, _⟩ := hst
           exact Or.inl ⟨v, hv⟩
       · rw [BuildState.close_linOps]
@@ -3782,7 +3795,7 @@ theorem buildScan_invoke {n C limit : Nat} {kind : Fin n → Kind}
     cases hp : st.phase i with
     | idle => rfl
     | invoked p =>
-        simp only [AlignThread, hp] at hth
+        simp only [AlignThread, alignThreadImpl, hp] at hth
         obtain ⟨_, _, hstage⟩ := hth
         exfalso
         have hdone : threadStage C (kind i) (g.locals i) = .done := by
@@ -3790,7 +3803,7 @@ theorem buildScan_invoke {n C limit : Nat} {kind : Fin n → Kind}
         rw [hdone] at hstage
         exact absurd hstage (by decide)
     | linearized o =>
-        simp only [AlignThread, hp] at hth
+        simp only [AlignThread, alignThreadImpl, hp] at hth
         exfalso
         have hdone : threadStage C (kind i) (g.locals i) = .done := by
           cases hk : kind i <;> simp [threadStage, pushStage, popStage, hr]
@@ -3810,7 +3823,7 @@ theorem buildScan_invoke {n C limit : Nat} {kind : Fin n → Kind}
   · simp [BuildState.openInvoke_pos]
   · intro j hj; simp [BuildState.openInvoke_phase, setFun_of_ne _ _ hj]
   · intro j hj; simp [gx, updLocal, hj]
-  · simp only [AlignThread, BuildState.openInvoke_phase, setFun_same]
+  · simp only [AlignThread, alignThreadImpl, BuildState.openInvoke_phase, setFun_same]
     refine ⟨?_, ?_, ?_⟩
     · simp [gx, updLocal, invokeLocal, freshLocal]
     · simp [BuildState.openInvoke_pos]
@@ -3861,7 +3874,7 @@ theorem buildScan_step_ret_status {n C limit : Nat} {kind : Fin n → Kind}
     {o : LinOp n} (hph : st.phase i = .linearized o) :
     status = (stageOfOutcome o.outcome).status := by
   have hth := halign.thread i
-  simp only [AlignThread, hph] at hth
+  simp only [AlignThread, alignThreadImpl, hph] at hth
   obtain ⟨hstageO, _, _⟩ := hth
   exact StepClass.ret_status hclass hstageO
 
@@ -4171,7 +4184,7 @@ theorem GPathTrace.buildHistory {n C limit k : Nat} {kind : Fin n → Kind} {g g
   have hinitAlign : Align C limit kind g (BuildState.init n) := by
     refine ⟨BuildState.init_wf n, ?_⟩
     intro i
-    simp only [AlignThread, BuildState.init]
+    simp only [AlignThread, alignThreadImpl, BuildState.init]
     exact Or.inl (hinit i)
   obtain ⟨s', tags, st', rets, hexec, hscan, halign', hevents, hrets, hprov, hcover, hloc, htags⟩ :=
     hp.buildScanExec s hi hg hC hpow hCmax hbound hlimitC

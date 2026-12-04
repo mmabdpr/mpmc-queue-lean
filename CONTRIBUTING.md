@@ -18,7 +18,7 @@ lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
 lake env lean -DwarningAsError=true scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
-test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+python3 tools/check_ci_guards.py generated
 python3 tools/check_docs.py
 tools/quality/install_tools.sh  # once
 tools/quality.sh
@@ -84,22 +84,26 @@ bazel-bin/bench/large_compare/large_compare run \
   header coverage counts.
 - CodeQL covers `c-cpp` (manual Bazel extraction over bindings, examples,
   consumers, and bench targets, including the manual `shm_fluent_bench` and
-  `compare` targets), `csharp` (manual solution build), `python` (no build),
-  `actions` (no build), and `rust` (no build, using the Rust extractor in the
-  pinned CodeQL bundle). The C/C++ cell also runs
-  `python3 tools/check_codeql_alerts.py --inventory`; every tracked first-party
-  C/C++ file must be in the extraction build or a reasoned exclusion (the five
-  CBMC harnesses).
+  `compare` targets), `csharp` (manual solution build including the packaging
+  project; the intentionally uncompilable negative fixture stays outside the
+  solution), `python` (no build), `actions` (no build), and `rust` (no build,
+  using the Rust extractor in the pinned CodeQL bundle). The C/C++ cell also
+  runs `python3 tools/check_codeql_alerts.py --inventory`; every tracked
+  first-party C/C++ file must appear as an input to an actual `CppCompile`
+  action in the extraction configuration or be a reasoned exclusion (the five
+  CBMC harnesses and the arm64-only `lse_gate` source, whose gated target is
+  rechecked).
 - `//bench/large_compare/...` covers the golden selftest, the barrier and
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
   The macOS job adds the two-process iceoryx2 odd-tail smoke above.
 - The C# check builds `bindings/csharp/Mpmc.Lean.slnx`, which includes
-  `bench/csharp/Mpmc.Lean.Benchmarks.csproj` and
-  `../../examples/csharp/Mpmc.Lean.Examples.csproj`, with the SDK's recommended
-  analyzers and IDE0005. It runs the NUnit suite, `dotnet format`, and the
-  scoped-span negative fixture. `tools/package_smoke.sh` checks the production
-  package separately.
+  `bench/csharp/Mpmc.Lean.Benchmarks.csproj`,
+  `../../examples/csharp/Mpmc.Lean.Examples.csproj`, and the
+  `Mpmc.Lean.Package` packaging project, with the SDK's recommended analyzers
+  and IDE0005. It runs the NUnit suite, `dotnet format`, and the scoped-span
+  negative fixture. `tools/package_smoke.sh` checks the production package
+  separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C
   translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
 - Lean sources must contain no `sorry` or `admit`, and no new `axiom`

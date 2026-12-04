@@ -356,11 +356,12 @@ theorem pop_ref {C limit : Nat} {s : AbsState V} (h : Inv C limit s)
     · simp [Mem.setCell, hj, hm.2.2 j hjC]
       exact (viewCell_pop_other h hC hjC hj).symm
 
--- `limit` is unused here, but it is part of the published binder list: callers
--- pass it by name, so keep the source-compatible signature and suppress the
--- unused-variable linter for this declaration only.
-set_option linter.unusedVariables false in
-theorem helpW_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+-- `limit` is part of the published binder list: callers pass it by name, but
+-- the heap relation does not inspect it.  The implementation names it `_limit`
+-- and the public wrapper delegates, so the exported signature keeps `limit`
+-- without a declaration-local linter suppression.
+private theorem helpW_ref_impl {C _limit : Nat} {s : AbsState V} (m : Mem V)
+    (hm : Ref z C s m) :
     Ref z C { s with w := s.w + 1 } { m with w := s.w + 1 } := by
   refine ⟨?_, ?_, ?_⟩
   · simp
@@ -368,13 +369,21 @@ theorem helpW_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m
   · intro j hjC
     simpa [viewCell] using hm.2.2 j hjC
 
-set_option linter.unusedVariables false in
-theorem helpR_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+theorem helpW_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+    Ref z C { s with w := s.w + 1 } { m with w := s.w + 1 } :=
+  helpW_ref_impl (_limit := limit) m hm
+
+private theorem helpR_ref_impl {C _limit : Nat} {s : AbsState V} (m : Mem V)
+    (hm : Ref z C s m) :
     Ref z C { s with r := s.r + 1 } { m with r := s.r + 1 } := by
   refine ⟨?_, ?_, ?_⟩
   · simp [hm.1]
   · simp
   · intro j hjC
     simpa [viewCell] using hm.2.2 j hjC
+
+theorem helpR_ref {C limit : Nat} {s : AbsState V} (m : Mem V) (hm : Ref z C s m) :
+    Ref z C { s with r := s.r + 1 } { m with r := s.r + 1 } :=
+  helpR_ref_impl (_limit := limit) m hm
 
 end Mpmc

@@ -48,6 +48,9 @@ jobs:
           python3 --version | grep -q '^Python 3\.11\.'
           python3 -m compileall -q tools
 
+      - name: CI guard policy self-test
+        run: python3 tools/check_ci_guards.py --selftest
+
       - name: Install elan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,7 +103,7 @@ jobs:
         run: |
           lake exe mpmc-codegen
           lake exe mpmc-kernel-trace
-          test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+          python3 tools/check_ci_guards.py generated
 
       - name: Documentation contract
         run: |
@@ -229,7 +232,8 @@ jobs:
           fake="$RUNNER_TEMP/fake-invalid.py"
           cat > "$fake" <<'PY'
           #!/usr/bin/env python3
-          import json, sys
+          import json
+          import sys
           args = dict(a.split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
           row = {
               "schema": "large_compare/1",
@@ -322,13 +326,8 @@ jobs:
 
       - name: Atomic backend audit
         run: |
-          set +e
-          tools/check_shm_atomics.sh "$CC" "$PWD" "${{ matrix.arch_flags }}"
-          status=$?
-          set -e
-          if [ "$status" -ne 0 ] && [ "$status" -ne 77 ]; then
-            exit "$status"
-          fi
+          python3 tools/check_ci_guards.py atomics \
+            --cc "$CC" --root "$PWD" --cflags "${{ matrix.arch_flags }}"
 
       - name: Install and consumers
         run: |
@@ -692,7 +691,8 @@ jobs:
             > "$RUNNER_TEMP/lc-brokers/nats.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/lc-brokers/nats.pid"
           python3 - <<'PY'
-          import socket, time
+          import socket
+          import time
           for _ in range(100):
               try:
                   with socket.create_connection(("127.0.0.1", 4622), 0.2):
@@ -719,8 +719,14 @@ jobs:
 
       - name: Broker disconnect must fail the row
         run: |
-          baseline=$(curl -fsS http://127.0.0.1:8222/varz | \
-            python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))')
+          read_nats_in_msgs() {
+            python3 - <<'PY'
+          import json
+          import sys
+          print(json.load(sys.stdin).get("in_msgs", 0))
+          PY
+          }
+          baseline=$(curl -fsS http://127.0.0.1:8222/varz | read_nats_in_msgs)
           measured_threshold=$((baseline + 64))
           set +e
           python3 tools/bench_large_compare.py --no-build \
@@ -741,14 +747,14 @@ jobs:
           done
           for _ in $(seq 1 100); do
             current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
-              python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))' 2>/dev/null || echo 0)
+              read_nats_in_msgs 2>/dev/null || echo 0)
             if [ "$current" -gt "$measured_threshold" ]; then
               break
             fi
             sleep 0.05
           done
           current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
-            python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))' 2>/dev/null || echo 0)
+            read_nats_in_msgs 2>/dev/null || echo 0)
           if [ "$current" -le "$measured_threshold" ]; then
             echo "measured NATS traffic never started" >&2
             kill "$runner" 2>/dev/null || true

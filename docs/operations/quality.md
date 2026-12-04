@@ -18,6 +18,7 @@ tools/quality.sh
 python3 tools/check_embedded_python.py --selftest
 python3 tools/check_config.py --selftest
 python3 tools/check_codeql_alerts.py --selftest
+python3 tools/check_ci_guards.py --selftest
 tools/clang_format.sh
 python3 tools/clang_tidy.py
 ```
@@ -290,7 +291,10 @@ exception.
 
 The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
-disables were removed; remaining suppressions must be local and justified.
+disables were removed.  Public binder names that named callers use are kept by
+private `_`-named implementations and thin public wrappers (for example
+`popStage`, `OutcomeRegs`, and `AlignThread`), so no declaration-local
+unused-variable suppression is needed.
 
 The Rust jobs install the pinned toolchain with `--profile minimal`, then add
 the `rustfmt` and `clippy` components in that same toolchain step, before any
@@ -319,11 +323,14 @@ cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
 ```
 
 The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
-`bench/csharp/Mpmc.Lean.Benchmarks.csproj` and
-`../../examples/csharp/Mpmc.Lean.Examples.csproj`, so the existing C# build and
-`dotnet format` commands cover both the benchmark project and the C# examples.
-The negative fixture project is the deliberate exception: it is excluded from
-the solution and built once per negative case by `tools/test_csharp_negative.sh`.
+`bench/csharp/Mpmc.Lean.Benchmarks.csproj`,
+`../../examples/csharp/Mpmc.Lean.Examples.csproj`, and the
+`Mpmc.Lean.Package` packaging project, so the existing C# build and
+`dotnet format` commands cover the benchmark project, the C# examples, and the
+packaging project. The negative fixture project is the deliberate exception:
+it is intentionally uncompilable outside its negative `#if` cases, so it is
+excluded from the solution and built once per negative case by
+`tools/test_csharp_negative.sh`.
 
 ### Structured and embedded inputs
 
@@ -352,18 +359,45 @@ templates aligned with the bytes the installer renders.
 `tools/check_embedded_python.py` extracts `PY` heredocs and single-line
 `python3 -c` arguments from those shell inputs and from the `run:` blocks of
 `.github/workflows/*.yml`, parses each body with the CPython 3.11 grammar, and
-runs `ruff check --isolated --select E,F --target-version py311
+runs `ruff check --isolated --select E,F,W,B,UP,S --target-version py311
 --line-length=100` over it through standard input. It never executes a
-snippet. A snippet whose embedding form requires a relaxed rule carries an
-exact-source Ruff exemption in the tool with a concrete reason; the tool fails
-if an exemption no longer matches a tracked snippet, so a stale suppression
-cannot survive.
+snippet. The snippets currently need no Ruff exemptions; a snippet that
+genuinely cannot satisfy a rule because of its embedding form would carry an
+exact-source exemption with a concrete reason, and the tool fails if an
+exemption no longer matches a tracked snippet, so a stale suppression cannot
+survive.
 
 `tools/check_config.py` parses every tracked JSON, JSONC, TOML, and MSBuild XML
 file and applies only the targeted checks listed in the table. TOML uses
 `tomllib`; no TOML schema is loaded. XML root-element checks are not a schema:
 they require `Project` for `.csproj`, `.props`, and `.targets`, and `Solution`
 for `.slnx`, but do not validate element names or attributes.
+
+### Generated files and fail-closed guards
+
+The CI Lean job regenerates the kernel include and trace vectors, then runs:
+
+```sh
+python3 tools/check_ci_guards.py generated
+```
+
+The guard runs `git ls-files --error-unmatch` on every generated path as a
+separate command, so a failed listing is an error instead of an empty match,
+and it captures `git status --porcelain` into its own command before testing
+whether the output is empty. A failed `git status` therefore cannot pass as a
+clean substitution.
+
+The C/C++ CI cells run the atomic audit through the same tool:
+
+```sh
+python3 tools/check_ci_guards.py atomics --cc "$CC" --root "$PWD" --cflags ""
+```
+
+`tools/check_shm_atomics.sh` keeps exit 77 for a local host without a
+disassembler or architecture support, but the CI wrapper treats 77 as a
+failure because the required hosted runners are supported. Both policies have
+injected-runner self-tests in `tools/check_ci_guards.py --selftest`; no
+compiler or repository mutation is needed.
 
 ## Dependency and licence audits
 
@@ -490,30 +524,40 @@ library target, not a binary: it defines `MPMC_REFERENCE_ANALYSIS_ONLY` and
 compiles `bench/compare.cpp` against the un-linkable analysis-only stub so
 CodeQL sees the file without producing a
 runnable program that could be mistaken for comparison evidence. The C/C++
-cell then runs `tools/check_codeql_alerts.py --inventory`, which queries the
-same build graph and fails when a tracked first-party C/C++ file is neither
-covered by a target nor listed in a reasoned exclusion. The only exclusions are
-the five `verification/cbmc` harnesses, which are CBMC proof inputs rather than
-Bazel compile actions. C# extraction builds `bindings/csharp/Mpmc.Lean.slnx`
-with .NET 11 and `UseSharedCompilation=false` so every compilation is visible
-to the extractor.
+cell then runs `tools/check_codeql_alerts.py --inventory`, which uses
+`bazel aquery -c dbg` over the same target graph and requires each tracked
+first-party C/C++ file to be an input of an actual `CppCompile` action. A
+target-only `deps()` count is not extraction evidence. The exclusions are the
+five CBMC harnesses, which are CBMC proof inputs rather than Bazel compile
+actions, and the arm64-only `bindings/c/tests/test_lse_gate.c`: its
+`//bindings/c/tests:lse_gate` target is rechecked as
+`target_compatible_with @platforms//cpu:arm64`, the x86_64 CodeQL cell cannot
+compile it, and the arm64 CI cells build and run that target. C# extraction
+builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
+`UseSharedCompilation=false`; the solution includes `Mpmc.Lean.Package`, while
+`Mpmc.Lean.NegativeFixture` is intentionally uncompilable outside its negative
+cases, is excluded from the solution, and is exercised by
+`tools/test_csharp_negative.sh`.
 
 The `CodeQL open alerts` job uses `if: always() && !cancelled()`, so a failed
 or skipped analysis cell cannot leave the required check skipped. It fails
 explicitly unless `needs.analyze.result` is `success`, then queries the
-code-scanning analyses API for the event ref and filters the response to the
-exact commit, requiring one successful analysis for each expected category
-(`c-cpp`, `csharp`, `python`, `actions`, `rust`). Only after that evidence is
-present does it query open
-alerts at the same ref and reject an alert whose most recent instance is the
-exact commit, printing number, rule, path, line, and URL. A missing category, a
-failed or displaced analysis, empty evidence, or an unusable API response
-fails the gate, so zero matching alerts is never accepted on the strength of
-an empty or partial result. The ref is `refs/pull/<number>/merge` and the
-merge commit for a pull request, the branch ref and head commit for a push or
-dispatch, and the default branch for the scheduled run. The release gate
-requires the four push workflows to succeed for the tagged commit and applies
-the same checker and category list to that exact commit at `refs/heads/main`.
+code-scanning analyses API for the event ref. For each expected category
+(`c-cpp`, `csharp`, `python`, `actions`, `rust`) it takes the newest analysis,
+requires its commit to be the exact event SHA, validates that the category is
+`<analysis_key>/language:<language>`, requires a non-empty SARIF upload id and
+no `error`, requires `results_count` to be zero, and requires the reported CLI
+version to be the reviewed `2.27.4`. An older same-commit upload or a newer
+upload for another commit therefore cannot satisfy the gate. Only after that
+evidence exists does it query open alerts at the same ref and reject every open
+CodeQL alert, including one whose most recent instance has moved to a later
+commit. A missing category, a failed, displaced, or unprepared analysis, an
+empty or unusable API response, or any open alert fails the gate. The ref is
+`refs/pull/<number>/merge` and the merge commit for a pull request, the branch
+ref and head commit for a push or dispatch, and the default branch for the
+scheduled run. The release gate requires the four push workflows to succeed
+for the tagged commit and applies the same checker and category list to that
+exact commit at `refs/heads/main`.
 
 ## Pinning and compatibility lanes
 
@@ -533,17 +577,22 @@ installing it, and check its `--version`; the macOS lane uses the Homebrew
 `llvm@18` binary, which is also 18.1.8, and checks its `--version` too.
 
 Bazelisk 1.31.0 and Bazel 9.3.3 are pinned exactly; the Bazelisk composite
-action installs Bazelisk with `setup-go` `1.27.x`, so the Go toolchain itself
-is a moving compatibility band rather than a hash. The action exposes both
-`bazelisk` and a `bazel` symlink, and the CodeQL C/C++ cell invokes the
-installed `bazelisk` executable for the extraction build and inventory query.
+action requires the caller to set `BAZELISK_VERSION`, installs that release,
+and verifies the installed binary's recorded module version so an unset or
+mistyped pin fails instead of falling back to `@v`. The action uses
+`setup-go` `1.27.x`, so the Go toolchain itself is a moving compatibility band
+rather than a hash. It exposes both `bazelisk` and a `bazel` symlink, and the
+CodeQL C/C++ cell invokes the installed `bazelisk` executable for the
+extraction build and compile-action inventory.
 
 The CodeQL action is pinned by commit `33d7b85da1a04171e211befe2c739303b9a4c066`,
 which is tag `v4.39.3`. At that commit, `src/defaults.json` selects
-`codeql-bundle-v2.27.4`, so the immutable action SHA pins the effective bundle
-version used by every matrix cell. The bundle release asset is the one named
-by that reviewed version; no separate bundle version or checksum is passed by
-the workflow.
+`codeql-bundle-v2.27.4` and CLI `2.27.4`. A SHA pin alone is not sufficient:
+GitHub can use feature flags to select another default bundle even when the
+action commit is fixed. The workflow therefore passes `tools: linked` to force
+the shipped bundle and asserts the init action's reported `codeql-version`
+equals `2.27.4`; `tools/check_codeql_alerts.py` separately requires each
+accepted analysis to report the same CLI version.
 
 The .NET SDK is pinned to `11.0.100` by the root and `bindings/csharp`
 `global.json` files with `rollForward: "disable"`. Every CI, macOS, and CodeQL
@@ -605,10 +654,10 @@ channel, ABI, or proof.
   blocks in `# gersemi: off`/`# gersemi: on`. The installer strips those
   directive lines, so the installed package files stay byte-identical to the
   previous templates; gersemi still parses and checks the rest of each file.
-- `tools/check_embedded_python.py` carries exact-source Ruff exemptions for the
-  embedded snippets whose host shell entry point or workflow cannot be changed
-  by that tool. Each exemption names the rules, the snippet, and the reason;
-  an unused exemption fails the gate.
+- `tools/check_embedded_python.py` currently needs no Ruff exemptions for the
+  embedded snippets. A snippet that genuinely cannot satisfy a rule because of
+  its embedding form would carry an exact-source exemption naming the rules,
+  the snippet, and the reason; an unused exemption fails the gate.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
   disables. MD013 bounds prose at 160 columns and skips tables, code blocks,
   and headings; MD060 uses the `compact` style, which requires one space on

@@ -666,7 +666,7 @@ if grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean; then exit 1; fi
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
-test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+python3 tools/check_ci_guards.py generated
 bazel test -c opt //bindings/c/... //bindings/cpp/... //bindings/rust/...
 # Lifecycle soak (default is 8 rounds; 10000 is the long run).
 bazel test -c opt --test_env=MPMC_SHM_STRESS_ITERS=10000 //bindings/c/tests:shm_lifecycle_stress

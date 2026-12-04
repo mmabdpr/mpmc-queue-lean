@@ -150,7 +150,7 @@ theorem push_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
       · simpa [hq] using hsp
 
 /-- Classification of the pop kernel's cell load. -/
-theorem pop_load_dec {C limit _k : Nat} {s : AbsState UInt64} {_sh : Shared}
+private theorem pop_load_dec_impl {C limit _k : Nat} {s : AbsState UInt64} {_sh : Shared}
     (hi : Inv C limit s) (hC : 0 < C) (h : Nat) (hle : h ≤ s.r)
     {c : KCell} (hcell : kcellToCell c = viewCell 0 C s (h % C)) :
     (c.marker.toNat / 2 = h ∧ c.marker.toNat % 2 = 1 →
@@ -201,6 +201,16 @@ theorem pop_load_dec {C limit _k : Nat} {s : AbsState UInt64} {_sh : Shared}
       have hRleW : s.R ≤ s.W := hi.hR_le_W
       omega
     · simpa [hq] using hleSp
+
+/-- Classification of the pop kernel's cell load. -/
+theorem pop_load_dec {C limit k : Nat} {s : AbsState UInt64} {sh : Shared}
+    (hi : Inv C limit s) (hC : 0 < C) (h : Nat) (hle : h ≤ s.r)
+    {c : KCell} (hcell : kcellToCell c = viewCell 0 C s (h % C)) :
+    (c.marker.toNat / 2 = h ∧ c.marker.toNat % 2 = 1 →
+        c.payload = (s.val h).getD 0 ∧ s.R = h ∧ h < s.W) ∧
+    (c.marker.toNat / 2 = h ∧ c.marker.toNat % 2 = 0 → s.R = s.W) ∧
+    h ≤ c.marker.toNat / 2 :=
+  pop_load_dec_impl (_k := k) (_sh := sh) hi hC h hle hcell
 
 /-- Register shape immediately before the push cell CAS.  Unlike
 `PushCasReady`, this does not assume the loaded snapshot still equals the
@@ -335,7 +345,7 @@ theorem popCas_event_of_success {C limit k : Nat} {s : AbsState UInt64}
   have hodd : (sh.cells (h % C)).marker.toNat % 2 = 1 := by
     rw [hmarkerC]
     omega
-  have hdec := (pop_load_dec (_k := k) (_sh := sh) hi hC h hp.hintLe
+  have hdec := (pop_load_dec (k := k) (sh := sh) hi hC h hp.hintLe
     (c := sh.cells (h % C)) hview).1 ⟨hq, hodd⟩
   obtain ⟨hpayload, hR, hlt⟩ := hdec
   have hpayloadReg : loc.regs rPayload = (s.val h).getD 0 := by

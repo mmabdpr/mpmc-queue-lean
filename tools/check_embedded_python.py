@@ -8,9 +8,9 @@ a shell heredoc or a workflow ``python3 -c`` argument would otherwise reach the
 quality gate unnoticed.  This tool extracts every ``PY`` heredoc and every
 single-line ``python3 -c`` argument from the tracked shell inputs and from the
 ``run:`` blocks of the tracked GitHub workflows, parses each body with the
-CPython 3.11 grammar, and runs the pinned Ruff ``E``/``F`` checks over it.  It
-never executes a snippet, never requires its runtime arguments, and never
-writes to the repository.
+CPython 3.11 grammar, and runs the pinned Ruff ``E``/``F``/``W``/``B``/``UP``/
+``S`` checks over it.  It never executes a snippet, never requires its runtime
+arguments, and never writes to the repository.
 
 Workflow diagnostics name the file, job, step, and line.  A snippet that cannot
 satisfy a rule because of its embedding form carries a reviewed, per-snippet
@@ -97,66 +97,10 @@ class RuffExemption:
 
 # Every entry below is one exact snippet source.  The digest deliberately
 # replaces the line number: moving a snippet keeps its review, while editing
-# its text requires a fresh review.  These snippets are one-line ``python3 -c``
-# commands or shell heredocs in files this tool does not own, so the E401
-# import form and the E702 semicolon form cannot be rewritten here without
-# changing the workflow or shell entry point.
-RUFF_EXEMPTIONS: tuple[RuffExemption, ...] = (
-    RuffExemption(
-        digest="92fa03e65b64ad62",
-        label="tools/bench_shm.sh PY heredoc, socket readiness probe",
-        rules=frozenset({"E401"}),
-        reason=(
-            "the host shell entry point is not edited by this tool; E401 is "
-            "an import-style rule and the probe passes every other E/F check"
-        ),
-    ),
-    RuffExemption(
-        digest="faab4f6b02ffa3d9",
-        label="tools/bench_shm.sh PY heredoc, iceoryx2 throughput summary",
-        rules=frozenset({"E401"}),
-        reason=(
-            "the host shell entry point is not edited by this tool; E401 is an "
-            "import-style rule and the snippet passes every other E/F check"
-        ),
-    ),
-    RuffExemption(
-        digest="9d7e5d2d26f79b88",
-        label="tools/bench_shm.sh PY heredoc, iceoryx2 latency summary",
-        rules=frozenset({"E401"}),
-        reason=(
-            "the host shell entry point is not edited by this tool; E401 is an "
-            "import-style rule and the snippet passes every other E/F check"
-        ),
-    ),
-    RuffExemption(
-        digest="abc643abb403e47f",
-        label=".github/workflows/ci.yml PY heredoc, invalid-result harness",
-        rules=frozenset({"E401"}),
-        reason=(
-            "the workflow is not edited by this tool; E401 is an import-style rule "
-            "and the generated harness passes every other E/F check"
-        ),
-    ),
-    RuffExemption(
-        digest="83bdda939ad1d17d",
-        label=".github/workflows/ci.yml PY heredoc, NATS readiness probe",
-        rules=frozenset({"E401"}),
-        reason=(
-            "the workflow is not edited by this tool; E401 is an import-style rule "
-            "and the readiness probe passes every other E/F check"
-        ),
-    ),
-    RuffExemption(
-        digest="5db7313b506c7458",
-        label=".github/workflows/ci.yml python3 -c JSON field reader",
-        rules=frozenset({"E401", "E702"}),
-        reason=(
-            "a single -c argument cannot split the import or the two statements "
-            "across lines; the workflow is not edited by this tool"
-        ),
-    ),
-)
+# its text requires a fresh review.  There are currently no exemptions: the
+# embedded snippets satisfy the selected Ruff rules directly, and an unused
+# entry is itself an error so a stale exemption cannot survive.
+RUFF_EXEMPTIONS: tuple[RuffExemption, ...] = ()
 
 
 def _run_git(arguments: list[str]) -> bytes:
@@ -622,7 +566,7 @@ def _ruff_command(ruff: str, exemption: RuffExemption | None) -> list[str]:
         "--isolated",
         "--no-cache",
         "--select",
-        "E,F",
+        "E,F,W,B,UP,S",
         "--target-version",
         "py311",
         f"--line-length={RUFF_LINE_LENGTH}",
@@ -659,7 +603,7 @@ def _ruff_diagnostic(snippet: Snippet, message: str) -> str:
 
 
 def lint_snippet(snippet: Snippet, ruff: str) -> list[str]:
-    """Run the Ruff ``E``/``F`` checks over one snippet without executing it."""
+    """Run the selected Ruff checks over one snippet without executing it."""
     exemption = _exemption_for(snippet)
     result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
         _ruff_command(ruff, exemption),

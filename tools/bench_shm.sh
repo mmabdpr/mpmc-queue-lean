@@ -351,7 +351,8 @@ EOF
   echo "$NATS_PID" >"$SOCKETS/nats.pid"
   for _ in $(seq 1 100); do
     if python3 - "$port" <<'PY' 2>/dev/null
-import socket, sys
+import socket
+import sys
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=0.2)
 s.close()
 PY
@@ -420,7 +421,11 @@ run_iox2_throughput() {
   done
   python3 - "$LOGS" "$OUT/iox2-thr-1p1c-${payload}B.json" \
     "iceoryx2" "$payload" "$buffer" "$reps" "$failed" <<'PY' || return 1
-import glob, json, re, statistics, sys
+import glob
+import json
+import re
+import statistics
+import sys
 logs, out, impl, payload, buffer, reps, failed = sys.argv[1:8]
 pattern = f"{logs}/iox2-thr-1p1c-{payload}B-r*.log"
 values = []
@@ -470,7 +475,11 @@ run_iox2_latency() {
   done
   python3 - "$LOGS" "$OUT/iox2-lat-1p1c-${payload}B.json" \
     "iceoryx2" "$payload" "$reps" "$failed" <<'PY' || return 1
-import glob, json, re, statistics, sys
+import glob
+import json
+import re
+import statistics
+import sys
 logs, out, impl, payload, reps, failed = sys.argv[1:7]
 pattern = f"{logs}/iox2-lat-1p1c-{payload}B-r*.log"
 values = []

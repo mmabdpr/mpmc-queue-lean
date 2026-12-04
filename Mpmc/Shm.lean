@@ -1143,7 +1143,7 @@ theorem reserve_inv {slotSize dataLimit freeLimit : Nat}
 
 
 omit [DecidableEq Owner] in
-theorem cancelRecycled_inv {slotSize dataLimit freeLimit : Nat}
+private theorem cancelRecycled_inv_impl {slotSize dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {_o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
     (h : Inv slotSize dataLimit freeLimit s)
@@ -1300,6 +1300,21 @@ theorem cancelRecycled_inv {slotSize dataLimit freeLimit : Nat}
       obtain ⟨val, hv⟩ := h.payload_live j hold holdl
       exact ⟨val, by simpa [pointUpdate, hji] using hv⟩
 
+omit [DecidableEq Owner] in
+theorem cancelRecycled_inv {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {r : Reservation Owner slots}
+    (h : Inv slotSize dataLimit freeLimit s)
+    (hres : r ∈ s.reservations) (hslot : r.slot = i)
+    (hlim : s.freePushed < freeLimit)
+    (hs' : s' = { s with
+      status := pointUpdate s.status i .free
+      payload := pointUpdate s.payload i none
+      freeq := i :: s.freeq
+      reservations := s.reservations.filter (fun r' => r'.slot ≠ i)
+      freePushed := s.freePushed + 1 }) :
+    Inv slotSize dataLimit freeLimit s' :=
+  cancelRecycled_inv_impl (_o := o) h hres hslot hlim hs'
 
 omit [DecidableEq Owner] in
 theorem cancelLeaked_inv {slotSize dataLimit freeLimit : Nat}
@@ -2404,17 +2419,17 @@ theorem Step.inv {slotSize dataLimit freeLimit : Nat}
   | reserve o v i rest hfree =>
       exact reserve_inv h hfree rfl
   | cancelRecycled o i r hres howner hslot hlim =>
-      exact cancelRecycled_inv (_o := o) h hres hslot hlim rfl
+      exact cancelRecycled_inv (o := o) h hres hslot hlim rfl
   | cancelLeaked o i r hres howner hslot hlim =>
       exact cancelLeaked_inv (_o := o) h hres hslot rfl
   | publishOk o i r len hres howner hslot hlen hlim =>
       exact publishOk_inv (_o := o) h hres hslot hlen hlim rfl
   | publishTooLargeRecycled o i r len hres howner hslot hlen hlim =>
-      exact cancelRecycled_inv (_o := o) h hres hslot hlim rfl
+      exact cancelRecycled_inv (o := o) h hres hslot hlim rfl
   | publishTooLargeLeaked o i r len hres howner hslot hlen hlim =>
       exact cancelLeaked_inv (_o := o) h hres hslot rfl
   | publishExhaustedRecycled o i r len hres howner hslot hlen hexh hlim =>
-      exact cancelRecycled_inv (_o := o) h hres hslot hlim rfl
+      exact cancelRecycled_inv (o := o) h hres hslot hlim rfl
   | publishExhaustedLeaked o i r len hres howner hslot hlen hexh hlim =>
       exact cancelLeaked_inv (_o := o) h hres hslot rfl
   | publishFull o i r len hres howner hslot hlen hfull =>
@@ -2808,7 +2823,7 @@ theorem msg_descriptor_valid {slotSize dataLimit freeLimit : Nat}
 /-! ## Explicit disposition lemmas -/
 
 omit [DecidableEq Owner] in
-theorem cancelRecycled_status {_slotSize _dataLimit freeLimit : Nat}
+private theorem cancelRecycled_status_impl {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
     (_hres : r ∈ s.reservations) (_howner : r.owner = o) (_hslot : r.slot = i)
@@ -2824,7 +2839,23 @@ theorem cancelRecycled_status {_slotSize _dataLimit freeLimit : Nat}
   simp [pointUpdate]
 
 omit [DecidableEq Owner] in
-theorem cancelLeaked_status {_slotSize _dataLimit freeLimit : Nat}
+theorem cancelRecycled_status {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {r : Reservation Owner slots}
+    (hres : r ∈ s.reservations) (howner : r.owner = o) (hslot : r.slot = i)
+    (hlim : s.freePushed < freeLimit)
+    (hs' : s' = { s with
+      status := pointUpdate s.status i .free
+      payload := pointUpdate s.payload i none
+      freeq := i :: s.freeq
+      reservations := s.reservations.filter (fun r' => r'.slot ≠ i)
+      freePushed := s.freePushed + 1 }) :
+    s'.status i = .free :=
+  cancelRecycled_status_impl (_slotSize := slotSize) (_dataLimit := dataLimit)
+    hres howner hslot hlim hs'
+
+omit [DecidableEq Owner] in
+private theorem cancelLeaked_status_impl {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
     {r : Reservation Owner slots}
     (_hres : r ∈ s.reservations) (_howner : r.owner = o) (_hslot : r.slot = i)
@@ -2838,7 +2869,21 @@ theorem cancelLeaked_status {_slotSize _dataLimit freeLimit : Nat}
   simp [pointUpdate]
 
 omit [DecidableEq Owner] in
-theorem releaseRecycled_status {_slotSize _dataLimit freeLimit : Nat}
+theorem cancelLeaked_status {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner} {i : Fin slots}
+    {r : Reservation Owner slots}
+    (hres : r ∈ s.reservations) (howner : r.owner = o) (hslot : r.slot = i)
+    (hlim : freeLimit ≤ s.freePushed)
+    (hs' : s' = { s with
+      status := pointUpdate s.status i .leaked
+      payload := pointUpdate s.payload i none
+      reservations := s.reservations.filter (fun r' => r'.slot ≠ i) }) :
+    s'.status i = .leaked :=
+  cancelLeaked_status_impl (_slotSize := slotSize) (_dataLimit := dataLimit)
+    hres howner hslot hlim hs'
+
+omit [DecidableEq Owner] in
+private theorem releaseRecycled_status_impl {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
     (_hmsg : m ∈ s.messages) (_howner : m.owner = o)
     (_hlim : s.freePushed < freeLimit)
@@ -2853,7 +2898,22 @@ theorem releaseRecycled_status {_slotSize _dataLimit freeLimit : Nat}
   simp [pointUpdate]
 
 omit [DecidableEq Owner] in
-theorem releaseLeaked_status {_slotSize _dataLimit freeLimit : Nat}
+theorem releaseRecycled_status {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
+    (hmsg : m ∈ s.messages) (howner : m.owner = o)
+    (hlim : s.freePushed < freeLimit)
+    (hs' : s' = { s with
+      status := pointUpdate s.status m.slot .free
+      payload := pointUpdate s.payload m.slot none
+      freeq := m.slot :: s.freeq
+      messages := s.messages.filter (fun m' => m'.slot ≠ m.slot)
+      freePushed := s.freePushed + 1 }) :
+    s'.status m.slot = .free :=
+  releaseRecycled_status_impl (_slotSize := slotSize) (_dataLimit := dataLimit)
+    hmsg howner hlim hs'
+
+omit [DecidableEq Owner] in
+private theorem releaseLeaked_status_impl {_slotSize _dataLimit freeLimit : Nat}
     {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
     (_hmsg : m ∈ s.messages) (_howner : m.owner = o)
     (_hlim : freeLimit ≤ s.freePushed)
@@ -2864,6 +2924,19 @@ theorem releaseLeaked_status {_slotSize _dataLimit freeLimit : Nat}
     s'.status m.slot = .leaked := by
   subst hs'
   simp [pointUpdate]
+
+omit [DecidableEq Owner] in
+theorem releaseLeaked_status {slotSize dataLimit freeLimit : Nat}
+    {s s' : State Owner Payload slots} {o : Owner} {m : Message Owner slots}
+    (hmsg : m ∈ s.messages) (howner : m.owner = o)
+    (hlim : freeLimit ≤ s.freePushed)
+    (hs' : s' = { s with
+      status := pointUpdate s.status m.slot .leaked
+      payload := pointUpdate s.payload m.slot none
+      messages := s.messages.filter (fun m' => m'.slot ≠ m.slot) }) :
+    s'.status m.slot = .leaked :=
+  releaseLeaked_status_impl (_slotSize := slotSize) (_dataLimit := dataLimit)
+    hmsg howner hlim hs'
 
 omit [DecidableEq Owner] in
 /-- A successful requeue changes ownership and queue position only; every
@@ -2907,10 +2980,10 @@ theorem cancel_disposition {slotSize dataLimit freeLimit : Nat}
         (liveTickets s').length + 1 = (liveTickets s).length := by
   cases hs with
   | cancelRecycled o i r hres howner hslot hlim =>
-      refine ⟨i, Or.inl (cancelRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
+      refine ⟨i, Or.inl (cancelRecycled_status (slotSize := slotSize) (dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
       exact cancel_ticket_consumed (_o := o) h hres hslot rfl
   | cancelLeaked o i r hres howner hslot hlim =>
-      refine ⟨i, Or.inr (cancelLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
+      refine ⟨i, Or.inr (cancelLeaked_status (slotSize := slotSize) (dataLimit := dataLimit) hres howner hslot hlim rfl), ?_⟩
       exact cancel_leaked_ticket_consumed (_o := o) h hres hslot rfl
 
 /-- A release transition changes exactly one slot, and that slot ends Free or
@@ -2924,10 +2997,10 @@ theorem release_disposition {slotSize dataLimit freeLimit : Nat}
         (liveTickets s').length + 1 = (liveTickets s).length := by
   cases hs with
   | releaseRecycled o m hmsg howner hlim =>
-      refine ⟨m.slot, Or.inl (releaseRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
+      refine ⟨m.slot, Or.inl (releaseRecycled_status (slotSize := slotSize) (dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
       exact release_ticket_consumed (_o := o) h hmsg rfl
   | releaseLeaked o m hmsg howner hlim =>
-      refine ⟨m.slot, Or.inr (releaseLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
+      refine ⟨m.slot, Or.inr (releaseLeaked_status (slotSize := slotSize) (dataLimit := dataLimit) hmsg howner hlim rfl), ?_⟩
       exact release_leaked_ticket_consumed (_o := o) h hmsg rfl
   | releaseCorrupt o m hmsg howner hbad =>
       exfalso
@@ -3081,7 +3154,7 @@ theorem cancel_recycled_of_room {slotSize dataLimit freeLimit : Nat}
     ∃ i : Fin slots, s'.status i = .free := by
   cases hs with
   | cancelRecycled o i r hres howner hslot hlim =>
-      exact ⟨i, cancelRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit)
+      exact ⟨i, cancelRecycled_status (slotSize := slotSize) (dataLimit := dataLimit)
         hres howner hslot hlim rfl⟩
   | cancelLeaked o i r hres howner hslot hlim => omega
 
@@ -3094,7 +3167,7 @@ theorem cancel_leaked_of_exhausted {slotSize dataLimit freeLimit : Nat}
   cases hs with
   | cancelRecycled o i r hres howner hslot hlim => omega
   | cancelLeaked o i r hres howner hslot hlim =>
-      exact ⟨i, cancelLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit)
+      exact ⟨i, cancelLeaked_status (slotSize := slotSize) (dataLimit := dataLimit)
         hres howner hslot hlim rfl⟩
 
 /-- Before its free-queue horizon, a release recycles rather than leaks. -/
@@ -3106,7 +3179,7 @@ theorem release_recycled_of_room {slotSize dataLimit freeLimit : Nat}
     ∃ i : Fin slots, s'.status i = .free := by
   cases hs with
   | releaseRecycled o m hmsg howner hlim =>
-      exact ⟨m.slot, releaseRecycled_status (_slotSize := slotSize) (_dataLimit := dataLimit)
+      exact ⟨m.slot, releaseRecycled_status (slotSize := slotSize) (dataLimit := dataLimit)
         hmsg howner hlim rfl⟩
   | releaseLeaked o m hmsg howner hlim => omega
   | releaseCorrupt o m hmsg howner hbad =>
@@ -3124,7 +3197,7 @@ theorem release_leaked_of_exhausted {slotSize dataLimit freeLimit : Nat}
   cases hs with
   | releaseRecycled o m hmsg howner hlim => omega
   | releaseLeaked o m hmsg howner hlim =>
-      exact ⟨m.slot, releaseLeaked_status (_slotSize := slotSize) (_dataLimit := dataLimit)
+      exact ⟨m.slot, releaseLeaked_status (slotSize := slotSize) (dataLimit := dataLimit)
         hmsg howner hlim rfl⟩
   | releaseCorrupt o m hmsg howner hbad =>
       exfalso

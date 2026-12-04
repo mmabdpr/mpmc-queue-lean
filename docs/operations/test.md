@@ -100,8 +100,12 @@ lake build
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
-test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+python3 tools/check_ci_guards.py generated
 ```
+
+`check_ci_guards.py generated` verifies the generated paths are tracked, then
+checks the separate `git status` exit status and output; a failed Git call can
+no longer pass as a clean command substitution.
 
 The audit rejects `sorry`, `admit`, new axioms, and unexpected axiom
 dependencies. See [verification](verify.md).
