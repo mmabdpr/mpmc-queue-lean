@@ -25,15 +25,15 @@
  *   ./mpmc_compare 20 1000000 1 1   # one topology
  *
  * LIMITATION: `bench/reference/mpmc_queue.hpp` is an ANALYSIS-ONLY,
- * UN-LINKABLE stub with placeholder bodies, used solely so clang-tidy and the
- * manual `//bench:compare` CodeQL extraction library can compile this file
- * without the external checkout.  It refuses to compile unless
- * `MPMC_REFERENCE_ANALYSIS_ONLY` is defined, and only those analysis profiles
- * define it.  It is not the reference implementation, it is never part of a
- * runnable benchmark build or the documented compile line, and a run built
- * against `-I bench/reference` cannot compile at all.  Do not cite such a run
- * as comparison evidence.  A real comparison requires the pinned external
- * checkout above.
+ * UN-LINKABLE stub with declarations but no definitions, used solely so
+ * clang-tidy and the manual `//bench:compare` CodeQL extraction library can
+ * compile this file without the external checkout.  It refuses to compile
+ * unless `MPMC_REFERENCE_ANALYSIS_ONLY` is defined, and only those analysis
+ * profiles define it.  Because the members are never defined, a program built
+ * against `-I bench/reference` cannot link.  It is not the reference
+ * implementation, it is never part of a runnable benchmark build or the
+ * documented compile line.  Do not cite such a run as comparison evidence.  A
+ * real comparison requires the pinned external checkout above.
  *
  * Both queues run the same producer/consumer topology, the same value
  * sequence, and the same start barrier.  The numbers are medians of

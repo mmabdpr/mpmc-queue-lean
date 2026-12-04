@@ -20,8 +20,10 @@ measures the linked library; the second measures the header-only path at the
 caller's optimization level. `bench/compare.cpp` compares against the external
 `mpmc-queue` reference only when a real checkout of that repository is supplied
 on the include path. The `bench/reference/mpmc_queue.hpp` stub is analysis-only,
-has placeholder bodies, and must not be used for a run or cited as comparison
-evidence.
+declares but never defines the reference members, and must not be used for a
+run or cited as comparison evidence. A stub-backed executable fails to link;
+`//bench:compare` is compiled only for analysis, and
+`//bench:reference_link_fail` checks the link failure.
 
 ## Shared-memory channel
 
@@ -43,11 +45,14 @@ the explicit way to omit a family. A build or server-start failure for a
 family that was not skipped also fails the run.
 
 `tools/bench_summary.py` reads the declared artifact list and reports
-malformed JSON/JSONL records, missing or empty declared artifacts, and a run
-with no records. It writes `summary.md` and `summary.csv` and then exits
-nonzero when any of those evidence problems occurred. Summary generation is
-not optional: the runner reports the summarizer's failure and keeps the run
-artifacts under `.bench/results/` for diagnosis.
+malformed JSON/JSONL records, empty summary objects, rows reporting failed
+runs, whitespace-only JSONL files, missing or empty declared artifacts, and a
+declared artifact that exists but yields no validated row. It writes
+`summary.md` and `summary.csv` and then exits nonzero when any of those
+evidence problems occurred. Summary generation is not optional: the runner
+reports the summarizer's failure and keeps the run artifacts under
+`.bench/results/` for diagnosis. `tools/test_bench_summary.sh` exercises these
+fixture cases.
 
 The latency evidence path can be checked without a broker or a daemon:
 

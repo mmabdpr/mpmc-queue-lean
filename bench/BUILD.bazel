@@ -189,6 +189,21 @@ cc_library(
     visibility = ["//visibility:private"],
 )
 
+# The header above has declarations only, so a stub-backed executable must
+# fail at link time.  Bazel cannot express an expected link failure directly;
+# the script compiles the fixture (which must succeed) and then requires the
+# link step to fail.
+sh_test(
+    name = "reference_link_fail",
+    size = "small",
+    srcs = ["reference_link_fail.sh"],
+    data = [
+        "reference/mpmc/mpmc_queue.hpp",
+        "reference/mpmc_queue.hpp",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # CodeQL-visible compile of the historical comparison.  The external
 # `mpmc-queue` checkout is not vendored, so this target defines the
 # analysis-only macro and uses the stub above.  It is a library, not a binary:

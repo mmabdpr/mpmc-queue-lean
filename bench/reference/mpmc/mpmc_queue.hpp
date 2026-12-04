@@ -18,5 +18,7 @@
  * bench/reference/mpmc_queue.hpp.  Only the clang-tidy profile and the
  * CodeQL-only `//bench:compare` analysis library define that macro.  Neither
  * file is part of the real benchmark build or its documented compile line.
+ * The stub has declarations only, so a program that links against it fails at
+ * link time even though the analysis compile succeeds.
  */
 #include "../mpmc_queue.hpp" // IWYU pragma: export

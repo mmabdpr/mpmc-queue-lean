@@ -438,6 +438,12 @@ public:
                            line.c_str());
         return -1;
       }
+      /* The client understands only the frames a subscribed NATS client can
+       * receive.  Silently skipping an unknown line would desynchronise the
+       * stream and could hide a protocol violation. */
+      (void)std::fprintf(stderr, "nats_bench: unexpected protocol line: %s\n",
+                         line.c_str());
+      return -1;
     }
   }
 
@@ -455,6 +461,12 @@ public:
           return false;
         }
       } else if (line.rfind("-ERR", 0) == 0) {
+        (void)std::fprintf(stderr, "nats_bench: server error: %s\n",
+                           line.c_str());
+        return false;
+      } else if (line.rfind("INFO ", 0) != 0) {
+        (void)std::fprintf(stderr, "nats_bench: unexpected protocol line: %s\n",
+                           line.c_str());
         return false;
       }
     }
@@ -706,6 +718,15 @@ int run_selftest() {
            std::string message;
            return client.read_message(&message) == -1;
          }));
+  expect("unknown protocol line",
+         selftest_stream("WAT\r\n", [](nats_client &client) {
+           std::string message;
+           return client.read_message(&message) == -1;
+         }));
+  expect("unknown handshake line",
+         selftest_stream("WAT\r\n", [](nats_client &client) {
+           return !client.wait_pong();
+         }));
   expect("fatal socket error", []() {
     /* A pipe write end whose read end is closed makes `read` fail with EBADF:
      * the fatal-error path, not an idle timeout or EOF. */
@@ -812,8 +833,11 @@ int worker_producer(const options &opts) {
   if (!client.connect(opts.host, opts.port, nullptr)) {
     return 3;
   }
-  client.send("CONNECT {\"verbose\":false,\"pedantic\":false,\"lang\":\"c\","
-              "\"version\":\"bench\"}\r\n");
+  if (!client.send("CONNECT {\"verbose\":false,\"pedantic\":false,"
+                   "\"lang\":\"c\",\"version\":\"bench\"}\r\n")) {
+    (void)std::fprintf(stderr, "nats producer: CONNECT write failed\n");
+    return 3;
+  }
   const std::uint8_t ready = 1;
   std::uint8_t go = 0;
   if (!mpmc_bench::write_all(3, &ready, 1) ||

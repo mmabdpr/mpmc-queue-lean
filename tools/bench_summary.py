@@ -8,17 +8,19 @@ verdict using the decision order from docs/design/shared-memory-design.md sectio
 The final gate still requires the preregistered 30-pair bootstrap/Holm
 analysis; a point-estimate verdict here is clearly labelled provisional.
 
-The runner records each requested artifact in ``expected-artifacts.txt``.
-Malformed records, missing declared artifacts, and a run with no records are
-reported as evidence problems; the summary is still written before the tool
-exits nonzero.
+The runner records each requested artifact in ``expected-artifacts.txt``
+before launching the corresponding cell.  Malformed records, empty summary
+objects, rows that report failed runs, whitespace-only JSONL, missing declared
+artifacts, and declared artifacts without a validated row are evidence
+problems; the summary is still written before the tool exits nonzero.
 """
 
 import csv
 import json
+import math
 import sys
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, cast
 
 Record: TypeAlias = dict[str, Any]
 
@@ -33,28 +35,63 @@ EXPECTED_ARTIFACTS = "expected-artifacts.txt"
 JSON_SUFFIXES = {".json", ".jsonl"}
 
 
-def _record_from_object(name: str, data: object) -> tuple[Record | None, str | None]:
-    """Build one table record and report why a JSON object is not evidence."""
-    if not isinstance(data, dict):
-        return None, f"{name}: top level is not a JSON object"
+def _validated_header(
+    data: dict[str, Any],
+) -> tuple[str, str, dict[str, Any], int, int, int, int] | str:
+    """Return the required header fields or the first missing-field problem."""
     mode = data.get("mode")
     summary = data.get("summary")
     implementation = data.get("implementation")
     producers = data.get("producers")
     consumers = data.get("consumers")
     payload = data.get("payload_bytes", 0)
-    if not isinstance(mode, str) or not mode:
-        return None, f"{name}: missing mode"
-    if not isinstance(implementation, str) or not implementation:
-        return None, f"{name}: missing implementation"
-    if not isinstance(summary, dict):
-        return None, f"{name}: missing summary object"
-    if (
-        not isinstance(producers, int)
-        or not isinstance(consumers, int)
-        or not isinstance(payload, int)
-    ):
-        return None, f"{name}: missing producer, consumer, or payload count"
+    failed = summary.get("failed_runs", 0) if isinstance(summary, dict) else 0
+    checks = (
+        (not isinstance(mode, str) or not mode, "missing mode"),
+        (
+            not isinstance(implementation, str) or not implementation,
+            "missing implementation",
+        ),
+        (
+            not isinstance(summary, dict) or not summary,
+            "missing or empty summary object",
+        ),
+        (
+            not isinstance(producers, int)
+            or not isinstance(consumers, int)
+            or not isinstance(payload, int),
+            "missing producer, consumer, or payload count",
+        ),
+        (
+            not isinstance(failed, int) or isinstance(failed, bool) or failed < 0,
+            "invalid failed_runs count",
+        ),
+    )
+    for invalid, problem in checks:
+        if invalid:
+            return problem
+    return (
+        cast("str", mode),
+        cast("str", implementation),
+        cast("dict[str, Any]", summary),
+        cast("int", producers),
+        cast("int", consumers),
+        cast("int", payload),
+        cast("int", failed),
+    )
+
+
+def _record_from_object(name: str, data: object) -> tuple[Record | None, str | None]:
+    """Build one table record and report why a JSON object is not evidence."""
+    if not isinstance(data, dict):
+        return None, f"{name}: top level is not a JSON object"
+    header = _validated_header(data)
+    if isinstance(header, str):
+        return None, f"{name}: {header}"
+    mode, implementation, summary, producers, consumers, payload, failed = header
+    metric = _summary_metric(summary, mode)
+    if metric is None:
+        return None, f"{name}: summary has no usable {mode} median"
     record: Record = {
         "file": name,
         "impl": implementation,
@@ -65,10 +102,10 @@ def _record_from_object(name: str, data: object) -> tuple[Record | None, str | N
         "verify": data.get("verify", "full" if payload else "-"),
         "batch": data.get("batch"),
         "reps": data.get("reps") or summary.get("measured_runs"),
-        "failed": summary.get("failed_runs", 0),
+        "failed": failed,
     }
     if mode == "throughput":
-        record["metric"] = summary.get("msg_per_s_median", 0.0)
+        record["metric"] = metric
         record["min"] = summary.get("msg_per_s_min", record["metric"])
         record["max"] = summary.get("msg_per_s_max", record["metric"])
         record["unit"] = "msg/s"
@@ -80,20 +117,40 @@ def _record_from_object(name: str, data: object) -> tuple[Record | None, str | N
             "ns_per_message_median", 1e9 / rate if rate else None
         )
     elif mode == "latency":
-        record["metric"] = summary.get("half_rtt_ns_median", 0.0)
+        record["metric"] = metric
         record["min"] = summary.get("half_rtt_ns_min", record["metric"])
         record["max"] = summary.get("half_rtt_ns_max", record["metric"])
         record["unit"] = "ns"
         record["gib"] = None
         record["ns"] = record["metric"]
     else:
-        record["metric"] = summary.get("msg_per_s_median", 0.0)
+        record["metric"] = metric
         record["min"] = summary.get("msg_per_s_min", record["metric"])
         record["max"] = summary.get("msg_per_s_max", record["metric"])
         record["unit"] = "msg/s"
         record["gib"] = None
         record["ns"] = summary.get("ns_per_transfer_median")
+    if failed:
+        return record, f"{name}: reports {failed} failed run(s)"
     return record, None
+
+
+def _summary_metric(summary: dict[str, Any], mode: str) -> float | None:
+    """Return the finite, non-negative median a record must carry.
+
+    An empty or metric-less summary is not evidence: treating it as a
+    zero-failure row would let a broken producer pass the aggregation gate.
+    """
+    key = "half_rtt_ns_median" if mode == "latency" else "msg_per_s_median"
+    value = summary.get(key)
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        return None
+    return float(value)
 
 
 def _load_json_file(path: Path) -> tuple[Record | None, str | None]:
@@ -116,9 +173,11 @@ def _load_jsonl_file(path: Path, problems: list[str]) -> list[Record]:
         problems.append(f"{path.name}: unreadable ({error})")
         return []
     records: list[Record] = []
+    has_row = False
     for number, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
             continue
+        has_row = True
         label = f"{path.name}:{number}"
         try:
             data = json.loads(line)
@@ -130,6 +189,8 @@ def _load_jsonl_file(path: Path, problems: list[str]) -> list[Record]:
             problems.append(problem)
         if record is not None:
             records.append(record)
+    if not has_row:
+        problems.append(f"{path.name}: whitespace-only JSONL has no records")
     return records
 
 
@@ -307,6 +368,29 @@ def _missing_artifact_problems(results: Path, expected: list[str]) -> list[str]:
     return problems
 
 
+def _unvalidated_artifact_problems(
+    results: Path, expected: list[str], records: list[Record]
+) -> list[str]:
+    """Require every nonempty declared artifact to yield a validated row.
+
+    A file that exists but contains only an empty summary, malformed frames, or
+    whitespace would otherwise satisfy the presence check while contributing no
+    evidence.
+    """
+    problems: list[str] = []
+    loaded = [str(record["file"]) for record in records]
+    for name in expected:
+        path = results / name
+        if not path.is_file() or path.stat().st_size == 0:
+            continue
+        if not any(
+            loaded_name == name or loaded_name.startswith(f"{name}:")
+            for loaded_name in loaded
+        ):
+            problems.append(f"{name}: expected artifact produced no validated row")
+    return problems
+
+
 def _print_table(records: list[Record]) -> None:
     """Print the Markdown result table."""
     print(
@@ -376,6 +460,7 @@ def main() -> int:
     expected, expected_problems = expected_artifacts(results_dir)
     problems.extend(expected_problems)
     problems.extend(_missing_artifact_problems(results_dir, expected))
+    problems.extend(_unvalidated_artifact_problems(results_dir, expected, records))
     if not records:
         problems.append("no benchmark records found")
 

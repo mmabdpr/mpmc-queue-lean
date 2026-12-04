@@ -68,6 +68,15 @@ constexpr std::uint32_t kConsumerFileMagic = 0x52454331U; /* "REC1" */
  * from driving an unbounded allocation before the payload is validated. */
 constexpr long long kMaxProtocolBulkBytes = 1LLU << 30U;
 
+/* A RESP protocol line (type byte, count, or simple string) is short.  A peer
+ * that streams bytes without CRLF must not grow the line without a bound. */
+constexpr std::size_t kMaxProtocolLineBytes = 8192;
+
+/* Once a line or bulk read starts, it must finish within this deadline.  The
+ * parser is synchronous, so a stalled peer is a failed row rather than an
+ * indefinite block. */
+constexpr u64 kFrameDeadlineMs = 60000;
+
 struct options {
   std::string worker;
   std::string socket_path;
@@ -329,19 +338,25 @@ public:
     return true;
   }
 
+  /* Test seam: shorten the deadline for one reply read so `--selftest` can
+   * exercise a stalled partial frame without waiting for the production
+   * bound. */
+  void set_frame_deadline_ms(u64 milliseconds) {
+    frame_deadline_ms_ = milliseconds;
+  }
+
+  /* Test seam: lower the line-length bound so `--selftest` can exercise an
+   * oversized line without filling a socket buffer. */
+  void set_max_line_bytes(std::size_t bytes) { max_line_bytes_ = bytes; }
+
   bool read_line(std::string *line) {
     line->clear();
+    start_frame();
     for (;;) {
       if (begin_ == end_) {
-        const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
-        if (got <= 0) {
-          if (got < 0 && errno == EINTR) {
-            continue;
-          }
+        if (!fill()) {
           return false;
         }
-        begin_ = 0;
-        end_ = static_cast<std::size_t>(got);
       }
       const char c = buffer_[begin_++];
       if (c == '\0') {
@@ -350,13 +365,8 @@ public:
         return false;
       }
       if (c == '\r') {
-        if (begin_ == end_) {
-          const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
-          if (got <= 0) {
-            return false;
-          }
-          begin_ = 0;
-          end_ = static_cast<std::size_t>(got);
+        if (begin_ == end_ && !fill()) {
+          return false;
         }
         if (buffer_[begin_] != '\n') {
           /* A bare CR is not a line terminator and must not be folded into
@@ -364,7 +374,12 @@ public:
           return false;
         }
         ++begin_;
+        frame_deadline_ns_ = 0;
         return true;
+      }
+      if (line->size() >= max_line_bytes_) {
+        /* An oversized line is a malformed frame, not part of the protocol. */
+        return false;
       }
       line->push_back(c);
     }
@@ -373,6 +388,7 @@ public:
   bool read_exact(void *data, std::size_t length) {
     auto *out = static_cast<std::uint8_t *>(data);
     std::size_t done = 0;
+    start_frame();
     while (done < length) {
       if (begin_ != end_) {
         const std::size_t available = end_ - begin_;
@@ -382,6 +398,10 @@ public:
         done += take;
         continue;
       }
+      if (!wait_readable()) {
+        return false;
+      }
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
       const ssize_t got = ::read(fd_, out + done, length - done);
       if (got < 0) {
         if (errno == EINTR) {
@@ -394,6 +414,7 @@ public:
       }
       done += static_cast<std::size_t>(got);
     }
+    frame_deadline_ns_ = 0;
     return true;
   }
 
@@ -577,6 +598,75 @@ public:
   }
 
 private:
+  /* Starts the deadline for the current line or bulk read. */
+  void start_frame() {
+    if (frame_deadline_ns_ == 0) {
+      frame_deadline_ns_ =
+          mpmc_bench::now_nanos() + frame_deadline_ms_ * 1000000ULL;
+    }
+  }
+
+  /* Waits until the socket is readable or the current frame deadline expires.
+   * A peer that trickles bytes forever still fails at the deadline. */
+  bool wait_readable() {
+    if (frame_deadline_ns_ == 0) {
+      start_frame();
+    }
+    for (;;) {
+      const u64 now = mpmc_bench::now_nanos();
+      if (now >= frame_deadline_ns_) {
+        return false;
+      }
+      const u64 remaining_ms =
+          (frame_deadline_ns_ - now + 999999ULL) / 1000000ULL;
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to pollfd
+      struct pollfd poller;
+      poller.fd = fd_;
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <poll.h> to POLLIN
+      poller.events = POLLIN;
+      poller.revents = 0;
+      const int ready =
+          ::poll( // NOLINT(misc-include-cleaner): macOS SDK model gap
+              &poller, 1,
+              static_cast<int>(std::min<u64>(
+                  remaining_ms,
+                  static_cast<u64>(std::numeric_limits<int>::max()))));
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return false;
+      }
+      if (ready == 0) {
+        return false;
+      }
+      return true;
+    }
+  }
+
+  /* Fills the internal buffer with the next available chunk. */
+  bool fill() {
+    for (;;) {
+      if (!wait_readable()) {
+        return false;
+      }
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
+      const ssize_t got = ::read(fd_, buffer_, sizeof(buffer_));
+      if (got < 0) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+          continue;
+        }
+        return false;
+      }
+      if (got == 0) {
+        return false;
+      }
+      begin_ = 0;
+      end_ = static_cast<std::size_t>(got);
+      return true;
+    }
+  }
+
   /* RESP line and bulk terminators are exactly CRLF; accepting any two
    * bytes would let a desynchronised stream look like a valid reply. */
   bool read_crlf() {
@@ -591,6 +681,9 @@ private:
   char buffer_[1U << 16U];
   std::size_t begin_ = 0;
   std::size_t end_ = 0;
+  u64 frame_deadline_ms_ = kFrameDeadlineMs;
+  u64 frame_deadline_ns_ = 0;
+  std::size_t max_line_bytes_ = kMaxProtocolLineBytes;
 };
 
 /* ------------------------------------------------------------------ */
@@ -621,6 +714,49 @@ bool selftest_parse_bytes(const char *reply, std::size_t length, Check check) {
 
 template <typename Check> bool selftest_parse(const char *reply, Check check) {
   return selftest_parse_bytes(reply, std::strlen(reply), check);
+}
+
+/* Feed a short reply with a lowered line bound. */
+template <typename Check>
+bool selftest_parse_limited(const char *reply, std::size_t max_line,
+                            Check check) {
+  int pair[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+    return false;
+  }
+  bool ok = mpmc_bench::write_all(pair[1], reply, std::strlen(reply));
+  if (ok && ::shutdown(pair[1], SHUT_WR) != 0) {
+    ok = false;
+  }
+  if (ok) {
+    redis_connection connection(pair[0]);
+    connection.set_max_line_bytes(max_line);
+    ok = check(connection);
+  } else {
+    ::close(pair[0]);
+  }
+  ::close(pair[1]);
+  return ok;
+}
+
+/* Feed a partial reply without closing the write side, so the parser hits the
+ * shortened frame deadline instead of an EOF. */
+template <typename Check>
+bool selftest_partial_parse(const char *reply, u64 deadline_ms, Check check) {
+  int pair[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+    return false;
+  }
+  bool ok = mpmc_bench::write_all(pair[1], reply, std::strlen(reply));
+  if (ok) {
+    redis_connection connection(pair[0]);
+    connection.set_frame_deadline_ms(deadline_ms);
+    ok = check(connection);
+  } else {
+    ::close(pair[0]);
+  }
+  ::close(pair[1]);
+  return ok;
 }
 
 int run_selftest() {
@@ -760,6 +896,28 @@ int run_selftest() {
          selftest_parse("+OK\rX", [](redis_connection &c) {
            char kind = 0;
            return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("partial line times out",
+         selftest_partial_parse("+OK", 50, [](redis_connection &c) {
+           char kind = 0;
+           return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("partial crlf times out",
+         selftest_partial_parse("+OK\r", 50, [](redis_connection &c) {
+           char kind = 0;
+           return !c.read_reply(&kind, nullptr, nullptr);
+         }));
+  expect("oversized line",
+         selftest_parse_limited("+1234567890123456789\r\n", 16,
+                                [](redis_connection &c) {
+                                  char kind = 0;
+                                  return !c.read_reply(&kind, nullptr, nullptr);
+                                }));
+  expect("partial bulk times out",
+         selftest_partial_parse("$5\r\nabc", 50, [](redis_connection &c) {
+           char kind = 0;
+           std::string bulk;
+           return !c.read_reply(&kind, nullptr, &bulk);
          }));
   expect("nul in protocol line",
          selftest_parse_bytes(":12\0\r\n", 6, [](redis_connection &c) {

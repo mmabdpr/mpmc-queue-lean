@@ -44,6 +44,19 @@ latency() { # <work-dir> <json-path>
 latency "$tmp/ok-work" "$tmp/ok.json" || fail "valid latency run failed"
 [[ -s "$tmp/ok.json" ]] || fail "valid latency run left no JSON artifact"
 
+# Both workers must report the effective core they were placed on: ping uses
+# core-base and pong uses core-base + 1, each exactly once.
+"$shm_bench" --mode latency --producers 1 --consumers 1 \
+  --payload 64 --batch 2 --batches 2 --warmup-batches 1 \
+  --reps 1 --warmup 0 --pin 0 --core-base 5 \
+  --work-dir "$tmp/placement-work" --json "$tmp/placement.json" \
+  --label "smoke/placement" >/dev/null 2>"$tmp/placement.log" ||
+  fail "placement latency run failed"
+grep -q 'worker ping: .* core=5$' "$tmp/placement.log" ||
+  fail "ping worker did not report core 5"
+grep -q 'worker pong: .* core=6$' "$tmp/placement.log" ||
+  fail "pong worker did not report core 6"
+
 # A worker result path that cannot be written must fail the whole run.
 mkdir -p "$tmp/write-work/rep0.ping.txt"
 : >"$tmp/write-work/rep0.ping.txt/keep"
@@ -67,8 +80,33 @@ fi
 if "$shm_bench" --reps -1 --pin 0 >/dev/null 2>&1; then
   fail "shm_bench accepted a negative --reps"
 fi
+# Derived work products must be rejected before allocation or worker launch.
+if "$shm_bench" --mode throughput --producers 4294967295 \
+  --messages-per-producer 18446744073709551615 --pin 0 >/dev/null 2>&1; then
+  fail "shm_bench accepted an overflowing producer product"
+fi
+if "$shm_bench" --mode latency --batch 18446744073709551615 --batches 2 \
+  --reps 1 --warmup 0 --pin 0 >/dev/null 2>&1; then
+  fail "shm_bench accepted an overflowing latency product"
+fi
+if "$shm_bench" --mode latency --batch 1 --batches 2 \
+  --warmup-batches 18446744073709551615 --reps 1 --warmup 0 --pin 0 \
+  >/dev/null 2>&1; then
+  fail "shm_bench accepted an overflowing warmup + measured total"
+fi
 if "$kernel_bench" --reps 0 --pin 0 >/dev/null 2>&1; then
   fail "kernel_bench accepted --reps 0"
+fi
+if "$kernel_bench" --messages-per-producer 0 --pin 0 >/dev/null 2>&1; then
+  fail "kernel_bench accepted zero work"
+fi
+if "$kernel_bench" --producers 4294967295 \
+  --messages-per-producer 18446744073709551615 --pin 0 >/dev/null 2>&1; then
+  fail "kernel_bench accepted an overflowing producer product"
+fi
+if "$kernel_bench" --producers 4294967295 --messages-per-producer 4294967296 \
+  --pin 0 >/dev/null 2>&1; then
+  fail "kernel_bench accepted an overflowing value-check sum"
 fi
 if "$kernel_bench" --reps 4294967296 --pin 0 >/dev/null 2>&1; then
   fail "kernel_bench narrowed --reps"

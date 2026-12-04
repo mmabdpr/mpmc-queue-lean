@@ -287,8 +287,11 @@ std::string base36(std::uint64_t value) {
 
 u64 derived_slots(const options &opts) {
   if (opts.mode == "latency") {
-    const u64 target = std::max<u64>(64, opts.batch + 8);
-    return target;
+    u64 target = 0;
+    if (!mpmc_bench::checked_add_u64(opts.batch, 8, &target)) {
+      return UINT64_MAX;
+    }
+    return std::max<u64>(64, target);
   }
   if (opts.payload >= (1ULL << 20U)) {
     return 256;
@@ -312,6 +315,76 @@ u64 derived_messages(const options &opts) {
   }
   const u64 per = total / std::max<std::uint32_t>(1, opts.producers);
   return std::max<u64>(1, per);
+}
+
+/* Derived throughput products, validated before any allocation or worker
+ * launch.  `messages` is P * messages_per_producer and `bytes` is that count
+ * times the payload. */
+struct throughput_geometry {
+  u64 messages;
+  u64 bytes;
+};
+
+bool throughput_work(const options &opts, throughput_geometry *work) {
+  u64 total = 0;
+  if (!mpmc_bench::checked_mul_u64(opts.producers, opts.messages_per_producer,
+                                   &total)) {
+    return false;
+  }
+  u64 total_bytes = 0;
+  if (!mpmc_bench::checked_mul_u64(total, opts.payload, &total_bytes)) {
+    return false;
+  }
+  work->messages = total;
+  work->bytes = total_bytes;
+  return true;
+}
+
+/* Derived latency products, validated before allocation or launch.
+ * `total_batches` is warmup + measured, `round_trips` is that times the batch
+ * size, and `bytes` is the round-trip count times the payload. */
+struct latency_geometry {
+  u64 total_batches;
+  u64 round_trips;
+  u64 bytes;
+};
+
+bool latency_work(const options &opts, latency_geometry *work) {
+  u64 batches_total = 0;
+  if (!mpmc_bench::checked_add_u64(opts.warmup_batches, opts.batches,
+                                   &batches_total)) {
+    return false;
+  }
+  u64 trips = 0;
+  if (!mpmc_bench::checked_mul_u64(batches_total, opts.batch, &trips)) {
+    return false;
+  }
+  u64 total_bytes = 0;
+  if (!mpmc_bench::checked_mul_u64(trips, opts.payload, &total_bytes)) {
+    return false;
+  }
+  work->total_batches = batches_total;
+  work->round_trips = trips;
+  work->bytes = total_bytes;
+  return true;
+}
+
+/* Verification bitmap size for the producer identity space.  The padded bit
+ * count and its byte rounding are both checked; `total_bits` is the exact
+ * producer product even when no bitmap is allocated for a control-plane run. */
+bool bitmap_work(const options &opts, u64 *total_bits, std::size_t *bytes) {
+  const u64 per_producer =
+      opts.per_producer != 0 ? opts.per_producer : opts.messages_per_producer;
+  u64 bits = 0;
+  if (!mpmc_bench::checked_mul_u64(opts.producers, per_producer, &bits)) {
+    return false;
+  }
+  *total_bits = bits;
+  if (opts.payload == 0) {
+    *bytes = 0;
+    return true;
+  }
+  return mpmc_bench::bitmap_bytes_for(bits, bytes);
 }
 
 bool ensure_dir(const std::string &path) {
@@ -484,11 +557,13 @@ recv_result recv_one(mpmc_shm *channel, const options &opts, u64 expected_len,
 /* Worker roles.                                                       */
 
 std::string placement_text(const options &opts, int core) {
-  return mpmc_bench::apply_placement(opts.pin, core);
+  return mpmc_bench::apply_placement(opts.pin, core) +
+         " core=" + std::to_string(core);
 }
 
 /* Compute `core_base + offset` without signed overflow.  The caller must
- * report a placement error rather than silently pinning another core. */
+ * report a placement error rather than silently pinning another core.  A null
+ * `core` checks the range without computing a destination. */
 bool placement_core(const options &opts, std::uint64_t offset, int *core) {
   if (opts.core_base < 0) {
     return false;
@@ -497,7 +572,9 @@ bool placement_core(const options &opts, std::uint64_t offset, int *core) {
   if (offset > static_cast<std::uint64_t>(INT_MAX) - base) {
     return false;
   }
-  *core = static_cast<int>(base + offset);
+  if (core != nullptr) {
+    *core = static_cast<int>(base + offset);
+  }
   return true;
 }
 
@@ -567,11 +644,14 @@ int worker_consumer(const options &opts) {
                      placement.c_str());
   (void)mpmc_bench::pattern_for(opts.payload);
 
-  const u64 total_bits =
-      opts.payload == 0 ? 0
-                        : static_cast<u64>(opts.producers) * opts.per_producer;
-  const std::size_t bitmap_bytes =
-      static_cast<std::size_t>((total_bits + 7) / 8);
+  std::size_t bitmap_bytes = 0;
+  u64 total_bits = 0;
+  if (!bitmap_work(opts, &total_bits, &bitmap_bytes)) {
+    (void)std::fprintf(stderr, "shm_bench: bitmap size overflows\n");
+    mpmc_shm_close(channel);
+    return 2;
+  }
+  (void)total_bits;
   std::vector<std::uint8_t> bitmap(bitmap_bytes, 0);
   std::vector<u64> counts(opts.producers, 0);
   u64 received = 0;
@@ -655,6 +735,11 @@ int worker_consumer(const options &opts) {
 
 /* Batched ping-pong.  Two channels: request and acknowledgement. */
 int worker_ping(const options &opts) {
+  latency_geometry work{};
+  if (!latency_work(opts, &work)) {
+    (void)std::fprintf(stderr, "shm_bench: latency work overflows\n");
+    return 2;
+  }
   mpmc_shm *request =
       connect_channel(opts.channel, {opts.slots, opts.slot_size});
   mpmc_shm *ack =
@@ -689,9 +774,8 @@ int worker_ping(const options &opts) {
   constexpr u64 kTimeoutNs = 600ULL * 1000000000ULL;
   u64 sequence = 0;
   bool failed = false;
-  const u64 total_batches = opts.warmup_batches + opts.batches;
   double measured_start = 0.0;
-  for (u64 batch_index = 0; batch_index < total_batches && !failed;
+  for (u64 batch_index = 0; batch_index < work.total_batches && !failed;
        ++batch_index) {
     const bool measured = batch_index >= opts.warmup_batches;
     const double batch_start = measured ? mpmc_bench::now_seconds() : 0.0;
@@ -752,6 +836,11 @@ int worker_ping(const options &opts) {
 }
 
 int worker_pong(const options &opts) {
+  latency_geometry work{};
+  if (!latency_work(opts, &work)) {
+    (void)std::fprintf(stderr, "shm_bench: latency work overflows\n");
+    return 2;
+  }
   int core = 0;
   if (!placement_core(opts, 1, &core)) {
     return report_placement_error(opts, 1);
@@ -785,8 +874,7 @@ int worker_pong(const options &opts) {
   }
 
   constexpr u64 kTimeoutNs = 600ULL * 1000000000ULL;
-  const u64 total_messages = (opts.warmup_batches + opts.batches) * opts.batch;
-  for (u64 expected = 0; expected < total_messages; ++expected) {
+  for (u64 expected = 0; expected < work.round_trips; ++expected) {
     std::uint32_t producer = 0;
     u64 sequence = 0;
     const recv_result result =
@@ -1041,11 +1129,14 @@ struct bitmap_aggregate {
 bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   bitmap_aggregate aggregate;
   aggregate.ok = true;
-  const u64 total_bits = opts.payload == 0 ? 0
-                                           : static_cast<u64>(opts.producers) *
-                                                 opts.messages_per_producer;
-  std::vector<std::uint8_t> combined(
-      static_cast<std::size_t>((total_bits + 7) / 8), 0);
+  std::size_t bitmap_bytes = 0;
+  u64 total_bits = 0;
+  if (!bitmap_work(opts, &total_bits, &bitmap_bytes)) {
+    aggregate.ok = false;
+    aggregate.error = "consumer bitmap size overflows";
+    return aggregate;
+  }
+  std::vector<std::uint8_t> combined(bitmap_bytes, 0);
   std::vector<u64> totals(opts.producers, 0);
 
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
@@ -1102,8 +1193,7 @@ bitmap_aggregate read_bitmaps(const options &opts, std::uint32_t rep) {
   if (!aggregate.ok) {
     return aggregate;
   }
-  const u64 expected_total =
-      static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  const u64 expected_total = total_bits;
   if (aggregate.count != expected_total) {
     aggregate.ok = false;
     aggregate.error = "consumer count mismatch";
@@ -1141,16 +1231,19 @@ run_result run_throughput_once(const std::string &self, const options &opts,
                                u64 run_name_tag) {
   run_result result;
   result.warmup = warmup;
-  const u64 total =
-      static_cast<u64>(opts.producers) * opts.messages_per_producer;
-  result.messages = total;
-  result.bytes = total * opts.payload;
+  throughput_geometry work{};
+  if (!throughput_work(opts, &work)) {
+    result.error = "producer count or byte product overflows";
+    return result;
+  }
+  result.messages = work.messages;
+  result.bytes = work.bytes;
 
   const std::string name = "mpb" + base36(run_name_tag);
   remove_channel(name);
 
   std::vector<child_handle> children;
-  children.reserve(opts.producers + opts.consumers);
+  children.reserve(static_cast<std::size_t>(opts.producers) + opts.consumers);
   for (std::uint32_t p = 0; p < opts.producers; ++p) {
     std::vector<std::string> args;
     args.emplace_back("--role=producer");
@@ -1166,7 +1259,7 @@ run_result run_throughput_once(const std::string &self, const options &opts,
     args.push_back("--index=" + std::to_string(p));
     children.push_back(spawn_worker(self, args));
   }
-  const u64 total_quota = total;
+  const u64 total_quota = work.messages;
   for (std::uint32_t c = 0; c < opts.consumers; ++c) {
     const u64 quota = total_quota / opts.consumers +
                       (c < total_quota % opts.consumers ? 1 : 0);
@@ -1568,8 +1661,14 @@ run_result run_latency_once(const std::string &self, const options &opts,
                             std::uint32_t rep, bool warmup, u64 run_name_tag) {
   run_result result;
   result.warmup = warmup;
-  result.messages = opts.batches * opts.batch;
-  result.bytes = result.messages * opts.payload;
+  latency_geometry work{};
+  if (!latency_work(opts, &work)) {
+    result.error = "latency work overflows";
+    return result;
+  }
+  const u64 measured_round_trips = opts.batches * opts.batch;
+  result.messages = measured_round_trips;
+  result.bytes = measured_round_trips * opts.payload;
 
   const std::string request_name = "mpr" + base36(run_name_tag);
   const std::string ack_name = "mpa" + base36(run_name_tag);
@@ -1581,8 +1680,11 @@ run_result run_latency_once(const std::string &self, const options &opts,
                       opts.work_dir.c_str(), rep);
   (void)std::remove(result_path);
 
-  int pong_core = 0;
-  if (!placement_core(opts, 1, &pong_core)) {
+  /* The pong worker adds its own slot offset to the base.  Validate that the
+   * effective core exists here so an invalid placement fails before any
+   * process is spawned, but pass the base itself so the offset is applied
+   * exactly once. */
+  if (!placement_core(opts, 1, nullptr)) {
     result.error = "core-base + 1 is out of range";
     return result;
   }
@@ -1618,7 +1720,7 @@ run_result run_latency_once(const std::string &self, const options &opts,
   pong_args.push_back("--warmup-batches=" +
                       std::to_string(opts.warmup_batches));
   pong_args.push_back("--pin=" + std::string(opts.pin ? "1" : "0"));
-  pong_args.push_back("--core-base=" + std::to_string(pong_core));
+  pong_args.push_back("--core-base=" + std::to_string(opts.core_base));
 
   std::vector<child_handle> children;
   children.push_back(spawn_worker(self, ping_args));
@@ -1730,7 +1832,9 @@ bool write_json(const options &opts, const std::vector<run_result> &runs,
   }
   artifact_writer writer(file);
   const u64 process_count =
-      opts.mode == "throughput" ? opts.producers + opts.consumers : 2;
+      opts.mode == "throughput"
+          ? static_cast<u64>(opts.producers) + opts.consumers
+          : 2;
   writer.write("{\n");
   writer.write("  \"schema\": \"mpmc-shm-bench/1\",\n");
   writer.write("  \"implementation\": \"mpmc-shm\",\n");
@@ -2018,6 +2122,21 @@ int run_orchestrator(const options &input_opts) {
     }
     if (opts.slots < opts.batch) {
       opts.slots = opts.batch;
+    }
+  }
+  if (opts.mode == "throughput") {
+    throughput_geometry work{};
+    if (!throughput_work(opts, &work)) {
+      die("producer count or byte product overflows");
+    }
+    if (static_cast<u64>(opts.producers) + opts.consumers >
+        static_cast<u64>(INT_MAX)) {
+      die("producer and consumer counts exceed the placement range");
+    }
+  } else {
+    latency_geometry work{};
+    if (!latency_work(opts, &work)) {
+      die("warmup + measured latency work overflows");
     }
   }
   if (opts.work_dir.empty()) {

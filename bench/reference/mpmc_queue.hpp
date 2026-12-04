@@ -18,9 +18,10 @@
  * `mpmc-queue` C++ reference.  That checkout is not vendored, so clang-tidy
  * and CodeQL could not parse the historical comparison file.  This header
  * supplies only the reference interface that bench/compare.cpp names:
- * `mpmc::mpmc_queue<T, N, Index>`.  The bodies are placeholders.  The
- * comparison's "ours" side is `mpmc::queue`, which the real `mpmc.h` already
- * defines, so the stub must not redefine it.
+ * `mpmc::mpmc_queue<T, N, Index>`.  The members are declarations with no
+ * definitions at all, so instantiating this interface compiles but a program
+ * that calls it cannot link.  The comparison's "ours" side is `mpmc::queue`,
+ * which the real `mpmc.h` already defines, so the stub must not redefine it.
  *
  * The header refuses to compile unless MPMC_REFERENCE_ANALYSIS_ONLY is
  * defined.  Only the clang-tidy profile in tools/clang_tidy.py and the
@@ -39,8 +40,8 @@ namespace mpmc {
 
 template <class T, std::size_t N, class Index> class mpmc_queue {
 public:
-  bool try_push(const T &) { return true; }
-  bool try_pop(T &) { return true; }
+  bool try_push(const T &);
+  bool try_pop(T &);
 };
 
 } // namespace mpmc

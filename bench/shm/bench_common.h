@@ -114,6 +114,30 @@ inline bool checked_add_u64(std::uint64_t left, std::uint64_t right,
   return true;
 }
 
+/* Checked unsigned multiplication for derived counts; false on wraparound. */
+inline bool checked_mul_u64(std::uint64_t left, std::uint64_t right,
+                            std::uint64_t *product) {
+  if (left != 0 && right > UINT64_MAX / left) {
+    return false;
+  }
+  *product = left * right;
+  return true;
+}
+
+/* Byte size of a verification bitmap covering `bits` sequences.  Returns
+ * false when the padded bit count or the byte count is not representable. */
+inline bool bitmap_bytes_for(std::uint64_t bits, std::size_t *bytes) {
+  if (bits > UINT64_MAX - 7) {
+    return false;
+  }
+  const std::uint64_t wanted = (bits + 7) / 8;
+  if (wanted > static_cast<std::uint64_t>(SIZE_MAX)) {
+    return false;
+  }
+  *bytes = static_cast<std::size_t>(wanted);
+  return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Clock.  CLOCK_MONOTONIC is the only clock used for measurement.     */
 

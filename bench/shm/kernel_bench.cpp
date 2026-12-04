@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -75,15 +76,19 @@ double median(std::vector<double> values) {
 run_result run_once(const options &opts, bool warmup) {
   run_result result;
   result.warmup = warmup;
-  const u64 total =
-      static_cast<u64>(opts.producers) * opts.messages_per_producer;
+  u64 total = 0;
+  if (!mpmc_bench::checked_mul_u64(opts.producers, opts.messages_per_producer,
+                                   &total)) {
+    result.error = "message count overflows";
+    return result;
+  }
   result.messages = total;
 
   mpmc::queue queue(opts.slots);
   std::atomic<bool> start{false};
   std::atomic<std::uint64_t> ready{0};
   std::vector<std::thread> threads;
-  threads.reserve(opts.producers + opts.consumers);
+  threads.reserve(static_cast<std::size_t>(opts.producers) + opts.consumers);
   std::vector<std::uint64_t> sums(opts.consumers, 0);
   std::vector<std::uint64_t> counts(opts.consumers, 0);
 
@@ -126,7 +131,7 @@ run_result run_once(const options &opts, bool warmup) {
   }
 
   while (ready.load(std::memory_order_acquire) !=
-         opts.producers + opts.consumers) {
+         static_cast<std::uint64_t>(opts.producers) + opts.consumers) {
     mpmc_bench::spin_pause();
   }
   const double begin = mpmc_bench::now_seconds();
@@ -221,6 +226,35 @@ int main(int argc, char **argv) try {
         stderr, "kernel_bench: need at least one producer and consumer\n");
     return 2;
   }
+  if (opts.messages_per_producer == 0) {
+    (void)std::fprintf(
+        stderr, "kernel_bench: messages-per-producer must be positive\n");
+    return 2;
+  }
+  if (static_cast<u64>(opts.producers) + opts.consumers >
+      static_cast<u64>(INT_MAX)) {
+    (void)std::fprintf(stderr,
+                       "kernel_bench: producer and consumer counts exceed the "
+                       "placement range\n");
+    return 2;
+  }
+  u64 total_messages = 0;
+  if (!mpmc_bench::checked_mul_u64(opts.producers, opts.messages_per_producer,
+                                   &total_messages)) {
+    (void)std::fprintf(stderr,
+                       "kernel_bench: message count overflows 64 bits\n");
+    return 2;
+  }
+  /* The expected-value check sums 0..total-1; reject a product that would
+   * wrap that triangular sum. */
+  u64 expected_sum = 0;
+  if (!mpmc_bench::checked_mul_u64(total_messages, total_messages - 1,
+                                   &expected_sum)) {
+    (void)std::fprintf(stderr,
+                       "kernel_bench: value-check sum overflows 64 bits\n");
+    return 2;
+  }
+  (void)expected_sum;
   u64 total_runs = 0;
   if (!mpmc_bench::checked_add_u64(opts.warmup, opts.reps, &total_runs) ||
       total_runs <= opts.warmup) {

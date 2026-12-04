@@ -63,6 +63,15 @@ preregistered small-message matrix.
   summary applies the same rule to point estimates and labels it provisional.
 - Failed/timed-out runs are recorded, never replaced. A failed pair makes a
   win/non-inferiority claim conditional at best; the failure rate is reported.
+  A summary row that reports failed runs is itself an evidence failure and
+  exits nonzero.
+- Every declared artifact must exist, be nonempty, and yield at least one
+  validated summary row. Malformed JSON/JSONL, whitespace-only JSONL, and an
+  empty `summary` object are evidence failures, not zero-failure rows.
+- Derived work products (producer count times per-producer work, bitmap
+  rounding, and latency warmup plus measured batches times the batch size) are
+  range-checked before allocation or worker launch; an overflow or zero-work
+  kernel message count is rejected.
 - Descriptor-only runs are an ablation; they never count as delivered bytes.
 - Redis and NATS are separate broker families. Their results are reported but
   are not the 1P1C headline, and a win over a socket broker is not presented

@@ -165,15 +165,22 @@ run_cmd() {
   return "$status"
 }
 
+record_expected() {
+  # Declare the requested artifact before its cell launches, so a crash or a
+  # failed command still leaves the summarizer able to reconcile the matrix.
+  # record_expected <artifact>
+  local artifact="$1"
+  if [[ -n "$artifact" ]]; then
+    printf '%s\n' "$(_basename "$artifact")" >>"$EXPECTED_ARTIFACTS"
+  fi
+}
+
 record_cell() {
   # record_cell <name> <expected-artifact> <status>
   local name="$1"
   local artifact="$2"
   local status="$3"
   printf '%s\t%s\t%s\n' "$status" "$name" "$artifact" >>"$CELL_STATUS"
-  if [[ -n "$artifact" ]]; then
-    printf '%s\n' "$(_basename "$artifact")" >>"$EXPECTED_ARTIFACTS"
-  fi
 }
 
 run_cell() {
@@ -184,6 +191,7 @@ run_cell() {
   local artifact="$2"
   local workdir="$3"
   shift 3
+  record_expected "$artifact"
   local status=0
   run_cmd "$name" "$workdir" "$@" || status=$?
   record_cell "$name" "$artifact" "$status"
@@ -197,6 +205,7 @@ run_group_cell() {
   local name="$1"
   local artifact="$2"
   shift 2
+  record_expected "$artifact"
   local status=0
   "$@" || status=$?
   record_cell "$name" "$artifact" "$status"
@@ -239,7 +248,9 @@ build_all() {
     return 1
   fi
   local lib="$BUILD/bazel/libmpmc.a"
-  cp "$ROOT/$bazel_lib" "$lib"
+  # Bazel's output archive is read-only; replace the cache copy explicitly so
+  # a second run in the same checkout does not fail on cp's permission check.
+  cp -f "$ROOT/$bazel_lib" "$lib"
   if [[ ! -f "$lib" ]]; then
     log "missing $lib"
     return 1
