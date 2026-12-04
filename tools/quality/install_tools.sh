@@ -155,6 +155,12 @@ echo "cargo-audit: pinned $cargo_audit_version"
 python3 -m venv "$dest/venv"
 "$dest/venv/bin/pip" install --disable-pip-version-check --no-cache-dir \
   --require-hashes -r "$root/tools/quality/requirements.txt"
+pip_audit_version=$("$dest/venv/bin/pip-audit" --version)
+if [ "$pip_audit_version" != 'pip-audit 2.10.1' ]; then
+  echo "install_tools: pip-audit reported '$pip_audit_version', expected 2.10.1" >&2
+  exit 1
+fi
+echo "pip-audit: pinned $pip_audit_version"
 
 mkdir -p "$dest/node"
 cp "$root/tools/quality/package.json" "$root/tools/quality/package-lock.json" "$dest/node/"

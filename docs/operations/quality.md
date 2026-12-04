@@ -45,9 +45,11 @@ tracked CMake input and install template, JSON (including
 | Check | Requirement |
 | --- | --- |
 | Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`); the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
-| Dependency advisories | `cargo-audit` 0.23.0, installed from the SHA-256-verified release asset; RustSec advisory database network access; no Rust compiler |
+| Rust advisories | `cargo-audit` 0.23.0, installed from the SHA-256-verified release asset; RustSec advisory database network access; no Rust compiler |
+| npm advisories | `npm` from the pinned Node 24.23.0; npm registry access; the committed `tools/quality/package-lock.json` |
+| Python advisories | `pip-audit` 2.10.1 from the hash-locked Python requirements; PyPI advisory data network access |
 | Licensing | REUSE 6.3.0 from the hash-locked Python requirements |
-| NuGet audit | .NET SDK 11.0.100; `NuGetAudit`, `NuGetAuditMode=all`, and `NU1901`--`NU1904` as errors in `bindings/csharp/Directory.Build.props` |
+| NuGet audit | .NET SDK 11.0.100; `NuGetAudit`, `NuGetAuditMode=all`, and `NU1900`/`NU1901`--`NU1904`/`NU1905` as errors in `bindings/csharp/Directory.Build.props`; explicit `nuget.org` `<auditSources>` in `bindings/csharp/NuGet.config` and the generated package-smoke consumer config |
 | C/C++ format | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS |
 | C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Bazelisk 1.31.0 with Bazel 9.3.3 |
 | C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Bazelisk 1.31.0 with Bazel 9.3.3 |
@@ -82,8 +84,10 @@ lane or a matching host.
 | JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and the `Project`/`Solution` root element of each tracked MSBuild file; no general JSON, TOML, or XML schema is enforced |
 | C/C++ format | clang-format | LLVM base, 2-space, 80 columns |
 | C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
-| C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1901`--`NU1904` as errors |
+| C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors |
 | Dependency advisories | cargo-audit | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail |
+| npm advisories | npm audit | The committed `tools/quality/package-lock.json`; `--audit-level=low`, `--package-lock-only`; no install or lock rewrite |
+| Python advisories | pip-audit | 2.10.1 over the complete hash-locked `tools/quality/requirements.txt`; `--require-hashes --disable-pip --strict`; no resolution or lock rewrite |
 | Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
 | Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
 
@@ -485,18 +489,71 @@ no-rewrite guarantee a Cargo `--locked` invocation gives. The RustSec advisory
 database is fetched at run time, so this required gate needs outbound network
 access; it does not need a Rust compiler.
 
+### npm advisory gate
+
+`npm audit` runs against the committed quality-tooling lockfile from
+`tools/quality` with:
+
+```sh
+npm audit --audit-level=low --package-lock-only --ignore-scripts --no-fund
+```
+
+`--package-lock-only` audits the committed lock instead of an installed
+`node_modules` tree, so a stale or locally modified install cannot hide a
+finding. `--audit-level=low` makes every severity fail. `tools/quality.sh`
+digests `tools/quality/package-lock.json` before and after the audit and fails
+if it changed. A registry, lockfile, or parse error fails the gate, and
+`quality.sh` includes a malformed-lock probe that must fail.
+
+The committed lock currently reports `GHSA-238p-pmpm-9mq7` (KaTeX prototype
+pollution, low) through `markdownlint-cli2` -> `markdownlint` ->
+`micromark-extension-math` -> `katex`. The gate stays blocking; `quality.sh`
+fails until that finding is resolved by a reviewed lock update or an explicitly
+documented exception. `markdownlint` imports only the syntax extension from
+`micromark-extension-math`, not its KaTeX-backed HTML renderer, but that
+reachability argument is not an accepted exception by itself.
+
+### Python advisory gate
+
+`pip-audit` is pinned to `2.10.1` in `tools/quality/requirements.in`; its
+complete transitive set is hash-locked in `tools/quality/requirements.txt`.
+`tools/quality/install_tools.sh` installs the lock with `--require-hashes` and
+asserts `pip-audit --version` is exactly `pip-audit 2.10.1`; `quality.sh`
+repeats the assertion before running the gate:
+
+```sh
+pip-audit --require-hashes --disable-pip --strict --progress-spinner off \
+  -r tools/quality/requirements.txt
+```
+
+`--require-hashes` makes the complete pinned set self-contained, `--disable-pip`
+keeps pip's resolver out of the audit, and `--strict` turns a dependency
+collection failure into a gate failure instead of a partial audit. A PyPI
+advisory-data error, a malformed requirements file, or an advisory fails the
+gate. `quality.sh` digests `tools/quality/requirements.txt` before and after the
+audit and includes a malformed-requirements probe that must fail.
+
 ### NuGet audit
 
-`bindings/csharp/Directory.Build.props` enables `NuGetAudit`, sets
-`NuGetAuditMode=all` so direct and transitive packages are audited, uses
-`NuGetAuditLevel=low`, and appends `NU1901`, `NU1902`, `NU1903`, and `NU1904`
-to `WarningsAsErrors`. No `NuGetAuditSources` override is set, so every
-configured package source supplies vulnerability data. The C# build and quality
-paths restore `bindings/csharp/Mpmc.Lean.slnx` before formatting, the negative
-fixture, and packaging; a restore-time advisory therefore fails the same path
-that builds the library instead of remaining advisory output. The negative
-fixture also rejects a mixed build in which an expected compiler diagnostic is
-accompanied by any NuGet, MSBuild, warning, or non-`CS` diagnostic.
+`bindings/csharp/NuGet.config` pins `nuget.org` as both the package source and
+the explicit `<auditSources>` entry. `bindings/csharp/Directory.Build.props`
+enables `NuGetAudit`, sets `NuGetAuditMode=all`, uses `NuGetAuditLevel=low`, and
+appends `NU1900` (audit-source failure), `NU1901` through `NU1904` (the four
+vulnerability severities), and `NU1905` (an audit source returned no
+vulnerability data) to `WarningsAsErrors`. A package source without
+vulnerability data therefore cannot silently disable the audit, and the C#
+build and quality paths restore the solution before formatting, the negative
+fixture, and packaging.
+
+`tools/package_smoke.sh` restores the isolated package consumer against the
+local packed feed with the same explicit `nuget.org` audit source and audit
+settings, so the smoke's restore is audited even though its package source is
+not. The smoke also builds a local fixture package whose id and version match a
+known advisory (`Newtonsoft.Json` 12.0.1), proves that restore fails with
+`NU1903` and the advisory URL, and proves that a probe pointed at a nonexistent
+audit source fails with `NU1905`. The negative fixture also rejects a mixed
+build in which an expected compiler diagnostic is accompanied by any NuGet,
+MSBuild, warning, or non-`CS` diagnostic.
 
 ### REUSE licensing
 
@@ -620,11 +677,13 @@ Release tools are pinned to an exact version and verified against a SHA-256:
 ShellCheck, shfmt, actionlint, zizmor, buildifier, Lychee, typos, Taplo,
 editorconfig-checker, and cargo-audit. The installer has pinned Linux x86_64,
 Linux arm64, and macOS arm64 assets for every one of them. Python tools
-(gersemi, mypy, REUSE, Ruff, yamllint) and their transitive dependencies are
-locked in `tools/quality/requirements.txt` and installed with
+(gersemi, mypy, pip-audit, REUSE, Ruff, yamllint) and their transitive
+dependencies are locked in `tools/quality/requirements.txt` and installed with
 `--require-hashes`; the universal lock covers the CPython 3.11--3.14 wheels used
-by the supported hosts. Markdown tooling uses a committed `package-lock.json`
-and `npm ci`. Actions pins Node `24.23.0`.
+by the supported hosts, and `pip-audit --version` is asserted exactly.
+Markdown tooling uses a committed `package-lock.json` and `npm ci`; the same
+lock is audited with `npm audit --package-lock-only`. Actions pins Node
+`24.23.0`.
 
 `clang-format` is 18.1.8 on every host. The Linux lanes download the
 architecture's 18.1.8 wheel, verify the reviewed SHA-256 value before
@@ -742,10 +801,12 @@ The source/config matrix jobs are `Quality (source and config, Linux x86_64)`,
 `Quality (source and config, Linux arm64)`, and
 `Quality (source and config, macOS 15)`. The C/C++ analysis lanes are
 `C/C++ static analysis (x86_64)`, `C/C++ static analysis (arm64)`, and
-`C/C++ static analysis (macOS 15)`. The source/config job also runs the Rust
-advisory audit and the REUSE licence lint. Existing `Lean proofs and generated
-files`, `Rust ...`, and `C# static checks` jobs run the language-specific
-additions; every C# restore path applies the NuGet audit settings.
+`C/C++ static analysis (macOS 15)`. The source/config job also runs the Rust,
+npm, and Python dependency audits and the REUSE licence lint. Existing
+`Lean proofs and generated files`, `Rust ...`, and `C# static checks` jobs run
+the language-specific additions; every C# restore path under `bindings/csharp`
+applies the NuGet audit settings, and the package-smoke consumer applies them
+through its generated props.
 
 Every development-branch push runs `CI`, `macOS CI`, `Quality`, and `CodeQL` on
 the exact branch head; the pull request runs validate the merge result. The

@@ -24,6 +24,8 @@ required=(
   lychee
   markdownlint-cli2
   mypy
+  npm
+  pip-audit
   reuse
   ruff
   shellcheck
@@ -43,6 +45,12 @@ done
 cargo_audit_version=$(cargo-audit --version)
 if [[ "$cargo_audit_version" != 'cargo-audit 0.23.0' ]]; then
   echo "quality: cargo-audit reported '$cargo_audit_version', expected 0.23.0" >&2
+  exit 1
+fi
+
+pip_audit_version=$(pip-audit --version)
+if [[ "$pip_audit_version" != 'pip-audit 2.10.1' ]]; then
+  echo "quality: pip-audit reported '$pip_audit_version', expected 2.10.1" >&2
   exit 1
 fi
 
@@ -162,24 +170,62 @@ if ((${#shell_files[@]} == 0 || ${#markdown_files[@]} == 0 ||
 fi
 
 printf '== dependency advisories\n'
-# cargo-audit 0.23.0 reads the lockfile instead of resolving it and has no
-# `--locked` option.  Pin the gate to the committed lockfiles with `--file`,
-# fail on RustSec warnings as well as vulnerabilities, and then compare the
-# lockfile digests: an audit must never rewrite the file it inspects.
-lockfile_digest() {
+# Every audit reads a committed lockfile.  cargo-audit 0.23.0 reads the
+# lockfile instead of resolving it and has no `--locked` option, so pin each
+# gate to the committed file and then compare the digests: an audit must never
+# rewrite the file it inspects.
+audit_inputs=(
+  "${cargo_lockfiles[@]}"
+  tools/quality/package-lock.json
+  tools/quality/requirements.txt
+)
+digest_files() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "${cargo_lockfiles[@]}"
+    sha256sum "$@"
   else
-    shasum -a 256 "${cargo_lockfiles[@]}"
+    shasum -a 256 "$@"
   fi
 }
-lockfile_digests_before=$(lockfile_digest)
+audit_digests_before=$(digest_files "${audit_inputs[@]}")
 for lockfile in "${cargo_lockfiles[@]}"; do
   cargo-audit audit --file "$lockfile" --deny warnings
 done
-lockfile_digests_after=$(lockfile_digest)
-if [[ "$lockfile_digests_before" != "$lockfile_digests_after" ]]; then
-  echo "quality: cargo audit changed a tracked Cargo.lock" >&2
+# Audit the committed npm lock without installing or rewriting it.  A low
+# severity still fails: the quality toolchain is development-only, but an
+# unreviewed advisory in it is not silently accepted.
+(
+  cd tools/quality
+  npm audit --audit-level=low --package-lock-only --ignore-scripts --no-fund
+)
+# The hash-locked Python environment contains the complete transitive set, so
+# audit the exact committed requirements without invoking pip's resolver.
+pip-audit --require-hashes --disable-pip --strict --progress-spinner off \
+  -r tools/quality/requirements.txt
+audit_digests_after=$(digest_files "${audit_inputs[@]}")
+if [[ "$audit_digests_before" != "$audit_digests_after" ]]; then
+  echo "quality: a dependency audit changed a tracked lockfile" >&2
+  exit 1
+fi
+
+# Fail-closed probes: both audit tools must reject malformed lock inputs
+# instead of reporting success.
+audit_selftest="$workdir/audit-selftest"
+mkdir -p "$audit_selftest/npm"
+printf '{"name":"audit-selftest","private":true}\n' \
+  >"$audit_selftest/npm/package.json"
+printf '{not json\n' >"$audit_selftest/npm/package-lock.json"
+if (
+  cd "$audit_selftest/npm"
+  npm audit --audit-level=low --package-lock-only --ignore-scripts --no-fund \
+    >/dev/null 2>&1
+); then
+  echo "quality: npm audit accepted a malformed lockfile" >&2
+  exit 1
+fi
+printf 'not a requirement\n' >"$audit_selftest/malformed-requirements.txt"
+if pip-audit --require-hashes --disable-pip --strict --progress-spinner off \
+  -r "$audit_selftest/malformed-requirements.txt" >/dev/null 2>&1; then
+  echo "quality: pip-audit accepted a malformed requirements file" >&2
   exit 1
 fi
 

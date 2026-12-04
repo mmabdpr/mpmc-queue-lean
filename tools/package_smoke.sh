@@ -145,9 +145,15 @@ fi
 
 consumer="$root/build-csharp/package-consumer"
 nuget_cache="$root/build-csharp/nuget-packages/package-smoke"
-rm -rf "$consumer" "$nuget_cache"
-mkdir -p "$consumer" "$nuget_cache"
+audit_work="$root/build-csharp/package-smoke-audit"
+rm -rf "$consumer" "$nuget_cache" "$audit_work"
+mkdir -p "$consumer" "$nuget_cache" "$audit_work"
 export NUGET_PACKAGES="$nuget_cache"
+# The package source stays isolated to the packed feed, but the audit source is
+# explicit: NuGet suppresses its missing-audit-source diagnostics when a
+# package source simply has no vulnerability data.  The consumer props make a
+# missing source (NU1900/NU1905) and every vulnerability severity (NU1901--
+# NU1904) a hard restore error.
 cat >"$consumer/NuGet.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
@@ -155,7 +161,23 @@ cat >"$consumer/NuGet.config" <<EOF
     <clear />
     <add key="local" value="$package_dir" />
   </packageSources>
+  <auditSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </auditSources>
 </configuration>
+EOF
+cat >"$consumer/Directory.Build.props" <<'EOF'
+<Project>
+
+  <PropertyGroup>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsAsErrors>
+  </PropertyGroup>
+
+</Project>
 EOF
 
 "${DOTNET:-dotnet}" new console \
@@ -165,6 +187,7 @@ EOF
 "${DOTNET:-dotnet}" add "$consumer/package-consumer.csproj" package Mpmc.Lean \
   --version "$version" \
   --source "$package_dir" >/dev/null
+"${DOTNET:-dotnet}" restore "$consumer/package-consumer.csproj" --force
 
 cat >"$consumer/Program.cs" <<'EOF'
 using Mpmc.Lean;
@@ -204,5 +227,116 @@ finally
 }
 EOF
 
+printf '== NuGet audit source probes\n'
+probe_root="$audit_work/probes"
+fixture_feed="$audit_work/feed"
+mkdir -p "$probe_root/fixture" "$fixture_feed"
+cat >"$audit_work/Directory.Build.props" <<'EOF'
+<Project>
+
+  <PropertyGroup>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsAsErrors>
+  </PropertyGroup>
+
+</Project>
+EOF
+cat >"$probe_root/fixture/AuditFixture.csproj" <<'EOF'
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <PackageId>Newtonsoft.Json</PackageId>
+    <PackageVersion>12.0.1</PackageVersion>
+    <Description>Local package fixture for the NuGet audit probe.</Description>
+  </PropertyGroup>
+
+</Project>
+EOF
+cat >"$probe_root/fixture/Marker.cs" <<'EOF'
+namespace AuditFixture;
+
+public static class Marker
+{
+}
+EOF
+cat >"$probe_root/fixture/NuGet.config" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="$fixture_feed" />
+  </packageSources>
+  <auditSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </auditSources>
+</configuration>
+EOF
+"${DOTNET:-dotnet}" restore "$probe_root/fixture/AuditFixture.csproj" >/dev/null
+"${DOTNET:-dotnet}" pack "$probe_root/fixture/AuditFixture.csproj" \
+  -c Release -o "$fixture_feed" --no-restore >/dev/null
+
+write_audit_probe() {
+  local dir="$1" audit_source="$2"
+  mkdir -p "$dir"
+  cat >"$dir/probe.csproj" <<'EOF'
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="12.0.1" />
+  </ItemGroup>
+
+</Project>
+EOF
+  cat >"$dir/NuGet.config" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="$fixture_feed" />
+  </packageSources>
+  <auditSources>
+    <clear />
+    <add key="audit" value="$audit_source" />
+  </auditSources>
+</configuration>
+EOF
+}
+
+expect_restore_failure() {
+  local dir="$1" expected="$2" advisory="${3:-}" log="$1/restore.log"
+  if "${DOTNET:-dotnet}" restore "$dir/probe.csproj" >"$log" 2>&1; then
+    echo "NuGet audit probe unexpectedly succeeded: $dir" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  if ! grep -q -- "$expected" "$log"; then
+    echo "NuGet audit probe did not report $expected: $dir" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  if [[ -n "$advisory" ]] && ! grep -q -- "$advisory" "$log"; then
+    echo "NuGet audit probe did not report $advisory: $dir" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  echo "NuGet audit probe failed as expected ($expected): $dir"
+}
+
+vulnerable_probe="$probe_root/vulnerable"
+write_audit_probe "$vulnerable_probe" "https://api.nuget.org/v3/index.json"
+expect_restore_failure "$vulnerable_probe" NU1903 GHSA-5crp-9r3c-p9vr
+
+missing_probe="$probe_root/missing-source"
+write_audit_probe "$missing_probe" "$probe_root/no-such-audit-source"
+expect_restore_failure "$missing_probe" NU1905
+
 unset MPMC_LIBRARY_PATH
-"${DOTNET:-dotnet}" run --project "$consumer/package-consumer.csproj" -c Release
+"${DOTNET:-dotnet}" run --project "$consumer/package-consumer.csproj" -c Release --no-restore
