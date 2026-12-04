@@ -1290,38 +1290,35 @@ static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
 }
 #endif
 
-static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
-                                   int *dir_fd_out) {
-  memset(info, 0, sizeof(*info));
+static mpmc_shm_status mpmc_shm_anchor_dir_path(char *dir_path, size_t cap) {
   int test_override = 0;
 #ifdef MPMC_SHM_TESTING
-  test_override =
-      mpmc_shm_test_anchor_root(info->dir_path, sizeof(info->dir_path));
+  test_override = mpmc_shm_test_anchor_root(dir_path, cap);
   if (test_override < 0) {
     return MPMC_SHM_IO;
   }
 #endif
-  if (!test_override) {
-    char home[MPMC_SHM_PATH_MAX];
-    if (!mpmc_shm_home_directory(home, sizeof(home))) {
-      return MPMC_SHM_IO;
-    }
-#if defined(__APPLE__)
-    int count = snprintf(info->dir_path, sizeof(info->dir_path),
-                         "%s/Library/Application Support/mpmc", home);
-#else
-    int n = snprintf(info->dir_path, sizeof(info->dir_path), "%s/.mpmc", home);
-#endif
-    if (count < 0 || (size_t)count >= sizeof(info->dir_path)) {
-      return MPMC_SHM_IO;
-    }
+  if (test_override) {
+    return MPMC_SHM_OK;
   }
-  int count = snprintf(info->anchor_path, sizeof(info->anchor_path),
-                       "%s/anchor", info->dir_path);
-  if (count < 0 || (size_t)count >= sizeof(info->anchor_path)) {
+  char home[MPMC_SHM_PATH_MAX];
+  if (!mpmc_shm_home_directory(home, sizeof(home))) {
     return MPMC_SHM_IO;
   }
+#if defined(__APPLE__)
+  int count =
+      snprintf(dir_path, cap, "%s/Library/Application Support/mpmc", home);
+#else
+  int count = snprintf(dir_path, cap, "%s/.mpmc", home);
+#endif
+  if (count < 0 || (size_t)count >= cap) {
+    return MPMC_SHM_IO;
+  }
+  return MPMC_SHM_OK;
+}
 
+static mpmc_shm_status mpmc_shm_anchor_open_dir(mpmc_shm_anchor_info *info,
+                                                int *dir_fd_out) {
   if (mkdir(info->dir_path, 0700) != 0 && errno != EEXIST) {
     return mpmc_shm_status_from_errno(errno);
   }
@@ -1337,25 +1334,33 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   }
   info->dir_dev = dir_stat.st_dev;
   info->dir_ino = dir_stat.st_ino;
+  *dir_fd_out = dir_fd;
+  return MPMC_SHM_OK;
+}
 
+static void mpmc_shm_anchor_unlock_close(int descriptor) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
+  (void)flock(descriptor, LOCK_UN);
+  close(descriptor);
+}
+
+static mpmc_shm_status mpmc_shm_anchor_open_locked(mpmc_shm_anchor_info *info,
+                                                   int dir_fd,
+                                                   int *descriptor_out) {
   int descriptor =
       openat(dir_fd, "anchor", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (descriptor < 0) {
-    int error = errno;
-    close(dir_fd);
-    return mpmc_shm_status_from_errno(error);
+    return mpmc_shm_status_from_errno(errno);
   }
   struct stat metadata;
   if (fstat(descriptor, &metadata) != 0) {
     int error = errno;
     close(descriptor);
-    close(dir_fd);
     return mpmc_shm_status_from_errno(error);
   }
   if (!mpmc_shm_file_is_private(&metadata) ||
       !mpmc_shm_filesystem_is_local(descriptor)) {
     close(descriptor);
-    close(dir_fd);
     return MPMC_SHM_PERMISSION;
   }
   info->anchor_dev = metadata.st_dev;
@@ -1364,7 +1369,6 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
       (lock_request){descriptor, LOCK_EX, MPMC_SHM_ANCHOR_LOCK_MS});
   if (lock_status != 0) {
     close(descriptor);
-    close(dir_fd);
     return mpmc_shm_status_from_errno(-lock_status);
   }
 
@@ -1376,41 +1380,62 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
       !mpmc_shm_file_is_private(&anchor_again) ||
       anchor_again.st_dev != metadata.st_dev ||
       anchor_again.st_ino != metadata.st_ino) {
-    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
-    (void)flock(descriptor, LOCK_UN);
-    close(descriptor);
-    close(dir_fd);
+    mpmc_shm_anchor_unlock_close(descriptor);
     return MPMC_SHM_MISMATCH;
+  }
+  *descriptor_out = descriptor;
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_anchor_read_nonce(int descriptor,
+                                                  uint8_t nonce[16]) {
+  if (mpmc_shm_read_exact_at(descriptor, nonce, sizeof(uint8_t) * 16U, 0)) {
+    return mpmc_shm_nonce_is_zero(nonce) ? MPMC_SHM_CORRUPT : MPMC_SHM_OK;
+  }
+  if (!mpmc_shm_random_bytes(nonce, sizeof(uint8_t) * 16U)) {
+    return MPMC_SHM_IO;
+  }
+  if (!mpmc_shm_write_exact_at(descriptor, nonce, sizeof(uint8_t) * 16U, 0) ||
+      ftruncate(descriptor, (off_t)16) != 0 || fsync(descriptor) != 0 ||
+      !mpmc_shm_read_exact_at(descriptor, nonce, sizeof(uint8_t) * 16U, 0)) {
+    return MPMC_SHM_IO;
+  }
+  return mpmc_shm_nonce_is_zero(nonce) ? MPMC_SHM_CORRUPT : MPMC_SHM_OK;
+}
+
+static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
+                                   int *dir_fd_out) {
+  memset(info, 0, sizeof(*info));
+  mpmc_shm_status status =
+      mpmc_shm_anchor_dir_path(info->dir_path, sizeof(info->dir_path));
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  int count = snprintf(info->anchor_path, sizeof(info->anchor_path),
+                       "%s/anchor", info->dir_path);
+  if (count < 0 || (size_t)count >= sizeof(info->anchor_path)) {
+    return MPMC_SHM_IO;
+  }
+
+  int dir_fd = -1;
+  status = mpmc_shm_anchor_open_dir(info, &dir_fd);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  int descriptor = -1;
+  status = mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
+  if (status != MPMC_SHM_OK) {
+    close(dir_fd);
+    return status;
   }
 
   uint8_t nonce[16];
-  int have_nonce = mpmc_shm_read_exact_at(descriptor, nonce, sizeof(nonce), 0);
-  if (!have_nonce) {
-    if (!mpmc_shm_random_bytes(nonce, sizeof(nonce))) {
-      (void)flock(descriptor, LOCK_UN);
-      close(descriptor);
-      close(dir_fd);
-      return MPMC_SHM_IO;
-    }
-    if (!mpmc_shm_write_exact_at(descriptor, nonce, sizeof(nonce), 0) ||
-        ftruncate(descriptor, (off_t)sizeof(nonce)) != 0 ||
-        fsync(descriptor) != 0 ||
-        !mpmc_shm_read_exact_at(descriptor, nonce, sizeof(nonce), 0)) {
-      (void)flock(descriptor, LOCK_UN);
-      close(descriptor);
-      close(dir_fd);
-      return MPMC_SHM_IO;
-    }
-  }
-  if (mpmc_shm_nonce_is_zero(nonce)) {
-    (void)flock(descriptor, LOCK_UN);
-    close(descriptor);
+  status = mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  mpmc_shm_anchor_unlock_close(descriptor);
+  if (status != MPMC_SHM_OK) {
     close(dir_fd);
-    return MPMC_SHM_CORRUPT;
+    return status;
   }
-
-  (void)flock(descriptor, LOCK_UN);
-  close(descriptor);
   memcpy(info->nonce, nonce, sizeof(nonce));
   *dir_fd_out = dir_fd;
   return MPMC_SHM_OK;
@@ -1906,24 +1931,220 @@ mpmc_shm_initialize_object(uint8_t *base, const mpmc_shm_layout *layout,
   return MPMC_SHM_OK;
 }
 
+static int mpmc_shm_create_nonces(uint8_t generation[16],
+                                  uint8_t live_nonce[16]) {
+  return mpmc_shm_random_bytes(live_nonce, sizeof(uint8_t) * 16U) &&
+         mpmc_shm_random_bytes(generation, sizeof(uint8_t) * 16U) &&
+         !mpmc_shm_nonce_is_zero(live_nonce) &&
+         !mpmc_shm_nonce_is_zero(generation);
+}
+
+static mpmc_shm_status
+mpmc_shm_create_probe_absent(const mpmc_shm_names *names) {
+  int probe = mpmc_shm_open_existing(names->shm);
+  if (probe >= 0) {
+    close(probe);
+    return MPMC_SHM_NAME_COLLISION;
+  }
+  if (errno != ENOENT) {
+    return mpmc_shm_status_from_errno(errno);
+  }
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_create_resize(int shm_fd,
+                                              const mpmc_shm_layout *layout) {
+#if !defined(__APPLE__)
+  if (fchmod(shm_fd, 0600) != 0 && errno != ENOTSUP && errno != EINVAL) {
+    return MPMC_SHM_IO;
+  }
+#endif
+  if (ftruncate(shm_fd, (off_t)layout->total_bytes) != 0) {
+    return mpmc_shm_status_from_errno(errno);
+  }
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_create_reserve_prefix(int shm_fd) {
+#if defined(__linux__)
+  int rc = mpmc_shm_test_fallocate_should_fail()
+               ? ENOSPC
+               : posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
+  return rc == 0 ? MPMC_SHM_OK : mpmc_shm_status_from_errno(rc);
+#else
+  (void)shm_fd;
+  return mpmc_shm_test_fallocate_should_fail() ? MPMC_SHM_NO_SPACE
+                                               : MPMC_SHM_OK;
+#endif
+}
+
+static mpmc_shm_status mpmc_shm_create_validate(int shm_fd,
+                                                const mpmc_shm_layout *layout) {
+  uint64_t size = 0;
+  mpmc_shm_status status =
+      (mpmc_shm_status)mpmc_shm_validate_shm_fd(shm_fd, &size);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  return size < layout->total_bytes ? MPMC_SHM_CORRUPT : MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_create_commit_prefix(
+    int shm_fd, const char *name, const uint8_t anchor_nonce[16],
+    const uint8_t live_nonce[16], const uint8_t generation[16],
+    const mpmc_shm_layout *layout) {
+  void *header_map = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
+                          MAP_SHARED, shm_fd, 0);
+  if (header_map == MAP_FAILED) {
+    return MPMC_SHM_IO;
+  }
+  /* Preserve the object-bound witness at MPMC_SHM_RECOVERY_OFFSET while
+   * zeroing the prefix/header area for the commit. */
+  memset(header_map, 0, MPMC_SHM_RECOVERY_OFFSET);
+  mpmc_shm_write_prefix((mpmc_shm_prefix *)header_map, name, anchor_nonce,
+                        live_nonce, generation, layout);
+  (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status
+mpmc_shm_create_reserve_data(int shm_fd, const mpmc_shm_layout *layout) {
+#if defined(__linux__)
+  if (layout->total_bytes > MPMC_SHM_HEADER_BYTES) {
+    int rc = mpmc_shm_test_fallocate_should_fail()
+                 ? ENOSPC
+                 : posix_fallocate(
+                       shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
+                       (off_t)(layout->total_bytes - MPMC_SHM_HEADER_BYTES));
+    if (rc != 0) {
+      return mpmc_shm_status_from_errno(rc);
+    }
+  }
+#else
+  (void)shm_fd;
+  (void)layout;
+#endif
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_create_handle(
+    int shm_fd, int live_fd, void *base, const mpmc_shm_layout *layout,
+    const mpmc_shm_names *names, const mpmc_shm_anchor_info *anchor,
+    const uint8_t anchor_nonce[16], const uint8_t live_nonce[16],
+    const uint8_t generation[16], mpmc_shm **out) {
+  mpmc_shm *channel = (mpmc_shm *)calloc(1, sizeof(*channel));
+  if (channel == NULL) {
+    return MPMC_SHM_IO;
+  }
+  if (flock(live_fd, LOCK_SH) != 0) {
+    free(channel);
+    return MPMC_SHM_IO;
+  }
+  struct stat live_stat;
+  struct stat shm_stat;
+  if (fstat(live_fd, &live_stat) != 0 || fstat(shm_fd, &shm_stat) != 0) {
+    free(channel);
+    return MPMC_SHM_IO;
+  }
+  mpmc_shm_handle_fill(channel, base, layout->total_bytes, layout, live_fd,
+                       anchor, names, anchor_nonce, live_nonce, generation,
+                       &live_stat, &shm_stat);
+  *out = channel;
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_create_attempt(
+    int shm_fd, int live_fd, const mpmc_shm_names *names,
+    const mpmc_shm_layout *layout, const char *name,
+    const uint8_t anchor_nonce[16], const uint8_t live_nonce[16],
+    const uint8_t generation[16], const mpmc_shm_anchor_info *anchor,
+    void **base_out, mpmc_shm **out) {
+  *base_out = MAP_FAILED;
+  /* Bind the object to this .live record before any other creation step.
+   * A crash before this write is intentionally not auto-recoverable: neither
+   * the .live record nor an object witness can authenticate ownership.  The
+   * size is set once: macOS rejects a second resize of a POSIX shm object. */
+  mpmc_shm_status status = mpmc_shm_create_resize(shm_fd, layout);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  /* Reserve the prefix page before touching any mapping so a full /dev/shm
+   * returns NoSpace instead of SIGBUS when the witness is published. */
+  status = mpmc_shm_create_reserve_prefix(shm_fd);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  if (!mpmc_shm_write_recovery_witness(shm_fd, live_nonce, anchor_nonce,
+                                       names->public_hash)) {
+    return MPMC_SHM_IO;
+  }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN);
+
+  status = mpmc_shm_create_validate(shm_fd, layout);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_FTRUNCATE);
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_PREFIX_FALLOCATE);
+
+  status = mpmc_shm_create_commit_prefix(shm_fd, name, anchor_nonce, live_nonce,
+                                         generation, layout);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT);
+
+  status = mpmc_shm_create_reserve_data(shm_fd, layout);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+
+  void *base = mpmc_shm_map(shm_fd, layout->total_bytes);
+  if (base == MAP_FAILED) {
+    return MPMC_SHM_IO;
+  }
+  *base_out = base;
+
+  status = mpmc_shm_initialize_object((uint8_t *)base, layout, name,
+                                      anchor_nonce, live_nonce, generation);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  /* The header magic is visible, but the creator may still die before the
+   * COMMITTED record; that state is intentionally reclaimable (prefix and
+   * header authenticate). */
+  /* The .live record was written once before shm_open and is never rewritten
+   * while this generation is named.  A crash cannot leave a checksum-invalid
+   * authoritative record after the prefix commits. */
+  return mpmc_shm_create_handle(shm_fd, live_fd, base, layout, names, anchor,
+                                anchor_nonce, live_nonce, generation, out);
+}
+
+static void mpmc_shm_create_rollback(int shm_fd, void *base,
+                                     const mpmc_shm_names *names,
+                                     const mpmc_shm_layout *layout) {
+  if (base != MAP_FAILED) {
+    (void)munmap(base, (size_t)layout->total_bytes);
+  }
+  if (shm_fd >= 0) {
+    if (mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
+      (void)shm_unlink(names->shm);
+    }
+    close(shm_fd);
+  }
+}
+
 static mpmc_shm_status
 mpmc_shm_create_fresh(int dir_fd, int live_fd, const mpmc_shm_names *names,
                       const mpmc_shm_layout *layout, const char *name,
                       const uint8_t anchor_nonce[16],
                       const mpmc_shm_anchor_info *anchor, mpmc_shm **out) {
-  int shm_fd = -1;
-  void *header_map = MAP_FAILED;
-  void *base = MAP_FAILED;
-  mpmc_shm_status status = MPMC_SHM_IO;
   uint8_t generation[16];
   uint8_t live_nonce[16];
   memset(generation, 0, sizeof(generation));
   memset(live_nonce, 0, sizeof(live_nonce));
 
-  if (!mpmc_shm_random_bytes(live_nonce, sizeof(live_nonce)) ||
-      !mpmc_shm_random_bytes(generation, sizeof(generation)) ||
-      mpmc_shm_nonce_is_zero(live_nonce) ||
-      mpmc_shm_nonce_is_zero(generation)) {
+  if (!mpmc_shm_create_nonces(generation, live_nonce)) {
     return MPMC_SHM_IO;
   }
 
@@ -1931,15 +2152,9 @@ mpmc_shm_create_fresh(int dir_fd, int live_fd, const mpmc_shm_names *names,
    * namespace lock an object here means this create lost a race or a stale
    * generation is present; the normal connect path will classify/reclaim it
    * without destroying its nonce witness. */
-  {
-    int probe = mpmc_shm_open_existing(names->shm);
-    if (probe >= 0) {
-      close(probe);
-      return MPMC_SHM_NAME_COLLISION;
-    }
-    if (errno != ENOENT) {
-      return mpmc_shm_status_from_errno(errno);
-    }
+  mpmc_shm_status status = mpmc_shm_create_probe_absent(names);
+  if (status != MPMC_SHM_OK) {
+    return status;
   }
 
   /* The .live record is written once under .live EX before shm_open and is
@@ -1956,150 +2171,21 @@ mpmc_shm_create_fresh(int dir_fd, int live_fd, const mpmc_shm_names *names,
     return MPMC_SHM_MISMATCH;
   }
 
-  shm_fd = mpmc_shm_create_exclusive(names->shm);
+  int shm_fd = mpmc_shm_create_exclusive(names->shm);
   if (shm_fd < 0) {
     int error = errno;
     return error == EEXIST ? MPMC_SHM_NAME_COLLISION
                            : mpmc_shm_status_from_errno(error);
   }
-#if !defined(__APPLE__)
-  if (fchmod(shm_fd, 0600) != 0 && errno != ENOTSUP && errno != EINVAL) {
-    status = MPMC_SHM_IO;
-    goto rollback;
-  }
-#endif
-  /* Bind the object to this .live record before any other creation step.
-   * A crash before this write is intentionally not auto-recoverable: neither
-   * the .live record nor an object witness can authenticate ownership.  The
-   * size is set once: macOS rejects a second resize of a POSIX shm object. */
-  uint64_t size = 0;
-  if (ftruncate(shm_fd, (off_t)layout->total_bytes) != 0) {
-    status = mpmc_shm_status_from_errno(errno);
-    goto rollback;
-  }
-#if defined(__linux__)
-  /* Reserve the prefix page before touching any mapping so a full /dev/shm
-   * returns NoSpace instead of SIGBUS when the witness is published. */
-  {
-    int rc = mpmc_shm_test_fallocate_should_fail()
-                 ? ENOSPC
-                 : posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
-    if (rc != 0) {
-      status = mpmc_shm_status_from_errno(rc);
-      goto rollback;
-    }
-  }
-#else
-  if (mpmc_shm_test_fallocate_should_fail()) {
-    status = MPMC_SHM_NO_SPACE;
-    goto rollback;
-  }
-#endif
-  if (!mpmc_shm_write_recovery_witness(shm_fd, live_nonce, anchor_nonce,
-                                       names->public_hash)) {
-    status = MPMC_SHM_IO;
-    goto rollback;
-  }
-  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN);
-
-  status = (mpmc_shm_status)mpmc_shm_validate_shm_fd(shm_fd, &size);
-  if (status != MPMC_SHM_OK) {
-    goto rollback;
-  }
-  if (size < layout->total_bytes) {
-    status = MPMC_SHM_CORRUPT;
-    goto rollback;
-  }
-  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_FTRUNCATE);
-  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_PREFIX_FALLOCATE);
-
-  header_map = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
-                    MAP_SHARED, shm_fd, 0);
-  if (header_map == MAP_FAILED) {
-    status = MPMC_SHM_IO;
-    goto rollback;
-  }
-  /* Preserve the object-bound witness at MPMC_SHM_RECOVERY_OFFSET while
-   * zeroing the prefix/header area for the commit. */
-  memset(header_map, 0, MPMC_SHM_RECOVERY_OFFSET);
-  mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)header_map;
-  mpmc_shm_write_prefix(prefix, name, anchor_nonce, live_nonce, generation,
-                        layout);
-  if (header_map != MAP_FAILED) {
-    (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
-    header_map = MAP_FAILED;
-  }
-  mpmc_shm_test_hook(MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT);
-
-#if defined(__linux__)
-  if (layout->total_bytes > MPMC_SHM_HEADER_BYTES) {
-    int rc = mpmc_shm_test_fallocate_should_fail()
-                 ? ENOSPC
-                 : posix_fallocate(
-                       shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
-                       (off_t)(layout->total_bytes - MPMC_SHM_HEADER_BYTES));
-    if (rc != 0) {
-      status = mpmc_shm_status_from_errno(rc);
-      goto rollback;
-    }
-  }
-#endif
-
-  base = mpmc_shm_map(shm_fd, layout->total_bytes);
-  if (base == MAP_FAILED) {
-    status = MPMC_SHM_IO;
-    goto rollback;
-  }
-
-  status = mpmc_shm_initialize_object((uint8_t *)base, layout, name,
-                                      anchor_nonce, live_nonce, generation);
-  if (status != MPMC_SHM_OK) {
-    goto rollback;
-  }
-  /* The header magic is visible, but the creator may still die before the
-   * COMMITTED record; that state is intentionally reclaimable (prefix and
-   * header authenticate). */
-  /* The .live record was written once before shm_open and is never rewritten
-   * while this generation is named.  A crash cannot leave a checksum-invalid
-   * authoritative record after the prefix commits. */
-
-  mpmc_shm *channel = (mpmc_shm *)calloc(1, sizeof(*channel));
-  if (channel == NULL) {
-    status = MPMC_SHM_IO;
-    goto rollback;
-  }
-  if (flock(live_fd, LOCK_SH) != 0) {
-    status = MPMC_SHM_IO;
-    free(channel);
-    goto rollback;
-  }
-  struct stat live_stat;
-  struct stat shm_stat;
-  if (fstat(live_fd, &live_stat) != 0 || fstat(shm_fd, &shm_stat) != 0) {
-    status = MPMC_SHM_IO;
-    free(channel);
-    goto rollback;
-  }
-  mpmc_shm_handle_fill(channel, base, layout->total_bytes, layout, live_fd,
-                       anchor, names, anchor_nonce, live_nonce, generation,
-                       &live_stat, &shm_stat);
-  *out = channel;
-  close(shm_fd);
-  return MPMC_SHM_OK;
-
-rollback:
-  if (base != MAP_FAILED) {
-    (void)munmap(base, (size_t)layout->total_bytes);
-  }
-  if (header_map != MAP_FAILED) {
-    (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
-  }
-  if (shm_fd >= 0) {
-    if (mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
-      (void)shm_unlink(names->shm);
-    }
+  void *base = MAP_FAILED;
+  status = mpmc_shm_create_attempt(shm_fd, live_fd, names, layout, name,
+                                   anchor_nonce, live_nonce, generation, anchor,
+                                   &base, out);
+  if (status == MPMC_SHM_OK) {
     close(shm_fd);
+    return MPMC_SHM_OK;
   }
+  mpmc_shm_create_rollback(shm_fd, base, names, layout);
   return status;
 }
 
@@ -2107,6 +2193,66 @@ typedef struct reclaim_fds {
   int dir_fd;
   int shm_fd;
 } reclaim_fds;
+
+static int mpmc_shm_reclaim_read_record(int live_fd,
+                                        mpmc_shm_live_record *record) {
+  if (mpmc_shm_read_live_record(live_fd, record)) {
+    return 1;
+  }
+  /* The caller holds .live EX.  A short/zero record is retried under SH for
+   * a bounded interval; the record is still only a nonce witness. */
+  return mpmc_shm_read_live_record_ex(live_fd, record);
+}
+
+static mpmc_shm_status
+mpmc_shm_reclaim_validate(const void *header_map, uint64_t size,
+                          reclaim_fds fds, int live_fd,
+                          const mpmc_shm_names *names, const char *name,
+                          const uint8_t anchor_nonce[16]) {
+  const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
+  if (!mpmc_shm_prefix_valid(prefix, size)) {
+    /* No authenticated prefix: fail closed.  A post-witness object may be
+     * recovered explicitly with mpmc_shm_recover; a pre-witness object is a
+     * manual-recovery event.  Automatic reclaim does not unlink either. */
+    return MPMC_SHM_CORRUPT;
+  }
+  if (prefix->version != MPMC_SHM_PREFIX_VERSION ||
+      prefix->prefix_bytes != MPMC_SHM_PREFIX_BYTES) {
+    return MPMC_SHM_VERSION_MISMATCH;
+  }
+  mpmc_shm_live_record record;
+  if (!mpmc_shm_reclaim_read_record(live_fd, &record)) {
+    return MPMC_SHM_MISMATCH;
+  }
+  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, fds.dir_fd},
+                                   names->live)) {
+    return MPMC_SHM_MISMATCH;
+  }
+  if (record.name_hash != names->public_hash) {
+    return MPMC_SHM_MISMATCH;
+  }
+  if (!mpmc_shm_prefix_identity_matches(prefix, name, anchor_nonce,
+                                        record.nonce)) {
+    return MPMC_SHM_MISMATCH;
+  }
+
+  /* If a ready header is present, the version-independent prefix and the
+   * versioned header must agree.  A header of another version is reclaimed
+   * on prefix authentication alone, as the design requires. */
+  const mpmc_shm_header *header =
+      (const mpmc_shm_header *)((const uint8_t *)header_map +
+                                MPMC_SHM_HEADER_OFFSET);
+  uint64_t header_magic = __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE);
+  if (header_magic == MPMC_SHM_MAGIC && header->version == MPMC_SHM_VERSION &&
+      header->abi == MPMC_SHM_ABI) {
+    return mpmc_shm_header_prefix_matches(header, prefix) ? MPMC_SHM_OK
+                                                          : MPMC_SHM_CORRUPT;
+  }
+  if (header_magic != 0 && header_magic != MPMC_SHM_MAGIC) {
+    return MPMC_SHM_CORRUPT;
+  }
+  return MPMC_SHM_OK;
+}
 
 static mpmc_shm_status mpmc_shm_reclaim_existing(reclaim_fds fds, uint64_t size,
                                                  const mpmc_shm_names *names,
@@ -2120,76 +2266,88 @@ static mpmc_shm_status mpmc_shm_reclaim_existing(reclaim_fds fds, uint64_t size,
   if (header_map == MAP_FAILED) {
     return MPMC_SHM_IO;
   }
-  mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)header_map;
-  mpmc_shm_status status = MPMC_SHM_OK;
+  mpmc_shm_status status = mpmc_shm_reclaim_validate(
+      header_map, size, fds, live_fd, names, name, anchor_nonce);
+  if (status == MPMC_SHM_OK &&
+      !mpmc_shm_shm_fd_still_named(fds.shm_fd, names->shm)) {
+    /* Never unlink a same-name inode that replaced the one inspected. */
+    status = MPMC_SHM_MISMATCH;
+  } else if (status == MPMC_SHM_OK && shm_unlink(names->shm) != 0 &&
+             errno != ENOENT) {
+    status = mpmc_shm_status_from_errno(errno);
+  }
+  (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
+  return status;
+}
+
+static mpmc_shm_status
+mpmc_shm_attach_validate(const void *header_map, uint64_t size,
+                         sidecar_fds live, const mpmc_shm_names *names,
+                         const mpmc_shm_layout *layout, const char *name,
+                         const uint8_t anchor_nonce[16], uint8_t live_nonce[16],
+                         uint8_t generation[16]) {
+  const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
+  const mpmc_shm_header *header =
+      (const mpmc_shm_header *)((const uint8_t *)header_map +
+                                MPMC_SHM_HEADER_OFFSET);
   mpmc_shm_live_record record;
-  int record_valid = mpmc_shm_read_live_record(live_fd, &record);
 
   if (!mpmc_shm_prefix_valid(prefix, size)) {
-    /* No authenticated prefix: fail closed.  A post-witness object may be
-     * recovered explicitly with mpmc_shm_recover; a pre-witness object is a
-     * manual-recovery event.  Automatic reclaim does not unlink either. */
-    status = MPMC_SHM_CORRUPT;
-    goto done;
+    return MPMC_SHM_CORRUPT;
   }
   if (prefix->version != MPMC_SHM_PREFIX_VERSION ||
       prefix->prefix_bytes != MPMC_SHM_PREFIX_BYTES) {
-    status = MPMC_SHM_VERSION_MISMATCH;
-    goto done;
+    return MPMC_SHM_VERSION_MISMATCH;
   }
-  if (!record_valid) {
-    /* The caller holds .live EX.  A short/zero record is retried under SH for
-     * a bounded interval; the record is still only a nonce witness. */
-    record_valid = mpmc_shm_read_live_record_ex(live_fd, &record);
+  if (!mpmc_shm_read_live_record_reader(live.fd, &record)) {
+    return MPMC_SHM_MISMATCH;
   }
-  if (!record_valid) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, fds.dir_fd},
-                                   names->live)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
+  if (!mpmc_shm_revalidate_sidecar(live, names->live)) {
+    return MPMC_SHM_MISMATCH;
   }
   if (record.name_hash != names->public_hash) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
+    return MPMC_SHM_MISMATCH;
   }
   if (!mpmc_shm_prefix_identity_matches(prefix, name, anchor_nonce,
                                         record.nonce)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
+    return MPMC_SHM_MISMATCH;
   }
-
-  /* If a ready header is present, the version-independent prefix and the
-   * versioned header must agree.  A header of another version is reclaimed
-   * on prefix authentication alone, as the design requires. */
-  mpmc_shm_header *header =
-      (mpmc_shm_header *)((uint8_t *)header_map + MPMC_SHM_HEADER_OFFSET);
   uint64_t header_magic = __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE);
-  if (header_magic == MPMC_SHM_MAGIC && header->version == MPMC_SHM_VERSION &&
-      header->abi == MPMC_SHM_ABI) {
-    if (!mpmc_shm_header_prefix_matches(header, prefix)) {
-      status = MPMC_SHM_CORRUPT;
-      goto done;
-    }
-  } else if (header_magic != 0 && header_magic != MPMC_SHM_MAGIC) {
-    status = MPMC_SHM_CORRUPT;
-    goto done;
+  if (header_magic == 0) {
+    /* A holder exists but the ready word is not published.  This should not
+     * happen under the protocol; report a retryable busy state rather than
+     * guessing at a partially initialised header. */
+    return MPMC_SHM_BUSY;
   }
-
-  /* Never unlink a same-name inode that replaced the one inspected. */
-  if (!mpmc_shm_shm_fd_still_named(fds.shm_fd, names->shm)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
+  if (header_magic != MPMC_SHM_MAGIC) {
+    return MPMC_SHM_CORRUPT;
   }
-  if (shm_unlink(names->shm) != 0 && errno != ENOENT) {
-    status = mpmc_shm_status_from_errno(errno);
+  if (header->version != MPMC_SHM_VERSION || header->abi != MPMC_SHM_ABI ||
+      header->kernel_abi != mpmc_shm_kernel_abi() ||
+      header->kernel_abi64 != mpmc_shm_kernel_abi64() ||
+      header->mode_flags != 0 ||
+      (header->atomic_abi & mpmc_shm_atomic_abi()) == 0) {
+    return MPMC_SHM_VERSION_MISMATCH;
   }
-
-done:
-  (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
-  return status;
+  if (!mpmc_shm_header_prefix_matches(header, prefix)) {
+    return MPMC_SHM_CORRUPT;
+  }
+  if (!mpmc_shm_compute_matches_header(header, layout, name) ||
+      memcmp(header->anchor_nonce, anchor_nonce, sizeof(uint8_t) * 16U) != 0 ||
+      memcmp(header->live_nonce, record.nonce, sizeof(uint8_t) * 16U) != 0 ||
+      memcmp(header->generation, prefix->generation, sizeof(uint8_t) * 16U) !=
+          0) {
+    return MPMC_SHM_MISMATCH;
+  }
+  if (__atomic_load_n(&header->removed, __ATOMIC_ACQUIRE) != 0) {
+    return MPMC_SHM_BUSY;
+  }
+  if (size < layout->total_bytes) {
+    return MPMC_SHM_CORRUPT;
+  }
+  memcpy(live_nonce, record.nonce, sizeof(uint8_t) * 16U);
+  memcpy(generation, header->generation, sizeof(uint8_t) * 16U);
+  return MPMC_SHM_OK;
 }
 
 static mpmc_shm_status
@@ -2219,82 +2377,16 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
     close(shm_fd);
     return MPMC_SHM_IO;
   }
-  const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
-  const mpmc_shm_header *header =
-      (const mpmc_shm_header *)((const uint8_t *)header_map +
-                                MPMC_SHM_HEADER_OFFSET);
-  mpmc_shm_live_record record;
-
-  if (!mpmc_shm_prefix_valid(prefix, size)) {
-    status = MPMC_SHM_CORRUPT;
-    goto done;
-  }
-  if (prefix->version != MPMC_SHM_PREFIX_VERSION ||
-      prefix->prefix_bytes != MPMC_SHM_PREFIX_BYTES) {
-    status = MPMC_SHM_VERSION_MISMATCH;
-    goto done;
-  }
-  if (!mpmc_shm_read_live_record_reader(live_fd, &record)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
-                                   names->live)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  if (record.name_hash != names->public_hash) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  if (!mpmc_shm_prefix_identity_matches(prefix, name, anchor_nonce,
-                                        record.nonce)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  uint64_t header_magic = __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE);
-  if (header_magic == 0) {
-    /* A holder exists but the ready word is not published.  This should not
-     * happen under the protocol; report a retryable busy state rather than
-     * guessing at a partially initialised header. */
-    status = MPMC_SHM_BUSY;
-    goto done;
-  }
-  if (header_magic != MPMC_SHM_MAGIC) {
-    status = MPMC_SHM_CORRUPT;
-    goto done;
-  }
-  if (header->version != MPMC_SHM_VERSION || header->abi != MPMC_SHM_ABI ||
-      header->kernel_abi != mpmc_shm_kernel_abi() ||
-      header->kernel_abi64 != mpmc_shm_kernel_abi64() ||
-      header->mode_flags != 0 ||
-      (header->atomic_abi & mpmc_shm_atomic_abi()) == 0) {
-    status = MPMC_SHM_VERSION_MISMATCH;
-    goto done;
-  }
-  if (!mpmc_shm_header_prefix_matches(header, prefix)) {
-    status = MPMC_SHM_CORRUPT;
-    goto done;
-  }
-  if (!mpmc_shm_compute_matches_header(header, layout, name) ||
-      memcmp(header->anchor_nonce, anchor_nonce, 16) != 0 ||
-      memcmp(header->live_nonce, record.nonce, 16) != 0 ||
-      memcmp(header->generation, prefix->generation, 16) != 0) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  if (__atomic_load_n(&header->removed, __ATOMIC_ACQUIRE) != 0) {
-    status = MPMC_SHM_BUSY;
-    goto done;
-  }
-  if (size < layout->total_bytes) {
-    status = MPMC_SHM_CORRUPT;
-    goto done;
-  }
-
+  uint8_t live_nonce[16];
   uint8_t generation[16];
-  memcpy(generation, header->generation, sizeof(generation));
+  status = mpmc_shm_attach_validate(
+      header_map, size, (sidecar_fds){live_fd, dir_fd}, names, layout, name,
+      anchor_nonce, live_nonce, generation);
   (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
+  if (status != MPMC_SHM_OK) {
+    close(shm_fd);
+    return status;
+  }
 
   void *base = mpmc_shm_map(shm_fd, layout->total_bytes);
   if (base == MAP_FAILED) {
@@ -2338,16 +2430,11 @@ mpmc_shm_attach_holders(int dir_fd, int live_fd, const mpmc_shm_names *names,
     return MPMC_SHM_IO;
   }
   mpmc_shm_handle_fill(channel, base, layout->total_bytes, layout, live_fd,
-                       anchor, names, anchor_nonce, record.nonce, generation,
+                       anchor, names, anchor_nonce, live_nonce, generation,
                        &live_stat, &shm_stat);
   close(shm_fd);
   *out = channel;
   return MPMC_SHM_OK;
-
-done:
-  (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
-  close(shm_fd);
-  return status;
 }
 
 static mpmc_shm_status
@@ -2382,6 +2469,111 @@ mpmc_shm_create_or_reclaim(int dir_fd, int live_fd, const mpmc_shm_names *names,
                                anchor_nonce, anchor, out);
 }
 
+static mpmc_shm_status
+mpmc_shm_connect_environment(const mpmc_shm_config *config,
+                             mpmc_shm_layout *layout) {
+  mpmc_shm_status status = mpmc_shm_validate_config(config, layout);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  if (mpmc_shm_current_epoch() == 0 || !mpmc_cell_lock_free()) {
+    return MPMC_SHM_UNSUPPORTED;
+  }
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_connect_resolve(const char *name,
+                                                mpmc_shm_anchor_info *anchor,
+                                                mpmc_shm_names *names,
+                                                int *dir_fd) {
+  mpmc_shm_status status =
+      (mpmc_shm_status)mpmc_shm_anchor_resolve(anchor, dir_fd);
+  if (status != MPMC_SHM_OK) {
+    return status;
+  }
+  return mpmc_shm_build_names(name, anchor, names);
+}
+
+static mpmc_shm_status
+mpmc_shm_open_namespace_lock(int dir_fd, const mpmc_shm_anchor_info *anchor,
+                             const char *lock_name, int timeout_ms,
+                             int *lock_fd) {
+  int descriptor = mpmc_shm_open_sidecar(dir_fd, lock_name);
+  if (descriptor < 0) {
+    return mpmc_shm_status_from_errno(-descriptor);
+  }
+  int lock_status =
+      mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, timeout_ms});
+  if (lock_status != 0) {
+    close(descriptor);
+    return mpmc_shm_status_from_errno(-lock_status);
+  }
+  /* The anchor and namespace sidecar must be the same inodes that were opened
+   * and resolved before the lock.  A replacement is a different generation;
+   * fail closed without touching the shm object. */
+  if (!mpmc_shm_revalidate_anchor(anchor, dir_fd) ||
+      !mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
+                                   lock_name)) {
+    close(descriptor);
+    return MPMC_SHM_MISMATCH;
+  }
+  *lock_fd = descriptor;
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_open_live_sidecar(int dir_fd,
+                                                  const mpmc_shm_names *names,
+                                                  int *live_fd) {
+  int descriptor = mpmc_shm_open_sidecar(dir_fd, names->live);
+  if (descriptor < 0) {
+    return mpmc_shm_status_from_errno(-descriptor);
+  }
+  *live_fd = descriptor;
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status
+mpmc_shm_connect_dispatch(int dir_fd, int live_fd, const mpmc_shm_names *names,
+                          const mpmc_shm_layout *layout, const char *name,
+                          const uint8_t anchor_nonce[16],
+                          const mpmc_shm_anchor_info *anchor,
+                          mpmc_shm **channel) {
+  int probe = mpmc_shm_try_lock_exclusive(live_fd);
+  if (probe == 0) {
+    return mpmc_shm_create_or_reclaim(dir_fd, live_fd, names, layout, name,
+                                      anchor_nonce, anchor, channel);
+  }
+  if (probe == -EWOULDBLOCK) {
+    return mpmc_shm_attach_holders(dir_fd, live_fd, names, layout, name,
+                                   anchor_nonce, anchor, channel);
+  }
+  return mpmc_shm_status_from_errno(-probe);
+}
+
+static mpmc_shm *mpmc_shm_connect_finish(mpmc_shm_status status,
+                                         mpmc_shm *channel, int live_fd,
+                                         int lock_fd, int dir_fd,
+                                         mpmc_shm_status *error) {
+  if (channel == NULL && live_fd >= 0) {
+    close(live_fd);
+  }
+  /* On success, ownership of live_fd moved into the handle. */
+  if (lock_fd >= 0) {
+    (void)flock(lock_fd, LOCK_UN);
+    close(lock_fd);
+  }
+  if (dir_fd >= 0) {
+    close(dir_fd);
+  }
+  if (status == MPMC_SHM_OK && channel == NULL) {
+    status = MPMC_SHM_IO;
+  }
+  if (error != NULL) {
+    *error = status;
+  }
+  return status == MPMC_SHM_OK ? channel : NULL;
+}
+
 mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
                            mpmc_shm_status *error) {
   mpmc_shm_status status = MPMC_SHM_OK;
@@ -2396,152 +2588,192 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
   memset(&anchor, 0, sizeof(anchor));
   memset(&names, 0, sizeof(names));
   memset(&layout, 0, sizeof(layout));
-  if (error != NULL) {
-    *error = MPMC_SHM_OK;
-  }
 
   status = mpmc_shm_validate_name(name);
-  if (status != MPMC_SHM_OK) {
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_connect_environment(config, &layout);
   }
-  status = mpmc_shm_validate_config(config, &layout);
-  if (status != MPMC_SHM_OK) {
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_connect_resolve(name, &anchor, &names, &dir_fd);
   }
-  if (mpmc_shm_current_epoch() == 0) {
-    status = MPMC_SHM_UNSUPPORTED;
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_open_namespace_lock(dir_fd, &anchor, names.lock,
+                                          MPMC_SHM_CONNECT_LOCK_MS, &lock_fd);
   }
-  if (!mpmc_cell_lock_free()) {
-    status = MPMC_SHM_UNSUPPORTED;
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_open_live_sidecar(dir_fd, &names, &live_fd);
   }
-  status = (mpmc_shm_status)mpmc_shm_anchor_resolve(&anchor, &dir_fd);
-  if (status != MPMC_SHM_OK) {
-    goto done;
-  }
-  status = mpmc_shm_build_names(name, &anchor, &names);
-  if (status != MPMC_SHM_OK) {
-    goto done;
-  }
-  lock_fd = mpmc_shm_open_sidecar(dir_fd, names.lock);
-  if (lock_fd < 0) {
-    status = mpmc_shm_status_from_errno(-lock_fd);
-    lock_fd = -1;
-    goto done;
-  }
-  {
-    int lock_status = mpmc_shm_lock_timeout(
-        (lock_request){lock_fd, LOCK_EX, MPMC_SHM_CONNECT_LOCK_MS});
-    if (lock_status != 0) {
-      status = mpmc_shm_status_from_errno(-lock_status);
-      goto done;
-    }
-  }
-  /* The anchor and namespace sidecar must be the same inodes that were opened
-   * and resolved before the lock.  A replacement is a different generation;
-   * fail closed without touching the shm object. */
-  if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-      !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
-                                   names.lock)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  live_fd = mpmc_shm_open_sidecar(dir_fd, names.live);
-  if (live_fd < 0) {
-    status = mpmc_shm_status_from_errno(-live_fd);
-    live_fd = -1;
-    goto done;
-  }
-
-  {
-    int probe = mpmc_shm_try_lock_exclusive(live_fd);
-    if (probe == 0) {
-      status =
-          mpmc_shm_create_or_reclaim(dir_fd, live_fd, &names, &layout, name,
-                                     anchor.nonce, &anchor, &channel);
-    } else if (probe == -EWOULDBLOCK) {
-      status = mpmc_shm_attach_holders(dir_fd, live_fd, &names, &layout, name,
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_connect_dispatch(dir_fd, live_fd, &names, &layout, name,
                                        anchor.nonce, &anchor, &channel);
-    } else {
-      status = mpmc_shm_status_from_errno(-probe);
-    }
   }
-
-done:
-  if (channel == NULL) {
-    if (live_fd >= 0) {
-      close(live_fd);
-    }
-  }
-  /* On success, ownership of live_fd moved into the handle. */
-  if (lock_fd >= 0) {
-    (void)flock(lock_fd, LOCK_UN);
-    close(lock_fd);
-  }
-  if (dir_fd >= 0) {
-    close(dir_fd);
-  }
-  if (error != NULL) {
-    *error = status;
-  }
-  if (status != MPMC_SHM_OK) {
-    return NULL;
-  }
-  if (channel == NULL) {
-    if (error != NULL) {
-      *error = MPMC_SHM_IO;
-    }
-    return NULL;
-  }
-  return channel;
+  return mpmc_shm_connect_finish(status, channel, live_fd, lock_fd, dir_fd,
+                                 error);
 }
 
 /* ------------------------------------------------------------------------- */
 /* Close and removal                                                         */
 /* ------------------------------------------------------------------------- */
 
-/* Bounded last-close cleanup.  A timeout or any validation failure simply
- * skips cleanup; the next connect reclaims an authenticated object. */
-static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
+static int mpmc_shm_close_open_dir(const mpmc_shm *channel) {
   int dir_fd =
       open(channel->dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if (dir_fd < 0) {
-    return;
+    return -1;
   }
   struct stat dir_stat;
   if (fstat(dir_fd, &dir_stat) != 0 || !mpmc_shm_dir_is_private(&dir_stat) ||
       dir_stat.st_dev != channel->dir_dev ||
       dir_stat.st_ino != channel->dir_ino) {
     close(dir_fd);
-    return;
+    return -1;
   }
-  mpmc_shm_anchor_info anchor;
-  memset(&anchor, 0, sizeof(anchor));
-  memcpy(anchor.dir_path, channel->dir_path, strlen(channel->dir_path) + 1);
-  memcpy(anchor.nonce, channel->anchor_nonce, sizeof(anchor.nonce));
-  anchor.dir_dev = channel->dir_dev;
-  anchor.dir_ino = channel->dir_ino;
-  anchor.anchor_dev = channel->anchor_dev;
-  anchor.anchor_ino = channel->anchor_ino;
+  return dir_fd;
+}
+
+static int mpmc_shm_close_open_lock(const mpmc_shm *channel, int dir_fd,
+                                    mpmc_shm_anchor_info *anchor) {
+  memset(anchor, 0, sizeof(*anchor));
+  memcpy(anchor->dir_path, channel->dir_path, strlen(channel->dir_path) + 1);
+  memcpy(anchor->nonce, channel->anchor_nonce, sizeof(anchor->nonce));
+  anchor->dir_dev = channel->dir_dev;
+  anchor->dir_ino = channel->dir_ino;
+  anchor->anchor_dev = channel->anchor_dev;
+  anchor->anchor_ino = channel->anchor_ino;
 
   int lock_fd = mpmc_shm_open_sidecar(dir_fd, channel->lock_name);
   if (lock_fd < 0) {
-    close(dir_fd);
-    return;
+    return -1;
   }
   int lock_status = mpmc_shm_lock_timeout(
       (lock_request){lock_fd, LOCK_EX, MPMC_SHM_CLOSE_LOCK_MS});
   if (lock_status != 0) {
     close(lock_fd);
-    close(dir_fd);
-    return;
+    return -1;
   }
-  if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
+  if (!mpmc_shm_revalidate_anchor(anchor, dir_fd) ||
       !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
                                    channel->lock_name)) {
     (void)flock(lock_fd, LOCK_UN);
     close(lock_fd);
+    return -1;
+  }
+  return lock_fd;
+}
+
+static int mpmc_shm_close_live_identity(const mpmc_shm *channel, int dir_fd,
+                                        int live_fd) {
+  struct stat live_stat;
+  /* The reopened .live must be the same inode this handle locked for its
+   * lifetime; a replacement at the path is a different generation and is
+   * never touched, let alone unlinked. */
+  return mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+                                     channel->live_name) &&
+         fstat(live_fd, &live_stat) == 0 &&
+         live_stat.st_dev == channel->live_dev &&
+         live_stat.st_ino == channel->live_ino;
+}
+
+static int
+mpmc_shm_close_read_object_name(const mpmc_shm *channel, int live_fd,
+                                char object_name[MPMC_SHM_NAME_MAX + 1]) {
+  mpmc_shm_live_record record;
+  if (!mpmc_shm_read_live_record(live_fd, &record) ||
+      memcmp(record.nonce, channel->live_nonce, sizeof(channel->live_nonce)) !=
+          0) {
+    return 0;
+  }
+  const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)channel->base;
+  if (!mpmc_shm_prefix_valid(prefix, channel->map_bytes) ||
+      prefix->name_len == 0 || prefix->name_len > MPMC_SHM_NAME_MAX) {
+    return 0;
+  }
+  memcpy(object_name, prefix->name, prefix->name_len);
+  object_name[prefix->name_len] = '\0';
+  return mpmc_shm_prefix_identity_matches(
+      prefix, object_name, channel->anchor_nonce, channel->live_nonce);
+}
+
+static int mpmc_shm_close_mapping_matches(const mpmc_shm *channel,
+                                          const void *object_map,
+                                          uint64_t shm_size,
+                                          const char *object_name) {
+  const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)object_map;
+  const mpmc_shm_header *header =
+      (const mpmc_shm_header *)((const uint8_t *)object_map +
+                                MPMC_SHM_HEADER_OFFSET);
+  return mpmc_shm_prefix_valid(prefix, shm_size) &&
+         mpmc_shm_prefix_identity_matches(
+             prefix, object_name, channel->anchor_nonce, channel->live_nonce) &&
+         memcmp(prefix->generation, channel->generation,
+                sizeof(channel->generation)) == 0 &&
+         __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE) == MPMC_SHM_MAGIC &&
+         mpmc_shm_header_prefix_matches(header, prefix) &&
+         memcmp(header->generation, channel->generation,
+                sizeof(channel->generation)) == 0 &&
+         memcmp(header->anchor_nonce, channel->anchor_nonce,
+                sizeof(channel->anchor_nonce)) == 0 &&
+         memcmp(header->live_nonce, channel->live_nonce,
+                sizeof(channel->live_nonce)) == 0;
+}
+
+static int mpmc_shm_close_object_matches(const mpmc_shm *channel,
+                                         const char *object_name) {
+  int shm_fd = mpmc_shm_open_existing(channel->shm_name);
+  if (shm_fd < 0) {
+    return 0;
+  }
+  struct stat shm_stat;
+  uint64_t shm_size = 0;
+  int matches = 0;
+  if (mpmc_shm_validate_shm_fd(shm_fd, &shm_size) == MPMC_SHM_OK &&
+      shm_size >= MPMC_SHM_HEADER_BYTES && fstat(shm_fd, &shm_stat) == 0 &&
+      shm_stat.st_dev == channel->shm_dev &&
+      shm_stat.st_ino == channel->shm_ino) {
+    void *object_map =
+        mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ, MAP_SHARED, shm_fd, 0);
+    if (object_map != MAP_FAILED) {
+      matches = mpmc_shm_close_mapping_matches(channel, object_map, shm_size,
+                                               object_name);
+      (void)munmap(object_map, MPMC_SHM_HEADER_BYTES);
+    }
+  }
+  close(shm_fd);
+  return matches;
+}
+
+static void mpmc_shm_close_last_object(const mpmc_shm *channel, int dir_fd,
+                                       int live_fd) {
+  if (!mpmc_shm_close_live_identity(channel, dir_fd, live_fd)) {
+    return;
+  }
+  if (mpmc_shm_try_lock_exclusive(live_fd) != 0) {
+    return;
+  }
+  /* Revalidate the name after EX: a replacement between the open and the
+   * lock must not let this close act on the old generation. */
+  if (!mpmc_shm_close_live_identity(channel, dir_fd, live_fd)) {
+    return;
+  }
+  char object_name[MPMC_SHM_NAME_MAX + 1];
+  if (!mpmc_shm_close_read_object_name(channel, live_fd, object_name)) {
+    return;
+  }
+  if (mpmc_shm_close_object_matches(channel, object_name)) {
+    (void)shm_unlink(channel->shm_name);
+  }
+}
+
+/* Bounded last-close cleanup.  A timeout or any validation failure simply
+ * skips cleanup; the next connect reclaims an authenticated object. */
+static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
+  int dir_fd = mpmc_shm_close_open_dir(channel);
+  if (dir_fd < 0) {
+    return;
+  }
+  mpmc_shm_anchor_info anchor;
+  int lock_fd = mpmc_shm_close_open_lock(channel, dir_fd, &anchor);
+  if (lock_fd < 0) {
     close(dir_fd);
     return;
   }
@@ -2553,102 +2785,7 @@ static void mpmc_shm_last_close_attempt(mpmc_shm *channel) {
   }
   int live_fd = mpmc_shm_open_sidecar(dir_fd, channel->live_name);
   if (live_fd >= 0) {
-    struct stat live_stat;
-    /* The reopened .live must be the same inode this handle locked for its
-     * lifetime; a replacement at the path is a different generation and is
-     * never touched, let alone unlinked. */
-    int live_identity_ok =
-        mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
-                                    channel->live_name) &&
-        fstat(live_fd, &live_stat) == 0 &&
-        live_stat.st_dev == channel->live_dev &&
-        live_stat.st_ino == channel->live_ino;
-    int exclusive =
-        live_identity_ok ? mpmc_shm_try_lock_exclusive(live_fd) : -EWOULDBLOCK;
-    if (exclusive == 0) {
-      /* Revalidate the name after EX: a replacement between the open and the
-       * lock must not let this close act on the old generation. */
-      struct stat live_after;
-      if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
-                                       channel->live_name) ||
-          fstat(live_fd, &live_after) != 0 ||
-          live_after.st_dev != channel->live_dev ||
-          live_after.st_ino != channel->live_ino) {
-        (void)flock(live_fd, LOCK_UN);
-        close(live_fd);
-        (void)flock(lock_fd, LOCK_UN);
-        close(lock_fd);
-        close(dir_fd);
-        return;
-      }
-      const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)channel->base;
-      const mpmc_shm_header *header = channel->header;
-      char object_name[MPMC_SHM_NAME_MAX + 1];
-      size_t object_name_len = 0;
-      mpmc_shm_live_record record;
-      int nonces_ok = mpmc_shm_read_live_record(live_fd, &record) &&
-                      memcmp(record.nonce, channel->live_nonce, 16) == 0;
-      int prefix_ok = mpmc_shm_prefix_valid(prefix, channel->map_bytes);
-      if (prefix_ok && prefix->name_len <= MPMC_SHM_NAME_MAX) {
-        object_name_len = prefix->name_len;
-        memcpy(object_name, prefix->name, object_name_len);
-      }
-      object_name[object_name_len] = '\0';
-      prefix_ok = prefix_ok && object_name_len != 0 &&
-                  mpmc_shm_prefix_identity_matches(prefix, object_name,
-                                                   channel->anchor_nonce,
-                                                   channel->live_nonce);
-      int header_ok =
-          prefix_ok &&
-          __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE) == MPMC_SHM_MAGIC &&
-          mpmc_shm_header_prefix_matches(header, prefix) &&
-          memcmp(header->generation, channel->generation, 16) == 0 &&
-          memcmp(header->anchor_nonce, channel->anchor_nonce, 16) == 0 &&
-          memcmp(header->live_nonce, channel->live_nonce, 16) == 0;
-      int object_ok = 0;
-      if (nonces_ok && prefix_ok && header_ok) {
-        int shm_fd = mpmc_shm_open_existing(channel->shm_name);
-        if (shm_fd >= 0) {
-          struct stat shm_stat;
-          uint64_t shm_size = 0;
-          if (mpmc_shm_validate_shm_fd(shm_fd, &shm_size) == MPMC_SHM_OK &&
-              shm_size >= MPMC_SHM_HEADER_BYTES &&
-              fstat(shm_fd, &shm_stat) == 0 &&
-              shm_stat.st_dev == channel->shm_dev &&
-              shm_stat.st_ino == channel->shm_ino) {
-            void *object_map = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ,
-                                    MAP_SHARED, shm_fd, 0);
-            if (object_map != MAP_FAILED) {
-              const mpmc_shm_prefix *now_prefix =
-                  (const mpmc_shm_prefix *)object_map;
-              const mpmc_shm_header *now_header =
-                  (const mpmc_shm_header *)((const uint8_t *)object_map +
-                                            MPMC_SHM_HEADER_OFFSET);
-              object_ok =
-                  mpmc_shm_prefix_valid(now_prefix, shm_size) &&
-                  mpmc_shm_prefix_identity_matches(now_prefix, object_name,
-                                                   channel->anchor_nonce,
-                                                   channel->live_nonce) &&
-                  memcmp(now_prefix->generation, channel->generation, 16) ==
-                      0 &&
-                  __atomic_load_n(&now_header->magic, __ATOMIC_ACQUIRE) ==
-                      MPMC_SHM_MAGIC &&
-                  mpmc_shm_header_prefix_matches(now_header, now_prefix) &&
-                  memcmp(now_header->generation, channel->generation, 16) ==
-                      0 &&
-                  memcmp(now_header->anchor_nonce, channel->anchor_nonce, 16) ==
-                      0 &&
-                  memcmp(now_header->live_nonce, channel->live_nonce, 16) == 0;
-              (void)munmap(object_map, MPMC_SHM_HEADER_BYTES);
-            }
-          }
-          close(shm_fd);
-        }
-      }
-      if (nonces_ok && prefix_ok && header_ok && object_ok) {
-        (void)shm_unlink(channel->shm_name);
-      }
-    }
+    mpmc_shm_close_last_object(channel, dir_fd, live_fd);
     close(live_fd);
   }
   (void)flock(lock_fd, LOCK_UN);
@@ -2668,192 +2805,146 @@ void mpmc_shm_close(mpmc_shm *channel) {
   mpmc_shm_handle_release(channel);
 }
 
-static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
-                                            const mpmc_shm_nonce *expected,
-                                            mpmc_shm_status *error) {
-  mpmc_shm_status status = MPMC_SHM_OK;
-  mpmc_shm_anchor_info anchor;
-  mpmc_shm_names names;
-  int dir_fd = -1;
-  int lock_fd = -1;
-  int live_fd = -1;
-  int shm_fd = -1;
-  void *header_map = MAP_FAILED;
-  uint64_t size = 0;
-
-  memset(&anchor, 0, sizeof(anchor));
-  memset(&names, 0, sizeof(names));
-  if (error != NULL) {
-    *error = MPMC_SHM_OK;
+static mpmc_shm_status mpmc_shm_remove_open_shm(const char *shm_name,
+                                                int *shm_fd, uint64_t *size) {
+  int descriptor = mpmc_shm_open_existing(shm_name);
+  if (descriptor < 0) {
+    return errno == ENOENT ? MPMC_SHM_NOT_FOUND
+                           : mpmc_shm_status_from_errno(errno);
   }
-
-  status = mpmc_shm_validate_name(name);
+  uint64_t bytes = 0;
+  mpmc_shm_status status =
+      (mpmc_shm_status)mpmc_shm_validate_shm_fd(descriptor, &bytes);
+  if (status == MPMC_SHM_OK && bytes < MPMC_SHM_HEADER_BYTES) {
+    status = MPMC_SHM_CORRUPT;
+  }
   if (status != MPMC_SHM_OK) {
-    goto done;
+    close(descriptor);
+    return status;
   }
-  status = (mpmc_shm_status)mpmc_shm_anchor_resolve(&anchor, &dir_fd);
-  if (status != MPMC_SHM_OK) {
-    goto done;
-  }
-  status = mpmc_shm_build_names(name, &anchor, &names);
-  if (status != MPMC_SHM_OK) {
-    goto done;
-  }
-  lock_fd = mpmc_shm_open_sidecar(dir_fd, names.lock);
-  if (lock_fd < 0) {
-    status = mpmc_shm_status_from_errno(-lock_fd);
-    lock_fd = -1;
-    goto done;
-  }
-  {
-    int lock_status = mpmc_shm_lock_timeout(
-        (lock_request){lock_fd, LOCK_EX, MPMC_SHM_REMOVE_LOCK_MS});
-    if (lock_status != 0) {
-      status = mpmc_shm_status_from_errno(-lock_status);
-      goto done;
-    }
-  }
-  if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-      !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
-                                   names.lock)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
-  }
-  live_fd = mpmc_shm_open_sidecar(dir_fd, names.live);
-  if (live_fd < 0) {
-    status = mpmc_shm_status_from_errno(-live_fd);
-    live_fd = -1;
-    goto done;
-  }
+  *shm_fd = descriptor;
+  *size = bytes;
+  return MPMC_SHM_OK;
+}
 
-  shm_fd = mpmc_shm_open_existing(names.shm);
-  if (shm_fd < 0) {
-    status = errno == ENOENT ? MPMC_SHM_NOT_FOUND
-                             : mpmc_shm_status_from_errno(errno);
-    goto done;
-  }
-  {
-    status = (mpmc_shm_status)mpmc_shm_validate_shm_fd(shm_fd, &size);
-    if (status != MPMC_SHM_OK) {
-      goto done;
-    }
-    if (size < MPMC_SHM_HEADER_BYTES) {
-      status = MPMC_SHM_CORRUPT;
-      goto done;
-    }
-  }
+typedef struct remove_fds {
+  int shm_fd;
+  int live_fd;
+  int lock_fd;
+  int dir_fd;
+} remove_fds;
 
-  header_map = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
-                    MAP_SHARED, shm_fd, 0);
-  if (header_map == MAP_FAILED) {
-    status = MPMC_SHM_IO;
-    goto done;
-  }
+typedef struct remove_flags {
+  int ready_compatible;
+  int version_incompatible;
+} remove_flags;
+
+static int mpmc_shm_remove_revalidate(const mpmc_shm_anchor_info *anchor,
+                                      remove_fds fds,
+                                      const mpmc_shm_names *names) {
+  /* Revalidate every authority against the just-locked inodes before any
+   * mark or unlink.  A replacement is a different generation. */
+  return mpmc_shm_revalidate_anchor(anchor, fds.dir_fd) &&
+         mpmc_shm_revalidate_sidecar((sidecar_fds){fds.lock_fd, fds.dir_fd},
+                                     names->lock) &&
+         mpmc_shm_revalidate_sidecar((sidecar_fds){fds.live_fd, fds.dir_fd},
+                                     names->live) &&
+         mpmc_shm_shm_fd_still_named(fds.shm_fd, names->shm);
+}
+
+static mpmc_shm_status
+mpmc_shm_remove_validate(const void *header_map, uint64_t size,
+                         sidecar_fds live, const mpmc_shm_names *names,
+                         const char *name, const mpmc_shm_anchor_info *anchor,
+                         const mpmc_shm_nonce *expected, remove_flags *flags) {
+  flags->ready_compatible = 0;
+  flags->version_incompatible = 0;
   const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
-  /* The mapped header is writable even though most of this function only
-   * validates it; `removed` is set below before the object is unlinked. */
-  mpmc_shm_header *header =
-      (mpmc_shm_header *)((uint8_t *)header_map + MPMC_SHM_HEADER_OFFSET);
-  mpmc_shm_live_record record;
+  const mpmc_shm_header *header =
+      (const mpmc_shm_header *)((const uint8_t *)header_map +
+                                MPMC_SHM_HEADER_OFFSET);
 
   if (!mpmc_shm_prefix_valid(prefix, size)) {
-    status = MPMC_SHM_CORRUPT;
-    goto done;
+    return MPMC_SHM_CORRUPT;
   }
   if (prefix->version != MPMC_SHM_PREFIX_VERSION ||
       prefix->prefix_bytes != MPMC_SHM_PREFIX_BYTES) {
-    status = MPMC_SHM_VERSION_MISMATCH;
-    goto done;
+    return MPMC_SHM_VERSION_MISMATCH;
   }
-  if (!mpmc_shm_read_live_record_reader(live_fd, &record) ||
-      !mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
-                                   names.live) ||
-      record.name_hash != names.public_hash) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
+  mpmc_shm_live_record record;
+  if (!mpmc_shm_read_live_record_reader(live.fd, &record) ||
+      !mpmc_shm_revalidate_sidecar(live, names->live) ||
+      record.name_hash != names->public_hash) {
+    return MPMC_SHM_MISMATCH;
   }
-  if (!mpmc_shm_prefix_identity_matches(prefix, name, anchor.nonce,
+  if (!mpmc_shm_prefix_identity_matches(prefix, name, anchor->nonce,
                                         record.nonce)) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
+    return MPMC_SHM_MISMATCH;
   }
   if (expected != NULL &&
       memcmp(prefix->generation, expected,
              sizeof(expected->lo) + sizeof(expected->hi)) != 0) {
-    status = MPMC_SHM_MISMATCH;
-    goto done;
+    return MPMC_SHM_MISMATCH;
   }
 
   uint64_t header_magic = __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE);
-  int ready_compatible = 0;
-  int version_incompatible = 0;
   if (header_magic == MPMC_SHM_MAGIC) {
     if (header->version != MPMC_SHM_VERSION || header->abi != MPMC_SHM_ABI ||
         header->kernel_abi != mpmc_shm_kernel_abi() ||
         header->kernel_abi64 != mpmc_shm_kernel_abi64() ||
         header->mode_flags != 0 ||
         (header->atomic_abi & mpmc_shm_atomic_abi()) == 0) {
-      version_incompatible = 1;
+      flags->version_incompatible = 1;
+    } else if (!mpmc_shm_header_prefix_matches(header, prefix)) {
+      return MPMC_SHM_CORRUPT;
     } else {
-      if (!mpmc_shm_header_prefix_matches(header, prefix)) {
-        status = MPMC_SHM_CORRUPT;
-        goto done;
-      }
-      ready_compatible = 1;
+      flags->ready_compatible = 1;
     }
   } else if (header_magic != 0) {
-    status = MPMC_SHM_CORRUPT;
-    goto done;
+    return MPMC_SHM_CORRUPT;
   }
 
-  if (expected != NULL && !ready_compatible) {
-    status = version_incompatible ? MPMC_SHM_VERSION_MISMATCH : MPMC_SHM_BUSY;
-    goto done;
+  if (expected != NULL && !flags->ready_compatible) {
+    return flags->version_incompatible ? MPMC_SHM_VERSION_MISMATCH
+                                       : MPMC_SHM_BUSY;
   }
+  return MPMC_SHM_OK;
+}
 
-  {
-    int exclusive = mpmc_shm_try_lock_exclusive(live_fd);
-    if (exclusive == 0) {
-      /* Revalidate every authority against the just-locked inodes before any
-       * mark or unlink.  A replacement is a different generation. */
-      if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-          !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
-                                       names.lock) ||
-          !mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
-                                       names.live) ||
-          !mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
-        status = MPMC_SHM_MISMATCH;
-        goto done;
-      }
-      if (ready_compatible) {
-        __atomic_store_n(&header->removed, 1, __ATOMIC_RELEASE);
-      }
-      if (shm_unlink(names.shm) != 0 && errno != ENOENT) {
-        status = mpmc_shm_status_from_errno(errno);
-      }
-    } else if (exclusive == -EWOULDBLOCK) {
-      if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd) ||
-          !mpmc_shm_revalidate_sidecar((sidecar_fds){lock_fd, dir_fd},
-                                       names.lock) ||
-          !mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
-                                       names.live) ||
-          !mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
-        status = MPMC_SHM_MISMATCH;
-        goto done;
-      }
-      if (ready_compatible) {
-        __atomic_store_n(&header->removed, 1, __ATOMIC_RELEASE);
-      } else if (version_incompatible) {
-        status = MPMC_SHM_VERSION_MISMATCH;
-      } else {
-        status = MPMC_SHM_BUSY;
-      }
-    } else {
-      status = mpmc_shm_status_from_errno(-exclusive);
+static mpmc_shm_status mpmc_shm_remove_act(mpmc_shm_header *header,
+                                           remove_fds fds,
+                                           const mpmc_shm_anchor_info *anchor,
+                                           const mpmc_shm_names *names,
+                                           remove_flags flags) {
+  int exclusive = mpmc_shm_try_lock_exclusive(fds.live_fd);
+  if (exclusive != 0 && exclusive != -EWOULDBLOCK) {
+    return mpmc_shm_status_from_errno(-exclusive);
+  }
+  if (!mpmc_shm_remove_revalidate(anchor, fds, names)) {
+    return MPMC_SHM_MISMATCH;
+  }
+  if (exclusive == -EWOULDBLOCK) {
+    if (flags.ready_compatible) {
+      __atomic_store_n(&header->removed, 1, __ATOMIC_RELEASE);
+      return MPMC_SHM_OK;
     }
+    return flags.version_incompatible ? MPMC_SHM_VERSION_MISMATCH
+                                      : MPMC_SHM_BUSY;
   }
+  if (flags.ready_compatible) {
+    __atomic_store_n(&header->removed, 1, __ATOMIC_RELEASE);
+  }
+  if (shm_unlink(names->shm) != 0 && errno != ENOENT) {
+    return mpmc_shm_status_from_errno(errno);
+  }
+  return MPMC_SHM_OK;
+}
 
-done:
+static mpmc_shm_status mpmc_shm_remove_finish(mpmc_shm_status status,
+                                              void *header_map, int shm_fd,
+                                              int live_fd, int lock_fd,
+                                              int dir_fd,
+                                              mpmc_shm_status *error) {
   if (header_map != MAP_FAILED) {
     (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
   }
@@ -2874,6 +2965,62 @@ done:
     *error = status;
   }
   return status;
+}
+
+static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
+                                            const mpmc_shm_nonce *expected,
+                                            mpmc_shm_status *error) {
+  mpmc_shm_anchor_info anchor;
+  mpmc_shm_names names;
+  int dir_fd = -1;
+  int lock_fd = -1;
+  int live_fd = -1;
+  int shm_fd = -1;
+  void *header_map = MAP_FAILED;
+  uint64_t size = 0;
+
+  memset(&anchor, 0, sizeof(anchor));
+  memset(&names, 0, sizeof(names));
+
+  mpmc_shm_status status = mpmc_shm_validate_name(name);
+  if (status == MPMC_SHM_OK) {
+    status = (mpmc_shm_status)mpmc_shm_anchor_resolve(&anchor, &dir_fd);
+  }
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_build_names(name, &anchor, &names);
+  }
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_open_namespace_lock(dir_fd, &anchor, names.lock,
+                                          MPMC_SHM_REMOVE_LOCK_MS, &lock_fd);
+  }
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_open_live_sidecar(dir_fd, &names, &live_fd);
+  }
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_remove_open_shm(names.shm, &shm_fd, &size);
+  }
+  if (status == MPMC_SHM_OK) {
+    header_map = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
+                      MAP_SHARED, shm_fd, 0);
+    if (header_map == MAP_FAILED) {
+      status = MPMC_SHM_IO;
+    }
+  }
+  remove_flags flags = {0, 0};
+  if (status == MPMC_SHM_OK) {
+    /* The mapped header is writable even though most of this function only
+     * validates it; `removed` is set before the object is unlinked. */
+    status = mpmc_shm_remove_validate(header_map, size,
+                                      (sidecar_fds){live_fd, dir_fd}, &names,
+                                      name, &anchor, expected, &flags);
+  }
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_remove_act(
+        (mpmc_shm_header *)((uint8_t *)header_map + MPMC_SHM_HEADER_OFFSET),
+        (remove_fds){shm_fd, live_fd, lock_fd, dir_fd}, &anchor, &names, flags);
+  }
+  return mpmc_shm_remove_finish(status, header_map, shm_fd, live_fd, lock_fd,
+                                dir_fd, error);
 }
 
 mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error) {
@@ -2897,172 +3044,150 @@ mpmc_shm_status mpmc_shm_remove_if_generation(const char *name,
  * nonce, and public-name hash).  A ready/authenticated generation is never
  * removed by this call; use mpmc_shm_remove for it.
  */
-mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
+static mpmc_shm_status mpmc_shm_recover_open_shm(const char *shm_name,
+                                                 int *shm_fd) {
+  int descriptor = mpmc_shm_open_existing(shm_name);
+  if (descriptor < 0) {
+    return errno == ENOENT ? MPMC_SHM_NOT_FOUND
+                           : mpmc_shm_status_from_errno(errno);
+  }
+  *shm_fd = descriptor;
+  return MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_recover_validate_fd(int shm_fd) {
+  struct stat metadata;
+  if (fstat(shm_fd, &metadata) != 0 || metadata.st_size < 0) {
+    return MPMC_SHM_IO;
+  }
+#if defined(__APPLE__)
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFMT
+  if (!S_ISREG(metadata.st_mode) && (metadata.st_mode & S_IFMT) != 0) {
+    return MPMC_SHM_PERMISSION;
+  }
+#else
+  if (!S_ISREG(metadata.st_mode)) {
+    return MPMC_SHM_PERMISSION;
+  }
+#endif
+  if (metadata.st_uid != geteuid() ||
+      ((unsigned)metadata.st_mode & 0077U) != 0) {
+    return MPMC_SHM_PERMISSION;
+  }
+  /* The witness lives in the reserved first page after the header.  A
+   * zero/short object has no object-bound witness and is never
+   * auto-recovered. */
+  size_t recovery_bytes =
+      MPMC_SHM_RECOVERY_OFFSET + sizeof(mpmc_shm_recovery_witness);
+  return (uint64_t)metadata.st_size < recovery_bytes ? MPMC_SHM_MISMATCH
+                                                     : MPMC_SHM_OK;
+}
+
+static mpmc_shm_status mpmc_shm_recover_lock_live(int live_fd) {
+  int exclusive = mpmc_shm_try_lock_exclusive(live_fd);
+  if (exclusive == 0) {
+    return MPMC_SHM_OK;
+  }
+  return exclusive == -EWOULDBLOCK ? MPMC_SHM_BUSY
+                                   : mpmc_shm_status_from_errno(-exclusive);
+}
+
+static int mpmc_shm_recover_record_valid(int live_fd,
+                                         const mpmc_shm_names *names,
+                                         mpmc_shm_live_record *record) {
+  return mpmc_shm_read_live_record(live_fd, record) &&
+         record->name_hash == names->public_hash &&
+         record->state == MPMC_SHM_LIVE_CREATING;
+}
+
+static mpmc_shm_status
+mpmc_shm_recover_object(int shm_fd, const mpmc_shm_live_record *record,
+                        const mpmc_shm_anchor_info *anchor,
+                        const mpmc_shm_names *names) {
+  size_t recovery_bytes =
+      MPMC_SHM_RECOVERY_OFFSET + sizeof(mpmc_shm_recovery_witness);
+  void *header_map =
+      mmap(NULL, recovery_bytes, PROT_READ, MAP_SHARED, shm_fd, 0);
+  if (header_map == MAP_FAILED) {
+    return MPMC_SHM_IO;
+  }
+  const mpmc_shm_recovery_witness *witness =
+      (const mpmc_shm_recovery_witness *)((const uint8_t *)header_map +
+                                          MPMC_SHM_RECOVERY_OFFSET);
+  /* A committed prefix means this is an authenticated generation; use
+   * remove, not the pre-prefix recovery path. */
+  const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
   mpmc_shm_status status = MPMC_SHM_OK;
+  if (__atomic_load_n(&prefix->magic, __ATOMIC_ACQUIRE) ==
+      MPMC_SHM_PREFIX_MAGIC) {
+    status = MPMC_SHM_CORRUPT;
+  } else if (!mpmc_shm_recovery_witness_valid(witness) ||
+             memcmp(witness->live_nonce, record->nonce,
+                    sizeof(witness->live_nonce)) != 0 ||
+             memcmp(witness->anchor_nonce, anchor->nonce,
+                    sizeof(witness->anchor_nonce)) != 0 ||
+             witness->name_hash != names->public_hash ||
+             !mpmc_shm_shm_fd_still_named(shm_fd, names->shm)) {
+    status = MPMC_SHM_MISMATCH;
+  } else if (shm_unlink(names->shm) != 0 && errno != ENOENT) {
+    status = mpmc_shm_status_from_errno(errno);
+  }
+  (void)munmap(header_map, recovery_bytes);
+  return status;
+}
+
+mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
   mpmc_shm_anchor_info anchor;
   mpmc_shm_names names;
   int dir_fd = -1;
   int lock_fd = -1;
   int live_fd = -1;
   int shm_fd = -1;
-  void *header_map = MAP_FAILED;
-  size_t header_map_bytes = 0;
   mpmc_shm_live_record record;
 
   memset(&record, 0, sizeof(record));
   memset(&anchor, 0, sizeof(anchor));
   memset(&names, 0, sizeof(names));
-  if (error != NULL) {
-    *error = MPMC_SHM_OK;
+  mpmc_shm_status status = mpmc_shm_validate_name(name);
+  if (status == MPMC_SHM_OK) {
+    status = (mpmc_shm_status)mpmc_shm_anchor_resolve(&anchor, &dir_fd);
   }
-  status = mpmc_shm_validate_name(name);
-  if (status != MPMC_SHM_OK) {
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_build_names(name, &anchor, &names);
   }
-  status = (mpmc_shm_status)mpmc_shm_anchor_resolve(&anchor, &dir_fd);
-  if (status != MPMC_SHM_OK) {
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_open_namespace_lock(dir_fd, &anchor, names.lock,
+                                          MPMC_SHM_REMOVE_LOCK_MS, &lock_fd);
   }
-  status = mpmc_shm_build_names(name, &anchor, &names);
-  if (status != MPMC_SHM_OK) {
-    goto done;
-  }
-  lock_fd = mpmc_shm_open_sidecar(dir_fd, names.lock);
-  if (lock_fd < 0) {
-    status = mpmc_shm_status_from_errno(-lock_fd);
-    lock_fd = -1;
-    goto done;
-  }
-  {
-    int lock_status = mpmc_shm_lock_timeout(
-        (lock_request){lock_fd, LOCK_EX, MPMC_SHM_REMOVE_LOCK_MS});
-    if (lock_status != 0) {
-      status = mpmc_shm_status_from_errno(-lock_status);
-      goto done;
-    }
-  }
-  if (!mpmc_shm_revalidate_anchor(&anchor, dir_fd)) {
+  if (status == MPMC_SHM_OK && !mpmc_shm_revalidate_anchor(&anchor, dir_fd)) {
     status = MPMC_SHM_MISMATCH;
-    goto done;
   }
-  live_fd = mpmc_shm_open_sidecar(dir_fd, names.live);
-  if (live_fd < 0) {
-    status = mpmc_shm_status_from_errno(-live_fd);
-    live_fd = -1;
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_open_live_sidecar(dir_fd, &names, &live_fd);
   }
-  {
-    int exclusive = mpmc_shm_try_lock_exclusive(live_fd);
-    if (exclusive != 0) {
-      status = exclusive == -EWOULDBLOCK
-                   ? MPMC_SHM_BUSY
-                   : mpmc_shm_status_from_errno(-exclusive);
-      goto done;
-    }
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_recover_lock_live(live_fd);
   }
-  if (!mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
+  if (status == MPMC_SHM_OK &&
+      !mpmc_shm_revalidate_sidecar((sidecar_fds){live_fd, dir_fd},
                                    names.live)) {
     status = MPMC_SHM_MISMATCH;
-    goto done;
   }
-  shm_fd = mpmc_shm_open_existing(names.shm);
-  if (shm_fd < 0) {
-    status = errno == ENOENT ? MPMC_SHM_NOT_FOUND
-                             : mpmc_shm_status_from_errno(errno);
-    goto done;
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_recover_open_shm(names.shm, &shm_fd);
   }
-  if (!mpmc_shm_read_live_record(live_fd, &record) ||
-      record.name_hash != names.public_hash ||
-      record.state != MPMC_SHM_LIVE_CREATING) {
+  if (status == MPMC_SHM_OK &&
+      !mpmc_shm_recover_record_valid(live_fd, &names, &record)) {
     status = MPMC_SHM_MISMATCH;
-    goto done;
   }
-  {
-    struct stat metadata;
-    if (fstat(shm_fd, &metadata) != 0 || metadata.st_size < 0) {
-      status = MPMC_SHM_IO;
-      goto done;
-    }
-#if defined(__APPLE__)
-    if (!S_ISREG(metadata.st_mode) && (metadata.st_mode & S_IFMT) != 0) {
-      status = MPMC_SHM_PERMISSION;
-      goto done;
-    }
-#else
-    if (!S_ISREG(st.st_mode)) {
-      status = MPMC_SHM_PERMISSION;
-      goto done;
-    }
-#endif
-    if (metadata.st_uid != geteuid() ||
-        ((unsigned)metadata.st_mode & 0077U) != 0) {
-      status = MPMC_SHM_PERMISSION;
-      goto done;
-    }
-    uint64_t size = (uint64_t)metadata.st_size;
-    /* The witness lives in the reserved first page after the header.  A
-     * zero/short object has no object-bound witness and is never
-     * auto-recovered. */
-    size_t recovery_bytes =
-        MPMC_SHM_RECOVERY_OFFSET + sizeof(mpmc_shm_recovery_witness);
-    if (size < recovery_bytes) {
-      status = MPMC_SHM_MISMATCH;
-      goto done;
-    }
-    header_map = mmap(NULL, recovery_bytes, PROT_READ, MAP_SHARED, shm_fd, 0);
-    if (header_map == MAP_FAILED) {
-      status = MPMC_SHM_IO;
-      goto done;
-    }
-    header_map_bytes = recovery_bytes;
-    const mpmc_shm_recovery_witness *witness =
-        (const mpmc_shm_recovery_witness *)((const uint8_t *)header_map +
-                                            MPMC_SHM_RECOVERY_OFFSET);
-    /* A committed prefix means this is an authenticated generation; use
-     * remove, not the pre-prefix recovery path. */
-    const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)header_map;
-    if (__atomic_load_n(&prefix->magic, __ATOMIC_ACQUIRE) ==
-        MPMC_SHM_PREFIX_MAGIC) {
-      status = MPMC_SHM_CORRUPT;
-      goto done;
-    }
-    if (!mpmc_shm_recovery_witness_valid(witness) ||
-        memcmp(witness->live_nonce, record.nonce, 16) != 0 ||
-        memcmp(witness->anchor_nonce, anchor.nonce, 16) != 0 ||
-        witness->name_hash != names.public_hash) {
-      status = MPMC_SHM_MISMATCH;
-      goto done;
-    }
-    if (!mpmc_shm_shm_fd_still_named(shm_fd, names.shm)) {
-      status = MPMC_SHM_MISMATCH;
-      goto done;
-    }
-    if (shm_unlink(names.shm) != 0 && errno != ENOENT) {
-      status = mpmc_shm_status_from_errno(errno);
-    }
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_recover_validate_fd(shm_fd);
   }
-
-done:
-  if (header_map != MAP_FAILED) {
-    (void)munmap(header_map, header_map_bytes);
+  if (status == MPMC_SHM_OK) {
+    status = mpmc_shm_recover_object(shm_fd, &record, &anchor, &names);
   }
-  if (shm_fd >= 0) {
-    close(shm_fd);
-  }
-  if (live_fd >= 0) {
-    close(live_fd);
-  }
-  if (lock_fd >= 0) {
-    (void)flock(lock_fd, LOCK_UN);
-    close(lock_fd);
-  }
-  if (dir_fd >= 0) {
-    close(dir_fd);
-  }
-  if (error != NULL) {
-    *error = status;
-  }
-  return status;
+  return mpmc_shm_remove_finish(status, MAP_FAILED, shm_fd, live_fd, lock_fd,
+                                dir_fd, error);
 }
 
 /* ------------------------------------------------------------------------- */

@@ -1241,10 +1241,11 @@ struct plan {
     return false;
   }
 
-  template <typename Action>
-  [[nodiscard]] auto run(Action &action, bool blocking) -> drain_result {
-    drain_result result;
+  static constexpr auto initial_backoff = std::chrono::microseconds{50};
+  static constexpr auto max_backoff = std::chrono::microseconds{200};
 
+  [[nodiscard]] auto preflight() const -> std::optional<drain_result> {
+    drain_result result;
     if (!channel_state) {
       result.status = drain_status::invalid;
       result.receive_status = status::invalid;
@@ -1265,6 +1266,271 @@ struct plan {
       result.take_satisfied = true;
       return result;
     }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] auto
+  loop_limit(const drain_result &result, bool unlimited_budget,
+             std::uint64_t budget) const -> std::optional<drain_status> {
+    if (take.has_value() && result.matches >= *take) {
+      return drain_status::completed;
+    }
+    if (stop_requested()) {
+      return drain_status::stopped;
+    }
+    if (deadline_reached()) {
+      return drain_status::timed_out;
+    }
+    if (!unlimited_budget && result.attempts >= budget) {
+      return drain_status::attempt_budget;
+    }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] auto
+  wait_for_message(bool blocking, bool unlimited_budget, std::uint64_t budget,
+                   const drain_result &result,
+                   std::chrono::microseconds &backoff,
+                   unsigned &spins) const -> std::optional<drain_status> {
+    if (!blocking) {
+      /* A non-blocking attempt that was legal at the boundary returns its
+       * observation even if the deadline elapses during the native call. */
+      return drain_status::empty;
+    }
+    if (stop_requested()) {
+      return drain_status::stopped;
+    }
+    if (deadline_reached()) {
+      return drain_status::timed_out;
+    }
+    if (!unlimited_budget && result.attempts >= budget) {
+      return drain_status::attempt_budget;
+    }
+    if (spins < 64) {
+      ++spins;
+      std::this_thread::yield();
+      return std::nullopt;
+    }
+    const clock_duration pause = cap_to_deadline(backoff);
+    if (deadline.has_value() && pause == clock_duration::zero()) {
+      return drain_status::timed_out;
+    }
+    std::this_thread::sleep_for(pause);
+    if (backoff < max_backoff) {
+      backoff *= 2;
+      if (backoff > max_backoff) {
+        backoff = max_backoff;
+      }
+    }
+    return std::nullopt;
+  }
+
+  auto abandon_forked(mpmc_shm_message &raw,
+                      drain_result &result) const -> drain_status {
+    raw = mpmc_shm_message{};
+    ++result.cleanup_failures;
+    channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
+    result.release_status = status::forked;
+    result.receive_status = status::forked;
+    return drain_status::forked;
+  }
+
+  auto reject_corrupt(mpmc_shm_message &raw, drain_result &result,
+                      mpmc_shm *handle, std::uint64_t capacity,
+                      std::uint64_t slot_size) const -> bool {
+    if (raw.owner == handle && raw.data != nullptr && raw.slot < capacity &&
+        raw.len <= slot_size) {
+      return false;
+    }
+    result.receive_status = status::corrupt;
+    if (raw.owner == handle && raw.slot < capacity) {
+      (void)release_message(raw, result);
+      result.receive_status = status::corrupt;
+    } else {
+      /* No safe slot identity: abandon and account for it. */
+      raw = mpmc_shm_message{};
+      ++result.cleanup_failures;
+      channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
+  }
+
+  template <typename Action>
+  auto handle_message(Action &action, mpmc_shm_message &raw,
+                      drain_result &result, status received, mpmc_shm *handle,
+                      std::uint64_t capacity, std::uint64_t slot_size,
+                      std::chrono::microseconds &backoff,
+                      unsigned &spins) -> std::optional<drain_status> {
+    if (received != status::ok) {
+      result.receive_status = received;
+      return map_receive_status(received);
+    }
+
+    result.receive_status = status::ok;
+    ++result.receives;
+
+    if (channel_state->forked()) {
+      return abandon_forked(raw, result);
+    }
+
+    /* Validate the published descriptor before forming a view.  The C ABI
+     * guarantees these invariants on success; these checks make a corrupt
+     * peer or a broken C invariant fail closed. */
+    if (reject_corrupt(raw, result, handle, capacity, slot_size)) {
+      return drain_status::corrupt;
+    }
+
+    const auto size = static_cast<std::size_t>(raw.len);
+    const auto *data = reinterpret_cast<const std::byte *>(raw.data);
+
+    if (!passes_filters(data, size)) {
+      if (!release_message(raw, result)) {
+        return channel_state->forked() ? drain_status::forked
+                                       : drain_status::cleanup_failure;
+      }
+      spins = 0;
+      backoff = initial_backoff;
+      return std::nullopt;
+    }
+
+    ++result.matches;
+    borrow_ref borrow(*channel_state, channel_state, &raw, data, size);
+    flow action_flow = flow::next;
+    try {
+      action_flow = std::invoke(action, borrow);
+    } catch (...) {
+      if (!borrow.transferred()) {
+        /* The callback failed; release best-effort and propagate.  A
+         * cleanup failure is counted on the state and is not lost. */
+        (void)release_message(raw, result);
+      }
+      throw;
+    }
+
+    if (channel_state->forked()) {
+      if (borrow.transferred()) {
+        ++result.transfers;
+      } else {
+        raw = mpmc_shm_message{};
+        ++result.cleanup_failures;
+        channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
+        result.release_status = status::forked;
+      }
+      result.receive_status = status::forked;
+      return drain_status::forked;
+    }
+
+    if (borrow.transferred()) {
+      ++result.transfers;
+    } else if (!release_message(raw, result)) {
+      return channel_state->forked() ? drain_status::forked
+                                     : drain_status::cleanup_failure;
+    }
+
+    if (action_flow == flow::stop) {
+      return drain_status::stopped;
+    }
+    spins = 0;
+    backoff = initial_backoff;
+    return std::nullopt;
+  }
+
+  template <typename Action>
+  auto handle_disposition(Action &action, mpmc_shm_message &raw,
+                          drain_result &result, status received,
+                          mpmc_shm *handle, std::uint64_t capacity,
+                          std::uint64_t slot_size,
+                          std::chrono::microseconds &backoff,
+                          unsigned &spins) -> std::optional<drain_status> {
+    if (received != status::ok) {
+      result.receive_status = received;
+      return map_receive_status(received);
+    }
+
+    result.receive_status = status::ok;
+    ++result.receives;
+
+    if (channel_state->forked()) {
+      return abandon_forked(raw, result);
+    }
+
+    if (reject_corrupt(raw, result, handle, capacity, slot_size)) {
+      return drain_status::corrupt;
+    }
+
+    const auto size = static_cast<std::size_t>(raw.len);
+    const auto *data = reinterpret_cast<const std::byte *>(raw.data);
+
+    if (!passes_filters(data, size)) {
+      if (!release_message(raw, result)) {
+        return channel_state->forked() ? drain_status::forked
+                                       : drain_status::cleanup_failure;
+      }
+      spins = 0;
+      backoff = initial_backoff;
+      return std::nullopt;
+    }
+
+    ++result.matches;
+    disposition chosen = disposition::ack;
+    try {
+      {
+        /* The façade's lifetime ends here, before the native disposition.
+         * It deliberately has no token, state owner, or pinnable borrow. */
+        disposition_borrow facade(data, size);
+        chosen = std::invoke(action, facade);
+      }
+    } catch (...) {
+      /* The callback failed; release best-effort and propagate.  There is
+       * no implicit requeue on the exception path. */
+      (void)release_message(raw, result);
+      throw;
+    }
+
+    if (chosen != disposition::ack && chosen != disposition::ack_and_stop &&
+        chosen != disposition::requeue) {
+      /* A forged enum value is not a disposition.  Release the token once
+       * and let the contract violation propagate; never guess `ack`. */
+      (void)release_message(raw, result);
+      throw std::invalid_argument(
+          "mpmc::shm::fluent: action returned an invalid disposition");
+    }
+
+    if (chosen == disposition::requeue) {
+      /* Requeue is a successful terminal only when the C call accepts the
+       * token.  No fork pre-check here: a FORKED result is recorded as a
+       * failed requeue (cleanup_failure with requeue_status), never retried
+       * as a release. */
+      (void)requeue_message(raw, result);
+      if (result.requeue_status != status::ok) {
+        return drain_status::cleanup_failure;
+      }
+      return drain_status::requeued;
+    }
+
+    if (channel_state->forked()) {
+      return abandon_forked(raw, result);
+    }
+
+    if (!release_message(raw, result)) {
+      return channel_state->forked() ? drain_status::forked
+                                     : drain_status::cleanup_failure;
+    }
+
+    if (chosen == disposition::ack_and_stop) {
+      return drain_status::stopped;
+    }
+    spins = 0;
+    backoff = initial_backoff;
+    return std::nullopt;
+  }
+
+  template <typename Action>
+  [[nodiscard]] auto run(Action &action, bool blocking) -> drain_result {
+    if (auto early = preflight(); early.has_value()) {
+      return *early;
+    }
+    drain_result result;
 
     mpmc_shm *const handle = channel_state->handle;
     const std::uint64_t capacity = channel_state->capacity;
@@ -1275,32 +1541,17 @@ struct plan {
       result.take_satisfied = take.has_value() && result.matches >= *take;
       return result;
     };
-    auto release_failed = [&]() -> drain_result {
-      return finish(channel_state->forked() ? drain_status::forked
-                                            : drain_status::cleanup_failure);
-    };
 
     const bool unlimited_budget = !attempt_budget.has_value() && blocking;
     const std::uint64_t budget =
         attempt_budget.has_value() ? *attempt_budget : capacity + 1;
-
-    const std::chrono::microseconds initial_backoff{50};
-    const std::chrono::microseconds max_backoff{200};
     std::chrono::microseconds backoff = initial_backoff;
     unsigned spins = 0;
 
     for (;;) {
-      if (take.has_value() && result.matches >= *take) {
-        return finish(drain_status::completed);
-      }
-      if (stop_requested()) {
-        return finish(drain_status::stopped);
-      }
-      if (deadline_reached()) {
-        return finish(drain_status::timed_out);
-      }
-      if (!unlimited_budget && result.attempts >= budget) {
-        return finish(drain_status::attempt_budget);
+      if (auto limit = loop_limit(result, unlimited_budget, budget);
+          limit.has_value()) {
+        return finish(*limit);
       }
 
       mpmc_shm_message raw{};
@@ -1310,131 +1561,19 @@ struct plan {
 
       if (received == status::empty) {
         result.receive_status = received;
-        if (!blocking) {
-          /* A non-blocking attempt that was legal at the boundary returns its
-           * observation even if the deadline elapses during the native call. */
-          return finish(drain_status::empty);
-        }
-        if (stop_requested()) {
-          return finish(drain_status::stopped);
-        }
-        if (deadline_reached()) {
-          return finish(drain_status::timed_out);
-        }
-        if (!unlimited_budget && result.attempts >= budget) {
-          return finish(drain_status::attempt_budget);
-        }
-        if (spins < 64) {
-          ++spins;
-          std::this_thread::yield();
-        } else {
-          const clock_duration pause = cap_to_deadline(backoff);
-          if (deadline.has_value() && pause == clock_duration::zero()) {
-            return finish(drain_status::timed_out);
-          }
-          std::this_thread::sleep_for(pause);
-          if (backoff < max_backoff) {
-            backoff *= 2;
-            if (backoff > max_backoff) {
-              backoff = max_backoff;
-            }
-          }
+        if (auto wait = wait_for_message(blocking, unlimited_budget, budget,
+                                         result, backoff, spins);
+            wait.has_value()) {
+          return finish(*wait);
         }
         continue;
       }
 
-      if (received != status::ok) {
-        result.receive_status = received;
-        return finish(map_receive_status(received));
+      if (auto step = handle_message(action, raw, result, received, handle,
+                                     capacity, slot_size, backoff, spins);
+          step.has_value()) {
+        return finish(*step);
       }
-
-      result.receive_status = status::ok;
-      ++result.receives;
-
-      if (channel_state->forked()) {
-        /* The token is abandoned: no native release is attempted after a
-         * fork.  Count it so receives == releases + transfers +
-         * cleanup_failures still holds. */
-        raw = mpmc_shm_message{};
-        ++result.cleanup_failures;
-        channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
-        result.release_status = status::forked;
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      /*
-       * Validate the published descriptor before forming a view.  The C ABI
-       * guarantees these invariants on success; these checks make a corrupt
-       * peer or a broken C invariant fail closed.
-       */
-      if (raw.owner != handle || raw.data == nullptr || raw.slot >= capacity ||
-          raw.len > slot_size) {
-        result.receive_status = status::corrupt;
-        if (raw.owner == handle && raw.slot < capacity) {
-          (void)release_message(raw, result);
-          result.receive_status = status::corrupt;
-        } else {
-          /* No safe slot identity: abandon and account for it. */
-          raw = mpmc_shm_message{};
-          ++result.cleanup_failures;
-          channel_state->recycle_failures.fetch_add(1,
-                                                    std::memory_order_relaxed);
-        }
-        return finish(drain_status::corrupt);
-      }
-
-      const auto size = static_cast<std::size_t>(raw.len);
-      const auto *data = reinterpret_cast<const std::byte *>(raw.data);
-
-      if (!passes_filters(data, size)) {
-        if (!release_message(raw, result)) {
-          return release_failed();
-        }
-        spins = 0;
-        backoff = initial_backoff;
-        continue;
-      }
-
-      ++result.matches;
-      borrow_ref borrow(*channel_state, channel_state, &raw, data, size);
-      flow action_flow = flow::next;
-      try {
-        action_flow = std::invoke(action, borrow);
-      } catch (...) {
-        if (!borrow.transferred()) {
-          /* The callback failed; release best-effort and propagate.  A
-           * cleanup failure is counted on the state and is not lost. */
-          (void)release_message(raw, result);
-        }
-        throw;
-      }
-
-      if (channel_state->forked()) {
-        if (borrow.transferred()) {
-          ++result.transfers;
-        } else {
-          raw = mpmc_shm_message{};
-          ++result.cleanup_failures;
-          channel_state->recycle_failures.fetch_add(1,
-                                                    std::memory_order_relaxed);
-          result.release_status = status::forked;
-        }
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      if (borrow.transferred()) {
-        ++result.transfers;
-      } else if (!release_message(raw, result)) {
-        return release_failed();
-      }
-
-      if (action_flow == flow::stop) {
-        return finish(drain_status::stopped);
-      }
-      spins = 0;
-      backoff = initial_backoff;
     }
   }
 
@@ -1447,28 +1586,10 @@ struct plan {
   template <typename Action>
   [[nodiscard]] auto run_disposition(Action &action,
                                      bool blocking) -> drain_result {
+    if (auto early = preflight(); early.has_value()) {
+      return *early;
+    }
     drain_result result;
-
-    if (!channel_state) {
-      result.status = drain_status::invalid;
-      result.receive_status = status::invalid;
-      return result;
-    }
-    if (channel_state->forked()) {
-      result.status = drain_status::forked;
-      result.receive_status = status::forked;
-      return result;
-    }
-    if (!valid_config()) {
-      result.status = drain_status::invalid;
-      result.receive_status = status::invalid;
-      return result;
-    }
-    if (take.has_value() && *take == 0) {
-      result.status = drain_status::completed;
-      result.take_satisfied = true;
-      return result;
-    }
 
     mpmc_shm *const handle = channel_state->handle;
     const std::uint64_t capacity = channel_state->capacity;
@@ -1479,32 +1600,17 @@ struct plan {
       result.take_satisfied = take.has_value() && result.matches >= *take;
       return result;
     };
-    auto release_failed = [&]() -> drain_result {
-      return finish(channel_state->forked() ? drain_status::forked
-                                            : drain_status::cleanup_failure);
-    };
 
     const bool unlimited_budget = !attempt_budget.has_value() && blocking;
     const std::uint64_t budget =
         attempt_budget.has_value() ? *attempt_budget : capacity + 1;
-
-    const std::chrono::microseconds initial_backoff{50};
-    const std::chrono::microseconds max_backoff{200};
     std::chrono::microseconds backoff = initial_backoff;
     unsigned spins = 0;
 
     for (;;) {
-      if (take.has_value() && result.matches >= *take) {
-        return finish(drain_status::completed);
-      }
-      if (stop_requested()) {
-        return finish(drain_status::stopped);
-      }
-      if (deadline_reached()) {
-        return finish(drain_status::timed_out);
-      }
-      if (!unlimited_budget && result.attempts >= budget) {
-        return finish(drain_status::attempt_budget);
+      if (auto limit = loop_limit(result, unlimited_budget, budget);
+          limit.has_value()) {
+        return finish(*limit);
       }
 
       mpmc_shm_message raw{};
@@ -1514,141 +1620,19 @@ struct plan {
 
       if (received == status::empty) {
         result.receive_status = received;
-        if (!blocking) {
-          /* A non-blocking attempt that was legal at the boundary returns its
-           * observation even if the deadline elapses during the native call. */
-          return finish(drain_status::empty);
-        }
-        if (stop_requested()) {
-          return finish(drain_status::stopped);
-        }
-        if (deadline_reached()) {
-          return finish(drain_status::timed_out);
-        }
-        if (!unlimited_budget && result.attempts >= budget) {
-          return finish(drain_status::attempt_budget);
-        }
-        if (spins < 64) {
-          ++spins;
-          std::this_thread::yield();
-        } else {
-          const clock_duration pause = cap_to_deadline(backoff);
-          if (deadline.has_value() && pause == clock_duration::zero()) {
-            return finish(drain_status::timed_out);
-          }
-          std::this_thread::sleep_for(pause);
-          if (backoff < max_backoff) {
-            backoff *= 2;
-            if (backoff > max_backoff) {
-              backoff = max_backoff;
-            }
-          }
+        if (auto wait = wait_for_message(blocking, unlimited_budget, budget,
+                                         result, backoff, spins);
+            wait.has_value()) {
+          return finish(*wait);
         }
         continue;
       }
 
-      if (received != status::ok) {
-        result.receive_status = received;
-        return finish(map_receive_status(received));
+      if (auto step = handle_disposition(action, raw, result, received, handle,
+                                         capacity, slot_size, backoff, spins);
+          step.has_value()) {
+        return finish(*step);
       }
-
-      result.receive_status = status::ok;
-      ++result.receives;
-
-      if (channel_state->forked()) {
-        /* The token is abandoned: no native disposition is attempted after a
-         * fork.  Count it so receives == releases + requeues + transfers +
-         * cleanup_failures still holds. */
-        raw = mpmc_shm_message{};
-        ++result.cleanup_failures;
-        channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
-        result.release_status = status::forked;
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      if (raw.owner != handle || raw.data == nullptr || raw.slot >= capacity ||
-          raw.len > slot_size) {
-        result.receive_status = status::corrupt;
-        if (raw.owner == handle && raw.slot < capacity) {
-          (void)release_message(raw, result);
-          result.receive_status = status::corrupt;
-        } else {
-          raw = mpmc_shm_message{};
-          ++result.cleanup_failures;
-          channel_state->recycle_failures.fetch_add(1,
-                                                    std::memory_order_relaxed);
-        }
-        return finish(drain_status::corrupt);
-      }
-
-      const auto size = static_cast<std::size_t>(raw.len);
-      const auto *data = reinterpret_cast<const std::byte *>(raw.data);
-
-      if (!passes_filters(data, size)) {
-        if (!release_message(raw, result)) {
-          return release_failed();
-        }
-        spins = 0;
-        backoff = initial_backoff;
-        continue;
-      }
-
-      ++result.matches;
-      disposition chosen = disposition::ack;
-      try {
-        {
-          /* The façade's lifetime ends here, before the native disposition.
-           * It deliberately has no token, state owner, or pinnable borrow. */
-          disposition_borrow facade(data, size);
-          chosen = std::invoke(action, facade);
-        }
-      } catch (...) {
-        /* The callback failed; release best-effort and propagate.  There is
-         * no implicit requeue on the exception path. */
-        (void)release_message(raw, result);
-        throw;
-      }
-
-      if (chosen != disposition::ack && chosen != disposition::ack_and_stop &&
-          chosen != disposition::requeue) {
-        /* A forged enum value is not a disposition.  Release the token once
-         * and let the contract violation propagate; never guess `ack`. */
-        (void)release_message(raw, result);
-        throw std::invalid_argument(
-            "mpmc::shm::fluent: action returned an invalid disposition");
-      }
-
-      if (chosen == disposition::requeue) {
-        /* Requeue is a successful terminal only when the C call accepts the
-         * token.  No fork pre-check here: a FORKED result is recorded as a
-         * failed requeue (cleanup_failure with requeue_status), never retried
-         * as a release. */
-        (void)requeue_message(raw, result);
-        if (result.requeue_status != status::ok) {
-          return finish(drain_status::cleanup_failure);
-        }
-        return finish(drain_status::requeued);
-      }
-
-      if (channel_state->forked()) {
-        raw = mpmc_shm_message{};
-        ++result.cleanup_failures;
-        channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
-        result.release_status = status::forked;
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      if (!release_message(raw, result)) {
-        return release_failed();
-      }
-
-      if (chosen == disposition::ack_and_stop) {
-        return finish(drain_status::stopped);
-      }
-      spins = 0;
-      backoff = initial_backoff;
     }
   }
 };
