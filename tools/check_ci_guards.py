@@ -54,6 +54,8 @@ GENERATED_FILES = (
     "bindings/c/tests/kernel_trace_fuzz_5.txt",
     "bindings/c/tests/kernel_trace_fuzz_6.txt",
 )
+GENERATED_TRACE_GLOB = "bindings/c/tests/kernel_trace*.txt"
+GENERATED_PATHS = (*GENERATED_FILES, GENERATED_TRACE_GLOB)
 ATOMICS_SCRIPT = ROOT / "tools/check_shm_atomics.sh"
 ATOMICS_SKIP = 77
 KERNEL_INC = "bindings/c/include/mpmc/detail/kernel.inc"
@@ -126,7 +128,7 @@ def generated_failures(
     run_git: Callable[[Sequence[str]], CommandResult],
 ) -> list[str]:
     """Return the fail-closed failures for the exact generated-file set."""
-    listed = run_git(["ls-files", "-z", "--", *GENERATED_FILES])
+    listed = run_git(["ls-files", "-z", "--", *GENERATED_PATHS])
     if listed.returncode != 0:
         detail = listed.stderr.strip() or "no error output"
         return [f"git ls-files failed with exit {listed.returncode}: {detail}"]
@@ -143,7 +145,7 @@ def generated_failures(
                 "generated file set has unexpected entries: " + ", ".join(unexpected)
             )
         return failures
-    status = run_git(["status", "--porcelain", "--", *GENERATED_FILES])
+    status = run_git(["status", "--porcelain", "--", *GENERATED_PATHS])
     if status.returncode != 0:
         detail = status.stderr.strip() or "no error output"
         return [f"git status failed with exit {status.returncode}: {detail}"]

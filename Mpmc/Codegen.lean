@@ -127,7 +127,11 @@ def blockLines (i : Nat) (b : Block) : List String :=
 def blockStr (i : Nat) (b : Block) : String :=
   String.intercalate "\n  " (blockLines i b)
 
-def programStr (p : Program) : String :=
+/-- Render one program with a caller-selected block renderer.  Both the
+    digested text and the annotated output go through this function, so a
+    change to the emitted algorithm necessarily changes `kernelText`. -/
+def programStrWith (signatureSuffix : String)
+    (renderBlock : Nat → Block → String) (p : Program) : String :=
   let valueParam := if p.params.contains .value then ", uint64_t value" else ""
   let outParams :=
     String.join ((List.range p.outCount).map
@@ -135,7 +139,7 @@ def programStr (p : Program) : String :=
   let signature :=
     "static inline uint64_t " ++ p.name ++ "(struct mpmc_queue *q" ++
     ", uint64_t capacity, uint64_t mask, uint64_t limit" ++
-    valueParam ++ outParams ++ ") {"
+    valueParam ++ outParams ++ ") {" ++ signatureSuffix
   let regs :=
     "  uint64_t " ++
     String.intercalate ", "
@@ -145,10 +149,13 @@ def programStr (p : Program) : String :=
     String.intercalate "\n" ((List.range p.blocks.length).map
       (fun i =>
         match p.blocks[i]? with
-        | some b => blockStr i b
+        | some b => renderBlock i b
         | none => ""))
   signature ++ "\n" ++ regs ++ "\n  goto L" ++ toString p.entry ++ ";\n" ++
     blocks ++ "\n}"
+
+def programStr (p : Program) : String :=
+  programStrWith "" blockStr p
 
 /-- The generated kernel entry points keep the fixed shared-memory ABI
     parameter order. -/
@@ -190,27 +197,7 @@ def annotatedBlockStr (i : Nat) (b : Block) : String :=
   String.intercalate "\n  " (annotatedBlockLines i b)
 
 def annotatedProgramStr (p : Program) : String :=
-  let valueParam := if p.params.contains .value then ", uint64_t value" else ""
-  let outParams :=
-    String.join ((List.range p.outCount).map
-      (fun i => ", uint64_t *out" ++ toString i))
-  let signature :=
-    "static inline uint64_t " ++ p.name ++ "(struct mpmc_queue *q" ++
-    ", uint64_t capacity, uint64_t mask, uint64_t limit" ++
-    valueParam ++ outParams ++ ") { " ++ swapParameterDirective
-  let regs :=
-    "  uint64_t " ++
-    String.intercalate ", "
-      ((List.range p.regCount).map (fun i => "r" ++ toString i ++ " = 0")) ++
-    ";"
-  let blocks :=
-    String.intercalate "\n" ((List.range p.blocks.length).map
-      (fun i =>
-        match p.blocks[i]? with
-        | some b => annotatedBlockStr i b
-        | none => ""))
-  signature ++ "\n" ++ regs ++ "\n  goto L" ++ toString p.entry ++ ";\n" ++
-    blocks ++ "\n}"
+  programStrWith (" " ++ swapParameterDirective) annotatedBlockStr p
 
 def kernelText : String :=
   programStr pushProgram ++ "\n\n" ++ programStr popProgram
