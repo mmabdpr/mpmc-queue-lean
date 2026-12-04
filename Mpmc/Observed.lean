@@ -66,34 +66,29 @@ legally failed operation that changes nothing.
 FIFO trace theory is unchanged.  Failures are observations, not abstract
 transitions, so they appear here with `none`/`none` labels. -/
 inductive ObservedStep (z : V) (C limit : Nat) (hC : 0 < C) :
-    AbsState V → Mem V → Option (Action V) → Option (Result V) →
-      AbsState V → Mem V → Prop
-  | event {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-      {a : Option (Action V)} {r : Option (Result V)}
-      (h : EventStep z C limit hC s m a r s' m') :
-      ObservedStep z C limit hC s m a r s' m'
-  | obs {s : AbsState V} {m : Mem V}
-      (kind : ObsKind) (hm : Ref z C s m) (legal : ObsGuard C limit s kind) :
-      ObservedStep z C limit hC s m none none s m
+    AbsState V → Mem V → Option (Action V) → Option (Result V) → AbsState V → Mem V → Prop
+  |
+  event {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V} {a : Option (Action V)}
+    {r : Option (Result V)} (h : EventStep z C limit hC s m a r s' m') :
+    ObservedStep z C limit hC s m a r s' m'
+  |
+  obs {s : AbsState V} {m : Mem V} (kind : ObsKind) (hm : Ref z C s m)
+    (legal : ObsGuard C limit s kind) : ObservedStep z C limit hC s m none none s m
 
 /-- A non-stutter observed step is exactly one abstract transition.
 
 A `some`/`some` step cannot be an observation, so the `obs` case is
 impossible. -/
-theorem ObservedStep.steps {z : V} {C limit : Nat} {hC : 0 < C}
-    {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-    {a : Action V} {r : Result V}
-    (h : ObservedStep z C limit hC s m (some a) (some r) s' m') :
-    Step C limit s a s' r := by
+theorem ObservedStep.steps {z : V} {C limit : Nat} {hC : 0 < C} {s : AbsState V} {m : Mem V}
+    {s' : AbsState V} {m' : Mem V} {a : Action V} {r : Result V}
+    (h : ObservedStep z C limit hC s m (some a) (some r) s' m') : Step C limit s a s' r := by
   cases h with
   | event h => exact EventStep.step h
 
 /-- Every observed step preserves the memory refinement. -/
-theorem ObservedStep.ref {z : V} {C limit : Nat} {hC : 0 < C}
-    {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-    {a : Option (Action V)} {r : Option (Result V)}
-    (hm : Ref z C s m) (h : ObservedStep z C limit hC s m a r s' m') :
-    Ref z C s' m' := by
+theorem ObservedStep.ref {z : V} {C limit : Nat} {hC : 0 < C} {s : AbsState V} {m : Mem V}
+    {s' : AbsState V} {m' : Mem V} {a : Option (Action V)} {r : Option (Result V)}
+    (hm : Ref z C s m) (h : ObservedStep z C limit hC s m a r s' m') : Ref z C s' m' := by
   cases h with
   | event h => exact EventStep.ref h
   | obs kind _ legal => exact hm
@@ -105,74 +100,70 @@ theorem ObservedStep.ref {z : V} {C limit : Nat} {hC : 0 < C}
 Failed observations are stutters on both the abstract and the concrete
 side, so they contribute no labels. -/
 inductive ObservedSteps (z : V) (C limit : Nat) (hC : 0 < C) :
-    AbsState V → Mem V → List (Action V) → List (Result V) →
-      AbsState V → Mem V → Prop
-  | nil {s : AbsState V} {m : Mem V} :
-      ObservedSteps z C limit hC s m [] [] s m
-  | stutter {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-      {as : List (Action V)} {rs : List (Result V)} {s'' : AbsState V} {m'' : Mem V}
-      (h : ObservedStep z C limit hC s m none none s' m')
-      (hs : ObservedSteps z C limit hC s' m' as rs s'' m'') :
-      ObservedSteps z C limit hC s m as rs s'' m''
-  | step {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-      {a : Action V} {r : Result V} {as : List (Action V)} {rs : List (Result V)}
-      {s'' : AbsState V} {m'' : Mem V}
-      (h : ObservedStep z C limit hC s m (some a) (some r) s' m')
-      (hs : ObservedSteps z C limit hC s' m' as rs s'' m'') :
-      ObservedSteps z C limit hC s m (a :: as) (r :: rs) s'' m''
+    AbsState V → Mem V → List (Action V) → List (Result V) → AbsState V → Mem V → Prop
+  | nil {s : AbsState V} {m : Mem V} : ObservedSteps z C limit hC s m [] [] s m
+  |
+  stutter {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V} {as : List (Action V)}
+    {rs : List (Result V)} {s'' : AbsState V} {m'' : Mem V}
+    (h : ObservedStep z C limit hC s m none none s' m')
+    (hs : ObservedSteps z C limit hC s' m' as rs s'' m'') :
+    ObservedSteps z C limit hC s m as rs s'' m''
+  |
+  step {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V} {a : Action V} {r : Result V}
+    {as : List (Action V)} {rs : List (Result V)} {s'' : AbsState V} {m'' : Mem V}
+    (h : ObservedStep z C limit hC s m (some a) (some r) s' m')
+    (hs : ObservedSteps z C limit hC s' m' as rs s'' m'') :
+    ObservedSteps z C limit hC s m (a :: as) (r :: rs) s'' m''
 
 /-- Every observed trace refines an abstract transition trace.
 
 A `none`/`none` observed step is either an event stutter or a failed
 observation; both leave the abstract state unchanged, so the tail's
 abstract trace is already the whole story. -/
-theorem ObservedSteps.steps {z : V} {C limit : Nat} {hC : 0 < C}
-    {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-    {as : List (Action V)} {rs : List (Result V)}
-    (hs : ObservedSteps z C limit hC s m as rs s' m') :
-    Steps C limit s as s' rs := by
+theorem ObservedSteps.steps {z : V} {C limit : Nat} {hC : 0 < C} {s : AbsState V} {m : Mem V}
+    {s' : AbsState V} {m' : Mem V} {as : List (Action V)} {rs : List (Result V)}
+    (hs : ObservedSteps z C limit hC s m as rs s' m') : Steps C limit s as s' rs := by
   induction hs with
   | nil => exact Steps.nil
   | stutter h _ ih =>
-      cases h with
-      | event h => cases h; exact ih
-      | obs kind hm legal => exact ih
+    cases h with
+    | event h =>
+      cases h; exact ih
+    | obs kind hm legal => exact ih
   | step h _ ih => exact Steps.cons (ObservedStep.steps h) ih
 
 /-- Every observed trace preserves the memory refinement. -/
-theorem ObservedSteps.ref {z : V} {C limit : Nat} {hC : 0 < C}
-    {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-    {as : List (Action V)} {rs : List (Result V)}
-    (hm : Ref z C s m) (hs : ObservedSteps z C limit hC s m as rs s' m') :
-    Ref z C s' m' := by
+theorem ObservedSteps.ref {z : V} {C limit : Nat} {hC : 0 < C} {s : AbsState V} {m : Mem V}
+    {s' : AbsState V} {m' : Mem V} {as : List (Action V)} {rs : List (Result V)} (hm : Ref z C s m)
+    (hs : ObservedSteps z C limit hC s m as rs s' m') : Ref z C s' m' := by
   revert hm
   induction hs with
-  | nil => intro hm; exact hm
+  | nil =>
+    intro hm; exact hm
   | stutter h _ ih =>
-      intro hm
-      exact ih (ObservedStep.ref hm h)
+    intro hm
+    exact ih (ObservedStep.ref hm h)
   | step h _ ih =>
-      intro hm
-      exact ih (ObservedStep.ref hm h)
+    intro hm
+    exact ih (ObservedStep.ref hm h)
 
 /-- Erase observations from a trace: every failed observation becomes an
 `EventStep` stutter, so `ObservedSteps` is a conservative extension of the
 shared-event layer. -/
-theorem ObservedSteps.toEventSteps {z : V} {C limit : Nat} {hC : 0 < C}
-    {s : AbsState V} {m : Mem V} {s' : AbsState V} {m' : Mem V}
-    {as : List (Action V)} {rs : List (Result V)}
+theorem ObservedSteps.toEventSteps {z : V} {C limit : Nat} {hC : 0 < C} {s : AbsState V} {m : Mem V}
+    {s' : AbsState V} {m' : Mem V} {as : List (Action V)} {rs : List (Result V)}
     (hs : ObservedSteps z C limit hC s m as rs s' m') :
     EventSteps z C limit hC s m as rs s' m' := by
   induction hs with
   | nil => exact EventSteps.nil
   | stutter h _ ih =>
+    cases h with
+    | event h =>
       cases h with
-      | event h =>
-          cases h with
-          | stutter hm => exact EventSteps.stutter (EventStep.stutter hm) ih
-      | obs kind hm legal => exact EventSteps.stutter (EventStep.stutter hm) ih
+      | stutter hm => exact EventSteps.stutter (EventStep.stutter hm) ih
+    | obs kind hm legal => exact EventSteps.stutter (EventStep.stutter hm) ih
   | step h _ ih =>
-      cases h with
-      | event h => exact EventSteps.step h ih
+    cases h with
+    | event h => exact EventSteps.step h ih
 
 end Mpmc

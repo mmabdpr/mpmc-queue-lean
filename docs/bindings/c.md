@@ -9,12 +9,12 @@ Two headers: `mpmc.h` for the in-process queue and `mpmc/shm.h` for the named
 same-machine channel. Both are plain C11; the channel is compiled into
 `libmpmc`.
 
-| | |
-| --- | --- |
-| Queue | Bounded MPMC FIFO of 64-bit words. Compiled under Bazel; header-only for direct include or `mpmc_header_only`. |
-| Channel | Bounded MPMC FIFO of fixed-size byte slots shared by processes. No broker or helper thread. |
-| Install | `//bindings/c:mpmc`, or `tools/install.sh` for headers, libraries, and pkg-config/CMake metadata. |
-| Proof | Lean checks the SC kernel core; CBMC checks selected C functions. The binding is not proved end to end. |
+|         |                                                                                                                |
+| ------- | -------------------------------------------------------------------------------------------------------------- |
+| Queue   | Bounded MPMC FIFO of 64-bit words. Compiled under Bazel; header-only for direct include or `mpmc_header_only`. |
+| Channel | Bounded MPMC FIFO of fixed-size byte slots shared by processes. No broker or helper thread.                    |
+| Install | `//bindings/c:mpmc`, or `tools/install.sh` for headers, libraries, and pkg-config/CMake metadata.              |
+| Proof   | Lean checks the SC kernel core; CBMC checks selected C functions. The binding is not proved end to end.        |
 
 ## Overview
 
@@ -48,11 +48,11 @@ bazel build -c opt //bindings/c:mpmc_header_only  # header-only tree
 Bazel does not propagate a library's `copts`, so the queue makes the choice
 explicit:
 
-| Mode | Bazel target | Define | x86-64 flag | Implementation |
-| --- | --- | --- | --- | --- |
-| Compiled (recommended) | `//bindings/c:mpmc` | `MPMC_LINKED` | none | `libmpmc` |
-| Header-only | `//bindings/c:mpmc_header_only` | none | `-mcx16` | your translation unit |
-| Direct include | `#include "mpmc.h"` | none | `-mcx16` | your translation unit |
+| Mode                   | Bazel target                    | Define        | x86-64 flag | Implementation        |
+| ---------------------- | ------------------------------- | ------------- | ----------- | --------------------- |
+| Compiled (recommended) | `//bindings/c:mpmc`             | `MPMC_LINKED` | none        | `libmpmc`             |
+| Header-only            | `//bindings/c:mpmc_header_only` | none          | `-mcx16`    | your translation unit |
+| Direct include         | `#include "mpmc.h"`             | none          | `-mcx16`    | your translation unit |
 
 Compiled mode:
 
@@ -128,11 +128,11 @@ send/receive example and its build command.
 
 ## Queue API
 
-| Function | Behavior |
-| --- | --- |
-| `mpmc_queue *mpmc_create(uint64_t capacity)` | New queue, or `NULL`. |
-| `void mpmc_destroy(mpmc_queue *q)` | Frees the queue; `NULL` is a no-op. |
-| `bool mpmc_push(mpmc_queue *q, uint64_t value)` | `true` if published; `false` if full or the handle is unusable. |
+| Function                                        | Behavior                                                                                    |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `mpmc_queue *mpmc_create(uint64_t capacity)`    | New queue, or `NULL`.                                                                       |
+| `void mpmc_destroy(mpmc_queue *q)`              | Frees the queue; `NULL` is a no-op.                                                         |
+| `bool mpmc_push(mpmc_queue *q, uint64_t value)` | `true` if published; `false` if full or the handle is unusable.                             |
 | `bool mpmc_pop(mpmc_queue *q, uint64_t *value)` | `true` and writes `*value`; `false` if empty, the handle is unusable, or `value` is `NULL`. |
 
 Capacity must be a power of two in `[2, 2^24]`; an invalid value returns `NULL`
@@ -158,25 +158,25 @@ and `std::runtime_error` for allocation or atomic-support failure.
 The channel is same-machine only. A handle is an opaque `mpmc_shm *` and can
 send and receive.
 
-| Function | Behavior |
-| --- | --- |
-| `mpmc_shm_connect(name, config, error)` | Create or attach; stores the status in `*error`. |
-| `mpmc_shm_close(channel)` | Release a handle; no token or other call may use it concurrently. |
-| `mpmc_shm_remove(name, error)` | Retire the name and unlink when no process holds a live handle. |
-| `mpmc_shm_recover(name, error)` | Recover a creator that died before committing the ownership prefix. |
-| `mpmc_shm_remove_if_generation(name, expected, error)` | Retire only the named generation; `MISMATCH` leaves a replacement untouched. |
-| `mpmc_shm_send(channel, data, len)` | Copy and publish. `NULL`/`0` is a valid empty message. |
-| `mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket)` | Reserve a slot; the ticket is single-use. |
-| `mpmc_shm_publish(channel, &ticket, len)` | Publish `len <= slot_size`; consumes the ticket on accepted outcomes. |
-| `mpmc_shm_cancel(channel, &ticket)` | Return a reservation without publishing. |
-| `mpmc_shm_try_recv(channel, &message)` | Receive in publication order; `data` is immutable until release. |
-| `mpmc_shm_release(channel, &message)` | Consume the token, then return the slot; failure may leak the slot. |
-| `mpmc_shm_requeue(channel, &message)` | Consume the token and append the same descriptor as a new publication event; no payload copy. |
-| `mpmc_shm_capacity`, `mpmc_shm_slot_size`, `mpmc_shm_generation` | Geometry and generation nonce. |
-| `mpmc_shm_atomic_backend_class()` | Runtime observation of the compiled 16-byte atomic backend. |
-| `mpmc_shm_fork_epoch()` | Read-only process epoch pointer for fast fork checks; `NULL` if `pthread_atfork` registration failed. Never write through it. |
-| `mpmc_shm_kernel_abi`, `mpmc_shm_kernel_abi64`, `mpmc_shm_atomic_abi` | ABI fingerprints for this build. |
-| `mpmc_shm_strerror(status)` | Static text for every status; never `NULL`. |
+| Function                                                              | Behavior                                                                                                                      |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `mpmc_shm_connect(name, config, error)`                               | Create or attach; stores the status in `*error`.                                                                              |
+| `mpmc_shm_close(channel)`                                             | Release a handle; no token or other call may use it concurrently.                                                             |
+| `mpmc_shm_remove(name, error)`                                        | Retire the name and unlink when no process holds a live handle.                                                               |
+| `mpmc_shm_recover(name, error)`                                       | Recover a creator that died before committing the ownership prefix.                                                           |
+| `mpmc_shm_remove_if_generation(name, expected, error)`                | Retire only the named generation; `MISMATCH` leaves a replacement untouched.                                                  |
+| `mpmc_shm_send(channel, data, len)`                                   | Copy and publish. `NULL`/`0` is a valid empty message.                                                                        |
+| `mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket)`          | Reserve a slot; the ticket is single-use.                                                                                     |
+| `mpmc_shm_publish(channel, &ticket, len)`                             | Publish `len <= slot_size`; consumes the ticket on accepted outcomes.                                                         |
+| `mpmc_shm_cancel(channel, &ticket)`                                   | Return a reservation without publishing.                                                                                      |
+| `mpmc_shm_try_recv(channel, &message)`                                | Receive in publication order; `data` is immutable until release.                                                              |
+| `mpmc_shm_release(channel, &message)`                                 | Consume the token, then return the slot; failure may leak the slot.                                                           |
+| `mpmc_shm_requeue(channel, &message)`                                 | Consume the token and append the same descriptor as a new publication event; no payload copy.                                 |
+| `mpmc_shm_capacity`, `mpmc_shm_slot_size`, `mpmc_shm_generation`      | Geometry and generation nonce.                                                                                                |
+| `mpmc_shm_atomic_backend_class()`                                     | Runtime observation of the compiled 16-byte atomic backend.                                                                   |
+| `mpmc_shm_fork_epoch()`                                               | Read-only process epoch pointer for fast fork checks; `NULL` if `pthread_atfork` registration failed. Never write through it. |
+| `mpmc_shm_kernel_abi`, `mpmc_shm_kernel_abi64`, `mpmc_shm_atomic_abi` | ABI fingerprints for this build.                                                                                              |
+| `mpmc_shm_strerror(status)`                                           | Static text for every status; never `NULL`.                                                                                   |
 
 `requeue` is a cooperative retry, not crash recovery. It is allowed after
 retirement for a token already issued, appends a new tail publication event,
@@ -280,34 +280,34 @@ inherited handle and connect again.
 
 ## Errors and limits
 
-| Item | Rule |
-| --- | --- |
-| Queue capacity | Power of two in `[2, 2^24]`; one 64-bit payload per slot. |
-| Queue memory | `384 + 128 * capacity` bytes; about 2 GiB at maximum. |
-| Channel slots | Power of two in `[2, 2^24]`; also the in-flight bound. |
-| Slot size | `[1, 1 GiB]`; the payload must fit in one slot. |
-| Payload length | `0..slot_size`; zero-length messages are valid. |
-| Mapping cap | 64 GiB by default; `MPMC_SHM_MAX_BYTES` overrides at compile time. |
-| Public name | 1..200 bytes; no `/` or NUL; not `.` or `..`. |
+| Item           | Rule                                                               |
+| -------------- | ------------------------------------------------------------------ |
+| Queue capacity | Power of two in `[2, 2^24]`; one 64-bit payload per slot.          |
+| Queue memory   | `384 + 128 * capacity` bytes; about 2 GiB at maximum.              |
+| Channel slots  | Power of two in `[2, 2^24]`; also the in-flight bound.             |
+| Slot size      | `[1, 1 GiB]`; the payload must fit in one slot.                    |
+| Payload length | `0..slot_size`; zero-length messages are valid.                    |
+| Mapping cap    | 64 GiB by default; `MPMC_SHM_MAX_BYTES` overrides at compile time. |
+| Public name    | 1..200 bytes; no `/` or NUL; not `.` or `..`.                      |
 
 Neither API reports errors through `errno`. `mpmc_create` returns `NULL`;
 `mpmc_push`/`mpmc_pop` return `false`. The channel returns an
 `mpmc_shm_status`; `connect`, `remove`, and `recover` also store it through an
 optional `error` parameter.
 
-| Status | Meaning | Status | Meaning |
-| --- | --- | --- | --- |
-| `OK` | Success. | `EMPTY` | No message now; retry. |
-| `NO_BUFFER` | No free slot now; transient. | `TOO_LARGE` | Payload exceeds the slot size. |
-| `EXHAUSTED` | Queue horizon reached; normally unreachable. | `REMOVED` | Retirement observed; sends stop, receives may drain. |
-| `CORRUPT` | State, descriptor, object, or prefix is inconsistent. | `FORKED` | Inherited across `fork`; unusable in the child. |
-| `INVALID` | Bad argument, null handle, or wrong-owner/out-of-range token. Stale copies are not detected. | `INVALID_NAME` | Empty/too long, `/` or NUL, or `.`/`..`. |
-| `INVALID_CONFIG` | Bad `size`, geometry, or peers value. | `TRUST_NOT_DECLARED` | `SAME_UID` was not declared. |
-| `TIMEOUT` | Namespace or `.live` lock wait timed out. | `BUSY` | Creator or holder is busy; retry. |
-| `MISMATCH` | Different geometry/identity, or failed authentication. | `VERSION_MISMATCH` | Incompatible version or ABI. |
-| `PERMISSION` | Wrong owner or mode bits. | `IO` | I/O or mapping failure. |
-| `UNSUPPORTED` | Required 16-byte atomics unavailable. | `NO_SPACE` | Backing store is full. |
-| `NOT_FOUND` | No object for the name. | `NAME_COLLISION` | Name collision during creation; not proof of another scope. |
+| Status           | Meaning                                                                                      | Status               | Meaning                                                     |
+| ---------------- | -------------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------- |
+| `OK`             | Success.                                                                                     | `EMPTY`              | No message now; retry.                                      |
+| `NO_BUFFER`      | No free slot now; transient.                                                                 | `TOO_LARGE`          | Payload exceeds the slot size.                              |
+| `EXHAUSTED`      | Queue horizon reached; normally unreachable.                                                 | `REMOVED`            | Retirement observed; sends stop, receives may drain.        |
+| `CORRUPT`        | State, descriptor, object, or prefix is inconsistent.                                        | `FORKED`             | Inherited across `fork`; unusable in the child.             |
+| `INVALID`        | Bad argument, null handle, or wrong-owner/out-of-range token. Stale copies are not detected. | `INVALID_NAME`       | Empty/too long, `/` or NUL, or `.`/`..`.                    |
+| `INVALID_CONFIG` | Bad `size`, geometry, or peers value.                                                        | `TRUST_NOT_DECLARED` | `SAME_UID` was not declared.                                |
+| `TIMEOUT`        | Namespace or `.live` lock wait timed out.                                                    | `BUSY`               | Creator or holder is busy; retry.                           |
+| `MISMATCH`       | Different geometry/identity, or failed authentication.                                       | `VERSION_MISMATCH`   | Incompatible version or ABI.                                |
+| `PERMISSION`     | Wrong owner or mode bits.                                                                    | `IO`                 | I/O or mapping failure.                                     |
+| `UNSUPPORTED`    | Required 16-byte atomics unavailable.                                                        | `NO_SPACE`           | Backing store is full.                                      |
+| `NOT_FOUND`      | No object for the name.                                                                      | `NAME_COLLISION`     | Name collision during creation; not proof of another scope. |
 
 Each name is prefixed `MPMC_SHM_` in C. `NO_BUFFER`, `EMPTY`, `BUSY`, and
 `TIMEOUT` are retryable. `TOO_LARGE`, `REMOVED` for sends, `CORRUPT`, `FORKED`,

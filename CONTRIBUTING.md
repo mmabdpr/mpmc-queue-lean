@@ -18,6 +18,7 @@ lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
 lake env lean -DwarningAsError=true scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
+lake exe lean-fmt format --check
 python3 tools/check_ci_guards.py generated
 python3 tools/check_docs.py
 tools/quality/install_tools.sh  # once
@@ -96,7 +97,7 @@ bazel-bin/bench/large_compare/large_compare run \
   `rust` (no build, using the Rust extractor in the pinned CodeQL bundle). The
   C/C++ cell writes an execution log from the extraction build and runs
   `python3 tools/check_codeql_alerts.py --inventory --execution-log ...
-  --execution-root ...`; every tracked first-party C/C++ file must appear as a
+--execution-root ...`; every tracked first-party C/C++ file must appear as a
   source or an actually included header in an executed `CppCompile` action, or
   be a reasoned exclusion (the five CBMC harnesses and the arm64-only
   `lse_gate` source, whose gated target is rechecked). Cached or failed actions

@@ -4,8 +4,8 @@ SPDX-License-Identifier: CPAL-1.0
 -->
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Share the binding tree's fail-closed audit profile and explicit audit
-       source.  This project is outside bindings/csharp, so the SDK does not
-       discover that Directory.Build.props or NuGet.config automatically. -->
+      source.  This project is outside bindings/csharp, so the SDK does not
+      discover that Directory.Build.props or NuGet.config automatically. -->
   <Import Project="../../bindings/csharp/Directory.Build.props" />
   <PropertyGroup>
     <RestoreConfigFile>$(MSBuildThisFileDirectory)../../bindings/csharp/NuGet.config</RestoreConfigFile>
@@ -17,12 +17,12 @@ SPDX-License-Identifier: CPAL-1.0
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <!-- Roslyn only runs IDE0005 when a documentation file is generated. The
-         benchmark exposes no public surface, so no CS1591 suppression is
-         needed; the repository-root .editorconfig provides the IDE0005
-         severity because this project is outside bindings/csharp. -->
+        benchmark exposes no public surface, so no CS1591 suppression is
+        needed; the repository-root .editorconfig provides the IDE0005
+        severity because this project is outside bindings/csharp. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- Match the binding tree's analyzer profile even though this project is
-         outside bindings/csharp and therefore does not inherit its props. -->
+        outside bindings/csharp and therefore does not inherit its props. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>11.0-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>

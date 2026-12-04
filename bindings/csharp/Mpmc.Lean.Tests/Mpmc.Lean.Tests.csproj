@@ -9,8 +9,8 @@ SPDX-License-Identifier: CPAL-1.0
     <IsTestProject>true</IsTestProject>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Roslyn only runs IDE0005 when a documentation file is generated.  The
-         public test fixtures are documented so the analyzer stays enabled
-         without a CS1591 suppression. -->
+        public test fixtures are documented so the analyzer stays enabled
+        without a CS1591 suppression. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 

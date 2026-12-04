@@ -46,7 +46,7 @@ SPDX-License-Identifier: CPAL-1.0
       <MpmcNativeAsset Include="$(MpmcNativeRoot)/runtimes/*/native/libmpmc.*" />
     </ItemGroup>
     <Error Condition="'@(MpmcNativeAsset)' == ''"
-           Text="MpmcNativeRoot contains no runtimes/&lt;rid&gt;/native/libmpmc.* asset." />
+      Text="MpmcNativeRoot contains no runtimes/&lt;rid&gt;/native/libmpmc.* asset." />
   </Target>
 
   <ItemGroup Condition="'$(MpmcNativeRoot)' != ''">

@@ -8,28 +8,28 @@ SPDX-License-Identifier: CPAL-1.0
 Every language exposes the same operations under different names. Use this
 matrix to find the name, then open the language page for behavior.
 
-| Operation | C | C++ | Rust | C# |
-| --- | --- | --- | --- | --- |
-| Create/destroy queue | `mpmc_create` / `mpmc_destroy` | `mpmc::queue` | `Queue::new` / `Drop` | `new MpmcQueue` / `Dispose` |
-| Push/pop | `mpmc_push` / `mpmc_pop` | `push` / `pop` | `push` / `pop` | `TryPush` / `TryPop` |
-| Connect channel | `mpmc_shm_connect` | `mpmc::shm::channel` | `Channel::connect` | `ShmChannel.Connect` |
-| Copy send | `mpmc_shm_send` | `try_send` | `try_send` | `TrySend` |
-| Zero-copy send | `try_reserve` / `publish` / `cancel` | `send_with` | `send_with` | `TrySendWith` / `ReservationSession` |
-| Zero-copy receive | `try_recv` / `release` | `try_recv` / `message` | `try_recv` / `Message` | `TryReceive` callback / `ReceiveSession` |
-| Zero-copy retry | `try_recv` / `requeue` | `requeue` | `Message::requeue` | `ShmDisposition.Requeue` |
-| Fluent disposition | not added | `for_each_disposition` | `for_each_disposition` | `ForEachDisposition` |
-| Remove/recover | `mpmc_shm_remove` / `recover` | `remove` / `recover` | `Channel::remove` / `recover` | `ShmChannel.Remove` / `Recover` |
-| Fenced remove | `mpmc_shm_remove_if_generation` | `remove_if_generation` | `Channel::remove_if_generation` | `ShmChannel.RemoveIfGeneration` |
-| Atomic backend | `mpmc_shm_atomic_backend_class` | `atomic_backend_class` | `atomic_backend` | `AtomicBackend` |
-| Generation | `mpmc_shm_generation` | `generation` | `generation` | `Generation` |
+| Operation            | C                                    | C++                    | Rust                            | C#                                       |
+| -------------------- | ------------------------------------ | ---------------------- | ------------------------------- | ---------------------------------------- |
+| Create/destroy queue | `mpmc_create` / `mpmc_destroy`       | `mpmc::queue`          | `Queue::new` / `Drop`           | `new MpmcQueue` / `Dispose`              |
+| Push/pop             | `mpmc_push` / `mpmc_pop`             | `push` / `pop`         | `push` / `pop`                  | `TryPush` / `TryPop`                     |
+| Connect channel      | `mpmc_shm_connect`                   | `mpmc::shm::channel`   | `Channel::connect`              | `ShmChannel.Connect`                     |
+| Copy send            | `mpmc_shm_send`                      | `try_send`             | `try_send`                      | `TrySend`                                |
+| Zero-copy send       | `try_reserve` / `publish` / `cancel` | `send_with`            | `send_with`                     | `TrySendWith` / `ReservationSession`     |
+| Zero-copy receive    | `try_recv` / `release`               | `try_recv` / `message` | `try_recv` / `Message`          | `TryReceive` callback / `ReceiveSession` |
+| Zero-copy retry      | `try_recv` / `requeue`               | `requeue`              | `Message::requeue`              | `ShmDisposition.Requeue`                 |
+| Fluent disposition   | not added                            | `for_each_disposition` | `for_each_disposition`          | `ForEachDisposition`                     |
+| Remove/recover       | `mpmc_shm_remove` / `recover`        | `remove` / `recover`   | `Channel::remove` / `recover`   | `ShmChannel.Remove` / `Recover`          |
+| Fenced remove        | `mpmc_shm_remove_if_generation`      | `remove_if_generation` | `Channel::remove_if_generation` | `ShmChannel.RemoveIfGeneration`          |
+| Atomic backend       | `mpmc_shm_atomic_backend_class`      | `atomic_backend_class` | `atomic_backend`                | `AtomicBackend`                          |
+| Generation           | `mpmc_shm_generation`                | `generation`           | `generation`                    | `Generation`                             |
 
 ## Pages
 
-| Language | What it adds |
-| --- | --- |
-| [C](c.md) | Canonical native API and implementation. |
-| [C++](cpp.md) | RAII wrappers and exceptions. |
-| [Rust](rust.md) | Safe ownership and typed `Result` errors. |
+| Language        | What it adds                                       |
+| --------------- | -------------------------------------------------- |
+| [C](c.md)       | Canonical native API and implementation.           |
+| [C++](cpp.md)   | RAII wrappers and exceptions.                      |
+| [Rust](rust.md) | Safe ownership and typed `Result` errors.          |
 | [C#](csharp.md) | `SafeHandle` lifetime, scoped spans, and sessions. |
 
 ## Shared material

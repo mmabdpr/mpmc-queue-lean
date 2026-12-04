@@ -70,13 +70,20 @@ ATOMICS_PROBE_FAILURE = re.compile(
 KERNEL_INC = "bindings/c/include/mpmc/detail/kernel.inc"
 KERNEL_SOURCE = "bindings/c/src/mpmc_shm.c"
 KERNEL_INCLUDE = "bindings/c/include"
-KERNEL_EXPECTED_DIAGNOSTICS = (
-    (19, "bugprone-easily-swappable-parameters"),
-    (41, "clang-analyzer-deadcode.DeadStores"),
-    (50, "clang-analyzer-deadcode.DeadStores"),
-    (60, "bugprone-easily-swappable-parameters"),
-    (80, "clang-analyzer-deadcode.DeadStores"),
-    (87, "clang-analyzer-deadcode.DeadStores"),
+# The stripped C11 header reports only the fixed-ABI parameter-order warning at
+# each entry point.  The C++ audit additionally reports the two C++-only
+# rewrites the generated directive names.
+KERNEL_EXPECTED_DIAGNOSTICS_C = (
+    (20, "bugprone-easily-swappable-parameters"),
+    (95, "bugprone-easily-swappable-parameters"),
+)
+KERNEL_EXPECTED_DIAGNOSTICS_CXX = (
+    (20, "bugprone-easily-swappable-parameters"),
+    (20, "misc-use-anonymous-namespace"),
+    (20, "modernize-use-trailing-return-type"),
+    (95, "bugprone-easily-swappable-parameters"),
+    (95, "misc-use-anonymous-namespace"),
+    (95, "modernize-use-trailing-return-type"),
 )
 CLANG_TIDY_TIMEOUT_SECONDS = 300
 X86_64_MACHINES = frozenset({"x86_64", "amd64"})
@@ -231,6 +238,10 @@ def _kernel_diagnostic_set(diagnostics: Sequence[Diagnostic]) -> set[tuple[int, 
 def kernel_audit_failures(
     real: CommandResult,
     stripped: CommandResult,
+    expected_diagnostics: Sequence[tuple[int, str]],
+    *,
+    strict_paths: bool,
+    require_clean_exit: bool,
 ) -> list[str]:
     """Compare the real and unsuppressed clang-tidy results with the review."""
     failures: list[str] = []
@@ -239,17 +250,23 @@ def kernel_audit_failures(
         stripped_diagnostics = parse_diagnostics(stripped.stdout + stripped.stderr)
     except ValueError as error:
         return [str(error)]
-    if real.returncode != 0:
+    if require_clean_exit and real.returncode != 0:
         failures.append(
             f"clang-tidy on the real include tree failed with exit {real.returncode}"
         )
-    if real_diagnostics:
+    real_set = _kernel_diagnostic_set(real_diagnostics)
+    if real_set:
         failures.append(
             "clang-tidy on the real include tree still reports "
-            f"{len(real_diagnostics)} diagnostic(s)"
+            f"{len(real_set)} kernel diagnostic(s)"
+        )
+    if strict_paths and len(real_diagnostics) != len(real_set):
+        failures.append(
+            "clang-tidy on the real C11 include tree reports diagnostics outside "
+            + KERNEL_INC
         )
     stripped_set = _kernel_diagnostic_set(stripped_diagnostics)
-    expected = set(KERNEL_EXPECTED_DIAGNOSTICS)
+    expected = set(expected_diagnostics)
     missing = sorted(expected - stripped_set)
     unexpected = sorted(stripped_set - expected)
     if stripped.returncode == 0:
@@ -266,7 +283,7 @@ def kernel_audit_failures(
             "unsuppressed kernel has unreviewed diagnostics: "
             + ", ".join(f"{line}:{check}" for line, check in unexpected)
         )
-    if len(stripped_diagnostics) != len(stripped_set):
+    if strict_paths and len(stripped_diagnostics) != len(stripped_set):
         failures.append("unsuppressed kernel reports diagnostics outside " + KERNEL_INC)
     return failures
 
@@ -283,11 +300,20 @@ def _tidy_command(
         "--header-filter=.*",
         KERNEL_SOURCE,
         "--",
-        "-std=c11",
+        *cflags,
         f"-I{include}",
         f"-I{root / 'bindings/c/src'}",
-        *cflags,
     ]
+
+
+def _run_kernel_tidy(
+    clang_tidy: str,
+    root: Path,
+    include: Path,
+    cflags: Sequence[str],
+) -> CommandResult:
+    """Run clang-tidy once against one include tree."""
+    return _run(_tidy_command(clang_tidy, include, root, cflags), cwd=root)
 
 
 def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
@@ -296,10 +322,10 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
     extra_flags = shlex.split(cflags)
     if platform.machine() in X86_64_MACHINES:
         extra_flags.append("-mcx16")
-    real = _run(
-        _tidy_command(clang_tidy, root / KERNEL_INCLUDE, root, extra_flags),
-        cwd=root,
-    )
+    c_flags = [*extra_flags, "-std=c11"]
+    cxx_flags = [*extra_flags, "-std=c++20", "-x", "c++"]
+    real_c = _run_kernel_tidy(clang_tidy, root, root / KERNEL_INCLUDE, c_flags)
+    real_cxx = _run_kernel_tidy(clang_tidy, root, root / KERNEL_INCLUDE, cxx_flags)
     with tempfile.TemporaryDirectory(prefix="mpmc-kernel-diagnostics-") as temp:
         include = Path(temp) / "include"
         shutil.copytree(root / KERNEL_INCLUDE, include)
@@ -308,17 +334,30 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
             strip_kernel_suppressions(kernel.read_text(encoding="utf-8")),
             encoding="utf-8",
         )
-        stripped = _run(
-            _tidy_command(clang_tidy, include, root, extra_flags),
-            cwd=root,
+        stripped_c = _run_kernel_tidy(clang_tidy, root, include, c_flags)
+        stripped_cxx = _run_kernel_tidy(clang_tidy, root, include, cxx_flags)
+    failures = kernel_audit_failures(
+        real_c,
+        stripped_c,
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
+        strict_paths=True,
+        require_clean_exit=True,
+    )
+    failures.extend(
+        kernel_audit_failures(
+            real_cxx,
+            stripped_cxx,
+            KERNEL_EXPECTED_DIAGNOSTICS_CXX,
+            strict_paths=False,
+            require_clean_exit=False,
         )
-    failures = kernel_audit_failures(real, stripped)
+    )
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
     print(
-        "ci-guards: generated kernel needs exactly the reviewed site-specific "
-        "suppressions"
+        "ci-guards: generated kernel needs exactly the reviewed C11 and C++ "
+        "site-specific suppressions"
     )
     return 0
 
@@ -363,6 +402,9 @@ def _tracked_list(names: Sequence[str]) -> CommandResult:
     return CommandResult(0, "".join(f"{name}\0" for name in names), "")
 
 
+_SELFTEST_DIAGNOSTIC_LINE = 20
+
+
 def _diagnostic_output(
     diagnostics: Sequence[tuple[int, str]],
 ) -> str:
@@ -374,7 +416,7 @@ def _diagnostic_output(
     )
 
 
-def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901 - scenarios
+def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901, PLR0912 - scenarios
     """Exercise suppression stripping, diagnostic parsing, and the audit."""
     source = (
         "int a; // NOLINT(alpha)\n"
@@ -389,12 +431,13 @@ def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901 - scenarios
     if stripped != "int a;\nint b;\n\nint c;\n\nint d;\n\n":
         failures.append(f"kernel suppression stripping produced {stripped!r}")
     try:
-        parsed = parse_diagnostics(_diagnostic_output([(19, "alpha")]))
+        parsed = parse_diagnostics(
+            _diagnostic_output([(_SELFTEST_DIAGNOSTIC_LINE, "alpha")])
+        )
     except ValueError as error:
         failures.append(f"diagnostic parsing rejected valid output: {error}")
     else:
-        expected_line = KERNEL_EXPECTED_DIAGNOSTICS[0][0]
-        if parsed[0].line != expected_line or parsed[0].check != "alpha":
+        if parsed[0].line != _SELFTEST_DIAGNOSTIC_LINE or parsed[0].check != "alpha":
             failures.append(f"diagnostic parsing returned {parsed[0]!r}")
     try:
         parse_diagnostics("kernel.inc:19:1: error: malformed")
@@ -403,26 +446,76 @@ def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901 - scenarios
     else:
         failures.append("malformed diagnostic output did not fail closed")
     clean_real = CommandResult(0, "", "")
-    exact_stripped = CommandResult(
-        1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS), ""
+    exact_c = CommandResult(1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_C), "")
+    if kernel_audit_failures(
+        clean_real,
+        exact_c,
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
+        strict_paths=True,
+        require_clean_exit=True,
+    ):
+        failures.append("reviewed C11 kernel diagnostics were rejected")
+    exact_cxx = CommandResult(
+        1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_CXX), ""
     )
-    if kernel_audit_failures(clean_real, exact_stripped):
-        failures.append("reviewed kernel diagnostics were rejected")
-    dirty_real = CommandResult(1, _diagnostic_output([(19, "alpha")]), "")
-    if not kernel_audit_failures(dirty_real, exact_stripped):
-        failures.append("a real-tree diagnostic was accepted")
-    missing = KERNEL_EXPECTED_DIAGNOSTICS[:-1]
+    if kernel_audit_failures(
+        clean_real,
+        exact_cxx,
+        KERNEL_EXPECTED_DIAGNOSTICS_CXX,
+        strict_paths=False,
+        require_clean_exit=False,
+    ):
+        failures.append("reviewed C++ kernel diagnostics were rejected")
+    dirty_real = CommandResult(
+        1, _diagnostic_output([(_SELFTEST_DIAGNOSTIC_LINE, "alpha")]), ""
+    )
     if not kernel_audit_failures(
-        clean_real, CommandResult(1, _diagnostic_output(missing), "")
+        dirty_real,
+        exact_c,
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
+        strict_paths=True,
+        require_clean_exit=True,
+    ):
+        failures.append("a real-tree diagnostic was accepted")
+    missing = KERNEL_EXPECTED_DIAGNOSTICS_C[:-1]
+    if not kernel_audit_failures(
+        clean_real,
+        CommandResult(1, _diagnostic_output(missing), ""),
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
+        strict_paths=True,
+        require_clean_exit=True,
     ):
         failures.append("a missing reviewed diagnostic was accepted")
-    extra = (*KERNEL_EXPECTED_DIAGNOSTICS, (99, "alpha"))
+    extra = (*KERNEL_EXPECTED_DIAGNOSTICS_C, (99, "alpha"))
     if not kernel_audit_failures(
-        clean_real, CommandResult(1, _diagnostic_output(extra), "")
+        clean_real,
+        CommandResult(1, _diagnostic_output(extra), ""),
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
+        strict_paths=True,
+        require_clean_exit=True,
     ):
         failures.append("an unreviewed kernel diagnostic was accepted")
-    if not kernel_audit_failures(clean_real, CommandResult(0, "", "")):
+    if not kernel_audit_failures(
+        clean_real,
+        CommandResult(0, "", ""),
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
+        strict_paths=True,
+        require_clean_exit=True,
+    ):
         failures.append("a clean unsuppressed kernel was accepted")
+    outside = CommandResult(
+        1,
+        "bindings/c/src/mpmc_shm.c:1:1: error: outside [alpha,-warnings-as-errors]",
+        "",
+    )
+    if not kernel_audit_failures(
+        outside,
+        CommandResult(1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_C), ""),
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
+        strict_paths=True,
+        require_clean_exit=False,
+    ):
+        failures.append("a non-kernel diagnostic in the strict C11 audit was accepted")
 
 
 def _selftest_failures() -> list[str]:

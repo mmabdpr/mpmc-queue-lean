@@ -2,7 +2,8 @@
   "name": "mpmc-quality-tools",
   "private": true,
   "devDependencies": {
-    "markdownlint-cli2": "0.24.2"
+    "markdownlint-cli2": "0.24.2",
+    "prettier": "3.10.2"
   },
   "overrides": {
     "katex": "0.18.2"

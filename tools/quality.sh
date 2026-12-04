@@ -26,6 +26,7 @@ required=(
   mypy
   npm
   pip-audit
+  prettier
   reuse
   ruff
   shellcheck
@@ -244,6 +245,7 @@ printf '== starlark\n'
 buildifier -mode=check -lint=warn "${bazel_files[@]}"
 
 printf '== markdown and text\n'
+prettier --check "${markdown_files[@]}"
 markdownlint-cli2 --no-globs "${markdown_files[@]}"
 # Online external-link checking stays out of the required gate: remote link
 # state is unbounded and transient, so a network timeout would fail unrelated
@@ -251,8 +253,11 @@ markdownlint-cli2 --no-globs "${markdown_files[@]}"
 # anchors, against the repository's own files.
 lychee --offline --no-progress --include-fragments=anchor-only "${markdown_files[@]}"
 typos "${tracked_files[@]}"
-# Language formatters own indentation; keep the hygiene checks.
-editorconfig-checker -disable-indent-size -no-color "${tracked_files[@]}"
+# Indentation is formatter-owned for languages with a pinned formatter (and for
+# the generated lake manifest and verbatim license texts); .editorconfig scopes
+# `indent_size = unset` to those files and still checks charset, line endings,
+# final newlines, and trailing whitespace everywhere.
+editorconfig-checker -no-color "${tracked_files[@]}"
 
 printf '== licensing\n'
 reuse lint

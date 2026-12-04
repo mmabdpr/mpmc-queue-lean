@@ -46,6 +46,10 @@ SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 EXPECTED_CATEGORIES = ("c-cpp", "csharp", "python", "actions", "rust")
 EXPECTED_ANALYSIS_KEY = ".github/workflows/codeql.yml:analyze"
 EXPECTED_WORKFLOW = ".github/workflows/codeql.yml"
+# The analyze step passes ``category: /language:<lang>``.  The action keeps
+# that literal value in the SARIF run and GitHub records it as the analysis
+# category; it does not prefix the workflow/analyze key.
+EXPECTED_CATEGORY_PREFIX = "/language:"
 PROVENANCE_SCHEMA = 1
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY_GLOBS = (
@@ -279,6 +283,15 @@ def _optional_string(mapping: dict[str, Any], key: str, label: str) -> str:
     return value
 
 
+def _explicit_string(mapping: dict[str, Any], key: str, label: str) -> str:
+    """Return a required string field that may be empty but not absent or null."""
+    value = mapping.get(key)
+    if not isinstance(value, str):
+        msg = f"{label}.{key} is missing, null, or not a string"
+        raise AlertQueryError(msg)
+    return value
+
+
 def _integer(mapping: dict[str, Any], key: str, label: str) -> int:
     """Return a required non-negative integer field."""
     value = mapping.get(key)
@@ -385,7 +398,7 @@ def parse_analysis(raw: object) -> Analysis:
         created_at=_string(analysis, "created_at", "analysis"),
         tool=_string(tool, "name", "analysis.tool"),
         tool_version=_optional_string(tool, "version", "analysis.tool"),
-        error=_optional_string(analysis, "error", "analysis"),
+        error=_explicit_string(analysis, "error", "analysis"),
     )
 
 
@@ -532,7 +545,7 @@ def open_alerts(alerts: list[Alert], *, tool: str) -> list[Alert]:
 
 def expected_category(language: str) -> str:
     """Return the independently expected category for one analyze job."""
-    return f"{EXPECTED_ANALYSIS_KEY}/language:{language}"
+    return f"{EXPECTED_CATEGORY_PREFIX}{language}"
 
 
 def sarif_status_failures(status: SarifStatus, sarif_id: str) -> list[str]:
@@ -609,8 +622,8 @@ def analysis_evidence_failures(  # noqa: C901 - explicit evidence fields
         failures.append(
             "analysis reports no rules, expected a non-empty rule inventory"
         )
-    if analysis.error.strip():
-        failures.append(f"analysis failed: {analysis.error}")
+    if analysis.error:
+        failures.append(f"analysis failed: {analysis.error!r}")
     return failures
 
 
@@ -1236,6 +1249,20 @@ def _sarif_id(language: str) -> str:
     return f"sarif-{language}"
 
 
+# Literal analysis categories produced by the pinned analyze action's uploaded
+# SARIF fixture for the workflow's explicit ``category: /language:<lang>``.
+# These are copied from the SARIF run's automation identity, not derived from
+# EXPECTED_ANALYSIS_KEY; the self-test below requires the checker's independent
+# expectation to agree with them for every language.
+_SELFTEST_ACTION_SARIF_CATEGORIES = {
+    "c-cpp": "/language:c-cpp",
+    "csharp": "/language:csharp",
+    "python": "/language:python",
+    "actions": "/language:actions",
+    "rust": "/language:rust",
+}
+
+
 @dataclass(frozen=True)
 class AnalysisFixture:
     """Optional field overrides for one synthetic analysis record."""
@@ -1278,7 +1305,9 @@ def _analysis_fixture(
         "category": (
             values.category
             if values.category is not None
-            else f"{EXPECTED_ANALYSIS_KEY}/language:{language}"
+            else _SELFTEST_ACTION_SARIF_CATEGORIES.get(
+                language, f"{EXPECTED_CATEGORY_PREFIX}{language}"
+            )
         ),
         "ref": values.ref,
         "commit_sha": values.sha,
@@ -1305,7 +1334,9 @@ def _provenance_fixture(
         "category": (
             values.category
             if values.category is not None
-            else f"{EXPECTED_ANALYSIS_KEY}/language:{language}"
+            else _SELFTEST_ACTION_SARIF_CATEGORIES.get(
+                language, f"{EXPECTED_CATEGORY_PREFIX}{language}"
+            )
         ),
         "sarif_id": (values.sarif if values.sarif is not None else _sarif_id(language)),
         "run_id": values.run_id,
@@ -1362,6 +1393,12 @@ _SELFTEST_MALFORMED_ANALYSES = {
     ),
     "analysis with a non-string error": json.dumps(
         [{**_analysis_fixture("rust"), "error": 7}]
+    ),
+    "analysis without an error field": _missing_field(
+        _analysis_fixture("rust"), "error"
+    ),
+    "analysis with a null error": json.dumps(
+        [{**_analysis_fixture("rust"), "error": None}]
     ),
 }
 _SELFTEST_MALFORMED_PROVENANCE = {
@@ -1460,6 +1497,13 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
     clean = _provenance_documents()
     if provenance_failures(clean, _SELFTEST_IDENTITY):
         failures.append("a clean provenance set was rejected")
+    failures.extend(
+        f"expected category for {language} is "
+        f"{expected_category(language)!r}, but the action's SARIF records "
+        f"{_SELFTEST_ACTION_SARIF_CATEGORIES[language]!r}"
+        for language in EXPECTED_CATEGORIES
+        if expected_category(language) != _SELFTEST_ACTION_SARIF_CATEGORIES[language]
+    )
     for language in EXPECTED_CATEGORIES:
         parsed = parse_analysis(_analysis_fixture(language))
         if analysis_evidence_failures(
@@ -1651,6 +1695,10 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         ),
         "analysis error": (
             _analysis_fixture("rust", AnalysisFixture(error="analysis failed")),
+            "analysis failed",
+        ),
+        "whitespace analysis error": (
+            _analysis_fixture("rust", AnalysisFixture(error=" ")),
             "analysis failed",
         ),
         "wrong SARIF identity": (

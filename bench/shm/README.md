@@ -11,13 +11,13 @@ The runner is `tools/bench_shm.sh`; the preregistered protocol is
 
 ## What is measured
 
-| Endpoint | What it does |
-| --- | --- |
-| Throughput | `P` producers and `C` consumers on one channel. Every message carries `(sequence, producer)`; every body byte is checked. A lost, duplicated, or corrupted message fails the run. |
-| Latency | Closed-loop ping-pong over two unidirectional channels. Serial endpoint uses batch 1; batched endpoint exposes pipelined half-RTT. |
-| Control plane | Payload length 0; only the free/data queue operations run. |
-| Descriptor ablation | Writes only the 16-byte header; never credited with delivered bytes. |
-| Kernel ablation | Same queue kernel in one process with threads; the floor, not a competitor. |
+| Endpoint            | What it does                                                                                                                                                                      |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Throughput          | `P` producers and `C` consumers on one channel. Every message carries `(sequence, producer)`; every body byte is checked. A lost, duplicated, or corrupted message fails the run. |
+| Latency             | Closed-loop ping-pong over two unidirectional channels. Serial endpoint uses batch 1; batched endpoint exposes pipelined half-RTT.                                                |
+| Control plane       | Payload length 0; only the free/data queue operations run.                                                                                                                        |
+| Descriptor ablation | Writes only the 16-byte header; never credited with delivered bytes.                                                                                                              |
+| Kernel ablation     | Same queue kernel in one process with threads; the floor, not a competitor.                                                                                                       |
 
 `clock_gettime(CLOCK_MONOTONIC)` is used throughout. On the macOS pilot
 machine it reports 1000 ns steps, so per-operation differences are quantized;

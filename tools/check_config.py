@@ -8,9 +8,9 @@ non-finite constants, JSONC blanks comments and trailing commas before the same
 strict parse, and TOML uses the standard library's strict parser.  Targeted
 checks then cover the authored configuration this repository relies on:
 Markdownlint `default`/MD060, the exact .NET SDK pin in every `global.json`, the
-Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and
-the root element of every tracked MSBuild project.  No general JSON, TOML, or
-XML schema is enforced.
+Markdownlint and Prettier pins shared by `tools/quality/package.json` and its
+lockfile, and the root element of every tracked MSBuild project.  No general
+JSON, TOML, or XML schema is enforced.
 """
 
 from __future__ import annotations
@@ -45,6 +45,8 @@ QUALITY_PACKAGE = "tools/quality/package.json"
 QUALITY_LOCKFILE = "package-lock.json"
 QUALITY_PACKAGE_NAME = "mpmc-quality-tools"
 MARKDOWNLINT_PACKAGE = "markdownlint-cli2"
+PRETTIER_PACKAGE = "prettier"
+NPM_FORMATTER_PACKAGES = (MARKDOWNLINT_PACKAGE, PRETTIER_PACKAGE)
 XML_ROOT_ELEMENTS = {
     ".csproj": "Project",
     ".props": "Project",
@@ -280,12 +282,12 @@ def validate_global_json(data: object, label: str) -> None:
         raise ConfigError(msg)
 
 
-def _markdownlint_pin(dependencies: object, label: str) -> str:
-    """Return the Markdownlint pin from one devDependencies object."""
+def _npm_pin(dependencies: object, package: str, label: str) -> str:
+    """Return one formatter pin from a devDependencies object."""
     deps = _object(dependencies, label)
-    pin = deps.get(MARKDOWNLINT_PACKAGE)
+    pin = deps.get(package)
     if not isinstance(pin, str) or not pin:
-        msg = f"{label} must pin {MARKDOWNLINT_PACKAGE}"
+        msg = f"{label} must pin {package}"
         raise ConfigError(msg)
     return pin
 
@@ -305,32 +307,36 @@ def validate_quality_package(data: object, lock: object) -> None:
     if root.get("private") is not True:
         msg = f"{QUALITY_PACKAGE} must stay private"
         raise ConfigError(msg)
-    pin = _markdownlint_pin(
-        root.get("devDependencies"), f"{QUALITY_PACKAGE} devDependencies"
-    )
     packages = _lock_packages(lock)
     lock_root = _object(packages.get(""), f"{QUALITY_LOCKFILE} root package")
-    lock_pin = _markdownlint_pin(
-        lock_root.get("devDependencies"),
-        f"{QUALITY_LOCKFILE} root devDependencies",
-    )
-    if lock_pin != pin:
-        msg = (
-            f"{QUALITY_LOCKFILE} pins {MARKDOWNLINT_PACKAGE} {lock_pin}, "
-            f"but {QUALITY_PACKAGE} pins {pin}"
+    for package in NPM_FORMATTER_PACKAGES:
+        pin = _npm_pin(
+            root.get("devDependencies"),
+            package,
+            f"{QUALITY_PACKAGE} devDependencies",
         )
-        raise ConfigError(msg)
-    installed = _object(
-        packages.get(f"node_modules/{MARKDOWNLINT_PACKAGE}"),
-        f"{QUALITY_LOCKFILE} {MARKDOWNLINT_PACKAGE} entry",
-    )
-    installed_version = installed.get("version")
-    if installed_version != pin:
-        msg = (
-            f"{QUALITY_LOCKFILE} installs {MARKDOWNLINT_PACKAGE} "
-            f"{installed_version!r}, but the pin is {pin}"
+        lock_pin = _npm_pin(
+            lock_root.get("devDependencies"),
+            package,
+            f"{QUALITY_LOCKFILE} root devDependencies",
         )
-        raise ConfigError(msg)
+        if lock_pin != pin:
+            msg = (
+                f"{QUALITY_LOCKFILE} pins {package} {lock_pin}, "
+                f"but {QUALITY_PACKAGE} pins {pin}"
+            )
+            raise ConfigError(msg)
+        installed = _object(
+            packages.get(f"node_modules/{package}"),
+            f"{QUALITY_LOCKFILE} {package} entry",
+        )
+        installed_version = installed.get("version")
+        if installed_version != pin:
+            msg = (
+                f"{QUALITY_LOCKFILE} installs {package} "
+                f"{installed_version!r}, but the pin is {pin}"
+            )
+            raise ConfigError(msg)
 
 
 def validate_xml_root(root: ET.Element, label: str, suffix: str) -> None:
@@ -423,33 +429,53 @@ _GLOBAL_INVALID = {
     "missing sdk": '{"sdk": false}',
 }
 
+_FORMATTER_PINS = {MARKDOWNLINT_PACKAGE: "0.24.2", PRETTIER_PACKAGE: "3.10.2"}
 _QUALITY_PACKAGE_VALID = {
     "name": QUALITY_PACKAGE_NAME,
     "private": True,
-    "devDependencies": {MARKDOWNLINT_PACKAGE: "0.24.2"},
+    "devDependencies": dict(_FORMATTER_PINS),
 }
 _QUALITY_LOCK_VALID = {
     "packages": {
-        "": {"devDependencies": {MARKDOWNLINT_PACKAGE: "0.24.2"}},
-        f"node_modules/{MARKDOWNLINT_PACKAGE}": {"version": "0.24.2"},
+        "": {"devDependencies": dict(_FORMATTER_PINS)},
+        **{
+            f"node_modules/{package}": {"version": pin}
+            for package, pin in _FORMATTER_PINS.items()
+        },
     }
 }
 
 
 def _quality_fixture(
-    *, package_pin: str = "0.24.2", lock_pin: str = "0.24.2", installed: str = "0.24.2"
+    *,
+    package: str = MARKDOWNLINT_PACKAGE,
+    package_pin: str | None = None,
+    lock_pin: str | None = None,
+    installed: str | None = None,
 ) -> tuple[object, object]:
     """Return one package/lockfile fixture pair for the self-test."""
+    package_pins = dict(_FORMATTER_PINS)
+    lock_pins = dict(_FORMATTER_PINS)
+    installed_pins = dict(_FORMATTER_PINS)
+    if package_pin is not None:
+        package_pins[package] = package_pin
+    if lock_pin is not None:
+        lock_pins[package] = lock_pin
+    if installed is not None:
+        installed_pins[package] = installed
     return (
         {
             "name": QUALITY_PACKAGE_NAME,
             "private": True,
-            "devDependencies": {MARKDOWNLINT_PACKAGE: package_pin},
+            "devDependencies": package_pins,
         },
         {
             "packages": {
-                "": {"devDependencies": {MARKDOWNLINT_PACKAGE: lock_pin}},
-                f"node_modules/{MARKDOWNLINT_PACKAGE}": {"version": installed},
+                "": {"devDependencies": lock_pins},
+                **{
+                    f"node_modules/{name}": {"version": pin}
+                    for name, pin in installed_pins.items()
+                },
             },
         },
     )
@@ -482,6 +508,15 @@ def _selftest_quality_package() -> list[str]:
         "lockfile pin mismatch": _quality_fixture(lock_pin="0.24.1"),
         "installed version mismatch": _quality_fixture(installed="0.24.1"),
         "moving package pin": _quality_fixture(package_pin="latest"),
+        "Prettier lockfile pin mismatch": _quality_fixture(
+            package=PRETTIER_PACKAGE, lock_pin="3.10.1"
+        ),
+        "Prettier installed version mismatch": _quality_fixture(
+            package=PRETTIER_PACKAGE, installed="3.10.1"
+        ),
+        "Prettier moving package pin": _quality_fixture(
+            package=PRETTIER_PACKAGE, package_pin="^3.10.2"
+        ),
     }
     for label, (package, lock) in invalid_packages.items():
         try:
@@ -583,7 +618,7 @@ def selftest() -> int:
         return 1
     print(
         "config selftest: ok (JSONC comments, trailing commas, strict rejection, "
-        "Markdownlint MD060, global.json SDK pin, package lock pin, XML root)"
+        "Markdownlint MD060, global.json SDK pin, formatter pins, XML root)"
     )
     return 0
 

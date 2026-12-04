@@ -5,14 +5,14 @@ SPDX-License-Identifier: CPAL-1.0
 
 # C# bindings design
 
-| Item | Design |
-| --- | --- |
-| Scope | .NET 11 / C# 15 projection of the C ABI: the in-process bounded MPMC queue and the same-machine shared-memory channel. User guide: [`csharp.md`](../bindings/csharp.md). |
-| Safety model | Safe public C#: no `unsafe`, pointer, or `nint` member. Shared memory requires same-UID, protocol-conforming peers, declared with `ShmPeers.SameUid`. |
-| Zero-copy mechanism | `scoped` `Span<byte>` / `ReadOnlySpan<byte>` callback parameters over the real mapped slot; `TState` is an ordinary generic. |
-| Lifetime mechanism | Per-operation `SafeHandle.DangerousAddRef`/`DangerousRelease` lease, a one-way logical-disposed flag, `GC.KeepAlive`, no session finalizers. |
-| Platforms | macOS arm64, Linux x86-64, Linux arm64 (LSE). Other RIDs fail at first native use with a clear diagnostic. |
-| Verification | Managed, native, and process tests plus audits. No Lean theorem is claimed for C#; the session state machine is tested and audited, not formally verified. |
+| Item                | Design                                                                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Scope               | .NET 11 / C# 15 projection of the C ABI: the in-process bounded MPMC queue and the same-machine shared-memory channel. User guide: [`csharp.md`](../bindings/csharp.md). |
+| Safety model        | Safe public C#: no `unsafe`, pointer, or `nint` member. Shared memory requires same-UID, protocol-conforming peers, declared with `ShmPeers.SameUid`.                    |
+| Zero-copy mechanism | `scoped` `Span<byte>` / `ReadOnlySpan<byte>` callback parameters over the real mapped slot; `TState` is an ordinary generic.                                             |
+| Lifetime mechanism  | Per-operation `SafeHandle.DangerousAddRef`/`DangerousRelease` lease, a one-way logical-disposed flag, `GC.KeepAlive`, no session finalizers.                             |
+| Platforms           | macOS arm64, Linux x86-64, Linux arm64 (LSE). Other RIDs fail at first native use with a clear diagnostic.                                                               |
+| Verification        | Managed, native, and process tests plus audits. No Lean theorem is claimed for C#; the session state machine is tested and audited, not formally verified.               |
 
 The binding is a projection of the C ABI, not a second implementation. The C kernel, the
 shared-memory protocol, its proofs, and its trusted computing base remain the ones described in
@@ -48,14 +48,14 @@ shared-memory protocol, its proofs, and its trusted computing base remain the on
 
 ## Compatibility
 
-| Item | Value |
-| --- | --- |
-| Target framework | `net11.0` |
-| Language version | `15.0`, explicit, so `union`/`closed` stay available for future result types without silently changing the language mode |
-| SDK | .NET 11.0.100, `rollForward: disable` |
-| Package / namespace | `Mpmc.Lean`; version aligned with the native release version |
-| Native library | `mpmc` (`libmpmc.dylib` or `libmpmc.so`) |
-| Unsupported RIDs | Windows and others fail at first native use; the managed assembly can still be loaded |
+| Item                | Value                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Target framework    | `net11.0`                                                                                                                |
+| Language version    | `15.0`, explicit, so `union`/`closed` stay available for future result types without silently changing the language mode |
+| SDK                 | .NET 11.0.100, `rollForward: disable`                                                                                    |
+| Package / namespace | `Mpmc.Lean`; version aligned with the native release version                                                             |
+| Native library      | `mpmc` (`libmpmc.dylib` or `libmpmc.so`)                                                                                 |
+| Unsupported RIDs    | Windows and others fail at first native use; the managed assembly can still be loaded                                    |
 
 The native and managed artifacts are released together. A caller-supplied native library through
 `MPMC_LIBRARY_PATH` is supported for development and testing, but is not a promise that arbitrary
@@ -66,15 +66,15 @@ other ABI versions are compatible.
 Every public type is in `Mpmc.Lean`; no public member uses `unsafe`, `nint`, or a pointer.
 Signatures are in the [binding page](../bindings/csharp.md).
 
-| Type | Role |
-| --- | --- |
-| `MpmcQueue` | In-process queue of `ulong`: `TryPush`, `TryPop`. |
-| `ShmChannel` | `Connect`/`TryConnect`, `Remove`/`RemoveIfGeneration`, `Recover`, `AtomicBackend`; copy `TrySend`; zero-copy `TrySendWith`/`TryReceive`; copy-out `TryReceive`. |
-| `ReservationSession`, `ReceiveSession` | Advanced retained reservation / received message; payload access only through scoped callbacks. |
-| `ShmOptions`, `ShmPeers`, `ShmStatus`, `ShmSendStatus`, `ShmReceiveStatus` | Geometry, trust declaration, native status, and the hot-path subsets. |
-| `ShmSendResult`, `ShmReceiveResult`, `ShmCleanupOutcome`, `ShmWriteDecision`, `ShmDisposition` | Disposition, status, cleanup reporting, and publish/cancel/requeue decisions. |
-| `ShmSpanWriter<TState>`, `ShmMessageReader<TState>`, `ShmBufferWriter<TState>`, `ShmDispositionReader<TState>` | Scoped callbacks. |
-| `ShmException`, `ShmNative`, `ShmGeneration` | Diagnostics, ABI getters, channel generation. |
+| Type                                                                                                           | Role                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MpmcQueue`                                                                                                    | In-process queue of `ulong`: `TryPush`, `TryPop`.                                                                                                               |
+| `ShmChannel`                                                                                                   | `Connect`/`TryConnect`, `Remove`/`RemoveIfGeneration`, `Recover`, `AtomicBackend`; copy `TrySend`; zero-copy `TrySendWith`/`TryReceive`; copy-out `TryReceive`. |
+| `ReservationSession`, `ReceiveSession`                                                                         | Advanced retained reservation / received message; payload access only through scoped callbacks.                                                                 |
+| `ShmOptions`, `ShmPeers`, `ShmStatus`, `ShmSendStatus`, `ShmReceiveStatus`                                     | Geometry, trust declaration, native status, and the hot-path subsets.                                                                                           |
+| `ShmSendResult`, `ShmReceiveResult`, `ShmCleanupOutcome`, `ShmWriteDecision`, `ShmDisposition`                 | Disposition, status, cleanup reporting, and publish/cancel/requeue decisions.                                                                                   |
+| `ShmSpanWriter<TState>`, `ShmMessageReader<TState>`, `ShmBufferWriter<TState>`, `ShmDispositionReader<TState>` | Scoped callbacks.                                                                                                                                               |
+| `ShmException`, `ShmNative`, `ShmGeneration`                                                                   | Diagnostics, ABI getters, channel generation.                                                                                                                   |
 
 ### Queue contract
 
@@ -159,14 +159,14 @@ Signatures are in the [binding page](../bindings/csharp.md).
 - Callbacks must not block forever. A blocked callback holds a slot and keeps the mapping open,
   exactly as a blocked C consumer would.
 
-| Path | Cleanup outcome |
-| --- | --- |
-| `TrySend` copy | `NotAttempted` for pre-reserve failures (`NoBuffer`, `Removed`, `TooLarge`, `Forked`) and success; `Unknown` for `Exhausted`/`Corrupt` after a reserve |
-| `TrySendWith` writer cancel / oversized decision | `Succeeded`/`Failed` for the explicit cancel call |
-| `TrySendWith` publish success | `NotAttempted` |
-| `TrySendWith` publish | `Unknown` if `publish` may have attempted an internal recycle; `Succeeded`/`Failed` only for a separately observed cancel |
-| `TryReceive` callback/copy | `Succeeded`/`Failed` for the explicit release; `NotAttempted` if no message was delivered |
-| Session `Publish`/`Cancel`/`Release` | as the corresponding explicit native disposition; `Unknown` if the C path may recycle internally |
+| Path                                             | Cleanup outcome                                                                                                                                        |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TrySend` copy                                   | `NotAttempted` for pre-reserve failures (`NoBuffer`, `Removed`, `TooLarge`, `Forked`) and success; `Unknown` for `Exhausted`/`Corrupt` after a reserve |
+| `TrySendWith` writer cancel / oversized decision | `Succeeded`/`Failed` for the explicit cancel call                                                                                                      |
+| `TrySendWith` publish success                    | `NotAttempted`                                                                                                                                         |
+| `TrySendWith` publish                            | `Unknown` if `publish` may have attempted an internal recycle; `Succeeded`/`Failed` only for a separately observed cancel                              |
+| `TryReceive` callback/copy                       | `Succeeded`/`Failed` for the explicit release; `NotAttempted` if no message was delivered                                                              |
+| Session `Publish`/`Cancel`/`Release`             | as the corresponding explicit native disposition; `Unknown` if the C path may recycle internally                                                       |
 
 ### Diagnostics and ABI
 
@@ -300,36 +300,36 @@ is two callbacks and does not allocate a session.
 
 ### State table
 
-| Current | Operation | Next | Native call |
-| --- | --- | --- | --- |
-| Idle | TryReserve/TryReceive starts | Reserving/Receiving | lease acquire |
-| Reserving/Receiving | lease acquire throws | Disposed | none; `ObjectDisposedException` |
-| Reserving/Receiving | succeeds, no request | Held | reserve/receive |
-| Reserving/Receiving | succeeds, request set | Disposed | reserve/receive then cancel/release |
-| Reserving/Receiving | fails, no request | Idle | lease released; no token |
-| Reserving/Receiving | fails, request set | Disposed | lease released; no token |
-| Held | WithBuffer/WithPayload | InCallback | none |
-| InCallback | request observed before callback | Disposed | attempt cancel/release; may abandon; throw `ObjectDisposedException` |
-| InCallback | lease acquire throws | Disposed | throw; token leaks |
-| Held | Publish/Cancel/Release starts | Publishing/Cancelling/Releasing | none |
-| Publishing/Cancelling/Releasing | request observed before native | Disposed | attempt cancel/release; may abandon; throw `ObjectDisposedException` |
-| Publishing/Cancelling/Releasing | lease acquire throws | Disposed | throw; token leaks |
-| InCallback | returns, no request | Held | none |
-| InCallback | returns, request set | Disposing then Disposed | cancel/release |
-| InCallback | throws, no request | Idle | cancel/release; lease exits in caller |
-| InCallback | throws, request set | Disposing then Disposed | cancel/release |
-| InCallback | Dispose | unchanged + request | none; cleanup after callback |
-| Held | Publish/Cancel/Release returns Invalid/Forked | Disposed | throw; lease released; slot leaks |
-| Held | Publish/Cancel/Release consumes token | Idle or Disposed | native call; request rechecked |
-| Held | Dispose | Disposing | attempt cancel/release; may abandon |
-| Publishing/Cancelling/Releasing | completes, no request | Idle | native call; lease released |
-| Publishing/Cancelling/Releasing | completes, request set | Disposed | native call; lease released |
-| Disposing | cleanup completes | Disposed | attempt cancel/release; abandon on lease failure |
-| Idle | Dispose | Disposed | none; no finalizer |
-| any busy state | Dispose | unchanged + request | none; deferred |
-| any busy state except Dispose | conflicting operation | unchanged | throw before native |
-| Disposed | acquire/operation | unchanged | throw `ObjectDisposedException` |
-| Disposed | Dispose | unchanged | no-op |
+| Current                         | Operation                                     | Next                            | Native call                                                          |
+| ------------------------------- | --------------------------------------------- | ------------------------------- | -------------------------------------------------------------------- |
+| Idle                            | TryReserve/TryReceive starts                  | Reserving/Receiving             | lease acquire                                                        |
+| Reserving/Receiving             | lease acquire throws                          | Disposed                        | none; `ObjectDisposedException`                                      |
+| Reserving/Receiving             | succeeds, no request                          | Held                            | reserve/receive                                                      |
+| Reserving/Receiving             | succeeds, request set                         | Disposed                        | reserve/receive then cancel/release                                  |
+| Reserving/Receiving             | fails, no request                             | Idle                            | lease released; no token                                             |
+| Reserving/Receiving             | fails, request set                            | Disposed                        | lease released; no token                                             |
+| Held                            | WithBuffer/WithPayload                        | InCallback                      | none                                                                 |
+| InCallback                      | request observed before callback              | Disposed                        | attempt cancel/release; may abandon; throw `ObjectDisposedException` |
+| InCallback                      | lease acquire throws                          | Disposed                        | throw; token leaks                                                   |
+| Held                            | Publish/Cancel/Release starts                 | Publishing/Cancelling/Releasing | none                                                                 |
+| Publishing/Cancelling/Releasing | request observed before native                | Disposed                        | attempt cancel/release; may abandon; throw `ObjectDisposedException` |
+| Publishing/Cancelling/Releasing | lease acquire throws                          | Disposed                        | throw; token leaks                                                   |
+| InCallback                      | returns, no request                           | Held                            | none                                                                 |
+| InCallback                      | returns, request set                          | Disposing then Disposed         | cancel/release                                                       |
+| InCallback                      | throws, no request                            | Idle                            | cancel/release; lease exits in caller                                |
+| InCallback                      | throws, request set                           | Disposing then Disposed         | cancel/release                                                       |
+| InCallback                      | Dispose                                       | unchanged + request             | none; cleanup after callback                                         |
+| Held                            | Publish/Cancel/Release returns Invalid/Forked | Disposed                        | throw; lease released; slot leaks                                    |
+| Held                            | Publish/Cancel/Release consumes token         | Idle or Disposed                | native call; request rechecked                                       |
+| Held                            | Dispose                                       | Disposing                       | attempt cancel/release; may abandon                                  |
+| Publishing/Cancelling/Releasing | completes, no request                         | Idle                            | native call; lease released                                          |
+| Publishing/Cancelling/Releasing | completes, request set                        | Disposed                        | native call; lease released                                          |
+| Disposing                       | cleanup completes                             | Disposed                        | attempt cancel/release; abandon on lease failure                     |
+| Idle                            | Dispose                                       | Disposed                        | none; no finalizer                                                   |
+| any busy state                  | Dispose                                       | unchanged + request             | none; deferred                                                       |
+| any busy state except Dispose   | conflicting operation                         | unchanged                       | throw before native                                                  |
+| Disposed                        | acquire/operation                             | unchanged                       | throw `ObjectDisposedException`                                      |
+| Disposed                        | Dispose                                       | unchanged                       | no-op                                                                |
 
 ## Trust and process lifetime
 
@@ -494,20 +494,20 @@ managed test target uses the test-only `//bindings/c:mpmc_testing`. The package 
 The Bazel `csharp_nunit_test` target (NUnitLite) runs with `TreatWarningsAsErrors` and CS8509 as an
 error. The MSBuild project keeps NUnit/`Microsoft.NET.Test.Sdk` references only for IDE use.
 
-| Area | Coverage |
-| --- | --- |
-| Queue | Capacity validation (0, 1, 3, `2^24`, `2^24 + 1`); FIFO, edge `ulong` values, full/empty; multi-threaded exactly-once and per-producer order; dispose races and post-dispose `ObjectDisposedException`. |
-| Channel | Connect/attach, copy and zero-copy send, copy-out and zero-copy receive, empty messages, `TooLarge`; `TrustNotDeclared`, `Removed` (nonterminal), `Remove`/`Recover` `NotFound`, `Recover` success/`Busy`/`Mismatch` via `MPMC_SHM_TESTING` crash points, `Corrupt` via `mpmc_shm_test_corrupt_prefix`. |
-| Names and geometry | 200-byte name boundary, Unicode, slash, NUL, `.`, `..`, lone surrogate; invalid geometry and slot size; native mapping-size rejection; every status numeric value and text, including unknown values. |
-| Holders and cleanup | Generation changes after all holders exit and the channel is recreated; live-holder removal marks retirement and the last close cleans up; close releases only this holder; a reservation admitted before removal publishing after a receive observes `Removed`; delivered-with-failed-cleanup and cancelled-with-failed-cleanup are distinguishable and the message is not processed twice. |
-| Callback lifetime | Callback blocked on a barrier while another thread disposes the channel (payload stays valid, then cleanup completes); dispose from inside a callback; forced GC while a callback is blocked must not finalize the channel handle; a mid-callback exception releases/cancels and rethrows, preserving the callback exception over a cleanup exception. |
-| Session misuse | Double dispose; misuse from `Idle`, `InCallback`, and `Disposed`; duplicate publish/cancel/release; `Publish`/`Cancel`/`Release` during `InCallback` throw before native state changes. |
-| Session disposal races | `Dispose` during `InCallback` is deferred and completes after the callback, including at the exact completion race. `Dispose` during `Reserving`, `Receiving`, `Publishing`, `Cancelling`, and `Releasing`, with successful and failed native outcomes, still ends in `Disposed` when it races the final packed-word CAS. |
+| Area                      | Coverage                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Queue                     | Capacity validation (0, 1, 3, `2^24`, `2^24 + 1`); FIFO, edge `ulong` values, full/empty; multi-threaded exactly-once and per-producer order; dispose races and post-dispose `ObjectDisposedException`.                                                                                                                                                                                                                                                                                                             |
+| Channel                   | Connect/attach, copy and zero-copy send, copy-out and zero-copy receive, empty messages, `TooLarge`; `TrustNotDeclared`, `Removed` (nonterminal), `Remove`/`Recover` `NotFound`, `Recover` success/`Busy`/`Mismatch` via `MPMC_SHM_TESTING` crash points, `Corrupt` via `mpmc_shm_test_corrupt_prefix`.                                                                                                                                                                                                             |
+| Names and geometry        | 200-byte name boundary, Unicode, slash, NUL, `.`, `..`, lone surrogate; invalid geometry and slot size; native mapping-size rejection; every status numeric value and text, including unknown values.                                                                                                                                                                                                                                                                                                               |
+| Holders and cleanup       | Generation changes after all holders exit and the channel is recreated; live-holder removal marks retirement and the last close cleans up; close releases only this holder; a reservation admitted before removal publishing after a receive observes `Removed`; delivered-with-failed-cleanup and cancelled-with-failed-cleanup are distinguishable and the message is not processed twice.                                                                                                                        |
+| Callback lifetime         | Callback blocked on a barrier while another thread disposes the channel (payload stays valid, then cleanup completes); dispose from inside a callback; forced GC while a callback is blocked must not finalize the channel handle; a mid-callback exception releases/cancels and rethrows, preserving the callback exception over a cleanup exception.                                                                                                                                                              |
+| Session misuse            | Double dispose; misuse from `Idle`, `InCallback`, and `Disposed`; duplicate publish/cancel/release; `Publish`/`Cancel`/`Release` during `InCallback` throw before native state changes.                                                                                                                                                                                                                                                                                                                             |
+| Session disposal races    | `Dispose` during `InCallback` is deferred and completes after the callback, including at the exact completion race. `Dispose` during `Reserving`, `Receiving`, `Publishing`, `Cancelling`, and `Releasing`, with successful and failed native outcomes, still ends in `Disposed` when it races the final packed-word CAS.                                                                                                                                                                                           |
 | Dispose versus operations | `Dispose` racing `TryReserve`/`TryReceive`, `WithBuffer`/`WithPayload`, and `Publish` from `Idle` and `Held`. Operations that start after cleanup completes throw `ObjectDisposedException`, while operations that linearize before the request may succeed; the test asserts exactly-once acquisition/disposition and no double-consumed slot rather than a blanket “no success after request”. Lease acquisition failure while the channel is closing leaves the session terminal (`Disposed`), never stuck busy. |
-| Abandonment and GC | Session disposal with an outstanding token; an abandoned session has no finalizer and may leak its token; forced GC with the parent handle retained and with it collected, and with no external session reference during acquisition, callback, and disposition; a held token after parent disposal fails closed, as does new acquisition. |
-| Zero-copy and allocation | Callback buffer addresses match the native reservation/message addresses via the test-only `mpmc_shm_test_mapping_base`/`mapping_bytes` and `mpmc_shm_test_compute_layout` hooks (not public API). `GC.GetAllocatedBytesForCurrentThread` is zero across successful `TrySend`, `TryReceive` callback, copy-out, reserve/publish, and session paths in a Release build after at least 30 warm-up iterations per path; tiered PGO/OSR is disabled or the loop reaches steady state, so the assertion is not flaky. |
-| API surface | A negative-fixture project (`Mpmc.Lean.NegativeFixture`, excluded from the solution) built with `dotnet build` proves that returning a `scoped` span parameter fails with CS8352; a reflection test pins `ScopedRefAttribute` on both callback span parameters; an API-surface test proves no public member uses `unsafe`, a pointer, or `nint`. No Roslyn/Microsoft.CodeAnalysis package from the offline cache is required. |
-| Processes | Helper `Mpmc.Lean.ProcessHarness` launched by `Process.Start` (`fork()` is never called from managed code): producer → consumer, multiple producers/consumers, tiny capacity, exactly-once `(producer, sequence)`; process death while holding a reservation/message leaks capacity while another holder survives, then a fresh generation follows after all holders exit. Shared-memory-namespace tests are serialized because the fork/exec window can temporarily leave a `.live` flock visible to another test. |
+| Abandonment and GC        | Session disposal with an outstanding token; an abandoned session has no finalizer and may leak its token; forced GC with the parent handle retained and with it collected, and with no external session reference during acquisition, callback, and disposition; a held token after parent disposal fails closed, as does new acquisition.                                                                                                                                                                          |
+| Zero-copy and allocation  | Callback buffer addresses match the native reservation/message addresses via the test-only `mpmc_shm_test_mapping_base`/`mapping_bytes` and `mpmc_shm_test_compute_layout` hooks (not public API). `GC.GetAllocatedBytesForCurrentThread` is zero across successful `TrySend`, `TryReceive` callback, copy-out, reserve/publish, and session paths in a Release build after at least 30 warm-up iterations per path; tiered PGO/OSR is disabled or the loop reaches steady state, so the assertion is not flaky.    |
+| API surface               | A negative-fixture project (`Mpmc.Lean.NegativeFixture`, excluded from the solution) built with `dotnet build` proves that returning a `scoped` span parameter fails with CS8352; a reflection test pins `ScopedRefAttribute` on both callback span parameters; an API-surface test proves no public member uses `unsafe`, a pointer, or `nint`. No Roslyn/Microsoft.CodeAnalysis package from the offline cache is required.                                                                                       |
+| Processes                 | Helper `Mpmc.Lean.ProcessHarness` launched by `Process.Start` (`fork()` is never called from managed code): producer → consumer, multiple producers/consumers, tiny capacity, exactly-once `(producer, sequence)`; process death while holding a reservation/message leaks capacity while another holder survives, then a fresh generation follows after all holders exit. Shared-memory-namespace tests are serialized because the fork/exec window can temporarily leave a `.live` flock visible to another test. |
 
 ### Test-only native build
 
@@ -540,12 +540,12 @@ and audited, not proved. [`proof.md`](proof.md) records the C# trusted-computing
 
 The managed wrapper must not turn the native hot path into an allocation path.
 
-| Operation | Cost |
-| --- | --- |
-| `TryPush`/`TryPop` | one lease plus one P/Invoke |
-| `TrySend` | one lease, one pin, one native copy |
+| Operation                  | Cost                                                                             |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| `TryPush`/`TryPop`         | one lease plus one P/Invoke                                                      |
+| `TrySend`                  | one lease, one pin, one native copy                                              |
 | `TrySendWith`/`TryReceive` | one lease, one reserve/receive, one callback, one publish/release; no allocation |
-| Session operations | lease + native + callback; no allocation after the session is created |
+| Session operations         | lease + native + callback; no allocation after the session is created            |
 
 - One `DangerousAddRef`/`DangerousRelease` pair per native access; no `SuppressGCTransition`; no
   `Span`/array allocations in the wrapper.
@@ -559,11 +559,11 @@ The managed wrapper must not turn the native hot path into an allocation path.
 
 ## Rejected alternatives
 
-| Alternative | Why rejected |
-| --- | --- |
-| Public `ref struct Message : IDisposable` with a `Span` property | C# copies ref structs freely and allows a span to escape its disposing owner, so double-release and use-after-release are reachable in safe code. A slot-generation table could make double-release harmless but cannot revoke an escaped span; the callback API is the sound surface. |
-| `Memory<byte>` / `ReadOnlyMemory<byte>` zero-copy messages | A `MemoryManager<byte>` per message is a hidden allocation, and `Memory<T>.Span` can be retained after release. Users who need asynchronous retention use the copy-out receive. |
-| C# 15 `union` for hot statuses | A union stores its cases in an `object` field, which boxes value-type cases. An exhaustive enum plus `Try` methods is allocation-free and clearer; `closed` hierarchies are likewise unnecessary for a single status-carrying exception. |
-| Striped admission gate instead of the `SafeHandle` lease | Measured 1.09x faster at one thread and 2.05x at four threads, but it was a bespoke concurrency protocol whose finalizer interaction created a safety reasoning burden. The CLR's documented `SafeHandle.DangerousAddRef`/`DangerousRelease` lease trades that performance for a smaller trusted protocol. |
-| Defaulting to trusted peers | The same-UID contract is a safety boundary, not an implementation detail; the call site must state `ShmPeers.SameUid`. |
-| Baseline Linux arm64 asset as the default | The baseline backend has experimental progress and no lock-free claim yet. The default package ships LSE and fails closed on unsupported CPUs; a source-built baseline remains available and documented. |
+| Alternative                                                      | Why rejected                                                                                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public `ref struct Message : IDisposable` with a `Span` property | C# copies ref structs freely and allows a span to escape its disposing owner, so double-release and use-after-release are reachable in safe code. A slot-generation table could make double-release harmless but cannot revoke an escaped span; the callback API is the sound surface.                     |
+| `Memory<byte>` / `ReadOnlyMemory<byte>` zero-copy messages       | A `MemoryManager<byte>` per message is a hidden allocation, and `Memory<T>.Span` can be retained after release. Users who need asynchronous retention use the copy-out receive.                                                                                                                            |
+| C# 15 `union` for hot statuses                                   | A union stores its cases in an `object` field, which boxes value-type cases. An exhaustive enum plus `Try` methods is allocation-free and clearer; `closed` hierarchies are likewise unnecessary for a single status-carrying exception.                                                                   |
+| Striped admission gate instead of the `SafeHandle` lease         | Measured 1.09x faster at one thread and 2.05x at four threads, but it was a bespoke concurrency protocol whose finalizer interaction created a safety reasoning burden. The CLR's documented `SafeHandle.DangerousAddRef`/`DangerousRelease` lease trades that performance for a smaller trusted protocol. |
+| Defaulting to trusted peers                                      | The same-UID contract is a safety boundary, not an implementation detail; the call site must state `ShmPeers.SameUid`.                                                                                                                                                                                     |
+| Baseline Linux arm64 asset as the default                        | The baseline backend has experimental progress and no lock-free claim yet. The default package ships LSE and fails closed on unsupported CPUs; a source-built baseline remains available and documented.                                                                                                   |

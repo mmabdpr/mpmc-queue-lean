@@ -21,7 +21,12 @@ python3 tools/check_codeql_alerts.py --selftest
 python3 tools/check_ci_guards.py --selftest
 tools/clang_format.sh
 python3 tools/clang_tidy.py
+lake exe lean-fmt format --check
+git ls-files -z '*.md' | xargs -0 prettier --check
 ```
+
+To write formatter changes locally, run `lake exe lean-fmt format` and
+`git ls-files -z '*.md' | xargs -0 prettier --write`.
 
 `install_tools.sh` installs the pinned tools into `.quality-tools/` and verifies
 each release download against its SHA-256. It requires Node 22 or newer for the
@@ -34,10 +39,9 @@ fails or returns nothing; the Python checks run over exactly the tracked `*.py`
 paths from that inventory. `tools/clang_format.sh` uses the same fail-closed
 pattern: it writes the tracked C/C++ and `.inc` inventory to a temporary file,
 fails on a Git error, rejects an empty inventory, and only then invokes
-clang-format. It excludes only the generator-owned
-`bindings/c/include/mpmc/detail/kernel.inc`, whose exact bytes are checked by
-the generation digest gate, and fails if that file disappears from the
-inventory.
+clang-format. The inventory includes the generated
+`bindings/c/include/mpmc/detail/kernel.inc`; the generator emits the canonical
+80-column layout itself, so the file has no formatter exception.
 It runs the Rust advisory and REUSE gates, then checks
 shell, Actions, YAML, Starlark, Markdown, text, Python (including `PY` heredocs
 and `python3 -c` arguments in tracked shell inputs and workflows), TOML, every
@@ -46,19 +50,19 @@ tracked CMake input and install template, JSON (including
 
 ## Prerequisites
 
-| Check | Requirement |
-| --- | --- |
-| Source/config | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`), and every Quality matrix cell pins and asserts Python 3.12.3; the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
-| Rust advisories | `cargo-audit` 0.23.0, installed from the SHA-256-verified release asset; RustSec advisory database network access; no Rust compiler |
-| npm advisories | `npm` from the pinned Node 24.23.0; npm registry access; the committed `tools/quality/package-lock.json` |
-| Python advisories | `pip-audit` 2.10.1 from the hash-locked Python requirements; PyPI advisory data network access |
-| Licensing | REUSE 6.3.0 from the hash-locked Python requirements |
-| NuGet audit | .NET SDK 11.0.100; `NuGetAudit`, `NuGetAuditMode=all`, and `NU1900`/`NU1901`--`NU1904`/`NU1905` as errors in `bindings/csharp/Directory.Build.props`; explicit `nuget.org` `<auditSources>` in `bindings/csharp/NuGet.config` and the generated package-smoke consumer config |
-| C/C++ format | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS |
-| C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3 |
-| C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3 |
-| C/C++ host toolchain | `gcc` and `g++` remain installed for Bazel host tools on Linux; Clang is the selected compiler |
-| arm64 lanes | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain, and their exact versions are asserted against `tools/quality/toolchains.env` |
+| Check                  | Requirement                                                                                                                                                                                                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source/config          | Node 22 or newer (CI pins 24.23.0); Python 3.11 or newer with `venv` (`tools/check_config.py` needs `tomllib`), and every Quality matrix cell pins and asserts Python 3.12.3; the CI Lean job parses every `tools/*.py` with CPython 3.11 so the tools stay runnable on the documented minimum |
+| Rust advisories        | `cargo-audit` 0.23.0, installed from the SHA-256-verified release asset; RustSec advisory database network access; no Rust compiler                                                                                                                                                            |
+| npm advisories         | `npm` from the pinned Node 24.23.0; npm registry access; the committed `tools/quality/package-lock.json`                                                                                                                                                                                       |
+| Python advisories      | `pip-audit` 2.10.1 from the hash-locked Python requirements; PyPI advisory data network access                                                                                                                                                                                                 |
+| Licensing              | REUSE 6.3.0 from the hash-locked Python requirements                                                                                                                                                                                                                                           |
+| NuGet audit            | .NET SDK 11.0.100; `NuGetAudit`, `NuGetAuditMode=all`, and `NU1900`/`NU1901`--`NU1904`/`NU1905` as errors in `bindings/csharp/Directory.Build.props`; explicit `nuget.org` `<auditSources>` in `bindings/csharp/NuGet.config` and the generated package-smoke consumer config                  |
+| C/C++ format           | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS                                                                                                                                                                                                        |
+| C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3                                                                                                                                                                                      |
+| C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3                                                                                                                                        |
+| C/C++ host toolchain   | `gcc` and `g++` remain installed for Bazel host tools on Linux; Clang is the selected compiler                                                                                                                                                                                                 |
+| arm64 lanes            | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain, and their exact versions are asserted against `tools/quality/toolchains.env`                                                                    |
 
 The C/C++ scripts use the installed binaries. Set `CC`, `CXX`, `CLANG_TIDY`,
 or `CLANG_FORMAT` to select a different toolchain. The macOS lane runs Apple
@@ -70,30 +74,30 @@ lane or a matching host.
 
 ## Profiles
 
-| Scope | Tool | Profile |
-| --- | --- | --- |
-| Shell | ShellCheck, shfmt | Every tracked `*.sh`/`*.bash` file plus any non-`.sh` shell input whose first line is `# shellcheck shell=` (including `tools/quality/toolchains.env`); 2-space, case-indented |
-| Actions | actionlint, zizmor | Workflows and composite actions; offline |
-| YAML | yamllint | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files and `cmake/.gersemirc`: syntax, duplicate keys, document-start, 120-column line length, indentation, whitespace |
-| Starlark | buildifier | Formatting and lint warnings |
-| Markdown | markdownlint-cli2 | `default: true`; MD013 bounds prose and headings at 120 columns and skips tables/code blocks; MD060 uses `compact` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight` |
-| Links | Lychee | Offline tracked Markdown with anchor-only fragment checks; online external links are excluded because remote state is unbounded and transient |
-| Licensing | REUSE | Every tracked file must resolve copyright and `CPAL-1.0` data, including generated files mapped in `REUSE.toml` |
-| Text | typos | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions |
-| Hygiene | editorconfig-checker | Charset, EOL, final newline, trailing whitespace |
-| Python | Ruff, mypy | Tracked `*.py` paths only; Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11 |
-| Embedded Python | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs and in the `run:` blocks of tracked workflows with the CPython 3.11 grammar; reports the file, job, step, line, and syntax error; lints the same snippets with the repository Ruff configuration (`select = ["ALL"]`, Python 3.11, 88 columns), ignoring only exact fragment-shaped rule codes such as missing annotations, module docstrings, package placement, and host-owned imports or file handles; never executes a snippet |
-| TOML | Taplo | Format and schema-free lint |
-| CMake | gersemi | Safe formatting and parse check for every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file, including the installed-package templates in `cmake/` |
-| JSON/XML | `tools/check_config.py` | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint pin shared by `tools/quality/package.json` and its lockfile, and the `Project` or `Solution` root element of each tracked MSBuild file and the `configuration` root of each tracked `NuGet.config`; no general JSON, TOML, or XML schema is enforced |
-| C/C++ format | clang-format | LLVM base, 2-space, 80 columns; every tracked C/C++ source, header, and `.inc` file, except the generator-owned `bindings/c/include/mpmc/detail/kernel.inc`, whose byte identity is enforced by the generation digest gate instead of a formatter |
-| C/C++ analysis | clang-tidy | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes |
-| C# | .NET analyzers | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors |
-| Dependency advisories | cargo-audit | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail |
-| npm advisories | npm audit | The committed `tools/quality/package-lock.json`; `--audit-level=low`, `--package-lock-only`; no install or lock rewrite |
-| Python advisories | pip-audit | 2.10.1 over the complete hash-locked `tools/quality/requirements.txt`; `--require-hashes --disable-pip --strict`; no resolution or lock rewrite |
-| Lean | Lake | Warnings as errors, built-in linters, no file-wide linter disables |
-| Rust | rustfmt, Clippy | All targets, warnings as errors, unsafe docs |
+| Scope                 | Tool                             | Profile                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shell                 | ShellCheck, shfmt                | Every tracked `*.sh`/`*.bash` file plus any non-`.sh` shell input whose first line is `# shellcheck shell=` (including `tools/quality/toolchains.env`); 2-space, case-indented                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Actions               | actionlint, zizmor               | Workflows and composite actions; offline                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| YAML                  | yamllint                         | Every tracked `*.yml`/`*.yaml` file plus the extensionless `.yamllint`, `.clang-format`, and `.clang-tidy` YAML files and `cmake/.gersemirc`: syntax, duplicate keys, document-start, 120-column line length, indentation, whitespace                                                                                                                                                                                                                                                                                                                                                   |
+| Starlark              | buildifier                       | Formatting and lint warnings                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Markdown              | Prettier, markdownlint-cli2      | Prettier 3.10.2 (`proseWrap: preserve`, LF) checks every tracked Markdown file; markdownlint-cli2 runs with `default: true`; MD013 bounds prose and headings at 120 columns and skips tables/code blocks; MD060 uses `aligned` spacing; `tools/check_config.py` rejects a disabled rule or any style outside `any`, `aligned`, `compact`, and `tight`                                                                                                                                                                                                                                   |
+| Links                 | Lychee                           | Offline tracked Markdown with anchor-only fragment checks; online external links are excluded because remote state is unbounded and transient                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Licensing             | REUSE                            | Every tracked file must resolve copyright and `CPAL-1.0` data, including generated files mapped in `REUSE.toml`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Text                  | typos                            | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Hygiene               | editorconfig-checker             | Charset, EOL, final newline, trailing whitespace, and indentation; indentation size is scoped to `unset` only for files whose indentation is owned by a pinned formatter, the generated lake manifest, and verbatim license texts                                                                                                                                                                                                                                                                                                                                                       |
+| Python                | Ruff, mypy                       | Tracked `*.py` paths only; Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11                                                                                                                                                                                                                                                                                                                               |
+| Embedded Python       | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs and in the `run:` blocks of tracked workflows with the CPython 3.11 grammar; reports the file, job, step, line, and syntax error; lints the same snippets with the repository Ruff configuration (`select = ["ALL"]`, Python 3.11, 88 columns), ignoring only exact fragment-shaped rule codes such as missing annotations, module docstrings, package placement, and host-owned imports or file handles; never executes a snippet                                                              |
+| TOML                  | Taplo                            | Format and schema-free lint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| CMake                 | gersemi                          | Safe formatting and parse check for every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file, including the installed-package templates in `cmake/`                                                                                                                                                                                                                                                                                                                                                                                                        |
+| JSON/XML              | `tools/check_config.py`          | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint and Prettier pins shared by `tools/quality/package.json` and its lockfile, and the `Project` or `Solution` root element of each tracked MSBuild file and the `configuration` root of each tracked `NuGet.config`; no general JSON, TOML, or XML schema is enforced |
+| C/C++ format          | clang-format                     | LLVM base, 2-space, 80 columns; every tracked C/C++ source, header, and `.inc` file, including the generated `bindings/c/include/mpmc/detail/kernel.inc`; the generator emits clang-format-canonical 80-column text, so no generated-file formatter exception is needed                                                                                                                                                                                                                                                                                                                 |
+| C/C++ analysis        | clang-tidy                       | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes                                                                                                                                                                                                                                                                                                             |
+| C#                    | .NET analyzers                   | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Dependency advisories | cargo-audit                      | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| npm advisories        | npm audit                        | The committed `tools/quality/package-lock.json`; `--audit-level=low`, `--package-lock-only`; no install or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Python advisories     | pip-audit                        | 2.10.1 over the complete hash-locked `tools/quality/requirements.txt`; `--require-hashes --disable-pip --strict`; no resolution or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Lean                  | Lake, lean-fmt                   | Warnings as errors, built-in linters, no file-wide linter disables; lean-fmt `v4.36.0-fmt.2` checks every tracked `*.lean` file with `lake exe lean-fmt format --check`                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Rust                  | rustfmt, Clippy                  | All targets, warnings as errors, unsafe docs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 The clang-tidy root profile enables `clang-diagnostic`, every check in the
 `clang-analyzer`, `bugprone`, `cert`, `concurrency`, `misc`, `performance`, and
@@ -201,18 +205,21 @@ adjacent arguments were role-specific, and the fnv and hash helpers use a
 distinct accumulator type. The public 16-byte atomic helpers in
 `bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
 `impl.h` carry narrow `NOLINTBEGIN`/`NOLINTEND` blocks because their argument
-order is the compiled ABI. The generator emits a trailing combined
-`// NOLINT(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace,
-modernize-use-trailing-return-type)` on the two generated kernel entry points,
-a trailing `// NOLINT(clang-analyzer-deadcode.DeadStores)` on the four generated
-`casHint` stores whose result register is never read, and a trailing
-`// NOLINT(misc-const-correctness)` on the two generated `loadCell` locals.
-Those directives are comments added while rendering, not part of `kernelText`,
-so the kernel digest and the shared-memory ABI hash are unchanged. Those
-fixed-ABI declarations and the reviewed generated sites are the only remaining
-suppressions for these checks. A deliberately swapped probe outside them is
-still reported, and the unsuppressed-diagnostic audit below fails if a
-generated site moves or a new diagnostic appears.
+order is the compiled ABI. The generator places one
+`// NOLINTNEXTLINE(bugprone-easily-swappable-parameters,
+misc-use-anonymous-namespace, modernize-use-trailing-return-type)` line above
+each generated kernel entry point. The four generated `casHint` stores whose
+result register is never read now discard the result with an explicit
+`(void)` cast, and the two generated `loadCell` locals are `const`, so the
+generator no longer needs dead-store or const-correctness suppressions. The
+entry-point directives are comments added while rendering, not part of
+`kernelText`; the formatted body itself is what the digest covers. The
+code-generation change updates that digest and therefore the shm ABI hash, but
+the `mpmc_cell`, `mpmc_slot`, and `mpmc_queue` sizes and offsets are unchanged.
+Those fixed-ABI declarations and the reviewed generated entry points are the
+only remaining suppressions for these checks. A deliberately swapped probe
+outside them is still reported, and the unsuppressed-diagnostic audit below
+fails if a generated site moves or a new diagnostic appears.
 
 `misc-include-cleaner` is enabled. The tool runs a second audit over a copy
 of the first-party tree with every `misc-include-cleaner` NOLINT (including
@@ -282,11 +289,14 @@ The remaining exceptions are proved false positives, not style choices:
 - POSIX and SDK symbols (`PATH_MAX`, `sigemptyset`, `kill`, `realpath`,
   `SIGKILL`) keep the C header spelling the include model resolves; each such
   include carries a line-local `modernize-deprecated-headers` NOLINT.
-- The generated kernel keeps site-specific NOLINTs for trailing return types,
-  `misc-use-anonymous-namespace`, and `misc-const-correctness` because the
-  generated tokens must stay valid C11 and the digested kernel text must not
-  change; `std::unique_ptr<T[]>` and `std::make_unique<T[]>` sites carry a
-  NOLINT because the array-ownership specialization is not a C array.
+- The generated kernel keeps one site-specific `NOLINTNEXTLINE` above each
+  entry point for trailing return types, `misc-use-anonymous-namespace`, and
+  `bugprone-easily-swappable-parameters` because the generated tokens must stay
+  valid C11. The generated `loadCell` locals are `const` and dead `casHint`
+  results are discarded with `(void)`, so no const-correctness or dead-store
+  suppression is needed; `std::unique_ptr<T[]>` and `std::make_unique<T[]>`
+  sites carry a NOLINT because the array-ownership specialization is not a C
+  array.
 
 `tools/clang_tidy.py` now proves the family is active: it rejects any
 `-modernize-` entry in the root profile and compiles a deliberately flagged
@@ -295,8 +305,9 @@ lives only in a temporary directory.
 
 `clang-analyzer-deadcode.DeadStores`,
 `clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are
-enabled. The generator-emitted block in the kernel covers its deliberate final
-fixed-register stores. Public ABI enums (`mpmc_kernel_status`,
+enabled. The generated kernel explicitly discards its unused CAS results rather
+than suppressing those stores, so no generated dead-store exception remains.
+Public ABI enums (`mpmc_kernel_status`,
 `mpmc_shm_status`, `mpmc_shm_peers`, `mpmc_shm_atomic_backend`, and the C++
 `status`, `peers`, `atomic_backend`, `flow`, `disposition`, and `drain_status`)
 carry line-local `performance-enum-size` NOLINTs because their widths are part
@@ -334,19 +345,20 @@ are handled at the reporting line:
   end-pointer plus range checks instead of `sscanf`.
 - Direct diagnostic or artifact I/O calls that intentionally discard their
   result use an explicit `(void)` cast, the CERT ERR33-C acknowledgement.
-- Generated kernel IR: `Mpmc/Codegen.lean` emits site-specific trailing
-  suppressions for the two generated entry-point parameter lists
-  (`bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
-  `modernize-use-trailing-return-type`), the four generated `casHint` stores
-  whose result register is never read
-  (`clang-analyzer-deadcode.DeadStores`), and the two generated `loadCell`
-  locals (`misc-const-correctness`). The comments are added by the renderer
-  and are not part of the digested text, so the kernel digest and shm ABI hash
-  are unchanged. `check_ci_guards.py kernel-diagnostics` strips every `NOLINT`
-  from a temporary copy of `kernel.inc`, runs the C11 translation unit, and
-  requires exactly those six reviewed C diagnostics, while the real tree must
-  be clean; an unannotated future diagnostic, a moved line, or an over-broad
-  suppression fails.
+- Generated kernel IR: `Mpmc/Codegen.lean` emits one `NOLINTNEXTLINE` above
+  each of the two entry points for
+  `bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
+  `modernize-use-trailing-return-type`. The four generated `casHint` stores
+  whose result register is never read discard the result with an explicit
+  `(void)` cast, and the two generated `loadCell` locals are `const`; neither
+  needs a suppression. The directives are outside the digested formatted body.
+  `check_ci_guards.py kernel-diagnostics` strips every `NOLINT` from a
+  temporary copy of `kernel.inc`, runs the C11 and C++20 translation units, and
+  requires exactly the two reviewed C diagnostics and the six reviewed C++
+  diagnostics, while the real tree must be clean; an unannotated future
+  diagnostic, a moved line, or an over-broad suppression fails. The ABI
+  `static_assert`s and `bindings/c/tests/test_layout.c` still pin the fixed
+  cell, slot, and queue sizes, so the new digest does not change the layout.
 
 The child profile does not disable thread-safety checks. The shm lifecycle
 stress test reads its iteration count from the environment before forking its
@@ -372,7 +384,7 @@ exception.
 
 The Lean gate runs `lake --wfail build`, `lake --wfail lint --builtin-lint`,
 and `lean -DwarningAsError=true`. File-wide `set_option linter.* false`
-disables were removed.  Public binder names that named callers use are kept by
+disables were removed. Public binder names that named callers use are kept by
 private `_`-named implementations and thin public wrappers (for example
 `popStage`, `OutcomeRegs`, and `AlignThread`), so no declaration-local
 unused-variable suppression is needed.
@@ -519,10 +531,10 @@ python3 tools/check_ci_guards.py kernel-diagnostics \
 ```
 
 It requires the real include tree to be clean and the unsuppressed copy to
-report exactly the six reviewed diagnostics. Both policies, the suppression
-stripper, and the diagnostic parser have offline self-tests in
-`tools/check_ci_guards.py --selftest`; no compiler or repository mutation is
-needed.
+report exactly the two reviewed C diagnostics and six reviewed C++
+diagnostics. Both policies, the suppression stripper, and the diagnostic parser
+have offline self-tests in `tools/check_ci_guards.py --selftest`; no compiler
+or repository mutation is needed.
 
 ## Dependency and licence audits
 
@@ -575,12 +587,12 @@ if it changed. A registry, lockfile, or parse error fails the gate, and
 entry. `0.18.2` is the first release that fixes `GHSA-238p-pmpm-9mq7` (KaTeX
 prototype pollution, low); the unmodified `micromark-extension-math@3.1.0`
 dependency range still resolves to the vulnerable 0.16.x line. The override is
-the smallest fixed version and leaves the direct `markdownlint-cli2` pin, the
-low audit threshold, and the no-allowlist policy unchanged. `markdownlint`
-imports only the syntax extension from `micromark-extension-math`, not the
-KaTeX-backed HTML renderer, so the override is a reviewed transitive update
-rather than a runtime dependency change. Regenerate the lock after changing the
-override:
+the smallest fixed version and leaves the direct `markdownlint-cli2` and
+Prettier pins, the low audit threshold, and the no-allowlist policy unchanged.
+`markdownlint` imports only the syntax extension from
+`micromark-extension-math`, not the KaTeX-backed HTML renderer, so the override
+is a reviewed transitive update rather than a runtime dependency change.
+Regenerate the lock after changing the override:
 
 ```sh
 npm install --package-lock-only --ignore-scripts
@@ -845,11 +857,6 @@ These checks are deliberately not quality gates:
 - clang-tidy over the strict-warning and sanitizer configurations. The
   production `-c opt`/`NDEBUG` configuration is analyzed; the macOS lane
   covers `__APPLE__` branches in that configuration.
-- Lean formatting and Markdown formatting. The Lean job gates
-  `lake --wfail build`, `lake --wfail lint --builtin-lint`, and the test
-  executables, but does not run a Lean source formatter. Markdown is checked by
-  the linter for structure and local links, not reformatted; no Markdown
-  formatter is part of the gate.
 
 ## Documented exceptions
 
@@ -874,8 +881,12 @@ channel, ABI, or proof.
 - zizmor's `self-repository` inline ignores remain until actionlint supports
   GitHub's `$/...` syntax; `github-env` in the Bazelisk action uses only
   `RUNNER_TEMP`.
-- `editorconfig-checker` disables its indentation-size rule; the language
-  formatters own indentation.
+- `editorconfig-checker` runs its indentation-size rule. `.editorconfig` sets
+  `indent_size = unset` only for paths whose indentation is owned by a pinned
+  formatter (`clang-format`, `dotnet format`, Ruff, rustfmt, shfmt, lean-fmt,
+  Prettier), the `lake update`-generated manifest, and verbatim license texts.
+  Charset, line endings, final newlines, and trailing whitespace remain checked
+  for every tracked file.
 - `cmake/mpmcConfig.cmake.in` uses gersemi's normalized multi-line
   `set_target_properties` layout; the former `# gersemi: off`/`# gersemi: on`
   regions were removed. The installer no longer strips formatting directives,
@@ -889,21 +900,21 @@ channel, ABI, or proof.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
   disables. MD013 bounds prose and headings at 120 columns; tables and code
   blocks remain unwrapped because their layout is structural, not prose. MD060
-  uses the `compact` style, which requires one space on each side of every
-  table pipe. `tools/check_config.py` rejects a disabled MD060 or a style
+  uses the `aligned` style emitted by Prettier, so table pipes and cells have
+  aligned padding. `tools/check_config.py` rejects a disabled MD060 or a style
   outside the four values accepted by Markdownlint 0.42.2 (`any`, `aligned`,
   `compact`, and `tight`).
-- `Mpmc/Codegen.lean` emits reviewed site-specific trailing comments: two
-  combined `bugprone-easily-swappable-parameters`,
-  `misc-use-anonymous-namespace`, and `modernize-use-trailing-return-type`
-  suppressions on the generated kernel entry points; four
-  `clang-analyzer-deadcode.DeadStores` suppressions on generated `casHint`
-  stores whose result register is never read; and two
-  `misc-const-correctness` suppressions on the generated `loadCell` locals.
-  The comments are not part of the digested text, so the kernel digest and shm
-  ABI hash are unchanged, and `check_ci_guards.py kernel-diagnostics` requires
-  exactly the six reviewed C diagnostics after stripping every `NOLINT` from a
-  temporary copy.
+- `Mpmc/Codegen.lean` emits one reviewed `NOLINTNEXTLINE` above each generated
+  kernel entry point for `bugprone-easily-swappable-parameters`,
+  `misc-use-anonymous-namespace`, and `modernize-use-trailing-return-type`.
+  Dead `casHint` results use an explicit `(void)` discard and generated
+  `loadCell` locals are `const`, so no dead-store or const-correctness
+  suppression remains. The directives are outside the digested formatted body,
+  so the new kernel digest is the hash of exactly the shipped C text; the
+  shm ABI hash changes with it, while the fixed-slot layout is unchanged and
+  still pinned by `static_assert` and `test_layout.c`.
+  `check_ci_guards.py kernel-diagnostics` requires exactly the reviewed C11 and
+  C++ diagnostics after stripping every `NOLINT` from a temporary copy.
 - `verification/cbmc` harnesses leave their proof inputs uninitialized by
   design, so the analyzer's uninitialized-value findings on those reads carry
   line-local `NOLINT`s. `tools/verify_cbmc.sh` remains their semantic gate.

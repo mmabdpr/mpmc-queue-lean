@@ -4,10 +4,11 @@
   // Enable every rule and narrow the two policies that do not match the
   // authored documents. MD013 bounds prose and headings at 120 columns;
   // tables and code blocks own their own layout and are the documented
-  // unavoidable exceptions. MD060 requires compact table spacing. Markdownlint
-  // 0.42.2 accepts only any, aligned, compact, and tight;
-  // tools/check_config.py rejects anything else, including a disabled rule,
-  // because an unknown style silently disables all table checks.
+  // unavoidable exceptions. MD060 requires the aligned table spacing emitted
+  // by the pinned Prettier formatter. Markdownlint 0.42.2 accepts only any,
+  // aligned, compact, and tight; tools/check_config.py rejects anything else,
+  // including a disabled rule, because an unknown style silently disables all
+  // table checks.
   "config": {
     "default": true,
     "MD013": {
@@ -17,7 +18,7 @@
       "headings": true
     },
     "MD060": {
-      "style": "compact"
+      "style": "aligned"
     }
   },
   "globs": ["**/*.md"],

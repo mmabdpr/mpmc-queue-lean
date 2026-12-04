@@ -10,6 +10,11 @@ name = "mpmc"
 version = "0.3.0"
 defaultTargets = ["Mpmc"]
 
+[[require]]
+name = "lean-fmt"
+git = "https://github.com/jcreinhold/lean-fmt.git"
+rev = "v4.36.0-fmt.2"
+
 [[lean_lib]]
 name = "Mpmc"
 

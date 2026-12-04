@@ -72,14 +72,14 @@ The slot is still owned by the token until this call, so it is absent from the
 data queue; a valid read token therefore leaves room for its own descriptor.
 `FULL` on this path is corruption.
 
-| Input/outcome | Token | Result |
-| --- | --- | --- |
-| Valid token, push succeeds | consumed | `OK` |
-| Valid token, data horizon exhausted | consumed | `EXHAUSTED`; slot abandoned |
-| Valid token, defensive corrupt length/full | consumed | `CORRUPT`; slot abandoned |
-| Wrong owner, out-of-range slot | not consumed | `INVALID` |
-| Handle inherited across `fork` | not consumed | `FORKED` |
-| Channel retired | allowed, like release | push still applies |
+| Input/outcome                              | Token                 | Result                      |
+| ------------------------------------------ | --------------------- | --------------------------- |
+| Valid token, push succeeds                 | consumed              | `OK`                        |
+| Valid token, data horizon exhausted        | consumed              | `EXHAUSTED`; slot abandoned |
+| Valid token, defensive corrupt length/full | consumed              | `CORRUPT`; slot abandoned   |
+| Wrong owner, out-of-range slot             | not consumed          | `INVALID`                   |
+| Handle inherited across `fork`             | not consumed          | `FORKED`                    |
+| Channel retired                            | allowed, like release | push still applies          |
 
 Retirement does not revoke an issued token. A final drain requires both
 publishers and requeuers to be quiescent. Requeue never falls back to release
@@ -129,11 +129,11 @@ functional and experimental; it does not claim lock-freedom under contention.
 The new terminals are additive. Existing `for_each`/`try_for_each` behavior is
 unchanged.
 
-| Language | Terminal | Action result |
-| --- | --- | --- |
-| C++20 | `for_each_disposition`, `try_for_each_disposition` | `disposition::ack`, `ack_and_stop`, `requeue` |
-| Rust | `for_each_disposition`, `try_for_each_disposition` | `Disposition::Ack`, `AckAndStop`, `Requeue` |
-| C# 15 | `ForEachDisposition`, `TryForEachDisposition` | `ShmDisposition.Ack`, `AckAndStop`, `Requeue` |
+| Language | Terminal                                           | Action result                                 |
+| -------- | -------------------------------------------------- | --------------------------------------------- |
+| C++20    | `for_each_disposition`, `try_for_each_disposition` | `disposition::ack`, `ack_and_stop`, `requeue` |
+| Rust     | `for_each_disposition`, `try_for_each_disposition` | `Disposition::Ack`, `AckAndStop`, `Requeue`   |
+| C# 15    | `ForEachDisposition`, `TryForEachDisposition`      | `ShmDisposition.Ack`, `AckAndStop`, `Requeue` |
 
 ```cpp
 ch.consume()
@@ -156,11 +156,11 @@ channel.Consume()
 The action runs while the slot is held. Its borrow scope ends before exactly
 one native disposition.
 
-| Result | Effect |
-| --- | --- |
-| `Ack` | Release the slot and continue. |
-| `AckAndStop` | Release the slot and stop with `Stopped`. |
-| `Requeue` | Requeue the same token and stop with `Requeued`. |
+| Result       | Effect                                           |
+| ------------ | ------------------------------------------------ |
+| `Ack`        | Release the slot and continue.                   |
+| `AckAndStop` | Release the slot and stop with `Stopped`.        |
+| `Requeue`    | Requeue the same token and stop with `Requeued`. |
 
 Rules:
 
@@ -179,7 +179,7 @@ Rules:
 - A cleanup failure is separate from delivery and is counted. No action or
   disposition is repeated after a cleanup failure.
 - On a normal return, `receives == releases + requeues + transfers +
-  cleanup_failures`. A fault return preserves the attempted disposition and
+cleanup_failures`. A fault return preserves the attempted disposition and
   the native status so the caller can distinguish delivery from cleanup.
 - C++ uses a distinct `disposition_borrow` with no public pointer accessor,
   no `pin()`, and no
@@ -200,11 +200,11 @@ transaction or deduplication record.
 
 The fluent recipes accept a cooperative deadline:
 
-| Language | Builder |
-| --- | --- |
-| C++20 | `deadline(std::chrono::steady_clock::time_point)`, `timeout(duration)` |
-| Rust | `deadline(std::time::Instant)`, `timeout(Duration)` |
-| C# 15 | `WithTimeout(TimeSpan)` using `Stopwatch` |
+| Language | Builder                                                                |
+| -------- | ---------------------------------------------------------------------- |
+| C++20    | `deadline(std::chrono::steady_clock::time_point)`, `timeout(duration)` |
+| Rust     | `deadline(std::time::Instant)`, `timeout(Duration)`                    |
+| C# 15    | `WithTimeout(TimeSpan)` using `Stopwatch`                              |
 
 The deadline is checked at attempt boundaries. Precedence is: satisfied
 `Take`, cancellation/stop, deadline, attempt budget. An in-flight receive,
@@ -255,16 +255,16 @@ satisfied.
 
 ## Fault model
 
-| Event | Result |
-| --- | --- |
-| Consumer dies before `requeue` | Message is lost; the slot leaks for that generation. |
-| Consumer dies after a successful `requeue` push | The descriptor remains queued and can be delivered again. |
-| Producer dies before publish | Its reservation leaks; no partial message is published. |
-| Producer dies after publish | The message may be delivered even if the producer did not observe success. |
-| Consumer is paused or blocked in a callback | It may hold a slot indefinitely; other consumers can drain unrelated messages, but bounded capacity can fill. |
-| Callback returns `Requeue` | The same bytes are published again; external effects may be duplicated. |
-| Host or process loses the mapping | No durability; the generation is recoverable only under the lifecycle rules. |
-| Same-UID hostile peer | Outside the trust contract. |
+| Event                                           | Result                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Consumer dies before `requeue`                  | Message is lost; the slot leaks for that generation.                                                          |
+| Consumer dies after a successful `requeue` push | The descriptor remains queued and can be delivered again.                                                     |
+| Producer dies before publish                    | Its reservation leaks; no partial message is published.                                                       |
+| Producer dies after publish                     | The message may be delivered even if the producer did not observe success.                                    |
+| Consumer is paused or blocked in a callback     | It may hold a slot indefinitely; other consumers can drain unrelated messages, but bounded capacity can fill. |
+| Callback returns `Requeue`                      | The same bytes are published again; external effects may be duplicated.                                       |
+| Host or process loses the mapping               | No durability; the generation is recoverable only under the lifecycle rules.                                  |
+| Same-UID hostile peer                           | Outside the trust contract.                                                                                   |
 
 ## Explicit non-claims
 

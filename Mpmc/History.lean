@@ -42,8 +42,7 @@ structure TimedOp (V : Type) where
   lin_le_ret : lin ≤ ret
 
 /-- Real-time order is respected at the linearization points. -/
-theorem TimedOp.lin_lt_of_ret_lt_inv (a b : TimedOp V) (h : a.ret < b.inv) :
-    a.lin < b.lin := by
+theorem TimedOp.lin_lt_of_ret_lt_inv (a b : TimedOp V) (h : a.ret < b.inv) : a.lin < b.lin := by
   have h1 := a.inv_le_lin
   have h2 := a.lin_le_ret
   have h3 := b.inv_le_lin
@@ -70,8 +69,8 @@ def History.Linearizes (h : History V) (C limit : Nat) (s₀ s' : AbsState V) : 
 
 /-- Every pair of operations in a history respects real-time order at their
 linearization points. -/
-theorem History.real_time_order (_h : History V) {a b : TimedOp V}
-    (hrt : a.ret < b.inv) : a.lin < b.lin :=
+theorem History.real_time_order (_h : History V) {a b : TimedOp V} (hrt : a.ret < b.inv) :
+    a.lin < b.lin :=
   TimedOp.lin_lt_of_ret_lt_inv a b hrt
 
 end Mpmc

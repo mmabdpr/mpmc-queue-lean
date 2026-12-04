@@ -4,7 +4,7 @@ SPDX-License-Identifier: CPAL-1.0
 -->
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Packaging-only project.  Bazel builds Mpmc.Lean.dll; this project never
-       compiles the library and only lays out the NuGet package. -->
+      compiles the library and only lays out the NuGet package. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <IsPackable>true</IsPackable>
@@ -42,7 +42,7 @@ SPDX-License-Identifier: CPAL-1.0
       <MpmcNativeAsset Include="$(MpmcNativeRoot)/runtimes/*/native/libmpmc.*" />
     </ItemGroup>
     <Error Condition="'@(MpmcNativeAsset)' == ''"
-           Text="MpmcNativeRoot contains no runtimes/&lt;rid&gt;/native/libmpmc.* asset." />
+      Text="MpmcNativeRoot contains no runtimes/&lt;rid&gt;/native/libmpmc.* asset." />
   </Target>
 
   <ItemGroup>

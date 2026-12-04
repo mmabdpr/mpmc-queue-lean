@@ -55,87 +55,74 @@ count than at its load, and the next attempt's load is at least the count
 at the previous attempt. -/
 inductive PendingChain : Nat → List Attempt → Nat → Prop
   | nil (c : Nat) : PendingChain c [] c
-  | cons {c cN : Nat} (a : Attempt)
-      (hload : c ≤ a.loaded)
-      (hlt : a.loaded < a.successes)
-      (hok : a.ok = false)
-      (hnext : PendingChain a.successes as cN) :
-      PendingChain c (a :: as) cN
+  |
+  cons {c cN : Nat} (a : Attempt) (hload : c ≤ a.loaded) (hlt : a.loaded < a.successes)
+    (hok : a.ok = false) (hnext : PendingChain a.successes as cN) : PendingChain c (a :: as) cN
 
-theorem PendingChain.start_le_end {c0 cN : Nat} {as : List Attempt}
-    (h : PendingChain c0 as cN) : c0 ≤ cN := by
+theorem PendingChain.start_le_end {c0 cN : Nat} {as : List Attempt} (h : PendingChain c0 as cN) :
+    c0 ≤ cN := by
   induction h with
   | nil => exact Nat.le_refl _
-  | cons a hload hlt hok hnext ih =>
-      exact Nat.le_trans hload (Nat.le_trans (Nat.le_of_lt hlt) ih)
+  | cons a hload hlt hok hnext ih => exact Nat.le_trans hload (Nat.le_trans (Nat.le_of_lt hlt) ih)
 
 /-- A chain of failed attempts followed by one successful attempt. -/
 inductive CompletedChain : Nat → List Attempt → Nat → Prop
-  | last {c : Nat} (a : Attempt)
-      (hload : c ≤ a.loaded) (hle : a.loaded ≤ a.successes)
-      (hok : a.ok = true) :
-      CompletedChain c [a] a.successes
-  | cons {c cN : Nat} (a : Attempt)
-      (hload : c ≤ a.loaded)
-      (hlt : a.loaded < a.successes)
-      (hok : a.ok = false)
-      (hnext : CompletedChain a.successes as cN) :
-      CompletedChain c (a :: as) cN
+  |
+  last {c : Nat} (a : Attempt) (hload : c ≤ a.loaded) (hle : a.loaded ≤ a.successes)
+    (hok : a.ok = true) : CompletedChain c [a] a.successes
+  |
+  cons {c cN : Nat} (a : Attempt) (hload : c ≤ a.loaded) (hlt : a.loaded < a.successes)
+    (hok : a.ok = false) (hnext : CompletedChain a.successes as cN) : CompletedChain c (a :: as) cN
 
 theorem CompletedChain.start_le_end {c0 cN : Nat} {as : List Attempt}
     (h : CompletedChain c0 as cN) : c0 ≤ cN := by
   induction h with
-  | last a hload hle hok =>
-      exact Nat.le_trans hload hle
-  | cons a hload hlt hok hnext ih =>
-      exact Nat.le_trans hload (Nat.le_trans (Nat.le_of_lt hlt) ih)
+  | last a hload hle hok => exact Nat.le_trans hload hle
+  | cons a hload hlt hok hnext ih => exact Nat.le_trans hload (Nat.le_trans (Nat.le_of_lt hlt) ih)
 
 /-- A pending thread with `k` failures has seen at least `k` successful
 cell CASes by other threads. -/
-theorem pending_failures_le {c0 cN : Nat} {as : List Attempt}
-    (h : PendingChain c0 as cN) : countFailures as ≤ cN - c0 := by
+theorem pending_failures_le {c0 cN : Nat} {as : List Attempt} (h : PendingChain c0 as cN) :
+    countFailures as ≤ cN - c0 := by
   induction as generalizing c0 cN with
   | nil =>
-      cases h
-      simp [countFailures]
+    cases h
+    simp [countFailures]
   | cons a as ih =>
-      cases h with
-      | cons a hload hlt hok hnext =>
-          have h1 := ih hnext
-          have hle := PendingChain.start_le_end hnext
-          simp [countFailures, hok]
-          omega
+    cases h with
+    | cons a hload hlt hok hnext =>
+      have h1 := ih hnext
+      have hle := PendingChain.start_le_end hnext
+      simp [countFailures, hok]
+      omega
 
 /-- The same bound for a completed operation: all failures before the
 successful attempt are charged to successes by other threads. -/
-theorem completed_failures_le {c0 cN : Nat} {as : List Attempt}
-    (h : CompletedChain c0 as cN) : countFailures as ≤ cN - c0 := by
+theorem completed_failures_le {c0 cN : Nat} {as : List Attempt} (h : CompletedChain c0 as cN) :
+    countFailures as ≤ cN - c0 := by
   induction as generalizing c0 cN with
   | nil => cases h
   | cons a as ih =>
-      cases h with
-      | last a hload hle hok =>
-          simp [countFailures, hok]
-      | cons a hload hlt hok hnext =>
-          have h1 := ih hnext
-          have hle := CompletedChain.start_le_end hnext
-          simp [countFailures, hok]
-          omega
+    cases h with
+    | last a hload hle hok => simp [countFailures, hok]
+    | cons a hload hlt hok hnext =>
+      have h1 := ih hnext
+      have hle := CompletedChain.start_le_end hnext
+      simp [countFailures, hok]
+      omega
 
 /-- Contrapositive form: if the number of successful cell CASes by other
 threads is bounded, a pending thread cannot have more failed attempts than
 that bound. -/
-theorem pending_failures_bounded {c0 cN k : Nat} {as : List Attempt}
-    (h : PendingChain c0 as cN) (hk : cN - c0 ≤ k) :
-    countFailures as ≤ k :=
+theorem pending_failures_bounded {c0 cN k : Nat} {as : List Attempt} (h : PendingChain c0 as cN)
+    (hk : cN - c0 ≤ k) : countFailures as ≤ k :=
   Nat.le_trans (pending_failures_le h) hk
 
 /-- Contrapositive form with an explicit success bound: if the number of
 successes by other threads is at most `k + c0`, the pending chain has at most
 `k` failures. -/
-theorem pending_failures_bounded_of_successes {c0 cN k : Nat}
-    {as : List Attempt} (h : PendingChain c0 as cN) (hk : cN ≤ k + c0) :
-    countFailures as ≤ k := by
+theorem pending_failures_bounded_of_successes {c0 cN k : Nat} {as : List Attempt}
+    (h : PendingChain c0 as cN) (hk : cN ≤ k + c0) : countFailures as ≤ k := by
   have h1 : cN - c0 ≤ k := by omega
   exact pending_failures_bounded h h1
 

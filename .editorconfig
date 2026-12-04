@@ -11,18 +11,53 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 2
 
+# Language formatters own continuation and alignment indentation.  Leave the
+# remaining editorconfig properties in force: line endings, final newline,
+# charset, and trailing whitespace are still checked for these files.  Setting
+# `indent_size = unset` is deliberately scoped; the checker itself is no longer
+# run with its global -disable-indent-size option.
+[*.c]
+indent_size = unset
+
+[*.h]
+indent_size = unset
+
+[*.cc]
+indent_size = unset
+
+[*.cpp]
+indent_size = unset
+
+[*.cxx]
+indent_size = unset
+
+[*.hpp]
+indent_size = unset
+
+[*.inc]
+indent_size = unset
+
 [*.cs]
-indent_size = 4
+indent_size = unset
 # Promote the unnecessary-using rule from its suggestion default so that
 # EnforceCodeStyleInBuild and dotnet format surface it for every C# project,
 # including the ones outside bindings/csharp.
 dotnet_diagnostic.IDE0005.severity = warning
 
 [*.py]
-indent_size = 4
+indent_size = unset
 
 [*.rs]
-indent_size = 4
+indent_size = unset
+
+[*.sh]
+indent_size = unset
+
+[*.bash]
+indent_size = unset
+
+[*.lean]
+indent_size = unset
 
 [*.json]
 indent_size = 2
@@ -31,11 +66,21 @@ indent_size = 2
 indent_style = tab
 
 [lake-manifest.json]
-indent_size = 4
+# `lake update` owns this generated manifest and emits its own indentation.
+indent_size = unset
 
 [*.md]
 # Two trailing spaces are a Markdown hard line break.
 trim_trailing_whitespace = false
+# Prettier owns list and continuation indentation.
+indent_size = unset
 
 [*.txt]
 trim_trailing_whitespace = false
+
+# The license texts are reproduced verbatim.
+[LICENSE]
+indent_size = unset
+
+[LICENSES/*.txt]
+indent_size = unset

@@ -52,3 +52,6 @@ bazel-*
 
 # Pinned source-quality tools.
 /.quality-tools/
+
+# lean-fmt formatter cache (absolute-path stamps, not portable).
+.lean-fmt-cache/

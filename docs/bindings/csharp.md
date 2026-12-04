@@ -9,12 +9,12 @@ SPDX-License-Identifier: CPAL-1.0
 the shared-memory channel (`ShmChannel`). It is a thin managed layer over the
 native `libmpmc` C ABI.
 
-| | |
-| --- | --- |
-| Queue | `MpmcQueue`, a bounded non-blocking MPMC queue of `ulong`. |
-| Channel | `ShmChannel`, fixed-size slots shared by same-user processes. |
-| Install | Bazel target `//bindings/csharp:Mpmc.Lean`; local package with `tools/pack_csharp.sh`. |
-| Proof | Lean checks the SC kernel core; CBMC checks selected C. The C# binding is audited, not proved. |
+|         |                                                                                                |
+| ------- | ---------------------------------------------------------------------------------------------- |
+| Queue   | `MpmcQueue`, a bounded non-blocking MPMC queue of `ulong`.                                     |
+| Channel | `ShmChannel`, fixed-size slots shared by same-user processes.                                  |
+| Install | Bazel target `//bindings/csharp:Mpmc.Lean`; local package with `tools/pack_csharp.sh`.         |
+| Proof   | Lean checks the SC kernel core; CBMC checks selected C. The C# binding is audited, not proved. |
 
 ## Overview
 
@@ -110,20 +110,20 @@ after logical disposal throws `ObjectDisposedException` before native access.
 A channel is a bounded MPMC FIFO of fixed-size slots. There is no broker,
 daemon, socket, or helper thread.
 
-| Member | Behavior |
-| --- | --- |
-| `Connect(name, options)` | Create or attach; throws `ShmException` on failure. |
-| `TryConnect(name, options, out channel, out status)` | Native connect failures return `false` and a status; argument and loader/ABI failures can still throw. |
-| `Remove(name)` | Retire the name; returns `ShmStatus`. |
-| `RemoveIfGeneration(name, generation)` | Retire only the named generation; a stale generation returns `Mismatch`. |
-| `Recover(name)` | Recover a pre-prefix creator death. |
-| `AtomicBackend` | Observe the compiled 16-byte atomic backend after the runtime CPU gate. |
-| `Name`, `Capacity`, `SlotSize`, `Generation` | Geometry and 128-bit nonce. |
-| `TrySend(ReadOnlySpan<byte>)` | Copy once; empty is valid. |
-| `TrySendWith(state, writer)` | Reserve, invoke `writer` with a `scoped` span, publish or cancel. |
-| `TryReceive(state, reader)` | Invoke `reader` with a `scoped` read-only span, then release. |
-| `TryReceive(Span<byte>, out length)` | Copy out and release. |
-| `CreateReservationSession()` / `CreateReceiveSession()` | Retain a token across calls. |
+| Member                                                  | Behavior                                                                                               |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `Connect(name, options)`                                | Create or attach; throws `ShmException` on failure.                                                    |
+| `TryConnect(name, options, out channel, out status)`    | Native connect failures return `false` and a status; argument and loader/ABI failures can still throw. |
+| `Remove(name)`                                          | Retire the name; returns `ShmStatus`.                                                                  |
+| `RemoveIfGeneration(name, generation)`                  | Retire only the named generation; a stale generation returns `Mismatch`.                               |
+| `Recover(name)`                                         | Recover a pre-prefix creator death.                                                                    |
+| `AtomicBackend`                                         | Observe the compiled 16-byte atomic backend after the runtime CPU gate.                                |
+| `Name`, `Capacity`, `SlotSize`, `Generation`            | Geometry and 128-bit nonce.                                                                            |
+| `TrySend(ReadOnlySpan<byte>)`                           | Copy once; empty is valid.                                                                             |
+| `TrySendWith(state, writer)`                            | Reserve, invoke `writer` with a `scoped` span, publish or cancel.                                      |
+| `TryReceive(state, reader)`                             | Invoke `reader` with a `scoped` read-only span, then release.                                          |
+| `TryReceive(Span<byte>, out length)`                    | Copy out and release.                                                                                  |
+| `CreateReservationSession()` / `CreateReceiveSession()` | Retain a token across calls.                                                                           |
 
 Names are 1..200 UTF-8 bytes, without `/` or NUL, and not `.` or `..`; invalid
 UTF-16 is rejected. Peers must use the same name and geometry. Over-cap
@@ -260,14 +260,14 @@ disposition](../design/disposition.md).
 
 ## Errors and limits
 
-| Item | Limit or behavior |
-| --- | --- |
-| Queue/channel slots | Power of two in `[2, 2^24]` |
-| Slot size | 1 byte to `2^30` bytes |
-| Public name | 1..200 UTF-8 bytes; no `/` or NUL; not `.` or `..` |
-| Copy-out buffer | At least `SlotSize` bytes |
-| Empty payload | Valid for send and publish |
-| Blocking | None; `Try*` methods and sessions are non-blocking |
+| Item                | Limit or behavior                                  |
+| ------------------- | -------------------------------------------------- |
+| Queue/channel slots | Power of two in `[2, 2^24]`                        |
+| Slot size           | 1 byte to `2^30` bytes                             |
+| Public name         | 1..200 UTF-8 bytes; no `/` or NUL; not `.` or `..` |
+| Copy-out buffer     | At least `SlotSize` bytes                          |
+| Empty payload       | Valid for send and publish                         |
+| Blocking            | None; `Try*` methods and sessions are non-blocking |
 
 Bad arguments throw before native changes: `ArgumentNullException` (null name
 or callback), `ArgumentOutOfRangeException` (capacity or negative publish

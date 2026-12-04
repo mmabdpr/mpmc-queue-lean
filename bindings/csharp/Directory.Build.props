@@ -13,17 +13,17 @@ SPDX-License-Identifier: CPAL-1.0
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
     <!-- Pin the built-in analyzer profile and run IDE code-style rules so the
-         C# tree (library, tests, harnesses, and package consumers) is gated by
-         the same analysis independent of the installed SDK default. -->
+        C# tree (library, tests, harnesses, and package consumers) is gated by
+        the same analysis independent of the installed SDK default. -->
     <AnalysisLevel>11.0-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <!-- Audit every direct and transitive package from the explicit audit
-         source in NuGet.config, and make every NuGet audit diagnostic a hard
-         error.  NU1900 is an audit-source failure, NU1905 means an audit
-         source returned no vulnerability data, and NU1901 through NU1904 are
-         the four vulnerability severities.  The CI and packaging paths restore
-         this tree before building, so a missing source or an advisory fails
-         the C# build instead of remaining a warning. -->
+        source in NuGet.config, and make every NuGet audit diagnostic a hard
+        error.  NU1900 is an audit-source failure, NU1905 means an audit
+        source returned no vulnerability data, and NU1901 through NU1904 are
+        the four vulnerability severities.  The CI and packaging paths restore
+        this tree before building, so a missing source or an advisory fails
+        the C# build instead of remaining a warning. -->
     <NuGetAudit>true</NuGetAudit>
     <NuGetAuditMode>all</NuGetAuditMode>
     <NuGetAuditLevel>low</NuGetAuditLevel>

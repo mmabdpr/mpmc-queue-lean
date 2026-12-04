@@ -55,7 +55,7 @@ def exprStr : Expr → String
 
 /-- Registers read by an expression.  The generator uses this only to decide
     whether a `casHint` result is dead in its block; it never changes the
-    emitted algorithm text or the kernel digest. -/
+    emitted calls or memory orders. -/
 def exprRegs : Expr → List Nat
   | .var n => [n]
   | .param _ => []
@@ -72,43 +72,73 @@ def exprRegs : Expr → List Nat
   | .ult a b => exprRegs a ++ exprRegs b
   | .ule a b => exprRegs a ++ exprRegs b
 
-def opStr : Op → String
-  | .set r e => "r" ++ toString r ++ " = " ++ exprStr e ++ ";"
+def casHintStr (deadResult : Bool) (r : Nat) (which : Hint) (expected desired : Expr)
+    (ord : MemOrd) : String :=
+  (if deadResult then "(void)" else "r" ++ toString r ++ " = ") ++ "mpmc_cas_u64(&q->" ++
+    hintStr which ++
+    ", " ++
+    exprStr expected ++
+    ", " ++
+    exprStr desired ++
+    ", " ++
+    ordStr ord ++
+    ");"
+
+/-- Greedily pack a call's arguments into 80-column lines, indenting
+    continuations under the first argument.  This mirrors clang-format's LLVM
+    style for the fixed generated call and signature shapes. -/
+def formatCall (head : String) (args : List String) (tail : String) : List String :=
+  let continuation := String.ofList (List.replicate head.length ' ')
+  let rec go (remaining : List String) (line : String) (acc : List String) : List String :=
+    match remaining with
+    | [] => acc ++ [line ++ tail]
+    | arg :: rest =>
+      let separator := if line == head then "" else ", "
+      let candidate := line ++ separator ++ arg
+      if line != head && candidate.length > 80 then
+        go rest (continuation ++ arg) (acc ++ [line ++ ","])
+      else go rest candidate acc
+  go args head []
+
+/-- Render one operation as the exact statement text consumed by clang-format.
+    The `loadCell` temporary is `const`, and a `casHint` whose result no later
+    instruction reads is discarded with a `void` cast instead of being assigned
+    to a dead register.  Neither rewrite changes the call or its memory order. -/
+def opLines (readsAfter : List Nat) (op : Op) : List String :=
+  match op with
+  | .set r e => ["r" ++ toString r ++ " = " ++ exprStr e ++ ";"]
   | .loadCell m p slot ord =>
-      "{ mpmc_cell _cell = mpmc_load_cell(&mpmc_slots(q)[" ++ exprStr slot ++
-      "].value, " ++ ordStr ord ++ "); r" ++ toString m ++ " = _cell.marker; r" ++
-      toString p ++ " = _cell.payload; }"
+    ["{", "  const mpmc_cell _cell =",
+      "      mpmc_load_cell(&mpmc_slots(q)[" ++ exprStr slot ++ "].value, " ++ ordStr ord ++ ");",
+      "  r" ++ toString m ++ " = _cell.marker;", "  r" ++ toString p ++ " = _cell.payload;", "}"]
   | .casCell r slot em ep dm dp okOrd failOrd =>
-      "r" ++ toString r ++ " = mpmc_cas_cell(&mpmc_slots(q)[" ++ exprStr slot ++
-      "].value, " ++ exprStr em ++ ", " ++ exprStr ep ++ ", " ++ exprStr dm ++
-      ", " ++ exprStr dp ++ ", " ++ ordStr okOrd ++ ", " ++
-      ordStr failOrd ++ ");"
-  | .loadHint r which ord =>
-      "r" ++ toString r ++ " = mpmc_load_u64(&q->" ++ hintStr which ++
-      ", " ++ ordStr ord ++ ");"
-  | .casHint r which expected desired ord =>
-      "r" ++ toString r ++ " = mpmc_cas_u64(&q->" ++ hintStr which ++ ", " ++
-      exprStr expected ++ ", " ++ exprStr desired ++ ", " ++ ordStr ord ++
+    formatCall ("r" ++ toString r ++ " = mpmc_cas_cell(")
+      ["&mpmc_slots(q)[" ++ exprStr slot ++ "].value", exprStr em, exprStr ep, exprStr dm,
+        exprStr dp, ordStr okOrd, ordStr failOrd]
       ");"
-  | .storeOut which e => "*out" ++ toString which ++ " = " ++ exprStr e ++ ";"
+  | .loadHint r which ord =>
+    ["r" ++ toString r ++ " = mpmc_load_u64(&q->" ++ hintStr which ++ ", " ++ ordStr ord ++ ");"]
+  | .casHint r which expected desired ord =>
+    [casHintStr (!readsAfter.contains r) r which expected desired ord]
+  | .storeOut which e => ["*out" ++ toString which ++ " = " ++ exprStr e ++ ";"]
 
 /-- Registers read by an operation. -/
 def opReads : Op → List Nat
   | .set _ e => exprRegs e
   | .loadCell _ _ slot _ => exprRegs slot
   | .casCell _ slot em ep dm dp _ _ =>
-      exprRegs slot ++ exprRegs em ++ exprRegs ep ++ exprRegs dm ++ exprRegs dp
+    exprRegs slot ++ exprRegs em ++ exprRegs ep ++ exprRegs dm ++ exprRegs dp
   | .loadHint _ _ _ => []
   | .casHint _ _ expected desired _ => exprRegs expected ++ exprRegs desired
   | .storeOut _ e => exprRegs e
 
-def termStr : Term → String
-  | .goto b => "goto L" ++ toString b ++ ";"
+def termLines : Term → List String
+  | .goto b => ["goto L" ++ toString b ++ ";"]
   | .branch c t f =>
-      "if " ++ exprStr c ++ " { goto L" ++ toString t ++ "; } else { goto L" ++
-      toString f ++ "; }"
-  | .ret e => "return " ++ exprStr e ++ ";"
-  | .trap => "__builtin_trap();"
+    ["if " ++ exprStr c ++ " {", "  goto L" ++ toString t ++ ";", "} else {",
+      "  goto L" ++ toString f ++ ";", "}"]
+  | .ret e => ["return " ++ exprStr e ++ ";"]
+  | .trap => ["__builtin_trap();"]
 
 /-- Registers read by a terminator. -/
 def termReads : Term → List Nat
@@ -117,133 +147,100 @@ def termReads : Term → List Nat
   | .ret e => exprRegs e
   | .trap => []
 
-def blockLines (i : Nat) (b : Block) : List String :=
-  let label := "L" ++ toString i ++ ":"
-  if b.ops.isEmpty then
-    [label, termStr b.term]
-  else
-    [label] ++ b.ops.map opStr ++ [termStr b.term]
-
-def blockStr (i : Nat) (b : Block) : String :=
-  String.intercalate "\n  " (blockLines i b)
-
-/-- Render one program with a caller-selected block renderer.  Both the
-    digested text and the annotated output go through this function, so a
-    change to the emitted algorithm necessarily changes `kernelText`. -/
-def programStrWith (signatureSuffix : String)
-    (renderBlock : Nat → Block → String) (p : Program) : String :=
-  let valueParam := if p.params.contains .value then ", uint64_t value" else ""
-  let outParams :=
-    String.join ((List.range p.outCount).map
-      (fun i => ", uint64_t *out" ++ toString i))
-  let signature :=
-    "static inline uint64_t " ++ p.name ++ "(struct mpmc_queue *q" ++
-    ", uint64_t capacity, uint64_t mask, uint64_t limit" ++
-    valueParam ++ outParams ++ ") {" ++ signatureSuffix
-  let regs :=
-    "  uint64_t " ++
-    String.intercalate ", "
-      ((List.range p.regCount).map (fun i => "r" ++ toString i ++ " = 0")) ++
-    ";"
-  let blocks :=
-    String.intercalate "\n" ((List.range p.blocks.length).map
-      (fun i =>
-        match p.blocks[i]? with
-        | some b => renderBlock i b
-        | none => ""))
-  signature ++ "\n" ++ regs ++ "\n  goto L" ++ toString p.entry ++ ";\n" ++
-    blocks ++ "\n}"
-
-def programStr (p : Program) : String :=
-  programStrWith "" blockStr p
-
-/-- The generated kernel entry points keep the fixed shared-memory ABI
-    parameter order.  The signature must stay valid C11, so the
-    C++-only anonymous-namespace and trailing-return-type rewrites cannot
-    apply; those are suppressed at the generated line. -/
-def swapParameterDirective : String :=
-  "// NOLINT(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)"
-
-/-- A `casHint` that overwrites a register no later instruction in its block
-    reads leaves a dead store in the generated C. -/
-def deadStoreDirective : String :=
-  "// NOLINT(clang-analyzer-deadcode.DeadStores)"
-
-/-- The `loadCell` local mirrors the digested Lean cell value.  Qualifying it
-    `const` would change the digested kernel text and therefore the shared
-    ABI hash without changing behaviour, so the generated line keeps the
-    reviewed declaration. -/
-def constCellDirective : String :=
-  "// NOLINT(misc-const-correctness)"
-
-def opLine (readsAfter : List Nat) (op : Op) : String :=
-  let line := opStr op
-  match op with
-  | .casHint r _ _ _ _ =>
-      if readsAfter.contains r then line else line ++ " " ++ deadStoreDirective
-  | .loadCell _ _ _ _ => line ++ " " ++ constCellDirective
-  | _ => line
-
-/-- Render one block, annotating only the generated sites that the reviewed
-    clang-tidy profile reports.  The annotations are comments and do not enter
-    `kernelText` or the kernel digest. -/
-def annotatedOpLines (ops : List Op) (term : Term) : List String :=
-  let rec go (remaining : List Op) (readsAfter : List Nat) (lines : List String) :
-      List String :=
+/-- Render the operations of one block in program order.  `readsAfter` is the
+    set of registers read later in the same block, including its terminator. -/
+def opBlockLines (ops : List Op) (term : Term) : List String :=
+  let rec go (remaining : List Op) (readsAfter : List Nat) (lines : List String) : List String :=
     match remaining with
     | [] => lines
-    | op :: rest =>
-        go rest (opReads op ++ readsAfter) (opLine readsAfter op :: lines)
+    | op :: rest => go rest (opReads op ++ readsAfter) (opLines readsAfter op ++ lines)
   go ops.reverse (termReads term) []
 
-def annotatedBlockLines (i : Nat) (b : Block) : List String :=
+def blockLines (i : Nat) (b : Block) : List String :=
   let label := "L" ++ toString i ++ ":"
-  if b.ops.isEmpty then
-    [label, termStr b.term]
+  if b.ops.isEmpty then [label] ++ (termLines b.term).map (fun line => "  " ++ line)
   else
-    [label] ++ annotatedOpLines b.ops b.term ++ [termStr b.term]
+    [label] ++ (opBlockLines b.ops b.term).map (fun line => "  " ++ line) ++
+      (termLines b.term).map (fun line => "  " ++ line)
 
-def annotatedBlockStr (i : Nat) (b : Block) : String :=
-  String.intercalate "\n  " (annotatedBlockLines i b)
+def blockStr (i : Nat) (b : Block) : String :=
+  String.intercalate "\n" (blockLines i b)
 
-def annotatedProgramStr (p : Program) : String :=
-  programStrWith (" " ++ swapParameterDirective) annotatedBlockStr p
+/-- Render one program exactly as it is shipped.  The text produced here is the
+    input to both the digest and the checked-in header, so a formatting change
+    is a digest change even when the addressed algorithm is unchanged.  Every
+    line is already clang-format-canonical under the repository's 80-column
+    profile, so the generated include needs no formatter exception. -/
+def programStr (p : Program) : String :=
+  let valueParam := if p.params.contains .value then ["uint64_t value"] else []
+  let outParams := (List.range p.outCount).map (fun i => "uint64_t *out" ++ toString i)
+  let params :=
+    ["struct mpmc_queue *q", "uint64_t capacity", "uint64_t mask", "uint64_t limit"] ++
+      valueParam ++
+      outParams
+  let signature :=
+    String.intercalate "\n" (formatCall ("static inline uint64_t " ++ p.name ++ "(") params ") {")
+  let regs :=
+    String.intercalate "\n"
+      (formatCall "  uint64_t " ((List.range p.regCount).map (fun i => "r" ++ toString i ++ " = 0"))
+        ";")
+  let blocks :=
+    String.intercalate "\n"
+      ((List.range p.blocks.length).map
+        (fun i =>
+          match p.blocks[i]? with
+          | some b => blockStr i b
+          | none => ""))
+  signature ++ "\n" ++ regs ++ "\n  goto L" ++ toString p.entry ++ ";\n" ++ blocks ++ "\n}"
+
+/-- The generated kernel entry points keep the fixed shared-memory ABI
+    parameter order, so C's swappable-parameter warning is expected at the
+    function line.  The anonymous-namespace and trailing-return-type rewrites
+    are C++-only and cannot apply to the shared C11 header. -/
+def entryPointDirective : String :=
+  "// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)"
 
 def kernelText : String :=
   programStr pushProgram ++ "\n\n" ++ programStr popProgram
 
 /-- FNV-1a 64 over the exact generated algorithm text.  The digest is part of
     the shared-memory kernel-ABI hash, so a change to either program changes
-    the ABI even if a human forgets to bump a version constant. -/
+    the ABI even if a human forgets to bump a version constant.  The review-only
+    `NOLINTNEXTLINE` lines inserted by `render` are outside `kernelText`; the
+    generated-file guard strips exactly those lines before auditing the C. -/
 def kernelDigest : Nat :=
   let mask := 18446744073709551615
-  kernelText.toList.foldl
-    (fun h c => ((h ^^^ c.toNat) * 1099511628211) &&& mask)
+  kernelText.toList.foldl (fun h c => ((h ^^^ c.toNat) * 1099511628211) &&& mask)
     14695981039346656037
 
 def banner : String :=
   "/* Generated by `lake exe mpmc-codegen` from Mpmc/Kernel.lean.\n" ++
-  "   Do not edit by hand; regenerate and commit. */\n\n"
+    "   Do not edit by hand; regenerate and commit. */\n\n"
 
 def digestDefine : String :=
-  "#define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(" ++
-  toString kernelDigest ++ ")\n\n"
+  "#define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(" ++ toString kernelDigest ++ ")\n\n"
 
 def render : String :=
-  "/*\n" ++
-  " * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.\n" ++
-  " * The contents of this file are subject to the Common Public Attribution\n" ++
-  " * License Version 1.0 (the \"License\"); you may not use this file except in\n" ++
-  " * compliance with the License. You may obtain a copy of the License at\n" ++
-  " * https://opensource.org/license/cpal-1-0.\n" ++
-  " * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi\n" ++
-  " * Abdollahpour. See LICENSE and NOTICE.\n" ++
-  " */\n\n" ++
-  "#ifndef MPMC_LEAN_KERNEL_INC\n" ++
-  "#define MPMC_LEAN_KERNEL_INC\n\n" ++
-  banner ++ digestDefine ++
-  annotatedProgramStr pushProgram ++ "\n\n" ++ annotatedProgramStr popProgram ++
-  "\n#endif /* MPMC_LEAN_KERNEL_INC */\n"
+  "/*\n" ++ " * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.\n" ++
+    " * The contents of this file are subject to the Common Public Attribution\n" ++
+    " * License Version 1.0 (the \"License\"); you may not use this file except in\n" ++
+    " * compliance with the License. You may obtain a copy of the License at\n" ++
+    " * https://opensource.org/license/cpal-1-0.\n" ++
+    " * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi\n" ++
+    " * Abdollahpour. See LICENSE and NOTICE.\n" ++
+    " */\n\n" ++
+    "#ifndef MPMC_LEAN_KERNEL_INC\n" ++
+    "#define MPMC_LEAN_KERNEL_INC\n\n" ++
+    banner ++
+    digestDefine ++
+    entryPointDirective ++
+    "\n" ++
+    programStr pushProgram ++
+    "\n\n" ++
+    entryPointDirective ++
+    "\n" ++
+    programStr popProgram ++
+    "\n#endif /* MPMC_LEAN_KERNEL_INC */\n"
 
 end Mpmc.Codegen
 

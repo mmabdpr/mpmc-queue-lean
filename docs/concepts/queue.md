@@ -20,12 +20,12 @@ threads may push and pop concurrently.
 
 ## Limits
 
-| Item | Value |
-| --- | --- |
-| Capacity | Power of two in `[2, 2^24]` |
-| Payload | One 64-bit word |
-| Memory | `384 + 128 * capacity` bytes; about 2 GiB at maximum |
-| Publication horizon | `2^63 - capacity`; unreachable in practice |
+| Item                | Value                                                |
+| ------------------- | ---------------------------------------------------- |
+| Capacity            | Power of two in `[2, 2^24]`                          |
+| Payload             | One 64-bit word                                      |
+| Memory              | `384 + 128 * capacity` bytes; about 2 GiB at maximum |
+| Publication horizon | `2^63 - capacity`; unreachable in practice           |
 
 ## Rules
 

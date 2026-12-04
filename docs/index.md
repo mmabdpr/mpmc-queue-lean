@@ -10,18 +10,18 @@ and runs a first queue and channel.
 
 ## Choose a path
 
-| I want to... | Read |
-| --- | --- |
-| Use the queue or channel from C | [C binding](bindings/c.md) |
-| Use C++ | [C++ binding](bindings/cpp.md) |
-| Use Rust | [Rust binding](bindings/rust.md) |
-| Use C# / .NET | [C# binding](bindings/csharp.md) |
-| Understand the semantics | [Queue](concepts/queue.md) and [shared memory](concepts/shared-memory.md) |
-| Check platform support | [Portability](concepts/portability.md) |
-| Know what is proved | [Verification boundary](concepts/verification-boundary.md) |
-| Run the examples | [Examples](https://github.com/mmabdpr/mpmc-queue-lean/tree/main/examples) |
-| Build, test, benchmark, or release | [Operations](operations/build.md) |
-| See why it works | [Design](design/proof.md) |
+| I want to...                       | Read                                                                      |
+| ---------------------------------- | ------------------------------------------------------------------------- |
+| Use the queue or channel from C    | [C binding](bindings/c.md)                                                |
+| Use C++                            | [C++ binding](bindings/cpp.md)                                            |
+| Use Rust                           | [Rust binding](bindings/rust.md)                                          |
+| Use C# / .NET                      | [C# binding](bindings/csharp.md)                                          |
+| Understand the semantics           | [Queue](concepts/queue.md) and [shared memory](concepts/shared-memory.md) |
+| Check platform support             | [Portability](concepts/portability.md)                                    |
+| Know what is proved                | [Verification boundary](concepts/verification-boundary.md)                |
+| Run the examples                   | [Examples](https://github.com/mmabdpr/mpmc-queue-lean/tree/main/examples) |
+| Build, test, benchmark, or release | [Operations](operations/build.md)                                         |
+| See why it works                   | [Design](design/proof.md)                                                 |
 
 ## Reference
 

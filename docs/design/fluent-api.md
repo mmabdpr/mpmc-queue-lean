@@ -79,24 +79,24 @@ is explicit and outside the transport guarantee.
 
 ## Common semantics
 
-| Stage | Contract |
-| --- | --- |
-| Acquire | One receive acquires exactly one slot. No prefetch. A successful receive is the slot's lease. |
-| Filter | Runs while the slot is held. Rejection releases the slot. A filter exception releases the slot and propagates. |
-| `Take(n)` | Counts messages that pass the preceding conditions. `Take(0)` acquires nothing. |
-| Attempt budget | Bounds receive attempts, including rejected and empty scans. It is not a match limit. |
-| Action | Runs while the slot is held. It may read bytes and run built-ins. Only C++ has explicit retention (`pin`) in the legacy `borrow_ref` terminal. |
-| Disposition | `Ack` releases and continues; `AckAndStop` releases and stops; `Requeue` appends the same `(len, slot)` as a new publication event and stops. The borrow scope ends before disposition. |
-| Terminal | Releases every slot it still owns before returning or exposing an owned result. Callback stop, callback error, cleanup failure, and failed requeue are distinguished. |
-| Deadline | Checked at attempt boundaries. Precedence: satisfied `Take`, cancellation/stop, deadline, attempt budget. Never preempts an in-flight receive, callback, or disposition. |
-| `Empty` | An observation, not end-of-stream. A blocking terminal backs off; a `try_` terminal returns. |
-| `Removed` | An observation, not a global snapshot. A final drain needs publisher and requeuer quiescence. |
-| `Corrupt`, `Forked`, `Exhausted` | Terminal faults for that run. The token is not retried. |
-| Cancellation | Checked between acquisitions and in backoff, never inside a callback. |
-| Multiple consumers | Independent cursors compete. No broadcast, fairness promise, or cross-consumer ordering. |
-| Retention | A retained C++ handle pins its slot. Enough retention can exhaust the free queue; that is an availability failure, not a safety one. Rust retention is the existing raw `Message` API; C# has no pin in this release. |
-| Same-channel relay | A callback that publishes to the same channel while holding a slot can deadlock under backpressure. Use a second channel or copy out first; no API can bound arbitrary callbacks. |
-| Requeue | A new tail publication event of the same payload. Requeue may duplicate processing. It never copies, never falls back to release, and is not crash recovery. A consumer that dies before requeue loses its message. |
+| Stage                            | Contract                                                                                                                                                                                                              |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Acquire                          | One receive acquires exactly one slot. No prefetch. A successful receive is the slot's lease.                                                                                                                         |
+| Filter                           | Runs while the slot is held. Rejection releases the slot. A filter exception releases the slot and propagates.                                                                                                        |
+| `Take(n)`                        | Counts messages that pass the preceding conditions. `Take(0)` acquires nothing.                                                                                                                                       |
+| Attempt budget                   | Bounds receive attempts, including rejected and empty scans. It is not a match limit.                                                                                                                                 |
+| Action                           | Runs while the slot is held. It may read bytes and run built-ins. Only C++ has explicit retention (`pin`) in the legacy `borrow_ref` terminal.                                                                        |
+| Disposition                      | `Ack` releases and continues; `AckAndStop` releases and stops; `Requeue` appends the same `(len, slot)` as a new publication event and stops. The borrow scope ends before disposition.                               |
+| Terminal                         | Releases every slot it still owns before returning or exposing an owned result. Callback stop, callback error, cleanup failure, and failed requeue are distinguished.                                                 |
+| Deadline                         | Checked at attempt boundaries. Precedence: satisfied `Take`, cancellation/stop, deadline, attempt budget. Never preempts an in-flight receive, callback, or disposition.                                              |
+| `Empty`                          | An observation, not end-of-stream. A blocking terminal backs off; a `try_` terminal returns.                                                                                                                          |
+| `Removed`                        | An observation, not a global snapshot. A final drain needs publisher and requeuer quiescence.                                                                                                                         |
+| `Corrupt`, `Forked`, `Exhausted` | Terminal faults for that run. The token is not retried.                                                                                                                                                               |
+| Cancellation                     | Checked between acquisitions and in backoff, never inside a callback.                                                                                                                                                 |
+| Multiple consumers               | Independent cursors compete. No broadcast, fairness promise, or cross-consumer ordering.                                                                                                                              |
+| Retention                        | A retained C++ handle pins its slot. Enough retention can exhaust the free queue; that is an availability failure, not a safety one. Rust retention is the existing raw `Message` API; C# has no pin in this release. |
+| Same-channel relay               | A callback that publishes to the same channel while holding a slot can deadlock under backpressure. Use a second channel or copy out first; no API can bound arbitrary callbacks.                                     |
+| Requeue                          | A new tail publication event of the same payload. Requeue may duplicate processing. It never copies, never falls back to release, and is not crash recovery. A consumer that dies before requeue loses its message.   |
 
 Ordering: take, stop, attempt budget, receive. `Removed` is returned after the
 queue's current messages drain; a reservation admitted before retirement may
@@ -272,7 +272,7 @@ ch.consume()
   calls). Both return a `drain_result` with attempt, receive, match, release,
   cleanup-failure, transfer, receive-status, release-status, and take-satisfied
   fields. On a normal return, `receives == releases + transfers +
-  cleanup_failures`; a fork-abandoned token is a cleanup failure because no
+cleanup_failures`; a fork-abandoned token is a cleanup failure because no
   native release is attempted after fork.
 - The terminal copies or moves its immutable plan into a local before invoking
   the action. Resetting or rebinding the recipe from a callback cannot change
@@ -290,7 +290,7 @@ ch.consume()
   deliberately no `pin()` and no conversion to `borrow_ref`. A successful
   requeue stops with `drain_status::requeued`; a failed requeue stops with
   `cleanup_failure` and keeps the native `requeue_status`. `receives ==
-  releases + requeues + transfers + cleanup_failures` on normal returns.
+releases + requeues + transfers + cleanup_failures` on normal returns.
 - `deadline(time_point)` and `timeout(duration)` add a cooperative monotonic
   deadline. A blocking terminal caps after a deadline; `timed_out` is a normal
   observation. Deadlines never preempt an action or disposition.
