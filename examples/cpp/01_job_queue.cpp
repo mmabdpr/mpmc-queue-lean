@@ -53,51 +53,68 @@ void require_write(int result) {
     }                                                                          \
   } while (0)
 
+auto fill(mpmc::queue &jobs) -> bool {
+  // Fill exactly to capacity with distinct, ordered job IDs.
+  for (std::uint64_t i = 0; i < kCapacity; ++i) {
+    const bool pushed = jobs.push(kFirstJob + i);
+    CHECK(pushed);
+    if (!pushed) {
+      const auto job_id = static_cast<std::uint64_t>(kFirstJob + i);
+      (void)std::fprintf(
+          stderr,
+          "01_job_queue: push rejected before capacity at job %" PRIu64 "\n",
+          job_id);
+      return false;
+    }
+  }
+  return true;
+}
+
+void check_full(mpmc::queue &jobs) {
+  // Full: this push must fail without blocking or disturbing the contents.
+  CHECK(!jobs.push(kFirstJob + kCapacity));
+}
+
+auto drain(mpmc::queue &jobs) -> bool {
+  // FIFO: the drained IDs must match the submission order exactly.
+  for (std::uint64_t i = 0; i < kCapacity; ++i) {
+    std::uint64_t job = 0;
+    const bool popped = jobs.pop(job);
+    CHECK(popped);
+    CHECK(job == kFirstJob + i);
+    if (!popped) {
+      (void)std::fprintf(stderr, "01_job_queue: pop failed at position %llu\n",
+                         static_cast<unsigned long long>(i));
+      return false;
+    }
+  }
+  return true;
+}
+
+void check_empty_and_reuse(mpmc::queue &jobs) {
+  // Empty: the next pop is rejected by the same non-blocking contract.
+  std::uint64_t job = 0;
+  CHECK(!jobs.pop(job));
+
+  // Draining freed all slots, so the queue accepts work again.
+  CHECK(jobs.push(kFirstJob + kCapacity));
+  CHECK(jobs.pop(job));
+  CHECK(job == kFirstJob + kCapacity);
+}
+
 } // namespace
 
 auto main() -> int {
   try {
     mpmc::queue jobs(kCapacity);
-
-    // Fill exactly to capacity with distinct, ordered job IDs.
-    for (std::uint64_t i = 0; i < kCapacity; ++i) {
-      const bool pushed = jobs.push(kFirstJob + i);
-      CHECK(pushed);
-      if (!pushed) {
-        const auto job_id = static_cast<std::uint64_t>(kFirstJob + i);
-        (void)std::fprintf(
-            stderr,
-            "01_job_queue: push rejected before capacity at job %" PRIu64 "\n",
-            job_id);
-        return 1;
-      }
+    if (!fill(jobs)) {
+      return 1;
     }
-
-    // Full: this push must fail without blocking or disturbing the contents.
-    CHECK(!jobs.push(kFirstJob + kCapacity));
-
-    // FIFO: the drained IDs must match the submission order exactly.
-    for (std::uint64_t i = 0; i < kCapacity; ++i) {
-      std::uint64_t job = 0;
-      const bool popped = jobs.pop(job);
-      CHECK(popped);
-      CHECK(job == kFirstJob + i);
-      if (!popped) {
-        (void)std::fprintf(stderr,
-                           "01_job_queue: pop failed at position %llu\n",
-                           static_cast<unsigned long long>(i));
-        return 1;
-      }
+    check_full(jobs);
+    if (!drain(jobs)) {
+      return 1;
     }
-
-    // Empty: the next pop is rejected by the same non-blocking contract.
-    std::uint64_t job = 0;
-    CHECK(!jobs.pop(job));
-
-    // Draining freed all slots, so the queue accepts work again.
-    CHECK(jobs.push(kFirstJob + kCapacity));
-    CHECK(jobs.pop(job));
-    CHECK(job == kFirstJob + kCapacity);
+    check_empty_and_reuse(jobs);
 
     if (failures != 0) {
       (void)std::fprintf(stderr, "01_job_queue: %d failure(s)\n", failures);

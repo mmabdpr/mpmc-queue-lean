@@ -124,6 +124,94 @@ struct name_guard {
   ~name_guard() { (void)mpmc::shm::channel::remove(name); }
 };
 
+auto fill(mpmc::shm::channel &channel) -> bool {
+  // Fill every slot.
+  for (std::uint32_t sequence = 0; sequence < kSlots; ++sequence) {
+    const event value = make_event(sequence);
+    const mpmc::shm::status status = channel.try_send(&value, sizeof(value));
+    if (status != mpmc::shm::status::ok) {
+      (void)std::fprintf(stderr, "05_backpressure: fill send %u failed: %s\n",
+                         static_cast<unsigned>(sequence),
+                         mpmc::shm::strerror(status));
+      return false;
+    }
+  }
+  return true;
+}
+
+void check_rejection(mpmc::shm::channel &channel, const event &overflow) {
+  // Full: try_send rejects immediately instead of blocking.
+  const mpmc::shm::status overflow_status =
+      channel.try_send(&overflow, sizeof(overflow));
+  CHECK(overflow_status == mpmc::shm::status::no_buffer);
+  if (overflow_status != mpmc::shm::status::no_buffer) {
+    (void)std::fprintf(stderr,
+                       "05_backpressure: full try_send returned %s, expected "
+                       "no_buffer\n",
+                       mpmc::shm::strerror(overflow_status));
+  }
+
+  // send_with must reject before running the callback; no reservation is
+  // taken and no partial frame is published.
+  bool callback_ran = false;
+  const mpmc::shm::status reserve_status = channel.send_with(
+      [&callback_ran](std::uint8_t *, std::uint64_t) -> std::uint64_t {
+        callback_ran = true;
+        return 0;
+      });
+  CHECK(reserve_status == mpmc::shm::status::no_buffer);
+  CHECK(!callback_ran);
+}
+
+void drain_one(mpmc::shm::channel &channel, std::uint32_t sequence) {
+  mpmc::shm::message message;
+  const mpmc::shm::status status = channel.try_recv(message);
+  CHECK(status == mpmc::shm::status::ok);
+  CHECK(message.size() == sizeof(event));
+  event value{};
+  if (status == mpmc::shm::status::ok && message.size() == sizeof(event)) {
+    std::memcpy(&value, message.data(), sizeof(value));
+    CHECK(matches(value, sequence));
+  }
+}
+
+void drain(mpmc::shm::channel &channel) {
+  // Drain in publication order.  Each message releases its slot when the
+  // loop iteration ends.
+  for (std::uint32_t sequence = 0; sequence < kSlots; ++sequence) {
+    drain_one(channel, sequence);
+  }
+}
+
+void check_empty(mpmc::shm::channel &channel) {
+  mpmc::shm::message none;
+  const mpmc::shm::status empty_status = channel.try_recv(none);
+  CHECK(empty_status == mpmc::shm::status::empty);
+}
+
+void retire(mpmc::shm::channel &channel, const std::string &name,
+            const event &overflow) {
+  // Retire the name while the handle is still open.  A send after removal is
+  // rejected non-blockingly, and the last close finishes the unlink.
+  const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
+  CHECK(removed == mpmc::shm::status::ok);
+  const mpmc::shm::status late_status =
+      channel.try_send(&overflow, sizeof(overflow));
+  CHECK(late_status == mpmc::shm::status::removed);
+}
+
+auto run_channel(mpmc::shm::channel &channel, const std::string &name) -> bool {
+  if (!fill(channel)) {
+    return false;
+  }
+  const event overflow = make_event(kSlots);
+  check_rejection(channel, overflow);
+  drain(channel);
+  check_empty(channel);
+  retire(channel, name, overflow);
+  return true;
+}
+
 } // namespace
 
 auto main() -> int try {
@@ -141,71 +229,9 @@ auto main() -> int try {
   try {
     {
       mpmc::shm::channel channel = mpmc::shm::channel::connect(name, config);
-
-      // Fill every slot.
-      for (std::uint32_t sequence = 0; sequence < kSlots; ++sequence) {
-        const event value = make_event(sequence);
-        const mpmc::shm::status status =
-            channel.try_send(&value, sizeof(value));
-        if (status != mpmc::shm::status::ok) {
-          (void)std::fprintf(
-              stderr, "05_backpressure: fill send %u failed: %s\n",
-              static_cast<unsigned>(sequence), mpmc::shm::strerror(status));
-          return 1;
-        }
+      if (!run_channel(channel, name)) {
+        return 1;
       }
-
-      // Full: try_send rejects immediately instead of blocking.
-      const event overflow = make_event(kSlots);
-      const mpmc::shm::status overflow_status =
-          channel.try_send(&overflow, sizeof(overflow));
-      CHECK(overflow_status == mpmc::shm::status::no_buffer);
-      if (overflow_status != mpmc::shm::status::no_buffer) {
-        (void)std::fprintf(
-            stderr,
-            "05_backpressure: full try_send returned %s, expected "
-            "no_buffer\n",
-            mpmc::shm::strerror(overflow_status));
-      }
-
-      // send_with must reject before running the callback; no reservation is
-      // taken and no partial frame is published.
-      bool callback_ran = false;
-      const mpmc::shm::status reserve_status = channel.send_with(
-          [&callback_ran](std::uint8_t *, std::uint64_t) -> std::uint64_t {
-            callback_ran = true;
-            return 0;
-          });
-      CHECK(reserve_status == mpmc::shm::status::no_buffer);
-      CHECK(!callback_ran);
-
-      // Drain in publication order.  Each message releases its slot when the
-      // loop iteration ends.
-      for (std::uint32_t sequence = 0; sequence < kSlots; ++sequence) {
-        mpmc::shm::message message;
-        const mpmc::shm::status status = channel.try_recv(message);
-        CHECK(status == mpmc::shm::status::ok);
-        CHECK(message.size() == sizeof(event));
-        event value{};
-        if (status == mpmc::shm::status::ok &&
-            message.size() == sizeof(event)) {
-          std::memcpy(&value, message.data(), sizeof(value));
-          CHECK(matches(value, sequence));
-        }
-      }
-
-      mpmc::shm::message none;
-      const mpmc::shm::status empty_status = channel.try_recv(none);
-      CHECK(empty_status == mpmc::shm::status::empty);
-
-      // Retire the name while the handle is still open.  A send after
-      // removal is rejected non-blockingly, and the last close finishes the
-      // unlink.
-      const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
-      CHECK(removed == mpmc::shm::status::ok);
-      const mpmc::shm::status late_status =
-          channel.try_send(&overflow, sizeof(overflow));
-      CHECK(late_status == mpmc::shm::status::removed);
     } // Last close runs the bounded cleanup.
 
     const mpmc::shm::status leftover = mpmc::shm::channel::remove(name);

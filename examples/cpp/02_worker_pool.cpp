@@ -77,6 +77,106 @@ private:
   std::vector<std::thread> threads_;
 };
 
+struct shared_work {
+  mpmc::queue *jobs;
+  std::vector<std::atomic<unsigned char>> *seen;
+  std::atomic<std::uint64_t> *consumed;
+  std::atomic<bool> *abort;
+};
+
+void consume_jobs(shared_work &work) {
+  for (;;) {
+    std::uint64_t job = 0;
+    if (!work.jobs->pop(job)) {
+      if (work.abort->load(std::memory_order_relaxed)) {
+        return;
+      }
+      std::this_thread::yield();
+      continue;
+    }
+    if (job == kShutdown) {
+      return;
+    }
+    if (job >= kTotalJobs) {
+      note_error("consumer received an out-of-range job id");
+      continue;
+    }
+    const unsigned char prior =
+        (*work.seen)[static_cast<std::size_t>(job)].fetch_add(
+            1, std::memory_order_relaxed);
+    if (prior != 0) {
+      note_error("consumer received a duplicate job id");
+    }
+    work.consumed->fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+void produce_jobs(shared_work &work, std::uint64_t producer) {
+  const std::uint64_t base = producer * kJobsPerProducer;
+  for (std::uint64_t offset = 0; offset < kJobsPerProducer; ++offset) {
+    const std::uint64_t job = base + offset;
+    for (;;) {
+      if (work.jobs->push(job)) {
+        break;
+      }
+      if (work.abort->load(std::memory_order_relaxed)) {
+        return;
+      }
+      // The bounded queue is full; a producer applies backpressure.
+      std::this_thread::yield();
+    }
+  }
+}
+
+void push_sentinels(mpmc::queue &jobs) {
+  for (std::uint64_t sentinel = 0; sentinel < kConsumerCount; ++sentinel) {
+    while (!jobs.push(kShutdown)) {
+      std::this_thread::yield();
+    }
+  }
+}
+
+auto verify_jobs(const std::vector<std::atomic<unsigned char>> &seen,
+                 const std::atomic<std::uint64_t> &consumed) -> int {
+  std::uint64_t missing = 0;
+  std::uint64_t duplicated = 0;
+  for (std::uint64_t job = 0; job < kTotalJobs; ++job) {
+    const unsigned char count =
+        seen[static_cast<std::size_t>(job)].load(std::memory_order_relaxed);
+    if (count == 0) {
+      ++missing;
+    } else if (count > 1) {
+      ++duplicated;
+    }
+  }
+
+  int failures = 0;
+  if (missing != 0) {
+    (void)std::fprintf(stderr,
+                       "02_worker_pool: %llu job(s) were never delivered\n",
+                       static_cast<unsigned long long>(missing));
+    ++failures;
+  }
+  if (duplicated != 0) {
+    (void)std::fprintf(stderr,
+                       "02_worker_pool: %llu job(s) were delivered twice\n",
+                       static_cast<unsigned long long>(duplicated));
+    ++failures;
+  }
+  if (consumed.load(std::memory_order_relaxed) != kTotalJobs) {
+    (void)std::fprintf(stderr,
+                       "02_worker_pool: consumers counted %llu of %llu jobs\n",
+                       static_cast<unsigned long long>(
+                           consumed.load(std::memory_order_relaxed)),
+                       static_cast<unsigned long long>(kTotalJobs));
+    ++failures;
+  }
+  if (errors.load(std::memory_order_relaxed) != 0) {
+    ++failures;
+  }
+  return failures;
+}
+
 } // namespace
 
 auto main() -> int {
@@ -92,57 +192,18 @@ auto main() -> int {
 
     std::atomic<std::uint64_t> consumed{0};
     std::atomic<bool> abort{false};
+    shared_work work{&jobs, &seen, &consumed, &abort};
 
     thread_group producers;
     thread_group consumers;
 
     try {
       for (std::uint64_t worker = 0; worker < kConsumerCount; ++worker) {
-        consumers.spawn([&jobs, &seen, &consumed, &abort]() {
-          for (;;) {
-            std::uint64_t job = 0;
-            if (!jobs.pop(job)) {
-              if (abort.load(std::memory_order_relaxed)) {
-                return;
-              }
-              std::this_thread::yield();
-              continue;
-            }
-            if (job == kShutdown) {
-              return;
-            }
-            if (job >= kTotalJobs) {
-              note_error("consumer received an out-of-range job id");
-              continue;
-            }
-            const unsigned char prior =
-                seen[static_cast<std::size_t>(job)].fetch_add(
-                    1, std::memory_order_relaxed);
-            if (prior != 0) {
-              note_error("consumer received a duplicate job id");
-            }
-            consumed.fetch_add(1, std::memory_order_relaxed);
-          }
-        });
+        consumers.spawn([&work]() { consume_jobs(work); });
       }
 
       for (std::uint64_t producer = 0; producer < kProducerCount; ++producer) {
-        producers.spawn([&jobs, &abort, producer]() {
-          const std::uint64_t base = producer * kJobsPerProducer;
-          for (std::uint64_t offset = 0; offset < kJobsPerProducer; ++offset) {
-            const std::uint64_t job = base + offset;
-            for (;;) {
-              if (jobs.push(job)) {
-                break;
-              }
-              if (abort.load(std::memory_order_relaxed)) {
-                return;
-              }
-              // The bounded queue is full; a producer applies backpressure.
-              std::this_thread::yield();
-            }
-          }
-        });
+        producers.spawn([&work, producer]() { produce_jobs(work, producer); });
       }
     } catch (...) {
       abort.store(true, std::memory_order_relaxed);
@@ -152,49 +213,10 @@ auto main() -> int {
     // All jobs are queued before any sentinel, so FIFO order guarantees that
     // a consumer stops only after every earlier job has been delivered.
     producers.join();
-    for (std::uint64_t sentinel = 0; sentinel < kConsumerCount; ++sentinel) {
-      while (!jobs.push(kShutdown)) {
-        std::this_thread::yield();
-      }
-    }
+    push_sentinels(jobs);
     consumers.join();
 
-    std::uint64_t missing = 0;
-    std::uint64_t duplicated = 0;
-    for (std::uint64_t job = 0; job < kTotalJobs; ++job) {
-      const unsigned char count =
-          seen[static_cast<std::size_t>(job)].load(std::memory_order_relaxed);
-      if (count == 0) {
-        ++missing;
-      } else if (count > 1) {
-        ++duplicated;
-      }
-    }
-
-    int failures = 0;
-    if (missing != 0) {
-      (void)std::fprintf(stderr,
-                         "02_worker_pool: %llu job(s) were never delivered\n",
-                         static_cast<unsigned long long>(missing));
-      ++failures;
-    }
-    if (duplicated != 0) {
-      (void)std::fprintf(stderr,
-                         "02_worker_pool: %llu job(s) were delivered twice\n",
-                         static_cast<unsigned long long>(duplicated));
-      ++failures;
-    }
-    if (consumed.load(std::memory_order_relaxed) != kTotalJobs) {
-      (void)std::fprintf(
-          stderr, "02_worker_pool: consumers counted %llu of %llu jobs\n",
-          static_cast<unsigned long long>(
-              consumed.load(std::memory_order_relaxed)),
-          static_cast<unsigned long long>(kTotalJobs));
-      ++failures;
-    }
-    if (errors.load(std::memory_order_relaxed) != 0) {
-      ++failures;
-    }
+    const int failures = verify_jobs(seen, consumed);
     if (failures != 0) {
       (void)std::fprintf(stderr, "02_worker_pool: %d failure(s)\n", failures);
       return 1;

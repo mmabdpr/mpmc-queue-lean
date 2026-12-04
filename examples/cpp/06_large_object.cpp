@@ -538,94 +538,127 @@ void usage(std::FILE *out) {
            "  suffixes: K, M, G (powers of 1024)\n");
 }
 
-} // namespace
+struct option_token {
+  const char *name;
+  const char *value;
+};
 
-auto main(int argc, char **argv) -> int {
-  if (!document_conformance()) {
-    (void)std::fprintf(stderr,
-                       "06_large_object: document conformance failed\n");
+/* Returns -2 for an unknown or incomplete option, 0 for a flag, and 1 when
+ * the option consumed the next argument.  Invalid values throw. */
+auto apply_option(run &state, std::uint64_t &slots, option_token token) -> int {
+  const char *const name = token.name;
+  const char *const value = token.value;
+  if (std::strcmp(name, "--bytes") == 0) {
+    if (value == nullptr) {
+      return -2;
+    }
+    state.total = parse_size(value);
     return 1;
   }
-  run state;
-  state.total = UINT64_C(64) << 20U;
-  state.chunk = UINT64_C(4) << 20U;
-  std::uint64_t slots = 2;
-  state.kind = kKindDocument;
+  if (std::strcmp(name, "--chunk") == 0) {
+    if (value == nullptr) {
+      return -2;
+    }
+    state.chunk = parse_size(value);
+    return 1;
+  }
+  if (std::strcmp(name, "--slots") == 0) {
+    if (value == nullptr) {
+      return -2;
+    }
+    char *end = nullptr;
+    if (value[0] < '0' || value[0] > '9') {
+      throw std::runtime_error("invalid --slots");
+    }
+    slots = std::strtoull(value, &end, 10);
+    if (end == value || *end != '\0') {
+      throw std::runtime_error("invalid --slots");
+    }
+    return 1;
+  }
+  if (std::strcmp(name, "--kind") == 0) {
+    if (value == nullptr) {
+      return -2;
+    }
+    const std::string kind = value;
+    if (kind == "array") {
+      state.kind = kKindArray;
+    } else if (kind == "records") {
+      state.kind = kKindRecords;
+    } else if (kind == "document") {
+      state.kind = kKindDocument;
+    } else {
+      throw std::runtime_error("invalid --kind");
+    }
+    return 1;
+  }
+  return -2;
+}
 
-  std::string channel_name;
+/* Returns 0 for success, 1 after printing help, and 2 for an unknown option. */
+auto parse_arguments(int argc, char **argv, run &state,
+                     std::uint64_t &slots) -> int {
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--help") == 0) {
+      usage(stdout);
+      return 1;
+    }
+    const option_token token{argv[i], i + 1 < argc ? argv[i + 1] : nullptr};
+    const int effect = apply_option(state, slots, token);
+    if (effect == -2) {
+      usage(stderr);
+      return 2;
+    }
+    i += effect;
+  }
+  return 0;
+}
+
+void validate_geometry(run &state, std::uint64_t slots) {
+  std::uint64_t width = 1;
+  if (state.kind == kKindArray) {
+    width = 8;
+  } else if (state.kind == kKindRecords) {
+    width = 32;
+  }
+  if ((width > 1 && (state.total % width != 0 || state.chunk % width != 0)) ||
+      state.chunk == 0 || state.chunk > (UINT64_C(1) << 30U) - kHeaderBytes ||
+      slots < 2 || slots > (UINT64_C(1) << 24U) || (slots & (slots - 1)) != 0) {
+    throw std::runtime_error("invalid geometry or object width");
+  }
+  state.chunk_count =
+      state.total / state.chunk + (state.total % state.chunk != 0 ? 1U : 0U);
+  if (state.chunk_count == 0 || state.chunk_count > UINT32_MAX) {
+    throw std::runtime_error("object needs too many chunks");
+  }
+  const std::uint64_t slot_size = state.chunk + kHeaderBytes;
+  if (slot_size > (UINT64_C(1) << 30U) ||
+      slots > (UINT64_C(64) << 30U) / slot_size) {
+    throw std::runtime_error("channel geometry exceeds the mapping limit");
+  }
+}
+
+void make_channel_name(run &state,
+                       std::array<char, MPMC_SHM_NAME_MAX + 1> &name) {
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  state.stream_id =
+      (static_cast<std::uint64_t>(static_cast<std::uint32_t>(::getpid()))
+       << 32U) ^
+      static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+  (void)std::snprintf(name.data(), name.size(), "mpmc-large-%ld-%" PRIx64,
+                      static_cast<long>(::getpid()), state.stream_id);
+}
+
+void run_channel(run &state,
+                 const std::array<char, MPMC_SHM_NAME_MAX + 1> &name,
+                 std::uint64_t slots) {
+  (void)std::fprintf(stderr, "06_large_object: channel=%s\n", name.data());
+  mpmc::shm::channel channel = mpmc::shm::channel::connect(
+      name.data(),
+      {slots, state.chunk + kHeaderBytes, mpmc::shm::peers::same_uid});
+  state.channel = &channel;
   try {
-    for (int i = 1; i < argc; ++i) {
-      if (std::strcmp(argv[i], "--bytes") == 0 && i + 1 < argc) {
-        state.total = parse_size(argv[++i]);
-      } else if (std::strcmp(argv[i], "--chunk") == 0 && i + 1 < argc) {
-        state.chunk = parse_size(argv[++i]);
-      } else if (std::strcmp(argv[i], "--slots") == 0 && i + 1 < argc) {
-        char *end = nullptr;
-        if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
-          throw std::runtime_error("invalid --slots");
-        }
-        slots = std::strtoull(argv[++i], &end, 10);
-        if (end == argv[i] || *end != '\0') {
-          throw std::runtime_error("invalid --slots");
-        }
-      } else if (std::strcmp(argv[i], "--kind") == 0 && i + 1 < argc) {
-        const std::string kind = argv[++i];
-        if (kind == "array") {
-          state.kind = kKindArray;
-        } else if (kind == "records") {
-          state.kind = kKindRecords;
-        } else if (kind == "document") {
-          state.kind = kKindDocument;
-        } else {
-          throw std::runtime_error("invalid --kind");
-        }
-      } else if (std::strcmp(argv[i], "--help") == 0) {
-        usage(stdout);
-        return 0;
-      } else {
-        usage(stderr);
-        return 2;
-      }
-    }
-
-    std::uint64_t width = 1;
-    if (state.kind == kKindArray) {
-      width = 8;
-    } else if (state.kind == kKindRecords) {
-      width = 32;
-    }
-    if ((width > 1 && (state.total % width != 0 || state.chunk % width != 0)) ||
-        state.chunk == 0 || state.chunk > (UINT64_C(1) << 30U) - kHeaderBytes ||
-        slots < 2 || slots > (UINT64_C(1) << 24U) ||
-        (slots & (slots - 1)) != 0) {
-      throw std::runtime_error("invalid geometry or object width");
-    }
-    state.chunk_count =
-        state.total / state.chunk + (state.total % state.chunk != 0 ? 1U : 0U);
-    if (state.chunk_count == 0 || state.chunk_count > UINT32_MAX) {
-      throw std::runtime_error("object needs too many chunks");
-    }
-    const std::uint64_t slot_size = state.chunk + kHeaderBytes;
-    if (slot_size > (UINT64_C(1) << 30U) ||
-        slots > (UINT64_C(64) << 30U) / slot_size) {
-      throw std::runtime_error("channel geometry exceeds the mapping limit");
-    }
-
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    state.stream_id =
-        (static_cast<std::uint64_t>(static_cast<std::uint32_t>(::getpid()))
-         << 32U) ^
-        static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
-    std::array<char, MPMC_SHM_NAME_MAX + 1> name{};
-    (void)std::snprintf(name.data(), name.size(), "mpmc-large-%ld-%" PRIx64,
-                        static_cast<long>(::getpid()), state.stream_id);
-
-    (void)std::fprintf(stderr, "06_large_object: channel=%s\n", name.data());
-    mpmc::shm::channel channel = mpmc::shm::channel::connect(
-        name.data(), {slots, slot_size, mpmc::shm::peers::same_uid});
-    channel_name = name.data();
-    state.channel = &channel;
     std::thread consumer([&] { consume(state); });
     try {
       produce(state);
@@ -656,11 +689,40 @@ auto main(int argc, char **argv) -> int {
         removed != mpmc::shm::status::not_found) {
       (void)std::fprintf(stderr, "warning: remove %s failed\n", name.data());
     }
+  } catch (...) {
+    (void)mpmc::shm::channel::remove(name.data());
+    throw;
+  }
+}
+
+} // namespace
+
+auto main(int argc, char **argv) -> int {
+  if (!document_conformance()) {
+    (void)std::fprintf(stderr,
+                       "06_large_object: document conformance failed\n");
+    return 1;
+  }
+  run state;
+  state.total = UINT64_C(64) << 20U;
+  state.chunk = UINT64_C(4) << 20U;
+  std::uint64_t slots = 2;
+  state.kind = kKindDocument;
+
+  try {
+    const int parsed = parse_arguments(argc, argv, state, slots);
+    if (parsed == 1) {
+      return 0;
+    }
+    if (parsed == 2) {
+      return 2;
+    }
+    validate_geometry(state, slots);
+    std::array<char, MPMC_SHM_NAME_MAX + 1> name{};
+    make_channel_name(state, name);
+    run_channel(state, name, slots);
     return 0;
   } catch (const std::exception &error) {
-    if (!channel_name.empty()) {
-      (void)mpmc::shm::channel::remove(channel_name);
-    }
     (void)std::fprintf(stderr, "06_large_object failed: %s\n", error.what());
     return 1;
   }
