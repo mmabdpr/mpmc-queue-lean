@@ -741,21 +741,6 @@ _SELFTEST_MALFORMED = {
     ),
 }
 
-_SELFTEST_MALFORMED_ANALYSES = {
-    "analysis without a category": (
-        '[{"ref": "refs/heads/main", "commit_sha": "c",'
-        ' "tool": {"name": "CodeQL"}, "error": ""}]'
-    ),
-    "analysis without a ref": (
-        '[{"category": "/language:rust", "commit_sha": "c",'
-        ' "tool": {"name": "CodeQL"}, "error": ""}]'
-    ),
-    "analysis with a non-string error": (
-        '[{"category": "/language:rust", "ref": "refs/heads/main",'
-        ' "commit_sha": "c", "tool": {"name": "CodeQL"}, "error": 7}]'
-    ),
-}
-
 _SELFTEST_REF = "refs/heads/main"
 _SELFTEST_SHA = "a" * 40
 _SELFTEST_OTHER_SHA = "b" * 40
