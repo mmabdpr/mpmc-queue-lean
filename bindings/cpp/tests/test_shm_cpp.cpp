@@ -121,7 +121,7 @@ static auto make_name(const char *tag) -> std::string {
   std::array<char, 160> buffer{};
   const int written =
       std::snprintf(buffer.data(), buffer.size(), "shm-cpp-%ld-%d-%s",
-                    (long)getpid(), ++name_counter, tag);
+                    static_cast<long>(getpid()), ++name_counter, tag);
   if (written < 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     std::abort();
   }

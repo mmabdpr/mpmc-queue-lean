@@ -70,7 +70,7 @@ constexpr std::uint32_t kConsumerFileMagic = 0x52454331U; /* "REC1" */
 /* Hard safety bound for a protocol-declared bulk length.  The benchmark
  * payloads are far smaller than this; the limit keeps a corrupt server reply
  * from driving an unbounded allocation before the payload is validated. */
-constexpr long long kMaxProtocolBulkBytes = 1LLU << 30U;
+constexpr std::int64_t kMaxProtocolBulkBytes = std::int64_t{1024} * 1024 * 1024;
 
 /* A RESP protocol line (type byte, count, or simple string) is short.  A peer
  * that streams bytes without CRLF must not grow the line without a bound. */
@@ -127,7 +127,7 @@ auto parse_u64(const char *text, u64 *out) -> bool {
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 10);
+  const std::uint64_t value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || *end != '\0') {
     return false;
   }
@@ -176,13 +176,13 @@ auto producer_buffer_fits(u64 batch, u64 payload) -> bool {
 /* Compares a list length reported by Redis with the 64-bit in-flight window.
  * A negative length is protocol junk; treat it as empty instead of narrowing
  * the window through a signed cast. */
-auto exceeds_window(long long length, u64 window) -> bool {
+auto exceeds_window(std::int64_t length, u64 window) -> bool {
   return length > 0 && static_cast<u64>(length) > window;
 }
 
 /* Parse a complete signed protocol count.  A partial conversion, trailing
  * junk, or an overflowing value is a malformed reply, not a length. */
-auto parse_protocol_length(const char *text, long long *out) -> bool {
+auto parse_protocol_length(const char *text, std::int64_t *out) -> bool {
   if (text == nullptr || *text == '\0') {
     return false;
   }
@@ -197,7 +197,7 @@ auto parse_protocol_length(const char *text, long long *out) -> bool {
   }
   char *end = nullptr;
   errno = 0;
-  const long long value = std::strtoll(text, &end, 10);
+  const std::int64_t value = std::strtoll(text, &end, 10);
   if (errno != 0 || end == text || *end != '\0') {
     return false;
   }
@@ -208,7 +208,7 @@ auto parse_protocol_length(const char *text, long long *out) -> bool {
 /* A count-producing command (LPUSH, LLEN) must answer with an integer reply
  * and a non-negative value.  Treating `+OK`, a bulk string, an array, or a
  * negative integer as success would hide a protocol or server failure. */
-auto is_nonnegative_integer_reply(char kind, long long value) -> bool {
+auto is_nonnegative_integer_reply(char kind, std::int64_t value) -> bool {
   return kind == ':' && value >= 0;
 }
 
@@ -441,7 +441,7 @@ public:
    * string so it cannot be confused with an empty `$0` payload.  Nested
    * arrays are not needed by this benchmark (BRPOP returns a flat key/value
    * pair). */
-  auto read_reply(char *kind, long long *integer, std::string *bulk,
+  auto read_reply(char *kind, std::int64_t *integer, std::string *bulk,
                   bool *nil = nullptr) -> bool {
     std::string line;
     if (!read_line(&line) || line.empty()) {
@@ -457,7 +457,7 @@ public:
       return true;
     }
     if (line[0] == ':') {
-      long long value = 0;
+      std::int64_t value = 0;
       /* Validate the integer even when the caller discards it: a partial
        * conversion or trailing junk is a malformed reply. */
       if (!parse_protocol_length(line.c_str() + 1, &value)) {
@@ -469,7 +469,7 @@ public:
       return true;
     }
     if (line[0] == '$') {
-      long long length = 0;
+      std::int64_t length = 0;
       if (!parse_protocol_length(line.c_str() + 1, &length)) {
         return false;
       }
@@ -518,7 +518,7 @@ public:
     if (!read_line(&line) || line.empty() || line[0] != '*') {
       return false;
     }
-    long long count = 0;
+    std::int64_t count = 0;
     if (!parse_protocol_length(line.c_str() + 1, &count)) {
       return false;
     }
@@ -546,7 +546,7 @@ public:
     if (!read_line(&line) || line.empty() || line[0] != '$') {
       return false;
     }
-    long long length = 0;
+    std::int64_t length = 0;
     if (!parse_protocol_length(line.c_str() + 1, &length)) {
       return false;
     }
@@ -572,7 +572,7 @@ public:
    * framing failure; the reply type is left to the caller because each
    * command has an exact expected reply. */
   auto command(const std::vector<std::string> &arguments, char *kind,
-               long long *integer) -> bool {
+               std::int64_t *integer) -> bool {
     std::string encoded;
     encoded.reserve(64);
     encoded += '*';
@@ -595,7 +595,7 @@ public:
    * failed reset must fail the run: stale entries would corrupt verification. */
   auto reset_list(const std::string &list) -> bool {
     char kind = 0;
-    long long removed = 0;
+    std::int64_t removed = 0;
     if (!command({"DEL", list}, &kind, &removed)) {
       return false;
     }
@@ -780,7 +780,7 @@ auto run_selftest() -> int {
 
   expect("integer reply", selftest_parse(":12345\r\n", [](redis_connection &c) {
            char kind = 0;
-           long long value = 0;
+           std::int64_t value = 0;
            return c.read_reply(&kind, &value, nullptr) && kind == ':' &&
                   value == 12345;
          }));
@@ -792,7 +792,7 @@ auto run_selftest() -> int {
   expect("integer trailing junk",
          selftest_parse(":12x\r\n", [](redis_connection &c) {
            char kind = 0;
-           long long value = 0;
+           std::int64_t value = 0;
            return !c.read_reply(&kind, &value, nullptr);
          }));
   expect("integer trailing junk without output",
@@ -803,7 +803,7 @@ auto run_selftest() -> int {
   expect("integer overflow",
          selftest_parse(":9223372036854775808\r\n", [](redis_connection &c) {
            char kind = 0;
-           long long value = 0;
+           std::int64_t value = 0;
            return !c.read_reply(&kind, &value, nullptr);
          }));
   expect("simple string", selftest_parse("+OK\r\n", [](redis_connection &c) {
@@ -932,7 +932,7 @@ auto run_selftest() -> int {
   expect("nul in protocol line",
          selftest_parse_bytes(":12\0\r\n", 6, [](redis_connection &c) {
            char kind = 0;
-           long long value = 0;
+           std::int64_t value = 0;
            return !c.read_reply(&kind, &value, nullptr);
          }));
   expect("empty bulk is not nil",
@@ -1023,13 +1023,13 @@ auto run_selftest() -> int {
                         }));
   expect("empty integer", selftest_parse(":\r\n", [](redis_connection &c) {
            char kind = 0;
-           long long value = 0;
+           std::int64_t value = 0;
            return !c.read_reply(&kind, &value, nullptr);
          }));
   expect("whitespace integer",
          selftest_parse(": 1\r\n", [](redis_connection &c) {
            char kind = 0;
-           long long value = 0;
+           std::int64_t value = 0;
            return !c.read_reply(&kind, &value, nullptr);
          }));
   expect("integer command replies",
@@ -1139,14 +1139,14 @@ auto worker_producer(const options &opts) -> int {
     }
     for (u64 i = 0; i < batch; ++i) {
       char kind = 0;
-      long long integer = 0;
+      std::int64_t integer = 0;
       if (!connection.read_reply(&kind, &integer, nullptr) ||
           !is_nonnegative_integer_reply(kind, integer)) {
         (void)std::fprintf(stderr, "resp_bench: LPUSH failed\n");
         return 5;
       }
     }
-    long long length = 0;
+    std::int64_t length = 0;
     char kind = 0;
     if (!connection.read_reply(&kind, &length, nullptr) ||
         !is_nonnegative_integer_reply(kind, length)) {

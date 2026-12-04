@@ -142,7 +142,7 @@ inline auto enable_tcp_nodelay(int fd, socket_tuning &out,
 
 struct poll_request {
   int fd;
-  short events;
+  std::int16_t events;
   std::uint64_t deadline_ns;
 };
 

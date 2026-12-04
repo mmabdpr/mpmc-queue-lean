@@ -22,6 +22,7 @@
  */
 #include "mpmc.h"
 
+#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -63,9 +64,10 @@ auto main() -> int {
       const bool pushed = jobs.push(kFirstJob + i);
       CHECK(pushed);
       if (!pushed) {
-        const auto job_id = static_cast<unsigned long long>(kFirstJob + i);
+        const auto job_id = static_cast<std::uint64_t>(kFirstJob + i);
         (void)std::fprintf(
-            stderr, "01_job_queue: push rejected before capacity at job %llu\n",
+            stderr,
+            "01_job_queue: push rejected before capacity at job %" PRIu64 "\n",
             job_id);
         return 1;
       }

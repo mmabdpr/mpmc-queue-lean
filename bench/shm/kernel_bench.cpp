@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cinttypes>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
@@ -322,9 +323,9 @@ auto main(int argc, char **argv) -> int try {
                          opts.producers, opts.consumers);
       (void)std::fprintf(file, "  \"slots\": %llu,\n",
                          static_cast<unsigned long long>(opts.slots));
-      const auto message_count = static_cast<unsigned long long>(
+      const auto message_count = static_cast<std::uint64_t>(
           opts.messages_per_producer * opts.producers);
-      (void)std::fprintf(file, "  \"messages\": %llu,\n", message_count);
+      (void)std::fprintf(file, "  \"messages\": %" PRIu64 ",\n", message_count);
       (void)std::fprintf(file, "  \"pinned\": %s,\n",
                          opts.pin ? "true" : "false");
       (void)std::fprintf(

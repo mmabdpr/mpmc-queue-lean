@@ -7,7 +7,9 @@
 # documents the policy.  Findings that are specific to fixtures, harnesses, and
 # CLI entry points are silenced at the reporting line with a reasoned
 # `NOLINTNEXTLINE`/`NOLINT`, never by disabling a check or a check family in
-# this profile.
+# this profile.  The whole `google-*` family inherits unchanged; the only
+# google exceptions are line-local `google-readability-casting` NOLINTs on the
+# shared C/C++ header casts that must also parse as C11.
 InheritParentConfig: true
 
 # Thread-safety checks stay enabled for child sources.  A fixture may silence

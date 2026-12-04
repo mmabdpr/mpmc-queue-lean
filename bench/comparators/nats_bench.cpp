@@ -140,7 +140,7 @@ auto parse_u64(const char *text, u64 *out) -> bool {
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 10);
+  const std::uint64_t value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || *end != '\0') {
     return false;
   }

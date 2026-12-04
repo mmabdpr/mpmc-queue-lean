@@ -45,12 +45,14 @@
  * compiles it as C and the header profile compiles the same tokens as C++, so
  * the C++-only spellings that the modernize checks suggest cannot be used
  * here: `using`, trailing return types, `nullptr`, and the C++ standard
- * header spellings would break the C11 parse. */
-// NOLINTBEGIN(modernize-deprecated-headers, modernize-use-nullptr, modernize-use-trailing-return-type, modernize-use-using): C11-compatible public API parsed as both C and C++
+ * header spellings would break the C11 parse.  Each site carries a line-local
+ * NOLINT naming the rewrite it must not take. */
 #ifndef __cplusplus
 #include <stdbool.h>
 #endif
+// NOLINTNEXTLINE(modernize-deprecated-headers): <cstddef> cannot parse as C11
 #include <stddef.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers): <cstdint> cannot parse as C11
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -58,6 +60,7 @@
 #include <stdexcept>
 #endif
 
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_queue mpmc_queue;
 
 /* -------------------------------------------------------------------------
@@ -78,12 +81,15 @@ extern "C" {
 #endif
 
 /* Creates a queue, or returns NULL on invalid capacity/allocation/atomics. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_queue *mpmc_create(uint64_t capacity);
 /* Frees a queue. Requires quiescence; NULL is a no-op. */
 void mpmc_destroy(mpmc_queue *q);
 /* Publishes one value; false when full or unusable. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 bool mpmc_push(mpmc_queue *q, uint64_t value);
 /* Pops the oldest value; false when empty or value is NULL. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 
 #ifdef __cplusplus
@@ -93,9 +99,11 @@ bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 #else
 
 /* Creates a queue, or returns NULL on invalid capacity/allocation/atomics. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline mpmc_queue *mpmc_create(uint64_t capacity) {
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY ||
       (capacity & (capacity - 1)) != 0) {
+    // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
   return mpmc_new(capacity, (UINT64_C(1) << 63U) - capacity);
@@ -105,6 +113,7 @@ static inline mpmc_queue *mpmc_create(uint64_t capacity) {
 static inline void mpmc_destroy(mpmc_queue *q) { mpmc_free(q); }
 
 /* Publishes one value; false when full or unusable. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
   if (!mpmc_valid(q)) {
     return false;
@@ -115,7 +124,9 @@ static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
 }
 
 /* Pops the oldest value; false when empty or value is NULL. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
+  // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
   if (!mpmc_valid(q) || value == NULL) {
     return false;
   }
@@ -130,8 +141,6 @@ static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
 }
 
 #endif /* MPMC_LINKED */
-
-// NOLINTEND(modernize-deprecated-headers, modernize-use-nullptr, modernize-use-trailing-return-type, modernize-use-using)
 
 /* -------------------------------------------------------------------------
  * C++ RAII wrapper

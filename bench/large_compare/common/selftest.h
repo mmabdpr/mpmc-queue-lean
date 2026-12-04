@@ -756,7 +756,7 @@ inline auto redis_reply_selftest(std::string &error) -> bool {
       return false;
     }
     std::array<std::uint8_t, 128> frame{};
-    long long length = 0;
+    std::int64_t length = 0;
     std::string local;
     const int result = redis_detail::read_brpop_reply(
         reader, frame.data(), frame.size(), now_ns() + UINT64_C(2000000000),
@@ -778,7 +778,7 @@ inline auto redis_reply_selftest(std::string &error) -> bool {
       return false;
     }
     std::array<std::uint8_t, 16> frame{};
-    long long length = 0;
+    std::int64_t length = 0;
     std::string local;
     if (!expect(redis_detail::read_brpop_reply(
                     reader, frame.data(), frame.size(),
@@ -797,7 +797,7 @@ inline auto redis_reply_selftest(std::string &error) -> bool {
       return false;
     }
     std::array<std::uint8_t, 16> frame{};
-    long long length = 0;
+    std::int64_t length = 0;
     std::string local;
     const int timed_out = redis_detail::read_brpop_reply(
         reader, frame.data(), frame.size(), now_ns() + UINT64_C(20000000),
@@ -881,7 +881,7 @@ inline auto redis_reply_selftest(std::string &error) -> bool {
       return false;
     }
     std::array<std::uint8_t, 16> frame{};
-    long long length = 0;
+    std::int64_t length = 0;
     std::string local;
     if (!expect(redis_detail::read_brpop_reply(
                     reader, frame.data(), frame.size(),

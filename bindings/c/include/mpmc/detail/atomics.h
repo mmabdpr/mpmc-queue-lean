@@ -14,8 +14,8 @@
 /* These hooks are shared C/C++ header-only code: the same tokens must remain
  * a valid C11 translation unit for the C consumer and the shared-memory
  * implementation.  The modernize rewrites below are C++-only spellings or
- * would require <stdbool.h> here, so they are false positives in this file. */
-// NOLINTBEGIN(modernize-redundant-void-arg, modernize-use-bool-literals, modernize-use-nullptr, modernize-use-trailing-return-type): shared C/C++ atomic hooks must stay valid C11
+ * would require <stdbool.h> here, so they are false positives in this file;
+ * each site carries a line-local NOLINT naming the rewrite. */
 
 /*
  * The four hand-written atomic hooks called by the generated kernel:
@@ -90,7 +90,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// NOLINTNEXTLINE(readability-redundant-declaration): declared here so strict C11 consumers need not include <sys/sysctl.h>; the SDK header re-declares it identically.
+// NOLINTNEXTLINE(readability-redundant-declaration, modernize-use-trailing-return-type): declared here so strict C11 consumers need not include <sys/sysctl.h>; the SDK header re-declares it identically and a C11 declaration is required
 extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 #ifdef __cplusplus
 }
@@ -113,12 +113,14 @@ extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
  * force the unavailable path on an LSE-capable CI runner.  Production builds
  * never define it.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type, modernize-redundant-void-arg): C11 declaration
 static inline int mpmc_arm64_lse_available(void) {
 #if defined(MPMC_TEST_LSE_UNAVAILABLE)
   return 0;
 #elif defined(__APPLE__)
   int value = 0;
   size_t len = sizeof(value);
+  // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
   if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) != 0) {
     return 0;
   }
@@ -159,6 +161,7 @@ static inline int mpmc_cell_lock_free(void) {
 }
 #else
 /* In-process: the existing C11/`__atomic` probe, unchanged. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type, modernize-redundant-void-arg): C11 declaration
 static inline int mpmc_cell_lock_free(void) {
 #if defined(__x86_64__)
   /* CPUID leaf 1, ECX bit 13 is CX16 (cmpxchg16b).  The compile-time atomic
@@ -240,6 +243,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 /* In-process backend: the existing `__atomic` wrappers                      */
 /* ------------------------------------------------------------------------- */
 
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
   /* Both builtins take a const-qualified source pointer: GCC declares them
    * as `const volatile void *` arguments, and Clang's builtin prototype
@@ -247,6 +251,7 @@ static inline uint64_t mpmc_load_u64(const uint64_t *p, int order) {
   return __atomic_load_n(p, order);
 }
 
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
   mpmc_cell value;
   __atomic_load(p, &value, order);
@@ -254,16 +259,20 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *p, int order) {
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline uint64_t mpmc_cas_cell(mpmc_cell *c, uint64_t em, uint64_t ep,
                                      uint64_t dm, uint64_t dp, int ok,
                                      int fail) {
   mpmc_cell expected = {em, ep};
   mpmc_cell desired = {dm, dp};
+  // NOLINTNEXTLINE(modernize-use-bool-literals): C11 has no `false` literal
   return __atomic_compare_exchange(c, &expected, &desired, 0, ok, fail) ? 1 : 0;
 }
 
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
                                     uint64_t desired, int order) {
+  // NOLINTNEXTLINE(modernize-use-bool-literals): C11 has no `false` literal
   return __atomic_compare_exchange_n(p, &expected, desired, 0, order,
                                      __ATOMIC_RELAXED)
              ? 1
@@ -526,7 +535,5 @@ static inline uint64_t mpmc_cas_u64(uint64_t *p, uint64_t expected,
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
 #endif /* backend */
-
-// NOLINTEND(modernize-redundant-void-arg, modernize-use-bool-literals, modernize-use-nullptr, modernize-use-trailing-return-type)
 
 #endif /* MPMC_DETAIL_ATOMICS_H */

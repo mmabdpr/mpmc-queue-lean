@@ -304,7 +304,7 @@ auto smoke_directory() -> std::string {
 
 auto smoke_path(const char *name) -> std::string {
   return smoke_directory() + "/large-compare-" + name + "-" +
-         std::to_string(static_cast<long>(::getpid())) + "-" +
+         std::to_string(static_cast<std::int64_t>(::getpid())) + "-" +
          std::to_string(large_compare::now_ns());
 }
 
@@ -897,7 +897,7 @@ auto main(int argc, char **argv) -> int try {
         path = argv[++i];
       } else if (std::strcmp(argv[i], "--count") == 0 && i + 1 < argc) {
         char *end = nullptr;
-        const unsigned long value = std::strtoul(argv[++i], &end, 10);
+        const std::uint64_t value = std::strtoul(argv[++i], &end, 10);
         if (end == argv[i] || *end != '\0' || value == 0 ||
             value > UINT32_MAX) {
           (void)std::fprintf(stderr,

@@ -73,7 +73,7 @@ inline void spin_pause() {
 
 auto parse_int(const char *text) -> int {
   char *end = nullptr;
-  const long value = std::strtol(text, &end, 10);
+  const std::int64_t value = std::strtol(text, &end, 10);
   if (end == text || *end != '\0' || value < INT_MIN || value > INT_MAX) {
     (void)std::fprintf(stderr, "invalid integer argument: %s\n", text);
     std::_Exit(1);

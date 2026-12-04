@@ -50,10 +50,15 @@ Checks:
   - "readability-uppercase-literal-suffix"
 
   # The whole modernize family is enabled.  Shared C headers that must also
-  # compile as C keep line-local or tightly scoped NOLINT exceptions for the
-  # C++-only spellings and for fixed-ABI arrays; there is no family-wide
-  # disable and no check is removed because of its finding count.
+  # compile as C keep line-local NOLINT exceptions for the C++-only spellings
+  # and for fixed-ABI arrays; there is no header-wide region, family-wide
+  # disable, or check removed because of its finding count.
   - "modernize-*"
+
+  # The whole google family is enabled.  The C/C++ shared headers keep
+  # line-local NOLINT exceptions for C-style casts, which are required for the
+  # C11 parse; there is no family-wide disable.
+  - "google-*"
 
 WarningsAsErrors: '*'
 HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'
@@ -69,3 +74,6 @@ CheckOptions:
   # Diagnostic, options, and plan structs are intentionally public aggregates;
   # only classes with a mix of public and non-public state are reported.
   misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  # Keep the google-runtime-int suggestion spelling aligned with the project's
+  # fixed-width type names (`uint64_t`, not the non-existent `uint64`).
+  google-runtime-int.TypeSuffix: "_t"

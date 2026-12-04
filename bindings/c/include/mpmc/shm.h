@@ -80,11 +80,12 @@ extern "C" {
 /* This is the C11 public API header.  It is parsed as C by installed
  * consumers and as C++ only by the header profile, so the modernize fixes for
  * `using` and trailing return types would break the C parse.  The public
- * constants stay macros because downstream C code may use them in `#if`. */
-// NOLINTBEGIN(modernize-macro-to-enum, modernize-use-trailing-return-type, modernize-use-using): C11 public API parsed as both C and C++
+ * constants stay macros because downstream C code may use them in `#if`.
+ * Each site carries a line-local NOLINT naming the rewrite it must not take. */
 
 /* Public names are 1..MPMC_SHM_NAME_MAX bytes, without '/' or NUL, and are
  * not exactly '.' or '..'. */
+// NOLINTNEXTLINE(modernize-macro-to-enum): public C ABI/preprocessor constant
 #define MPMC_SHM_NAME_MAX 200U
 
 /* Capacity is a power of two in [2, 2^24].  Slot size is in [1, 1 GiB]. */
@@ -107,6 +108,7 @@ extern "C" {
  * creator's header. Baseline arm64 LL/SC is experimental and makes no
  * lock-freedom claim.
  */
+// NOLINTNEXTLINE(modernize-macro-to-enum): public ABI/preprocessor constant
 #define MPMC_SHM_KERNEL_ABI_SCHEME 1U
 
 #define MPMC_SHM_ATOMIC_ABI_NONE UINT64_C(0)
@@ -115,7 +117,8 @@ extern "C" {
 #define MPMC_SHM_ATOMIC_ABI_ARM64_LSE_CASPAL (UINT64_C(1) << 2U)
 #define MPMC_SHM_ATOMIC_ABI_ARM64_BASELINE_LLSC (UINT64_C(1) << 3U)
 
-// NOLINTNEXTLINE(performance-enum-size): public C ABI status width
+// Public C ABI status width; `using` cannot parse as C11.
+// NOLINTNEXTLINE(performance-enum-size, modernize-use-using)
 typedef enum mpmc_shm_status {
   MPMC_SHM_OK = 0,
   MPMC_SHM_EMPTY = 1,
@@ -141,7 +144,8 @@ typedef enum mpmc_shm_status {
   MPMC_SHM_NAME_COLLISION = 21
 } mpmc_shm_status;
 
-// NOLINTNEXTLINE(performance-enum-size): public C ABI peers width
+// Public C ABI peers width; `using` cannot parse as C11.
+// NOLINTNEXTLINE(performance-enum-size, modernize-use-using)
 typedef enum mpmc_shm_peers {
   MPMC_SHM_PEERS_NONE = 0,
   MPMC_SHM_PEERS_SAME_UID = 1
@@ -154,7 +158,8 @@ typedef enum mpmc_shm_peers {
  * functional and experimental; concurrent producers can invalidate one
  * another's pending store-exclusive pair.
  */
-// NOLINTNEXTLINE(performance-enum-size): public C ABI backend width
+// Public C ABI backend width; `using` cannot parse as C11.
+// NOLINTNEXTLINE(performance-enum-size, modernize-use-using)
 typedef enum mpmc_shm_atomic_backend {
   MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE = 0,
   MPMC_SHM_ATOMIC_BACKEND_X86_64_CMPXCHG16B = 1,
@@ -168,6 +173,7 @@ typedef enum mpmc_shm_atomic_backend {
  * value is accepted so a future trailing extension does not break v1
  * callers.
  */
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_shm_config {
   uint32_t size;
   uint32_t peers;
@@ -175,14 +181,17 @@ typedef struct mpmc_shm_config {
   uint64_t slot_size;
 } mpmc_shm_config;
 
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_shm mpmc_shm;
 
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_shm_nonce {
   uint64_t lo;
   uint64_t hi;
 } mpmc_shm_nonce;
 
 /* A single-use writable reservation.  owner is the originating handle. */
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_shm_ticket {
   mpmc_shm *owner;
   uint64_t slot;
@@ -191,6 +200,7 @@ typedef struct mpmc_shm_ticket {
 /* A single-use received message.  data is non-NULL, including len == 0, and
  * points at immutable published bytes.  The slot remains initialized for the
  * channel lifetime; a producer must not leave indeterminate bytes in it. */
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_shm_message {
   mpmc_shm *owner;
   uint64_t slot;
@@ -206,6 +216,7 @@ typedef struct mpmc_shm_message {
  * precondition: a malicious or protocol-breaking peer is outside the safety
  * guarantee.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
                            mpmc_shm_status *error);
 
@@ -219,6 +230,7 @@ void mpmc_shm_close(mpmc_shm *channel);
  *
  * error, when non-NULL, receives the returned status.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
 
 /*
@@ -232,6 +244,7 @@ mpmc_shm_status mpmc_shm_remove(const char *name, mpmc_shm_status *error);
  * external process that unlinks and replaces the name while the namespace lock
  * is held.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_remove_if_generation(const char *name,
                                               mpmc_shm_nonce expected,
                                               mpmc_shm_status *error);
@@ -244,10 +257,12 @@ mpmc_shm_status mpmc_shm_remove_if_generation(const char *name,
  * Missing: NOT_FOUND. Live creator or holder: BUSY. Bad witness: MISMATCH,
  * and the object is left in place.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error);
 
 /* Copy `len` bytes into a reserved slot and publish it.  NULL/0 is valid.
  * Returns NO_BUFFER when full and TOO_LARGE when len exceeds the slot. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
                               uint64_t len);
 
@@ -256,6 +271,7 @@ mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
  * (the configured slot size), and a ticket.  The slot may contain stale
  * initialized bytes.  Returns NO_BUFFER when no slot is free.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_try_reserve(mpmc_shm *channel, void **buffer,
                                      uint64_t *capacity,
                                      mpmc_shm_ticket *ticket);
@@ -267,11 +283,13 @@ mpmc_shm_status mpmc_shm_try_reserve(mpmc_shm *channel, void **buffer,
  * without consuming it. A too-large length attempts to recycle the slot; if
  * recycling fails the slot leaks.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_publish(mpmc_shm *channel, mpmc_shm_ticket *ticket,
                                  uint64_t len);
 
 /* Return a reservation to the free queue. A valid current-process ticket is
  * consumed before recycling; failure may leak the slot. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_cancel(mpmc_shm *channel, mpmc_shm_ticket *ticket);
 
 /*
@@ -281,10 +299,12 @@ mpmc_shm_status mpmc_shm_cancel(mpmc_shm *channel, mpmc_shm_ticket *ticket);
  * retirement, REMOVED is not terminal; a final drain needs publishers and
  * requeuers to be quiescent.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_try_recv(mpmc_shm *channel, mpmc_shm_message *message);
 
 /* Return a received message's slot to the free queue.  A valid current-process
  * token is consumed before recycling; failure may leak the slot. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_release(mpmc_shm *channel, mpmc_shm_message *message);
 
 /*
@@ -303,11 +323,15 @@ mpmc_shm_status mpmc_shm_release(mpmc_shm *channel, mpmc_shm_message *message);
  * requeued may be processed again, so external side effects must be
  * idempotent or deduplicated by the application.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_status mpmc_shm_requeue(mpmc_shm *channel, mpmc_shm_message *message);
 
 /* Informational getters.  They return zero for a NULL handle. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 uint64_t mpmc_shm_capacity(const mpmc_shm *channel);
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 uint64_t mpmc_shm_slot_size(const mpmc_shm *channel);
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_nonce mpmc_shm_generation(const mpmc_shm *channel);
 
 /*
@@ -315,24 +339,28 @@ mpmc_shm_nonce mpmc_shm_generation(const mpmc_shm *channel);
  * for the lifetime of the loaded library and must never be written.  Returns
  * NULL if pthread_atfork registration failed; callers must then fail closed.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 const volatile uint64_t *mpmc_shm_fork_epoch(void);
 
 /*
  * ABI fingerprint values: the 32-bit versioned kernel hash, the full 64-bit
  * hash, and this build's atomic-backend bitset. Deterministic; no failure.
  */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 uint32_t mpmc_shm_kernel_abi(void);
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 uint64_t mpmc_shm_kernel_abi64(void);
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 uint64_t mpmc_shm_atomic_abi(void);
 
 /* Reports the compiled backend after the runtime CPU gate. This is an
  * observation, not a progress theorem. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_shm_atomic_backend mpmc_shm_atomic_backend_class(void);
 
 /* Static text for every status; never returns NULL. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 const char *mpmc_shm_strerror(mpmc_shm_status status);
-
-// NOLINTEND(modernize-macro-to-enum, modernize-use-trailing-return-type, modernize-use-using)
 
 #ifdef __cplusplus
 } /* extern "C" */

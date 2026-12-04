@@ -47,6 +47,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cinttypes>
 #include <climits>
 #include <cmath>
 #include <cstdarg>
@@ -193,7 +194,7 @@ auto parse_line_int(const char *line, const char *prefix, int *out) -> bool {
   }
   char *end = nullptr;
   errno = 0;
-  const long value = std::strtol(line + length, &end, 10);
+  const std::int64_t value = std::strtol(line + length, &end, 10);
   if (errno != 0 || end == line + length || !at_line_end(end) ||
       value < INT_MIN || value > INT_MAX) {
     return false;
@@ -209,7 +210,7 @@ auto parse_line_u64(const char *line, const char *prefix, u64 *out) -> bool {
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(line + length, &end, 10);
+  const std::uint64_t value = std::strtoull(line + length, &end, 10);
   if (errno != 0 || end == line + length || !at_line_end(end)) {
     return false;
   }
@@ -814,11 +815,11 @@ auto worker_ping(const options &opts) -> int {
           opts.payload == 0 ||
           (producer == 1 && received_sequence == base_sequence + i);
       if (result != recv_result::ok || !header_ok) {
-        const auto expected =
-            static_cast<unsigned long long>(base_sequence + i);
-        const auto got = static_cast<unsigned long long>(received_sequence);
+        const auto expected = static_cast<std::uint64_t>(base_sequence + i);
+        const auto got = static_cast<std::uint64_t>(received_sequence);
         (void)std::fprintf(stderr,
-                           "shm_bench: ack mismatch at %llu (got %llu)\n",
+                           "shm_bench: ack mismatch at %" PRIu64
+                           " (got %" PRIu64 ")\n",
                            expected, got);
         failed = true;
         break;

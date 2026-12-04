@@ -213,7 +213,7 @@ static auto make_name(const char *tag) -> std::string {
   std::array<char, 160> buffer{};
   const int written =
       std::snprintf(buffer.data(), buffer.size(), "shm-fluent-%ld-%d-%s",
-                    (long)getpid(), ++name_counter, tag);
+                    static_cast<long>(getpid()), ++name_counter, tag);
   if (written < 0 || static_cast<std::size_t>(written) >= buffer.size()) {
     std::abort();
   }
@@ -1123,7 +1123,8 @@ static void test_disposition_take_requeue_and_timeout() {
 
     const fluent::drain_result huge_wait =
         ch.consume()
-            .timeout(std::chrono::hours(std::numeric_limits<long long>::max()))
+            .timeout(
+                std::chrono::hours(std::numeric_limits<std::int64_t>::max()))
             .try_for_each_disposition([&](fluent::disposition_borrow &) {
               return fluent::disposition::ack;
             });

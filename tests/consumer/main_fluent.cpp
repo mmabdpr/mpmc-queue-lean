@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -22,8 +23,8 @@
 
 auto main() -> int try {
   namespace fluent = mpmc::shm::fluent;
-  const std::string name =
-      "mpmc-consumer-fluent-" + std::to_string(static_cast<long>(getpid()));
+  const std::string name = "mpmc-consumer-fluent-" +
+                           std::to_string(static_cast<std::int64_t>(getpid()));
 
   auto producer =
       mpmc::shm::channel::connect(name, {4, 64, mpmc::shm::peers::same_uid});

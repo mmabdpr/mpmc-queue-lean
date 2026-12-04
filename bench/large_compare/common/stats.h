@@ -318,7 +318,7 @@ inline auto parse_u64_arg(const char *text, bool &ok) -> std::uint64_t {
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 0);
+  const std::uint64_t value = std::strtoull(text, &end, 0);
   if (errno != 0 || end == text || *end != '\0') {
     return 0;
   }
@@ -377,7 +377,7 @@ inline auto parse_size_arg(const char *text, bool &ok) -> std::uint64_t {
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 10);
+  const std::uint64_t value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || value == 0) {
     return 0;
   }

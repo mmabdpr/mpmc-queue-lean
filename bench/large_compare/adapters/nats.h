@@ -100,8 +100,7 @@ inline auto find_json_u64(const std::string &json, const char *key,
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long parsed =
-      std::strtoull(json.c_str() + position, &end, 10);
+  const std::uint64_t parsed = std::strtoull(json.c_str() + position, &end, 10);
   if (errno != 0 || end == json.c_str() + position) {
     return false;
   }
@@ -269,8 +268,7 @@ inline auto parse_msg_line(const std::string &line, const std::string &subject,
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value =
-      std::strtoull(field_length.c_str(), &end, 10);
+  const std::uint64_t value = std::strtoull(field_length.c_str(), &end, 10);
   if (errno != 0 || end == field_length.c_str() || *end != '\0') {
     error = "malformed NATS MSG length";
     return false;

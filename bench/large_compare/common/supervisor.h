@@ -675,9 +675,9 @@ inline auto run_once(const run_config &config, const geometry &geo,
   const std::uint64_t nonce = now_ns() ^
                               (static_cast<std::uint64_t>(::getpid()) << 32U) ^
                               (sequence * kValuePrime);
-  const std::string data_name = "lc-" +
-                                std::to_string(static_cast<long>(::getpid())) +
-                                "-" + std::to_string(nonce);
+  const std::string data_name =
+      "lc-" + std::to_string(static_cast<std::int64_t>(::getpid())) + "-" +
+      std::to_string(nonce);
   const std::string ack_name = data_name + "-ack";
   const std::string control_name = control_unique_name(nonce);
 

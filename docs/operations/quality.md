@@ -100,9 +100,10 @@ lane or a matching host.
 | Rust                  | rustfmt, Clippy                  | All targets, warnings as errors, unsafe docs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 The clang-tidy root profile enables `clang-diagnostic`, every check in the
-`clang-analyzer`, `bugprone`, `cert`, `concurrency`, `misc`, `performance`, and
-`portability` families, and `hicpp-signed-bitwise` (the LLVM 18 name of the
-signed-bitwise check). It also enables a selected `readability` subset:
+`clang-analyzer`, `bugprone`, `cert`, `concurrency`, `google`, `misc`,
+`performance`, and `portability` families, and `hicpp-signed-bitwise` (the LLVM
+18 name of the signed-bitwise check). It also enables a selected `readability`
+subset:
 `readability-braces-around-statements`,
 `readability-const-return-type`, `readability-container-size-empty`,
 `readability-misleading-indentation`, the full `readability-redundant-*`
@@ -278,11 +279,15 @@ copyable so the compile-fail `std::bit_cast` contract stays enforced.
 The remaining exceptions are proved false positives, not style choices:
 
 - The shared C headers (`mpmc.h`, `mpmc/shm.h`, `detail/impl.h`, and
-  `detail/atomics.h`) carry tight `NOLINTBEGIN`/`NOLINTEND` regions for the
-  C++-only rewrites (`using`, trailing return types, `nullptr`, `auto`,
-  `std::array`) and for public constants that downstream C code may use in
-  `#if`. The installed C consumer compiles the same tokens as C11, so those
-  rewrites cannot be applied to the file.
+  `detail/atomics.h`) carry line-local NOLINTs for the C++-only rewrites
+  (`using`, trailing return types, `nullptr`, `auto`, C++ bool literals,
+  `(void)` parameter lists, C-style casts, and the `<stddef.h>`/`<stdint.h>`
+  spellings required by C11) and for public constants that downstream C code
+  may use in `#if`. There is no header-wide
+  `NOLINTBEGIN`/`NOLINTEND` region: each annotated site names the exact check
+  and the C11 constraint that makes the rewrite impossible. The installed C
+  consumer compiles the same tokens as C11, so those rewrites cannot be
+  applied to the file.
 - `MPMC_SHM_DESCRIPTOR_SLOT_BITS` and the example's `FLAG_LAST` stay macros:
   they participate in bitwise and shift expressions whose result type depends
   on the macro's unsigned type, and a C enum constant is `int`.
@@ -298,10 +303,26 @@ The remaining exceptions are proved false positives, not style choices:
   sites carry a NOLINT because the array-ownership specialization is not a C
   array.
 
-`tools/clang_tidy.py` now proves the family is active: it rejects any
-`-modernize-` entry in the root profile and compiles a deliberately flagged
-C++ probe that must report `modernize-use-trailing-return-type`. The probe
-lives only in a temporary directory.
+`tools/clang_tidy.py` proves each enabled family is active. It rejects any
+`-modernize-` or `-google-` entry in the root profile unless the entry appears
+in an explicit documented-exception map whose reason is present in this
+document; a synthetic negative entry proves the rejection path, and a synthetic
+documented entry proves the reason check. It also compiles one deliberately
+flagged C++ probe per family: `modernize-use-trailing-return-type` for
+`modernize` and `google-runtime-int` for `google`. The probes live only in a
+temporary directory and are removed afterward.
+
+The whole `google-*` family is enabled. The actionable findings were fixed:
+`google-runtime-int` sites now use `std::int64_t`, `std::uint64_t`, or
+`std::int16_t` (`std::int64_t`/`std::uint64_t` for `strto*` results and
+protocol lengths, and `PRIu64` where those values are printed), and the two
+C++ test casts use `static_cast`. `google-runtime-int.TypeSuffix` is `"_t"` so
+the diagnostic suggests the project's fixed-width spelling instead of the
+non-existent `uint64`. The only remaining suppressions are line-local
+`google-readability-casting` NOLINTs on the C-style casts in
+`bindings/c/include/mpmc/detail/impl.h`: those casts are inside the shared
+C/C++ implementation, which must remain valid C11, so `static_cast` cannot be
+used there. There is no family-wide or check-wide google exception.
 
 `clang-analyzer-deadcode.DeadStores`,
 `clang-analyzer-optin.performance.Padding`, and `performance-enum-size` are

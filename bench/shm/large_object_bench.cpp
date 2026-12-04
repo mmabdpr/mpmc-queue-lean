@@ -659,7 +659,7 @@ auto parse_count(const char *text) -> std::uint64_t {
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 10);
+  const std::uint64_t value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || *end != '\0') {
     throw std::runtime_error("invalid count");
   }
@@ -672,7 +672,7 @@ auto parse_size(const char *text) -> std::uint64_t {
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 10);
+  const std::uint64_t value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || value == 0) {
     throw std::runtime_error("invalid size");
   }

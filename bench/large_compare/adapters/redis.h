@@ -33,8 +33,8 @@ namespace large_compare {
 namespace redis_detail {
 
 struct reply_header {
-  char type = 0;       /* '+', ':', '$', or '*' */
-  long long value = 0; /* integer value or bulk/array length; -1 is nil */
+  char type = 0;          /* '+', ':', '$', or '*' */
+  std::int64_t value = 0; /* integer value or bulk/array length; -1 is nil */
 };
 
 /*
@@ -67,7 +67,7 @@ inline auto read_header(socket_reader &reader, std::uint64_t deadline_ns,
   }
   char *end = nullptr;
   errno = 0;
-  const long long value = std::strtoll(line.c_str() + 1, &end, 10);
+  const std::int64_t value = std::strtoll(line.c_str() + 1, &end, 10);
   if (errno != 0 || end == line.c_str() + 1 || *end != '\0') {
     error = "invalid Redis numeric reply";
     return -1;
@@ -78,7 +78,7 @@ inline auto read_header(socket_reader &reader, std::uint64_t deadline_ns,
 
 /* 1 = body and CRLF read, 0 = deadline, -1 = fatal. */
 inline auto read_bulk_body(socket_reader &reader, std::uint8_t *out,
-                           std::size_t capacity, long long length,
+                           std::size_t capacity, std::int64_t length,
                            std::uint64_t deadline_ns,
                            std::string &error) -> int {
   if (length < 0 || static_cast<std::uint64_t>(length) > capacity) {
@@ -112,7 +112,7 @@ inline auto read_bulk_body(socket_reader &reader, std::uint8_t *out,
  */
 inline auto read_brpop_reply(socket_reader &reader, std::uint8_t *frame,
                              std::size_t capacity, std::uint64_t deadline_ns,
-                             long long &value_length,
+                             std::int64_t &value_length,
                              std::string &error) -> int {
   reply_header header;
   const int result = read_header(reader, deadline_ns, header, error);
@@ -310,7 +310,7 @@ public:
       }
       data_pending_ = true;
     }
-    long long value_length = 0;
+    std::int64_t value_length = 0;
     const int result = redis_detail::read_brpop_reply(
         data_reader_, frame_.data(), frame_.size(), deadline_ns, value_length,
         error);

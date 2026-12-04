@@ -45,11 +45,15 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_CONFIG = ROOT / ".clang-tidy"
 CHILD_CONFIG = ROOT / "tools/quality/clang-tidy-tests.yaml"
+QUALITY_DOCS = ROOT / "docs/operations/quality.md"
 PREFIXES = (
     "bindings/",
     "examples/",
@@ -77,7 +81,37 @@ CONFIG_DIAGNOSTICS = (
     "config-file",
 )
 ANALYZER_CHECK = "clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling"
-MODERNIZE_CHECK = "modernize-use-trailing-return-type"
+# Families enabled as a whole in the root profile.  A negative check entry for
+# one of these is rejected unless it appears in FAMILY_NARROWING_EXCEPTIONS and
+# its reason is documented in docs/operations/quality.md.
+ENABLED_FAMILIES = ("modernize", "google")
+FAMILY_NARROWING_EXCEPTIONS: Mapping[tuple[str, str], str] = {}
+
+
+@dataclass(frozen=True)
+class FamilyProbe:
+    """A temporary translation unit that must trigger one family check."""
+
+    family: str
+    check: str
+    source: str
+    std: str = "c++17"
+
+
+# One probe per newly enabled family.  The files live in a temporary directory
+# and are removed after the self-test.
+FAMILY_PROBES = (
+    FamilyProbe(
+        "modernize",
+        "modernize-use-trailing-return-type",
+        "int modernize_probe() { return 0; }\n",
+    ),
+    FamilyProbe(
+        "google",
+        "google-runtime-int",
+        "long long google_probe(long long value) { return value; }\n",
+    ),
+)
 # Every header installed by tools/install.sh.  These are the headers a
 # downstream consumer can include directly, so each one must be covered by an
 # explicit header profile or by the include graph rooted at one.
@@ -895,20 +929,20 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (45, 34, 'no header providing "UINT64_C" is directly included'),
     ),
     "bench/shm/shm_bench.cpp": (
-        (69, 1, "included header types.h is not used directly"),
-        (122, 3, 'no header providing "pid_t" is directly included'),
-        (922, 22, 'no header providing "PATH_MAX" is directly included'),
-        (924, 9, 'no header providing "realpath" is directly included'),
-        (945, 21, 'no header providing "fcntl" is directly included'),
-        (945, 31, 'no header providing "F_GETFD" is directly included'),
-        (948, 15, 'no header providing "F_SETFD" is directly included'),
-        (949, 64, 'no header providing "FD_CLOEXEC" is directly included'),
-        (1019, 10, 'no header providing "pollfd" is directly included'),
-        (1022, 19, 'no header providing "POLLIN" is directly included'),
-        (1026, 23, 'no header providing "poll" is directly included'),
-        (1040, 11, 'no header providing "ssize_t" is directly included'),
-        (1093, 36, 'no header providing "SIGKILL" is directly included'),
-        (2098, 44, 'no header providing "X_OK" is directly included'),
+        (70, 1, "included header types.h is not used directly"),
+        (123, 3, 'no header providing "pid_t" is directly included'),
+        (923, 22, 'no header providing "PATH_MAX" is directly included'),
+        (925, 9, 'no header providing "realpath" is directly included'),
+        (946, 21, 'no header providing "fcntl" is directly included'),
+        (946, 31, 'no header providing "F_GETFD" is directly included'),
+        (949, 15, 'no header providing "F_SETFD" is directly included'),
+        (950, 64, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1020, 10, 'no header providing "pollfd" is directly included'),
+        (1023, 19, 'no header providing "POLLIN" is directly included'),
+        (1027, 23, 'no header providing "poll" is directly included'),
+        (1041, 11, 'no header providing "ssize_t" is directly included'),
+        (1094, 36, 'no header providing "SIGKILL" is directly included'),
+        (2099, 44, 'no header providing "X_OK" is directly included'),
     ),
     "bindings/c/src/mpmc_shm.c": (
         (86, 1, "included header file.h is not used directly"),
@@ -1000,8 +1034,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (39, 1, "included header types.h is not used directly"),
         (263, 24, 'no header providing "UINT64_C" is directly included'),
         (273, 23, 'no header providing "UINT32_C" is directly included'),
-        (1412, 5, 'no header providing "pid_t" is directly included'),
-        (2345, 54, 'no header providing "UINT16_C" is directly included'),
+        (1413, 5, 'no header providing "pid_t" is directly included'),
+        (2346, 54, 'no header providing "UINT16_C" is directly included'),
     ),
     "examples/c/01_job_queue.c": (
         (41, 7, 'no header providing "abort" is directly included'),
@@ -1513,43 +1547,99 @@ def run_selftest(tidy: str) -> None:
                 raise SystemExit(msg)
 
 
-def run_modernize_selftest(tidy: str) -> None:
-    """Prove the whole modernize family stays enabled and a probe is reported."""
-    disabled = re.search(
-        r'^\s*-\s+"-modernize-',
-        ROOT_CONFIG.read_text(encoding="utf-8"),
-        re.MULTILINE,
+def _family_narrowing_violations(
+    config_text: str,
+    docs_text: str,
+    exceptions: Mapping[tuple[str, str], str],
+) -> list[str]:
+    """Return enabled-family checks disabled without a documented exception."""
+    violations: list[str] = []
+    for family in ENABLED_FAMILIES:
+        pattern = re.compile(
+            rf'^\s*-\s*["\']?-({re.escape(family)}-[^"\'\s]+)["\']?\s*$',
+            re.MULTILINE,
+        )
+        for match in pattern.finditer(config_text):
+            check = match.group(1)
+            reason = exceptions.get((family, check))
+            if reason is None:
+                violations.append(f"{check} is disabled without a documented exception")
+            elif reason not in docs_text:
+                violations.append(
+                    f"{check} exception reason {reason!r} is missing from "
+                    "docs/operations/quality.md"
+                )
+    return violations
+
+
+def run_family_selftest(tidy: str) -> None:
+    """Reject undocumented narrowing and prove each enabled family is active."""
+    config_text = ROOT_CONFIG.read_text(encoding="utf-8")
+    docs_text = QUALITY_DOCS.read_text(encoding="utf-8")
+    violations = _family_narrowing_violations(
+        config_text, docs_text, FAMILY_NARROWING_EXCEPTIONS
     )
-    if disabled is not None:
+    if violations:
+        details = "\n".join(violations)
+        msg = f"clang-tidy: family self-test failed; undocumented narrowing:\n{details}"
+        raise SystemExit(msg)
+
+    # Prove the checker itself rejects a synthetic negative entry, and that an
+    # exception only passes when its reason is present in the documentation.
+    synthetic = config_text + '\n  - "-google-runtime-int"\n'
+    rejected = _family_narrowing_violations(synthetic, docs_text, {})
+    if not any("google-runtime-int" in item for item in rejected):
+        msg = "clang-tidy: family self-test did not reject undocumented narrowing"
+        raise SystemExit(msg)
+    reason = "synthetic self-test exception reason"
+    documented = _family_narrowing_violations(
+        synthetic,
+        docs_text + "\n" + reason + "\n",
+        {("google", "google-runtime-int"): reason},
+    )
+    if documented:
         msg = (
-            "clang-tidy: modernize self-test failed; the root profile disables "
-            "a modernize check"
+            "clang-tidy: family self-test rejected a documented exception: "
+            f"{documented}"
         )
         raise SystemExit(msg)
-    with tempfile.TemporaryDirectory(prefix="mpmc-modernize-selftest-") as tmp:
-        source = Path(tmp) / "probe.cpp"
-        source.write_text("int modernize_probe() { return 0; }\n", encoding="utf-8")
-        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            [
-                tidy,
-                f"--config-file={ROOT_CONFIG}",
-                "--quiet",
-                str(source),
-                "--",
-                "-std=c++17",
-            ],
-            cwd=ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    output = result.stdout + result.stderr
-    if MODERNIZE_CHECK not in output or result.returncode == 0:
+    undocumented = _family_narrowing_violations(
+        synthetic, docs_text, {("google", "google-runtime-int"): reason}
+    )
+    if not any(reason in item for item in undocumented):
         msg = (
-            "clang-tidy: modernize self-test did not report the active "
-            f"{MODERNIZE_CHECK} check:\n{output}"
+            "clang-tidy: family self-test did not require the exception reason "
+            "in docs/operations/quality.md"
         )
         raise SystemExit(msg)
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-family-selftest-") as tmp:
+        directory = Path(tmp)
+        for probe in FAMILY_PROBES:
+            source = directory / f"{probe.family}-probe.cpp"
+            source.write_text(probe.source, encoding="utf-8")
+            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                [
+                    tidy,
+                    f"--config-file={ROOT_CONFIG}",
+                    "--quiet",
+                    str(source),
+                    "--",
+                    f"-std={probe.std}",
+                ],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            output = result.stdout + result.stderr
+            if probe.check not in output or result.returncode == 0:
+                msg = (
+                    f"clang-tidy: {probe.family} self-test did not report the "
+                    f"active {probe.check} check:\n{output}"
+                )
+                raise SystemExit(msg)
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
 
 
 def main() -> int:
@@ -1593,8 +1683,7 @@ def main() -> int:
     print("clang-tidy: self-test: preprocessor scan ignores inactive branches")
     run_check_specific_selftest(args.tidy)
     print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")
-    run_modernize_selftest(args.tidy)
-    print(f"clang-tidy: self-test: {MODERNIZE_CHECK} is active for a probe")
+    run_family_selftest(args.tidy)
     run_include_cleaner_selftest(args.tidy)
     print("clang-tidy: self-test: include-cleaner annotations are strippable")
     run_include_cleaner_allowlist_selftest()
