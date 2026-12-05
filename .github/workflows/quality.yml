@@ -107,10 +107,48 @@ jobs:
         with:
           python-version: '3.12.3'
 
-      - name: Install Clang 18 and host toolchain
+      - name: Install LLVM 18.1.8 and host toolchain
         run: |
+          source tools/quality/toolchains.env
           sudo apt-get update
-          sudo apt-get install -y clang-18 clang-tidy-18 gcc g++ python3-venv
+          sudo apt-get install -y gcc g++ python3-venv xz-utils
+          case "$(uname -m)" in
+            x86_64 | amd64)
+              llvm_asset="clang+llvm-${CLANG_VERSION}-x86_64-linux-gnu-ubuntu-18.04.tar.xz"
+              llvm_sha=54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36
+              # The official x86_64 archive is built against Ubuntu 18.04's
+              # ncurses5 ABI.  Ubuntu 24.04 ships only libtinfo.so.6, so install
+              # the exact jammy compatibility library that provides
+              # libtinfo.so.5 (versioned NCURSES_TINFO_5.0.19991023 symbols).
+              libtinfo_deb=libtinfo5_6.3-2ubuntu0.3_amd64.deb
+              libtinfo_sha=4df4288404108f1a156d014e8764a064e977e34e6d44931ab60451694c03c90d
+              ;;
+            aarch64 | arm64)
+              llvm_asset="clang+llvm-${CLANG_VERSION}-aarch64-linux-gnu.tar.xz"
+              llvm_sha=dcaa1bebbfbb86953fdfbdc7f938800229f75ad26c5c9375ef242edad737d999
+              libtinfo_deb=
+              libtinfo_sha=
+              ;;
+            *)
+              echo "unsupported LLVM host architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$llvm_asset" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANG_VERSION}/$llvm_asset"
+          printf '%s  %s\n' "$llvm_sha" "$RUNNER_TEMP/$llvm_asset" | sha256sum -c -
+          sudo mkdir -p /opt/llvm-18.1.8
+          sudo tar -xJf "$RUNNER_TEMP/$llvm_asset" -C /opt/llvm-18.1.8 \
+            --strip-components=1
+          for tool in clang clang++ clang-tidy; do
+            sudo ln -sfn "/opt/llvm-18.1.8/bin/$tool" "/usr/local/bin/${tool}-18"
+          done
+          if [[ -n "$libtinfo_deb" ]]; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$libtinfo_deb" \
+              "https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/$libtinfo_deb"
+            printf '%s  %s\n' "$libtinfo_sha" "$RUNNER_TEMP/$libtinfo_deb" | sha256sum -c -
+            sudo dpkg -i "$RUNNER_TEMP/$libtinfo_deb"
+          fi
 
       - name: Toolchain
         run: |

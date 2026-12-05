@@ -58,6 +58,11 @@ inline constexpr double kBytesPerGiB = 1073741824.0;
 inline constexpr unsigned kDecimalBase = 10;
 inline constexpr unsigned kHexBase = 16;
 inline constexpr unsigned kKibShift = 10;
+inline constexpr std::uint64_t kKibBytes = UINT64_C(1) << kKibShift;
+inline constexpr std::size_t kProcPathBytes = 64;
+inline constexpr int kProcStatFields = 15;
+inline constexpr int kProcStatUtimeIndex = 11;
+inline constexpr int kProcStatStimeIndex = 12;
 inline constexpr unsigned kMibShift = 20;
 inline constexpr unsigned kGibShift = 30;
 inline constexpr std::uint64_t kHistogramMaxSamples = 4000000;
@@ -79,7 +84,7 @@ inline auto error_text(int error) -> std::string {
   std::array<char, kErrorBufferBytes> buffer{};
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
   const char *text = strerror_r(error, buffer.data(), buffer.size());
-  return std::string(text);
+  return {text};
 #else
   if (strerror_r(error, buffer.data(), buffer.size()) != 0) {
     copy_text(std::format("error {}", error), buffer.data(), buffer.size());
@@ -119,7 +124,8 @@ inline auto self_usage() -> usage {
 #if defined(__APPLE__)
   out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss);
 #else
-  out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss) * 1024;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access): glibc exposes ru_maxrss through an anonymous union
+  out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss) * kKibBytes;
 #endif
   out.valid = true;
   return out;
@@ -127,9 +133,9 @@ inline auto self_usage() -> usage {
 
 #if defined(__linux__)
 inline auto read_linux_pid_usage(pid_t pid, usage &out) -> bool {
-  std::array<char, 64> path{};
-  copy_text(std::format("/proc/{}/stat", static_cast<long>(pid)), path.data(),
-            path.size());
+  std::array<char, kProcPathBytes> path{};
+  copy_text(std::format("/proc/{}/stat", static_cast<std::int64_t>(pid)),
+            path.data(), path.size());
   std::ifstream stat(path.data());
   if (!stat) {
     return false;
@@ -144,23 +150,23 @@ inline auto read_linux_pid_usage(pid_t pid, usage &out) -> bool {
   std::string value;
   std::uint64_t utime = 0;
   std::uint64_t stime = 0;
-  for (int index = 0; index < 15 && fields >> value; ++index) {
+  for (int index = 0; index < kProcStatFields && fields >> value; ++index) {
     /* After the comm field, field 1 is state. utime/stime are fields 14/15
      * in procfs numbering, so they are the 12th/13th values here. */
-    if (index == 11) {
-      utime = std::strtoull(value.c_str(), nullptr, 10);
-    } else if (index == 12) {
-      stime = std::strtoull(value.c_str(), nullptr, 10);
+    if (index == kProcStatUtimeIndex) {
+      utime = std::strtoull(value.c_str(), nullptr, kDecimalBase);
+    } else if (index == kProcStatStimeIndex) {
+      stime = std::strtoull(value.c_str(), nullptr, kDecimalBase);
     }
   }
-  const long ticks = sysconf(_SC_CLK_TCK);
+  const std::int64_t ticks = sysconf(_SC_CLK_TCK);
   if (ticks <= 0) {
     return false;
   }
   out.cpu_ns = (utime + stime) * UINT64_C(1000000000) /
                static_cast<std::uint64_t>(ticks);
-  std::array<char, 64> status_path{};
-  copy_text(std::format("/proc/{}/status", static_cast<long>(pid)),
+  std::array<char, kProcPathBytes> status_path{};
+  copy_text(std::format("/proc/{}/status", static_cast<std::int64_t>(pid)),
             status_path.data(), status_path.size());
   std::ifstream status(status_path.data());
   std::string key;
@@ -168,7 +174,7 @@ inline auto read_linux_pid_usage(pid_t pid, usage &out) -> bool {
     if (key == "VmRSS:") {
       std::uint64_t kib = 0;
       status >> kib;
-      out.rss_bytes = kib * 1024;
+      out.rss_bytes = kib * kKibBytes;
       break;
     }
     std::string rest;

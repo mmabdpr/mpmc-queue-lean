@@ -449,7 +449,7 @@ struct state {
   state(state &&) = delete;
   auto operator=(state &&) -> state & = delete;
 
-  auto forked() const noexcept -> bool {
+  [[nodiscard]] auto forked() const noexcept -> bool {
     return fork_epoch == nullptr || *fork_epoch != epoch;
   }
 };
@@ -515,7 +515,8 @@ public:
    * for_each_byte, a built-in, or typed loads.  Deliberately not
    * [[nodiscard]]: bounds failure must stay usable for callers that only use
    * at() for validation without a warnings-as-errors break. */
-  auto at(std::size_t index) const -> std::byte { // NOLINT(modernize-use-nodiscard): validation-only callers may ignore the byte
+  // NOLINTNEXTLINE(modernize-use-nodiscard): validation-only callers may ignore the byte
+  auto at(std::size_t index) const -> std::byte {
     require_readable();
     if (index >= size_) {
       throw std::out_of_range(
@@ -834,7 +835,8 @@ public:
 
   /* Deliberately not [[nodiscard]]: bounds failure must stay usable for
    * callers that only use at() for validation. */
-  auto at(std::size_t index) const -> std::byte { // NOLINT(modernize-use-nodiscard): validation-only callers may ignore the byte
+  // NOLINTNEXTLINE(modernize-use-nodiscard): validation-only callers may ignore the byte
+  auto at(std::size_t index) const -> std::byte {
     if (index >= size_) {
       throw std::out_of_range(
           "mpmc::shm::fluent::disposition_borrow::at: index out of range");

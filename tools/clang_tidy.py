@@ -1689,7 +1689,7 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
 }
 
 # Exact diagnostics the annotation-stripped audit must reproduce on Linux with
-# the pinned apt clang-tidy 18.1.3.  The x86_64 and arm64 Quality lanes
+# the pinned LLVM release clang-tidy 18.1.8.  The x86_64 and arm64 Quality lanes
 # reported this identical set after every annotation was stripped.  Most are
 # LLVM 18 glibc header-model gaps: the declaring header is included directly,
 # but the model cannot map the named POSIX/BSD symbol or C23 macro.  The
@@ -1824,9 +1824,9 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
 }
 
 INCLUDE_CLEANER_BASELINES: dict[tuple[str, str], IncludeCleanerBaseline] = {
-    ("linux", "18.1.3"): IncludeCleanerBaseline(
+    ("linux", "18.1.8"): IncludeCleanerBaseline(
         platform="linux",
-        tool_version="18.1.3",
+        tool_version="18.1.8",
         allowlist=LINUX_INCLUDE_CLEANER_ALLOWLIST,
     ),
     ("darwin", "18.1.8"): IncludeCleanerBaseline(
@@ -2314,7 +2314,7 @@ def run_include_cleaner_allowlist_selftest() -> None:
 
 def _include_cleaner_baseline_selftest() -> None:
     """Prove baseline selection is exact and Linux drift is rejected."""
-    if include_cleaner_baseline("linux", "18.1.3").platform != "linux":
+    if include_cleaner_baseline("linux", "18.1.8").platform != "linux":
         msg = "clang-tidy: include-cleaner baseline self-test rejected Linux"
         raise SystemExit(msg)
     if include_cleaner_baseline("darwin", "18.1.8").platform != "darwin":

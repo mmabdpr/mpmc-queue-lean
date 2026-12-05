@@ -125,6 +125,9 @@ constexpr std::uint64_t kFrameReserved55Offset = 55;
 constexpr std::uint64_t kFrameChecksumOffset = 56;
 constexpr std::uint64_t kNsPerMs = 1000000U;
 constexpr unsigned kKiBShift = 10U;
+#if !defined(__APPLE__)
+constexpr std::uint64_t kKiBBytes = UINT64_C(1) << kKiBShift;
+#endif
 constexpr unsigned kMiBShift = 20U;
 constexpr unsigned kGiBShift = 30U;
 constexpr std::uint64_t kMappingCapBytes = UINT64_C(64) << kGiBShift;
@@ -898,6 +901,7 @@ void usage() {
 }
 
 auto peak_rss_bytes() -> std::uint64_t {
+  // NOLINTNEXTLINE(misc-include-cleaner): glibc header model does not map <sys/resource.h> to rusage
   struct rusage usage {};
   if (getrusage(RUSAGE_SELF, &usage) != 0) {
     return 0;
@@ -905,7 +909,8 @@ auto peak_rss_bytes() -> std::uint64_t {
 #if defined(__APPLE__)
   return static_cast<std::uint64_t>(usage.ru_maxrss);
 #else
-  return static_cast<std::uint64_t>(usage.ru_maxrss) * 1024u;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access): glibc exposes ru_maxrss through an anonymous union
+  return static_cast<std::uint64_t>(usage.ru_maxrss) * kKiBBytes;
 #endif
 }
 

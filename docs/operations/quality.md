@@ -62,10 +62,10 @@ tracked CMake input and install template, JSON (including
 | Licensing              | REUSE 6.3.0 from the hash-locked Python requirements                                                                                                                                                                                                                                           |
 | NuGet audit            | .NET SDK 11.0.100; `NuGetAudit`, `NuGetAuditMode=all`, and `NU1900`/`NU1901`--`NU1904`/`NU1905` as errors in `bindings/csharp/Directory.Build.props`; explicit `nuget.org` `<auditSources>` in `bindings/csharp/NuGet.config` and the generated package-smoke consumer config                  |
 | C/C++ format           | `clang-format` 18.1.8: the SHA-256-verified wheel on Linux, Homebrew `llvm@18` on macOS                                                                                                                                                                                                        |
-| C/C++ analysis (Linux) | `clang-tidy` 18 and `clang-18`/`clang++-18`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3                                                                                                                                                                                      |
+| C/C++ analysis (Linux) | LLVM `clang`/`clang++`/`clang-tidy` 18.1.8 from the SHA-256-verified release archive; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3                                                                                                                                             |
 | C/C++ analysis (macOS) | Apple `clang`/`clang++` for Bazel compile actions and Homebrew `llvm@18` for `clang-tidy`; Python 3.12.3; Bazelisk 1.31.0 with Bazel 9.3.3 on Go 1.27.3                                                                                                                                        |
 | C/C++ host toolchain   | `gcc` and `g++` remain installed for Bazel host tools on Linux; Clang is the selected compiler                                                                                                                                                                                                 |
-| arm64 lanes            | GitHub-hosted `ubuntu-24.04-arm`; the apt `clang-18`, `clang-tidy-18`, `gcc`, `g++`, and `python3-venv` packages provide the native toolchain, and their exact versions are asserted against `tools/quality/toolchains.env`                                                                    |
+| arm64 lanes            | GitHub-hosted `ubuntu-24.04-arm`; the same LLVM 18.1.8 release archive (native aarch64) plus apt `gcc`, `g++`, and `python3-venv`; exact versions are asserted against `tools/quality/toolchains.env`                                                                                          |
 
 The C/C++ scripts use the installed binaries. Set `CC`, `CXX`, `CLANG_TIDY`,
 or `CLANG_FORMAT` to select a different toolchain. The macOS lane runs Apple
@@ -293,8 +293,10 @@ the reviewed `path:line:column: message` baseline for the running platform and
 pinned clang-tidy version in `tools/clang_tidy.py`; a new diagnostic, a stale
 entry, or an unreviewed tool version fails. The Darwin baseline is 152 exact
 diagnostics compiled from the LLVM 18.1.8 macOS 15 run. The Linux baseline is
-74 exact diagnostics from the apt clang-tidy 18.1.3 Quality lane; x86_64 and
-arm64 reported the identical set after annotations were stripped. On both
+the 74 reviewed diagnostics measured on the apt clang-tidy 18.1.3 Quality
+lane, where x86_64 and arm64 reported the identical set after annotations were
+stripped; the 18.1.8 patch release keeps that reviewed set, and the audit
+fails if either host produces a different one. On both
 platforms even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
 `<sys/stat.h>`, `<signal.h>`, `<poll.h>`, `<time.h>`, `<pthread.h>`,
 `<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols it declares
@@ -390,6 +392,11 @@ The remaining exceptions are proved false positives, not style choices:
 - POSIX and SDK symbols (`PATH_MAX`, `sigemptyset`, `kill`, `realpath`,
   `SIGKILL`) keep the C header spelling the include model resolves; each such
   include carries a line-local `modernize-deprecated-headers` NOLINT.
+- Both public bounds-checked `at()` accessors carry a line-local
+  `NOLINT(modernize-use-nodiscard)` because callers may legitimately call them
+  only for bounds validation; marking them `[[nodiscard]]` would break
+  warnings-as-errors installed-consumer builds. The bounds check still throws
+  before any byte is returned.
 - The generated kernel keeps one site-specific
   `NOLINTBEGIN`/`NOLINTEND` pair around each entry point for trailing return
   types, `misc-use-anonymous-namespace`, and
@@ -635,8 +642,7 @@ group remains. The remaining allowances are exact and single-lint:
 by-value contract, `dead_code` covers two ABI-mirror constants that the safe
 mapping intentionally folds into a wildcard, `multiple_crate_versions` on the
 two comparator crates only reports duplicate versions below the pinned
-`iceoryx2` 0.10.1, and the conversion allowances cover reachable values whose
-inputs are bounded by construction.
+`iceoryx2` 0.10.1. The conversion allowances cover reachable values whose inputs are bounded by construction, except the comparator reporting casts, which accept precision loss above 2^53 rather than panic after a completed run; benchmark-only inline_always allowances keep the measured codegen stable.
 
 The C# test project documents every public fixture and test method, so
 `GenerateDocumentationFile` keeps IDE0005 active without `NoWarn CS1591`. The
@@ -996,15 +1002,22 @@ pull request, the branch ref and head commit for a push or dispatch, and the
 default branch for the scheduled run.
 
 The release gate requires exactly one completed successful push run for each of
-the four workflows on `main` for the tagged commit, records the CodeQL run id
-and attempt, downloads the provenance artifacts carrying that attempt, and then
-runs the same checker with `--run-id` and `--run-attempt`. It never selects an
-older successful run or a newer same-commit upload. Re-dispatching an older tag
-is still not a snapshot release: the original runs and provenance artifacts
-must remain retained, and the open-alert query is against the current
-`refs/heads/main`, so a later alert on `main` or artifact expiry can block a tag
-whose own analysis was clean. Release a new patch from current `main` instead
-of moving the tag.
+the four workflows on `main` for the tagged commit and records the CodeQL run id
+and attempt. It never downloads or executes workflow artifacts. Instead,
+`tools/check_codeql_alerts.py --release` verifies the recorded run attempt
+through the Actions API (event `push`, workflow `codeql.yml`, status completed,
+conclusion success, exact ref and commit), then reads the code-scanning API for
+exactly one analysis per expected language with the expected category and
+analysis key, the exact ref and commit, no analysis error, zero results, and a
+positive rule count, and finally requires zero open alerts at
+`refs/heads/main`. The code-scanning API does not expose a workflow run id or
+attempt on an analysis record, so the boundary is explicit: run and attempt
+identity is verified on the Actions run object, while analysis identity is
+verified independently against the exact ref and commit. Re-dispatching an
+older tag is still not a snapshot release: the original runs must remain
+retained, and the open-alert query is against the current `refs/heads/main`, so
+a later alert on `main` can block a tag whose own analysis was clean. Release a
+new patch from current `main` instead of moving the tag.
 
 ## Pinning and compatibility lanes
 
@@ -1054,15 +1067,22 @@ release (the comparator crates require Rust 1.89 because `iceoryx2` 0.10.1
 needs it) and assert both `rustc --version` and `cargo --version`; the MSRV
 lane remains exact `1.74.0`.
 
-The apt, Homebrew, and macOS-runner packages are not reproducible downloads.
-`tools/quality/toolchains.env` records the exact version each toolchain step
-expects, and `require_version` fails the step when the tool reports anything
-else: Ubuntu 24.04 `clang-18`/`clang-tidy-18` 18.1.3, GCC 13.3.0, Python
-3.12.3, Homebrew `llvm@18` 18.1.8, and Apple Clang 17.0.0 from the `macos-15`
-runner image. These are version-checked compatibility lanes, not pinned or
-hash-verified artifacts: an apt or runner-image update fails the job instead of
-silently changing the compiler. Python is pinned to `3.12.3` with
-`setup-python` in every Quality matrix cell on Linux and macOS, and each cell
+GCC, Python, Homebrew, and the macOS-runner packages are not reproducible
+downloads. LLVM 18.1.8 for Linux x86_64 and arm64 is downloaded from the
+official `llvmorg-18.1.8` release assets and the archive SHA-256 is verified
+before extraction. The x86_64 archive targets Ubuntu 18.04's ncurses5 ABI, so
+the lane also installs a SHA-256-pinned `libtinfo5` compatibility package; that
+package supplies the versioned `NCURSES_TINFO_5.0.19991023` symbols that
+Ubuntu 24.04's `libtinfo.so.6` cannot replace. `tools/quality/toolchains.env`
+records the exact version each toolchain step expects, and `require_version`
+fails the step when the tool reports anything else: LLVM
+`clang`/`clang++`/`clang-tidy` 18.1.8 and GCC 13.3.0 on Linux, Python 3.12.3,
+Homebrew `llvm@18` 18.1.8, and Apple Clang 17.0.0 from the `macos-15` runner
+image. The apt-provided GCC/Python and Homebrew packages remain version-checked
+compatibility lanes, not hash-verified artifacts: an apt or runner-image update
+fails the job instead of silently changing the compiler. Python is pinned to
+`3.12.3` with `setup-python` in every Quality matrix cell on Linux and macOS,
+and each cell
 asserts the exact version before running the Python tools. The Go runtime for
 Bazelisk is pinned to `1.27.3` and asserted in both the composite action and the
 release workflow.

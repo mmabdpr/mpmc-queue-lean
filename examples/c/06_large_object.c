@@ -130,7 +130,7 @@ typedef struct run {
   unsigned kind;
   atomic_int failed;
   char error[ERROR_BYTES];
-} state;
+} run_state;
 
 typedef struct document_range {
   uint64_t stream_id;
@@ -157,7 +157,7 @@ static uint64_t monotonic_ms(void) {
 }
 
 __attribute__((format(printf, 2, 3))) static void
-set_error(state *state, const char *format, ...) {
+set_error(run_state *state, const char *format, ...) {
   if (atomic_exchange(&state->failed, 1) != 0) {
     return;
   }
@@ -406,7 +406,7 @@ static int document_conformance(void) {
   return 1;
 }
 
-static void write_header(uint8_t *buffer, const state *state,
+static void write_header(uint8_t *buffer, const run_state *state,
                          header_fields fields) {
   memset(buffer, 0, HEADER_BYTES);
   put_u64(buffer + 0, MAGIC);
@@ -425,7 +425,7 @@ static void write_header(uint8_t *buffer, const state *state,
   put_u64(buffer + HDR_CHECKSUM_OFFSET, fields.checksum);
 }
 
-static int read_header(const uint8_t *buffer, const state *state,
+static int read_header(const uint8_t *buffer, const run_state *state,
                        uint64_t *offset, uint64_t *payload, uint32_t *index,
                        int *last, uint64_t *checksum) {
   if (get_u64(buffer + 0) != MAGIC ||
@@ -468,7 +468,7 @@ static uint64_t array_value(uint64_t stream_id, uint64_t index) {
   return stream_id ^ (index * VALUE_PRIME);
 }
 
-static int fill_payload(const state *state, uint8_t *data, uint64_t offset,
+static int fill_payload(const run_state *state, uint8_t *data, uint64_t offset,
                         size_t len) {
   size_t index = 0;
   if (state->kind == KIND_DOCUMENT) {
@@ -496,7 +496,7 @@ static int fill_payload(const state *state, uint8_t *data, uint64_t offset,
   return index == len;
 }
 
-static int check_payload(const state *state, const uint8_t *data,
+static int check_payload(const run_state *state, const uint8_t *data,
                          uint64_t offset, size_t len) {
   size_t index = 0;
   if (state->kind == KIND_DOCUMENT) {
@@ -530,7 +530,7 @@ static int check_payload(const state *state, const uint8_t *data,
 }
 
 static void *consumer_main(void *argument) {
-  state *state = argument;
+  run_state *state = argument;
   uint64_t received = 0;
   uint64_t hash = HASH_OFFSET;
   uint64_t deadline = monotonic_ms() + WAIT_MS;
@@ -594,7 +594,7 @@ struct reserve_request {
   uint64_t deadline;
 };
 
-static int reserve_slot(state *state, struct reserve_request request,
+static int reserve_slot(run_state *state, struct reserve_request request,
                         void **buffer, uint64_t *capacity,
                         mpmc_shm_ticket *ticket) {
   for (;;) {
@@ -619,7 +619,7 @@ static int reserve_slot(state *state, struct reserve_request request,
   }
 }
 
-static int producer(state *state) {
+static int producer(run_state *state) {
   uint64_t hash = HASH_OFFSET;
   uint64_t deadline = monotonic_ms() + WAIT_MS;
 
@@ -736,7 +736,7 @@ static int parse_slots_value(const char *text, uint64_t *slots) {
 
 /* Returns -1 after printing a value error, -2 for an unknown or incomplete
  * option, 0 for a flag, and 1 when the option consumed the next argument. */
-static int apply_option(state *state, const char *name, const char *value,
+static int apply_option(run_state *state, const char *name, const char *value,
                         uint64_t *slots) {
   if (strcmp(name, "--bytes") == 0) {
     if (value == NULL) {
@@ -787,7 +787,7 @@ static int apply_option(state *state, const char *name, const char *value,
   return -2;
 }
 
-static int parse_arguments(int argc, char **argv, state *state,
+static int parse_arguments(int argc, char **argv, run_state *state,
                            uint64_t *slots) {
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--help") == 0) {
@@ -808,7 +808,7 @@ static int parse_arguments(int argc, char **argv, state *state,
   return PARSE_OK;
 }
 
-static int validate_geometry(state *state, uint64_t slots) {
+static int validate_geometry(run_state *state, uint64_t slots) {
   uint64_t width = 1;
   if (state->kind == KIND_ARRAY) {
     width = ARRAY_WIDTH_BYTES;
@@ -838,7 +838,7 @@ static int validate_geometry(state *state, uint64_t slots) {
   return 0;
 }
 
-static int open_channel(state *state, char *name, uint64_t slots) {
+static int open_channel(run_state *state, char *name, uint64_t slots) {
   struct timespec now;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to CLOCK_REALTIME
   (void)clock_gettime(CLOCK_REALTIME, &now);
@@ -870,7 +870,7 @@ static int open_channel(state *state, char *name, uint64_t slots) {
   return 0;
 }
 
-static int run_and_report(state *state, const char *name, uint64_t slots) {
+static int run_and_report(run_state *state, const char *name, uint64_t slots) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
   pthread_t consumer = 0;
   if (pthread_create(&consumer, NULL, consumer_main, state) != 0) {
@@ -905,7 +905,7 @@ static int run_and_report(state *state, const char *name, uint64_t slots) {
 }
 
 int main(int argc, char **argv) {
-  state state;
+  run_state state;
   memset(&state, 0, sizeof(state));
   if (!document_conformance()) {
     return 1;

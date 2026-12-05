@@ -155,11 +155,12 @@ public:
     bool succeeded = true;
 #if defined(__linux__)
     /* Back the tiny control mapping so a full /dev/shm cannot SIGBUS later. */
-    const int allocated = ::posix_fallocate(fd, 0, static_cast<off_t>(bytes));
+    const int allocated =
+        ::posix_fallocate(descriptor, 0, static_cast<off_t>(bytes));
     if (allocated != 0 && allocated != EOPNOTSUPP && allocated != ENOSYS) {
       error = std::string("posix_fallocate failed: ") +
               large_compare::error_text(allocated);
-      ok = false;
+      succeeded = false;
     }
 #endif
     if (succeeded && ::ftruncate(descriptor, static_cast<off_t>(bytes)) != 0) {

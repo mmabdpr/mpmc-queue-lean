@@ -176,7 +176,7 @@ jobs:
             done
           done
 
-      - name: Download exact CodeQL provenance and require zero open alerts
+      - name: Require exact CodeQL analyses and zero open alerts
         shell: bash
         env:
           COMMIT: ${{ steps.metadata.outputs.commit }}
@@ -192,18 +192,12 @@ jobs:
             echo "::error::Missing or invalid CodeQL attempt '$CODEQL_RUN_ATTEMPT'." >&2
             exit 1
           fi
-          provenance="$RUNNER_TEMP/codeql-provenance"
-          rm -rf "$provenance"
-          mkdir -p "$provenance"
-          for language in c-cpp csharp python actions rust; do
-            gh run download "$CODEQL_RUN_ID" \
-              --repo "$GH_REPO" \
-              --name "codeql-provenance-$CODEQL_RUN_ATTEMPT-$language" \
-              --dir "$provenance/$language"
-          done
+          # API-authoritative: verify the exact successful push run attempt and
+          # its one analysis per language at the exact ref/commit.  No workflow
+          # artifact is downloaded or executed.
           python3 tools/check_codeql_alerts.py \
+            --release \
             --repo "$GH_REPO" --ref refs/heads/main --sha "$COMMIT" \
-            --provenance-dir "$provenance" \
             --run-id "$CODEQL_RUN_ID" --run-attempt "$CODEQL_RUN_ATTEMPT"
 
       - name: Build release notes and archives

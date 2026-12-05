@@ -109,8 +109,8 @@ int main(int argc, char **argv) {
   }
   const uint64_t thread_count = producers + consumers;
   if (thread_count > (uint64_t)INT_MAX ||
-      // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
-      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
+      // 32-bit size_t overflow guard for the pthread_t-sized worker table.
+      // NOLINTNEXTLINE(misc-redundant-expression, misc-include-cleaner): 32-bit size_t overflow guard; macOS SDK header model does not map <pthread.h> to pthread_t
       thread_count > SIZE_MAX / sizeof(pthread_t) ||
       thread_count > SIZE_MAX / sizeof(worker)) {
     (void)fputs("thread count too large\n", stderr);

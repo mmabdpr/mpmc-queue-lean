@@ -103,8 +103,8 @@ int main(int argc, char **argv) {
     (void)fputs("mixed: work size overflows\n", stderr);
     return 1;
   }
-  // NOLINTNEXTLINE(misc-redundant-expression): 32-bit size_t overflow guard
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
+  // 32-bit size_t overflow guard for the pthread_t-sized worker table.
+  // NOLINTNEXTLINE(misc-redundant-expression, misc-include-cleaner): 32-bit size_t overflow guard; macOS SDK header model does not map <pthread.h> to pthread_t
   if (threads > MAX_THREADS || threads > SIZE_MAX / sizeof(pthread_t) ||
       threads > SIZE_MAX / sizeof(worker_arg)) {
     (void)fputs("mixed: thread count too large\n", stderr);

@@ -166,6 +166,20 @@ class SarifStatus:
 
 
 @dataclass(frozen=True)
+class RunEvidence:
+    """The exact workflow run attempt, verified through the Actions API."""
+
+    id: int
+    attempt: int
+    ref: str
+    sha: str
+    event: str
+    status: str
+    conclusion: str
+    workflow_path: str
+
+
+@dataclass(frozen=True)
 class RunIdentity:
     """The exact workflow run, ref, and commit that must be named."""
 
@@ -253,6 +267,16 @@ class Provenance:
             "sha": self.sha,
             "workflow": self.workflow,
         }
+
+
+@dataclass(frozen=True)
+class ReleaseSpec:
+    """The exact API evidence a release gate must validate."""
+
+    repo: str
+    identity: RunIdentity
+    tool: str
+    expected_categories: tuple[str, ...] = EXPECTED_CATEGORIES
 
 
 def _object(value: object, label: str) -> dict[str, Any]:
@@ -433,6 +457,21 @@ def parse_sarif_status(text: str) -> SarifStatus:
     )
 
 
+def parse_run_evidence(text: str) -> RunEvidence:
+    """Validate one workflow run attempt object and return its gate fields."""
+    raw = parse_single_object(text, "workflow run attempt")
+    return RunEvidence(
+        id=_integer(raw, "id", "workflow run attempt"),
+        attempt=_integer(raw, "run_attempt", "workflow run attempt"),
+        ref=_string(raw, "ref", "workflow run attempt"),
+        sha=_string(raw, "head_sha", "workflow run attempt"),
+        event=_string(raw, "event", "workflow run attempt"),
+        status=_string(raw, "status", "workflow run attempt"),
+        conclusion=_optional_string(raw, "conclusion", "workflow run attempt"),
+        workflow_path=_string(raw, "path", "workflow run attempt"),
+    )
+
+
 def parse_provenance(text: str, label: str) -> Provenance:
     """Validate one recorded provenance document."""
     raw = parse_single_object(text, label)
@@ -533,6 +572,43 @@ def fetch_sarif_analysis_json(repo: str, sarif_id: str) -> str:
     )
 
 
+def fetch_run_attempt_json(repo: str, run_id: int, attempt: int) -> str:
+    """Return one exact workflow run attempt."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "-H",
+            "Accept: application/vnd.github+json",
+            f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}",
+        ]
+    )
+
+
+def fetch_ref_analyses_json(repo: str, ref: str) -> str:
+    """Return every analysis attributed to one exact ref."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-f",
+            f"ref={ref}",
+            "-f",
+            f"tool_name={DEFAULT_TOOL}",
+            "-f",
+            "per_page=100",
+            f"repos/{repo}/code-scanning/analyses",
+        ]
+    )
+
+
 @dataclass(frozen=True)
 class Fetchers:
     """Injectable GitHub API readers used by the gate and its self-test."""
@@ -543,6 +619,18 @@ class Fetchers:
 
 
 DEFAULT_FETCHERS = Fetchers()
+
+
+@dataclass(frozen=True)
+class ReleaseFetchers:
+    """Injectable API readers used by the API-authoritative release gate."""
+
+    run: Callable[[str, int, int], str] = fetch_run_attempt_json
+    analyses: Callable[[str, str], str] = fetch_ref_analyses_json
+    alerts: Callable[[str, str], str] = fetch_alert_json
+
+
+DEFAULT_RELEASE_FETCHERS = ReleaseFetchers()
 
 
 def open_alerts(alerts: list[Alert], *, tool: str) -> list[Alert]:
@@ -826,6 +914,153 @@ def run_gate(
     print(
         f"codeql-alerts: no open {spec.tool} alerts at {spec.identity.ref} "
         f"for commit {spec.identity.sha}"
+    )
+    return 0
+
+
+def run_evidence_failures(evidence: RunEvidence, identity: RunIdentity) -> list[str]:
+    """Validate one workflow run attempt against the release identity."""
+    failures: list[str] = []
+    if evidence.id != identity.run_id:
+        failures.append(f"workflow run id is {evidence.id}, expected {identity.run_id}")
+    if evidence.attempt != identity.run_attempt:
+        failures.append(
+            f"workflow attempt is {evidence.attempt}, expected {identity.run_attempt}"
+        )
+    if evidence.ref != identity.ref:
+        failures.append(
+            f"workflow run ref is {evidence.ref!r}, expected {identity.ref!r}"
+        )
+    if evidence.sha != identity.sha:
+        failures.append(
+            f"workflow run commit is {evidence.sha}, expected {identity.sha}"
+        )
+    if evidence.event != "push":
+        failures.append(f"workflow run event is {evidence.event!r}, expected 'push'")
+    if evidence.status != "completed":
+        failures.append(
+            f"workflow run status is {evidence.status!r}, expected 'completed'"
+        )
+    if evidence.conclusion != "success":
+        failures.append(
+            f"workflow run conclusion is {evidence.conclusion!r}, expected 'success'"
+        )
+    if evidence.workflow_path != EXPECTED_WORKFLOW:
+        failures.append(
+            f"workflow run path is {evidence.workflow_path!r}, expected "
+            f"{EXPECTED_WORKFLOW!r}"
+        )
+    return failures
+
+
+def release_analysis_failures(
+    analyses: list[Analysis],
+    identity: RunIdentity,
+    *,
+    tool: str,
+    expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
+) -> list[str]:
+    """Require one clean analysis per language at the exact ref and commit."""
+    at_commit = [
+        analysis
+        for analysis in analyses
+        if analysis.ref == identity.ref and analysis.commit_sha == identity.sha
+    ]
+    failures: list[str] = []
+    for language in expected_languages:
+        category = expected_category(language)
+        matching = [analysis for analysis in at_commit if analysis.category == category]
+        if not matching:
+            failures.append(
+                f"no {tool} analysis for {language!r} at {identity.ref} commit "
+                f"{identity.sha}"
+            )
+            continue
+        if len(matching) != 1:
+            failures.append(
+                f"{len(matching)} {tool} analyses for {language!r} at "
+                f"{identity.ref} commit {identity.sha}, expected exactly one"
+            )
+            continue
+        analysis = matching[0]
+        if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
+            failures.append(
+                f"{language}: analysis key is {analysis.analysis_key!r}, "
+                f"expected {EXPECTED_ANALYSIS_KEY!r}"
+            )
+        if analysis.tool != tool:
+            failures.append(
+                f"{language}: analysis tool is {analysis.tool!r}, expected {tool!r}"
+            )
+        if analysis.tool_version != CODEQL_CLI_VERSION:
+            failures.append(
+                f"{language}: analysis used CLI {analysis.tool_version}, "
+                f"expected reviewed {CODEQL_CLI_VERSION}"
+            )
+        if analysis.results_count != 0:
+            failures.append(
+                f"{language}: analysis reports {analysis.results_count} "
+                "result(s), expected zero"
+            )
+        if analysis.rules_count is None or analysis.rules_count <= 0:
+            failures.append(
+                f"{language}: analysis reports no rules, expected a non-empty "
+                "rule inventory"
+            )
+        if analysis.error:
+            failures.append(f"{language}: analysis failed: {analysis.error!r}")
+    return failures
+
+
+def run_release(
+    spec: ReleaseSpec,
+    fetchers: ReleaseFetchers = DEFAULT_RELEASE_FETCHERS,
+) -> int:
+    """Verify the exact run attempt and analyses, then reject open alerts."""
+    try:
+        evidence = parse_run_evidence(
+            fetchers.run(spec.repo, spec.identity.run_id, spec.identity.run_attempt)
+        )
+    except AlertQueryError as error:
+        print(f"codeql-alerts: {error}", file=sys.stderr)
+        return 1
+    failures = run_evidence_failures(evidence, spec.identity)
+    try:
+        analyses = parse_analyses(fetchers.analyses(spec.repo, spec.identity.ref))
+    except AlertQueryError as error:
+        failures.append(f"analyses: {error}")
+        analyses = []
+    failures.extend(
+        release_analysis_failures(
+            analyses,
+            spec.identity,
+            tool=spec.tool,
+            expected_languages=spec.expected_categories,
+        )
+    )
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        return 1
+    try:
+        alerts = parse_alerts(fetchers.alerts(spec.repo, spec.identity.ref))
+    except AlertQueryError as error:
+        print(f"codeql-alerts: {error}", file=sys.stderr)
+        return 1
+    matches = open_alerts(alerts, tool=spec.tool)
+    for alert in matches:
+        print(alert.report(), file=sys.stderr)
+    if matches:
+        print(
+            f"codeql-alerts: {len(matches)} open {spec.tool} alert(s) at "
+            f"{spec.identity.ref}",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"codeql-alerts: release gate verified run {spec.identity.run_id} "
+        f"attempt {spec.identity.run_attempt} for {spec.identity.ref} commit "
+        f"{spec.identity.sha}, one clean analysis per language, and no open "
+        f"{spec.tool} alerts"
     )
     return 0
 
@@ -2038,6 +2273,151 @@ def _execution_log_selftest(failures: list[str]) -> None:
             failures.append("malformed execution log was accepted")
 
 
+def _release_selftest(failures: list[str]) -> None:
+    """Exercise the API-authoritative release gate and its rejection paths."""
+    run_evidence = {
+        "id": _SELFTEST_RUN_ID,
+        "run_attempt": _SELFTEST_RUN_ATTEMPT,
+        "ref": _SELFTEST_REF,
+        "head_sha": _SELFTEST_SHA,
+        "event": "push",
+        "status": "completed",
+        "conclusion": "success",
+        "path": EXPECTED_WORKFLOW,
+    }
+    clean_analyses = [_analysis_fixture(language) for language in EXPECTED_CATEGORIES]
+    spec = ReleaseSpec(
+        repo="owner/repo",
+        identity=_SELFTEST_IDENTITY,
+        tool=DEFAULT_TOOL,
+    )
+
+    def release_error(
+        *,
+        evidence: dict[str, Any] | None = None,
+        analyses: list[dict[str, Any]] | None = None,
+        alerts: str = "[]",
+    ) -> tuple[int, str]:
+        """Run the release gate with synthetic API responses."""
+        fetchers = ReleaseFetchers(
+            run=lambda _repo, _id, _attempt: json.dumps(evidence or run_evidence),
+            analyses=lambda _repo, _ref: json.dumps(
+                clean_analyses if analyses is None else analyses
+            ),
+            alerts=lambda _repo, _ref: alerts,
+        )
+        stderr = io.StringIO()
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            status = run_release(spec, fetchers)
+        return status, stderr.getvalue()
+
+    def expect_rejected(
+        label: str,
+        expected_text: str,
+        *,
+        evidence: dict[str, Any] | None = None,
+        analyses: list[dict[str, Any]] | None = None,
+        alerts: str = "[]",
+    ) -> None:
+        """Require one release-gate scenario to fail with the expected text."""
+        status, error = release_error(
+            evidence=evidence, analyses=analyses, alerts=alerts
+        )
+        if status == 0:
+            failures.append(f"release gate accepted {label}")
+        elif expected_text not in error:
+            failures.append(
+                f"release gate rejected {label} without {expected_text!r}: {error}"
+            )
+
+    if release_error()[0] != 0:
+        failures.append("release gate rejected a clean API response")
+
+    expect_rejected(
+        "a wrong run ref",
+        "workflow run ref",
+        evidence={**run_evidence, "ref": "refs/heads/dev"},
+    )
+    expect_rejected(
+        "a wrong run attempt",
+        "workflow attempt",
+        evidence={**run_evidence, "run_attempt": _SELFTEST_RUN_ATTEMPT + 1},
+    )
+    expect_rejected(
+        "a failed run",
+        "conclusion",
+        evidence={**run_evidence, "conclusion": "failure"},
+    )
+    expect_rejected(
+        "a missing language",
+        "no CodeQL analysis for 'rust'",
+        analyses=[
+            fixture
+            for fixture in clean_analyses
+            if fixture["category"] != "/language:rust"
+        ],
+    )
+    expect_rejected(
+        "a duplicate language",
+        "expected exactly one",
+        analyses=[
+            *clean_analyses,
+            _analysis_fixture("rust", AnalysisFixture(sarif="duplicate")),
+        ],
+    )
+    expect_rejected(
+        "a wrong category",
+        "no CodeQL analysis for 'c-cpp'",
+        analyses=[
+            {
+                **fixture,
+                "category": (
+                    "/language:python"
+                    if fixture["category"] == "/language:c-cpp"
+                    else fixture["category"]
+                ),
+            }
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "a wrong analysis ref",
+        "no CodeQL analysis for 'python'",
+        analyses=[
+            {
+                **fixture,
+                "ref": (
+                    "refs/heads/dev"
+                    if fixture["category"] == "/language:python"
+                    else fixture["ref"]
+                ),
+            }
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "an analysis error",
+        "analysis failed",
+        analyses=[
+            {
+                **fixture,
+                "error": "database finalization failed"
+                if fixture["category"] == "/language:python"
+                else fixture["error"],
+            }
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "open alerts",
+        "open CodeQL alert",
+        alerts=_SELFTEST_PAGES,
+    )
+
+
 def selftest() -> int:
     """Exercise parsing, filtering, reporting, and fail-closed behavior."""
     try:
@@ -2076,6 +2456,7 @@ def selftest() -> int:
             continue
         failures.append(f"{label} did not fail closed")
     _evidence_selftest(failures)
+    _release_selftest(failures)
     _inventory_selftest(failures)
     if failures:
         for failure in failures:
@@ -2085,12 +2466,13 @@ def selftest() -> int:
         "codeql selftest: ok (pagination, exact SARIF provenance, processing "
         "status, filtered analyses, rules/results counts, independent analysis "
         "keys, CLI version, run/attempt/ref/commit identity, displaced alert "
-        "instances, API failures, compile-action inventory, fail-closed JSON)"
+        "instances, API failures, API-authoritative release analyses and run "
+        "identity, compile-action inventory, fail-closed JSON)"
     )
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: C901 - CLI branches
+def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912, PLR0915
     """Record one SARIF provenance, run the gate, or run the self-test."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", help="repository as OWNER/NAME")
@@ -2106,6 +2488,14 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - CLI branches
         "--provenance-dir",
         metavar="DIR",
         help="gate on the provenance artifacts downloaded below DIR",
+    )
+    parser.add_argument(
+        "--release",
+        action="store_true",
+        help=(
+            "verify the exact successful codeql.yml push run attempt and its "
+            "analyses through the API instead of downloading artifacts"
+        ),
     )
     parser.add_argument(
         "--language",
@@ -2150,6 +2540,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - CLI branches
         return run_inventory(args.bazel, args.execution_log, args.execution_root)
     if args.record_provenance is not None and args.provenance_dir is not None:
         parser.error("--record-provenance and --provenance-dir are exclusive")
+    if args.release and (
+        args.record_provenance is not None or args.provenance_dir is not None
+    ):
+        parser.error(
+            "--release is exclusive with --record-provenance and --provenance-dir"
+        )
     if args.repo is None or args.ref is None or args.sha is None:
         parser.error("--repo, --ref, and --sha are required unless --selftest is used")
     repo = args.repo
@@ -2205,8 +2601,22 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - CLI branches
                 provenance_dir=Path(args.provenance_dir),
             )
         )
+    if args.release:
+        return run_release(
+            ReleaseSpec(
+                repo=repo,
+                identity=RunIdentity(
+                    run_id=positive("--run-id", args.run_id),
+                    run_attempt=positive("--run-attempt", args.run_attempt),
+                    ref=ref,
+                    sha=sha,
+                ),
+                tool=tool,
+            )
+        )
     parser.error(
-        "--record-provenance or --provenance-dir is required for the evidence gate"
+        "--record-provenance, --provenance-dir, or --release is required for "
+        "the evidence gate"
     )
     return 1
 

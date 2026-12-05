@@ -398,7 +398,7 @@ inline auto preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
     return false;
   }
 #if defined(__linux__)
-  struct statvfs info;
+  struct statvfs info {};
   if (::statvfs("/dev/shm", &info) == 0) {
     const std::uint64_t available = static_cast<std::uint64_t>(info.f_bavail) *
                                     static_cast<std::uint64_t>(info.f_frsize);
@@ -538,7 +538,7 @@ public:
     /* The Darwin WIFEXITED/WEXITSTATUS macros cast their argument to int*
      * (for historical union-wait compatibility), which would otherwise drop
      * this member function's const qualification.  Test a mutable copy. */
-    int raw = status.at(index);
+    const int raw = status.at(index);
     return reaped.at(index) && WIFEXITED(raw) && WEXITSTATUS(raw) == 0;
   }
 
