@@ -56,6 +56,7 @@ static void send_text(mpmc_shm *channel, const char *text) {
 
 static void receive_text(mpmc_shm *channel, const char *expected) {
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK(message.len == strlen(expected));
@@ -69,6 +70,7 @@ static void requeue_alpha(mpmc_shm *channel, uint64_t *original_slot,
   send_text(channel, "beta");
 
   mpmc_shm_message alpha;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&alpha, 0, sizeof(alpha));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &alpha), MPMC_SHM_OK);
   CHECK(alpha.len == 5);
@@ -82,6 +84,7 @@ static void requeue_alpha(mpmc_shm *channel, uint64_t *original_slot,
 
 static void check_beta_first(mpmc_shm *channel) {
   mpmc_shm_message beta;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&beta, 0, sizeof(beta));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &beta), MPMC_SHM_OK);
   CHECK(beta.len == 4);
@@ -92,6 +95,7 @@ static void check_beta_first(mpmc_shm *channel) {
 static void check_alpha_after_requeue(mpmc_shm *channel, uint64_t original_slot,
                                       const uint8_t *original) {
   mpmc_shm_message again;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&again, 0, sizeof(again));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &again), MPMC_SHM_OK);
   CHECK(again.len == 5);
@@ -103,11 +107,13 @@ static void check_alpha_after_requeue(mpmc_shm *channel, uint64_t original_slot,
 
 static void check_empty_requeue(mpmc_shm *channel) {
   mpmc_shm_message empty;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&empty, 0, sizeof(empty));
   send_text(channel, "");
   CHECK_STATUS(mpmc_shm_try_recv(channel, &empty), MPMC_SHM_OK);
   CHECK(empty.len == 0);
   CHECK_STATUS(mpmc_shm_requeue(channel, &empty), MPMC_SHM_OK);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&empty, 0, sizeof(empty));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &empty), MPMC_SHM_OK);
   CHECK(empty.len == 0);
@@ -143,6 +149,7 @@ static void test_requeue_order_and_payload(void) {
 static void check_wrong_owner_rejected(mpmc_shm *channel, mpmc_shm *other) {
   send_text(channel, "owned");
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK_STATUS(mpmc_shm_requeue(other, &message), MPMC_SHM_INVALID);
@@ -158,10 +165,12 @@ static void check_retired_requeue(mpmc_shm *channel, const char *name) {
    * already-issued read token. */
   CHECK_STATUS(mpmc_shm_remove(name, NULL), MPMC_SHM_OK);
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK(memcmp(message.data, "owned", 5) == 0);
   CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_OK);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   CHECK(memcmp(message.data, "owned", 5) == 0);
@@ -276,6 +285,7 @@ static void run_requeue_crash_child(const char *name,
     _exit(CHILD_CONNECT_FAILED);
   }
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   if (mpmc_shm_try_recv(inherited, &message) != MPMC_SHM_OK) {
     _exit(CHILD_RECV_FAILED);
@@ -289,7 +299,9 @@ static void run_requeue_crash_child(const char *name,
 static void check_requeue_crash_status(pid_t child) {
   int status = 0;
   CHECK(waitpid(child, &status, 0) == child);
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED
   CHECK(WIFEXITED(status));
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WEXITSTATUS
   CHECK(WEXITSTATUS(status) ==
         MPMC_SHM_TEST_CRASH_EXIT_BASE + MPMC_SHM_TEST_CRASH_AFTER_REQUEUE);
 }
@@ -339,6 +351,7 @@ static uint64_t count_free_slots(mpmc_shm *channel, uint64_t limit) {
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&ticket, 0, sizeof(ticket));
     if (mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket) !=
         MPMC_SHM_OK) {
@@ -362,6 +375,7 @@ static void check_exhausted_requeue(const char *name,
   }
   send_text(channel, "exhaust");
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   mpmc_shm_test_exhaust_data_queue(channel);
@@ -387,6 +401,7 @@ static void check_corrupt_requeue(const char *name,
   }
   send_text(channel, "corrupt");
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
   message.len = SLOT_BYTES + 1U; /* defensive corruption after a real receive */

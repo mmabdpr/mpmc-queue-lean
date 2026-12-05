@@ -22,10 +22,12 @@ int main(void) {
   assert(mpmc_shm_test_validate_name("") == MPMC_SHM_INVALID_NAME);
   {
     char name200[MPMC_SHM_NAME_MAX + 1U];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(name200, 'a', MPMC_SHM_NAME_MAX);
     name200[MPMC_SHM_NAME_MAX] = '\0';
     assert(mpmc_shm_test_validate_name(name200) == MPMC_SHM_OK);
     char name201[MPMC_SHM_NAME_MAX + 2U];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(name201, 'a', MPMC_SHM_NAME_MAX + 1U);
     name201[MPMC_SHM_NAME_MAX + 1U] = '\0';
     assert(mpmc_shm_test_validate_name(name201) == MPMC_SHM_INVALID_NAME);

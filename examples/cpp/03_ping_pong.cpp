@@ -324,11 +324,16 @@ auto main() -> int try {
     if (waitpid(child, &status, 0) != child) {
       std::perror("03_ping_pong: waitpid");
       ++failures;
+      // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WEXITSTATUS
     } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFSIGNALED
       if (WIFSIGNALED(status)) {
         example::print(
-            stderr, example::format("03_ping_pong: child killed by signal {}\n",
-                                    WTERMSIG(status)));
+            stderr,
+            example::format(
+                "03_ping_pong: child killed by signal {}\n",
+                // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WTERMSIG
+                WTERMSIG(status)));
       } else {
         example::print(
             stderr,

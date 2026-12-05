@@ -31,14 +31,15 @@ int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 }
 #endif
 
-enum { CAPACITY = 2, LIMIT = 100 };
+enum { CAPACITY = 2, LIMIT = 100, INIT_FILL_BYTE = 0xA5 };
 
 int main(void) {
   size_t bytes = MPMC_HEADER_BYTES + CAPACITY * MPMC_SLOT_BYTES;
   mpmc_queue *queue = (mpmc_queue *)malloc(bytes);
   __CPROVER_assume(queue != NULL);
   __CPROVER_assume(((uintptr_t)queue & 127U) == 0);
-  memset(queue, 0xA5, bytes);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(queue, INIT_FILL_BYTE, bytes);
   int initialized = mpmc_init_in_place(queue, CAPACITY, LIMIT);
   assert(initialized);
   assert(queue->magic == 0);

@@ -32,6 +32,7 @@
 #include <span>
 // NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
+// NOLINTNEXTLINE(misc-include-cleaner): pthread_sigmask is used through <pthread.h>; LLVM 18 reports the header unused
 #include <pthread.h>
 // NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): sigemptyset and the signal constants are POSIX symbols mapped from <signal.h>
 #include <signal.h>
@@ -72,12 +73,14 @@ auto executable_path(const char *argv0) -> std::string {
     return {buffer.data()};
   }
 #elif defined(__linux__)
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <limits.h> to PATH_MAX
   std::array<char, PATH_MAX> buffer{};
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/types.h> to ssize_t
   const ssize_t length =
       readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
   if (length > 0) {
-    buffer[length] = '\0';
-    return std::string(buffer.data());
+    buffer.at(static_cast<std::size_t>(length)) = '\0';
+    return {buffer.data()};
   }
 #endif
   std::array<char, PATH_MAX> resolved{};

@@ -149,6 +149,7 @@ static int make_names(char *request, size_t request_capacity, char *reply,
 
 static mpmc_shm_config make_config(void) {
   mpmc_shm_config config;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&config, 0, sizeof(config));
   config.size = (uint32_t)sizeof(config);
   config.slots = SLOTS;
@@ -159,15 +160,18 @@ static mpmc_shm_config make_config(void) {
 
 static void fill_text(uint8_t *text, size_t capacity, const char *word,
                       uint32_t round) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(text, 0, capacity);
   int written = snprintf((char *)text, capacity, "%s %u", word, round);
   if (written < 0 || (size_t)written >= capacity) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(text, 0, capacity);
   }
 }
 
 static int check_text(const wire_message *message, const char *word) {
   uint8_t expected[TEXT_BYTES];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(expected, 0, sizeof(expected));
   int written = snprintf((char *)expected, sizeof(expected), "%s %u", word,
                          message->round);
@@ -206,6 +210,7 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
 
   for (;;) {
     mpmc_shm_message message;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&message, 0, sizeof(message));
     mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
 
@@ -217,6 +222,7 @@ static int receive_message(mpmc_shm *channel, uint32_t kind, uint32_t round,
                       message.len);
         valid = 0;
       } else {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
         memcpy(out, message.data, sizeof(*out));
       }
       status = mpmc_shm_release(channel, &message);
@@ -276,6 +282,7 @@ static int child_run(const char *request_name, const char *reply_name,
   int result = 0;
   for (uint32_t round = 0; round < ROUNDS && result == 0; ++round) {
     wire_message ping;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&ping, 0, sizeof(ping));
     if (receive_message(requests, KIND_PING, round, &ping, "pingpong child") !=
         0) {
@@ -291,6 +298,7 @@ static int child_run(const char *request_name, const char *reply_name,
     }
 
     wire_message pong;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&pong, 0, sizeof(pong));
     pong.kind = KIND_PONG;
     pong.round = round;
@@ -361,6 +369,7 @@ int main(void) {
   int result = 0;
   for (uint32_t round = 0; round < ROUNDS && result == 0; ++round) {
     wire_message ping;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&ping, 0, sizeof(ping));
     ping.kind = KIND_PING;
     ping.round = round;
@@ -373,6 +382,7 @@ int main(void) {
     }
 
     wire_message pong;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&pong, 0, sizeof(pong));
     if (receive_message(replies, KIND_PONG, round, &pong, "pingpong parent") !=
         0) {

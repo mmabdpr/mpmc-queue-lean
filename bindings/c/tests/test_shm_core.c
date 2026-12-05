@@ -54,6 +54,10 @@ enum {
   TEST_GEOMETRY_WIDE_SLOTS = 8,
   TEST_GEOMETRY_WIDE_PAYLOAD = 64,
   TEST_PAGE_BYTES = 4096,
+  TEST_CORRUPT_PAYLOAD_BYTE = 0x5a,
+  TEST_WITNESS_OFFSET_BYTES = 1024,
+  TEST_WITNESS_DESTROY_BYTES = 8,
+  TEST_FOREIGN_NAME_BYTES = 7,
   TEST_FILE_MODE = 0600,
   TEST_EXIT_MAPPING = 11,
   TEST_EXIT_PREFIX = 12,
@@ -77,6 +81,7 @@ static void check_cross_send(mpmc_shm *producer, mpmc_shm *consumer,
                              const char *text, uint64_t base, uint64_t bytes) {
   CHECK(mpmc_shm_send(producer, text, 8) == MPMC_SHM_OK);
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK(mpmc_shm_try_recv(consumer, &msg) == MPMC_SHM_OK);
   uintptr_t data = (uintptr_t)msg.data;
@@ -120,6 +125,7 @@ static void check_corrupt_length(mpmc_shm *channel) {
   CHECK(mpmc_shm_test_inject_descriptor(channel, (UINT64_C(1000) << 24U) |
                                                      UINT64_C(0)) == 0);
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_CORRUPT);
   CHECK(msg.owner == NULL);
@@ -131,6 +137,7 @@ static void check_corrupt_slot(mpmc_shm *channel) {
   CHECK(mpmc_shm_test_inject_descriptor(channel, (UINT64_C(0) << 24U) |
                                                      UINT64_C(0xFFFFFF)) == 0);
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_CORRUPT);
 }
@@ -138,9 +145,11 @@ static void check_corrupt_slot(mpmc_shm *channel) {
 static void check_healthy_queue(mpmc_shm *channel) {
   /* The queue kernel itself is still healthy. */
   char payload[TEST_PAYLOAD_BYTES];
-  memset(payload, 0x5a, sizeof(payload));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(payload, TEST_CORRUPT_PAYLOAD_BYTE, sizeof(payload));
   CHECK(mpmc_shm_send(channel, payload, sizeof(payload)) == MPMC_SHM_OK);
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
   CHECK(msg.len == sizeof(payload));
@@ -184,6 +193,7 @@ static int spawn_prefix_crash(const char *name, const mpmc_shm_config *cfg) {
   }
   int child_status = 0;
   CHECK(waitpid(pid, &child_status, 0) == pid);
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED
   CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
   return 1;
 }
@@ -216,6 +226,7 @@ static void check_prefix_recovered(const char *name,
   if (channel != NULL) {
     CHECK(mpmc_shm_send(channel, "recovered", 9) == MPMC_SHM_OK);
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
     CHECK(msg.len == 9 && memcmp(msg.data, "recovered", 9) == 0);
@@ -362,6 +373,7 @@ static void spawn_crash_after_commit(const char *name,
     _exit(0);
   }
   close(generation_pipe[1]);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(child_generation, 0, sizeof(*child_generation));
   CHECK(read(generation_pipe[0], child_generation, sizeof(*child_generation)) ==
         (ssize_t)sizeof(*child_generation));
@@ -391,6 +403,7 @@ static void check_reclaim_queue(mpmc_shm *channel) {
   {
     CHECK(mpmc_shm_send(channel, "ok", 2) == MPMC_SHM_OK);
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
     CHECK(msg.len == 2 && memcmp(msg.data, "ok", 2) == 0);
@@ -536,7 +549,9 @@ static void corrupt_bound_witness(const char *internal) {
     CHECK(map != MAP_FAILED);
     if (map != MAP_FAILED) {
       /* Destroy the object-bound witness, not the prefix. */
-      memset((uint8_t *)map + 1024, 0, 8);
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+      memset((uint8_t *)map + TEST_WITNESS_OFFSET_BYTES, 0,
+             TEST_WITNESS_DESTROY_BYTES);
       (void)munmap(map, TEST_SMALL_MAPPING_BYTES);
     }
     close(descriptor);
@@ -649,6 +664,7 @@ static void check_pre_prefix_crash(const char *name, const mpmc_shm_config *cfg,
 static void check_reclaimed_queue(mpmc_shm *channel) {
   CHECK(mpmc_shm_send(channel, "reclaimed", 9) == MPMC_SHM_OK);
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK(mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK);
   CHECK(msg.len == 9 && memcmp(msg.data, "reclaimed", 9) == 0);
@@ -779,6 +795,7 @@ static void finish_replacement(int pid, int done_fd, const char *internal) {
 
 static void read_child_generation(int ready_fd, const mpmc_shm_nonce *gen1) {
   mpmc_shm_nonce gen2;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&gen2, 0, sizeof(gen2));
   CHECK(read(ready_fd, &gen2, sizeof(gen2)) == (ssize_t)sizeof(gen2));
   close(ready_fd);
@@ -857,7 +874,8 @@ static void create_foreign_object(const char *internal) {
                          MAP_SHARED, descriptor, 0);
     CHECK(foreign != MAP_FAILED);
     if (foreign != MAP_FAILED) {
-      memcpy(foreign, "FOREIGN", 7);
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+      memcpy(foreign, "FOREIGN", TEST_FOREIGN_NAME_BYTES);
       (void)munmap(foreign, TEST_PAGE_BYTES);
     }
     close(descriptor);

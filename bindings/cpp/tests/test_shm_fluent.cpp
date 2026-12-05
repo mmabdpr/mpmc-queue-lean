@@ -1734,8 +1734,10 @@ void expect_child_success(pid_t pid) {
   int child_status = 0;
   CHECK(pid > 0);
   CHECK(waitpid(pid, &child_status, 0) == pid);
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED
   CHECK(WIFEXITED(child_status));
   if (WIFEXITED(child_status)) {
+    // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WEXITSTATUS
     CHECK(WEXITSTATUS(child_status) == 0);
   }
 }

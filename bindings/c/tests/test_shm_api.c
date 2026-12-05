@@ -44,6 +44,7 @@ enum {
   SLOT_BYTES_MAX = 128,
   WRAP_VALUES = 8,
   WRAP_ROUNDS = 500,
+  UNKNOWN_STATUS_BYTE = 0xFF,
 };
 
 static void cleanup_name(const char *name) {
@@ -67,6 +68,7 @@ static void check_invalid_connect_names(const mpmc_shm_config *cfg,
   }
   {
     char long_name[MPMC_SHM_NAME_MAX + 2];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(long_name, 'a', sizeof(long_name));
     long_name[sizeof(long_name) - 1] = '\0';
     CHECK(mpmc_shm_connect(long_name, cfg, err) == NULL);
@@ -83,6 +85,7 @@ static void check_max_name_accepted(const mpmc_shm_config *cfg,
   if (prefix <= 0 || (size_t)prefix >= sizeof(max_name)) {
     return;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(max_name + prefix, 'x', sizeof(max_name) - 1 - (size_t)prefix);
   max_name[MPMC_SHM_NAME_MAX] = '\0';
   mpmc_shm *max_ch = mpmc_shm_connect(max_name, cfg, err);
@@ -172,7 +175,8 @@ static void check_accessors(void) {
   CHECK(mpmc_shm_strerror(MPMC_SHM_OK) != NULL);
   CHECK(strcmp(mpmc_shm_strerror(MPMC_SHM_OK), "ok") == 0);
   mpmc_shm_status unknown_status = MPMC_SHM_OK;
-  memset(&unknown_status, 0xFF, sizeof(unknown_status));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(&unknown_status, UNKNOWN_STATUS_BYTE, sizeof(unknown_status));
   CHECK(mpmc_shm_strerror(unknown_status) != NULL);
   CHECK(mpmc_shm_capacity(NULL) == 0);
   CHECK(mpmc_shm_slot_size(NULL) == 0);
@@ -204,6 +208,7 @@ static void test_validation(void) {
 }
 
 static void check_hello_send_recv(mpmc_shm *channel, mpmc_shm_message *msg) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(msg, 0, sizeof(*msg));
   CHECK_STATUS(mpmc_shm_send(channel, "hello", 5), MPMC_SHM_OK);
   CHECK_STATUS(mpmc_shm_try_recv(channel, msg), MPMC_SHM_OK);
@@ -223,6 +228,7 @@ static void check_release_clears(mpmc_shm *channel, mpmc_shm_message *msg) {
 
 static void check_empty_recv(mpmc_shm *channel) {
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_EMPTY);
   CHECK(msg.owner == NULL);
@@ -240,6 +246,7 @@ static void check_ephemeral_restart(const char *name,
   CHECK_STATUS(mpmc_shm_send(channel, "x", 1), MPMC_SHM_OK);
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     CHECK(msg.len == 1 && msg.data[0] == 'x');
@@ -283,6 +290,7 @@ static void test_basic_and_lifecycle(void) {
 static void fill_slots(mpmc_shm *channel, uint64_t count) {
   for (uint64_t i = 0; i < count; ++i) {
     char payload[SLOT_BYTES_32];
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(payload, (int)('a' + i), sizeof(payload));
     CHECK_STATUS(mpmc_shm_send(channel, payload, sizeof(payload)), MPMC_SHM_OK);
   }
@@ -306,6 +314,7 @@ static void check_payload_message(const mpmc_shm_message *msg, uint64_t index) {
 static void drain_payload_slots(mpmc_shm *channel, uint64_t count) {
   for (uint64_t i = 0; i < count; ++i) {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     check_payload_message(&msg, i);
@@ -316,6 +325,7 @@ static void drain_payload_slots(mpmc_shm *channel, uint64_t count) {
 static void check_zero_length(mpmc_shm *channel) {
   CHECK_STATUS(mpmc_shm_send(channel, NULL, 0), MPMC_SHM_OK);
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
   CHECK(msg.len == 0);
@@ -332,9 +342,11 @@ static void send_values(mpmc_shm *channel, uint64_t count) {
 static void drain_values(mpmc_shm *channel, uint64_t count) {
   for (uint64_t i = 0; i < count; ++i) {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     uint64_t value = 0;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(&value, msg.data, sizeof(value));
     CHECK(value == i);
     CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
@@ -354,6 +366,7 @@ static void check_publish_too_large(mpmc_shm *channel) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
   CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
                MPMC_SHM_OK);
@@ -367,6 +380,7 @@ static void check_reserve_cancel(mpmc_shm *channel) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
   CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
                MPMC_SHM_OK);
@@ -439,6 +453,7 @@ static void check_invalid_publish(struct shm_pair pair) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
   CHECK_STATUS(mpmc_shm_try_reserve(pair.first, &buffer, &capacity, &ticket),
                MPMC_SHM_OK);
@@ -455,6 +470,7 @@ static void check_invalid_publish(struct shm_pair pair) {
 
 static void check_invalid_release(struct shm_pair pair) {
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK_STATUS(mpmc_shm_try_recv(pair.second, &msg), MPMC_SHM_OK);
   mpmc_shm_message original = msg;
@@ -505,9 +521,11 @@ static void send_wrap_round(mpmc_shm *channel, uint64_t round) {
 static void drain_wrap_round(mpmc_shm *channel, uint64_t round) {
   for (uint64_t i = 0; i < WRAP_VALUES; ++i) {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     uint64_t value = 0;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(&value, msg.data, sizeof(value));
     CHECK(value == round * WRAP_VALUES + i);
     CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
@@ -561,6 +579,7 @@ static void check_second_handle(const char *name, const mpmc_shm_config *cfg4,
   CHECK_STATUS(mpmc_shm_send(first, "ok", 2), MPMC_SHM_OK);
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(second, &msg), MPMC_SHM_OK);
     CHECK(msg.len == 2 && memcmp(msg.data, "ok", 2) == 0);
@@ -619,11 +638,13 @@ static void send_three(mpmc_shm *channel) {
 
 static struct late_reservation reserve_late(mpmc_shm *channel) {
   struct late_reservation late;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&late, 0, sizeof(late));
   CHECK_STATUS(
       mpmc_shm_try_reserve(channel, &late.buffer, &late.capacity, &late.ticket),
       MPMC_SHM_OK);
   CHECK(late.buffer != NULL && late.capacity == 64);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(late.buffer, "late", 4);
   return late;
 }
@@ -644,9 +665,11 @@ static void check_removal_blocks(mpmc_shm *channel, const char *name,
 static void drain_three(mpmc_shm *channel) {
   for (uint64_t i = 0; i < 3; ++i) {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
     uint64_t value = SENTINEL;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(&value, msg.data, sizeof(value));
     CHECK(value == i);
     CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
@@ -655,6 +678,7 @@ static void drain_three(mpmc_shm *channel) {
 
 static void check_removed_empty(mpmc_shm *channel) {
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   /* Empty plus retirement is a nonterminal observation: a reservation
    * admitted before removal may still publish. */
@@ -663,6 +687,7 @@ static void check_removed_empty(mpmc_shm *channel) {
 
 static void check_late_message(mpmc_shm *channel) {
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
   CHECK(msg.len == 4 && memcmp(msg.data, "late", 4) == 0);
@@ -671,6 +696,7 @@ static void check_late_message(mpmc_shm *channel) {
 
 static void check_removed_twice(mpmc_shm *channel) {
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_REMOVED);
   CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_REMOVED);
@@ -711,10 +737,12 @@ static void check_min_sends(mpmc_shm *channel) {
 
 static void drain_min_messages(mpmc_shm *channel) {
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
   CHECK(msg.len == 1 && msg.data[0] == 'a');
   CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
   CHECK(msg.len == 0 && msg.data != NULL);

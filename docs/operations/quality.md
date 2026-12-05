@@ -209,11 +209,12 @@ rest of the `clang-analyzer-*` family. Its only suggested replacement is a C11
 Annex-K `_s` function, which does not exist on Linux or macOS. The check only
 diagnoses non-builtin C11 calls, so the audit removed 195 stale annotations
 that sat above `memset`, `memcpy`, `snprintf`, `vsnprintf`, or `MPMC_MEMSET`.
-It also converted 63 literal-only `fprintf` calls to `fputs`. The 103 remaining
-line-local entries cover 93 direct `fprintf` diagnostics, 9 `FAIL` macro
-invocations whose macro checks the return, and one checked helper write; each
-reason names the stdio destination (not a caller buffer), the return-value
-handling, and the unavailable Annex-K alternative. Unchecked
+It also converted 63 literal-only `fprintf` calls to `fputs`. The 263 remaining
+line-local entries cover 93 direct `fprintf` diagnostics (including fixed-prefix
+writes), 9 `FAIL` macro invocations whose macro checks the return, two checked
+helper writes, and 159 buffer-call sites where the glibc header model offers no
+Annex-K replacement; each reason names the destination (not a caller buffer),
+the return-value handling, and the unavailable Annex-K alternative. Unchecked
 `snprintf`/`vsnprintf` sites now use `mpmc_test_format`, which aborts on
 truncation, or an explicit return-value bound check. The tool's self-test
 compiles one probe that must report the check and one line-local suppression
@@ -293,19 +294,17 @@ the reviewed `path:line:column: message` baseline for the running platform and
 pinned clang-tidy version in `tools/clang_tidy.py`; a new diagnostic, a stale
 entry, or an unreviewed tool version fails. The Darwin baseline is 152 exact
 diagnostics compiled from the LLVM 18.1.8 macOS 15 run. The Linux baseline is
-the 74 reviewed diagnostics measured on the apt clang-tidy 18.1.3 Quality
-lane, where x86_64 and arm64 reported the identical set after annotations were
-stripped; the 18.1.8 patch release keeps that reviewed set, and the audit
-fails if either host produces a different one. On both
+the 72 reviewed diagnostics measured with the pinned LLVM 18.1.8 toolchain
+after annotations were stripped; the audit fails if a host produces a
+different set. On both
 platforms even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
 `<sys/stat.h>`, `<signal.h>`, `<poll.h>`, `<time.h>`, `<pthread.h>`,
 `<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols it declares
 (for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`, `pollfd`,
 `CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the C++ model
 does not map the `UINT*_C` macros or placement `new`. The repository
-has 139 line-local `misc-include-cleaner` directives: 129 `NOLINTNEXTLINE`
-comments, two trailing `NOLINT`s (one in a macro, one on a `poll` call), and
-eight directives forming four
+has 182 line-local `misc-include-cleaner` directives: 165 `NOLINTNEXTLINE`
+comments, nine trailing `NOLINT`s, and eight directives forming four
 `NOLINTBEGIN`/`NOLINTEND` pairs around short local sequences. They name the
 header and symbol the model misses. There is no global exception for the
 check. Remove a suppression only after the corresponding platform header
@@ -642,7 +641,10 @@ group remains. The remaining allowances are exact and single-lint:
 by-value contract, `dead_code` covers two ABI-mirror constants that the safe
 mapping intentionally folds into a wildcard, `multiple_crate_versions` on the
 two comparator crates only reports duplicate versions below the pinned
-`iceoryx2` 0.10.1. The conversion allowances cover reachable values whose inputs are bounded by construction, except the comparator reporting casts, which accept precision loss above 2^53 rather than panic after a completed run; benchmark-only inline_always allowances keep the measured codegen stable.
+`iceoryx2` 0.10.1. The conversion allowances cover reachable values whose
+inputs are bounded by construction, except the comparator reporting casts,
+which accept precision loss above 2^53 rather than panic after a completed
+run; benchmark-only inline_always allowances keep the measured codegen stable.
 
 The C# test project documents every public fixture and test method, so
 `GenerateDocumentationFile` keeps IDE0005 active without `NoWarn CS1591`. The

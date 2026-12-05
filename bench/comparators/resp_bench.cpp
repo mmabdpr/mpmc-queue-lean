@@ -360,7 +360,9 @@ public:
       return false;
     }
     int buffer = kSocketBufferBytes;
+    // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/socket.h> to SO_SNDBUF
     setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+    // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/socket.h> to SO_RCVBUF
     setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
     return true;
   }
@@ -1504,12 +1506,12 @@ auto self_path() -> std::string {
   const ssize_t length =
       ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
   if (length > 0) {
-    buffer[length] = '\0';
-    return std::string(buffer.data());
+    buffer.at(static_cast<std::size_t>(length)) = '\0';
+    return {buffer.data()};
   }
-  return std::string();
+  return {};
 #else
-  return std::string();
+  return {};
 #endif
 }
 

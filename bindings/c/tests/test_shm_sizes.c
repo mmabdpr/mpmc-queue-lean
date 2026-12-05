@@ -107,6 +107,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
 
   for (uint64_t i = 0; i < spec.count; ++i) {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     unsigned long spins = 0;
     for (;;) {
@@ -146,6 +147,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
 
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     if (mpmc_shm_try_recv(channel, &msg) != MPMC_SHM_EMPTY) {
       (void)fputs("child: unexpected extra message\n", stderr);

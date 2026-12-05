@@ -2159,11 +2159,11 @@ private:
       return {status::invalid_name, nullptr};
     }
 
-    mpmc_shm_config config{};
-    config.size = static_cast<std::uint32_t>(sizeof(config));
-    config.slots = cfg.slots;
-    config.slot_size = cfg.slot_size;
-    config.peers = static_cast<std::uint32_t>(cfg.trust);
+    mpmc_shm_config native_config{};
+    native_config.size = static_cast<std::uint32_t>(sizeof(native_config));
+    native_config.slots = cfg.slots;
+    native_config.slot_size = cfg.slot_size;
+    native_config.peers = static_cast<std::uint32_t>(cfg.trust);
 
     /* Register/read the fork epoch before creating or attaching a handle, so
      * an unavailable atfork registration fails closed without side effects. */
@@ -2174,7 +2174,8 @@ private:
     const std::uint64_t epoch_value = *epoch;
 
     mpmc_shm_status error_status = MPMC_SHM_INVALID;
-    mpmc_shm *handle = mpmc_shm_connect(c_name.data(), &config, &error_status);
+    mpmc_shm *handle =
+        mpmc_shm_connect(c_name.data(), &native_config, &error_status);
     if (handle == nullptr) {
       return {mpmc::shm::to_status(error_status), nullptr};
     }

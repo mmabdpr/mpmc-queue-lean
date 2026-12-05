@@ -28,7 +28,6 @@
 #include "test_shm_util.h"
 #include "test_util.h"
 
-#include <errno.h>
 #include <inttypes.h>
 #include <sched.h>
 #include <stdint.h>
@@ -75,6 +74,7 @@ static int check_forked_operations(mpmc_shm *inherited,
   }
   {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     if (mpmc_shm_try_recv(inherited, &msg) != MPMC_SHM_FORKED) {
       return 1;
@@ -88,6 +88,7 @@ static int check_forked_operations(mpmc_shm *inherited,
   }
   {
     mpmc_shm_message fake;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&fake, 0, sizeof(fake));
     fake.owner = inherited;
     fake.slot = 0;
@@ -141,6 +142,7 @@ static int check_received_message(mpmc_shm *channel, mpmc_shm_message *msg,
 
 static int check_channel_empty(mpmc_shm *channel) {
   mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
   return mpmc_shm_try_recv(channel, &msg) != MPMC_SHM_EMPTY;
 }
@@ -169,6 +171,7 @@ static int child_consume(mpmc_shm *inherited, const char *name,
 
   for (uint64_t i = 0; i < MESSAGE_COUNT; ++i) {
     mpmc_shm_message msg;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     if (wait_for_message(channel, i, &msg) != 0) {
       mpmc_shm_close(channel);
@@ -261,6 +264,7 @@ int main(void) {
   void *inherited_buffer = NULL;
   uint64_t inherited_capacity = 0;
   mpmc_shm_ticket inherited_ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&inherited_ticket, 0, sizeof(inherited_ticket));
   if (mpmc_shm_try_reserve(parent, &inherited_buffer, &inherited_capacity,
                            &inherited_ticket) != MPMC_SHM_OK) {

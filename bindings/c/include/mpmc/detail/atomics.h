@@ -520,7 +520,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
                                      uint64_t desired_marker,
                                      uint64_t desired_payload,
                                      int success_order, int fail) {
-  uint32_t success;
+  uint32_t success = 0;
   // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
   __asm__ __volatile__(
       "1:\n\t"
@@ -556,6 +556,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
   return success;
 }
 
+// NOLINTNEXTLINE(readability-non-const-parameter): the atomic builtin requires a non-const address
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   /* ARMv8.0 has no LSE CAS.  Use an acquire/release LL/SC loop; a failed

@@ -303,6 +303,7 @@ static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
     return 0;
   }
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   MPMC_MEMSET(queue, 0, MPMC_HEADER_BYTES);
   queue->version = MPMC_VERSION;
   // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast

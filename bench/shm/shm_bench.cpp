@@ -436,6 +436,7 @@ auto latency_work(const options &opts, latency_geometry *work) -> bool {
 /* Verification bitmap size for the producer identity space.  The padded bit
  * count and its byte rounding are both checked; `total_bits` is the exact
  * producer product even when no bitmap is allocated for a control-plane run. */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two named out-parameters carry distinct results and every caller passes distinct locals
 auto bitmap_work(const options &opts, u64 *total_bits,
                  std::size_t *bytes) -> bool {
   const u64 per_producer =
@@ -1052,12 +1053,12 @@ auto self_path() -> std::string {
   const ssize_t length =
       ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
   if (length > 0) {
-    buffer[length] = '\0';
-    return std::string(buffer.data());
+    buffer.at(static_cast<std::size_t>(length)) = '\0';
+    return {buffer.data()};
   }
-  return std::string();
+  return {};
 #else
-  return std::string();
+  return {};
 #endif
 }
 

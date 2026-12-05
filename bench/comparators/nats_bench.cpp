@@ -38,6 +38,7 @@
 #include <format>
 #include <limits>
 #include <netdb.h>
+// NOLINTNEXTLINE(misc-include-cleaner): IPPROTO_TCP is used through <netinet/in.h>; LLVM 18 reports the header unused
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 // NOLINTNEXTLINE(misc-include-cleaner): placement new is declared by <new>
@@ -354,7 +355,9 @@ public:
     int one = 1;
     setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     int buffer = kSocketBufferBytes;
+    // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/socket.h> to SO_SNDBUF
     setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+    // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/socket.h> to SO_RCVBUF
     setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
     std::string line;
     if (read_line(&line) != io_status::ok) {
@@ -1185,10 +1188,12 @@ void reap_children(std::vector<child_handle> *children, wait_state *state,
       continue;
     }
     int status = 0;
+    // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WNOHANG
     const pid_t result = waitpid((*children)[i].pid, &status, WNOHANG);
     if (result == (*children)[i].pid) {
       state->reaped[i] = true;
       --state->remaining;
+      // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WEXITSTATUS
       if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         state->all_zero = false;
         if (first_bad != nullptr && *first_bad == 0) {
@@ -1471,6 +1476,7 @@ auto run_bitmap_selftest() -> int {
   }
   mpmc_bench::copy_text(std::format("{}/mpmc-bitmap-selftest.XXXXXX", base),
                         template_path.data(), template_path.size());
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <stdlib.h> to mkdtemp
   char *directory = ::mkdtemp(template_path.data());
   if (directory == nullptr) {
     expect_bitmap(&failures, "create temporary directory", false);

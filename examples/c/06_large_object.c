@@ -164,10 +164,12 @@ set_error(run_state *state, const char *format, ...) {
   // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
   va_list args;
   va_start(args, format);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   int written = vsnprintf(state->error, sizeof(state->error), format, args);
   va_end(args);
   if (written < 0 || (size_t)written >= sizeof(state->error)) {
     static const char truncated[] = "error text truncated";
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(state->error, truncated, sizeof(truncated));
   }
 }
@@ -219,6 +221,7 @@ static uint64_t hash_byte(uint64_t hash, const uint8_t *data, size_t len) {
  * documents. See examples/large_object/README.md for the byte layout.
  */
 static void document_fill(uint64_t stream_id, uint64_t record, uint8_t *out) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(out, 0, DOC_BYTES);
   const uint64_t string_len = DOC_STRING_MIN_BYTES + record % DOC_STRING_RANGE;
   const uint64_t map_count = DOC_MAP_MIN + record % DOC_MAP_RANGE;
@@ -299,6 +302,7 @@ static void document_fill_range(document_range range, uint8_t *out) {
     size_t take = range.length - done < DOC_BYTES - within ? range.length - done
                                                            : DOC_BYTES - within;
     document_fill(range.stream_id, record, scratch);
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(out + done, scratch + within, take);
     done += take;
   }
@@ -408,6 +412,7 @@ static int document_conformance(void) {
 
 static void write_header(uint8_t *buffer, const run_state *state,
                          header_fields fields) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(buffer, 0, HEADER_BYTES);
   put_u64(buffer + 0, MAGIC);
   put_u32(buffer + HDR_VERSION_OFFSET, VERSION);
@@ -540,6 +545,7 @@ static void *consumer_main(void *argument) {
       return NULL;
     }
     mpmc_shm_message message;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&message, 0, sizeof(message));
     mpmc_shm_status status = mpmc_shm_try_recv(state->channel, &message);
     if (status == MPMC_SHM_EMPTY) {
@@ -635,6 +641,7 @@ static int producer(run_state *state) {
     void *buffer = NULL;
     uint64_t capacity = 0;
     mpmc_shm_ticket ticket;
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&ticket, 0, sizeof(ticket));
     if (reserve_slot(state, (struct reserve_request){index, deadline}, &buffer,
                      &capacity, &ticket) != 0) {
@@ -906,6 +913,7 @@ static int run_and_report(run_state *state, const char *name, uint64_t slots) {
 
 int main(int argc, char **argv) {
   run_state state;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&state, 0, sizeof(state));
   if (!document_conformance()) {
     return 1;

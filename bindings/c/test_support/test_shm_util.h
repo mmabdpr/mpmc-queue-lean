@@ -47,6 +47,7 @@ typedef struct mpmc_test_geometry {
 
 static inline mpmc_shm_config mpmc_test_config(mpmc_test_geometry geometry) {
   mpmc_shm_config cfg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&cfg, 0, sizeof(cfg));
   cfg.size = (uint32_t)sizeof(cfg);
   cfg.peers = MPMC_SHM_PEERS_SAME_UID;

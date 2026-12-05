@@ -104,6 +104,7 @@ static int make_name(char *out, size_t capacity) {
 
 static mpmc_shm_config make_config(void) {
   mpmc_shm_config config;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&config, 0, sizeof(config));
   config.size = (uint32_t)sizeof(config);
   config.slots = SLOTS;
@@ -129,6 +130,7 @@ static int send_value(mpmc_shm *channel, uint64_t value) {
 
 static int receive_value(mpmc_shm *channel, uint64_t expected) {
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
@@ -139,6 +141,7 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
   }
 
   payload received;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&received, 0, sizeof(received));
   int result = 0;
   if (message.len != (uint64_t)sizeof(received)) {
@@ -148,6 +151,7 @@ static int receive_value(mpmc_shm *channel, uint64_t expected) {
         expected, message.len);
     result = -1;
   } else {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(&received, message.data, sizeof(received));
   }
   status = mpmc_shm_release(channel, &message);
@@ -221,6 +225,7 @@ static int check_full_reserve(mpmc_shm *channel) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
   const mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
@@ -324,6 +329,7 @@ static int check_reserve_after_remove(mpmc_shm *channel) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
   const mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
@@ -341,6 +347,7 @@ static int check_reserve_after_remove(mpmc_shm *channel) {
 
 static int check_receive_after_remove(mpmc_shm *channel) {
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   const mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_REMOVED) {

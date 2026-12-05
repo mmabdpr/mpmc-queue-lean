@@ -160,6 +160,50 @@ enum { MPMC_SHM_GUARD_BYTES = 2048U, MPMC_SHM_SLOT_ALIGN = 128U };
   ((UINT64_C(1) << MPMC_SHM_DESCRIPTOR_SLOT_BITS) - 1)
 enum { MPMC_SHM_PATH_MAX = 4096U };
 
+/*
+ * Linux statfs superblock identifiers used by the local-filesystem gate.
+ * Values match the kernel's include/linux/magic.h; only the classes this
+ * gate distinguishes are listed.  Four identifiers exceed INT_MAX and stay
+ * macros because a C11 enumerator is restricted to the int range.
+ */
+enum {
+  MPMC_SHM_FS_NFS_MAGIC = 0x00006969,
+  MPMC_SHM_FS_SMB_MAGIC = 0x0000517b,
+  MPMC_SHM_FS_V9FS_MAGIC = 0x01021997,
+  MPMC_SHM_FS_AFS_MAGIC = 0x5346414f,
+  MPMC_SHM_FS_CEPH_MAGIC = 0x00c36400,
+  MPMC_SHM_FS_CODA_MAGIC = 0x73757245,
+  MPMC_SHM_FS_NCP_MAGIC = 0x0000564c,
+  MPMC_SHM_FS_LUSTRE_MAGIC = 0x0bd00bd0,
+  MPMC_SHM_FS_GPFS2_MAGIC = 0x47504653,
+  MPMC_SHM_FS_OCFS2_MAGIC = 0x7461636f,
+  MPMC_SHM_FS_FUSE_MAGIC = 0x65735546,
+  MPMC_SHM_FS_FUSE_CTL_MAGIC = 0x65735543,
+  MPMC_SHM_FS_EXT_MAGIC = 0x0000ef53,
+  MPMC_SHM_FS_XFS_MAGIC = 0x58465342,
+  MPMC_SHM_FS_TMPFS_MAGIC = 0x01021994,
+  MPMC_SHM_FS_JFS_MAGIC = 0x3153464a,
+  MPMC_SHM_FS_REISERFS_MAGIC = 0x52654973,
+  MPMC_SHM_FS_NILFS_MAGIC = 0x00003434,
+  MPMC_SHM_FS_OVERLAYFS_MAGIC = 0x794c7630,
+  MPMC_SHM_FS_SQUASHFS_MAGIC = 0x73717368,
+  MPMC_SHM_FS_ZFS_MAGIC = 0x2fc12fc1,
+  MPMC_SHM_FS_HFS_MAGIC = 0x00004244,
+  MPMC_SHM_FS_HFSPLUS_MAGIC = 0x0000482b
+};
+
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage, modernize-macro-to-enum, cppcoreguidelines-macro-to-enum): the value exceeds INT_MAX and a C11 enumerator cannot hold it
+#define MPMC_SHM_FS_CIFS_MAGIC UINT32_C(0xff534d42)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage, modernize-macro-to-enum, cppcoreguidelines-macro-to-enum): the value exceeds INT_MAX and a C11 enumerator cannot hold it
+#define MPMC_SHM_FS_BTRFS_MAGIC UINT32_C(0x9123683e)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage, modernize-macro-to-enum, cppcoreguidelines-macro-to-enum): the value exceeds INT_MAX and a C11 enumerator cannot hold it
+#define MPMC_SHM_FS_RAMFS_MAGIC UINT32_C(0x858458f6)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage, modernize-macro-to-enum, cppcoreguidelines-macro-to-enum): the value exceeds INT_MAX and a C11 enumerator cannot hold it
+#define MPMC_SHM_FS_F2FS_MAGIC UINT32_C(0xf2f52010)
+
+/* Boot-ID sample buffer: one full ID plus slack for trailing whitespace. */
+enum { MPMC_SHM_BOOT_ID_MAX = 64U };
+
 enum {
   MPMC_SHM_NONCE_BYTES = 16U,
   MPMC_SHM_WORD_BYTES = 8U,
@@ -662,8 +706,10 @@ typedef struct live_record_fields {
 static void mpmc_shm_live_record_set(mpmc_shm_live_record *rec,
                                      const uint8_t nonce[MPMC_SHM_NONCE_BYTES],
                                      live_record_fields fields) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(rec, 0, sizeof(*rec));
-  memcpy(rec->nonce, nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(rec->nonce, nonce, MPMC_SHM_NONCE_BYTES);
   rec->state = fields.state;
   rec->name_hash = fields.name_hash;
   rec->checksum = mpmc_shm_live_checksum(rec);
@@ -681,11 +727,14 @@ mpmc_shm_recovery_witness_set(mpmc_shm_recovery_witness *witness,
                               const uint8_t live_nonce[MPMC_SHM_NONCE_BYTES],
                               const uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES],
                               uint64_t name_hash) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(witness, 0, sizeof(*witness));
   witness->magic = MPMC_SHM_RECOVERY_MAGIC;
   witness->version = MPMC_SHM_RECOVERY_VERSION;
-  memcpy(witness->live_nonce, live_nonce, 16);
-  memcpy(witness->anchor_nonce, anchor_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(witness->live_nonce, live_nonce, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(witness->anchor_nonce, anchor_nonce, MPMC_SHM_NONCE_BYTES);
   witness->name_hash = name_hash;
   witness->checksum = mpmc_shm_recovery_checksum(witness);
 }
@@ -712,6 +761,7 @@ static int mpmc_shm_write_recovery_witness(
   if (map == MAP_FAILED) {
     return 0;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy((uint8_t *)map + MPMC_SHM_RECOVERY_OFFSET, &witness, sizeof(witness));
   (void)munmap(map, map_bytes);
   return 1;
@@ -787,6 +837,7 @@ static mpmc_shm_status mpmc_shm_compute_layout(uint64_t slots,
   }
 
   mpmc_shm_layout computed;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&computed, 0, sizeof(computed));
   computed.slots = slots;
   computed.slot_size = slot_size;
@@ -895,6 +946,7 @@ static int mpmc_shm_home_directory(char *out, size_t cap) {
         free(buf);
         return 0;
       }
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
       memcpy(out, result->pw_dir, len + 1);
       free(buf);
       return 1;
@@ -945,47 +997,49 @@ static int mpmc_shm_filesystem_is_local(int descriptor) {
   }
   return (filesystem_status.f_flags & MNT_LOCAL) != 0;
 #else
-  struct statfs s;
-  if (fstatfs(descriptor, &s) != 0) {
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/vfs.h> to statfs
+  struct statfs fs_status;
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/vfs.h> to fstatfs
+  if (fstatfs(descriptor, &fs_status) != 0) {
     return 0;
   }
-  switch ((unsigned long)s.f_type) {
+  switch ((unsigned long)fs_status.f_type) {
   /* Network, cluster, and FUSE superblocks: no coherent shared mmap/flock. */
-  case 0x00006969: /* NFS_SUPER_MAGIC */
-  case 0x0000517b: /* SMB_SUPER_MAGIC */
-  case 0xff534d42: /* CIFS_MAGIC_NUMBER */
-  case 0x01021997: /* V9FS_MAGIC (9p) */
-  case 0x5346414f: /* AFS_SUPER_MAGIC */
-  case 0x00c36400: /* CEPH_SUPER_MAGIC */
-  case 0x73757245: /* CODA_SUPER_MAGIC */
-  case 0x0000564c: /* NCP_SUPER_MAGIC */
-  case 0x0bd00bd0: /* LUSTRE_SUPER_MAGIC */
-  case 0x47504653: /* GPFS2_SUPER_MAGIC */
-  case 0x7461636f: /* OCFS2_SUPER_MAGIC */
-  case 0x65735546: /* FUSE_SUPER_MAGIC */
-  case 0x65735543: /* FUSE_CTL_SUPER_MAGIC */
+  case MPMC_SHM_FS_NFS_MAGIC:      /* NFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_SMB_MAGIC:      /* SMB_SUPER_MAGIC */
+  case MPMC_SHM_FS_CIFS_MAGIC:     /* CIFS_MAGIC_NUMBER */
+  case MPMC_SHM_FS_V9FS_MAGIC:     /* V9FS_MAGIC (9p) */
+  case MPMC_SHM_FS_AFS_MAGIC:      /* AFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_CEPH_MAGIC:     /* CEPH_SUPER_MAGIC */
+  case MPMC_SHM_FS_CODA_MAGIC:     /* CODA_SUPER_MAGIC */
+  case MPMC_SHM_FS_NCP_MAGIC:      /* NCP_SUPER_MAGIC */
+  case MPMC_SHM_FS_LUSTRE_MAGIC:   /* LUSTRE_SUPER_MAGIC */
+  case MPMC_SHM_FS_GPFS2_MAGIC:    /* GPFS2_SUPER_MAGIC */
+  case MPMC_SHM_FS_OCFS2_MAGIC:    /* OCFS2_SUPER_MAGIC */
+  case MPMC_SHM_FS_FUSE_MAGIC:     /* FUSE_SUPER_MAGIC */
+  case MPMC_SHM_FS_FUSE_CTL_MAGIC: /* FUSE_CTL_SUPER_MAGIC */
     return 0;
   /* Common local superblocks are accepted explicitly. */
-  case 0x0000ef53: /* EXT2/3/4_SUPER_MAGIC */
-  case 0x58465342: /* XFS_SUPER_MAGIC */
-  case 0x9123683e: /* BTRFS_SUPER_MAGIC */
-  case 0x01021994: /* TMPFS_MAGIC */
-  case 0x858458f6: /* RAMFS_MAGIC */
-  case 0xf2f52010: /* F2FS_SUPER_MAGIC */
-  case 0x3153464a: /* JFS_SUPER_MAGIC */
-  case 0x52654973: /* REISERFS_SUPER_MAGIC */
-  case 0x00003434: /* NILFS_SUPER_MAGIC */
-  case 0x794c7630: /* OVERLAYFS_SUPER_MAGIC */
-  case 0x73717368: /* SQUASHFS_MAGIC */
-  case 0x2fc12fc1: /* ZFS_SUPER_MAGIC */
-  case 0x00004244: /* HFS_SUPER_MAGIC */
-  case 0x0000482b: /* HFSPLUS_SUPER_MAGIC */
+  case MPMC_SHM_FS_EXT_MAGIC:       /* EXT2/3/4_SUPER_MAGIC */
+  case MPMC_SHM_FS_XFS_MAGIC:       /* XFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_BTRFS_MAGIC:     /* BTRFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_TMPFS_MAGIC:     /* TMPFS_MAGIC */
+  case MPMC_SHM_FS_RAMFS_MAGIC:     /* RAMFS_MAGIC */
+  case MPMC_SHM_FS_F2FS_MAGIC:      /* F2FS_SUPER_MAGIC */
+  case MPMC_SHM_FS_JFS_MAGIC:       /* JFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_REISERFS_MAGIC:  /* REISERFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_NILFS_MAGIC:     /* NILFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_OVERLAYFS_MAGIC: /* OVERLAYFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_SQUASHFS_MAGIC:  /* SQUASHFS_MAGIC */
+  case MPMC_SHM_FS_ZFS_MAGIC:       /* ZFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_HFS_MAGIC:       /* HFS_SUPER_MAGIC */
+  case MPMC_SHM_FS_HFSPLUS_MAGIC:   /* HFSPLUS_SUPER_MAGIC */
     return 1;
   default:
     break;
   }
 #if defined(ST_LOCAL)
-  return (s.f_flags & ST_LOCAL) != 0;
+  return (fs_status.f_flags & ST_LOCAL) != 0;
 #else
   /* Unknown filesystem: fail closed.  There is no trustworthy locality
    * evidence on this libc, and flock/mmap coherence is a lifecycle
@@ -1009,28 +1063,29 @@ static int mpmc_shm_namespace_discriminator(uint8_t *out, size_t cap,
   *out_len = len;
   return 1;
 #else
-  int fd = open("/proc/sys/kernel/random/boot_id",
-                O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0) {
+  int descriptor = open("/proc/sys/kernel/random/boot_id",
+                        O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor < 0) {
     return 0;
   }
-  uint8_t boot[64];
+  uint8_t boot[MPMC_SHM_BOOT_ID_MAX];
   size_t boot_len = 0;
   while (boot_len < sizeof(boot)) {
-    ssize_t n = read(fd, boot + boot_len, sizeof(boot) - boot_len);
-    if (n < 0) {
+    ssize_t read_bytes =
+        read(descriptor, boot + boot_len, sizeof(boot) - boot_len);
+    if (read_bytes < 0) {
       if (errno == EINTR) {
         continue;
       }
-      close(fd);
+      close(descriptor);
       return 0;
     }
-    if (n == 0) {
+    if (read_bytes == 0) {
       break;
     }
-    boot_len += (size_t)n;
+    boot_len += (size_t)read_bytes;
   }
-  close(fd);
+  close(descriptor);
   while (boot_len > 0 &&
          (boot[boot_len - 1] == '\n' || boot[boot_len - 1] == '\r' ||
           boot[boot_len - 1] == ' ')) {
@@ -1044,21 +1099,23 @@ static int mpmc_shm_namespace_discriminator(uint8_t *out, size_t cap,
   if (stat("/dev/shm", &shm_stat) != 0) {
     return 0;
   }
-  size_t need = boot_len + 1 + 8 + 8;
+  size_t need = boot_len + 1U + (2U * (size_t)MPMC_SHM_WORD_BYTES);
   if (need > cap) {
     return 0;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(out, 0, need);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(out, boot, boot_len);
   size_t pos = boot_len;
   out[pos++] = 0;
   uint64_t dev = (uint64_t)shm_stat.st_dev;
   uint64_t ino = (uint64_t)shm_stat.st_ino;
   for (unsigned i = 0; i < MPMC_SHM_WORD_BYTES; ++i) {
-    out[pos++] = (uint8_t)(dev >> (8u * i));
+    out[pos++] = (uint8_t)(dev >> (MPMC_SHM_WORD_BYTES * i));
   }
   for (unsigned i = 0; i < MPMC_SHM_WORD_BYTES; ++i) {
-    out[pos++] = (uint8_t)(ino >> (8u * i));
+    out[pos++] = (uint8_t)(ino >> (MPMC_SHM_WORD_BYTES * i));
   }
   *out_len = pos;
   return 1;
@@ -1337,6 +1394,7 @@ static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
   if (root[0] != '/' || strlen(root) >= cap) {
     return -1;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(out, root, strlen(root) + 1);
   return 1;
 }
@@ -1461,6 +1519,7 @@ mpmc_shm_anchor_read_nonce(int descriptor,
 
 static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
                                    int *dir_fd_out) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(info, 0, sizeof(*info));
   mpmc_shm_status status =
       mpmc_shm_anchor_dir_path(info->dir_path, sizeof(info->dir_path));
@@ -1492,6 +1551,7 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
     close(dir_fd);
     return status;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(info->nonce, nonce, sizeof(nonce));
   *dir_fd_out = dir_fd;
   return MPMC_SHM_OK;
@@ -1810,14 +1870,19 @@ mpmc_shm_write_prefix(mpmc_shm_prefix *prefix, const char *name,
                       const uint8_t generation[MPMC_SHM_NONCE_BYTES],
                       const mpmc_shm_layout *layout) {
   size_t name_len = strlen(name);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(prefix, 0, sizeof(*prefix));
   prefix->version = MPMC_SHM_PREFIX_VERSION;
   prefix->prefix_bytes = MPMC_SHM_PREFIX_BYTES;
   prefix->name_len = (uint32_t)name_len;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(prefix->name, name, name_len);
-  memcpy(prefix->anchor_nonce, anchor_nonce, 16);
-  memcpy(prefix->live_nonce, live_nonce, 16);
-  memcpy(prefix->generation, generation, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(prefix->anchor_nonce, anchor_nonce, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(prefix->live_nonce, live_nonce, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(prefix->generation, generation, MPMC_SHM_NONCE_BYTES);
   prefix->total_bytes = layout->total_bytes;
   prefix->header_bytes = MPMC_SHM_HEADER_BYTES;
   __atomic_store_n(&prefix->magic, MPMC_SHM_PREFIX_MAGIC, __ATOMIC_RELEASE);
@@ -1868,6 +1933,7 @@ mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
                       const uint8_t generation[MPMC_SHM_NONCE_BYTES],
                       const mpmc_shm_layout *layout) {
   size_t name_len = strlen(name);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(header, 0, sizeof(*header));
   header->version = MPMC_SHM_VERSION;
   header->abi = MPMC_SHM_ABI;
@@ -1885,11 +1951,15 @@ mpmc_shm_write_header(mpmc_shm_header *header, const char *name,
   header->freeq_off = layout->freeq_off;
   header->dataq_bytes = layout->dataq_bytes;
   header->freeq_bytes = layout->freeq_bytes;
-  memcpy(header->generation, generation, 16);
-  memcpy(header->anchor_nonce, anchor_nonce, 16);
-  memcpy(header->live_nonce, live_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(header->generation, generation, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(header->anchor_nonce, anchor_nonce, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(header->live_nonce, live_nonce, MPMC_SHM_NONCE_BYTES);
   header->creator_epoch = mpmc_shm_current_epoch();
   header->atomic_abi = mpmc_shm_atomic_abi();
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(header->name, name, name_len);
   __atomic_store_n(&header->removed, 0, __ATOMIC_RELAXED);
   /* magic is published by the creator after the queues are seeded. */
@@ -1932,13 +2002,20 @@ static void mpmc_shm_handle_fill(
    * the attach-only path. */
   channel->epoch = mpmc_shm_current_epoch();
   channel->live_fd = live_fd;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(channel->dir_path, anchor->dir_path, strlen(anchor->dir_path) + 1);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(channel->lock_name, names->lock, sizeof(names->lock));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(channel->live_name, names->live, sizeof(names->live));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(channel->shm_name, names->shm, sizeof(names->shm));
-  memcpy(channel->generation, generation, 16);
-  memcpy(channel->anchor_nonce, anchor_nonce, 16);
-  memcpy(channel->live_nonce, live_nonce, 16);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(channel->generation, generation, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(channel->anchor_nonce, anchor_nonce, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memcpy(channel->live_nonce, live_nonce, MPMC_SHM_NONCE_BYTES);
   channel->dir_dev = anchor->dir_dev;
   channel->dir_ino = anchor->dir_ino;
   channel->anchor_dev = anchor->anchor_dev;
@@ -1973,6 +2050,7 @@ mpmc_shm_initialize_object(uint8_t *base, const mpmc_shm_layout *layout,
                            const uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES],
                            const uint8_t live_nonce[MPMC_SHM_NONCE_BYTES],
                            const uint8_t generation[MPMC_SHM_NONCE_BYTES]) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(base + MPMC_SHM_HEADER_OFFSET, 0, sizeof(mpmc_shm_header));
   mpmc_shm_header *header = (mpmc_shm_header *)(base + MPMC_SHM_HEADER_OFFSET);
   mpmc_shm_write_header(header, name, anchor_nonce, live_nonce, generation,
@@ -2027,7 +2105,8 @@ mpmc_shm_create_probe_absent(const mpmc_shm_names *names) {
 static mpmc_shm_status mpmc_shm_create_resize(int shm_fd,
                                               const mpmc_shm_layout *layout) {
 #if !defined(__APPLE__)
-  if (fchmod(shm_fd, 0600) != 0 && errno != ENOTSUP && errno != EINVAL) {
+  if (fchmod(shm_fd, MPMC_SHM_MODE_PRIVATE_FILE) != 0 && errno != ENOTSUP &&
+      errno != EINVAL) {
     return MPMC_SHM_IO;
   }
 #endif
@@ -2039,10 +2118,12 @@ static mpmc_shm_status mpmc_shm_create_resize(int shm_fd,
 
 static mpmc_shm_status mpmc_shm_create_reserve_prefix(int shm_fd) {
 #if defined(__linux__)
-  int rc = mpmc_shm_test_fallocate_should_fail()
-               ? ENOSPC
-               : posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
-  return rc == 0 ? MPMC_SHM_OK : mpmc_shm_status_from_errno(rc);
+  int fallocate_status =
+      mpmc_shm_test_fallocate_should_fail()
+          ? ENOSPC
+          : posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
+  return fallocate_status == 0 ? MPMC_SHM_OK
+                               : mpmc_shm_status_from_errno(fallocate_status);
 #else
   (void)shm_fd;
   return mpmc_shm_test_fallocate_should_fail() ? MPMC_SHM_NO_SPACE
@@ -2074,6 +2155,7 @@ mpmc_shm_create_commit_prefix(int shm_fd, const char *name,
   }
   /* Preserve the object-bound witness at MPMC_SHM_RECOVERY_OFFSET while
    * zeroing the prefix/header area for the commit. */
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(header_map, 0, MPMC_SHM_RECOVERY_OFFSET);
   mpmc_shm_write_prefix((mpmc_shm_prefix *)header_map, name, anchor_nonce,
                         live_nonce, generation, layout);
@@ -2085,13 +2167,14 @@ static mpmc_shm_status
 mpmc_shm_create_reserve_data(int shm_fd, const mpmc_shm_layout *layout) {
 #if defined(__linux__)
   if (layout->total_bytes > MPMC_SHM_HEADER_BYTES) {
-    int rc = mpmc_shm_test_fallocate_should_fail()
-                 ? ENOSPC
-                 : posix_fallocate(
-                       shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
-                       (off_t)(layout->total_bytes - MPMC_SHM_HEADER_BYTES));
-    if (rc != 0) {
-      return mpmc_shm_status_from_errno(rc);
+    int fallocate_status =
+        mpmc_shm_test_fallocate_should_fail()
+            ? ENOSPC
+            : posix_fallocate(
+                  shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
+                  (off_t)(layout->total_bytes - MPMC_SHM_HEADER_BYTES));
+    if (fallocate_status != 0) {
+      return mpmc_shm_status_from_errno(fallocate_status);
     }
   }
 #else
@@ -2218,7 +2301,9 @@ mpmc_shm_create_fresh(int dir_fd, int live_fd, const mpmc_shm_names *names,
                       const mpmc_shm_anchor_info *anchor, mpmc_shm **out) {
   uint8_t generation[MPMC_SHM_NONCE_BYTES];
   uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(generation, 0, sizeof(generation));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(live_nonce, 0, sizeof(live_nonce));
 
   if (!mpmc_shm_create_nonces(generation, live_nonce)) {
@@ -2421,7 +2506,9 @@ mpmc_shm_attach_validate(const void *header_map, uint64_t size,
   if (size < layout->total_bytes) {
     return MPMC_SHM_CORRUPT;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(live_nonce, record.nonce, MPMC_SHM_NONCE_BYTES);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(generation, header->generation, MPMC_SHM_NONCE_BYTES);
   return MPMC_SHM_OK;
 }
@@ -2661,8 +2748,11 @@ mpmc_shm *mpmc_shm_connect(const char *name, const mpmc_shm_config *config,
   int lock_fd = -1;
   int live_fd = -1;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&anchor, 0, sizeof(anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&names, 0, sizeof(names));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&layout, 0, sizeof(layout));
 
   status = mpmc_shm_validate_name(name);
@@ -2709,8 +2799,11 @@ static int mpmc_shm_close_open_dir(const mpmc_shm *channel) {
 
 static int mpmc_shm_close_open_lock(const mpmc_shm *channel, int dir_fd,
                                     mpmc_shm_anchor_info *anchor) {
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(anchor, 0, sizeof(*anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(anchor->dir_path, channel->dir_path, strlen(channel->dir_path) + 1);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(anchor->nonce, channel->anchor_nonce, sizeof(anchor->nonce));
   anchor->dir_dev = channel->dir_dev;
   anchor->dir_ino = channel->dir_ino;
@@ -2764,6 +2857,7 @@ mpmc_shm_close_read_object_name(const mpmc_shm *channel, int live_fd,
       prefix->name_len == 0 || prefix->name_len > MPMC_SHM_NAME_MAX) {
     return 0;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(object_name, prefix->name, prefix->name_len);
   object_name[prefix->name_len] = '\0';
   return mpmc_shm_prefix_identity_matches(
@@ -3055,7 +3149,9 @@ static mpmc_shm_status mpmc_shm_remove_impl(const char *name,
   void *header_map = MAP_FAILED;
   uint64_t size = 0;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&anchor, 0, sizeof(anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&names, 0, sizeof(names));
 
   mpmc_shm_status status = mpmc_shm_validate_name(name);
@@ -3222,8 +3318,11 @@ mpmc_shm_status mpmc_shm_recover(const char *name, mpmc_shm_status *error) {
   int shm_fd = -1;
   mpmc_shm_live_record record;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&record, 0, sizeof(record));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&anchor, 0, sizeof(anchor));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&names, 0, sizeof(names));
   mpmc_shm_status status = mpmc_shm_validate_name(name);
   if (status == MPMC_SHM_OK) {
@@ -3289,6 +3388,7 @@ mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
   mpmc_shm_status status =
       mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
@@ -3296,6 +3396,7 @@ mpmc_shm_status mpmc_shm_send(mpmc_shm *channel, const void *data,
     return status;
   }
   if (len != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(buffer, data, (size_t)len);
   }
   return mpmc_shm_publish(channel, &ticket, len);
@@ -3533,7 +3634,9 @@ mpmc_shm_nonce mpmc_shm_generation(const mpmc_shm *channel) {
   if (!mpmc_shm_handle_valid(channel)) {
     return nonce;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(&nonce.lo, channel->generation, sizeof(nonce.lo));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(&nonce.hi, channel->generation + sizeof(nonce.lo), sizeof(nonce.hi));
   return nonce;
 }
@@ -3646,6 +3749,7 @@ mpmc_shm_status mpmc_shm_test_internal_name(const char *name, char *out,
   mpmc_shm_names names;
   status = mpmc_shm_build_names(name, &anchor, &names);
   if (status == MPMC_SHM_OK) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(out, names.shm, sizeof(names.shm));
   }
   close(dir_fd);
@@ -3662,8 +3766,11 @@ mpmc_shm_status mpmc_shm_test_sidecar_paths(const mpmc_shm *channel, char *dir,
       live_cap < sizeof(channel->live_name)) {
     return MPMC_SHM_INVALID;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(dir, channel->dir_path, strlen(channel->dir_path) + 1);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(lock, channel->lock_name, sizeof(channel->lock_name));
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(live, channel->live_name, sizeof(channel->live_name));
   return MPMC_SHM_OK;
 }

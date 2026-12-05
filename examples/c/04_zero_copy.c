@@ -55,6 +55,8 @@ enum {
   ZERO_COPY_ROUNDS = 48U,
   COPY_ROUNDS = 1000U,
   NAME_BYTES = 128U,
+  PARTIAL_FRAME_BYTE = 0xeeU,
+  PARTIAL_FRAME_BYTES = 8U,
 };
 
 typedef struct frame_header {
@@ -99,6 +101,7 @@ static void fill_payload(uint8_t *payload, uint64_t sequence) {
 
 static frame_header make_header(frame_identity identity) {
   frame_header header;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&header, 0, sizeof(header));
   header.magic = FRAME_MAGIC;
   header.version = FRAME_VERSION;
@@ -129,6 +132,7 @@ static int make_name(char *out, size_t capacity) {
 
 static mpmc_shm_config make_config(void) {
   mpmc_shm_config config;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&config, 0, sizeof(config));
   config.size = (uint32_t)sizeof(config);
   config.slots = SLOTS;
@@ -142,6 +146,7 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
 
   mpmc_shm_status status =
@@ -165,6 +170,7 @@ static int produce_in_place(mpmc_shm *channel, uint64_t sequence) {
   fill_payload(payload, sequence);
   frame_header header = make_header((frame_identity){
       .sequence = sequence, .checksum = fnv1a(payload, FRAME_PAYLOAD)});
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(base, &header, sizeof(header));
 
   status = mpmc_shm_publish(channel, &ticket,
@@ -191,6 +197,7 @@ static int validate_in_place(const mpmc_shm_message *message,
   }
 
   frame_header header;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(&header, message->data, sizeof(header));
   if (header.magic != FRAME_MAGIC) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
@@ -244,6 +251,7 @@ static int validate_in_place(const mpmc_shm_message *message,
 
 static int consume_in_place(mpmc_shm *channel, uint64_t sequence) {
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   mpmc_shm_status status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
@@ -273,6 +281,7 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
   uint8_t *payload = outgoing + sizeof(header);
   fill_payload(payload, sequence);
   header.checksum = fnv1a(payload, FRAME_PAYLOAD);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(outgoing, &header, sizeof(header));
 
   mpmc_shm_status status = mpmc_shm_send(channel, outgoing, sizeof(outgoing));
@@ -284,6 +293,7 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
   }
 
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_OK) {
@@ -301,6 +311,7 @@ static int copy_path_roundtrip(mpmc_shm *channel, uint64_t sequence) {
                   message.len);
     result = -1;
   } else {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(received, message.data, sizeof(received));
   }
   status = mpmc_shm_release(channel, &message);
@@ -326,6 +337,7 @@ static int cancel_reservation(mpmc_shm *channel) {
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
 
   mpmc_shm_status status =
@@ -336,7 +348,9 @@ static int cancel_reservation(mpmc_shm *channel) {
                   mpmc_shm_strerror(status));
     return -1;
   }
-  memset(buffer, 0xee, 8); /* a partially written, unusable frame */
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(buffer, PARTIAL_FRAME_BYTE,
+         PARTIAL_FRAME_BYTES); /* a partially written, unusable frame */
   status = mpmc_shm_cancel(channel, &ticket);
   if (status != MPMC_SHM_OK) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
@@ -346,6 +360,7 @@ static int cancel_reservation(mpmc_shm *channel) {
   }
 
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   status = mpmc_shm_try_recv(channel, &message);
   if (status != MPMC_SHM_EMPTY) {
@@ -388,6 +403,7 @@ static int run_burst(mpmc_shm *channel) {
 
 static int check_empty(mpmc_shm *channel) {
   mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
   if (mpmc_shm_try_recv(channel, &message) != MPMC_SHM_EMPTY) {
     (void)fputs("04_zero_copy: channel not empty at shutdown\n", stderr);

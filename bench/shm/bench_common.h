@@ -74,6 +74,7 @@ template <typename T> using owner = T;
 namespace mpmc_bench {
 
 constexpr std::size_t kErrorBufferBytes = 256;
+constexpr std::string_view kPrettyNamePrefix = "PRETTY_NAME=";
 constexpr std::uint64_t kDecimalBase = 10;
 constexpr std::uint64_t kBitmapPaddingBits = 7;
 constexpr double kNanosecondsToSeconds = 1e-9;
@@ -142,7 +143,7 @@ inline auto error_text(int error) -> std::string {
   std::array<char, kErrorBufferBytes> buffer{};
 #if defined(__GLIBC__) && defined(_GNU_SOURCE)
   const char *text = strerror_r(error, buffer.data(), buffer.size());
-  return std::string(text);
+  return {text};
 #else
   if (strerror_r(error, buffer.data(), buffer.size()) != 0) {
     return std::format("error {}", error);
@@ -420,7 +421,7 @@ inline auto cpu_count() -> int {
   }
   return count;
 #elif defined(__linux__)
-  const long count = sysconf(_SC_NPROCESSORS_ONLN);
+  const std::int64_t count = sysconf(_SC_NPROCESSORS_ONLN);
   return count > 0 ? static_cast<int>(count) : 1;
 #else
   return 1;
@@ -448,12 +449,13 @@ inline auto host_description() -> std::string {
   return product;
 #elif defined(__linux__)
   std::array<char, kErrorBufferBytes> buffer{};
-  FILE *file = std::fopen("/etc/os-release", "r");
-  std::string os = "Linux";
+  gsl::owner<FILE *> file = std::fopen("/etc/os-release", "r");
+  std::string os_text = "Linux";
   if (file != nullptr) {
     while (std::fgets(buffer.data(), buffer.size(), file) != nullptr) {
-      if (std::strncmp(buffer.data(), "PRETTY_NAME=", 12) == 0) {
-        std::string value(buffer.data() + 12);
+      if (std::strncmp(buffer.data(), kPrettyNamePrefix.data(),
+                       kPrettyNamePrefix.size()) == 0) {
+        std::string value(buffer.data() + kPrettyNamePrefix.size());
         while (!value.empty() &&
                (value.back() == '\n' || value.back() == '\r')) {
           value.pop_back();
@@ -464,13 +466,13 @@ inline auto host_description() -> std::string {
         if (!value.empty() && value.back() == '"') {
           value.pop_back();
         }
-        os = value;
+        os_text = value;
         break;
       }
     }
-    std::fclose(file);
+    (void)std::fclose(file);
   }
-  return os;
+  return os_text;
 #else
   return "unknown";
 #endif

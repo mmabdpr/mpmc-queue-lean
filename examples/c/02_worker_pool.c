@@ -228,6 +228,7 @@ static int verify_delivery(const shared_state *shared) {
 
 int main(void) {
   shared_state shared;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&shared, 0, sizeof(shared));
 
   shared.queue = mpmc_create(CAPACITY);
