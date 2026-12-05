@@ -277,7 +277,11 @@ def banner : String :=
 def digestDefine : String :=
   "#define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(" ++ toString kernelDigest ++ ")\n\n"
 
-def render : String :=
+/-- Every byte `render` emits before the digested kernel body: the license
+    header, the include guard, the generation banner and the digest define.
+    Keeping this a literal constant makes the whole output composition a fixed
+    prefix followed by `kernelBody` and a fixed suffix. -/
+def headerPrefix : String :=
   "/*\n" ++ " * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.\n" ++
     " * The contents of this file are subject to the Common Public Attribution\n" ++
     " * License Version 1.0 (the \"License\"); you may not use this file except in\n" ++
@@ -289,9 +293,45 @@ def render : String :=
     "#ifndef MPMC_DETAIL_KERNEL_INC\n" ++
     "#define MPMC_DETAIL_KERNEL_INC\n\n" ++
     banner ++
-    digestDefine ++
-    kernelBody ++
-    "\n#endif /* MPMC_DETAIL_KERNEL_INC */\n"
+    digestDefine
+
+/-- Every byte `render` emits after the digested kernel body: the include-guard
+    close. -/
+def footerSuffix : String :=
+  "\n#endif /* MPMC_DETAIL_KERNEL_INC */\n"
+
+def render : String :=
+  headerPrefix ++ kernelBody ++ footerSuffix
+
+-- The full output is exactly the fixed header prefix, the verified kernel body
+-- and the fixed footer suffix.  Text added directly to `render` outside
+-- `kernelBody` (between the digest define and the body, or before the
+-- include-guard close) breaks this equality.  The body-only guards above prove
+-- that the body itself carries exactly the digested algorithm text.
+#guard render == headerPrefix ++ kernelBody ++ footerSuffix
+
+-- The prefix ends at the digest define, so nothing can sit between the digest
+-- and the kernel body it describes, and the suffix is exactly the guard close.
+#guard headerPrefix.endsWith digestDefine
+
+#guard footerSuffix == "\n#endif /* MPMC_DETAIL_KERNEL_INC */\n"
+
+-- The prefix and suffix have fixed line counts, so a line inserted anywhere in
+-- either literal (including before the include guard) is rejected as well.
+#guard (headerPrefix.splitOn "\n").length == 19
+
+#guard (footerSuffix.splitOn "\n").length == 3
+
+-- The body occurs exactly once in the full render, so the composition cannot
+-- repeat, split or relocate it.
+#guard (render.splitOn kernelBody).length == 2
+
+-- Negative controls: an extra line outside the body, either appended before
+-- the include-guard close or inserted after the digest define, changes the full
+-- rendered text, so the composition guard above would fail.
+#guard headerPrefix ++ kernelBody ++ "\n// unrepresented edit" ++ footerSuffix != render
+
+#guard headerPrefix ++ "\n// unrepresented edit" ++ kernelBody ++ footerSuffix != render
 
 end Mpmc.Codegen
 
