@@ -701,8 +701,9 @@ manifest language. A path with no language, a duplicate selector, an empty
 tool list, an unknown tool, or an unreasoned exclusion fails the gate. The
 checker also reads the configured gates themselves: every CodeQL workflow
 matrix language must have its `codeql-<language>` tool in the owning class, and
-every tool required by `tools/quality.sh` must be bound to a manifest class or
-a reasoned exclusion. Adding a lane without a manifest binding fails the gate.
+every tool required by `tools/quality.sh` must be bound to a manifest class; a
+blocking lane cannot be excluded. Adding a lane without a manifest binding
+fails the gate.
 
 `shell_files` contains every tracked `*.sh`/`*.bash` file and every non-`.sh`
 tracked file whose first line is `# shellcheck shell=`. `yaml_files` contains
