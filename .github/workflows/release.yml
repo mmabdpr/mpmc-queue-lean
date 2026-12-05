@@ -192,9 +192,10 @@ jobs:
             echo "::error::Missing or invalid CodeQL attempt '$CODEQL_RUN_ATTEMPT'." >&2
             exit 1
           fi
-          # API-authoritative: verify the exact successful push run attempt and
-          # its one analysis per language at the exact ref/commit.  No workflow
-          # artifact is downloaded or executed.
+          # API-authoritative: verify the exact successful push run attempt,
+          # its complete analyze-job set, and exactly one analysis per
+          # language attributable to that attempt at the exact ref/commit.  No
+          # workflow artifact is downloaded or executed.
           python3 tools/check_codeql_alerts.py \
             --release \
             --repo "$GH_REPO" --ref refs/heads/main --sha "$COMMIT" \

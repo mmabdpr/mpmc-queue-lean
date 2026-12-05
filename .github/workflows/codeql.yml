@@ -189,6 +189,10 @@ jobs:
           name: codeql-provenance-${{ github.run_attempt }}-${{ matrix.language }}
           path: ${{ runner.temp }}/codeql-provenance.json
           if-no-files-found: error
+          # The aggregate job runs in this same workflow attempt and downloads
+          # the artifact immediately.  Seven days covers delayed diagnosis and
+          # same-run reruns; the release gate reads the Actions and
+          # code-scanning APIs and never depends on this artifact.
           retention-days: 7
 
   alerts:

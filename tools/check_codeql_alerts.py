@@ -15,6 +15,14 @@ missing, duplicate, stale, failed, or unprepared upload never turns into a
 clean result.  A failed ``gh`` call, empty output, or JSON that does not match
 the API schema is a failure rather than an empty result.
 
+The release gate verifies the recorded push run attempt through the Actions
+API, requires one completed successful ``Analyze <language>`` job per expected
+language and no other analyze job, then requires exactly one clean analysis per
+expected language at the exact ref and commit created at or after that attempt
+started.  A duplicate analysis fails closed; the code-scanning API does not
+expose a run id or attempt, so the job set and start time are the attribution
+boundary.
+
 ``--inventory`` checks the other direction: every tracked first-party C/C++
 file must be referenced by a target in the C/C++ extraction build or listed in
 a reasoned exclusion.
@@ -177,6 +185,16 @@ class RunEvidence:
     status: str
     conclusion: str
     workflow_path: str
+    started_at: str
+
+
+@dataclass(frozen=True)
+class JobEvidence:
+    """One workflow job in the recorded run attempt."""
+
+    name: str
+    status: str
+    conclusion: str
 
 
 @dataclass(frozen=True)
@@ -469,7 +487,45 @@ def parse_run_evidence(text: str) -> RunEvidence:
         status=_string(raw, "status", "workflow run attempt"),
         conclusion=_optional_string(raw, "conclusion", "workflow run attempt"),
         workflow_path=_string(raw, "path", "workflow run attempt"),
+        started_at=_string(raw, "run_started_at", "workflow run attempt"),
     )
+
+
+def parse_job(raw: object) -> JobEvidence:
+    """Validate one workflow job object and return its gate fields."""
+    job = _object(raw, "workflow job")
+    return JobEvidence(
+        name=_string(job, "name", "workflow job"),
+        status=_string(job, "status", "workflow job"),
+        conclusion=_optional_string(job, "conclusion", "workflow job"),
+    )
+
+
+def parse_jobs(text: str) -> list[JobEvidence]:
+    """Parse every job in one or more paginated job-list responses."""
+    decoder = json.JSONDecoder()
+    jobs: list[JobEvidence] = []
+    position = 0
+    while True:
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position == len(text):
+            break
+        try:
+            value, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError as error:
+            msg = f"malformed job-list JSON at byte {position}: {error}"
+            raise AlertQueryError(msg) from error
+        page = _object(value, "workflow job page")
+        raw_jobs = page.get("jobs")
+        if not isinstance(raw_jobs, list):
+            msg = "workflow job page.jobs is missing or not a JSON array"
+            raise AlertQueryError(msg)
+        jobs.extend(parse_job(raw) for raw in raw_jobs)
+    if not jobs and not text.strip():
+        msg = "workflow job response is empty"
+        raise AlertQueryError(msg)
+    return jobs
 
 
 def parse_provenance(text: str, label: str) -> Provenance:
@@ -587,6 +643,24 @@ def fetch_run_attempt_json(repo: str, run_id: int, attempt: int) -> str:
     )
 
 
+def fetch_run_jobs_json(repo: str, run_id: int, attempt: int) -> str:
+    """Return every job in one exact workflow run attempt."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-f",
+            "per_page=100",
+            f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
+        ]
+    )
+
+
 def fetch_ref_analyses_json(repo: str, ref: str) -> str:
     """Return every analysis attributed to one exact ref."""
     return _run_gh(
@@ -626,6 +700,7 @@ class ReleaseFetchers:
     """Injectable API readers used by the API-authoritative release gate."""
 
     run: Callable[[str, int, int], str] = fetch_run_attempt_json
+    jobs: Callable[[str, int, int], str] = fetch_run_jobs_json
     analyses: Callable[[str, str], str] = fetch_ref_analyses_json
     alerts: Callable[[str, str], str] = fetch_alert_json
 
@@ -953,32 +1028,92 @@ def run_evidence_failures(evidence: RunEvidence, identity: RunIdentity) -> list[
     return failures
 
 
-def release_analysis_failures(
+def job_evidence_failures(
+    jobs: list[JobEvidence],
+    expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
+) -> list[str]:
+    """Require exactly one completed successful analyze job per language."""
+    failures: list[str] = []
+    expected_names = {f"Analyze {language}" for language in expected_languages}
+    unexpected = sorted(
+        {
+            job.name
+            for job in jobs
+            if job.name.startswith("Analyze ") and job.name not in expected_names
+        }
+    )
+    if unexpected:
+        failures.append(
+            "recorded run attempt has unexpected analyze jobs: "
+            + ", ".join(repr(name) for name in unexpected)
+        )
+    for language in expected_languages:
+        expected_name = f"Analyze {language}"
+        matching = [job for job in jobs if job.name == expected_name]
+        if not matching:
+            failures.append(f"recorded run attempt has no {expected_name!r} job")
+            continue
+        if len(matching) != 1:
+            failures.append(
+                f"recorded run attempt has {len(matching)} {expected_name!r} jobs, "
+                "expected exactly one"
+            )
+            continue
+        job = matching[0]
+        if job.status != "completed":
+            failures.append(
+                f"{expected_name!r} job status is {job.status!r}, expected 'completed'"
+            )
+        if job.conclusion != "success":
+            failures.append(
+                f"{expected_name!r} job conclusion is {job.conclusion!r}, "
+                "expected 'success'"
+            )
+    return failures
+
+
+def release_analysis_failures(  # noqa: C901 - explicit evidence fields
     analyses: list[Analysis],
     identity: RunIdentity,
     *,
     tool: str,
+    started_at: str,
     expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
 ) -> list[str]:
-    """Require the newest clean analysis per language at the exact commit."""
-    at_commit = [
+    """Require exactly one clean analysis per language attributable to the attempt."""
+    failures: list[str] = []
+    attributable = [
         analysis
         for analysis in analyses
-        if analysis.ref == identity.ref and analysis.commit_sha == identity.sha
+        if analysis.ref == identity.ref
+        and analysis.commit_sha == identity.sha
+        and analysis.created_at >= started_at
     ]
-    failures: list[str] = []
+    expected = {expected_category(language) for language in expected_languages}
+    unexpected = sorted({analysis.category for analysis in attributable} - expected)
+    if unexpected:
+        failures.append(
+            "recorded run attempt produced unexpected CodeQL analysis "
+            f"categories: {', '.join(unexpected)}"
+        )
     for language in expected_languages:
         category = expected_category(language)
-        matching = [analysis for analysis in at_commit if analysis.category == category]
+        matching = [
+            analysis for analysis in attributable if analysis.category == category
+        ]
         if not matching:
             failures.append(
-                f"no {tool} analysis for {language!r} at {identity.ref} commit "
-                f"{identity.sha}"
+                f"no {tool} analysis for {language!r} from run attempt at "
+                f"{identity.ref} commit {identity.sha}"
             )
             continue
-        # Reruns and schedules leave superseded analyses at the same commit.
-        # The newest record by creation time, then id, is the current one.
-        analysis = max(matching, key=lambda item: (item.created_at, item.id))
+        if len(matching) != 1:
+            failures.append(
+                f"{language!r} has {len(matching)} analyses from run attempt at "
+                f"{identity.ref} commit {identity.sha}, expected exactly one"
+            )
+            continue
+        analysis = matching[0]
         if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
             failures.append(
                 f"{language}: analysis key is {analysis.analysis_key!r}, "
@@ -1022,6 +1157,18 @@ def run_release(
         return 1
     failures = run_evidence_failures(evidence, spec.identity)
     try:
+        jobs = parse_jobs(
+            fetchers.jobs(
+                spec.repo,
+                spec.identity.run_id,
+                spec.identity.run_attempt,
+            )
+        )
+    except AlertQueryError as error:
+        failures.append(f"jobs: {error}")
+    else:
+        failures.extend(job_evidence_failures(jobs, spec.expected_categories))
+    try:
         analyses = parse_analyses(fetchers.analyses(spec.repo, spec.identity.ref))
     except AlertQueryError as error:
         failures.append(f"analyses: {error}")
@@ -1031,6 +1178,7 @@ def run_release(
             analyses,
             spec.identity,
             tool=spec.tool,
+            started_at=evidence.started_at,
             expected_languages=spec.expected_categories,
         )
     )
@@ -1532,6 +1680,21 @@ class ProvenanceFixture:
     ref: str = _SELFTEST_REF
     sha: str = _SELFTEST_SHA
     workflow: str = EXPECTED_WORKFLOW
+
+
+def _job_fixture(
+    language: str,
+    *,
+    name: str | None = None,
+    status: str = "completed",
+    conclusion: str = "success",
+) -> dict[str, Any]:
+    """Return one synthetic analyze job for the self-test attempt."""
+    return {
+        "name": name if name is not None else f"Analyze {language}",
+        "status": status,
+        "conclusion": conclusion,
+    }
 
 
 def _analysis_fixture(
@@ -2282,8 +2445,10 @@ def _release_selftest(failures: list[str]) -> None:
         "status": "completed",
         "conclusion": "success",
         "path": EXPECTED_WORKFLOW,
+        "run_started_at": _SELFTEST_CREATED,
     }
     clean_analyses = [_analysis_fixture(language) for language in EXPECTED_CATEGORIES]
+    clean_jobs = [_job_fixture(language) for language in EXPECTED_CATEGORIES]
     spec = ReleaseSpec(
         repo="owner/repo",
         identity=_SELFTEST_IDENTITY,
@@ -2293,12 +2458,19 @@ def _release_selftest(failures: list[str]) -> None:
     def release_error(
         *,
         evidence: dict[str, Any] | None = None,
+        jobs: list[dict[str, Any]] | None = None,
         analyses: list[dict[str, Any]] | None = None,
         alerts: str = "[]",
     ) -> tuple[int, str]:
         """Run the release gate with synthetic API responses."""
         fetchers = ReleaseFetchers(
             run=lambda _repo, _id, _attempt: json.dumps(evidence or run_evidence),
+            jobs=lambda _repo, _id, _attempt: json.dumps(
+                {
+                    "total_count": len(clean_jobs if jobs is None else jobs),
+                    "jobs": clean_jobs if jobs is None else jobs,
+                }
+            ),
             analyses=lambda _repo, _ref: json.dumps(
                 clean_analyses if analyses is None else analyses
             ),
@@ -2312,17 +2484,18 @@ def _release_selftest(failures: list[str]) -> None:
             status = run_release(spec, fetchers)
         return status, stderr.getvalue()
 
-    def expect_rejected(
+    def expect_rejected(  # noqa: PLR0913 - explicit fixture inputs
         label: str,
         expected_text: str,
         *,
         evidence: dict[str, Any] | None = None,
+        jobs: list[dict[str, Any]] | None = None,
         analyses: list[dict[str, Any]] | None = None,
         alerts: str = "[]",
     ) -> None:
         """Require one release-gate scenario to fail with the expected text."""
         status, error = release_error(
-            evidence=evidence, analyses=analyses, alerts=alerts
+            evidence=evidence, jobs=jobs, analyses=analyses, alerts=alerts
         )
         if status == 0:
             failures.append(f"release gate accepted {label}")
@@ -2334,8 +2507,8 @@ def _release_selftest(failures: list[str]) -> None:
     if release_error()[0] != 0:
         failures.append("release gate rejected a clean API response")
 
-    # A rerun or schedule leaves superseded analyses at the same commit; only
-    # the newest per category is authoritative.
+    # An older rerun analysis at the same commit predates this attempt and is
+    # not attributable to it; it is ignored rather than selected.
     for label, extra in {
         "a superseded failed analysis": _analysis_fixture(
             "rust",
@@ -2357,32 +2530,75 @@ def _release_selftest(failures: list[str]) -> None:
         if status != 0:
             failures.append(f"release gate rejected {label}: {error}")
 
-    same_instant = [
-        _analysis_fixture(
-            "rust",
-            AnalysisFixture(id=1, created_at=_SELFTEST_CREATED, error="old failure"),
-        ),
-        _analysis_fixture("rust", AnalysisFixture(id=2, created_at=_SELFTEST_CREATED)),
-    ]
-    status, error = release_error(analyses=[*clean_analyses, *same_instant])
-    if status != 0:
-        failures.append(
-            f"release gate did not use id to break a created_at tie: {error}"
-        )
-
     expect_rejected(
-        "an unclean newest analysis",
-        "analysis failed",
+        "a duplicate analysis for one language",
+        "expected exactly one",
         analyses=[
             *clean_analyses,
+            _analysis_fixture("rust", AnalysisFixture(id=2)),
+        ],
+    )
+    expect_rejected(
+        "an analysis predating the run attempt",
+        "no CodeQL analysis for 'rust'",
+        analyses=[
+            _analysis_fixture(
+                "rust", AnalysisFixture(created_at="2025-12-31T00:00:00Z")
+            )
+            if fixture["category"] == "/language:rust"
+            else fixture
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "an unexpected analysis category",
+        "unexpected CodeQL analysis",
+        analyses=[
+            *clean_analyses,
+            _analysis_fixture("rust", AnalysisFixture(category="/language:ruby")),
+        ],
+    )
+    expect_rejected(
+        "a missing analyze job",
+        "has no 'Analyze rust' job",
+        jobs=[job for job in clean_jobs if job["name"] != "Analyze rust"],
+    )
+    expect_rejected(
+        "a failed analyze job",
+        "job conclusion is 'failure'",
+        jobs=[
+            _job_fixture("rust", conclusion="failure")
+            if job["name"] == "Analyze rust"
+            else job
+            for job in clean_jobs
+        ],
+    )
+    expect_rejected(
+        "a duplicate analyze job",
+        "expected exactly one",
+        jobs=[*clean_jobs, _job_fixture("rust")],
+    )
+    expect_rejected(
+        "an unexpected analyze job",
+        "unexpected analyze jobs: 'Analyze ruby'",
+        jobs=[*clean_jobs, _job_fixture("ruby")],
+    )
+
+    expect_rejected(
+        "an unclean analysis",
+        "analysis failed",
+        analyses=[
             _analysis_fixture(
                 "rust",
                 AnalysisFixture(
                     id=9,
                     created_at="2026-01-02T00:00:00Z",
-                    error="newest failed",
+                    error="failed",
                 ),
-            ),
+            )
+            if fixture["category"] == "/language:rust"
+            else fixture
+            for fixture in clean_analyses
         ],
     )
 
@@ -2508,8 +2724,9 @@ def selftest() -> int:
         "codeql selftest: ok (pagination, exact SARIF provenance, processing "
         "status, filtered analyses, rules/results counts, independent analysis "
         "keys, CLI version, run/attempt/ref/commit identity, displaced alert "
-        "instances, API failures, API-authoritative release analyses and run "
-        "identity, compile-action inventory, fail-closed JSON)"
+        "instances, API failures, API-authoritative release jobs, unique "
+        "attempt analyses, and run identity, compile-action inventory, "
+        "fail-closed JSON)"
     )
     return 0
 
