@@ -383,7 +383,7 @@ jobs:
       - name: Atomic backend audit
         run: |
           python3 tools/check_ci_guards.py atomics \
-            --cc "$CC" --root "$PWD" --cflags "${{ matrix.arch_flags }}"
+            --cc "$CC" --root "$PWD" --cflags="${{ matrix.arch_flags }}"
 
       - name: Install and consumers
         run: |

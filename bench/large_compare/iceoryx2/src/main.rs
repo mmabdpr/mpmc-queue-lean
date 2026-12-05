@@ -8,6 +8,12 @@
 // used by the C++ workers. The data and ack services are 1P1C publish/subscribe
 // services; history and safe overflow are disabled.
 
+// iceoryx2 0.10.1's build graph pins duplicate embedded-io, shlex, syn, and
+// winnow versions. They are transitive dependencies, not selected by us, so
+// this crate cannot deduplicate them; keep multiple_crate_versions allowed
+// even when the command line re-enables clippy::cargo.
+#![allow(clippy::multiple_crate_versions)]
+
 use iceoryx2::port::publisher::Publisher;
 use iceoryx2::port::subscriber::Subscriber;
 use iceoryx2::port::{LoanError, SendError};
