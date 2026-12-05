@@ -29,9 +29,59 @@ export DOTNET_NOLOGO=1
 
 # The benchmark and example projects sit outside bindings/csharp, so their
 # explicit import must keep the same fail-closed audit profile and source.  The
-# canonical solution projects are checked too: the effective MSBuild values,
-# not only the declarations in Directory.Build.props, are the policy users
-# receive.
+# canonical solution projects are checked too: the effective Release MSBuild
+# values, not only the declarations in Directory.Build.props, are the policy
+# users receive.  A Release-only override must not relax them.
+fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/mpmc-csharp-policy.XXXXXX")"
+trap 'rm -rf "$fixture_dir"' EXIT
+
+probe_script="$fixture_dir/probe_policy.py"
+cat >"$probe_script" <<'PY'
+import json
+import sys
+
+project = sys.argv[1]
+properties = json.load(sys.stdin)["Properties"]
+expected = {
+    "AnalysisLevel": "latest-all",
+    "EnforceCodeStyleInBuild": "true",
+    "NuGetAudit": "true",
+    "NuGetAuditMode": "all",
+    "NuGetAuditLevel": "low",
+    "TreatWarningsAsErrors": "true",
+    "Nullable": "enable",
+}
+for name, value in expected.items():
+    observed = properties.get(name)
+    if observed != value:
+        message = f"FAIL: {project} has {name}={observed!r}, expected {value!r}"
+        raise SystemExit(message)
+codes = {code for code in properties.get("WarningsAsErrors", "").split(";") if code}
+for code in ("NU1900", "NU1901", "NU1902", "NU1903", "NU1904", "NU1905"):
+    if code not in codes:
+        message = (
+            f"FAIL: {project} WarningsAsErrors lacks {code}: "
+            f"{properties.get('WarningsAsErrors')!r}"
+        )
+        raise SystemExit(message)
+PY
+
+probe_project() {
+  local project="$1"
+  "${DOTNET:-dotnet}" msbuild "$project" \
+    -p:Configuration=Release \
+    -getProperty:AnalysisLevel \
+    -getProperty:EnforceCodeStyleInBuild \
+    -getProperty:NuGetAudit \
+    -getProperty:NuGetAuditMode \
+    -getProperty:NuGetAuditLevel \
+    -getProperty:RestoreConfigFile \
+    -getProperty:TreatWarningsAsErrors \
+    -getProperty:Nullable \
+    -getProperty:WarningsAsErrors -nologo |
+    python3 "$probe_script" "$project"
+}
+
 canonical_projects=(
   bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj
   bindings/csharp/Mpmc.Lean.Tests/Mpmc.Lean.Tests.csproj
@@ -44,42 +94,68 @@ support_projects=(
   examples/csharp/Mpmc.Lean.Examples.csproj
 )
 for project in "${canonical_projects[@]}" "${support_projects[@]}"; do
-  properties="$("${DOTNET:-dotnet}" msbuild "$project" \
-    -getProperty:AnalysisLevel \
-    -getProperty:EnforceCodeStyleInBuild \
-    -getProperty:NuGetAudit \
-    -getProperty:NuGetAuditMode \
-    -getProperty:NuGetAuditLevel \
-    -getProperty:RestoreConfigFile \
-    -getProperty:WarningsAsErrors -nologo)"
-  for expected in \
-    '"AnalysisLevel": "latest-all"' \
-    '"EnforceCodeStyleInBuild": "true"' \
-    '"NuGetAudit": "true"' \
-    '"NuGetAuditMode": "all"' \
-    '"NuGetAuditLevel": "low"' \
-    'NU1900' \
-    'NU1905'; do
-    if ! grep -Fq "$expected" <<<"$properties"; then
-      echo "FAIL: $project does not share $expected" >&2
-      exit 1
-    fi
-  done
+  probe_project "$project"
 done
 for project in "${support_projects[@]}"; do
   properties="$("${DOTNET:-dotnet}" msbuild "$project" \
-    -getProperty:RestoreConfigFile -nologo)"
+    -p:Configuration=Release -getProperty:RestoreConfigFile -nologo)"
   if ! grep -Fq 'bindings/csharp/NuGet.config' <<<"$properties"; then
     echo "FAIL: $project does not share the binding NuGet.config" >&2
     exit 1
   fi
 done
 
+# Each temporary project imports the real policy and then disables one reviewed
+# value only under Release.  The probe must observe the override and report the
+# exact failure instead of accepting a Debug evaluation.
+cat >"$fixture_dir/ReleaseDisablesWarnings.csproj" <<EOF
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$root/bindings/csharp/Directory.Build.props" />
+  <PropertyGroup Condition="'\$(Configuration)' == 'Release'">
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>
+EOF
+cat >"$fixture_dir/ReleaseDisablesNullable.csproj" <<EOF
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$root/bindings/csharp/Directory.Build.props" />
+  <PropertyGroup Condition="'\$(Configuration)' == 'Release'">
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+</Project>
+EOF
+cat >"$fixture_dir/ReleaseDropsAuditCode.csproj" <<EOF
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$root/bindings/csharp/Directory.Build.props" />
+  <PropertyGroup Condition="'\$(Configuration)' == 'Release'">
+    <WarningsAsErrors>NU1900;NU1901;NU1902;NU1904;NU1905</WarningsAsErrors>
+  </PropertyGroup>
+</Project>
+EOF
+
+expect_release_failure() {
+  local project="$1" expected="$2" output
+  if output="$(probe_project "$project" 2>&1)"; then
+    echo "FAIL: Release-only override in $project was accepted" >&2
+    exit 1
+  fi
+  if [[ "$output" != *"$expected"* ]]; then
+    echo "FAIL: $project did not report $expected" >&2
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
+}
+
+expect_release_failure "$fixture_dir/ReleaseDisablesWarnings.csproj" \
+  "has TreatWarningsAsErrors='false', expected 'true'"
+expect_release_failure "$fixture_dir/ReleaseDisablesNullable.csproj" \
+  "has Nullable='disable', expected 'enable'"
+expect_release_failure "$fixture_dir/ReleaseDropsAuditCode.csproj" \
+  'WarningsAsErrors lacks NU1903'
+
 # A later, contradictory property group must fail even when an earlier group
 # declares the reviewed value.  The fixture is generated outside the tree so
 # the real configuration stays valid.
-fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/mpmc-csharp-policy.XXXXXX")"
-trap 'rm -rf "$fixture_dir"' EXIT
 cat >"$fixture_dir/Directory.Build.props" <<'EOF'
 <Project>
   <PropertyGroup>
@@ -110,4 +186,4 @@ if ! grep -Fq 'NuGetAuditLevel' <<<"$rejection" ||
   printf '%s\n' "$rejection" >&2
   exit 1
 fi
-echo "C# audit and analyzer policy: canonical projects effective; override rejected"
+echo "C# audit and analyzer policy: Release canonical projects effective; contradictory and Release-only overrides rejected"

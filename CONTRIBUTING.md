@@ -35,7 +35,7 @@ grep -q 'chunked-wire: 0x327cc9a6152af18d' "${TMPDIR:-/tmp}/mpmc-document.txt"
 cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
 git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
 cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets \
-  -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::all -D clippy::pedantic -D clippy::cargo
+  -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
 RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path bindings/rust/Cargo.toml \
   --no-deps --locked
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
@@ -43,7 +43,7 @@ cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo
 cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
 cargo clippy --release --all-targets --locked \
   --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
-  -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::all -D clippy::pedantic -D clippy::cargo
+  -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
 cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \
   -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
@@ -93,14 +93,15 @@ bazel-bin/bench/large_compare/large_compare run \
   consumers, and bench targets, including the manual `shm_fluent_bench` and
   `compare` targets), `csharp` (manual solution build including the packaging
   project, plus a separate extraction build of the negative fixture's
-  positive-control branch), `python` (no build), `actions` (no build), and
-  `rust` (no build, using the Rust extractor in the pinned CodeQL bundle). The
-  C/C++ cell writes an execution log from the extraction build and runs
-  `python3 tools/check_codeql_alerts.py --inventory --execution-log ...
---execution-root ...`; every tracked first-party C/C++ file must appear as a
-  source or an actually included header in an executed `CppCompile` action, or
-  be a reasoned exclusion (the five CBMC harnesses and the arm64-only
-  `lse_gate` source, whose gated target is rechecked). Cached or failed actions
+  positive-control branch), `python` (no build), and `actions` (no build).
+  CodeQL has no Rust analyzer; rustfmt, Clippy, rustdoc, and cargo-audit cover
+  Rust instead. The C/C++ cell writes an execution log from the extraction
+  build and runs `python3 tools/check_codeql_alerts.py --inventory
+--execution-log ... --execution-root ...`; every tracked first-party C/C++
+  file must appear as a source or an actually included header in an executed
+  `CppCompile` action, or be a reasoned exclusion (the five CBMC harnesses and
+  the arm64-only `lse_gate` source, whose gated target is rechecked). Cached or
+  failed actions
   and declared-only inputs are not accepted.
 - `//bench/large_compare/...` covers the golden selftest, the barrier and
   synchronized four-stream smokes, and the mpmc

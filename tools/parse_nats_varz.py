@@ -88,9 +88,9 @@ def _selftest() -> int:
         failures.append(f"{label} was accepted")
     if failures:
         for failure in failures:
-            print(f"selftest: {failure}", file=sys.stderr)
+            print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         "nats-varz selftest: ok (valid in_msgs, missing/string/bool/negative/"
         "fractional/null values, malformed JSON, non-object document)"
     )
@@ -115,9 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         value = parse_in_msgs(read_document(args.file))
     except VarzError as error:
-        print(f"nats-varz: {error}", file=sys.stderr)
+        print(f"nats-varz: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(value)
+    print(value)  # noqa: T201 - CLI output
     return 0
 
 

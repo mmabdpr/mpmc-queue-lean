@@ -125,18 +125,18 @@ and verifies that attempt through the Actions API. It then runs
 `--release --ref refs/heads/main --sha <tagged commit> --run-id <id>
 --run-attempt <attempt>`, the same checker and category list as `codeql.yml`.
 
-The checker requires the run attempt to name `refs/heads/main`, the tagged
-commit, the push event, and `.github/workflows/codeql.yml`. It also lists every
-job in that attempt and requires exactly one completed successful
-`Analyze <language>` job for each expected language, rejecting any other
-`Analyze` job. For each language
-(`c-cpp`, `csharp`, `python`, `actions`, and `rust`) it queries the analyses at
-the ref, keeps those at the exact tagged commit created at or after the
-attempt's `run_started_at`, and requires exactly one analysis for the
-independently expected category. A duplicate analysis for a language fails
-closed rather than selecting a newest record. The analysis must carry analysis
-key `.github/workflows/codeql.yml:analyze`, category
-`<key>/language:<language>`, the reviewed CodeQL CLI version, zero results, a
+The checker requires the run attempt's `head_branch` to be `main`, its
+`head_sha` to be the tagged commit, and its event to be `push`, status
+`completed`, conclusion `success`, and path `.github/workflows/codeql.yml`. It
+also lists every job in that attempt and requires exactly one completed
+successful `Analyze <language>` job for each expected language, rejecting any
+other `Analyze` job. For each language (`c-cpp`, `csharp`, `python`, and
+`actions`) it queries the analyses at the ref, keeps those at the exact tagged
+commit created at or after the attempt's `run_started_at`, and requires exactly
+one analysis for the independently expected category. A duplicate analysis for
+a language fails closed rather than selecting a newest record. The analysis
+must carry analysis key `.github/workflows/codeql.yml:analyze` and category
+`/language:<language>`, the reviewed CodeQL CLI version, zero results, a
 positive rule count, and no error. Missing, stale, duplicate, failed, or unclean
 analyses fail. It then fails on every open CodeQL alert at the ref, including
 an alert whose most recent instance has moved to a later commit. A missing or
@@ -145,8 +145,8 @@ result is accepted only after the exact run attempt's evidence exists. CodeQL
 analyzes `c-cpp` (manual Bazel build of the bindings, C/C++ examples,
 consumers, and bench targets), `csharp` (manual build of the .NET solution
 including the packaging project, then a separate build of the negative
-fixture's positive-control branch), `python` (no build), `actions` (no build),
-and `rust` (no build).
+fixture's positive-control branch), `python` (no build), and `actions` (no
+build).
 
 The `codeql.yml` aggregate job separately downloads the attempt-named
 provenance artifacts uploaded by its own analyze jobs, requires one provenance

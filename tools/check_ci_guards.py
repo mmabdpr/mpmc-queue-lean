@@ -392,9 +392,9 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
         )
     )
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         "ci-guards: generated kernel needs exactly the reviewed C11 and C++ "
         "site-specific suppressions"
     )
@@ -405,9 +405,9 @@ def run_generated() -> int:
     """Check the exact generator-owned file set is tracked and unchanged."""
     failures = generated_failures(_git)
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print("ci-guards: generated kernel and traces are tracked and clean")
+    print("ci-guards: generated kernel and traces are tracked and clean")  # noqa: T201 - CLI output
     return 0
 
 
@@ -416,10 +416,10 @@ def run_atomics(cc: str, root: str, cflags: str) -> int:
     result = _run(["bash", str(ATOMICS_SCRIPT), cc, root, cflags])
     failures = atomics_failures(result.returncode, result.stderr)
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     sys.stdout.write(result.stdout)
-    print("ci-guards: atomic backend audit passed")
+    print("ci-guards: atomic backend audit passed")  # noqa: T201 - CLI output
     return 0
 
 
@@ -679,9 +679,9 @@ def selftest() -> int:
     failures = _selftest_failures()
     if failures:
         for failure in failures:
-            print(f"selftest: {failure}", file=sys.stderr)
+            print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         "ci-guards selftest: ok (exact generated set, separate Git status, "
         "dirty/missing/extra fixtures, atomic sequence and probe/search "
         "failures distinguished, required-runner skip, kernel suppression "

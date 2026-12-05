@@ -9,12 +9,11 @@ extend-exclude = [".bench", ".lake", "bazel-*", "build-*", "stage*", "target"]
 
 [tool.ruff.lint]
 # Start from the complete rule set; every ignore below is a deliberate
-# exception with a stated reason.
+# exception with a stated reason.  Print calls in the command-line tools are
+# their output channel, so each one carries an exact line-local T201
+# suppression instead of a family-wide ignore.
 select = ["ALL"]
 ignore = [
-  # These are command-line tools: writing to stdout/stderr is their output
-  # channel, not diagnostic logging.
-  "T20",
   # The formatter owns trailing-comma placement and single-line string
   # joining; these rules conflict with its output.
   "COM812",

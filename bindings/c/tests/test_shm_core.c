@@ -1031,6 +1031,11 @@ enum { BASE_KERNEL_ABI32 = 485300250 };
 
 static const uint64_t BASE_KERNEL_ABI64 = UINT64_C(6019101490980657178);
 
+/* Bit 32 is above the low 32-bit truncation, so flipping it leaves the
+ * separately pinned 32-bit field unchanged and only a full-width comparison
+ * can reject the mutation. */
+static const uint64_t BASE_KERNEL_ABI64_HIGH_BIT = UINT64_C(0x100000000);
+
 /* Probe one attach attempt and close the channel when it is accepted.  The
  * vector test uses these so each gate assertion stays a single CHECK. */
 static int kernel_abi_attach_accepts(const char *name,
@@ -1086,12 +1091,17 @@ static void test_kernel_abi_compatibility_vector(void) {
 
   /* Restore the 32-bit gate and exercise the 64-bit fingerprint on its own:
    * the pinned value accepts, and a one-bit change must reject with
-   * MPMC_SHM_VERSION_MISMATCH even though the 32-bit truncation matches. */
+   * MPMC_SHM_VERSION_MISMATCH even though the 32-bit truncation matches.
+   * Flip bit 32, not bit 0: a comparison accidentally truncated to the low
+   * 32 bits would still see the unchanged truncation, so only the full-width
+   * check can reject this mutation.  The separate 32-bit field stays pinned
+   * at BASE_KERNEL_ABI32 throughout. */
   mpmc_shm_test_set_kernel_abi(ch1, (uint32_t)BASE_KERNEL_ABI32);
   mpmc_shm_test_set_kernel_abi64(ch1, BASE_KERNEL_ABI64);
   CHECK(kernel_abi_attach_accepts(name, &cfg, &err));
 
-  mpmc_shm_test_set_kernel_abi64(ch1, BASE_KERNEL_ABI64 ^ UINT64_C(1));
+  mpmc_shm_test_set_kernel_abi64(ch1, BASE_KERNEL_ABI64 ^
+                                          BASE_KERNEL_ABI64_HIGH_BIT);
   CHECK(kernel_abi_attach_rejects(name, &cfg, &err));
 
   mpmc_shm_test_set_kernel_abi64(ch1, BASE_KERNEL_ABI64);

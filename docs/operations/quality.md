@@ -103,7 +103,7 @@ revision, not an ad-hoc suppression.
 | Licensing             | REUSE                            | Every tracked file must resolve copyright and `CPAL-1.0` data, including generated files mapped in `REUSE.toml`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Text                  | typos                            | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Hygiene               | editorconfig-checker             | Charset, EOL, final newline, trailing whitespace, and indentation; indentation size is scoped to `unset` only for files whose indentation is owned by a pinned formatter, the generated lake manifest, and verbatim license texts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Python                | Ruff, mypy                       | Tracked `*.py` paths only; Ruff `select = ["ALL"]` with only the CLI-output and formatter-conflict global ignores (`T20`, `COM812`, `ISC001`); every other suppression is a line-local `# noqa` with a stated reason; mypy `strict` targeting Python 3.11                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Python                | Ruff, mypy                       | Tracked `*.py` paths only; Ruff `select = ["ALL"]` with only the formatter-conflict global ignores (`COM812`, `ISC001`); CLI output is suppressed by an exact line-local `# noqa: T201` with a stated reason, and every other suppression is likewise line-local; mypy `strict` targeting Python 3.11                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Embedded Python       | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs, the `run:` blocks of tracked workflows, and composite-action `run:` steps (`.github/actions/**/action.yml` and `action.yaml`), including inline `- run:` list items and direct `shell: python` bodies; reports the file, job, step, line, and syntax error; lints the same snippets with the repository Ruff configuration (`select = ["ALL"]`, Python 3.11, 88 columns), ignoring only the exact fragment-shaped rules `CPY001`, `D100`, and `INP001`; never executes a snippet                                                                                                                                                                                          |
 | TOML                  | Taplo                            | Format and schema-free lint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | CMake                 | gersemi                          | Safe formatting and parse check for every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file, including the installed-package templates in `cmake/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -116,7 +116,7 @@ revision, not an ad-hoc suppression.
 | npm advisories        | npm audit                        | The committed `tools/quality/package-lock.json`; `--audit-level=low`, `--package-lock-only`; no install or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Python advisories     | pip-audit                        | 2.10.1 over the complete hash-locked `tools/quality/requirements.txt`; `--require-hashes --disable-pip --strict`; no resolution or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Lean                  | Lake, lean-fmt                   | Warnings as errors, built-in linters, no file-wide linter disables; lean-fmt `v4.36.0-fmt.2` checks every tracked `*.lean` file with `lake exe lean-fmt format --check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Rust                  | rustfmt, Clippy                  | `clippy::all`, `clippy::pedantic`, and `clippy::cargo` on every crate and target, warnings as errors, rustdoc `-D warnings`, unsafe docs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Rust                  | rustfmt, Clippy                  | `clippy::all`, `clippy::pedantic`, and `clippy::cargo` on every crate and target, warnings as errors, rustdoc `-D warnings`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 The clang-tidy root profile enables `clang-diagnostic`, every check in the
 `clang-analyzer`, `bugprone`, `cert`, `concurrency`, `google`, `hicpp`, `llvm`,
@@ -273,11 +273,12 @@ were split without changing initializer order or evaluation.
 LLVM-convention guard derived from their path, including
 `MPMC_DETAIL_KERNEL_INC` for the generated kernel. LLVM 18's check builds its
 preferred guard from the absolute checkout path for headers outside an
-`include/` directory, which would make the guard machine-specific. The 22 benchmark,
-reference, and test-support headers therefore keep a stable hand-written guard
-and carry a line-local
-`NOLINT(llvm-header-guard)` naming the path-embedding defect. The previously
-unguarded reference shim now has
+`include/` directory, which would make the guard machine-specific. All 24
+affected headers therefore keep a stable hand-written guard and carry a
+line-local `NOLINT(llvm-header-guard)` naming the path-embedding defect: 23 are
+benchmark, reference, and test-support headers, and
+`examples/cpp/example_format.h` is the remaining example header outside that
+category. The previously unguarded reference shim now has
 `MPMC_REFERENCE_MPMC_MPMC_QUEUE_HPP`. These are proved false positives,
 not a family disable, and a header without a guard is still reported.
 
@@ -649,9 +650,8 @@ cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
 Every Rust crate and target enables the complete `clippy::all`,
 `clippy::pedantic`, and `clippy::cargo` groups through its `Cargo.toml`
 `[lints.clippy]` table, and every command below repeats the groups with
-`-D warnings`. The binding crate keeps `clippy::undocumented_unsafe_blocks`
-as an explicit denial in addition to the groups. No crate-level subset of a
-group remains. The remaining allowances are exact and single-lint:
+`-D warnings`. `clippy::restriction` remains an explicit exclusion, not a
+crate-level subset. No crate-level subset of a group remains. The remaining allowances are exact and single-lint:
 `needless_pass_by_value` on `Channel::connect` preserves its documented
 by-value contract, `dead_code` covers two ABI-mirror constants that the safe
 mapping intentionally folds into a wildcard, `multiple_crate_versions` on the
@@ -666,7 +666,7 @@ The C# test project documents every public fixture and test method, so
 used. The
 negative fixture is restored and checked separately with
 `dotnet format whitespace ... --verify-no-changes --no-restore` before the
-negative cases build it, so its intentionally invalid code is still formatted.
+negative cases build it, so its negative-case code is still formatted.
 
 The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
 `bench/csharp/Mpmc.Lean.Benchmarks.csproj`,
@@ -674,9 +674,10 @@ The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
 `Mpmc.Lean.Package` packaging project, so the existing C# build and
 `dotnet format` commands cover the benchmark project, the C# examples, and the
 packaging project. The negative fixture project is the deliberate exception:
-it is intentionally uncompilable outside its negative `#if` cases, so it is
-excluded from the solution and built once per negative case by
-`tools/test_csharp_negative.sh`.
+its positive-control `#else` branch is required to compile without a negative
+define, while its negative `#if` cases are expected to fail. It is excluded
+from the solution; `tools/test_csharp_negative.sh` first builds the positive
+control and then builds once per negative case.
 
 ### Structured and embedded inputs
 
@@ -702,8 +703,10 @@ tool list, an unknown tool, or an unreasoned exclusion fails the gate. The
 checker also reads the configured gates themselves: every CodeQL workflow
 matrix language must have its `codeql-<language>` tool in the owning class, and
 every tool required by `tools/quality.sh` must be bound to a manifest class; a
-blocking lane cannot be excluded. Adding a lane without a manifest binding
-fails the gate.
+blocking lane cannot be excluded. The checker scripts that `tools/quality.sh`
+invokes are also parsed: `check_embedded_python`, `check_config`, and
+`check_docs` must each be present and bound, while an unknown script lane fails
+closed. Adding a lane without a manifest binding fails the gate.
 
 `shell_files` contains every tracked `*.sh`/`*.bash` file and every non-`.sh`
 tracked file whose first line is `# shellcheck shell=`. `yaml_files` contains
@@ -965,10 +968,9 @@ Bazel consumers.
 
 CodeQL runs on every branch push, on pull requests targeting `main`, weekly on
 a schedule, and on manual dispatch. Its language matrix covers `c-cpp` (manual
-Bazel extraction), `csharp` (manual solution build), `python` (no build),
-`actions` (no build), and `rust` (no build). The pinned CodeQL bundle includes
-the generally available Rust extractor, and `build-mode: none` is its supported
-mode, so the Rust cell needs no Cargo build.
+Bazel extraction), `csharp` (manual solution build), `python` (no build), and
+`actions` (no build). CodeQL has no Rust analyzer; Rust is gated by rustfmt,
+Clippy, rustdoc, and cargo-audit instead.
 
 The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
 `//examples/c/...`, `//examples/cpp/...`, `//tests/consumer/...`, and
@@ -996,8 +998,9 @@ rechecked as `target_compatible_with @platforms//cpu:arm64`, the x86_64 CodeQL
 cell cannot compile it, and the arm64 CI cells build and run that target. C#
 extraction builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
 `UseSharedCompilation=false`; the solution includes `Mpmc.Lean.Package`, while
-`Mpmc.Lean.NegativeFixture` is intentionally uncompilable outside its negative
-cases, is excluded from the solution, and is exercised by
+`Mpmc.Lean.NegativeFixture` has a positive-control `#else` branch that must
+compile without a negative define, while its negative `#if` cases are expected
+to fail; it is excluded from the solution and is exercised by
 `tools/test_csharp_negative.sh`. The CodeQL C# cell then compiles that fixture
 project separately with `--no-incremental /p:UseSharedCompilation=false` so the
 default `#else` positive-control branch is extracted as well; its negative
@@ -1011,14 +1014,14 @@ then records a provenance artifact after the `Analyze` step: the checker uses
 the action's `sarif-id` output, requires the upload's
 `processing_status` to be `complete` with no errors, and requires exactly one
 analysis filtered by that SARIF id. The record must match the independently
-expected key `.github/workflows/codeql.yml:analyze`, category
-`<key>/language:<language>`, the exact ref and commit, tool `CodeQL`, CLI
-`2.27.4`, zero results, and a positive rule count. The artifact name includes
+expected analysis key `.github/workflows/codeql.yml:analyze`, category
+`/language:<language>`, the exact ref and commit, tool `CodeQL`, CLI `2.27.4`,
+zero results, and a positive rule count. The artifact name includes
 the workflow attempt and language, and the aggregate job downloads only the
 `codeql-provenance-<attempt>-*` artifacts for its own run.
 
 The aggregate gate requires exactly one provenance document per expected
-language (`c-cpp`, `csharp`, `python`, `actions`, `rust`) and rejects missing,
+language (`c-cpp`, `csharp`, `python`, and `actions`) and rejects missing,
 duplicate, extra, or stale documents. It validates every document's run id,
 attempt, ref, commit, workflow, key, and category against the gate's own
 workflow identity, then re-queries each recorded SARIF upload and its filtered
@@ -1042,8 +1045,9 @@ The release gate requires exactly one completed successful push run for each of
 the four workflows on `main` for the tagged commit and records the CodeQL run id
 and attempt. It never downloads or executes workflow artifacts. Instead,
 `tools/check_codeql_alerts.py --release` verifies the recorded run attempt
-through the Actions API (event `push`, workflow `codeql.yml`, status completed,
-conclusion success, exact ref and commit), then fetches every job in that
+through the Actions API (`head_branch` `main`, exact `head_sha`, event `push`,
+workflow `codeql.yml`, status completed, conclusion success), then fetches
+every job in that
 attempt and requires exactly one completed successful `Analyze <language>` job
 for each expected language, rejecting any other `Analyze` job. It reads the
 code-scanning API for exactly one
@@ -1153,11 +1157,11 @@ channel, ABI, or proof.
   the `CPY001` Ruff rule identifier, and the verbatim `declatory` spelling in
   CPAL-1.0.
 - `pyproject.toml` runs Ruff with `select = ["ALL"]`. The only global ignores
-  are CLI output (`T20`) and the two rules the formatter owns (`COM812`,
-  `ISC001`); docstring, exception-message, boolean-argument, complexity, and
-  magic-value findings were fixed in the tools rather than ignored. Every
-  remaining suppression is a line-local `# noqa` with a stated reason; mypy
-  runs `strict` with `python_version = "3.11"` and no ignores.
+  are the two rules the formatter owns (`COM812`, `ISC001`); CLI `print` calls
+  carry an exact line-local `# noqa: T201` with a stated reason, and docstring,
+  exception-message, boolean-argument, complexity, and magic-value findings
+  were fixed in the tools rather than ignored. Every remaining suppression is
+  line-local; mypy runs `strict` with `python_version = "3.11"` and no ignores.
 - `.yamllint` requires `document-start` and a 120-column line-length policy.
   Every tracked YAML document, including the extensionless config files, starts
   with `---`; `truthy` keys are checked as strings because GitHub's `on:` is a
@@ -1177,10 +1181,11 @@ channel, ABI, or proof.
   and the rendered installed package keeps the same CMake semantics.
 - `tools/check_embedded_python.py` applies the repository Ruff configuration
   and ignores only the exact fragment-shaped codes listed in
-  [Profiles](#profiles); it currently needs no per-snippet Ruff exemption. A
-  snippet that genuinely cannot satisfy a rule because of its embedding form
-  would carry an exact-source exemption naming the rules, the snippet, and the
-  reason; an unused exemption fails the gate.
+  [Profiles](#profiles). Three exact-source exemptions suppress only `T201`:
+  the `choose_port` heredoc in `tools/bench_shm.sh` and the two NATS broker
+  heredocs in `ci.yml` print their command result to stdout/stderr, which is
+  their interface. Each exemption names the snippet and reason; an unused
+  exemption fails the gate.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
   disables. MD013 bounds prose and headings at 120 columns; tables and code
   blocks remain unwrapped because their layout is structural, not prose. MD060

@@ -80,7 +80,7 @@ PYPROJECT_EXCLUDES = (
     "target",
 )
 PYPROJECT_SELECT = "ALL"
-PYPROJECT_IGNORES = ("T20", "COM812", "ISC001")
+PYPROJECT_IGNORES = ("COM812", "ISC001")
 CLIPPY_CONFIG = "clippy.toml"
 CLIPPY_MSRV = "1.74"
 ANALYZER_SET = "tools/quality/analyzer-set.toml"
@@ -1125,7 +1125,7 @@ extend-exclude = [".bench", ".lake", "bazel-*", "build-*", "stage*", "target"]
 
 [tool.ruff.lint]
 select = ["ALL"]
-ignore = ["T20", "COM812", "ISC001"]
+ignore = ["COM812", "ISC001"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -1479,9 +1479,9 @@ def selftest() -> int:
     failures = _selftest_failures()
     if failures:
         for failure in failures:
-            print(f"selftest: {failure}", file=sys.stderr)
+            print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         "config selftest: ok (JSONC comments, trailing commas, strict rejection, "
         "Markdownlint MD060, global.json SDK pin, formatter pins, TOML schemas, "
         "XML project/config shapes, XML root)"
@@ -1534,9 +1534,9 @@ def _validate_directory_props_file(path: Path) -> int:
         validate_xml_root(root, name, _suffix_for(name))
         validate_directory_build_props(root, name)
     except (OSError, ET.ParseError, ValueError, ConfigError) as error:
-        print(f"config: {path}: {error}", file=sys.stderr)
+        print(f"config: {path}: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(f"config: {path} has the reviewed .NET build policy")
+    print(f"config: {path} has the reviewed .NET build policy")  # noqa: T201 - CLI output
     return 0
 
 
@@ -1566,19 +1566,19 @@ def main(argv: list[str] | None = None) -> int:
     failures = _selftest_failures()
     if failures:
         for failure in failures:
-            print(f"config: selftest failed: {failure}", file=sys.stderr)
+            print(f"config: selftest failed: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
 
     try:
         errors, counts = _validate_tracked_files()
     except ConfigError as error:
-        print(f"config: {error}", file=sys.stderr)
+        print(f"config: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     if errors:
-        print("\n".join(errors), file=sys.stderr)
+        print("\n".join(errors), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
 
-    print(
+    print(  # noqa: T201 - CLI output
         "config: validated "
         f"{counts['json']} JSON, {counts['jsonc']} JSONC, "
         f"{counts['toml']} TOML, {counts['xml']} XML files"

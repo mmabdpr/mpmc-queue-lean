@@ -67,7 +67,7 @@ PYTHON_SHELLS = frozenset({"python", "python3"})
 DIGEST_LENGTH = 16
 RUFF_VIOLATIONS = 1
 MIN_QUOTED_LENGTH = 2
-SELFTEST_SNIPPET_FORMS = 5
+SELFTEST_SNIPPET_FORMS = {"shell": 5, "workflow": 7, "action": 7}
 HEREDOC = re.compile(
     r"(?<!<)<<(?P<strip>-?)(?![<])[ \t]*"
     r"(?P<quote>['\"]?)(?P<word>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
@@ -76,10 +76,16 @@ PYTHON_C = re.compile(r"\bpython3(?:\.\d+)?[ \t]+-c(?=[ \t]|$)")
 JOB_KEY = re.compile(
     r"^  (?P<quote>['\"]?)(?P<name>[A-Za-z0-9_-]+)(?P=quote):\s*(?:#.*)?$"
 )
+JOBS_KEY = re.compile(r"^jobs:[ \t]*(?:#.*)?$")
+STEPS_KEY = re.compile(r"^steps:[ \t]*(?:#.*)?$")
 RUN_KEY = re.compile(
-    r"^(?P<indent>[ \t]*)(?:- +)?run:[ \t]*(?P<value>[|>])[-+]?[ \t]*(?:#.*)?$"
+    r"^(?P<indent>[ \t]*)(?:- +)?(?P<quote>['\"]?)run(?P=quote):[ \t]*"
+    r"(?P<value>[|>])[-+]?[ \t]*(?:#.*)?$"
 )
-RUN_INLINE = re.compile(r"^(?P<indent>[ \t]*)(?:- +)?run:[ \t]*(?P<value>[^|>].*)$")
+RUN_INLINE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:- +)?(?P<quote>['\"]?)run(?P=quote):[ \t]*"
+    r"(?P<value>[^|>].*)$"
+)
 STEP_ITEM = re.compile(r"^(?P<indent>[ \t]*)- (?P<rest>.*)$")
 STEP_NAME = re.compile(r"^[ \t]*name:[ \t]*(?P<name>.+?)[ \t]*$")
 SHELL_KEY = re.compile(r"^(?P<indent>[ \t]*)shell:[ \t]*(?P<value>.+?)[ \t]*$")
@@ -127,10 +133,30 @@ class RuffExemption:
 
 # Every entry below is one exact snippet source.  The digest deliberately
 # replaces the line number: moving a snippet keeps its review, while editing
-# its text requires a fresh review.  There are currently no exemptions: the
-# embedded snippets satisfy the selected Ruff rules directly, and an unused
-# entry is itself an error so a stale exemption cannot survive.
-RUFF_EXEMPTIONS: tuple[RuffExemption, ...] = ()
+# its text requires a fresh review.  An unused entry is itself an error, so a
+# stale exemption cannot survive.  The three entries suppress T201 only: these
+# heredocs are command bodies whose stdout/stderr is the interface, and their
+# line-local text is owned by the enclosing shell or workflow step.
+RUFF_EXEMPTIONS: tuple[RuffExemption, ...] = (
+    RuffExemption(
+        digest="614ad7e398933246",
+        label="tools/bench_shm.sh choose_port heredoc",
+        rules=frozenset({"T201"}),
+        reason="print writes the selected port to stdout, which is the interface.",
+    ),
+    RuffExemption(
+        digest="4cd6bdb4f06023af",
+        label="ci.yml NATS startup heredoc",
+        rules=frozenset({"T201"}),
+        reason="print reports the startup failure to stderr, the step's diagnostic.",
+    ),
+    RuffExemption(
+        digest="5e503c8dbcbbc4e9",
+        label="ci.yml NATS disconnect verdict heredoc",
+        rules=frozenset({"T201"}),
+        reason="print reports the matched disconnect row as the step's check result.",
+    ),
+)
 
 
 def _run_git(arguments: list[str]) -> bytes:
@@ -403,6 +429,33 @@ def _strip_yaml_scalar(value: str) -> str:
     return scalar
 
 
+def _strip_yaml_comment(value: str) -> str:
+    """Remove a trailing YAML comment, keeping ``#`` inside quoted scalars."""
+    quote = ""
+    escaped = False
+    for index, char in enumerate(value):
+        if quote == '"':
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quote = ""
+        elif quote == "'":
+            if char == "'":
+                quote = ""
+        elif char in YAML_QUOTES:
+            quote = char
+        elif char == "#" and (index == 0 or value[index - 1] in " \t"):
+            return value[:index].rstrip()
+    return value.rstrip()
+
+
+def _shell_scalar(value: str) -> str:
+    """Return the normalized shell name from a YAML scalar and its comment."""
+    return _strip_yaml_scalar(_strip_yaml_comment(value)).lower()
+
+
 def _dedent_block(body: list[str]) -> str:
     """Remove a YAML block scalar's content indentation, preserving line count."""
     content_indent: int | None = None
@@ -482,7 +535,7 @@ def _step_line(cursor: WorkflowCursor, raw: str) -> None:
         cursor.step = _strip_yaml_scalar(match.group("name"))
     shell = SHELL_KEY.match(raw)
     if shell and cursor.step_indent != -1 and indent == cursor.step_indent + 2:
-        cursor.shell = _strip_yaml_scalar(shell.group("value")).lower()
+        cursor.shell = _shell_scalar(shell.group("value"))
 
 
 def _effective_shell(lines: list[str], index: int, cursor: WorkflowCursor) -> str:
@@ -500,7 +553,7 @@ def _effective_shell(lines: list[str], index: int, cursor: WorkflowCursor) -> st
             break
         shell = SHELL_KEY.match(line)
         if shell and indent == cursor.step_indent + 2:
-            return _strip_yaml_scalar(shell.group("value")).lower()
+            return _shell_scalar(shell.group("value"))
     return ""
 
 
@@ -593,7 +646,7 @@ def workflow_snippets(path: str, text: str) -> list[Snippet]:
         stripped = raw.strip()
         indent = len(raw) - len(raw.lstrip(" "))
         if indent == 0 and stripped and not stripped.startswith("#"):
-            cursor.in_jobs = stripped == "jobs:"
+            cursor.in_jobs = JOBS_KEY.match(stripped) is not None
             cursor.reset_job("<no job>")
             index += 1
             continue
@@ -605,7 +658,7 @@ def workflow_snippets(path: str, text: str) -> list[Snippet]:
             cursor.reset_job(job.group("name"))
             index += 1
             continue
-        if stripped == "steps:":
+        if STEPS_KEY.match(stripped):
             cursor.reset_job(cursor.job)
             index += 1
             continue
@@ -647,7 +700,7 @@ def action_snippets(path: str, text: str) -> list[Snippet]:
         stripped = raw.strip()
         indent = len(raw) - len(raw.lstrip(" "))
         if not in_steps:
-            if stripped == "steps:":
+            if STEPS_KEY.match(stripped):
                 in_steps = True
                 steps_indent = indent
                 cursor.reset_job("composite action")
@@ -875,7 +928,7 @@ def check_tracked_files() -> int:
     """Parse and lint every tracked embedded Python snippet."""
     ruff = shutil.which("ruff")
     if ruff is None:
-        print(
+        print(  # noqa: T201 - CLI output
             "embedded-python: ruff not found; run tools/quality/install_tools.sh",
             file=sys.stderr,
         )
@@ -899,8 +952,8 @@ def check_tracked_files() -> int:
     errors.extend(unused_fragment_ignore_errors(emitted_fragment_codes(snippets, ruff)))
     errors.extend(_unused_exemption_errors(snippets))
     if errors:
-        print("\n".join(errors), file=sys.stderr)
-        print(
+        print("\n".join(errors), file=sys.stderr)  # noqa: T201 - CLI output
+        print(  # noqa: T201 - CLI output
             f"embedded-python: {len(errors)} error(s) in {len(snippets)} "
             f"snippet(s) across {len(shell_names)} shell input(s), "
             f"{len(workflow_names)} workflow file(s), and "
@@ -908,7 +961,7 @@ def check_tracked_files() -> int:
             file=sys.stderr,
         )
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         f"embedded-python: parsed and linted {len(snippets)} snippet(s) across "
         f"{len(shell_names)} shell input(s), {len(workflow_names)} "
         f"workflow file(s), and {len(action_names)} composite action(s)"
@@ -935,10 +988,11 @@ def _selftest_shell() -> list[str]:
         "python3 -c 'import sys; print(\"arg\")' 2>/dev/null\n"
     )
     snippets = extract_snippets(good_shell, "selftest-good.sh", "shell")
-    if len(snippets) != SELFTEST_SNIPPET_FORMS:
+    expected_shell_forms = SELFTEST_SNIPPET_FORMS["shell"]
+    if len(snippets) != expected_shell_forms:
         failures.append(
             f"good fixture produced {len(snippets)} snippets, expected "
-            f"{SELFTEST_SNIPPET_FORMS}"
+            f"{expected_shell_forms}"
         )
     for snippet in snippets:
         message = syntax_error(snippet)
@@ -977,6 +1031,22 @@ def _selftest_shell() -> list[str]:
     return failures
 
 
+def _selftest_shell_scalars() -> list[str]:
+    """Return every failure of the commented-shell-value self-test."""
+    failures: list[str] = []
+    for raw, expected_shell in {
+        "python # trailing": "python",
+        "bash -c 'echo #'": "bash -c 'echo #'",
+    }.items():
+        parsed_shell = _shell_scalar(raw)
+        if parsed_shell != expected_shell:
+            failures.append(
+                f"shell scalar {raw!r} parsed as {parsed_shell!r}, "
+                f"expected {expected_shell!r}"
+            )
+    return failures
+
+
 def _selftest_workflow() -> list[str]:
     """Return every failure of the workflow scanner's self-test."""
     failures: list[str] = []
@@ -984,7 +1054,7 @@ def _selftest_workflow() -> list[str]:
         "name: Selftest\n"
         "on:\n"
         "  push:\n"
-        "jobs:\n"
+        "jobs: # trailing jobs comment\n"
         "  sample:\n"
         "    steps:\n"
         "      - name: First step\n"
@@ -998,8 +1068,21 @@ def _selftest_workflow() -> list[str]:
         "      - name: Second step\n"
         "        run: python3 -c 'print(\"inline\")'\n"
         "      - run: python3 -c 'print(\"dash inline\")'\n"
+        "      - name: Quoted inline\n"
+        "        'run': python3 -c 'print(\"quoted inline\")'\n"
+        "      - name: Quoted block\n"
+        '        "run": |\n'
+        "          python3 -c 'print(\"quoted block\")'\n"
+        "      - name: Python comment\n"
+        "        run: print('python comment')\n"
+        "        shell: python # trailing shell comment\n"
     )
     snippets = workflow_snippets(".github/workflows/selftest.yml", workflow)
+    if len(snippets) != SELFTEST_SNIPPET_FORMS["workflow"]:
+        failures.append(
+            f"workflow fixture produced {len(snippets)} snippets, expected "
+            f"{SELFTEST_SNIPPET_FORMS['workflow']}"
+        )
     kinds = [
         (snippet.start_line, snippet.kind, snippet.context) for snippet in snippets
     ]
@@ -1008,6 +1091,9 @@ def _selftest_workflow() -> list[str]:
         (13, "argument", 'job "sample", step "First step"'),
         (16, "argument", 'job "sample", step "Second step"'),
         (17, "argument", 'job "sample", step "<unnamed step>"'),
+        (19, "argument", 'job "sample", step "Quoted inline"'),
+        (22, "argument", 'job "sample", step "Quoted block"'),
+        (24, "python", 'job "sample", step "Python comment"'),
     ]
     if kinds != expected:
         failures.append(f"workflow fixture produced {kinds!r}, expected {expected!r}")
@@ -1016,6 +1102,7 @@ def _selftest_workflow() -> list[str]:
         for snippet in snippets
         if syntax_error(snippet) is not None
     )
+    failures.extend(_selftest_shell_scalars())
     folded = (
         "jobs:\n"
         "  sample:\n"
@@ -1079,7 +1166,7 @@ def _selftest_action() -> list[str]:
         "name: Selftest\n"
         "runs:\n"
         "  using: composite\n"
-        "  steps:\n"
+        "  steps: # trailing steps comment\n"
         "    - name: Heredoc\n"
         "      shell: bash\n"
         "      run: |\n"
@@ -1096,8 +1183,18 @@ def _selftest_action() -> list[str]:
         "    - run: |\n"
         "        print('python shell after run')\n"
         "      shell: python\n"
+        "    - name: Quoted run\n"
+        "      'run': python3 -c 'print(\"action quoted\")'\n"
+        "    - name: Shell comment\n"
+        "      run: print('shell comment')\n"
+        "      shell: python # trailing shell comment\n"
     )
     snippets = action_snippets(".github/actions/selftest/action.yml", action)
+    if len(snippets) != SELFTEST_SNIPPET_FORMS["action"]:
+        failures.append(
+            f"action fixture produced {len(snippets)} snippets, expected "
+            f"{SELFTEST_SNIPPET_FORMS['action']}"
+        )
     kinds = [
         (snippet.start_line, snippet.kind, snippet.context) for snippet in snippets
     ]
@@ -1107,6 +1204,8 @@ def _selftest_action() -> list[str]:
         (15, "python", 'job "composite action", step "Python shell"'),
         (17, "argument", 'job "composite action", step "<unnamed step>"'),
         (19, "python", 'job "composite action", step "<unnamed step>"'),
+        (22, "argument", 'job "composite action", step "Quoted run"'),
+        (24, "python", 'job "composite action", step "Shell comment"'),
     ]
     if kinds != expected:
         failures.append(f"action fixture produced {kinds!r}, expected {expected!r}")
@@ -1167,11 +1266,12 @@ def selftest() -> int:
     failures = _selftest_failures()
     if failures:
         for failure in failures:
-            print(f"selftest: {failure}", file=sys.stderr)
+            print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         "embedded-python selftest: ok (shell, workflow, and composite-action "
         "heredocs, python3 -c, inline - run, shell: python, folded blocks, "
+        "commented jobs/steps, quoted run keys, commented shell values, "
         "ignored text, 3.11 grammar, and exemption policy)"
     )
     return 0
@@ -1191,12 +1291,12 @@ def main(argv: list[str] | None = None) -> int:
     failures = _selftest_failures()
     if failures:
         for failure in failures:
-            print(f"embedded-python: selftest failed: {failure}", file=sys.stderr)
+            print(f"embedded-python: selftest failed: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     try:
         return check_tracked_files()
     except SnippetError as error:
-        print(f"embedded-python: {error}", file=sys.stderr)
+        print(f"embedded-python: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
 
 

@@ -397,11 +397,11 @@ def _unvalidated_artifact_problems(
 
 def _print_table(records: list[Record]) -> None:
     """Print the Markdown result table."""
-    print(
+    print(  # noqa: T201 - CLI output
         "| impl | mode | P/C | payload B | verify | median | min | max | "
         "GiB/s | ns | failed | verdict vs mpmc |"
     )
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")  # noqa: T201 - CLI output
     for record in records:
         reference = find_reference(records, record)
         metric = record["metric"]
@@ -420,7 +420,7 @@ def _print_table(records: list[Record]) -> None:
             if record["mode"] == "latency" and record["batch"]
             else ""
         )
-        print(
+        print(  # noqa: T201 - CLI output
             f"| {record['impl']} | {record['mode']}{batch} | "
             f"{record['p']}P/{record['c']}C | {record['payload']} | "
             f"{record['verify']} | {metric_text} | {min_text} | {max_text} | "
@@ -430,20 +430,20 @@ def _print_table(records: list[Record]) -> None:
 
 def _print_notes() -> None:
     """Print the interpretation notes that apply to every pilot table."""
-    print("\n## Notes\n")
-    print(
+    print("\n## Notes\n")  # noqa: T201 - CLI output
+    print(  # noqa: T201 - CLI output
         "- Redis/NATS are brokers with different delivery and persistence "
         "semantics; their 4P4C rows are separate, not the 1P1C headline."
     )
-    print(
+    print(  # noqa: T201 - CLI output
         "- iceoryx2 is fan-out/SPSC at 1P1C and has no competing-consumer "
         "4P4C mode, so no iceoryx2 4P4C row exists."
     )
-    print(
+    print(  # noqa: T201 - CLI output
         "- Descriptor-only rows are never credited with delivered bytes "
         "(GiB/s is 0 by construction).  They are an ablation, not a win."
     )
-    print(
+    print(  # noqa: T201 - CLI output
         "- macOS `clock_gettime(CLOCK_MONOTONIC)` on this machine reports "
         "1 us steps; serial latency is measured over a whole run, and "
         "per-batch tails are quantized."
@@ -453,11 +453,11 @@ def _print_notes() -> None:
 def main() -> int:
     """Print the summary table and write `summary.csv` into the results directory."""
     if len(sys.argv) != REQUIRED_ARGUMENTS:
-        print("usage: bench_summary.py RESULTS_DIR", file=sys.stderr)
+        print("usage: bench_summary.py RESULTS_DIR", file=sys.stderr)  # noqa: T201 - CLI output
         return 2
     results_dir = Path(sys.argv[1])
     if not results_dir.is_dir():
-        print(f"bench_summary: not a directory: {results_dir}", file=sys.stderr)
+        print(f"bench_summary: not a directory: {results_dir}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
 
     records, problems = load(str(results_dir))
@@ -470,9 +470,9 @@ def main() -> int:
 
     records.sort(key=lambda r: (r["mode"], r["impl"], r["payload"], r["p"], r["c"]))
 
-    print("# Benchmark summary\n")
-    print(f"Results: `{results_dir.name}`\n")
-    print(
+    print("# Benchmark summary\n")  # noqa: T201 - CLI output
+    print(f"Results: `{results_dir.name}`\n")  # noqa: T201 - CLI output
+    print(  # noqa: T201 - CLI output
         "Verdicts use the design's mutually exclusive order (win, then "
         "non-inferior, otherwise neither) on point estimates only.  They are "
         "**provisional**: the final gate requires the preregistered 30-pair "
@@ -482,17 +482,17 @@ def main() -> int:
     _print_notes()
 
     if problems:
-        print("\n## Evidence problems\n")
+        print("\n## Evidence problems\n")  # noqa: T201 - CLI output
         for problem in problems:
-            print(f"- {problem}")
+            print(f"- {problem}")  # noqa: T201 - CLI output
 
     csv_path = results_dir / "summary.csv"
     _write_csv(csv_path, records)
-    print(f"\nCSV: `{csv_path}`")
+    print(f"\nCSV: `{csv_path}`")  # noqa: T201 - CLI output
 
     if problems:
         for problem in problems:
-            print(f"bench_summary: {problem}", file=sys.stderr)
+            print(f"bench_summary: {problem}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     return 0
 

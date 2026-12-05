@@ -32,7 +32,7 @@ def _latency(value: object) -> str:
 def main(argv: list[str]) -> int:
     """Append the row described by the shell argument vector."""
     if len(argv) != ARGUMENT_COUNT:
-        print(
+        print(  # noqa: T201 - CLI output
             f"bench_large_summary: expected {ARGUMENT_COUNT} arguments, "
             f"got {len(argv)}",
             file=sys.stderr,

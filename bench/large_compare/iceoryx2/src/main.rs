@@ -546,8 +546,10 @@ impl Histogram {
         self.maximum
     }
 
-    // `samples` is capped at 4,000,000 and `fraction` is in [0, 1], so both
-    // conversions are exact for every reachable value.
+    // `samples` is capped at 4,000,000, so the length-to-f64 conversion is
+    // exact.  `fraction` is in [0, 1]; multiplying it by the last index can
+    // produce a fractional value, and the cast intentionally floors the rank
+    // rather than claiming an exact conversion.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,

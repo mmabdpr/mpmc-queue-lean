@@ -59,30 +59,30 @@ def main() -> int:
     for name in BINDINGS:
         path = ROOT / "docs" / "bindings" / f"{name}.md"
         if not path.is_file():
-            print(f"docs: missing {path.relative_to(ROOT)}", file=sys.stderr)
+            print(f"docs: missing {path.relative_to(ROOT)}", file=sys.stderr)  # noqa: T201 - CLI output
             failed = True
             continue
         actual = headings(path)
         if tuple(actual) != HEADINGS:
-            print(
+            print(  # noqa: T201 - CLI output
                 f"docs: {path.relative_to(ROOT)} headings differ from the contract",
                 file=sys.stderr,
             )
-            print(f"  expected: {list(HEADINGS)}", file=sys.stderr)
-            print(f"  actual:   {actual}", file=sys.stderr)
+            print(f"  expected: {list(HEADINGS)}", file=sys.stderr)  # noqa: T201 - CLI output
+            print(f"  actual:   {actual}", file=sys.stderr)  # noqa: T201 - CLI output
             failed = True
 
     for path in (ROOT / "docs").rglob("*.md"):
         for target, resolved in local_links(path):
             if not resolved.exists():
-                print(
+                print(  # noqa: T201 - CLI output
                     f"docs: {path.relative_to(ROOT)} links to missing {target}",
                     file=sys.stderr,
                 )
                 failed = True
     if failed:
         return 1
-    print("docs: binding headings and local links are consistent")
+    print("docs: binding headings and local links are consistent")  # noqa: T201 - CLI output
     return 0
 
 

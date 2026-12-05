@@ -2394,21 +2394,21 @@ def include_cleaner_audit(
                     failures.append((failed_source, output))
     new, stale = _include_cleaner_difference(observed, expected)
     for diagnostic in new:
-        print(
+        print(  # noqa: T201 - CLI output
             f"clang-tidy include-cleaner audit: new diagnostic: {diagnostic}",
             file=sys.stderr,
         )
     for diagnostic in stale:
-        print(
+        print(  # noqa: T201 - CLI output
             f"clang-tidy include-cleaner audit: stale allowlist entry: {diagnostic}",
             file=sys.stderr,
         )
     for failed_source, output in failures:
-        print(
+        print(  # noqa: T201 - CLI output
             f"clang-tidy include-cleaner audit: {failed_source}",
             file=sys.stderr,
         )
-        print(output, file=sys.stderr)
+        print(output, file=sys.stderr)  # noqa: T201 - CLI output
     if failures or new or stale:
         msg = (
             "clang-tidy: include-cleaner audit failed after annotations were "
@@ -2417,13 +2417,13 @@ def include_cleaner_audit(
         )
         raise SystemExit(msg)
     if expected:
-        print(
+        print(  # noqa: T201 - CLI output
             "clang-tidy: include-cleaner audit: "
             f"{len(units)} units reproduced {len(expected)} reviewed "
             f"{baseline.platform} clang-tidy {baseline.tool_version} diagnostics"
         )
     else:
-        print(
+        print(  # noqa: T201 - CLI output
             "clang-tidy: include-cleaner audit: "
             f"{len(units)} units passed with annotations stripped"
         )
@@ -2816,7 +2816,7 @@ def run_family_selftest(tidy: str) -> None:
                     f"active {probe.check} check:\n{output}"
                 )
                 raise SystemExit(msg)
-            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")  # noqa: T201 - CLI output
 
 
 def _require_family_glob(family: str, config_text: str) -> None:
@@ -2882,7 +2882,7 @@ def run_glob_family_selftest(
                     f"{probe.check} check:\n{output}"
                 )
                 raise SystemExit(msg)
-            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")  # noqa: T201 - CLI output
 
 
 def _enabled_check_names(tidy: str, directory: Path) -> set[str]:
@@ -2975,9 +2975,9 @@ def run_readability_selftest(tidy: str) -> None:
                     f"active {probe.check} check:\n{output}"
                 )
                 raise SystemExit(msg)
-            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")  # noqa: T201 - CLI output
         for check in READABILITY_UNCONFIGURED:
-            print(
+            print(  # noqa: T201 - CLI output
                 f"clang-tidy: self-test: {check} is enabled without a configured policy"
             )
 
@@ -3072,7 +3072,7 @@ def run_cppcoreguidelines_selftest(tidy: str) -> None:
                     f"the active {probe.check} check:\n{output}"
                 )
                 raise SystemExit(msg)
-            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")  # noqa: T201 - CLI output
 
 
 def main() -> int:
@@ -3108,28 +3108,28 @@ def main() -> int:
 
     for config in (ROOT_CONFIG, CHILD_CONFIG):
         verify_config(args.tidy, config)
-        print(f"clang-tidy: configuration {relative(config)} is valid")
+        print(f"clang-tidy: configuration {relative(config)} is valid")  # noqa: T201 - CLI output
 
     run_selftest(args.tidy)
-    print(f"clang-tidy: self-test: {ANALYZER_CHECK} is active and suppressed")
+    print(f"clang-tidy: self-test: {ANALYZER_CHECK} is active and suppressed")  # noqa: T201 - CLI output
     run_dependency_selftest(args.compiler)
-    print("clang-tidy: self-test: preprocessor scan ignores inactive branches")
+    print("clang-tidy: self-test: preprocessor scan ignores inactive branches")  # noqa: T201 - CLI output
     run_check_specific_selftest(args.tidy)
-    print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")
+    print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")  # noqa: T201 - CLI output
     run_family_selftest(args.tidy)
     run_glob_family_selftest(args.tidy, "llvm", LLVM_PROBES)
     run_glob_family_selftest(args.tidy, "hicpp", HICPP_PROBES)
     run_readability_selftest(args.tidy)
     run_cppcoreguidelines_selftest(args.tidy)
     run_include_cleaner_selftest(args.tidy)
-    print("clang-tidy: self-test: include-cleaner annotations are strippable")
+    print("clang-tidy: self-test: include-cleaner annotations are strippable")  # noqa: T201 - CLI output
     run_include_cleaner_allowlist_selftest()
-    print("clang-tidy: self-test: include-cleaner baselines are exact and reject drift")
+    print("clang-tidy: self-test: include-cleaner baselines are exact and reject drift")  # noqa: T201 - CLI output
 
     execution_root = Path(run_bazel(["info", "execution_root"]).strip())
     units = compile_actions(execution_root)
     if not units:
-        print("clang-tidy: no first-party C/C++ compile actions found", file=sys.stderr)
+        print("clang-tidy: no first-party C/C++ compile actions found", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     coverage = coverage_audit(units, args.compiler, execution_root)
 
@@ -3146,7 +3146,7 @@ def main() -> int:
             baseline,
         )
     else:
-        print(
+        print(  # noqa: T201 - CLI output
             "clang-tidy: include-cleaner audit: skipped on this unsupported "
             "host (Linux and macOS are the audited hosts)"
         )
@@ -3164,18 +3164,18 @@ def main() -> int:
                 failures.append((unit, output))
 
     for unit, output in failures:
-        print(f"clang-tidy: {unit.source}", file=sys.stderr)
-        print(output, file=sys.stderr)
+        print(f"clang-tidy: {unit.source}", file=sys.stderr)  # noqa: T201 - CLI output
+        print(output, file=sys.stderr)  # noqa: T201 - CLI output
     if failures:
-        print(
+        print(  # noqa: T201 - CLI output
             f"clang-tidy: {len(failures)} of {len(units)} translation units "
             "reported findings",
             file=sys.stderr,
         )
         return 1
 
-    print(f"clang-tidy: {coverage}")
-    print(f"clang-tidy: {len(units)} translation units passed")
+    print(f"clang-tidy: {coverage}")  # noqa: T201 - CLI output
+    print(f"clang-tidy: {len(units)} translation units passed")  # noqa: T201 - CLI output
     return 0
 
 

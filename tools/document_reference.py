@@ -178,22 +178,22 @@ def main() -> None:
     """Print the golden vectors consumed by the C, C++, Rust, and C# examples."""
     for name, stream, record, begin, end, _whole in _slices():
         data = document(stream, record)[begin:end]
-        print(
+        print(  # noqa: T201 - CLI output
             f"{name}: stream=0x{stream:016x} record={record} "
             f"bytes={len(data)} wire=0x{hash_wire(data):016x} "
             f"byte=0x{hash_byte(data):016x}"
         )
     name, stream, record, begin, end, _whole = cross_4g_slice()
     data = document_slice(stream, record * DOC_BYTES + begin, end - begin)
-    print(
+    print(  # noqa: T201 - CLI output
         f"{name}: stream=0x{stream:016x} global={record * DOC_BYTES + begin} "
         f"bytes={len(data)} wire=0x{hash_wire(data):016x} "
         f"byte=0x{hash_byte(data):016x}"
     )
     wire, byte = golden()
-    print(f"aggregate: wire=0x{wire:016x} byte=0x{byte:016x}")
-    print(f"chunked-wire: 0x{chunked_hash_golden():016x}")
-    print("record0 prefix:", document(0x0123456789ABCDEF, 0)[:32].hex())
+    print(f"aggregate: wire=0x{wire:016x} byte=0x{byte:016x}")  # noqa: T201 - CLI output
+    print(f"chunked-wire: 0x{chunked_hash_golden():016x}")  # noqa: T201 - CLI output
+    print("record0 prefix:", document(0x0123456789ABCDEF, 0)[:32].hex())  # noqa: T201 - CLI output
 
 
 if __name__ == "__main__":

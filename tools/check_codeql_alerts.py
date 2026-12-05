@@ -51,7 +51,7 @@ CODEQL_CLI_VERSION = "2.27.4"
 GH_TIMEOUT_SECONDS = 120
 BAZEL_TIMEOUT_SECONDS = 300
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
-EXPECTED_CATEGORIES = ("c-cpp", "csharp", "python", "actions", "rust")
+EXPECTED_CATEGORIES = ("c-cpp", "csharp", "python", "actions")
 EXPECTED_ANALYSIS_KEY = ".github/workflows/codeql.yml:analyze"
 EXPECTED_WORKFLOW = ".github/workflows/codeql.yml"
 # The analyze step passes ``category: /language:<lang>``.  The action keeps
@@ -179,7 +179,7 @@ class RunEvidence:
 
     id: int
     attempt: int
-    ref: str
+    head_branch: str
     sha: str
     event: str
     status: str
@@ -481,7 +481,7 @@ def parse_run_evidence(text: str) -> RunEvidence:
     return RunEvidence(
         id=_integer(raw, "id", "workflow run attempt"),
         attempt=_integer(raw, "run_attempt", "workflow run attempt"),
-        ref=_string(raw, "ref", "workflow run attempt"),
+        head_branch=_string(raw, "head_branch", "workflow run attempt"),
         sha=_string(raw, "head_sha", "workflow run attempt"),
         event=_string(raw, "event", "workflow run attempt"),
         status=_string(raw, "status", "workflow run attempt"),
@@ -718,6 +718,13 @@ def expected_category(language: str) -> str:
     return f"{EXPECTED_CATEGORY_PREFIX}{language}"
 
 
+def _branch_name(ref: str) -> str:
+    """Return the branch named by a full branch ref, or ``""`` for another ref."""
+    if not ref.startswith("refs/heads/"):
+        return ""
+    return ref.removeprefix("refs/heads/")
+
+
 def sarif_status_failures(status: SarifStatus, sarif_id: str) -> list[str]:
     """Return the processing failures for one SARIF upload."""
     failures: list[str] = []
@@ -893,12 +900,12 @@ def record_provenance(
         status = parse_sarif_status(fetchers.sarif(request.repo, request.sarif_id))
         analyses = parse_analyses(fetchers.analyses(request.repo, request.sarif_id))
     except AlertQueryError as error:
-        print(f"codeql-provenance: {error}", file=sys.stderr)
+        print(f"codeql-provenance: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     failures = sarif_status_failures(status, request.sarif_id)
     failures.extend(analysis_evidence_failures(analyses, request.expectation()))
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     provenance = Provenance(
         schema=PROVENANCE_SCHEMA,
@@ -917,7 +924,7 @@ def record_provenance(
         json.dumps(provenance.as_json(), indent=2) + "\n",
         encoding="utf-8",
     )
-    print(
+    print(  # noqa: T201 - CLI output
         f"codeql-provenance: recorded {request.language} SARIF "
         f"{request.sarif_id} for run {request.identity.run_id} attempt "
         f"{request.identity.run_attempt}"
@@ -933,7 +940,7 @@ def run_gate(
     try:
         provenances = load_provenances(spec.provenance_dir)
     except AlertQueryError as error:
-        print(f"codeql-alerts: {error}", file=sys.stderr)
+        print(f"codeql-alerts: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     failures = provenance_failures(
         provenances,
@@ -941,7 +948,7 @@ def run_gate(
         expected_languages=spec.expected_categories,
     )
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     by_language = {provenance.language: provenance for provenance in provenances}
     for language in spec.expected_categories:
@@ -967,26 +974,26 @@ def run_gate(
         )
         failures.extend(f"{language}: {failure}" for failure in evidence)
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     try:
         alerts = parse_alerts(fetchers.alerts(spec.repo, spec.identity.ref))
     except AlertQueryError as error:
-        print(f"codeql-alerts: {error}", file=sys.stderr)
+        print(f"codeql-alerts: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     matches = open_alerts(alerts, tool=spec.tool)
     exact = [alert for alert in matches if alert.commit_sha == spec.identity.sha]
     for alert in matches:
-        print(alert.report(), file=sys.stderr)
+        print(alert.report(), file=sys.stderr)  # noqa: T201 - CLI output
     if matches:
-        print(
+        print(  # noqa: T201 - CLI output
             f"codeql-alerts: {len(matches)} open {spec.tool} alert(s) at "
             f"{spec.identity.ref} ({len(exact)} with a latest instance at "
             f"{spec.identity.sha})",
             file=sys.stderr,
         )
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         f"codeql-alerts: no open {spec.tool} alerts at {spec.identity.ref} "
         f"for commit {spec.identity.sha}"
     )
@@ -1002,9 +1009,16 @@ def run_evidence_failures(evidence: RunEvidence, identity: RunIdentity) -> list[
         failures.append(
             f"workflow attempt is {evidence.attempt}, expected {identity.run_attempt}"
         )
-    if evidence.ref != identity.ref:
+    expected_branch = _branch_name(identity.ref)
+    if not expected_branch:
         failures.append(
-            f"workflow run ref is {evidence.ref!r}, expected {identity.ref!r}"
+            f"workflow run ref {identity.ref!r} is not a branch ref; the release "
+            "gate requires refs/heads/<branch>"
+        )
+    elif evidence.head_branch != expected_branch:
+        failures.append(
+            f"workflow run branch is {evidence.head_branch!r}, expected "
+            f"{expected_branch!r} for ref {identity.ref!r}"
         )
     if evidence.sha != identity.sha:
         failures.append(
@@ -1153,7 +1167,7 @@ def run_release(
             fetchers.run(spec.repo, spec.identity.run_id, spec.identity.run_attempt)
         )
     except AlertQueryError as error:
-        print(f"codeql-alerts: {error}", file=sys.stderr)
+        print(f"codeql-alerts: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     failures = run_evidence_failures(evidence, spec.identity)
     try:
@@ -1183,24 +1197,24 @@ def run_release(
         )
     )
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     try:
         alerts = parse_alerts(fetchers.alerts(spec.repo, spec.identity.ref))
     except AlertQueryError as error:
-        print(f"codeql-alerts: {error}", file=sys.stderr)
+        print(f"codeql-alerts: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     matches = open_alerts(alerts, tool=spec.tool)
     for alert in matches:
-        print(alert.report(), file=sys.stderr)
+        print(alert.report(), file=sys.stderr)  # noqa: T201 - CLI output
     if matches:
-        print(
+        print(  # noqa: T201 - CLI output
             f"codeql-alerts: {len(matches)} open {spec.tool} alert(s) at "
             f"{spec.identity.ref}",
             file=sys.stderr,
         )
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         f"codeql-alerts: release gate verified run {spec.identity.run_id} "
         f"attempt {spec.identity.run_attempt} for {spec.identity.ref} commit "
         f"{spec.identity.sha}, one clean analysis per language, and no open "
@@ -1500,7 +1514,7 @@ def run_inventory(
     the execution log.
     """
     if execution_log is not None and execution_root is None:
-        print(
+        print(  # noqa: T201 - CLI output
             "codeql-inventory: --execution-log requires --execution-root",
             file=sys.stderr,
         )
@@ -1516,7 +1530,7 @@ def run_inventory(
             covered = covered_source_paths(bazel)
             execution_failures = []
     except AlertQueryError as error:
-        print(f"codeql-inventory: {error}", file=sys.stderr)
+        print(f"codeql-inventory: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     failures = (
         execution_failures
@@ -1529,11 +1543,11 @@ def run_inventory(
         )
     )
     if failures:
-        print("\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     compiled = len(set(tracked) & covered)
     mode = "executed compile actions" if execution_log else "declared compile actions"
-    print(
+    print(  # noqa: T201 - CLI output
         f"codeql-inventory: {compiled} tracked C/C++ file(s) in {mode} "
         f"({len(INVENTORY_EXCLUSIONS)} reasoned exclusions, "
         f"{len(INVENTORY_ARCH_EXCLUSIONS)} architecture-gated)"
@@ -1645,7 +1659,6 @@ _SELFTEST_ACTION_SARIF_CATEGORIES = {
     "csharp": "/language:csharp",
     "python": "/language:python",
     "actions": "/language:actions",
-    "rust": "/language:rust",
 }
 
 
@@ -1785,38 +1798,38 @@ _SELFTEST_COMPLETE_SARIF = json.dumps(
 )
 _SELFTEST_MALFORMED_ANALYSES = {
     "analysis without a category": _missing_field(
-        _analysis_fixture("rust"), "category"
+        _analysis_fixture("csharp"), "category"
     ),
-    "analysis without a ref": _missing_field(_analysis_fixture("rust"), "ref"),
+    "analysis without a ref": _missing_field(_analysis_fixture("csharp"), "ref"),
     "analysis without a result count": _missing_field(
-        _analysis_fixture("rust"), "results_count"
+        _analysis_fixture("csharp"), "results_count"
     ),
     "analysis without a creation time": _missing_field(
-        _analysis_fixture("rust"), "created_at"
+        _analysis_fixture("csharp"), "created_at"
     ),
     "analysis with a non-string error": json.dumps(
-        [{**_analysis_fixture("rust"), "error": 7}]
+        [{**_analysis_fixture("csharp"), "error": 7}]
     ),
     "analysis without an error field": _missing_field(
-        _analysis_fixture("rust"), "error"
+        _analysis_fixture("csharp"), "error"
     ),
     "analysis with a null error": json.dumps(
-        [{**_analysis_fixture("rust"), "error": None}]
+        [{**_analysis_fixture("csharp"), "error": None}]
     ),
 }
 _SELFTEST_MALFORMED_PROVENANCE = {
     "empty provenance": "",
     "non-object provenance": "[]",
-    "zero schema": json.dumps({**_provenance_fixture("rust"), "schema": 0}),
-    "zero run id": json.dumps({**_provenance_fixture("rust"), "run_id": 0}),
+    "zero schema": json.dumps({**_provenance_fixture("csharp"), "schema": 0}),
+    "zero run id": json.dumps({**_provenance_fixture("csharp"), "run_id": 0}),
     "string run attempt": json.dumps(
-        {**_provenance_fixture("rust"), "run_attempt": "3"}
+        {**_provenance_fixture("csharp"), "run_attempt": "3"}
     ),
     "missing workflow": json.dumps(
-        {k: v for k, v in _provenance_fixture("rust").items() if k != "workflow"}
+        {k: v for k, v in _provenance_fixture("csharp").items() if k != "workflow"}
     ),
 }
-_SELFTEST_CLEAN_ANALYSIS = json.dumps([_analysis_fixture("rust")])
+_SELFTEST_CLEAN_ANALYSIS = json.dumps([_analysis_fixture("csharp")])
 _SELFTEST_OTHER_ANALYSIS_SHA = "b" * 40
 
 
@@ -1882,8 +1895,8 @@ def _expect_analysis_failure(
     gaps = analysis_evidence_failures(
         parsed,
         AnalysisExpectation(
-            language="rust",
-            sarif_id=sarif_id if sarif_id is not None else _sarif_id("rust"),
+            language="csharp",
+            sarif_id=sarif_id if sarif_id is not None else _sarif_id("csharp"),
             ref=_SELFTEST_REF,
             sha=_SELFTEST_SHA,
             tool=DEFAULT_TOOL,
@@ -1921,7 +1934,7 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         ):
             failures.append(f"clean {language} analysis evidence was rejected")
     complete = parse_sarif_status(_SELFTEST_COMPLETE_SARIF)
-    if sarif_status_failures(complete, _sarif_id("rust")):
+    if sarif_status_failures(complete, _sarif_id("csharp")):
         failures.append("a complete SARIF upload was rejected")
 
     def recording_analyses(_repo: str, sarif_id_value: str) -> str:
@@ -1942,8 +1955,8 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
             status = record_provenance(
                 ProvenanceRequest(
                     path=record_path,
-                    language="rust",
-                    sarif_id=_sarif_id("rust"),
+                    language="csharp",
+                    sarif_id=_sarif_id("csharp"),
                     repo="owner/repo",
                     identity=_SELFTEST_IDENTITY,
                     tool=DEFAULT_TOOL,
@@ -1960,8 +1973,8 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
                 record_path.read_text(encoding="utf-8"), "recorded provenance"
             )
             if (
-                recorded.language != "rust"
-                or recorded.sarif_id != _sarif_id("rust")
+                recorded.language != "csharp"
+                or recorded.sarif_id != _sarif_id("csharp")
                 or recorded.run_attempt != _SELFTEST_RUN_ATTEMPT
             ):
                 failures.append(f"recorded provenance has wrong fields: {recorded}")
@@ -1979,8 +1992,8 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
             status = record_provenance(
                 ProvenanceRequest(
                     path=rejected_path,
-                    language="rust",
-                    sarif_id=_sarif_id("rust"),
+                    language="csharp",
+                    sarif_id=_sarif_id("csharp"),
                     repo="owner/repo",
                     identity=_SELFTEST_IDENTITY,
                     tool=DEFAULT_TOOL,
@@ -1996,13 +2009,13 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
     _expect_provenance_failure(
         failures,
         "missing language",
-        [document for document in clean if document.language != "rust"],
+        [document for document in clean if document.language != "csharp"],
         "no provenance document",
     )
     _expect_provenance_failure(
         failures,
         "duplicate language",
-        [*clean, _provenance("rust")],
+        [*clean, _provenance("csharp")],
         "duplicate provenance",
     )
     _expect_provenance_failure(
@@ -2013,37 +2026,37 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
     )
     replacements = {
         "wrong run id": (
-            _provenance("rust", ProvenanceFixture(run_id=_SELFTEST_RUN_ID + 1)),
+            _provenance("csharp", ProvenanceFixture(run_id=_SELFTEST_RUN_ID + 1)),
             "from run",
         ),
         "wrong attempt": (
             _provenance(
-                "rust", ProvenanceFixture(run_attempt=_SELFTEST_RUN_ATTEMPT + 1)
+                "csharp", ProvenanceFixture(run_attempt=_SELFTEST_RUN_ATTEMPT + 1)
             ),
             "from attempt",
         ),
         "wrong ref": (
-            _provenance("rust", ProvenanceFixture(ref="refs/heads/other")),
+            _provenance("csharp", ProvenanceFixture(ref="refs/heads/other")),
             "is for ref",
         ),
         "wrong commit": (
-            _provenance("rust", ProvenanceFixture(sha=_SELFTEST_OTHER_SHA)),
+            _provenance("csharp", ProvenanceFixture(sha=_SELFTEST_OTHER_SHA)),
             "is for commit",
         ),
         "wrong key": (
             _provenance(
-                "rust",
+                "csharp",
                 ProvenanceFixture(analysis_key=".github/workflows/other.yml:analyze"),
             ),
             "names analysis key",
         ),
         "wrong category": (
-            _provenance("rust", ProvenanceFixture(category="/language:csharp")),
+            _provenance("csharp", ProvenanceFixture(category="/language:python")),
             "names category",
         ),
         "wrong workflow": (
             _provenance(
-                "rust",
+                "csharp",
                 ProvenanceFixture(workflow=".github/workflows/other.yml"),
             ),
             "names workflow",
@@ -2054,7 +2067,7 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
             failures,
             label,
             [
-                replacement if document.language == "rust" else document
+                replacement if document.language == "csharp" else document
                 for document in clean
             ],
             needle,
@@ -2062,50 +2075,50 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
 
     analysis_cases = {
         "wrong analysis category": (
-            _analysis_fixture("rust", AnalysisFixture(category="/language:csharp")),
+            _analysis_fixture("csharp", AnalysisFixture(category="/language:python")),
             "analysis category",
         ),
         "wrong analysis key": (
             _analysis_fixture(
-                "rust",
+                "csharp",
                 AnalysisFixture(analysis_key=".github/workflows/other.yml:analyze"),
             ),
             "analysis key",
         ),
         "wrong analysis ref": (
-            _analysis_fixture("rust", AnalysisFixture(ref="refs/heads/other")),
+            _analysis_fixture("csharp", AnalysisFixture(ref="refs/heads/other")),
             "analysis ref",
         ),
         "wrong analysis commit": (
-            _analysis_fixture("rust", AnalysisFixture(sha=_SELFTEST_OTHER_SHA)),
+            _analysis_fixture("csharp", AnalysisFixture(sha=_SELFTEST_OTHER_SHA)),
             "analysis commit",
         ),
         "wrong analysis tool": (
-            _analysis_fixture("rust", AnalysisFixture(tool="OtherTool")),
+            _analysis_fixture("csharp", AnalysisFixture(tool="OtherTool")),
             "analysis tool",
         ),
         "CLI version drift": (
-            _analysis_fixture("rust", AnalysisFixture(tool_version="2.27.3")),
+            _analysis_fixture("csharp", AnalysisFixture(tool_version="2.27.3")),
             "used CLI 2.27.3",
         ),
         "nonzero result count": (
-            _analysis_fixture("rust", AnalysisFixture(results=2)),
+            _analysis_fixture("csharp", AnalysisFixture(results=2)),
             "reports 2 result",
         ),
         "empty rule inventory": (
-            _analysis_fixture("rust", AnalysisFixture(rules=0)),
+            _analysis_fixture("csharp", AnalysisFixture(rules=0)),
             "reports no rules",
         ),
         "analysis error": (
-            _analysis_fixture("rust", AnalysisFixture(error="analysis failed")),
+            _analysis_fixture("csharp", AnalysisFixture(error="analysis failed")),
             "analysis failed",
         ),
         "whitespace analysis error": (
-            _analysis_fixture("rust", AnalysisFixture(error=" ")),
+            _analysis_fixture("csharp", AnalysisFixture(error=" ")),
             "analysis failed",
         ),
         "wrong SARIF identity": (
-            _analysis_fixture("rust", AnalysisFixture(sarif="other-sarif")),
+            _analysis_fixture("csharp", AnalysisFixture(sarif="other-sarif")),
             "no CodeQL analysis record",
         ),
     }
@@ -2117,7 +2130,7 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
     _expect_analysis_failure(
         failures,
         "duplicate analysis",
-        [_analysis_fixture("rust"), _analysis_fixture("rust")],
+        [_analysis_fixture("csharp"), _analysis_fixture("csharp")],
         "expected exactly one",
     )
 
@@ -2140,7 +2153,7 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
             "reports errors",
         ),
     ):
-        gaps = sarif_status_failures(parse_sarif_status(text), _sarif_id("rust"))
+        gaps = sarif_status_failures(parse_sarif_status(text), _sarif_id("csharp"))
         if not any(needle in gap for gap in gaps):
             failures.append(f"{label}: expected {needle!r}, got {gaps}")
 
@@ -2153,7 +2166,7 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
     }
     for label, sarif_status in accepted_statuses.items():
         gaps = sarif_status_failures(
-            parse_sarif_status(json.dumps(sarif_status)), _sarif_id("rust")
+            parse_sarif_status(json.dumps(sarif_status)), _sarif_id("csharp")
         )
         if gaps:
             failures.append(f"{label}: expected a complete upload, got {gaps}")
@@ -2230,9 +2243,9 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         return _SELFTEST_COMPLETE_SARIF
 
     def bad_analyses(_repo: str, sarif_id_value: str) -> str:
-        """Return an empty rule inventory for rust and clean data otherwise."""
+        """Return an empty rule inventory for csharp and clean data otherwise."""
         language = sarif_id_value.removeprefix("sarif-")
-        rules = 0 if language == "rust" else 10
+        rules = 0 if language == "csharp" else 10
         return json.dumps([_analysis_fixture(language, AnalysisFixture(rules=rules))])
 
     def failing_status(_repo: str, _sarif_id_value: str) -> str:
@@ -2259,7 +2272,7 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         return _SELFTEST_DISPLACED_ALERTS
 
     run_case("missing provenance at gate", clean[:-1], 1)
-    run_case("duplicate provenance at gate", [*clean, _provenance("rust")], 1)
+    run_case("duplicate provenance at gate", [*clean, _provenance("csharp")], 1)
     run_case(
         "pending SARIF at gate",
         clean,
@@ -2439,7 +2452,7 @@ def _release_selftest(failures: list[str]) -> None:
     run_evidence = {
         "id": _SELFTEST_RUN_ID,
         "run_attempt": _SELFTEST_RUN_ATTEMPT,
-        "ref": _SELFTEST_REF,
+        "head_branch": "main",
         "head_sha": _SELFTEST_SHA,
         "event": "push",
         "status": "completed",
@@ -2511,13 +2524,13 @@ def _release_selftest(failures: list[str]) -> None:
     # not attributable to it; it is ignored rather than selected.
     for label, extra in {
         "a superseded failed analysis": _analysis_fixture(
-            "rust",
+            "csharp",
             AnalysisFixture(
                 id=7, created_at="2025-12-31T00:00:00Z", error="superseded failure"
             ),
         ),
         "a newer analysis at another commit": _analysis_fixture(
-            "rust",
+            "csharp",
             AnalysisFixture(
                 id=9,
                 sha=_SELFTEST_OTHER_SHA,
@@ -2535,17 +2548,17 @@ def _release_selftest(failures: list[str]) -> None:
         "expected exactly one",
         analyses=[
             *clean_analyses,
-            _analysis_fixture("rust", AnalysisFixture(id=2)),
+            _analysis_fixture("csharp", AnalysisFixture(id=2)),
         ],
     )
     expect_rejected(
         "an analysis predating the run attempt",
-        "no CodeQL analysis for 'rust'",
+        "no CodeQL analysis for 'csharp'",
         analyses=[
             _analysis_fixture(
-                "rust", AnalysisFixture(created_at="2025-12-31T00:00:00Z")
+                "csharp", AnalysisFixture(created_at="2025-12-31T00:00:00Z")
             )
-            if fixture["category"] == "/language:rust"
+            if fixture["category"] == "/language:csharp"
             else fixture
             for fixture in clean_analyses
         ],
@@ -2555,20 +2568,20 @@ def _release_selftest(failures: list[str]) -> None:
         "unexpected CodeQL analysis",
         analyses=[
             *clean_analyses,
-            _analysis_fixture("rust", AnalysisFixture(category="/language:ruby")),
+            _analysis_fixture("csharp", AnalysisFixture(category="/language:ruby")),
         ],
     )
     expect_rejected(
         "a missing analyze job",
-        "has no 'Analyze rust' job",
-        jobs=[job for job in clean_jobs if job["name"] != "Analyze rust"],
+        "has no 'Analyze csharp' job",
+        jobs=[job for job in clean_jobs if job["name"] != "Analyze csharp"],
     )
     expect_rejected(
         "a failed analyze job",
         "job conclusion is 'failure'",
         jobs=[
-            _job_fixture("rust", conclusion="failure")
-            if job["name"] == "Analyze rust"
+            _job_fixture("csharp", conclusion="failure")
+            if job["name"] == "Analyze csharp"
             else job
             for job in clean_jobs
         ],
@@ -2576,7 +2589,7 @@ def _release_selftest(failures: list[str]) -> None:
     expect_rejected(
         "a duplicate analyze job",
         "expected exactly one",
-        jobs=[*clean_jobs, _job_fixture("rust")],
+        jobs=[*clean_jobs, _job_fixture("csharp")],
     )
     expect_rejected(
         "an unexpected analyze job",
@@ -2589,23 +2602,35 @@ def _release_selftest(failures: list[str]) -> None:
         "analysis failed",
         analyses=[
             _analysis_fixture(
-                "rust",
+                "csharp",
                 AnalysisFixture(
                     id=9,
                     created_at="2026-01-02T00:00:00Z",
                     error="failed",
                 ),
             )
-            if fixture["category"] == "/language:rust"
+            if fixture["category"] == "/language:csharp"
             else fixture
             for fixture in clean_analyses
         ],
     )
 
     expect_rejected(
-        "a wrong run ref",
-        "workflow run ref",
-        evidence={**run_evidence, "ref": "refs/heads/dev"},
+        "a wrong run branch",
+        "workflow run branch",
+        evidence={**run_evidence, "head_branch": "dev"},
+    )
+    expect_rejected(
+        "a missing run branch",
+        "workflow run attempt.head_branch",
+        evidence={
+            key: value for key, value in run_evidence.items() if key != "head_branch"
+        },
+    )
+    expect_rejected(
+        "a wrong run commit",
+        "workflow run commit",
+        evidence={**run_evidence, "head_sha": _SELFTEST_OTHER_SHA},
     )
     expect_rejected(
         "a wrong run attempt",
@@ -2619,11 +2644,11 @@ def _release_selftest(failures: list[str]) -> None:
     )
     expect_rejected(
         "a missing language",
-        "no CodeQL analysis for 'rust'",
+        "no CodeQL analysis for 'csharp'",
         analyses=[
             fixture
             for fixture in clean_analyses
-            if fixture["category"] != "/language:rust"
+            if fixture["category"] != "/language:csharp"
         ],
     )
     expect_rejected(
@@ -2681,7 +2706,7 @@ def selftest() -> int:
     try:
         alerts = parse_alerts(_SELFTEST_PAGES)
     except AlertQueryError as error:
-        print(f"selftest: fixture failed to parse: {error}", file=sys.stderr)
+        print(f"selftest: fixture failed to parse: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     matching_sha = "a" * 40
     matches = open_alerts(alerts, tool=DEFAULT_TOOL)
@@ -2718,12 +2743,12 @@ def selftest() -> int:
     _inventory_selftest(failures)
     if failures:
         for failure in failures:
-            print(f"selftest: {failure}", file=sys.stderr)
+            print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         "codeql selftest: ok (pagination, exact SARIF provenance, processing "
         "status, filtered analyses, rules/results counts, independent analysis "
-        "keys, CLI version, run/attempt/ref/commit identity, displaced alert "
+        "keys, CLI version, run/attempt/branch/commit identity, displaced alert "
         "instances, API failures, API-authoritative release jobs, unique "
         "attempt analyses, and run identity, compile-action inventory, "
         "fail-closed JSON)"

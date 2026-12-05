@@ -687,7 +687,7 @@ def read_appended(path: Path, offset: int) -> list[JsonObject]:
             # A killed stream can leave a torn trailing line. Preserve the
             # parsed rows, report the damage, and let plan reconciliation fail
             # the cell instead of aborting the whole matrix.
-            print(
+            print(  # noqa: T201 - CLI output
                 f"warning: {path}: appended line {number}: {error}",
                 file=sys.stderr,
             )
@@ -981,7 +981,7 @@ def run_row(
     attempt = prepare_row_attempt(context, cell)
     command = single_row_command(context, attempt, warmup, extra_args)
     append_command(context.commands, command)
-    print(f"==> {cell.label}", flush=True)
+    print(f"==> {cell.label}", flush=True)  # noqa: T201 - CLI output
     returncode, elapsed = run_logged(command, attempt.log_path)
     appended = read_appended(attempt.attempt_jsonl, 0)
     measured = [row for row in appended if not row.get("warmup")]
@@ -999,7 +999,7 @@ def run_row(
         and all(row.get("status") == "warmup" for row in warmups)
         and all(not row.get("error") for row in warmups)
     )
-    print(f"    exit={returncode} elapsed={elapsed:.2f}s", flush=True)
+    print(f"    exit={returncode} elapsed={elapsed:.2f}s", flush=True)  # noqa: T201 - CLI output
     return passed
 
 
@@ -1539,7 +1539,7 @@ def run_four_stream_attempt(
     try:
         try:
             start_streams(context, attempt, warmup=warmup, extra_args=extra_args)
-            print(f"==> {attempt.label} ({FOUR_STREAMS} streams)", flush=True)
+            print(f"==> {attempt.label} ({FOUR_STREAMS} streams)", flush=True)  # noqa: T201 - CLI output
             failure = await_ready(attempt, context.barrier_timeout_s)
             if not failure:
                 failure, go_ns = release_barrier(context, attempt)
@@ -1577,7 +1577,7 @@ def run_four_stream_attempt(
         rows,
         AggregateState(warmup=warmup, failure=failure, go_ns=go_ns),
     )
-    print(
+    print(  # noqa: T201 - CLI output
         f"    aggregate={aggregate['status']} "
         f"makespan_ms={aggregate['completion_ns'] / 1e6:.2f}",
         flush=True,
@@ -1970,7 +1970,7 @@ def record_skips(
             continue
         skip_reasons[adapter] = reason
         append_jsonl(jsonl, [skip_row(adapter, selection, reason)])
-        print(f"==> {adapter}: skipped ({reason})", flush=True)
+        print(f"==> {adapter}: skipped ({reason})", flush=True)  # noqa: T201 - CLI output
     return skip_reasons
 
 
@@ -2125,7 +2125,7 @@ def run_sidecar_cleanup(context: RunContext) -> bool:
         cleanup = subprocess.run(  # noqa: S603 - fixed argv, no shell
             command, stdout=log, stderr=log, check=False
         )
-    print(
+    print(  # noqa: T201 - CLI output
         f"sidecar cleanup: exit={cleanup.returncode} log={log_path}",
         flush=True,
     )
@@ -2280,9 +2280,9 @@ def runner_selftest() -> int:
     )
     if failures:
         for failure in failures:
-            print(f"runner selftest: {failure}", file=sys.stderr)
+            print(f"runner selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print("runner selftest: ok (row status, error, warmup, and aggregate contract)")
+    print("runner selftest: ok (row status, error, warmup, and aggregate contract)")  # noqa: T201 - CLI output
     return 0
 
 
@@ -2357,13 +2357,13 @@ def main() -> int:
     cleanup_ok = True
     if selection.cleanup_sidecars:
         cleanup_ok = run_sidecar_cleanup(context)
-    print(f"artifacts: {out_dir}")
-    print(f"harness rows: {jsonl}")
-    print(f"plan: {plan_path}")
-    print(f"summary: {out_dir / 'summary.md'}")
+    print(f"artifacts: {out_dir}")  # noqa: T201 - CLI output
+    print(f"harness rows: {jsonl}")  # noqa: T201 - CLI output
+    print(f"plan: {plan_path}")  # noqa: T201 - CLI output
+    print(f"summary: {out_dir / 'summary.md'}")  # noqa: T201 - CLI output
     skipped = sum(1 for reason in skip_reasons.values() if reason)
     if failures or skipped or summary_exit != 0 or not cleanup_ok:
-        print(
+        print(  # noqa: T201 - CLI output
             f"failures={failures} skipped={skipped} "
             f"summary_exit={summary_exit} cleanup_ok={cleanup_ok}",
             file=sys.stderr,
@@ -2376,6 +2376,6 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except KeyboardInterrupt as error:
-        print(f"large_compare runner interrupted: {error}", file=sys.stderr)
+        print(f"large_compare runner interrupted: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         # The interrupt is already reported; do not chain a second traceback.
         raise SystemExit(130) from None

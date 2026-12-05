@@ -215,11 +215,11 @@ def _requested_keys(arguments: argparse.Namespace) -> set[str] | None:
                 if line.strip() and not line.lstrip().startswith("#")
             )
         except OSError as error:
-            print(f"error: cannot read {arguments.keys_file}: {error}", file=sys.stderr)
+            print(f"error: cannot read {arguments.keys_file}: {error}", file=sys.stderr)  # noqa: T201 - CLI output
             return None
     for key in keys:
         if not KEY_RE.fullmatch(key):
-            print(f"error: invalid sidecar key: {key}", file=sys.stderr)
+            print(f"error: invalid sidecar key: {key}", file=sys.stderr)  # noqa: T201 - CLI output
             return None
     return keys
 
@@ -240,7 +240,7 @@ def _discovered_keys(
     if requested_keys:
         missing = sorted(requested_keys - keys)
         if missing:
-            print(
+            print(  # noqa: T201 - CLI output
                 "error: sidecar key not found: " + ", ".join(missing),
                 file=sys.stderr,
             )
@@ -265,12 +265,12 @@ def _inspect_keys(anchor: Path, keys: set[str], shm_open: ShmOpen) -> dict[str, 
         result = inspect_pair(anchor, key, shm_open)
         counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
         if result["outcome"] in ("would-remove", "removed"):
-            print(
+            print(  # noqa: T201 - CLI output
                 f"{result['outcome']}: {result['live'].name} {result['lock'].name}",
                 flush=True,
             )
         if result["outcome"] in ("incomplete", "error"):
-            print(
+            print(  # noqa: T201 - CLI output
                 f"error: {key}: {result['error']}",
                 file=sys.stderr,
             )
@@ -280,12 +280,12 @@ def _inspect_keys(anchor: Path, keys: set[str], shm_open: ShmOpen) -> dict[str, 
 def _anchor_entries(anchor: Path) -> list[str] | None:
     """Return the sorted entries of an existing anchor, or None after an error."""
     if not anchor.is_dir():
-        print(f"error: {anchor} is not a directory", file=sys.stderr)
+        print(f"error: {anchor} is not a directory", file=sys.stderr)  # noqa: T201 - CLI output
         return None
     try:
         return sorted(entry.name for entry in anchor.iterdir())
     except OSError as error:
-        print(f"error: cannot list {anchor}: {error}", file=sys.stderr)
+        print(f"error: cannot list {anchor}: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return None
 
 
@@ -299,7 +299,7 @@ def _inspect_anchor(
     keys, ignored = found
     shm_open = load_shm_open()
     if shm_open is None:
-        print(
+        print(  # noqa: T201 - CLI output
             "error: shm_open is unavailable; refusing to inspect",
             file=sys.stderr,
         )
@@ -309,14 +309,14 @@ def _inspect_anchor(
 
 def _print_summary(counts: dict[str, int], ignored: int) -> None:
     """Print the final outcome counts and the audit-only reminder."""
-    print(
+    print(  # noqa: T201 - CLI output
         "pairs={pairs} would-remove={would-remove} removed={removed} "
         "shm-exists={shm-exists} active={active} incomplete={incomplete} "
         "errors={error} ignored={ignored}".format(ignored=ignored, **counts),
         flush=True,
     )
     if counts["would-remove"]:
-        print(
+        print(  # noqa: T201 - CLI output
             "audit only: these pairs are candidates for manual review; "
             "automatic unlink is disabled",
             flush=True,
@@ -360,7 +360,7 @@ def main() -> int:
     if requested_keys is None:
         return 1
     if args.apply:
-        print(
+        print(  # noqa: T201 - CLI output
             "error: sidecar deletion is disabled; an absent local shm name "
             "cannot prove absence in another IPC namespace sharing the anchor. "
             "This tool is audit-only.",
@@ -370,9 +370,9 @@ def main() -> int:
 
     anchor = args.anchor_dir if args.anchor_dir is not None else default_anchor_dir()
     anchor = anchor.expanduser()
-    print(f"anchor: {anchor}", flush=True)
+    print(f"anchor: {anchor}", flush=True)  # noqa: T201 - CLI output
     if not anchor.exists():
-        print("anchor directory does not exist; nothing to inspect", flush=True)
+        print("anchor directory does not exist; nothing to inspect", flush=True)  # noqa: T201 - CLI output
         return 0
 
     entries = _anchor_entries(anchor)

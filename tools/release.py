@@ -452,7 +452,7 @@ def package_release(tag: str, destination: str) -> None:
     checksum_path.write_bytes("".join(lines).encode("ascii"))
 
     for path in (source, headers, checksum_path):
-        print(path, file=sys.stderr)
+        print(path, file=sys.stderr)  # noqa: T201 - CLI output
 
 
 def check_publication_checkout(tag: str) -> None:
@@ -470,7 +470,7 @@ def check_publication_checkout(tag: str) -> None:
     if _git("status", "--porcelain"):
         msg = "working tree is not clean; commit or discard changes before publishing"
         raise ReleaseError(msg)
-    print(
+    print(  # noqa: T201 - CLI output
         f"publication checkout is clean: {tag} at {commit} ({version})",
         file=sys.stderr,
     )
@@ -508,8 +508,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def _dispatch(arguments: argparse.Namespace) -> None:
     if arguments.command == "check":
         version, commit = validate_tag(arguments.tag)
-        print(f"tag {arguments.tag} -> {commit} ({version})", file=sys.stderr)
-        print(version)
+        print(f"tag {arguments.tag} -> {commit} ({version})", file=sys.stderr)  # noqa: T201 - CLI output
+        print(version)  # noqa: T201 - CLI output
     elif arguments.command == "notes":
         output = Path(arguments.output)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -529,7 +529,7 @@ def main() -> int:
     try:
         _dispatch(arguments)
     except ReleaseError as error:
-        print(f"error: {error}", file=sys.stderr)
+        print(f"error: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     return 0
 

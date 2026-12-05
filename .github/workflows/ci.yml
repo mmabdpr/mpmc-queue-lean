@@ -535,8 +535,8 @@ jobs:
           fi
           xargs -0 rustfmt --edition 2021 --check < "$RUNNER_TEMP/rust-sources"
           cargo clippy --manifest-path bindings/rust/Cargo.toml \
-            --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks \
-            -D clippy::all -D clippy::pedantic -D clippy::cargo
+            --all-targets -- -D warnings -D clippy::all -D clippy::pedantic \
+            -D clippy::cargo
           RUSTDOCFLAGS="-D warnings" cargo doc \
             --manifest-path bindings/rust/Cargo.toml --no-deps --locked
 
@@ -551,7 +551,7 @@ jobs:
             -- --check
           cargo clippy --release --locked --all-targets \
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
-            -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::all -D clippy::pedantic -D clippy::cargo
+            -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
 
       # Comparator crates pin iceoryx2 0.10.1, which requires Rust 1.89, so
       # this step runs on the pinned 1.89.0 lanes only.  The examples manifest

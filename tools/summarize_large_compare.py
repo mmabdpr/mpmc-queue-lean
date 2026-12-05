@@ -1691,9 +1691,9 @@ def summarizer_selftest() -> int:
     ]
     if errors:
         for error in errors:
-            print(f"selftest: {error}", file=sys.stderr)
+            print(f"selftest: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    print(
+    print(  # noqa: T201 - CLI output
         f"summarizer selftest: ok; paired group n={SELFTEST_REPS} with slots "
         f"{SELFTEST_MPMC_SLOTS} vs {SELFTEST_ICEORYX_SLOTS}, "
         "unpadded stream id paired, prezero-mismatch excluded, duplicate and "
@@ -1812,7 +1812,7 @@ def main() -> int:
     structure_errors = four_stream_errors(rows)
     if structure_errors:
         for error in structure_errors:
-            print(error, file=sys.stderr)
+            print(error, file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     summary, errors = summarize(rows)
     paired = paired_summary(pair_rows(rows))
@@ -1824,9 +1824,9 @@ def main() -> int:
 
     write_outputs(args, summary, paired, reconciliation)
     for error in errors:
-        print(error, file=sys.stderr)
+        print(error, file=sys.stderr)  # noqa: T201 - CLI output
     if not summary["single"] and not summary["aggregate"]:
-        print("no passing measured rows", file=sys.stderr)
+        print("no passing measured rows", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     return 1 if errors else 0
 

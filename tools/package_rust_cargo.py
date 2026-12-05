@@ -38,7 +38,7 @@ ARGUMENT_COUNT = 1
 def main(argv: list[str]) -> int:
     """Replace the include list in the one named Cargo.toml."""
     if len(argv) != ARGUMENT_COUNT:
-        print(
+        print(  # noqa: T201 - CLI output
             "package_rust_cargo: expected exactly one Cargo.toml path",
             file=sys.stderr,
         )
@@ -46,7 +46,7 @@ def main(argv: list[str]) -> int:
     path = Path(argv[0])
     text = path.read_text(encoding="utf-8")
     if not re.search(r"^include = \[", text, re.MULTILINE):
-        print("package_rust_cargo: Cargo.toml has no include list", file=sys.stderr)
+        print("package_rust_cargo: Cargo.toml has no include list", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     rewritten = INCLUDE_PATTERN.sub(INCLUDE_BLOCK, text, count=1)
     path.write_text(rewritten, encoding="utf-8")

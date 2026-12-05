@@ -176,7 +176,7 @@ def _latency_document(
 def main(argv: list[str]) -> int:
     """Write one aggregated document and return the shell's expected status."""
     if len(argv) < MIN_ARGUMENTS:
-        print(
+        print(  # noqa: T201 - CLI output
             "usage: bench_iox2_summary.py {throughput,latency} ...",
             file=sys.stderr,
         )
@@ -184,7 +184,7 @@ def main(argv: list[str]) -> int:
     mode, rest = argv[0], argv[1:]
     if mode == THROUGHPUT:
         if len(rest) != THROUGHPUT_ARGUMENTS:
-            print(
+            print(  # noqa: T201 - CLI output
                 "bench_iox2_summary: wrong throughput argument count",
                 file=sys.stderr,
             )
@@ -196,7 +196,7 @@ def main(argv: list[str]) -> int:
         )
     elif mode == LATENCY:
         if len(rest) != LATENCY_ARGUMENTS:
-            print(
+            print(  # noqa: T201 - CLI output
                 "bench_iox2_summary: wrong latency argument count",
                 file=sys.stderr,
             )
@@ -207,7 +207,7 @@ def main(argv: list[str]) -> int:
             int(failed),
         )
     else:
-        print(f"bench_iox2_summary: unknown mode {mode!r}", file=sys.stderr)
+        print(f"bench_iox2_summary: unknown mode {mode!r}", file=sys.stderr)  # noqa: T201 - CLI output
         return 2
     with Path(out).open("w", encoding="utf-8") as handle:
         json.dump(document, handle)
