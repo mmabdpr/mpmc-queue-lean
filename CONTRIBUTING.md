@@ -36,7 +36,7 @@ cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
 git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
 cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets \
   -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::all -D clippy::pedantic -D clippy::cargo
-RUSTDOCFLAGS=-D warnings cargo doc --manifest-path bindings/rust/Cargo.toml \
+RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path bindings/rust/Cargo.toml \
   --no-deps --locked
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
 cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml

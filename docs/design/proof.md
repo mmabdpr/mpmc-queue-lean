@@ -576,11 +576,14 @@ and queue exhaustion are modeled as states, not progress guarantees.
   through `KernelSim`, `KernelTrace`, and `KernelBuild` (§8).
 - **C printer (`Mpmc/Codegen.lean`).** The printer is unverified. The generated C is checked in, `lake exe mpmc-codegen`
   regenerates it, and CI rejects drift with `git status --porcelain`; CI also rejects drift in the checked-in traces. The
-  digest is FNV-1a over the exact formatted body shipped in `kernel.inc`; the two entry-point
-  `NOLINTBEGIN`/`NOLINTEND` pairs are outside the digested text. The code-generation changes that renamed the generated
-  identifiers, split register declarations, and replaced the generated branch `else` with an explicit fall-through change
-  the digest and therefore the shm ABI hash, while the fixed cell/slot/queue layout, slot order, and memory orders are
-  unchanged and remain pinned by `static_assert`s and `test_layout.c`.
+  rendered-text digest is FNV-1a over the exact formatted body shipped in `kernel.inc`; the two entry-point
+  `NOLINTBEGIN`/`NOLINTEND` pairs are outside the digested text. That rendered-text digest is an integrity check only: it
+  is not an input to the live-channel ABI fingerprint. The channel fingerprint uses the separately reviewed kernel
+  compatibility digest, which changes only with a reviewed kernel-semantic/ABI change. The code-generation changes that
+  renamed the generated identifiers, split register declarations, and replaced the generated branch `else` with an
+  explicit fall-through changed the rendered-text digest but not the reviewed compatibility digest, so the shm ABI hash
+  stayed fixed while the fixed cell/slot/queue layout, slot order, and memory orders remain pinned by `static_assert`s and
+  `test_layout.c`.
 - **C compiler and in-process atomics.** `mpmc_cell` is 16 bytes and 16-byte aligned (`static_assert`s); 16-byte atomicity
   and lock-freedom are trusted from the platform and checked at creation. `mpmc_create` checks CPUID CX16 on x86-64 and
   refuses to run unless the platform lock-free check passes; Clang uses `__atomic_is_lock_free` on an aligned probe.
@@ -643,8 +646,9 @@ behavior are not mechanized. The four hooks use fixed sequences, never runtime l
 - **Build and runtime gates.** GCC aarch64, unsupported architectures, and backends requiring outlined helpers are compile
   errors. Create/attach gate CX16 (CPUID) or LSE (`sysctl`/`getauxval`) before use. `tools/check_shm_atomics.sh` compiles
   the translation unit and checks for the expected instructions and no undefined `__atomic_*`/`__sync_*`/libatomic helper.
-- **ABI gates.** The header's full 64-bit `kernel_abi64` is FNV-1a over the generated kernel digest, queue/descriptor/layout
-  constants, prefix version, and header field offsets; the 32-bit `kernel_abi` is a versioned coarse gate. Live attach and
+- **ABI gates.** The header's full 64-bit `kernel_abi64` is FNV-1a over the reviewed kernel compatibility digest, queue,
+  descriptor, and layout constants, prefix version, and header field offsets; the rendered-text digest is not an ABI
+  input. The 32-bit `kernel_abi` is a versioned coarse gate. Live attach and
   compatible removal compare the full value; holder-free reclaim authenticates the frozen ownership prefix.
   `atomic_abi` is the backend compatibility bitset. Canonical inputs and truncation are documented in
   `bindings/c/include/mpmc/shm.h` and `bindings/c/src/mpmc_shm.c`.

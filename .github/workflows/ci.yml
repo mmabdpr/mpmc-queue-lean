@@ -174,8 +174,9 @@ jobs:
   verify_cbmc:
     name: Source verification (CBMC)
     runs-on: ubuntu-24.04
-    # The bounded kernel harness completes at unwind 3.  Keep a hard fence:
-    # a timeout or missing harness result is a failure, never a pass.
+    # The bounded kernel harnesses complete at unwind 3 (queue_init.c) and
+    # unwind 5 (kernel_fifo.c).  Keep a hard fence: a timeout or missing
+    # harness result is a failure, never a pass.
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -126,27 +126,35 @@ and verifies that attempt through the Actions API. It then runs
 --run-attempt <attempt>`, the same checker and category list as `codeql.yml`.
 
 The checker requires the run attempt to name `refs/heads/main`, the tagged
-commit, the push event, and `.github/workflows/codeql.yml`. For each expected
-language (`c-cpp`, `csharp`, `python`, `actions`, and `rust`) it queries the
-analyses at the ref, keeps those at the exact tagged commit, and selects the
-newest analysis for the independently expected category by `created_at` and
-then `id`. The selected analysis must carry analysis key
-`.github/workflows/codeql.yml:analyze`, category `<key>/language:<language>`,
-the reviewed CodeQL CLI version, zero results, a positive rule count, and no
-error. Missing, stale, failed, or unclean analyses fail. It then fails on
-every open CodeQL alert at the ref, including an alert whose most recent
-instance has moved to a later commit. A missing or failed run, a failed API
-call, or unusable JSON also fails, so a zero-alert result is accepted only after
-the exact run attempt's evidence exists. CodeQL analyzes `c-cpp` (manual
-Bazel build of the bindings, C/C++ examples, consumers, and bench targets),
-`csharp` (manual build of the .NET solution including the packaging project,
-then a separate build of the negative fixture's positive-control branch),
-`python` (no build), `actions` (no build), and `rust` (no build).
+commit, the push event, and `.github/workflows/codeql.yml`. It also lists every
+job in that attempt and requires exactly one completed successful
+`Analyze <language>` job for each expected language, rejecting any other
+`Analyze` job. For each language
+(`c-cpp`, `csharp`, `python`, `actions`, and `rust`) it queries the analyses at
+the ref, keeps those at the exact tagged commit created at or after the
+attempt's `run_started_at`, and requires exactly one analysis for the
+independently expected category. A duplicate analysis for a language fails
+closed rather than selecting a newest record. The analysis must carry analysis
+key `.github/workflows/codeql.yml:analyze`, category
+`<key>/language:<language>`, the reviewed CodeQL CLI version, zero results, a
+positive rule count, and no error. Missing, stale, duplicate, failed, or unclean
+analyses fail. It then fails on every open CodeQL alert at the ref, including
+an alert whose most recent instance has moved to a later commit. A missing or
+failed run, a failed API call, or unusable JSON also fails, so a zero-alert
+result is accepted only after the exact run attempt's evidence exists. CodeQL
+analyzes `c-cpp` (manual Bazel build of the bindings, C/C++ examples,
+consumers, and bench targets), `csharp` (manual build of the .NET solution
+including the packaging project, then a separate build of the negative
+fixture's positive-control branch), `python` (no build), `actions` (no build),
+and `rust` (no build).
 
 The `codeql.yml` aggregate job separately downloads the attempt-named
 provenance artifacts uploaded by its own analyze jobs, requires one provenance
 document per expected language from that run and attempt, and re-queries each
-recorded SARIF upload before querying open alerts.
+recorded SARIF upload before querying open alerts. Those artifacts are a
+same-run handoff and use seven-day retention, which covers delayed diagnosis and
+a same-run rerun; the release gate does not read them and instead repeats the
+identity checks through the Actions and code-scanning APIs.
 
 ### Re-dispatching an older tag
 
@@ -191,8 +199,8 @@ If a required push run must be repeated, use **Re-run all jobs** so every
 analyze job records evidence for a single complete attempt. If the source needs
 a change, update `main`, wait for `CI`, `macOS CI`, `Quality`, and `CodeQL`,
 confirm each workflow has one completed successful push run for the exact
-`main` commit and that the CodeQL run attempt has one clean analysis per
-language, then delete and recreate the unpublished tag.
+`main` commit and that the CodeQL run attempt has one successful analyze job and
+one clean analysis per language, then delete and recreate the unpublished tag.
 
 A failed `publish` job does not prove the release is unpublished; check
 `gh release view` first. Once published, do not move or reuse the tag; publish a
