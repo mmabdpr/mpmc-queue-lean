@@ -111,10 +111,14 @@ detects a crash during initialization.
 
 ### Compatibility and validation
 
-- The kernel/layout fingerprint hashes the generated `kernel.inc` digest and
-  explicit layout constants, not all of `impl.h`; `atomic_abi` is a separate
-  compatibility bitset. `mode_flags` leaves room for an explicit SPSC or sharded
-  fast path without an ABI break.
+- The kernel/layout fingerprint hashes a reviewed compatibility digest pinned
+  to the base live-channel value and explicit layout constants, not all of
+  `impl.h`; the rendered generated-text digest in `kernel.inc` tracks
+  generated-file integrity only and is not an ABI input. A generated-text-only
+  change therefore does not reject live attach, while a reviewed
+  kernel-semantic/ABI change updates the compatibility digest. `atomic_abi` is
+  a separate compatibility bitset. `mode_flags` leaves room for an explicit
+  SPSC or sharded fast path without an ABI break.
 - Header fields are untrusted. Attach recomputes offsets and stride from
   `(slots, slot_size)` and requires exact equality, then checks each queue's
   `capacity`, `limit = 2^63 - capacity`, `header_bytes`, and cell size against

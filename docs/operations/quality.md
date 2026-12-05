@@ -253,8 +253,9 @@ satisfy `readability-identifier-length` and `readability-isolate-declaration`
 and reduce the measured cognitive complexity without changing the fixed-slot
 call sequence, the memory orders, or any branch target. The entry-point directives are comments added while rendering,
 not part of `kernelText`; the formatted body itself is what the digest covers.
-The code-generation change updates that digest and therefore the shm ABI hash,
-but the `mpmc_cell`, `mpmc_slot`, and `mpmc_queue` sizes and offsets are
+The code-generation change updates that rendered-text digest but not the shm
+ABI hash, whose compatibility digest remains pinned to the reviewed base
+value; the `mpmc_cell`, `mpmc_slot`, and `mpmc_queue` sizes and offsets are
 unchanged. Those fixed-ABI declarations and the reviewed generated entry
 points are the only remaining suppressions for these checks. A deliberately
 swapped probe outside them is still reported, and the
@@ -577,7 +578,8 @@ are handled at the reporting line:
   diagnostics, while the real tree must be clean; an unannotated future
   diagnostic, a moved line, or an over-broad suppression fails. The ABI
   `static_assert`s and `bindings/c/tests/test_layout.c` still pin the fixed
-  cell, slot, and queue sizes, so the new digest does not change the layout.
+  cell, slot, and queue sizes, so the rendered-text digest change does not
+  change the layout or the live-channel compatibility digest.
 
 The child profile does not disable thread-safety checks. The shm lifecycle
 stress test reads its iteration count from the environment before forking its
@@ -1161,9 +1163,12 @@ channel, ABI, or proof.
   `casHint` results use an explicit `(void)` discard and generated
   `loadCell` locals are `const`, so no dead-store or const-correctness
   suppression remains. The directives are outside the digested formatted body,
-  so the new kernel digest is the hash of exactly the shipped C text; the
-  shm ABI hash changes with it, while the fixed-slot layout is unchanged and
-  still pinned by `static_assert` and `test_layout.c`.
+  so the rendered-text digest is the hash of exactly the shipped C text. That
+  digest is generated-file integrity only: the shm ABI hash uses the separate
+  reviewed compatibility digest, which stays pinned to the base live-channel
+  value across generated-text-only changes. The compatibility digest changes
+  only with a reviewed kernel-semantic/ABI change. The fixed-slot layout is
+  unchanged and still pinned by `static_assert` and `test_layout.c`.
   `check_ci_guards.py kernel-diagnostics` requires exactly the reviewed C11 and
   C++ diagnostics after stripping every `NOLINT` from a temporary copy.
 - `verification/cbmc` harnesses leave their proof inputs uninitialized by

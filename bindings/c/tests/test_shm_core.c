@@ -1009,6 +1009,68 @@ static void test_abi_gate(void) {
   (void)mpmc_shm_remove(name, NULL);
 }
 
+/*
+ * Base/head live-channel compatibility vector.
+ *
+ * Base commit 550eb53 emitted MPMC_GENERATED_KERNEL_DIGEST =
+ * 3337966274801312337.  The canonical ABI hash sequence (domain string,
+ * version/ABI tags, queue and descriptor geometry, prefix constants, and
+ * header field offsets) is unchanged between 550eb53 and this build; only the
+ * digest input differed.  Replaying that sequence with the base digest, and
+ * confirmed by building the 550eb53 shared-memory translation unit, gives
+ * kernel_abi64 = 6019101490980657178 and the versioned 32-bit truncation
+ * kernel_abi = 0x1ced181a (485300250).
+ *
+ * The head rendered text hashes to 769867836274632867, kept only as the
+ * generated-file integrity digest (MPMC_GENERATED_KERNEL_DIGEST).  The
+ * live-channel fingerprint uses MPMC_GENERATED_KERNEL_ABI_DIGEST, pinned to
+ * the base value, so base and head binaries accept each other's live
+ * channels.
+ */
+enum { BASE_KERNEL_ABI32 = 485300250 };
+
+static const uint64_t BASE_KERNEL_ABI64 = UINT64_C(6019101490980657178);
+
+static void test_kernel_abi_compatibility_vector(void) {
+  char name[TEST_NAME_BYTES];
+  mpmc_test_name(name, sizeof(name), "shm-core", "abi-base");
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_WIDE_PAYLOAD});
+  mpmc_shm_status err = MPMC_SHM_OK;
+
+  CHECK(mpmc_shm_kernel_abi() == (uint32_t)BASE_KERNEL_ABI32);
+  CHECK(mpmc_shm_kernel_abi64() == BASE_KERNEL_ABI64);
+  CHECK((mpmc_shm_kernel_abi() >> 28U) == MPMC_SHM_KERNEL_ABI_SCHEME);
+
+  mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(ch1 != NULL);
+  if (ch1 == NULL) {
+    return;
+  }
+
+  /* The creator published the pinned base pair.  Rewrite the 32-bit gate with
+   * the exact base value and require attach to accept it; the 64-bit field is
+   * the same pinned value because the current function equals the base
+   * vector. */
+  mpmc_shm_test_set_kernel_abi(ch1, (uint32_t)BASE_KERNEL_ABI32);
+  mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(ch2 != NULL);
+  if (ch2 != NULL) {
+    mpmc_shm_close(ch2);
+  }
+
+  /* Keep the comparison live: a one-bit change at the pinned base value must
+   * still reject the attach. */
+  mpmc_shm_test_set_kernel_abi(ch1, (uint32_t)BASE_KERNEL_ABI32 ^ UINT32_C(1));
+  mpmc_shm *bad = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(bad == NULL);
+  CHECK(err == MPMC_SHM_VERSION_MISMATCH);
+
+  mpmc_shm_test_set_kernel_abi(ch1, (uint32_t)BASE_KERNEL_ABI32);
+  mpmc_shm_close(ch1);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
 struct layout_case {
   uint64_t slots;
   uint64_t slot_size;
@@ -1081,6 +1143,7 @@ int main(void) {
   test_excl_eexist_hook();
   test_allocation_rollback();
   test_abi_gate();
+  test_kernel_abi_compatibility_vector();
   if (failures != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm core failure(s)\n", failures);

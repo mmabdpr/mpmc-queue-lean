@@ -21,25 +21,38 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { SLOTS = 8, SENTINEL = 7 };
+enum {
+  SLOTS = 8,
+  SENTINEL = 7,
+  /* Independent persisted ABI geometry.  These literals are intentionally
+   * not derived from the production macros/types they validate: a coordinated
+   * change to both would otherwise pass silently. */
+  LAYOUT_CELL_BYTES = 16,
+  LAYOUT_SLOT_BYTES = 128,
+  LAYOUT_WRITE_INDEX_OFFSET = 128,
+  LAYOUT_READ_INDEX_OFFSET = 256,
+  LAYOUT_QUEUE_BYTES = 384
+};
 
 int main(void) {
-  if (sizeof(mpmc_cell) != 2U * sizeof(uint64_t)) {
+  if (sizeof(mpmc_cell) != (size_t)LAYOUT_CELL_BYTES) {
     return 1;
   }
-  if (sizeof(mpmc_slot) != MPMC_SLOT_BYTES) {
+  if (sizeof(mpmc_slot) != (size_t)LAYOUT_SLOT_BYTES) {
     return 1;
   }
-  if (MPMC_ALIGNOF(mpmc_slot) != MPMC_SLOT_BYTES) {
+  if (MPMC_ALIGNOF(mpmc_slot) != (size_t)LAYOUT_SLOT_BYTES) {
     return 1;
   }
-  if (offsetof(struct mpmc_queue, write_index) != MPMC_SLOT_BYTES) {
+  if (offsetof(struct mpmc_queue, write_index) !=
+      (size_t)LAYOUT_WRITE_INDEX_OFFSET) {
     return 1;
   }
-  if (offsetof(struct mpmc_queue, read_index) != 2U * sizeof(mpmc_slot)) {
+  if (offsetof(struct mpmc_queue, read_index) !=
+      (size_t)LAYOUT_READ_INDEX_OFFSET) {
     return 1;
   }
-  if (sizeof(struct mpmc_queue) != MPMC_HEADER_BYTES) {
+  if (sizeof(struct mpmc_queue) != (size_t)LAYOUT_QUEUE_BYTES) {
     return 1;
   }
 
@@ -48,17 +61,17 @@ int main(void) {
     return 1;
   }
   const mpmc_slot *slots = mpmc_slots_const(queue);
-  if (((uintptr_t)slots & (MPMC_SLOT_BYTES - 1)) != 0) {
+  if (((uintptr_t)slots & (uintptr_t)(LAYOUT_SLOT_BYTES - 1)) != 0) {
     mpmc_destroy(queue);
     return 1;
   }
   if ((const char *)&slots[1] - (const char *)&slots[0] !=
-      (ptrdiff_t)MPMC_SLOT_BYTES) {
+      (ptrdiff_t)LAYOUT_SLOT_BYTES) {
     mpmc_destroy(queue);
     return 1;
   }
   if ((const char *)&slots[SLOTS - 1] - (const char *)&slots[0] !=
-      (ptrdiff_t)(SLOTS - 1) * (ptrdiff_t)MPMC_SLOT_BYTES) {
+      (ptrdiff_t)(SLOTS - 1) * (ptrdiff_t)LAYOUT_SLOT_BYTES) {
     mpmc_destroy(queue);
     return 1;
   }
@@ -71,7 +84,8 @@ int main(void) {
   {
     const uint64_t capacity = 4;
     const size_t bytes = mpmc_queue_bytes(capacity);
-    if (bytes != MPMC_HEADER_BYTES + capacity * MPMC_SLOT_BYTES) {
+    if (bytes !=
+        (size_t)LAYOUT_QUEUE_BYTES + capacity * (size_t)LAYOUT_SLOT_BYTES) {
       return 1;
     }
     if (mpmc_queue_bytes(1) != 0 || mpmc_queue_bytes(3) != 0 ||

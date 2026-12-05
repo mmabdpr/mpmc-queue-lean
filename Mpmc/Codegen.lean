@@ -137,6 +137,15 @@ def opReads : Op → List Nat
   | .casHint _ _ expected desired _ => exprRegs expected ++ exprRegs desired
   | .storeOut _ e => exprRegs e
 
+/-- Registers written by an operation. -/
+def opWrites : Op → List Nat
+  | .set r _ => [r]
+  | .loadCell marker payload _ _ => [marker, payload]
+  | .casCell r _ _ _ _ _ _ _ => [r]
+  | .loadHint r _ _ => [r]
+  | .casHint r _ _ _ _ => [r]
+  | .storeOut _ _ => []
+
 /-- Render a terminator as one state transition inside the dispatch loop.
     A branch assigns the fall-through target first and overrides it when the
     condition holds, which avoids an `else` arm and keeps the generated
@@ -159,21 +168,82 @@ def termReads : Term → List Nat
   | .trap => []
 
 /-- Render the operations of one block in program order.  `readsAfter` is the
-    set of registers read later in the same block, including its terminator. -/
-def opBlockLines (ops : List Op) (term : Term) : List String :=
+    set of registers read later in the same block, including its terminator,
+    plus the registers live at the block's exit. -/
+def opBlockLines (ops : List Op) (term : Term) (liveOut : List Nat) : List String :=
   let rec go (remaining : List Op) (readsAfter : List Nat) (lines : List String) : List String :=
     match remaining with
     | [] => lines
     | op :: rest => go rest (opReads op ++ readsAfter) (opLines readsAfter op ++ lines)
-  go ops.reverse (termReads term) []
+  go ops.reverse (termReads term ++ liveOut) []
 
-def blockLines (i : Nat) (b : Block) : List String :=
+def blockLines (i : Nat) (b : Block) (liveOut : List Nat) : List String :=
   let label := "    case UINT64_C(" ++ toString i ++ "):"
-  let body := opBlockLines b.ops b.term ++ termLines b.term
+  let body := opBlockLines b.ops b.term liveOut ++ termLines b.term
   [label] ++ body.map (fun line => "      " ++ line)
 
-def blockStr (i : Nat) (b : Block) : String :=
-  String.intercalate "\n" (blockLines i b)
+def blockStr (i : Nat) (b : Block) (liveOut : List Nat) : String :=
+  String.intercalate "\n" (blockLines i b liveOut)
+
+/-- Successor blocks of a terminator.  A `ret` or `trap` has no successor. -/
+def termSuccessors : Term → List Nat
+  | .goto b => [b]
+  | .branch _ t f => [t, f]
+  | .ret _ => []
+  | .trap => []
+
+/-- Canonical representation of a register set: sorted by register index and
+    duplicate-free, so fixed-point iteration can compare successive sets. -/
+def normalizeRegs (regCount : Nat) (regs : List Nat) : List Nat :=
+  (List.range regCount).filter (fun r => regs.contains r)
+
+/-- Upward-exposed reads and all writes of one block.  A read before the
+    block's first write of that register is a use; a read after a write in the
+    same block is covered by the write. -/
+def blockUseDefs (b : Block) : List Nat × List Nat :=
+  let rec go (remaining : List Op) (used written : List Nat) : List Nat × List Nat :=
+    match remaining with
+    | [] => (used, written)
+    | op :: rest =>
+      let reads := (opReads op).filter (fun r => !(written.contains r))
+      go rest (used ++ reads) (written ++ opWrites op)
+  let (used, written) := go b.ops [] []
+  let termUsed := (termReads b.term).filter (fun r => !(written.contains r))
+  (used ++ termUsed, written)
+
+/-- Registers live on entry to one block, given the live-out set of every
+    block. -/
+def liveInFor (p : Program) (liveOuts : List (List Nat)) (i : Nat) : List Nat :=
+  match p.blocks[i]? with
+  | none => []
+  | some b =>
+    let (used, written) := blockUseDefs b
+    let liveOut := liveOuts[i]?.getD []
+    normalizeRegs p.regCount (used ++ liveOut.filter (fun r => !(written.contains r)))
+
+/-- One backward-liveness iteration: each block's live-out set is the union of
+    its successors' live-in sets. -/
+def nextLiveOuts (p : Program) (liveOuts : List (List Nat)) : List (List Nat) :=
+  (List.range p.blocks.length).map
+    (fun i =>
+      let successors :=
+        match p.blocks[i]? with
+        | some b => termSuccessors b.term
+        | none => []
+      normalizeRegs p.regCount (successors.flatMap (fun j => liveInFor p liveOuts j)))
+
+/-- Least fixed point of cross-block register liveness.  The interpreter keeps
+    every register across block edges, so a `casHint` result is dead only when
+    neither the rest of its block nor any successor path reads it before an
+    overwrite. -/
+def liveOutSets (p : Program) : List (List Nat) :=
+  let rec iterate (fuel : Nat) (liveOuts : List (List Nat)) : List (List Nat) :=
+    match fuel with
+    | 0 => liveOuts
+    | fuel + 1 =>
+      let next := nextLiveOuts p liveOuts
+      if next = liveOuts then next else iterate fuel next
+  iterate (p.blocks.length + 1) (List.replicate p.blocks.length ([] : List Nat))
 
 /-- Render one program exactly as it is shipped.  The text produced here is the
     input to both the digest and the checked-in header, so a formatting change
@@ -192,18 +262,59 @@ def programStr (p : Program) : String :=
   let regs :=
     String.intercalate "\n"
       ((List.range p.regCount).map (fun i => "  uint64_t reg" ++ toString i ++ " = 0;"))
+  let liveOuts := liveOutSets p
   let blocks :=
     String.intercalate "\n"
       ((List.range p.blocks.length).map
         (fun i =>
           match p.blocks[i]? with
-          | some b => blockStr i b
+          | some b => blockStr i b (liveOuts[i]?.getD [])
           | none => ""))
   signature ++ "\n" ++ regs ++ "\n  uint64_t state = UINT64_C(" ++ toString p.entry ++ ");\n" ++
     "  for (;;) {\n" ++
     "    switch (state) {\n" ++
     blocks ++
     "\n    default:\n      __builtin_trap();\n    }\n  }\n}"
+
+/-- Synthetic control: the defining block never reads the `casHint` result, but
+    a successor block does, so the rendered text must keep the assignment.
+    Dropping it would lose the success/failure bit that the interpreter keeps
+    across the block edge. -/
+def crossBlockReadProgram : Program :=
+  { name := "mpmc_cross_block_read"
+    params := []
+    regCount := 1
+    outCount := 0
+    entry := 0
+    blocks :=
+      [{  ops := [.casHint 0 .write (.lit 0) (.lit 1) .relaxed]
+          term := .goto 1 },
+        { ops := [.set 0 (.add (.var 0) (.lit 1))]
+          term := .ret (.var 0) }] }
+
+/-- Synthetic control: the result is never read in the block or on any
+    successor path, so the assignment remains removable. -/
+def deadCasProgram : Program :=
+  { name := "mpmc_dead_cas"
+    params := []
+    regCount := 1
+    outCount := 0
+    entry := 0
+    blocks :=
+      [{  ops := [.casHint 0 .write (.lit 0) (.lit 1) .relaxed]
+          term := .ret (.lit 0) }] }
+
+-- Cross-block liveness control: the successor reads `reg0`, so the CAS result
+-- is assigned rather than discarded.
+#guard ((programStr crossBlockReadProgram).splitOn "reg0 = mpmc_cas_u64").length == 2
+
+#guard ((programStr crossBlockReadProgram).splitOn "(void)mpmc_cas_u64").length == 1
+
+-- Same-block deadness control: with no read in the block or any successor,
+-- the existing `(void)` discard still applies.
+#guard ((programStr deadCasProgram).splitOn "(void)mpmc_cas_u64").length == 2
+
+#guard ((programStr deadCasProgram).splitOn "reg0 = mpmc_cas_u64").length == 1
 
 /-- The generated kernel entry points keep the fixed shared-memory ABI
     parameter order, so C's swappable-parameter warning is expected across the
@@ -259,16 +370,28 @@ def stripEntryPointSuppressions (text : String) : String :=
 -- digested programs changes the stripped body, so the guard above would fail.
 #guard stripEntryPointSuppressions (kernelBody ++ "\n// unrepresented edit") != kernelText
 
-/-- FNV-1a 64 over the exact generated algorithm text.  The digest is part of
-    the shared-memory kernel-ABI hash, so a change to either program changes
-    the ABI even if a human forgets to bump a version constant.  The review-only
-    entry-point suppression lines inserted by `render` are outside `kernelText`;
-    `kernelBody` is proven to strip back to `kernelText`, and the generated-file
-    guard independently strips exactly those lines before auditing the C. -/
+/-- FNV-1a 64 over the exact generated algorithm text.  This is the
+    generated-file integrity digest: it changes with any generated-text change
+    and is emitted in `kernel.inc`, but it is not an input to the live-channel
+    ABI hash.  The review-only entry-point suppression lines inserted by
+    `render` are outside `kernelText`; `kernelBody` is proven to strip back to
+    `kernelText`, and the generated-file guard independently strips exactly
+    those lines before auditing the C. -/
 def kernelDigest : Nat :=
   let mask := 18446744073709551615
   kernelText.toList.foldl (fun h c => ((h ^^^ c.toNat) * 1099511628211) &&& mask)
     14695981039346656037
+
+/-- Reviewed live-channel compatibility digest.  Base commit `550eb53` emitted
+    `3337966274801312337` as `MPMC_GENERATED_KERNEL_DIGEST`; the head rendered
+    text hashes to `kernelDigest` above.  The change between those commits was
+    generated-text formatting and analysis cleanup, not kernel semantics or
+    layout inputs, so the live-channel fingerprint stays pinned to the
+    reviewed base value.  Change this constant only with a reviewed
+    kernel-semantic/ABI change; `MPMC_GENERATED_KERNEL_DIGEST` is not an ABI
+    input. -/
+def kernelAbiDigest : Nat :=
+  3337966274801312337
 
 def banner : String :=
   "/* Generated by `lake exe mpmc-codegen` from Mpmc/Kernel.lean.\n" ++
@@ -277,10 +400,13 @@ def banner : String :=
 def digestDefine : String :=
   "#define MPMC_GENERATED_KERNEL_DIGEST UINT64_C(" ++ toString kernelDigest ++ ")\n\n"
 
+def abiDigestDefine : String :=
+  "#define MPMC_GENERATED_KERNEL_ABI_DIGEST UINT64_C(" ++ toString kernelAbiDigest ++ ")\n\n"
+
 /-- Every byte `render` emits before the digested kernel body: the license
-    header, the include guard, the generation banner and the digest define.
-    Keeping this a literal constant makes the whole output composition a fixed
-    prefix followed by `kernelBody` and a fixed suffix. -/
+    header, the include guard, the generation banner, and the generated-file
+    integrity digest.  Keeping this a literal constant makes the whole output
+    composition a fixed prefix followed by `kernelBody` and a fixed suffix. -/
 def headerPrefix : String :=
   "/*\n" ++ " * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.\n" ++
     " * The contents of this file are subject to the Common Public Attribution\n" ++
@@ -295,10 +421,37 @@ def headerPrefix : String :=
     banner ++
     digestDefine
 
-/-- Every byte `render` emits after the digested kernel body: the include-guard
-    close. -/
+/-- Independent transcription of the reviewed prefix template.  `headerPrefix`
+    and this literal are written separately, so a same-line mutation in either
+    copy is visible to the equality guard below; comparing `headerPrefix` with
+    a definition built from itself would not be. -/
+def expectedHeaderPrefix : String :=
+  "/*\n" ++ " * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.\n" ++
+    " * The contents of this file are subject to the Common Public Attribution\n" ++
+    " * License Version 1.0 (the \"License\"); you may not use this file except in\n" ++
+    " * compliance with the License. You may obtain a copy of the License at\n" ++
+    " * https://opensource.org/license/cpal-1-0.\n" ++
+    " * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi\n" ++
+    " * Abdollahpour. See LICENSE and NOTICE.\n" ++
+    " */\n\n" ++
+    "#ifndef MPMC_DETAIL_KERNEL_INC\n" ++
+    "#define MPMC_DETAIL_KERNEL_INC\n\n" ++
+    "/* Generated by `lake exe mpmc-codegen` from Mpmc/Kernel.lean.\n" ++
+    "   Do not edit by hand; regenerate and commit. */\n\n" ++
+    digestDefine
+
+/-- Every byte `render` emits after the digested kernel body: the compatibility
+    ABI digest and the include-guard close.  The compatibility define follows
+    the body so the generated body's line numbers stay stable for the reviewed
+    diagnostic audit; preprocessor order does not affect its use. -/
 def footerSuffix : String :=
-  "\n#endif /* MPMC_DETAIL_KERNEL_INC */\n"
+  "\n" ++ abiDigestDefine ++ "#endif /* MPMC_DETAIL_KERNEL_INC */\n"
+
+/-- Independent transcription of the reviewed suffix template, written
+    separately from `footerSuffix` for the same reason as the prefix. -/
+def expectedFooterSuffix : String :=
+  "\n#define MPMC_GENERATED_KERNEL_ABI_DIGEST UINT64_C(3337966274801312337)\n\n" ++
+    "#endif /* MPMC_DETAIL_KERNEL_INC */\n"
 
 def render : String :=
   headerPrefix ++ kernelBody ++ footerSuffix
@@ -310,28 +463,56 @@ def render : String :=
 -- that the body itself carries exactly the digested algorithm text.
 #guard render == headerPrefix ++ kernelBody ++ footerSuffix
 
--- The prefix ends at the digest define, so nothing can sit between the digest
--- and the kernel body it describes, and the suffix is exactly the guard close.
+-- The prefix matches its independent template exactly, so a same-line change
+-- to any copied byte fails rather than being compared with itself.
+#guard headerPrefix == expectedHeaderPrefix
+
+-- The suffix likewise matches an independent template, so the compatibility
+-- digest literal cannot drift unnoticed.
+#guard footerSuffix == expectedFooterSuffix
+
+-- The full render also matches the independent templates, covering the
+-- composition as well as the two literals.
+#guard render == expectedHeaderPrefix ++ kernelBody ++ expectedFooterSuffix
+
+-- The prefix ends at the integrity digest define, so nothing can sit between
+-- the digest input and the kernel body it describes.
 #guard headerPrefix.endsWith digestDefine
 
-#guard footerSuffix == "\n#endif /* MPMC_DETAIL_KERNEL_INC */\n"
+#guard footerSuffix.endsWith "#endif /* MPMC_DETAIL_KERNEL_INC */\n"
 
 -- The prefix and suffix have fixed line counts, so a line inserted anywhere in
 -- either literal (including before the include guard) is rejected as well.
 #guard (headerPrefix.splitOn "\n").length == 19
 
-#guard (footerSuffix.splitOn "\n").length == 3
+#guard (footerSuffix.splitOn "\n").length == 5
 
 -- The body occurs exactly once in the full render, so the composition cannot
 -- repeat, split or relocate it.
 #guard (render.splitOn kernelBody).length == 2
 
 -- Negative controls: an extra line outside the body, either appended before
--- the include-guard close or inserted after the digest define, changes the full
--- rendered text, so the composition guard above would fail.
+-- the include-guard close or inserted after the digest define, changes the
+-- full rendered text, so the composition guard above would fail.
 #guard headerPrefix ++ kernelBody ++ "\n// unrepresented edit" ++ footerSuffix != render
 
 #guard headerPrefix ++ "\n// unrepresented edit" ++ kernelBody ++ footerSuffix != render
+
+-- Negative control for the independent templates: a same-line mutation of a
+-- copied prefix or suffix line fails both the template equality and the full
+-- render.
+#guard (headerPrefix.replace "Copyright (c) 2026" "Copyright (c) 2027") != expectedHeaderPrefix
+
+#guard
+  (headerPrefix.replace "Copyright (c) 2026" "Copyright (c) 2027") ++ kernelBody ++
+      expectedFooterSuffix !=
+    render
+
+#guard headerPrefix != (expectedHeaderPrefix.replace "Copyright (c) 2026" "Copyright (c) 2027")
+
+#guard (footerSuffix.replace "ABI_DIGEST" "DIGEST") != expectedFooterSuffix
+
+#guard expectedHeaderPrefix ++ kernelBody ++ (footerSuffix.replace "ABI_DIGEST" "DIGEST") != render
 
 end Mpmc.Codegen
 

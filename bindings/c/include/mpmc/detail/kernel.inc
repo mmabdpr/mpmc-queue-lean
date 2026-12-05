@@ -194,4 +194,6 @@ static inline uint64_t mpmc_kernel_pop(struct mpmc_queue *queue,
   }
 }
 // NOLINTEND(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)
+#define MPMC_GENERATED_KERNEL_ABI_DIGEST UINT64_C(3337966274801312337)
+
 #endif /* MPMC_DETAIL_KERNEL_INC */
