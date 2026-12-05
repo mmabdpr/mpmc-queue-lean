@@ -78,16 +78,16 @@ KERNEL_INCLUDE = "bindings/c/include"
 # each entry point.  The C++ audit additionally reports the two C++-only
 # rewrites the generated directive names.
 KERNEL_EXPECTED_DIAGNOSTICS_C = (
-    (21, "bugprone-easily-swappable-parameters"),
-    (113, "bugprone-easily-swappable-parameters"),
+    (23, "bugprone-easily-swappable-parameters"),
+    (115, "bugprone-easily-swappable-parameters"),
 )
 KERNEL_EXPECTED_DIAGNOSTICS_CXX = (
     (20, "misc-use-anonymous-namespace"),
     (20, "modernize-use-trailing-return-type"),
-    (21, "bugprone-easily-swappable-parameters"),
+    (23, "bugprone-easily-swappable-parameters"),
     (112, "misc-use-anonymous-namespace"),
     (112, "modernize-use-trailing-return-type"),
-    (113, "bugprone-easily-swappable-parameters"),
+    (115, "bugprone-easily-swappable-parameters"),
 )
 CLANG_TIDY_TIMEOUT_SECONDS = 300
 X86_64_MACHINES = frozenset({"x86_64", "amd64"})

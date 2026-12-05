@@ -1122,10 +1122,10 @@ static int mpmc_shm_namespace_discriminator(uint8_t *out, size_t cap,
 #endif
 }
 
-// NOLINTBEGIN(misc-include-cleaner): macOS SDK header model does not map
-// <sys/types.h> to off_t
-static int mpmc_shm_read_exact_at(int descriptor, void *buf, size_t len,
-                                  off_t off) {
+static int mpmc_shm_read_exact_at(
+    int descriptor, void *buf, size_t len,
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to off_t
+    off_t off) {
   uint8_t *bytes = (uint8_t *)buf;
   while (len != 0) {
     ssize_t count = pread(descriptor, bytes, len, off);
@@ -1144,7 +1144,6 @@ static int mpmc_shm_read_exact_at(int descriptor, void *buf, size_t len,
   }
   return 1;
 }
-// NOLINTEND(misc-include-cleaner)
 
 static int mpmc_shm_write_exact_at(int descriptor, const void *buf, size_t len,
                                    off_t off) {
@@ -1705,17 +1704,18 @@ static void *mpmc_shm_map(int descriptor, uint64_t bytes) {
 /* macOS rejects O_CLOEXEC in shm_open (EINVAL), so set FD_CLOEXEC with
  * fcntl on every platform.  The resulting descriptor has the same
  * close-on-exec guarantee the design requires. */
-// NOLINTBEGIN(misc-include-cleaner): macOS SDK header model does not map
-// <fcntl.h> to fcntl, F_GETFD, F_SETFD, or FD_CLOEXEC
 static int mpmc_shm_set_cloexec(int descriptor) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD
   int flags = fcntl(descriptor, F_GETFD);
   if (flags < 0) {
     return 0;
   }
-  return fcntl(descriptor, F_SETFD,
-               (int)((unsigned)flags | (unsigned)FD_CLOEXEC)) == 0;
+  return fcntl(
+             // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_SETFD
+             descriptor, F_SETFD,
+             // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to FD_CLOEXEC
+             (int)((unsigned)flags | (unsigned)FD_CLOEXEC)) == 0;
 }
-// NOLINTEND(misc-include-cleaner)
 
 static int mpmc_shm_open_existing(const char *name) {
   int descriptor = shm_open(name, O_RDWR, 0);

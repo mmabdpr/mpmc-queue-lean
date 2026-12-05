@@ -1066,10 +1066,12 @@ void set_cloexec(int descriptor) {
   // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD; fcntl is variadic by POSIX
   const int flags = fcntl(descriptor, F_GETFD);
   if (flags >= 0) {
-    // NOLINTBEGIN(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC; fcntl is variadic by POSIX
-    fcntl(descriptor, F_SETFD,
-          static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
-    // NOLINTEND(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): closes the fcntl block
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
+    fcntl(
+        // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_SETFD
+        descriptor, F_SETFD,
+        // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to FD_CLOEXEC
+        static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
   }
 }
 

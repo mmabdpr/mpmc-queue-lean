@@ -521,32 +521,40 @@ fn usage() {
     );
 }
 
-#[allow(clippy::too_many_lines)] // One linear scenario runner; splitting it would scatter setup and verification.
-fn main() -> Result<(), Box<dyn Error>> {
-    if !document_conformance() {
-        return Err("document conformance failed".into());
+struct Options {
+    total: u64,
+    chunk: u64,
+    slots: u64,
+    kind: u16,
+}
+
+fn parse_kind(value: Option<&str>) -> Result<u16, Box<dyn Error>> {
+    match value {
+        Some("array") => Ok(KIND_ARRAY),
+        Some("records") => Ok(KIND_RECORDS),
+        Some("document") => Ok(KIND_DOCUMENT),
+        _ => Err("invalid --kind".into()),
     }
-    let mut total = 64u64 << 20;
-    let mut chunk = 4u64 << 20;
-    let mut slots = 2u64;
-    let mut kind = KIND_DOCUMENT;
-    let mut args = std::env::args().skip(1);
+}
+
+fn parse_options(
+    mut args: impl Iterator<Item = String>,
+) -> Result<Option<Options>, Box<dyn Error>> {
+    let mut options = Options {
+        total: 64u64 << 20,
+        chunk: 4u64 << 20,
+        slots: 2,
+        kind: KIND_DOCUMENT,
+    };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--bytes" => total = parse_size(&args.next().ok_or("missing --bytes value")?)?,
-            "--chunk" => chunk = parse_size(&args.next().ok_or("missing --chunk value")?)?,
-            "--slots" => slots = args.next().ok_or("missing --slots value")?.parse()?,
-            "--kind" => {
-                kind = match args.next().as_deref() {
-                    Some("array") => KIND_ARRAY,
-                    Some("records") => KIND_RECORDS,
-                    Some("document") => KIND_DOCUMENT,
-                    _ => return Err("invalid --kind".into()),
-                }
-            }
+            "--bytes" => options.total = parse_size(&args.next().ok_or("missing --bytes value")?)?,
+            "--chunk" => options.chunk = parse_size(&args.next().ok_or("missing --chunk value")?)?,
+            "--slots" => options.slots = args.next().ok_or("missing --slots value")?.parse()?,
+            "--kind" => options.kind = parse_kind(args.next().as_deref())?,
             "--help" => {
                 usage();
-                return Ok(());
+                return Ok(None);
             }
             _ => {
                 usage();
@@ -554,65 +562,117 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    Ok(Some(options))
+}
 
-    let width = if kind == KIND_ARRAY {
-        8
-    } else if kind == KIND_RECORDS {
-        32
-    } else {
-        1
-    };
-    if (width > 1 && (total % width != 0 || chunk % width != 0))
-        || chunk == 0
-        || chunk > (1u64 << 30) - HEADER_BYTES
-        || !(2..=(1u64 << 24)).contains(&slots)
-        || !slots.is_power_of_two()
+fn object_width(kind: u16) -> u64 {
+    match kind {
+        KIND_ARRAY => 8,
+        KIND_RECORDS => 32,
+        _ => 1,
+    }
+}
+
+fn kind_name(kind: u16) -> &'static str {
+    match kind {
+        KIND_ARRAY => "array",
+        KIND_RECORDS => "records",
+        _ => "document",
+    }
+}
+
+fn chunk_layout(options: &Options) -> Result<u64, Box<dyn Error>> {
+    let width = object_width(options.kind);
+    if (width > 1 && (options.total % width != 0 || options.chunk % width != 0))
+        || options.chunk == 0
+        || options.chunk > (1u64 << 30) - HEADER_BYTES
+        || !(2..=(1u64 << 24)).contains(&options.slots)
+        || !options.slots.is_power_of_two()
     {
         return Err("invalid geometry or object width".into());
     }
-    if total / chunk > u64::from(u32::MAX) {
+    if options.total / options.chunk > u64::from(u32::MAX) {
         return Err("object needs too many chunks".into());
     }
-    let chunk_count = total.div_ceil(chunk);
-    if chunk_count == 0 || chunk_count > u64::from(u32::MAX) {
+    let count = options.total.div_ceil(options.chunk);
+    if count == 0 || count > u64::from(u32::MAX) {
         return Err("object needs too many chunks".into());
     }
-    let slot_size = chunk + HEADER_BYTES;
-    if slots > (64u64 << 30) / slot_size {
+    let slot_size = options.chunk + HEADER_BYTES;
+    if options.slots > (64u64 << 30) / slot_size {
         return Err("channel geometry exceeds the mapping limit".into());
     }
+    Ok(count)
+}
 
-    let stream_id = (u64::from(std::process::id()) << 32)
+fn make_stream_id() -> Result<u64, Box<dyn Error>> {
+    Ok((u64::from(std::process::id()) << 32)
         ^ u64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos(),
         )
-        .expect("nanoseconds fit u64");
+        .expect("nanoseconds fit u64"))
+}
+
+fn remove_channel(name: &str) {
+    if let Err(cleanup) = Channel::remove(name) {
+        eprintln!("06_large_object: remove {name} failed: {cleanup}");
+    }
+}
+
+fn completion_result(
+    run: &Run,
+    produced: Result<(), Box<dyn Error>>,
+    consumer_failed: bool,
+) -> Result<(), Box<dyn Error>> {
+    if let Err(error) = produced {
+        let message = run.error.lock().expect("error lock").clone();
+        eprintln!(
+            "06_large_object failed: {}",
+            if message.is_empty() {
+                error.to_string()
+            } else {
+                message
+            }
+        );
+        return Err(error);
+    }
+    if consumer_failed {
+        return Err("consumer thread panicked".into());
+    }
+    if run.failed.load(Ordering::Relaxed) {
+        let message = run.error.lock().expect("error lock").clone();
+        return Err(message.into());
+    }
+    Ok(())
+}
+
+fn run_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
+    let chunk_count = chunk_layout(options)?;
+    let stream_id = make_stream_id()?;
     let name = format!("mpmc-large-{}-{stream_id:x}", std::process::id());
     eprintln!("06_large_object: channel={name}");
-    let config = Config::new(slots, slot_size)?.trust_peers(Peers::SameUid);
+    let config =
+        Config::new(options.slots, options.chunk + HEADER_BYTES)?.trust_peers(Peers::SameUid);
     let channel = Arc::new(Channel::connect(&name, config)?);
     let run = Arc::new(Run {
         channel: Arc::clone(&channel),
-        total,
-        chunk,
+        total: options.total,
+        chunk: options.chunk,
         chunk_count,
         stream_id,
-        kind,
+        kind: options.kind,
         failed: AtomicBool::new(false),
         error: Mutex::new(String::new()),
     });
-
     let consumer = {
         let run = Arc::clone(&run);
         match std::thread::Builder::new().spawn(move || consume(&run)) {
             Ok(handle) => handle,
             Err(error) => {
                 drop(channel);
-                if let Err(cleanup) = Channel::remove(&name) {
-                    eprintln!("06_large_object: remove {name} failed: {cleanup}");
-                }
+                remove_channel(&name);
                 return Err(error.into());
             }
         }
@@ -625,56 +685,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     if consumer_failed {
         run.failed.store(true, Ordering::Relaxed);
     }
-
-    if let Err(error) = produced {
-        let message = run.error.lock().expect("error lock").clone();
-        eprintln!(
-            "06_large_object failed: {}",
-            if message.is_empty() {
-                error.to_string()
-            } else {
-                message
-            }
+    let result = completion_result(&run, produced, consumer_failed);
+    if result.is_ok() {
+        println!(
+            "06_large_object: kind={} bytes={} chunks={chunk_count} chunk={} slots={} stream={stream_id:x}",
+            kind_name(options.kind),
+            options.total,
+            options.chunk,
+            options.slots,
         );
-        drop(run);
-        drop(channel);
-        if let Err(cleanup) = Channel::remove(&name) {
-            eprintln!("06_large_object: remove {name} failed: {cleanup}");
-        }
-        return Err(error);
     }
-    if consumer_failed {
-        drop(run);
-        drop(channel);
-        if let Err(cleanup) = Channel::remove(&name) {
-            eprintln!("06_large_object: remove {name} failed: {cleanup}");
-        }
-        return Err("consumer thread panicked".into());
-    }
-    if run.failed.load(Ordering::Relaxed) {
-        let message = run.error.lock().expect("error lock").clone();
-        drop(run);
-        drop(channel);
-        if let Err(cleanup) = Channel::remove(&name) {
-            eprintln!("06_large_object: remove {name} failed: {cleanup}");
-        }
-        return Err(message.into());
-    }
-
-    println!(
-        "06_large_object: kind={} bytes={total} chunks={chunk_count} chunk={chunk} slots={slots} stream={stream_id:x}",
-        if kind == KIND_ARRAY {
-            "array"
-        } else if kind == KIND_RECORDS {
-            "records"
-        } else {
-            "document"
-        }
-    );
     drop(run);
     drop(channel);
-    if let Err(cleanup) = Channel::remove(&name) {
-        eprintln!("06_large_object: remove {name} failed: {cleanup}");
+    remove_channel(&name);
+    result
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    if !document_conformance() {
+        return Err("document conformance failed".into());
     }
-    Ok(())
+    let Some(options) = parse_options(std::env::args().skip(1))? else {
+        return Ok(());
+    };
+    run_scenario(&options)
 }

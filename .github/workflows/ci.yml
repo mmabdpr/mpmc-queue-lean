@@ -773,7 +773,7 @@ jobs:
               except OSError:
                   time.sleep(0.1)
           else:
-              print("NATS did not start", file=sys.stderr)
+              print("NATS did not start", file=sys.stderr)  # noqa: T201 - reports the startup failure to stderr
               raise SystemExit(1)
           PY
 
@@ -922,7 +922,7 @@ jobs:
               raise SystemExit(
                   "unexpected NATS disconnect row: " + "; ".join(problems)
               )
-          print("NATS disconnect row matched the exact measured cell")
+          print("NATS disconnect row matched the exact measured cell")  # noqa: T201 - reports the disconnect verdict
           PY
 
       - name: Stop brokers

@@ -2756,8 +2756,18 @@ def selftest() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912, PLR0915
-    """Record one SARIF provenance, run the gate, or run the self-test."""
+@dataclass(frozen=True)
+class Target:
+    """The validated repository, ref, commit, and alert tool."""
+
+    repo: str
+    ref: str
+    sha: str
+    tool: str
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser for the evidence gate."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", help="repository as OWNER/NAME")
     parser.add_argument("--ref", help="full ref, for example refs/heads/main")
@@ -2817,11 +2827,35 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912, PLR0915
         action="store_true",
         help="run the offline self-test instead of querying the API",
     )
-    args = parser.parse_args(argv)
-    if args.selftest:
-        return selftest()
-    if args.inventory:
-        return run_inventory(args.bazel, args.execution_log, args.execution_root)
+    return parser
+
+
+def positive(parser: argparse.ArgumentParser, name: str, value: int | None) -> int:
+    """Return a required positive integer argument."""
+    if value is None or value <= 0:
+        parser.error(f"{name} must be a positive integer")
+    return value
+
+
+def run_identity(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    ref: str,
+    sha: str,
+) -> RunIdentity:
+    """Build the exact run identity from the parser's positive integers."""
+    return RunIdentity(
+        run_id=positive(parser, "--run-id", args.run_id),
+        run_attempt=positive(parser, "--run-attempt", args.run_attempt),
+        ref=ref,
+        sha=sha,
+    )
+
+
+def validated_target(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> Target:
+    """Validate and return the repo, ref, sha, and tool arguments."""
     if args.record_provenance is not None and args.provenance_dir is not None:
         parser.error("--record-provenance and --provenance-dir are exclusive")
     if args.release and (
@@ -2844,13 +2878,15 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912, PLR0915
     tool = args.tool
     if not tool:
         parser.error("--tool must be a non-empty alert tool name")
+    return Target(repo=repo, ref=ref, sha=sha, tool=tool)
 
-    def positive(name: str, value: int | None) -> int:
-        """Return a required positive integer argument."""
-        if value is None or value <= 0:
-            parser.error(f"{name} must be a positive integer")
-        return value
 
+def dispatch(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    target: Target,
+) -> int:
+    """Run the requested provenance, gate, or release mode."""
     if args.record_provenance is not None:
         if args.language is None:
             parser.error("--language is required with --record-provenance")
@@ -2861,41 +2897,26 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912, PLR0915
                 path=Path(args.record_provenance),
                 language=args.language,
                 sarif_id=args.sarif_id,
-                repo=repo,
-                identity=RunIdentity(
-                    run_id=positive("--run-id", args.run_id),
-                    run_attempt=positive("--run-attempt", args.run_attempt),
-                    ref=ref,
-                    sha=sha,
-                ),
-                tool=tool,
+                repo=target.repo,
+                identity=run_identity(parser, args, target.ref, target.sha),
+                tool=target.tool,
             )
         )
     if args.provenance_dir is not None:
         return run_gate(
             GateSpec(
-                repo=repo,
-                identity=RunIdentity(
-                    run_id=positive("--run-id", args.run_id),
-                    run_attempt=positive("--run-attempt", args.run_attempt),
-                    ref=ref,
-                    sha=sha,
-                ),
-                tool=tool,
+                repo=target.repo,
+                identity=run_identity(parser, args, target.ref, target.sha),
+                tool=target.tool,
                 provenance_dir=Path(args.provenance_dir),
             )
         )
     if args.release:
         return run_release(
             ReleaseSpec(
-                repo=repo,
-                identity=RunIdentity(
-                    run_id=positive("--run-id", args.run_id),
-                    run_attempt=positive("--run-attempt", args.run_attempt),
-                    ref=ref,
-                    sha=sha,
-                ),
-                tool=tool,
+                repo=target.repo,
+                identity=run_identity(parser, args, target.ref, target.sha),
+                tool=target.tool,
             )
         )
     parser.error(
@@ -2903,6 +2924,18 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912, PLR0915
         "the evidence gate"
     )
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Record one SARIF provenance, run the gate, or run the self-test."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.inventory:
+        return run_inventory(args.bazel, args.execution_log, args.execution_root)
+    target = validated_target(parser, args)
+    return dispatch(parser, args, target)
 
 
 if __name__ == "__main__":

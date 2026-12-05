@@ -224,13 +224,14 @@ internal helpers now pass parameter structs or named option objects where two
 adjacent arguments were role-specific, and the fnv and hash helpers use a
 distinct accumulator type. The public 16-byte atomic helpers in
 `bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
-`impl.h` carry narrow `NOLINTBEGIN`/`NOLINTEND` blocks because their argument
-order is the compiled ABI. The generator wraps each kernel entry point in a
-site-specific
-`// NOLINTBEGIN(bugprone-easily-swappable-parameters,
-misc-use-anonymous-namespace, modernize-use-trailing-return-type)` /
-`// NOLINTEND(...)` pair, because the wrapped ABI parameter list puts the
-swappable-parameter finding on a continuation line. The four generated
+`impl.h` carry exact line-local `NOLINTNEXTLINE` annotations because their
+argument order is the compiled ABI. The generator puts a line-local
+`// NOLINTNEXTLINE(misc-use-anonymous-namespace,
+modernize-use-trailing-return-type)` annotation immediately before each kernel
+entry-point signature and a line-local
+`// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotation before
+the packed ABI parameter line, because the wrapped parameter list puts the
+swappable-parameter finding on that continuation line. The four generated
 `casHint` stores whose result register is never read now discard the result
 with an explicit `(void)` cast, and the two generated `loadCell` locals are
 `const`, so the generator no longer needs dead-store or const-correctness
@@ -242,8 +243,9 @@ generated entry points run a `for (;;)`/`switch` dispatch loop instead of
 `goto`, so `cppcoreguidelines-avoid-goto` has no remaining site. These changes
 satisfy `readability-identifier-length` and `readability-isolate-declaration`
 and reduce the measured cognitive complexity without changing the fixed-slot
-call sequence, the memory orders, or any branch target. The entry-point directives are comments added while rendering,
-not part of `kernelText`; the formatted body itself is what the digest covers.
+call sequence, the memory orders, or any branch target. Those line-local
+annotations are comments added while rendering, not part of `kernelText`; the
+formatted body itself is what the digest covers.
 The code-generation change updates that rendered-text digest but not the shm
 ABI hash, whose compatibility digest remains pinned to the reviewed base
 value; the `mpmc_cell`, `mpmc_slot`, and `mpmc_queue` sizes and offsets are
@@ -283,8 +285,8 @@ category. The previously unguarded reference shim now has
 not a family disable, and a header without a guard is still reported.
 
 `misc-include-cleaner` is enabled. The tool runs a second audit over a copy
-of the first-party tree with every `misc-include-cleaner` NOLINT (including
-`NOLINTBEGIN`/`NOLINTEND` pairs and bare `NOLINT`s) removed, then runs each
+of the first-party tree with every `misc-include-cleaner` annotation removed
+(`NOLINT`, `NOLINTNEXTLINE`, and `NOLINTBEGIN`/`NOLINTEND`), then runs each
 unit with `--checks=-*,misc-include-cleaner`. The audit must reproduce exactly
 the reviewed `path:line:column: message` baseline for the running platform and
 pinned clang-tidy version in `tools/clang_tidy.py`; a new diagnostic, a stale
@@ -299,9 +301,9 @@ platforms even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
 (for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`, `pollfd`,
 `CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the C++ model
 does not map the `UINT*_C` macros or placement `new`. The repository
-has 182 line-local `misc-include-cleaner` directives: 165 `NOLINTNEXTLINE`
-comments, nine trailing `NOLINT`s, and eight directives forming four
-`NOLINTBEGIN`/`NOLINTEND` pairs around short local sequences. They name the
+has 175 line-local `misc-include-cleaner` directives: 173 `NOLINTNEXTLINE`
+comments and two trailing `NOLINT`s; no `NOLINTBEGIN`/`NOLINTEND` region
+remains in the audited first-party C and C++ sources. They name the
 header and symbol the model misses. There is no global exception for the
 check. Remove a suppression only after the corresponding platform header
 model maps the named symbol and that platform's audit reports the diagnostic
@@ -405,11 +407,12 @@ The remaining exceptions are proved false positives, not style choices:
   only for bounds validation; marking them `[[nodiscard]]` would break
   warnings-as-errors installed-consumer builds. The bounds check still throws
   before any byte is returned.
-- The generated kernel keeps one site-specific
-  `NOLINTBEGIN`/`NOLINTEND` pair around each entry point for trailing return
-  types, `misc-use-anonymous-namespace`, and
-  `bugprone-easily-swappable-parameters` because the generated tokens must stay
-  valid C11. The generated `loadCell` locals are `const` and dead `casHint`
+- The generated kernel keeps a line-local
+  `NOLINTNEXTLINE(misc-use-anonymous-namespace, modernize-use-trailing-return-type)`
+  annotation before each entry-point signature and a line-local
+  `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotation before the
+  packed parameter line because the generated tokens must stay valid C11.
+  The generated `loadCell` locals are `const` and dead `casHint`
   results are discarded with `(void)`, so no const-correctness or dead-store
   suppression is needed; `std::unique_ptr<T[]>` and `std::make_unique<T[]>`
   sites carry a NOLINT because the array-ownership specialization is not a C
@@ -568,10 +571,11 @@ are handled at the reporting line:
   end-pointer plus range checks instead of `sscanf`.
 - Direct diagnostic or artifact I/O calls that intentionally discard their
   result use an explicit `(void)` cast, the CERT ERR33-C acknowledgement.
-- Generated kernel IR: `Mpmc/Codegen.lean` wraps each of the two entry points
-  in a `NOLINTBEGIN`/`NOLINTEND` pair for
-  `bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
-  `modernize-use-trailing-return-type`. The generated body uses `queue`,
+- Generated kernel IR: `Mpmc/Codegen.lean` puts line-local
+  `NOLINTNEXTLINE(misc-use-anonymous-namespace, modernize-use-trailing-return-type)`
+  annotations before the two entry-point signatures and line-local
+  `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotations before
+  their packed parameter lines. The generated body uses `queue`,
   `reg0`..`reg8`, one register declaration per line, and a `switch`-based state
   dispatch loop with no `goto`, satisfying the identifier-length,
   isolate-declaration, and avoid-goto checks and reducing cognitive complexity
@@ -579,7 +583,7 @@ are handled at the reporting line:
   stores
   whose result register is never read discard the result with an explicit
   `(void)` cast, and the two generated `loadCell` locals are `const`; neither
-  needs a suppression. The directives are outside the digested formatted body.
+  needs a suppression. The annotations are outside the digested formatted body.
   `check_ci_guards.py kernel-diagnostics` strips every `NOLINT` from a
   temporary copy of `kernel.inc`, runs the C11 translation unit and a generated
   valid C++20 consumer that includes the public header, parses every name in a
@@ -732,9 +736,10 @@ describe a standalone module rather than a host-owned fragment are ignored, by
 exact code: `CPY001`, `D100`, and `INP001`. The host shell, workflow, or action
 owns the SPDX header, the module docstring, and the importable package
 placement, so those rules would rewrite the host command rather than the
-fragment. Every other rule applies unchanged, and a snippet-specific Ruff
-exemption still requires the exact source digest and a stated reason; an unused
-exemption fails the gate. Ruff's formatter and mypy are not applied to these
+fragment. Every other rule applies unchanged. A snippet that cannot satisfy a
+rule because of its embedding form carries an exact line-local
+`# noqa: <code> - <reason>` comment; no source-digest exemption table remains.
+Ruff's formatter and mypy are not applied to these
 fragments: the formatter would rewrite the enclosing shell/workflow layout as
 if it were Python, and mypy cannot resolve names the host shell supplies.
 Tracked `.py` files remain covered by Ruff lint, Ruff format, and mypy strict.
@@ -1181,11 +1186,11 @@ channel, ABI, or proof.
   and the rendered installed package keeps the same CMake semantics.
 - `tools/check_embedded_python.py` applies the repository Ruff configuration
   and ignores only the exact fragment-shaped codes listed in
-  [Profiles](#profiles). Three exact-source exemptions suppress only `T201`:
-  the `choose_port` heredoc in `tools/bench_shm.sh` and the two NATS broker
-  heredocs in `ci.yml` print their command result to stdout/stderr, which is
-  their interface. Each exemption names the snippet and reason; an unused
-  exemption fails the gate.
+  [Profiles](#profiles). The three `T201` sites carry exact line-local
+  `# noqa: T201 - <reason>` comments: the `choose_port` heredoc in
+  `tools/bench_shm.sh` and the two NATS broker heredocs in `ci.yml` print their
+  command result to stdout/stderr, which is their interface. No source-digest
+  exemption table remains.
 - `.markdownlint-cli2.jsonc` keeps `default: true` and no global rule
   disables. MD013 bounds prose and headings at 120 columns; tables and code
   blocks remain unwrapped because their layout is structural, not prose. MD060
@@ -1193,17 +1198,19 @@ channel, ABI, or proof.
   aligned padding. `tools/check_config.py` rejects a disabled MD060 or a style
   outside the four values accepted by Markdownlint 0.42.2 (`any`, `aligned`,
   `compact`, and `tight`).
-- `Mpmc/Codegen.lean` wraps each generated kernel entry point in a reviewed
-  `NOLINTBEGIN`/`NOLINTEND` pair for
-  `bugprone-easily-swappable-parameters`, `misc-use-anonymous-namespace`, and
-  `modernize-use-trailing-return-type`. The generated identifiers, one
+- `Mpmc/Codegen.lean` puts reviewed line-local
+  `NOLINTNEXTLINE(misc-use-anonymous-namespace, modernize-use-trailing-return-type)`
+  annotations before each generated kernel entry-point signature and line-local
+  `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotations before
+  their packed parameter lines. The generated identifiers, one
   declaration per line, and the `switch`-based state dispatch loop with no
   `goto` satisfy the readability and avoid-goto checks without changing the
   fixed-slot sequence or memory orders. Dead
   `casHint` results use an explicit `(void)` discard and generated
   `loadCell` locals are `const`, so no dead-store or const-correctness
-  suppression remains. The directives are outside the digested formatted body,
-  so the rendered-text digest is the hash of exactly the shipped C text. That
+  suppression remains. The annotations are outside the digested formatted body,
+  so the rendered-text digest is the hash of exactly the shipped algorithm
+  text. That
   digest is generated-file integrity only: the shm ABI hash uses the separate
   reviewed compatibility digest, which stays pinned to the base live-channel
   value across generated-text-only changes. The compatibility digest changes

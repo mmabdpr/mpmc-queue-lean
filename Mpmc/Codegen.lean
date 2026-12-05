@@ -245,20 +245,25 @@ def liveOutSets (p : Program) : List (List Nat) :=
       if next = liveOuts then next else iterate fuel next
   iterate (p.blocks.length + 1) (List.replicate p.blocks.length ([] : List Nat))
 
-/-- Render one program exactly as it is shipped.  The text produced here is the
-    input to both the digest and the checked-in header, so a formatting change
-    is a digest change even when the addressed algorithm is unchanged.  Every
-    line is already clang-format-canonical under the repository's 80-column
-    profile, so the generated include needs no formatter exception. -/
-def programStr (p : Program) : String :=
+/-- Render the unannotated signature lines of one program.  The parameter
+    lines are the clang-format shape left after the generator's line-local
+    annotations are removed; `signatureLines` is the exact algorithm text that
+    `kernelText` digests. -/
+def signatureLines (p : Program) : List String :=
   let valueParam := if p.params.contains .value then ["uint64_t value"] else []
   let outParams := (List.range p.outCount).map (fun i => "uint64_t *out" ++ toString i)
   let params :=
     ["struct mpmc_queue *queue", "uint64_t capacity", "uint64_t mask", "uint64_t limit"] ++
       valueParam ++
       outParams
-  let signature :=
-    String.intercalate "\n" (formatCall 0 ("static inline uint64_t " ++ p.name ++ "(") params ") {")
+  let rest := params.drop 1
+  let queueLine := "    " ++ params.head! ++ (if rest.isEmpty then ") {" else ",")
+  let packed := if rest.isEmpty then [] else formatCall 0 "    " rest ") {"
+  ("static inline uint64_t " ++ p.name ++ "(") :: queueLine :: packed
+
+/-- Render one program from already chosen signature lines.  The body text is
+    shared by the digested algorithm and the annotated shipped header. -/
+def programStrFromSignature (signature : List String) (p : Program) : String :=
   let regs :=
     String.intercalate "\n"
       ((List.range p.regCount).map (fun i => "  uint64_t reg" ++ toString i ++ " = 0;"))
@@ -270,11 +275,17 @@ def programStr (p : Program) : String :=
           match p.blocks[i]? with
           | some b => blockStr i b (liveOuts[i]?.getD [])
           | none => ""))
-  signature ++ "\n" ++ regs ++ "\n  uint64_t state = UINT64_C(" ++ toString p.entry ++ ");\n" ++
+  String.intercalate "\n" signature ++ "\n" ++ regs ++ "\n  uint64_t state = UINT64_C(" ++
+    toString p.entry ++
+    ");\n" ++
     "  for (;;) {\n" ++
     "    switch (state) {\n" ++
     blocks ++
     "\n    default:\n      __builtin_trap();\n    }\n  }\n}"
+
+/-- The digested algorithm text: unannotated signature lines and body. -/
+def programStr (p : Program) : String :=
+  programStrFromSignature (signatureLines p) p
 
 /-- Synthetic control: the defining block never reads the `casHint` result, but
     a successor block does, so the rendered text must keep the assignment.
@@ -317,54 +328,78 @@ def deadCasProgram : Program :=
 #guard ((programStr deadCasProgram).splitOn "reg0 = mpmc_cas_u64").length == 1
 
 /-- The generated kernel entry points keep the fixed shared-memory ABI
-    parameter order, so C's swappable-parameter warning is expected across the
-    wrapped parameter lines.  The anonymous-namespace and trailing-return-type
-    rewrites are C++-only and cannot apply to the shared C11 header.  A
-    begin/end pair covers the whole entry point, including its wrapped
-    parameter list; `check_ci_guards.py` strips these lines and still audits
-    every diagnostic. -/
-def entryPointBegin : String :=
-  "// NOLINTBEGIN(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)"
+    parameter order, so C's swappable-parameter warning is expected on the
+    packed parameter line.  The anonymous-namespace and trailing-return-type
+    rewrites are C++-only and cannot apply to the shared C11 header, so each
+    entry point carries one line-local annotation for those two checks. -/
+def entryPointAnnotation : String :=
+  "// NOLINTNEXTLINE(misc-use-anonymous-namespace, modernize-use-trailing-return-type): C++-only rewrites cannot apply to the shared C11 header"
 
-def entryPointEnd : String :=
-  "// NOLINTEND(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)"
+/-- Line-local annotation for the fixed ABI parameter order.  It names only
+    the swappable-parameter check, so no other diagnostic is suppressed. -/
+def swappableAnnotation : String :=
+  "    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed shared-memory ABI parameter order"
+
+/-- Insert the two generator-owned annotations at their exact reporting lines:
+    the entry-point line and the packed parameter line. -/
+def annotatedSignatureLines (p : Program) : List String :=
+  let lines := signatureLines p
+  match lines with
+  | header :: queueLine :: packed =>
+    if packed.isEmpty then entryPointAnnotation :: header :: queueLine :: []
+    else entryPointAnnotation :: header :: queueLine :: swappableAnnotation :: packed
+  | _ => entryPointAnnotation :: lines
+
+/-- The annotated shipped form of one program. -/
+def programStrAnnotated (p : Program) : String :=
+  programStrFromSignature (annotatedSignatureLines p) p
 
 /-- The exact algorithm text covered by the digest: both programs in emission
-    order, with no generator-owned suppression or header text. -/
+    order, with no generator-owned annotation or header text. -/
 def kernelText : String :=
   programStr pushProgram ++ "\n\n" ++ programStr popProgram
 
 /-- The generator-owned body of the shipped include: both programs in emission
-    order, each wrapped in the reviewed entry-point suppression pair.  `render`
-    emits exactly this text between the digest define and the include guard. -/
+    order, each carrying the reviewed line-local annotations.  `render` emits
+    exactly this text between the digest define and the include guard. -/
 def kernelBody : String :=
-  entryPointBegin ++ "\n" ++ programStr pushProgram ++ "\n" ++ entryPointEnd ++ "\n\n" ++
-    entryPointBegin ++
-    "\n" ++
-    programStr popProgram ++
-    "\n" ++
-    entryPointEnd
+  programStrAnnotated pushProgram ++ "\n\n" ++ programStrAnnotated popProgram
 
-/-- Remove exactly the generator-owned entry-point suppression lines.  This
-    mirrors the stripped-header audit in `tools/check_ci_guards.py`, but at
-    build time it ties the rendered body to the digested algorithm text. -/
+/-- Remove exactly the generator-owned annotation lines.  This mirrors the
+    stripped-header audit in `tools/check_ci_guards.py`, but at build time it
+    ties the rendered body to the digested algorithm text. -/
 def stripEntryPointSuppressions (text : String) : String :=
   String.intercalate "\n" <|
-    (text.splitOn "\n").filter (fun line => line != entryPointBegin && line != entryPointEnd)
+    (text.splitOn "\n").filter
+      (fun line => line != entryPointAnnotation && line != swappableAnnotation)
 
 -- The shipped renderer owns no algorithm text beyond `kernelText`: stripping
--- only the reviewed suppression lines yields exactly the digested programs.
+-- only the reviewed annotation lines yields exactly the digested programs.
 #guard stripEntryPointSuppressions kernelBody == kernelText
 
--- The body has exactly one begin/end pair per entry point and the digested
--- text contains none, so the line filter cannot hide a duplicate suppression.
-#guard (kernelBody.splitOn entryPointBegin).length == 3
+#guard stripEntryPointSuppressions (programStrAnnotated pushProgram) == programStr pushProgram
 
-#guard (kernelBody.splitOn entryPointEnd).length == 3
+#guard stripEntryPointSuppressions (programStrAnnotated popProgram) == programStr popProgram
 
-#guard (kernelText.splitOn entryPointBegin).length == 1
+-- Exactly one entry-point annotation and one swappable-parameter annotation
+-- occur for each program, and the digested text contains neither.
+#guard ((programStrAnnotated pushProgram).splitOn entryPointAnnotation).length == 2
 
-#guard (kernelText.splitOn entryPointEnd).length == 1
+#guard ((programStrAnnotated popProgram).splitOn entryPointAnnotation).length == 2
+
+#guard ((programStrAnnotated pushProgram).splitOn swappableAnnotation).length == 2
+
+#guard ((programStrAnnotated popProgram).splitOn swappableAnnotation).length == 2
+
+#guard (kernelText.splitOn entryPointAnnotation).length == 1
+
+#guard (kernelText.splitOn swappableAnnotation).length == 1
+
+-- The stripper removes only the two generator-owned lines; an unrelated
+-- NOLINT survives, so the filter cannot hide arbitrary suppressions.
+#guard
+  stripEntryPointSuppressions "// NOLINTNEXTLINE(other-check): keep" ==
+    "// NOLINTNEXTLINE(other-check): keep"
 
 -- Negative control: a renderer edit that adds text not represented in the
 -- digested programs changes the stripped body, so the guard above would fail.
@@ -373,7 +408,7 @@ def stripEntryPointSuppressions (text : String) : String :=
 /-- FNV-1a 64 over the exact generated algorithm text.  This is the
     generated-file integrity digest: it changes with any generated-text change
     and is emitted in `kernel.inc`, but it is not an input to the live-channel
-    ABI hash.  The review-only entry-point suppression lines inserted by
+    ABI hash.  The review-only entry-point annotation lines inserted by
     `render` are outside `kernelText`; `kernelBody` is proven to strip back to
     `kernelText`, and the generated-file guard independently strips exactly
     those lines before auditing the C. -/

@@ -341,7 +341,7 @@ import socket
 
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])
+print(s.getsockname()[1])  # noqa: T201 - print writes the selected port to stdout, which is the shell function's interface
 s.close()
 PY
 }

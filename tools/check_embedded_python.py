@@ -20,15 +20,14 @@ executes a snippet, never requires its runtime arguments, and never writes to
 the repository.
 
 Workflow diagnostics name the file, job, step, and line.  A snippet that cannot
-satisfy a rule because of its embedding form carries a reviewed, per-snippet
-Ruff exemption with a concrete reason; an unused exemption is an error.
+satisfy a rule because of its embedding form carries an exact line-local
+``# noqa`` comment with a concrete reason.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import re
 import shutil
 import subprocess
@@ -64,7 +63,6 @@ WORKFLOW_SUFFIXES = (".yml", ".yaml")
 ACTION_PREFIX = ".github/actions/"
 ACTION_BASENAMES = ("action.yml", "action.yaml")
 PYTHON_SHELLS = frozenset({"python", "python3"})
-DIGEST_LENGTH = 16
 RUFF_VIOLATIONS = 1
 MIN_QUOTED_LENGTH = 2
 SELFTEST_SNIPPET_FORMS = {"shell": 5, "workflow": 7, "action": 7}
@@ -114,49 +112,6 @@ class Snippet:
     def location(self) -> str:
         """Return the file, line, and workflow context."""
         return f"{self.path}:{self.start_line} ({self.context})"
-
-    @property
-    def digest(self) -> str:
-        """Return the stable digest used by the Ruff exemption table."""
-        return hashlib.sha256(self.source.encode("utf-8")).hexdigest()[:DIGEST_LENGTH]
-
-
-@dataclass(frozen=True)
-class RuffExemption:
-    """A reviewed reason to relax selected Ruff rules for one snippet."""
-
-    digest: str
-    label: str
-    rules: frozenset[str]
-    reason: str
-
-
-# Every entry below is one exact snippet source.  The digest deliberately
-# replaces the line number: moving a snippet keeps its review, while editing
-# its text requires a fresh review.  An unused entry is itself an error, so a
-# stale exemption cannot survive.  The three entries suppress T201 only: these
-# heredocs are command bodies whose stdout/stderr is the interface, and their
-# line-local text is owned by the enclosing shell or workflow step.
-RUFF_EXEMPTIONS: tuple[RuffExemption, ...] = (
-    RuffExemption(
-        digest="614ad7e398933246",
-        label="tools/bench_shm.sh choose_port heredoc",
-        rules=frozenset({"T201"}),
-        reason="print writes the selected port to stdout, which is the interface.",
-    ),
-    RuffExemption(
-        digest="4cd6bdb4f06023af",
-        label="ci.yml NATS startup heredoc",
-        rules=frozenset({"T201"}),
-        reason="print reports the startup failure to stderr, the step's diagnostic.",
-    ),
-    RuffExemption(
-        digest="5e503c8dbcbbc4e9",
-        label="ci.yml NATS disconnect verdict heredoc",
-        rules=frozenset({"T201"}),
-        reason="print reports the matched disconnect row as the step's check result.",
-    ),
-)
 
 
 def _run_git(arguments: list[str]) -> bytes:
@@ -753,14 +708,6 @@ def syntax_error(snippet: Snippet) -> str | None:
     return None
 
 
-def _exemption_for(snippet: Snippet) -> RuffExemption | None:
-    """Return the reviewed Ruff exemption for ``snippet``, if any."""
-    for exemption in RUFF_EXEMPTIONS:
-        if exemption.digest == snippet.digest:
-            return exemption
-    return None
-
-
 def _ruff_command(ruff: str, ignored: frozenset[str]) -> list[str]:
     """Build the non-mutating Ruff command for one snippet."""
     command = [
@@ -820,12 +767,8 @@ def _ruff_diagnostic(snippet: Snippet, message: str) -> str:
 
 def lint_snippet(snippet: Snippet, ruff: str) -> list[str]:
     """Run the selected Ruff checks over one snippet without executing it."""
-    exemption = _exemption_for(snippet)
-    ignored = set(FRAGMENT_IGNORES)
-    if exemption is not None:
-        ignored.update(exemption.rules)
     result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
-        _ruff_command(ruff, frozenset(ignored)),
+        _ruff_command(ruff, FRAGMENT_IGNORES),
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -913,17 +856,6 @@ def _snippet_errors(snippets: list[Snippet], ruff: str) -> list[str]:
     return errors
 
 
-def _unused_exemption_errors(snippets: list[Snippet]) -> list[str]:
-    """Return one error for every Ruff exemption no longer matching a snippet."""
-    used_digests = {snippet.digest for snippet in snippets}
-    return [
-        f"ruff exemption for {exemption.label} is unused; remove or update it "
-        "after reviewing the snippet"
-        for exemption in RUFF_EXEMPTIONS
-        if exemption.digest not in used_digests
-    ]
-
-
 def check_tracked_files() -> int:
     """Parse and lint every tracked embedded Python snippet."""
     ruff = shutil.which("ruff")
@@ -950,7 +882,6 @@ def check_tracked_files() -> int:
     errors.extend(extraction_errors)
     errors.extend(_snippet_errors(snippets, ruff))
     errors.extend(unused_fragment_ignore_errors(emitted_fragment_codes(snippets, ruff)))
-    errors.extend(_unused_exemption_errors(snippets))
     if errors:
         print("\n".join(errors), file=sys.stderr)  # noqa: T201 - CLI output
         print(  # noqa: T201 - CLI output
@@ -1229,18 +1160,9 @@ def _selftest_action() -> list[str]:
     return failures
 
 
-def _selftest_exemptions() -> list[str]:
-    """Return every failure of the Ruff exemption table's self-test."""
+def _selftest_policy() -> list[str]:
+    """Return every failure of the fragment-ignore policy self-test."""
     failures: list[str] = []
-    for exemption in RUFF_EXEMPTIONS:
-        if len(exemption.digest) != DIGEST_LENGTH or not all(
-            char in "0123456789abcdef" for char in exemption.digest
-        ):
-            failures.append(f"exemption {exemption.label} has an invalid digest")
-        if not exemption.rules:
-            failures.append(f"exemption {exemption.label} names no rules")
-        if not exemption.reason.strip():
-            failures.append(f"exemption {exemption.label} has no reason")
     if unused_fragment_ignore_errors(set(FRAGMENT_IGNORES)):
         failures.append("the complete fragment ignore set was reported as unused")
     if not unused_fragment_ignore_errors(set(FRAGMENT_IGNORES) - {"D100"}):
@@ -1257,7 +1179,7 @@ def _selftest_failures() -> list[str]:
         _selftest_shell()
         + _selftest_workflow()
         + _selftest_action()
-        + _selftest_exemptions()
+        + _selftest_policy()
     )
 
 
@@ -1272,7 +1194,7 @@ def selftest() -> int:
         "embedded-python selftest: ok (shell, workflow, and composite-action "
         "heredocs, python3 -c, inline - run, shell: python, folded blocks, "
         "commented jobs/steps, quoted run keys, commented shell values, "
-        "ignored text, 3.11 grammar, and exemption policy)"
+        "ignored text, 3.11 grammar, and fragment-ignore policy)"
     )
     return 0
 
