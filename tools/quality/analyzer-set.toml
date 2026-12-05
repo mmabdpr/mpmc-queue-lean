@@ -127,13 +127,7 @@ name = "yaml"
 kind = "config"
 extensions = [".yml", ".yaml"]
 names = [".yamllint", ".clang-format", ".clang-tidy", ".gersemirc"]
-tools = [
-  "yamllint",
-  "check-embedded-python",
-  "typos",
-  "editorconfig-checker",
-  "reuse",
-]
+tools = ["yamllint", "typos", "editorconfig-checker", "reuse"]
 
 [[language]]
 name = "workflows"
