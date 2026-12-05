@@ -629,9 +629,14 @@ Every Rust crate and target enables the complete `clippy::all`,
 `clippy::pedantic`, and `clippy::cargo` groups through its `Cargo.toml`
 `[lints.clippy]` table, and every command below repeats the groups with
 `-D warnings`. The binding crate keeps `clippy::undocumented_unsafe_blocks`
-as an explicit denial in addition to the groups. No crate-level subset or
-blanket allow remains; the only exact allows are on reachable-value
-conversions whose inputs are bounded by construction.
+as an explicit denial in addition to the groups. No crate-level subset of a
+group remains. The remaining allowances are exact and single-lint:
+`needless_pass_by_value` on `Channel::connect` preserves its documented
+by-value contract, `dead_code` covers two ABI-mirror constants that the safe
+mapping intentionally folds into a wildcard, `multiple_crate_versions` on the
+two comparator crates only reports duplicate versions below the pinned
+`iceoryx2` 0.10.1, and the conversion allowances cover reachable values whose
+inputs are bounded by construction.
 
 The C# test project documents every public fixture and test method, so
 `GenerateDocumentationFile` keeps IDE0005 active without `NoWarn CS1591`. The
