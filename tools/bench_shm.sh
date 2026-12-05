@@ -338,6 +338,7 @@ start_redis() {
 choose_port() {
   python3 - <<'PY'
 import socket
+
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
 print(s.getsockname()[1])
@@ -364,6 +365,7 @@ EOF
     if python3 - "$port" <<'PY' 2>/dev/null
 import socket
 import sys
+
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=0.2)
 s.close()
 PY
@@ -430,47 +432,9 @@ run_iox2_throughput() {
       failed=$((failed + 1))
     fi
   done
-  python3 - "$LOGS" "$OUT/iox2-thr-1p1c-${payload}B.json" \
-    "iceoryx2" "$payload" "$buffer" "$reps" "$failed" <<'PY' || return 1
-import glob
-import json
-import re
-import statistics
-import sys
-logs, out, impl, payload, buffer, reps, failed = sys.argv[1:8]
-pattern = f"{logs}/iox2-thr-1p1c-{payload}B-r*.log"
-values = []
-for path in sorted(glob.glob(pattern)):
-    text = open(path, errors="replace").read()
-    m = re.search(r"([0-9.]+) M msg/s, ([0-9.]+) GiB/s, ([0-9.]+) ns/msg", text)
-    if m:
-        values.append(float(m.group(1)) * 1e6)
-failed = max(int(failed), int(reps) - len(values))
-if not values:
-    json.dump({
-        "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "throughput",
-        "producers": 1, "consumers": 1, "payload_bytes": int(payload),
-        "buffer": int(buffer), "reps": int(reps), "runs": [],
-        "summary": {"msg_per_s_median": 0, "msg_per_s_min": 0,
-                    "msg_per_s_max": 0, "gib_per_s_median": 0,
-                    "ns_per_message_median": 0, "measured_runs": 0,
-                    "failed_runs": int(failed)},
-    }, open(out, "w"))
-    sys.exit(1)
-med = statistics.median(values)
-json.dump({
-    "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "throughput",
-    "producers": 1, "consumers": 1, "payload_bytes": int(payload),
-    "buffer": int(buffer), "reps": int(reps),
-    "runs": [{"ok": True, "warmup": False, "msg_per_s": v} for v in values],
-    "summary": {"msg_per_s_median": med,
-                "msg_per_s_min": min(values), "msg_per_s_max": max(values),
-                "gib_per_s_median": med * int(payload) / 1073741824.0,
-                "ns_per_message_median": 1e9 / med if med else 0,
-                "measured_runs": len(values), "failed_runs": int(failed)},
-}, open(out, "w"))
-sys.exit(1 if failed else 0)
-PY
+  python3 "$ROOT/tools/bench_iox2_summary.py" throughput \
+    "$LOGS" "$OUT/iox2-thr-1p1c-${payload}B.json" \
+    "iceoryx2" "$payload" "$buffer" "$reps" "$failed" || return 1
 }
 
 run_iox2_latency() {
@@ -484,44 +448,9 @@ run_iox2_latency() {
       failed=$((failed + 1))
     fi
   done
-  python3 - "$LOGS" "$OUT/iox2-lat-1p1c-${payload}B.json" \
-    "iceoryx2" "$payload" "$reps" "$failed" <<'PY' || return 1
-import glob
-import json
-import re
-import statistics
-import sys
-logs, out, impl, payload, reps, failed = sys.argv[1:7]
-pattern = f"{logs}/iox2-lat-1p1c-{payload}B-r*.log"
-values = []
-for path in sorted(glob.glob(pattern)):
-    text = open(path, errors="replace").read()
-    m = re.search(r"half-RTT ([0-9.]+) ns", text)
-    if m:
-        values.append(float(m.group(1)))
-failed = max(int(failed), int(reps) - len(values))
-if not values:
-    json.dump({
-        "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "latency",
-        "producers": 1, "consumers": 1, "payload_bytes": int(payload),
-        "batch": 1, "reps": int(reps), "runs": [],
-        "summary": {"half_rtt_ns_median": 0, "half_rtt_ns_min": 0,
-                    "half_rtt_ns_max": 0, "measured_runs": 0,
-                    "failed_runs": int(failed)},
-    }, open(out, "w"))
-    sys.exit(1)
-med = statistics.median(values)
-json.dump({
-    "schema": "mpmc-shm-bench/1", "implementation": impl, "mode": "latency",
-    "producers": 1, "consumers": 1, "payload_bytes": int(payload),
-    "batch": 1, "reps": int(reps),
-    "runs": [{"ok": True, "warmup": False, "half_rtt_ns": v} for v in values],
-    "summary": {"half_rtt_ns_median": med, "half_rtt_ns_min": min(values),
-                "half_rtt_ns_max": max(values),
-                "measured_runs": len(values), "failed_runs": int(failed)},
-}, open(out, "w"))
-sys.exit(1 if failed else 0)
-PY
+  python3 "$ROOT/tools/bench_iox2_summary.py" latency \
+    "$LOGS" "$OUT/iox2-lat-1p1c-${payload}B.json" \
+    "iceoryx2" "$payload" "$reps" "$failed" || return 1
 }
 
 run_redis() {

@@ -41,36 +41,7 @@ cp -R "$root/bindings/rust/tests/." "$work/crate/tests/"
 cp -R "$root/bindings/c/src" "$work/crate/native/src"
 cp -R "$root/bindings/c/include" "$work/crate/native/include"
 
-python3 - "$work/crate/Cargo.toml" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-text = path.read_text()
-block = '''include = [
-    "Cargo.toml",
-    "Cargo.lock",
-    "build.rs",
-    "src/**",
-    "tests/**",
-    "native/**",
-    "README.md",
-    "LICENSE",
-    "NOTICE",
-    "CHANGELOG.md",
-]'''
-if not re.search(r"^include = \[", text, re.MULTILINE):
-    raise SystemExit("Cargo.toml has no include list")
-text = re.sub(
-    r"^include = \[.*?^\]",
-    block,
-    text,
-    count=1,
-    flags=re.MULTILINE | re.DOTALL,
-)
-path.write_text(text)
-PY
+python3 "$root/tools/package_rust_cargo.py" "$work/crate/Cargo.toml"
 
 cd "$work/crate"
 cargo package --list --locked >"$work/package-list.txt"

@@ -36,6 +36,13 @@ The release workflow cannot enable this setting.
    on that exact `main` commit.
 6. Confirm the tree is clean and `main` matches `origin/main`.
 
+If any required push workflow must be rerun, use **Re-run all jobs**, not
+**Re-run failed jobs**. The release gate records the run's current attempt and
+downloads all five CodeQL provenance artifacts named with that attempt. A
+partial rerun leaves the jobs that already succeeded -- and their attempt-named
+artifacts -- in the earlier attempt, so the evidence set for the current
+attempt is incomplete even when the run as a whole is green.
+
 ## Tag and publish
 
 ```sh
@@ -58,6 +65,38 @@ alerts as the CodeQL workflow. It never selects an older successful run or a
 newer same-commit upload. It then builds and verifies the archives, runs the
 source archive's Bazel suite and install/consumer checks, stages and tests the
 Rust crate, creates a draft, verifies the draft bytes, and publishes.
+
+## Runner tool versions
+
+Every runner tool whose version is part of a release or gate claim is asserted
+exactly:
+
+- The release job requires the Go runtime to report `go1.27.3`, the installed
+  Bazelisk module to be `v1.31.0`, and `git cat-file -t refs/tags/vX.Y.Z` to
+  return `tag` for an annotated tag whose peeled commit is the checkout.
+- The `CI` compiler lanes source `tools/quality/toolchains.env` and require
+  `gcc-13` to report `13.3.0` and `clang-18`/`clang++-18` to report `18.1.8`.
+  The .NET jobs require SDK `11.0.100`; the Rust lanes require `rustc` and
+  `cargo` to equal the matrix toolchain (`1.74.0` or `1.89.0`); the CodeQL
+  workflow requires `CodeQL` `2.27.4`, .NET `11.0.100`, and `clang-18`.
+
+The following are deliberate exceptions, not missing assertions:
+
+- The release job installs Rust `1.74.0` (the crate's MSRV) but only prints
+  `rustc --version`. The published artifacts are source archives and the Rust
+  crate, so a specific compiler build is not a release claim; MSRV
+  compatibility is exercised by the `CI` Rust lane, which does assert both
+  `rustc` and `cargo`.
+- The release job does not assert a C/C++ compiler version. It builds and
+  tests source with the runner compiler and does not publish C/C++ binaries;
+  compiler-sensitive verification belongs to the `CI` lanes above.
+- The comparative broker smoke installs the runner distribution's
+  `redis-server` and prints its version, but makes no claim about a particular
+  Redis release. NATS is pinned to `nats-server` `v2.15.3` by the versioned
+  download URL plus a SHA-256 check, so an additional version string assertion
+  would duplicate the pin.
+- Release and `CI` run Redis and NATS as local processes; no broker container
+  image is used, so there is no image tag to assert.
 
 ## Dependency and licence gates
 
@@ -102,6 +141,12 @@ Bazel build of the bindings, C/C++ examples, consumers, and bench targets),
 then a separate build of the negative fixture's positive-control branch),
 `python` (no build), `actions` (no build), and `rust` (no build).
 
+Each provenance artifact is uploaded with seven-day retention. The release
+check downloads the artifacts from the exact push run, so the seven-day window
+is the period during which that run's gate evidence can be collected; after it
+expires, the tag must be replaced by a new patch release rather than reusing
+the old one.
+
 ### Re-dispatching an older tag
 
 The gate is bound to the tagged commit's exact successful push runs and their
@@ -141,7 +186,9 @@ Do not publish a crate version that differs from the tagged C/Lean version.
 
 If verification fails before publication, check for a draft or published
 release. A draft may be replaced by re-running the workflow with the same tag.
-If the source needs a change, update `main`, wait for `CI`, `macOS CI`,
+If a required push run must be repeated, use **Re-run all jobs** so every
+attempt-named provenance artifact is regenerated. If the source needs a change,
+update `main`, wait for `CI`, `macOS CI`,
 `Quality`, and `CodeQL`, confirm each workflow has one completed successful push
 run for the exact `main` commit and that the CodeQL provenance artifacts for
 that run and attempt are clean, then delete and recreate the unpublished tag.

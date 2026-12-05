@@ -35,28 +35,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FEATURE_VERSION = (3, 11)
 # Rules that describe a standalone module file, not a fragment embedded in a
-# shell heredoc or workflow argument.  The host file carries the SPDX header,
-# the fragment is not a package, its public documentation belongs to the
-# enclosing command, its argv-derived values are not typed API, and it raises
-# SystemExit protocol diagnostics rather than library exceptions.  The parent
-# shell also owns file handles and glob expansion, so pathlib/context-manager
-# rewrites would change the host command rather than the fragment's meaning.
-# Every other repository Ruff rule applies unchanged.
+# shell heredoc or workflow argument.  Only the three module-shape rules remain:
+# the host file carries the SPDX header, the fragment is not a package, and its
+# public documentation belongs to the enclosing command.  File handling and
+# import formatting are no longer exempt: file-processing fragments live in
+# tracked helpers with context managers, and the remaining short snippets are
+# formatted as tracked modules.  Every ignore is exercised by at least one
+# snippet in the quality gate; an ignore no snippet needs is an error.
 FRAGMENT_IGNORES = frozenset(
     {
-        "ANN001",
-        "ANN201",
+        # The enclosing shell script or workflow owns the SPDX header.
         "CPY001",
+        # A command fragment does not own a module docstring.
         "D100",
-        "D103",
-        "EM101",
-        "I001",
+        # A stdin fragment is not a file in an importable package.
         "INP001",
-        "PTH123",
-        "PTH207",
-        "Q001",
-        "SIM115",
-        "TRY003",
     }
 )
 PY_DELIMITER = "PY"
@@ -85,6 +78,7 @@ STEP_NAME = re.compile(r"^[ \t]*name:[ \t]*(?P<name>.+?)[ \t]*$")
 RUFF_MESSAGE = re.compile(
     r"^embedded_snippet\.py:(?P<line>\d+):(?P<column>\d+): (?P<text>.+)$"
 )
+RUFF_CODE = re.compile(r"^embedded_snippet\.py:\d+:\d+: (?P<code>[A-Z]+[0-9]+)\b")
 YAML_QUOTES = "\"'"
 
 
@@ -586,11 +580,8 @@ def _exemption_for(snippet: Snippet) -> RuffExemption | None:
     return None
 
 
-def _ruff_command(ruff: str, exemption: RuffExemption | None) -> list[str]:
+def _ruff_command(ruff: str, ignored: frozenset[str]) -> list[str]:
     """Build the non-mutating Ruff command for one snippet."""
-    ignored = set(FRAGMENT_IGNORES)
-    if exemption is not None:
-        ignored.update(exemption.rules)
     command = [
         ruff,
         "check",
@@ -613,6 +604,25 @@ def _ruff_messages(output: str) -> list[str]:
     ]
 
 
+def _ruff_codes(output: str) -> set[str]:
+    """Return the Ruff rule codes in concise diagnostic output."""
+    codes: set[str] = set()
+    for line in _ruff_messages(output):
+        match = RUFF_CODE.match(line)
+        if match is not None:
+            codes.add(match.group("code"))
+    return codes
+
+
+def unused_fragment_ignore_errors(emitted: set[str]) -> list[str]:
+    """Return one error for every fragment ignore no snippet exercises."""
+    return [
+        f"fragment Ruff ignore {code} is unused; remove it"
+        for code in sorted(FRAGMENT_IGNORES)
+        if code not in emitted
+    ]
+
+
 def _ruff_diagnostic(snippet: Snippet, message: str) -> str:
     """Translate one Ruff diagnostic into the host file's line numbering."""
     match = RUFF_MESSAGE.match(message)
@@ -630,8 +640,11 @@ def _ruff_diagnostic(snippet: Snippet, message: str) -> str:
 def lint_snippet(snippet: Snippet, ruff: str) -> list[str]:
     """Run the selected Ruff checks over one snippet without executing it."""
     exemption = _exemption_for(snippet)
+    ignored = set(FRAGMENT_IGNORES)
+    if exemption is not None:
+        ignored.update(exemption.rules)
     result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
-        _ruff_command(ruff, exemption),
+        _ruff_command(ruff, frozenset(ignored)),
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -644,6 +657,22 @@ def lint_snippet(snippet: Snippet, ruff: str) -> list[str]:
         return [_ruff_diagnostic(snippet, message) for message in messages]
     detail = result.stderr.decode("utf-8", errors="replace").strip()
     return [f"{snippet.location}: ruff failed with exit {result.returncode}: {detail}"]
+
+
+def emitted_fragment_codes(snippets: list[Snippet], ruff: str) -> set[str]:
+    """Return every rule code the raw snippets trigger without fragment ignores."""
+    codes: set[str] = set()
+    for snippet in snippets:
+        result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
+            _ruff_command(ruff, frozenset()),
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            input=snippet.source.encode("utf-8"),
+        )
+        if result.returncode in (0, RUFF_VIOLATIONS):
+            codes.update(_ruff_codes(result.stdout.decode("utf-8", errors="replace")))
+    return codes
 
 
 def _read_text(path: Path) -> str | None:
@@ -724,6 +753,7 @@ def check_tracked_files() -> int:
     snippets, extraction_errors = _collect_snippets(shell_names, workflow_names)
     errors.extend(extraction_errors)
     errors.extend(_snippet_errors(snippets, ruff))
+    errors.extend(unused_fragment_ignore_errors(emitted_fragment_codes(snippets, ruff)))
     errors.extend(_unused_exemption_errors(snippets))
     if errors:
         print("\n".join(errors), file=sys.stderr)
@@ -893,6 +923,13 @@ def _selftest_exemptions() -> list[str]:
             failures.append(f"exemption {exemption.label} names no rules")
         if not exemption.reason.strip():
             failures.append(f"exemption {exemption.label} has no reason")
+    if unused_fragment_ignore_errors(set(FRAGMENT_IGNORES)):
+        failures.append("the complete fragment ignore set was reported as unused")
+    if not unused_fragment_ignore_errors(set(FRAGMENT_IGNORES) - {"D100"}):
+        failures.append("an unused fragment ignore was accepted")
+    sample = "embedded_snippet.py:1:1: CPY001 Missing copyright notice"
+    if _ruff_codes(sample) != {"CPY001"}:
+        failures.append(f"Ruff code parsing returned {_ruff_codes(sample)!r}")
     return failures
 
 

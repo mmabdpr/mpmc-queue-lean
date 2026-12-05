@@ -218,14 +218,53 @@ def entryPointBegin : String :=
 def entryPointEnd : String :=
   "// NOLINTEND(bugprone-easily-swappable-parameters, misc-use-anonymous-namespace, modernize-use-trailing-return-type)"
 
+/-- The exact algorithm text covered by the digest: both programs in emission
+    order, with no generator-owned suppression or header text. -/
 def kernelText : String :=
   programStr pushProgram ++ "\n\n" ++ programStr popProgram
+
+/-- The generator-owned body of the shipped include: both programs in emission
+    order, each wrapped in the reviewed entry-point suppression pair.  `render`
+    emits exactly this text between the digest define and the include guard. -/
+def kernelBody : String :=
+  entryPointBegin ++ "\n" ++ programStr pushProgram ++ "\n" ++ entryPointEnd ++ "\n\n" ++
+    entryPointBegin ++
+    "\n" ++
+    programStr popProgram ++
+    "\n" ++
+    entryPointEnd
+
+/-- Remove exactly the generator-owned entry-point suppression lines.  This
+    mirrors the stripped-header audit in `tools/check_ci_guards.py`, but at
+    build time it ties the rendered body to the digested algorithm text. -/
+def stripEntryPointSuppressions (text : String) : String :=
+  String.intercalate "\n" <|
+    (text.splitOn "\n").filter (fun line => line != entryPointBegin && line != entryPointEnd)
+
+-- The shipped renderer owns no algorithm text beyond `kernelText`: stripping
+-- only the reviewed suppression lines yields exactly the digested programs.
+#guard stripEntryPointSuppressions kernelBody == kernelText
+
+-- The body has exactly one begin/end pair per entry point and the digested
+-- text contains none, so the line filter cannot hide a duplicate suppression.
+#guard (kernelBody.splitOn entryPointBegin).length == 3
+
+#guard (kernelBody.splitOn entryPointEnd).length == 3
+
+#guard (kernelText.splitOn entryPointBegin).length == 1
+
+#guard (kernelText.splitOn entryPointEnd).length == 1
+
+-- Negative control: a renderer edit that adds text not represented in the
+-- digested programs changes the stripped body, so the guard above would fail.
+#guard stripEntryPointSuppressions (kernelBody ++ "\n// unrepresented edit") != kernelText
 
 /-- FNV-1a 64 over the exact generated algorithm text.  The digest is part of
     the shared-memory kernel-ABI hash, so a change to either program changes
     the ABI even if a human forgets to bump a version constant.  The review-only
-    `NOLINTNEXTLINE` lines inserted by `render` are outside `kernelText`; the
-    generated-file guard strips exactly those lines before auditing the C. -/
+    entry-point suppression lines inserted by `render` are outside `kernelText`;
+    `kernelBody` is proven to strip back to `kernelText`, and the generated-file
+    guard independently strips exactly those lines before auditing the C. -/
 def kernelDigest : Nat :=
   let mask := 18446744073709551615
   kernelText.toList.foldl (fun h c => ((h ^^^ c.toNat) * 1099511628211) &&& mask)
@@ -251,17 +290,7 @@ def render : String :=
     "#define MPMC_DETAIL_KERNEL_INC\n\n" ++
     banner ++
     digestDefine ++
-    entryPointBegin ++
-    "\n" ++
-    programStr pushProgram ++
-    "\n" ++
-    entryPointEnd ++
-    "\n\n" ++
-    entryPointBegin ++
-    "\n" ++
-    programStr popProgram ++
-    "\n" ++
-    entryPointEnd ++
+    kernelBody ++
     "\n#endif /* MPMC_DETAIL_KERNEL_INC */\n"
 
 end Mpmc.Codegen

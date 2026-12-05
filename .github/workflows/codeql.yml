@@ -189,7 +189,7 @@ jobs:
           name: codeql-provenance-${{ github.run_attempt }}-${{ matrix.language }}
           path: ${{ runner.temp }}/codeql-provenance.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   alerts:
     name: CodeQL open alerts

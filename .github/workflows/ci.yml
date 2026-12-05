@@ -287,6 +287,8 @@ jobs:
           #!/usr/bin/env python3
           import json
           import sys
+          from pathlib import Path
+
           args = dict(a.split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
           row = {
               "schema": "large_compare/1",
@@ -298,7 +300,7 @@ jobs:
               "status": "pass", "stream_id": args["--stream-id"],
               "completion_ns": 1000000, "error": "",
           }
-          with open(args["--jsonl"], "a", encoding="utf-8") as handle:
+          with Path(args["--jsonl"]).open("a", encoding="utf-8") as handle:
               handle.write(json.dumps(row) + "\n")
               handle.write("{bad-json\n")
           PY
@@ -328,6 +330,7 @@ jobs:
           cat > "$sleep_harness" <<'PY'
           #!/usr/bin/env python3
           import time
+
           time.sleep(30)
           PY
           chmod +x "$sleep_harness"
@@ -759,7 +762,9 @@ jobs:
           echo $! > "$RUNNER_TEMP/lc-brokers/nats.pid"
           python3 - <<'PY'
           import socket
+          import sys
           import time
+
           for _ in range(100):
               try:
                   with socket.create_connection(("127.0.0.1", 4622), 0.2):
@@ -767,7 +772,8 @@ jobs:
               except OSError:
                   time.sleep(0.1)
           else:
-              raise SystemExit("NATS did not start")
+              print("NATS did not start", file=sys.stderr)
+              raise SystemExit(1)
           PY
 
       - name: Build and run broker smoke

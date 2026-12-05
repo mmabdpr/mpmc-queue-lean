@@ -51,57 +51,9 @@ run_one() {
     --reps "$reps" --warmup "$warmup" \
     --api "$api" --verify "$verify" --kind "$kind" --json "$json" \
     2>&1 | tee -a "$out/run.log"
-  python3 - "$json" "$bytes" "$chunk" "$slots" "$reps" "$warmup" "$api" "$verify" "$kind" "$out/summary.tsv" <<'PY'
-import json
-import sys
-
-(
-    path,
-    size,
-    chunk,
-    slots,
-    reps,
-    warmup,
-    api,
-    verify,
-    kind,
-    summary,
-) = sys.argv[1:]
-with open(path, encoding="utf-8") as handle:
-    result = json.load(handle)
-
-
-def latency(field):
-    value = result[field]
-    return "N/A" if value is None else f"{value:.0f}"
-
-
-with open(summary, "a", encoding="utf-8") as handle:
-    handle.write(
-        "\t".join(
-            str(value)
-            for value in (
-                size,
-                chunk,
-                slots,
-                reps,
-                warmup,
-                api,
-                verify,
-                kind,
-                f"{result['median_gib_s']:.3f}",
-                f"{result['min_gib_s']:.3f}",
-                f"{result['max_gib_s']:.3f}",
-                latency("latency_p50_ns"),
-                latency("latency_p95_ns"),
-                latency("latency_p99_ns"),
-                result["latency_samples"],
-                result["peak_rss_bytes"],
-            )
-        )
-        + "\n"
-    )
-PY
+  python3 "$root/tools/bench_large_summary.py" \
+    "$json" "$bytes" "$chunk" "$slots" "$reps" "$warmup" "$api" "$verify" \
+    "$kind" "$out/summary.tsv"
 }
 
 for size in $sizes; do
