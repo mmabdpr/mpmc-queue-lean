@@ -337,6 +337,7 @@ start_redis() {
 
 choose_port() {
   python3 - <<'PY'
+# noqa: CPY001, D100, INP001 - synthetic fragment: the host owns the SPDX header, docstring, and package placement
 import socket
 
 s = socket.socket()
@@ -363,6 +364,7 @@ EOF
   echo "$NATS_PID" >"$SOCKETS/nats.pid"
   for _ in $(seq 1 100); do
     if python3 - "$port" <<'PY' 2>/dev/null
+# noqa: CPY001, D100, INP001 - synthetic fragment: the host owns the SPDX header, docstring, and package placement
 import socket
 import sys
 

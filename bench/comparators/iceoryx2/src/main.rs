@@ -19,12 +19,6 @@
 // benchmark.  Payloads are written through `payload_mut()` (no extra copy)
 // and every body byte is compared on receive.
 
-// iceoryx2 0.10.1's build graph pins duplicate embedded-io, shlex, syn, and
-// winnow versions. They are transitive dependencies, not selected by us, so
-// this crate cannot deduplicate them; keep multiple_crate_versions allowed
-// even when the command line re-enables clippy::cargo.
-#![allow(clippy::multiple_crate_versions)]
-
 use iceoryx2::prelude::*;
 use std::env;
 use std::error::Error;

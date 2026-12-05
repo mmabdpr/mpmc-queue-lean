@@ -17,12 +17,14 @@ by a suffix.  The precedence lets a shared name such as ``Cargo.toml`` or
 rejected, so a file can never match two classes at the same precedence level.
 
 The configured gates are part of the contract.  The CodeQL language matrix in
-``.github/workflows/codeql.yml``, the tool lanes required by ``tools/quality.sh``,
-and the Python checker scripts that script invokes are read from their real
-sources.  Every configured lane must have a matching blocking tool in the
-manifest; a required script lane that is missing or unmapped fails closed.
-Adding a lane without adding its manifest binding therefore fails this check
-instead of silently leaving the new gate outside the closed set.
+``.github/workflows/codeql.yml`` must name exactly the approved language set.
+The executable tool lanes are read from ``tools/quality.sh``: the required-tool
+block and the commands that actually run must both name every blocking lane,
+and the Python checker scripts that the script invokes are parsed separately.
+Every configured lane must have a matching blocking tool in the manifest; a
+required script lane that is missing or unmapped fails closed.  Adding a lane
+without adding its manifest binding, removing a lane, or changing the CodeQL
+matrix fails this check instead of silently weakening the closed set.
 
 ``--selftest`` exercises the validator with in-memory fixtures for unmapped
 files, duplicate languages, empty tool lists, unknown tools, unreasoned
@@ -38,7 +40,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -123,8 +125,12 @@ class ConfiguredGates:
     codeql_languages: tuple[str, ...]
     quality_tools: tuple[str, ...]
     quality_scripts: tuple[str, ...]
+    quality_invocations: tuple[str, ...] = ()
 
 
+# The CodeQL matrix must be exactly this set.  A removed cell is a silent
+# coverage loss and an extra cell is an unapproved analyzer; both fail closed.
+EXPECTED_CODEQL_LANGUAGES = ("actions", "c-cpp", "csharp", "python")
 # A CodeQL matrix language is bound to the manifest class that owns its source
 # tree.  The matrix entry must also name the matching ``codeql-*`` tool.
 CODEQL_LANGUAGE_CLASSES = {
@@ -136,6 +142,15 @@ CODEQL_LANGUAGE_CLASSES = {
 # ``tools/quality.sh`` requires these command names; a manifest tool name can
 # differ from the executable, but only through this explicit alias table.
 QUALITY_TOOL_ALIASES = {"npm": "npm-audit"}
+# A required tool can own more than one executable lane.  Both must remain in
+# the script; removing one is a silent gate loss even when the tool still runs.
+QUALITY_REQUIRED_LANES = {
+    "cargo-audit": ("cargo-audit audit",),
+    "npm": ("npm audit",),
+    "reuse": ("reuse lint",),
+    "ruff": ("ruff check", "ruff format"),
+    "taplo": ("taplo fmt", "taplo lint"),
+}
 # ``tools/quality.sh`` also runs Python checkers directly.  Every such script
 # must be listed here with its manifest tool, or be the validator itself; a new
 # unbound script lane fails closed instead of silently widening the gate.
@@ -151,6 +166,11 @@ CODEQL_LANGUAGE = re.compile(
 QUALITY_PYTHON_SCRIPT = re.compile(
     r"^[ \t]*python3[ \t]+tools/(?P<name>[A-Za-z0-9_]+)\.py(?=[ \t]|$)"
 )
+QUALITY_COMMAND = re.compile(
+    r"^[ \t]*(?P<command>[A-Za-z0-9_.-]+)"
+    r"(?:[ \t]+(?P<subcommand>[A-Za-z0-9_.-]+))?"
+)
+QUALITY_TWO_WORD_COMMANDS = frozenset({"cargo-audit", "npm", "reuse", "ruff", "taplo"})
 QUALITY_REQUIRED_BLOCK = re.compile(
     r"^required=\(\n(?P<body>.*?)^\)[ \t]*$",
     re.MULTILINE | re.DOTALL,
@@ -362,6 +382,31 @@ def _parse_quality_scripts(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
+def _parse_quality_invocations(text: str) -> tuple[str, ...]:
+    """Return the executable command lanes in ``tools/quality.sh``."""
+    block = QUALITY_REQUIRED_BLOCK.search(text)
+    if block is not None:
+        text = text[: block.start()] + text[block.end() :]
+    lanes: list[str] = []
+    for line in text.splitlines():
+        content = line.split("#", 1)[0].strip()
+        if not content:
+            continue
+        match = QUALITY_COMMAND.match(content)
+        if match is None:
+            continue
+        command = match.group("command")
+        if command == "python3":
+            continue
+        subcommand = match.group("subcommand")
+        if command in QUALITY_TWO_WORD_COMMANDS and subcommand is not None:
+            lane = f"{command} {subcommand}"
+        else:
+            lane = command
+        lanes.append(lane)
+    return tuple(dict.fromkeys(lanes))
+
+
 def configured_gates(
     codeql_workflow: Path = CODEQL_WORKFLOW,
     quality_script: Path = QUALITY_SCRIPT,
@@ -389,7 +434,8 @@ def configured_gates(
     if not scripts:
         msg = "tools/quality.sh runs no Python checker lanes"
         raise ManifestError(msg)
-    return ConfiguredGates(languages, tuple(tools), scripts)
+    invocations = _parse_quality_invocations(quality_text)
+    return ConfiguredGates(languages, tuple(tools), scripts, invocations)
 
 
 def _bound_quality_tool_errors(
@@ -510,6 +556,47 @@ def _quality_script_errors(
     return errors
 
 
+def _codeql_set_errors(gates: ConfiguredGates) -> list[str]:
+    """Require the CodeQL matrix to be exactly the approved language set."""
+    configured = list(gates.codeql_languages)
+    duplicates = sorted(
+        {language for language in configured if configured.count(language) > 1}
+    )
+    missing = sorted(set(EXPECTED_CODEQL_LANGUAGES) - set(configured))
+    unexpected = sorted(set(configured) - set(EXPECTED_CODEQL_LANGUAGES))
+    errors: list[str] = []
+    if duplicates:
+        errors.append(
+            "configured CodeQL languages contain duplicates: "
+            + ", ".join(repr(language) for language in duplicates)
+        )
+    if missing:
+        errors.append(
+            "configured CodeQL languages are missing: "
+            + ", ".join(repr(language) for language in missing)
+        )
+    if unexpected:
+        errors.append(
+            "configured CodeQL languages include unexpected: "
+            + ", ".join(repr(language) for language in unexpected)
+        )
+    return errors
+
+
+def _quality_invocation_errors(gates: ConfiguredGates) -> list[str]:
+    """Require every required tool's executable lane to remain in the script."""
+    lanes = set(gates.quality_invocations)
+    errors: list[str] = []
+    for required in gates.quality_tools:
+        expected = QUALITY_REQUIRED_LANES.get(required, (required,))
+        errors.extend(
+            f"configured quality lane '{lane}' is missing from tools/quality.sh"
+            for lane in expected
+            if lane not in lanes
+        )
+    return errors
+
+
 def _binding_errors(
     languages: list[Language],
     exclusions: set[str],
@@ -517,7 +604,9 @@ def _binding_errors(
 ) -> list[str]:
     """Require every configured gate lane to name a manifest tool."""
     return (
-        _codeql_binding_errors(languages, exclusions, gates)
+        _codeql_set_errors(gates)
+        + _quality_invocation_errors(gates)
+        + _codeql_binding_errors(languages, exclusions, gates)
         + _quality_lane_errors(languages, exclusions, gates)
         + _quality_script_errors(languages, exclusions, gates)
     )
@@ -623,7 +712,18 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
                 "name": "workflows",
                 "kind": "config",
                 "paths": [".github/workflows/ci.yml"],
-                "tools": ["actionlint", "typos", "check-embedded-python"],
+                "tools": [
+                    "actionlint",
+                    "typos",
+                    "check-embedded-python",
+                    "codeql-actions",
+                ],
+            },
+            {
+                "name": "csharp",
+                "kind": "code",
+                "extensions": [".cs"],
+                "tools": ["codeql-csharp"],
             },
         ],
         "exclusion": [{"name": "cppcheck", "reason": "overlaps the pinned stack"}],
@@ -636,6 +736,7 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
         "tools/run.sh",
         "LICENSE",
         ".github/workflows/ci.yml",
+        "src/app.cs",
     ]
     return manifest, tracked
 
@@ -643,7 +744,7 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
 def _selftest_gates() -> ConfiguredGates:
     """Return the configured lanes used by the self-test fixtures."""
     return ConfiguredGates(
-        codeql_languages=("c-cpp", "python"),
+        codeql_languages=("c-cpp", "csharp", "python", "actions"),
         quality_tools=("cargo-audit", "actionlint"),
         quality_scripts=(
             "check_analyzer_set",
@@ -651,6 +752,7 @@ def _selftest_gates() -> ConfiguredGates:
             "check_docs",
             "check_embedded_python",
         ),
+        quality_invocations=("cargo-audit audit", "actionlint"),
     )
 
 
@@ -678,6 +780,139 @@ def _expect_error(expectation: FixtureExpectation, failures: list[str]) -> None:
         )
 
 
+def _selftest_gate_guards(
+    base: dict[str, Any],
+    tracked: list[str],
+    gates: ConfiguredGates,
+    failures: list[str],
+) -> None:
+    """Exercise the exact CodeQL-set and executable-lane guard fixtures."""
+    _expect_error(
+        FixtureExpectation(
+            "missing CodeQL cell",
+            base,
+            tracked,
+            "configured CodeQL languages are missing: 'csharp'",
+            replace(gates, codeql_languages=("actions", "c-cpp", "python")),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "extra CodeQL cell",
+            base,
+            tracked,
+            "configured CodeQL languages include unexpected: 'ruby'",
+            replace(
+                gates,
+                codeql_languages=(*gates.codeql_languages, "ruby"),
+            ),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "duplicate CodeQL cell",
+            base,
+            tracked,
+            "configured CodeQL languages contain duplicates: 'python'",
+            replace(
+                gates,
+                codeql_languages=(*gates.codeql_languages, "python"),
+            ),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "removed checker lane",
+            base,
+            tracked,
+            "required quality script lane 'tools/check_docs.py' is missing",
+            replace(
+                gates,
+                quality_scripts=(
+                    "check_analyzer_set",
+                    "check_config",
+                    "check_embedded_python",
+                ),
+            ),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "removed ruff check lane",
+            base,
+            tracked,
+            "configured quality lane 'ruff check' is missing from tools/quality.sh",
+            replace(
+                gates,
+                quality_tools=(*gates.quality_tools, "ruff"),
+                quality_invocations=(*gates.quality_invocations, "ruff format"),
+            ),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "removed required tool invocation",
+            base,
+            tracked,
+            "configured quality lane 'actionlint' is missing from tools/quality.sh",
+            replace(gates, quality_invocations=("cargo-audit audit",)),
+        ),
+        failures,
+    )
+
+
+def _selftest_parsers(failures: list[str]) -> None:
+    """Exercise the CodeQL, checker-script, and executable-lane parsers."""
+    matrix_languages = _parse_codeql_languages(
+        "    matrix:\n"
+        "      include:\n"
+        "        - language: c-cpp # trailing matrix note\n"
+        "        - language: csharp\n"
+    )
+    if matrix_languages != ("c-cpp", "csharp"):
+        failures.append(
+            f"matrix comment parsing returned {matrix_languages!r}, expected "
+            "('c-cpp', 'csharp')"
+        )
+    parsed_scripts = _parse_quality_scripts(
+        "# python3 tools/commented.py\npython3 tools/check_docs.py\n"
+        "  python3 tools/check_docs.py --selftest\n"
+    )
+    if parsed_scripts != ("check_docs",):
+        failures.append(
+            f"quality script parsing returned {parsed_scripts!r}, expected "
+            "('check_docs',)"
+        )
+    parsed_invocations = _parse_quality_invocations(
+        "required=(\n"
+        "  actionlint\n"
+        "  ruff\n"
+        ")\n"
+        "# ruff check commented.py\n"
+        "  ruff check x.py\n"
+        "ruff format --check x.py\n"
+        "npm audit --audit-level=low\n"
+        "cargo-audit audit --file x\n"
+        "python3 tools/check_docs.py\n"
+    )
+    expected_invocations = (
+        "ruff check",
+        "ruff format",
+        "npm audit",
+        "cargo-audit audit",
+    )
+    if parsed_invocations != expected_invocations:
+        failures.append(
+            f"quality invocation parsing returned {parsed_invocations!r}, "
+            f"expected {expected_invocations!r}"
+        )
+
+
 def selftest() -> int:
     """Run the in-memory validator fixtures and report their status."""
     base, tracked = _selftest_fixture()
@@ -687,6 +922,8 @@ def selftest() -> int:
     valid_errors = validate(base, tracked, gates)
     if valid_errors:
         failures.append(f"valid fixture rejected: {valid_errors}")
+
+    _selftest_gate_guards(base, tracked, gates, failures)
 
     _expect_error(
         FixtureExpectation(
@@ -869,26 +1106,7 @@ def selftest() -> int:
         failures,
     )
 
-    matrix_languages = _parse_codeql_languages(
-        "    matrix:\n"
-        "      include:\n"
-        "        - language: c-cpp # trailing matrix note\n"
-        "        - language: csharp\n"
-    )
-    if matrix_languages != ("c-cpp", "csharp"):
-        failures.append(
-            f"matrix comment parsing returned {matrix_languages!r}, expected "
-            "('c-cpp', 'csharp')"
-        )
-    parsed_scripts = _parse_quality_scripts(
-        "# python3 tools/commented.py\npython3 tools/check_docs.py\n"
-        "  python3 tools/check_docs.py --selftest\n"
-    )
-    if parsed_scripts != ("check_docs",):
-        failures.append(
-            f"quality script parsing returned {parsed_scripts!r}, expected "
-            "('check_docs',)"
-        )
+    _selftest_parsers(failures)
 
     if failures:
         for failure in failures:
@@ -897,7 +1115,8 @@ def selftest() -> int:
     print(  # noqa: T201 - CLI output
         "analyzer-set selftest: ok (mapping, duplicate languages and selectors, "
         "empty and unknown tools, unreasoned exclusions, omitted and excluded "
-        "gate bindings, script lanes, commented matrix entries)"
+        "gate bindings, exact CodeQL language set, executable quality lanes, "
+        "script lanes, commented matrix entries)"
     )
     return 0
 

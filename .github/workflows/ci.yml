@@ -286,6 +286,7 @@ jobs:
           fake="$RUNNER_TEMP/fake-invalid.py"
           cat > "$fake" <<'PY'
           #!/usr/bin/env python3
+          # noqa: CPY001, D100 - synthetic fragment: the host owns the SPDX header, docstring, and package placement
           import json
           import sys
           from pathlib import Path
@@ -330,6 +331,7 @@ jobs:
           sleep_harness="$RUNNER_TEMP/fake-sleep.py"
           cat > "$sleep_harness" <<'PY'
           #!/usr/bin/env python3
+          # noqa: CPY001, D100 - synthetic fragment: the host owns the SPDX header, docstring, and package placement
           import time
 
           time.sleep(30)
@@ -552,6 +554,8 @@ jobs:
           cargo clippy --release --locked --all-targets \
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 
       # Comparator crates pin iceoryx2 0.10.1, which requires Rust 1.89, so
       # this step runs on the pinned 1.89.0 lanes only.  The examples manifest
@@ -563,10 +567,14 @@ jobs:
           cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
           cargo clippy --manifest-path examples/rust/Cargo.toml \
             --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked \
+            --manifest-path examples/rust/Cargo.toml
           cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml \
             -- --check
           cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
             --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked \
+            --manifest-path bench/comparators/iceoryx2/Cargo.toml
           cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
             --all-targets --locked
 
@@ -762,6 +770,7 @@ jobs:
             > "$RUNNER_TEMP/lc-brokers/nats.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/lc-brokers/nats.pid"
           python3 - <<'PY'
+          # noqa: CPY001, D100, INP001 - synthetic fragment: host owns the SPDX header, docstring, and package placement
           import socket
           import sys
           import time
@@ -861,6 +870,7 @@ jobs:
             exit 1
           fi
           python3 - "$RUNNER_TEMP/lc-brokers/disconnect" <<'PY'
+          # noqa: CPY001, D100, INP001 - synthetic fragment: host owns the SPDX header, docstring, and package placement
           import json
           import pathlib
           import re

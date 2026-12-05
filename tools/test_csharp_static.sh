@@ -37,25 +37,35 @@ trap 'rm -rf "$fixture_dir"' EXIT
 
 probe_script="$fixture_dir/probe_policy.py"
 cat >"$probe_script" <<'PY'
+# noqa: CPY001, D100, INP001 - synthetic fragment: the host owns the SPDX header, docstring, and package placement
 import json
 import sys
 
 project = sys.argv[1]
+mode = sys.argv[2] if sys.argv[2:] else "policy"
 properties = json.load(sys.stdin)["Properties"]
-expected = {
-    "AnalysisLevel": "latest-all",
-    "EnforceCodeStyleInBuild": "true",
-    "NuGetAudit": "true",
-    "NuGetAuditMode": "all",
-    "NuGetAuditLevel": "low",
-    "TreatWarningsAsErrors": "true",
-    "Nullable": "enable",
-}
+if mode == "fixture":
+    expected = {
+        "EnableNETAnalyzers": sys.argv[3],
+        "EnforceCodeStyleInBuild": sys.argv[4],
+    }
+else:
+    expected = {
+        "AnalysisLevel": "latest-all",
+        "EnforceCodeStyleInBuild": "true",
+        "NuGetAudit": "true",
+        "NuGetAuditMode": "all",
+        "NuGetAuditLevel": "low",
+        "TreatWarningsAsErrors": "true",
+        "Nullable": "enable",
+    }
 for name, value in expected.items():
     observed = properties.get(name)
     if observed != value:
         message = f"FAIL: {project} has {name}={observed!r}, expected {value!r}"
         raise SystemExit(message)
+if mode == "fixture":
+    raise SystemExit(0)
 codes = {code for code in properties.get("WarningsAsErrors", "").split(";") if code}
 for code in ("NU1900", "NU1901", "NU1902", "NU1903", "NU1904", "NU1905"):
     if code not in codes:
@@ -81,6 +91,42 @@ probe_project() {
     -getProperty:WarningsAsErrors -nologo |
     python3 "$probe_script" "$project"
 }
+
+# The negative fixture keeps analyzers and code style enabled by default, so
+# the positive-control build and the solution/CodeQL paths use the full
+# warnings-as-errors profile.  Only the intentionally uncompilable negative
+# cases pass the negative-only property, which must turn both off.
+fixture_project=bindings/csharp/Mpmc.Lean.NegativeFixture/Mpmc.Lean.NegativeFixture.csproj
+probe_fixture_analyzers() {
+  local enabled="$1"
+  shift
+  "${DOTNET:-dotnet}" msbuild "$fixture_project" \
+    -p:Configuration=Release "$@" \
+    -getProperty:EnableNETAnalyzers \
+    -getProperty:EnforceCodeStyleInBuild -nologo |
+    python3 "$probe_script" "$fixture_project" fixture "$enabled" "$enabled"
+}
+
+probe_fixture_analyzers true
+probe_fixture_analyzers false -p:MpmcNegativeFixture=true
+positive_block=$(sed -n '/^# Positive control:/,/^fi$/p' \
+  tools/test_csharp_negative.sh)
+if [[ -z "$positive_block" ]] ||
+  grep -Fq -- '-p:MpmcNegativeFixture=true' <<<"$positive_block"; then
+  echo "FAIL: the negative fixture positive control uses MpmcNegativeFixture" >&2
+  exit 1
+fi
+if ! grep -Fq -- '-p:MpmcNegativeFixture=true' tools/test_csharp_negative.sh; then
+  echo "FAIL: the negative fixture cases do not set MpmcNegativeFixture=true" >&2
+  exit 1
+fi
+if [[ "$(grep -Fc -- '-p:MpmcNegativeFixture=true' \
+  tools/test_csharp_negative.sh)" -ne 1 ]] ||
+  ! grep -A2 -F "build_fixture \"\$case\"" tools/test_csharp_negative.sh |
+  grep -Fq -- '-p:MpmcNegativeFixture=true'; then
+  echo "FAIL: MpmcNegativeFixture=true is not limited to the negative-case build" >&2
+  exit 1
+fi
 
 canonical_projects=(
   bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj
@@ -186,4 +232,4 @@ if ! grep -Fq 'NuGetAuditLevel' <<<"$rejection" ||
   printf '%s\n' "$rejection" >&2
   exit 1
 fi
-echo "C# audit and analyzer policy: Release canonical projects effective; contradictory and Release-only overrides rejected"
+echo "C# audit and analyzer policy: Release canonical projects effective; negative fixture analyzers enabled by default and disabled only for negative cases; contradictory and Release-only overrides rejected"

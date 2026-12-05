@@ -44,12 +44,18 @@ cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
 cargo clippy --release --all-targets --locked \
   --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
   -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+RUSTDOCFLAGS='-D warnings' cargo doc \
+  --manifest-path bench/large_compare/iceoryx2/Cargo.toml --no-deps --locked
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
 cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \
   -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+RUSTDOCFLAGS='-D warnings' cargo doc \
+  --manifest-path examples/rust/Cargo.toml --no-deps --locked
 cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml -- --check
 cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
   --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+RUSTDOCFLAGS='-D warnings' cargo doc \
+  --manifest-path bench/comparators/iceoryx2/Cargo.toml --no-deps --locked
 cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
   --all-targets --locked
 tools/package_rust.sh
@@ -112,8 +118,11 @@ bazel-bin/bench/large_compare/large_compare run \
   `../../examples/csharp/Mpmc.Lean.Examples.csproj`, and the
   `Mpmc.Lean.Package` packaging project, with the SDK's recommended analyzers
   and IDE0005. It runs the NUnit suite, `dotnet format`, and the scoped-span
-  negative fixture. `tools/package_smoke.sh` checks the production package
-  separately.
+  negative fixture. The fixture keeps analyzers and code style enabled by
+  default, including for its positive-control branch and the CodeQL extraction;
+  only its three intentionally uncompilable negative builds set
+  `-p:MpmcNegativeFixture=true`. `tools/package_smoke.sh` checks the production
+  package separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C
   translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
 - Lean sources must contain no `sorry` or `admit`, and no new `axiom`

@@ -49,10 +49,5 @@ static class Program
 #else
 // Positive control: the fixture compiles cleanly without a negative define,
 // proving the diagnostics below come from the case under test.
-static class Program
-{
-    private static void Main()
-    {
-    }
-}
+return;
 #endif

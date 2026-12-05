@@ -211,16 +211,22 @@ jobs:
           cargo clippy --release --locked --all-targets \
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 
       - name: Examples and comparator quality
         run: |
           cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
           cargo clippy --manifest-path examples/rust/Cargo.toml \
             --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked \
+            --manifest-path examples/rust/Cargo.toml
           cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml \
             -- --check
           cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
             --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked \
+            --manifest-path bench/comparators/iceoryx2/Cargo.toml
           cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
             --all-targets --locked
 

@@ -235,8 +235,10 @@ selftest_parser() {
 
 selftest_parser
 
-# Positive control: without a negative define the fixture must compile.  This
-# also proves the reference project and the extra compiler flags are healthy.
+# Positive control: without a negative define the fixture must compile under
+# the default analyzer and warnings-as-errors profile.  This also proves the
+# reference project and the extra compiler flags are healthy.  The
+# negative-only MpmcNegativeFixture property is deliberately not passed here.
 positive_log="${tmp}/positive.log"
 if ! build_fixture positive >"$positive_log" 2>&1; then
   echo "negative fixture did not compile without a negative define (positive control)" >&2
@@ -261,7 +263,8 @@ for index in "${!cases[@]}"; do
   log="${tmp}/${case}.log"
 
   if build_fixture "$case" \
-    -p:DefineConstants="$define" >"$log" 2>&1; then
+    -p:DefineConstants="$define" \
+    -p:MpmcNegativeFixture=true >"$log" 2>&1; then
     echo "negative case ${case} unexpectedly compiled (${description})" >&2
     tail -40 "$log" >&2
     exit 1

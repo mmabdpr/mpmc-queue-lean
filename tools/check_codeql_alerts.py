@@ -186,6 +186,7 @@ class RunEvidence:
     conclusion: str
     workflow_path: str
     started_at: str
+    updated_at: str
 
 
 @dataclass(frozen=True)
@@ -488,6 +489,7 @@ def parse_run_evidence(text: str) -> RunEvidence:
         conclusion=_optional_string(raw, "conclusion", "workflow run attempt"),
         workflow_path=_string(raw, "path", "workflow run attempt"),
         started_at=_string(raw, "run_started_at", "workflow run attempt"),
+        updated_at=_string(raw, "updated_at", "workflow run attempt"),
     )
 
 
@@ -1146,17 +1148,18 @@ def release_analysis_failures(
     identity: RunIdentity,
     *,
     tool: str,
-    started_at: str,
+    window: tuple[str, str],
     expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
 ) -> list[str]:
     """Require exactly one clean analysis per language attributable to the attempt."""
+    started_at, completed_at = window
     failures: list[str] = []
     attributable = [
         analysis
         for analysis in analyses
         if analysis.ref == identity.ref
         and analysis.commit_sha == identity.sha
-        and analysis.created_at >= started_at
+        and started_at <= analysis.created_at <= completed_at
     ]
     expected = {expected_category(language) for language in expected_languages}
     unexpected = sorted({analysis.category for analysis in attributable} - expected)
@@ -1221,7 +1224,7 @@ def run_release(
             analyses,
             spec.identity,
             tool=spec.tool,
-            started_at=evidence.started_at,
+            window=(evidence.started_at, evidence.updated_at),
             expected_languages=spec.expected_categories,
         )
     )
@@ -2548,6 +2551,7 @@ def _release_selftest(failures: list[str]) -> None:
         "conclusion": "success",
         "path": EXPECTED_WORKFLOW,
         "run_started_at": _SELFTEST_CREATED,
+        "updated_at": "2026-01-01T00:20:00Z",
     }
     clean_analyses = [_analysis_fixture(language) for language in EXPECTED_CATEGORIES]
     clean_jobs = [_job_fixture(language) for language in EXPECTED_CATEGORIES]
@@ -2705,7 +2709,7 @@ def _release_selftest(failures: list[str]) -> None:
                     "csharp",
                     AnalysisFixture(
                         id=9,
-                        created_at="2026-01-02T00:00:00Z",
+                        created_at="2026-01-01T00:10:00Z",
                         error="failed",
                     ),
                 )
@@ -2763,6 +2767,23 @@ def _release_selftest(failures: list[str]) -> None:
                 fixture
                 for fixture in clean_analyses
                 if fixture["category"] != "/language:csharp"
+            ],
+        )
+    )
+    expect_rejected(
+        ReleaseScenario(
+            "a later same-commit analysis outside the attempt",
+            "no CodeQL analysis for 'csharp'",
+            analyses=[
+                *[
+                    fixture
+                    for fixture in clean_analyses
+                    if fixture["category"] != "/language:csharp"
+                ],
+                _analysis_fixture(
+                    "csharp",
+                    AnalysisFixture(id=11, created_at="2026-01-01T00:30:00Z"),
+                ),
             ],
         )
     )
@@ -2873,8 +2894,8 @@ def selftest() -> int:
         "status, filtered analyses, rules/results counts, independent analysis "
         "keys, CLI version, run/attempt/branch/commit identity, displaced alert "
         "instances, API failures, API-authoritative release jobs, unique "
-        "attempt analyses, and run identity, compile-action inventory, "
-        "fail-closed JSON)"
+        "attempt analyses with a completion upper bound, and run identity, "
+        "compile-action inventory, fail-closed JSON)"
     )
     return 0
 

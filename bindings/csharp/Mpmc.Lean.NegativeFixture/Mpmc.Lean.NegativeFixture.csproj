@@ -12,13 +12,16 @@ SPDX-License-Identifier: CPAL-1.0
     <ImplicitUsings>disable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <!-- This project is a synthetic compiler-error input, not shipped code.
-        The negative-case script builds it once per case and requires the
-        exact CS diagnostic produced by the region under test. The binding
-        tree's closed analyzer profile would fail the build first (and its
-        style fixes would move the fixed source regions the script asserts
-        on), so analyzers stay off for this fixture alone. -->
-    <EnableNETAnalyzers>false</EnableNETAnalyzers>
-    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+        The positive control, the static probes, the solution build, and the
+        CodeQL positive-control extraction leave the negative-only
+        MpmcNegativeFixture property undefined, so analyzers and code style
+        stay enabled.  Only the three intentionally uncompilable negative cases
+        pass -p:MpmcNegativeFixture=true, which must disable both for that
+        invocation so the expected CS diagnostic is not masked by the binding
+        tree's closed analyzer profile (and its style fixes do not move the
+        fixed source regions the script asserts on). -->
+    <EnableNETAnalyzers Condition="'$(MpmcNegativeFixture)' == 'true'">false</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild Condition="'$(MpmcNegativeFixture)' == 'true'">false</EnforceCodeStyleInBuild>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Mpmc.Lean/Mpmc.Lean.csproj" />
