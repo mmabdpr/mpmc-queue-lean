@@ -537,9 +537,14 @@ public:
   [[nodiscard]] auto exit_ok(int index) const -> bool {
     /* The Darwin WIFEXITED/WEXITSTATUS macros cast their argument to int*
      * (for historical union-wait compatibility), which would otherwise drop
-     * this member function's const qualification.  Test a mutable copy. */
+     * this member function's const qualification.  Darwin therefore needs a
+     * mutable copy; the POSIX-conformant Linux macros accept a const copy. */
     const int raw = status.at(index);
+#if defined(__linux__)
+    const int mutable_status = raw;
+#else
     int mutable_status = raw;
+#endif
     return reaped.at(index) && WIFEXITED(mutable_status) &&
            WEXITSTATUS(mutable_status) == 0;
   }
