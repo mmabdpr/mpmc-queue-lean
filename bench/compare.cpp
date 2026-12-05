@@ -18,7 +18,7 @@
  *   git clone https://github.com/mmabdpr/mpmc-queue /path/to/mpmc-queue
  *   git -C /path/to/mpmc-queue checkout \
  *     0b980ff60ee9164252b3e4ff5a0c5f03a048ef84
- *   c++ -O3 -std=c++17 -I bindings/c/include \
+ *   c++ -O3 -std=c++20 -I bindings/c/include \
  *     -I /path/to/mpmc-queue/include bench/compare.cpp \
  *     bazel-bin/bindings/c/libmpmc.a -lpthread -o mpmc_compare
  *   ./mpmc_compare 5 2000000
@@ -52,10 +52,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -65,6 +67,18 @@ namespace {
 
 using u64 = std::uint64_t;
 using clock_type = std::chrono::steady_clock;
+
+template <typename... Args>
+// NOLINTNEXTLINE(misc-include-cleaner): LLVM 18 include model does not map std::format_string to <format>
+void print(std::FILE *stream, std::format_string<Args...> format,
+           Args &&...args) noexcept {
+  try {
+    const std::string text = std::format(format, std::forward<Args>(args)...);
+    (void)std::fwrite(text.data(), 1, text.size(), stream);
+  } catch (...) {
+    (void)std::fputs("compare: formatting failed\n", stream);
+  }
+}
 
 constexpr int kDecimalBase = 10;
 constexpr std::size_t kDefaultSlots = 4096;
@@ -83,7 +97,7 @@ auto parse_int(const char *text) -> int {
   char *end = nullptr;
   const std::int64_t value = std::strtol(text, &end, kDecimalBase);
   if (end == text || *end != '\0' || value < INT_MIN || value > INT_MAX) {
-    (void)std::fprintf(stderr, "invalid integer argument: %s\n", text);
+    print(stderr, "invalid integer argument: {}\n", text);
     std::_Exit(1);
   }
   return static_cast<int>(value);
@@ -162,7 +176,7 @@ inline void validate_topology(int producers, int consumers, u64 per_producer) {
   if (producers <= 0 || consumers <= 0 ||
       per_producer > UINT64_MAX / static_cast<u64>(producers) ||
       producers > INT_MAX - consumers) {
-    (void)std::fprintf(stderr, "invalid topology or work size\n");
+    print(stderr, "invalid topology or work size\n");
     std::_Exit(1);
   }
 }
@@ -242,8 +256,8 @@ void compare_pair(const comparison_setup &setup, comparison_rates &rates) {
           run_once<A>(setup.producers, setup.consumers, setup.per_producer);
     }
     if (setup.print_rounds) {
-      std::printf("  round %2d: ours %7.1f  reference %7.1f\n", round, rate_a,
-                  rate_b);
+      print(stdout, "  round {:2}: ours {:7.1f}  reference {:7.1f}\n", round,
+            rate_a, rate_b);
     }
     a_rates.push_back(rate_a);
     b_rates.push_back(rate_b);
@@ -253,10 +267,10 @@ void compare_pair(const comparison_setup &setup, comparison_rates &rates) {
   rates.a = a_rates[a_rates.size() / 2];
   rates.b = b_rates[b_rates.size() / 2];
   if (setup.print_rounds) {
-    std::printf("  ours min/med/max %.1f / %.1f / %.1f\n", a_rates.front(),
-                rates.a, a_rates.back());
-    std::printf("  ref  min/med/max %.1f / %.1f / %.1f\n", b_rates.front(),
-                rates.b, b_rates.back());
+    print(stdout, "  ours min/med/max {:.1f} / {:.1f} / {:.1f}\n",
+          a_rates.front(), rates.a, a_rates.back());
+    print(stdout, "  ref  min/med/max {:.1f} / {:.1f} / {:.1f}\n",
+          b_rates.front(), rates.b, b_rates.back());
   }
 }
 
@@ -266,19 +280,17 @@ auto main(int argc, char **argv) -> int try {
   const int rounds = argc > 1 ? parse_int(*std::next(argv, 1)) : 5;
   u64 per = kDefaultPerProducer;
   if (argc > 2 && !parse_u64(*std::next(argv, 2), &per)) {
-    (void)std::fprintf(stderr, "invalid per-producer work value: %s\n",
-                       *std::next(argv, 2));
+    print(stderr, "invalid per-producer work value: {}\n", *std::next(argv, 2));
     return 1;
   }
   const int only_p = argc > 3 ? parse_int(*std::next(argv, 3)) : 0;
   const int only_c = argc > 4 ? parse_int(*std::next(argv, 4)) : 0;
   const bool print_rounds = argc > 5 && parse_int(*std::next(argv, 5)) != 0;
   if (rounds <= 0 || per == 0) {
-    (void)std::fprintf(stderr, "rounds and work must be positive\n");
+    print(stderr, "rounds and work must be positive\n");
     return 1;
   }
-  std::printf("rounds=%d per_producer=%llu\n", rounds,
-              static_cast<unsigned long long>(per));
+  print(stdout, "rounds={} per_producer={}\n", rounds, per);
 
   auto compare_one = [&](const comparison_setup &setup,
                          comparison_rates &rates) {
@@ -287,21 +299,23 @@ auto main(int argc, char **argv) -> int try {
   if (only_p > 0 && only_c > 0) {
     comparison_rates rates{};
     compare_one({only_p, only_c, per, rounds, print_rounds}, rates);
-    std::printf("%dP/%dC  ours %7.1f M/s   reference %7.1f M/s   ratio %.2f\n",
-                only_p, only_c, rates.a, rates.b, rates.a / rates.b);
+    print(stdout,
+          "{}P/{}C  ours {:7.1f} M/s   reference {:7.1f} M/s   ratio {:.2f}\n",
+          only_p, only_c, rates.a, rates.b, rates.a / rates.b);
     return 0;
   }
   for (auto [p, c] : {std::pair{1, 1}, {2, 2}, {4, 4}, {4, 1}, {1, 4}}) {
     comparison_rates rates{};
     compare_one({p, c, per, rounds, print_rounds}, rates);
-    std::printf("%dP/%dC  ours %7.1f M/s   reference %7.1f M/s   ratio %.2f\n",
-                p, c, rates.a, rates.b, rates.a / rates.b);
+    print(stdout,
+          "{}P/{}C  ours {:7.1f} M/s   reference {:7.1f} M/s   ratio {:.2f}\n",
+          p, c, rates.a, rates.b, rates.a / rates.b);
   }
   return 0;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "compare: uncaught exception: %s\n", e.what());
+  print(stderr, "compare: uncaught exception: {}\n", e.what());
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "compare: uncaught unknown exception\n");
+  print(stderr, "compare: uncaught unknown exception\n");
   return 1;
 }

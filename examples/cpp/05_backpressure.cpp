@@ -22,6 +22,7 @@
  * Build and run:
  *   bazel test //examples/cpp:05_backpressure --test_output=errors
  */
+#include "example_format.h"
 #include "mpmc/shm.hpp"
 
 #include <array>
@@ -68,9 +69,9 @@ void require_write(int result) {
   [&] {                                                                        \
     if (!(cond)) {                                                             \
       if (test_counters::failures < 10) {                                      \
-        require_write(std::fprintf(stderr,                                     \
-                                   "05_backpressure: FAIL %s:%d: %s\n",        \
-                                   __FILE__, __LINE__, #cond));                \
+        require_write(example::write(                                          \
+            stderr, example::format("05_backpressure: FAIL {}:{}: {}\n",       \
+                                    __FILE__, __LINE__, #cond)));              \
       }                                                                        \
       ++test_counters::failures;                                               \
     }                                                                          \
@@ -93,17 +94,19 @@ auto make_event(std::uint32_t sequence) -> event {
 
 auto matches(const event &value, std::uint32_t sequence) -> bool {
   if (value.sequence != sequence || value.tag != kTag) {
-    (void)std::fprintf(
-        stderr, "05_backpressure: event %u has header sequence=%u tag=0x%08x\n",
-        static_cast<unsigned>(sequence), static_cast<unsigned>(value.sequence),
-        static_cast<unsigned>(value.tag));
+    example::print(
+        stderr,
+        example::format(
+            "05_backpressure: event {} has header sequence={} tag=0x{}\n",
+            sequence, value.sequence, example::hex8(value.tag)));
     return false;
   }
   for (std::size_t i = 0; i < sizeof(value.payload); ++i) {
     if (value.payload.at(i) != payload_byte(sequence, i)) {
-      (void)std::fprintf(
-          stderr, "05_backpressure: event %u payload mismatch at byte %llu\n",
-          static_cast<unsigned>(sequence), static_cast<unsigned long long>(i));
+      example::print(
+          stderr, example::format(
+                      "05_backpressure: event {} payload mismatch at byte {}\n",
+                      sequence, i));
       return false;
     }
   }
@@ -111,16 +114,15 @@ auto matches(const event &value, std::uint32_t sequence) -> bool {
 }
 
 auto make_name() -> std::string {
-  std::array<char, MPMC_SHM_NAME_MAX> buffer{};
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const int written = std::snprintf(
-      buffer.data(), buffer.size(), "ex05-backpressure-%ld-%llx",
-      static_cast<long>(getpid()), static_cast<unsigned long long>(stamp));
-  if (written <= 0 || static_cast<std::size_t>(written) >= buffer.size()) {
+  std::string name = example::format(
+      "ex05-backpressure-{}-{}", static_cast<std::int64_t>(getpid()),
+      example::hex(static_cast<std::uint64_t>(stamp)));
+  if (name.empty() || name.size() >= MPMC_SHM_NAME_MAX) {
     throw std::runtime_error("generated channel name is too long");
   }
-  return {buffer.data(), static_cast<std::size_t>(written)};
+  return name;
 }
 
 struct name_guard {
@@ -141,9 +143,9 @@ auto fill(mpmc::shm::channel &channel) -> bool {
     const event value = make_event(sequence);
     const mpmc::shm::status status = channel.try_send(&value, sizeof(value));
     if (status != mpmc::shm::status::ok) {
-      (void)std::fprintf(stderr, "05_backpressure: fill send %u failed: %s\n",
-                         static_cast<unsigned>(sequence),
-                         mpmc::shm::strerror(status));
+      example::print(
+          stderr, example::format("05_backpressure: fill send {} failed: {}\n",
+                                  sequence, mpmc::shm::strerror(status)));
       return false;
     }
   }
@@ -156,10 +158,11 @@ void check_rejection(mpmc::shm::channel &channel, const event &overflow) {
       channel.try_send(&overflow, sizeof(overflow));
   CHECK(overflow_status == mpmc::shm::status::no_buffer);
   if (overflow_status != mpmc::shm::status::no_buffer) {
-    (void)std::fprintf(stderr,
-                       "05_backpressure: full try_send returned %s, expected "
-                       "no_buffer\n",
-                       mpmc::shm::strerror(overflow_status));
+    example::print(
+        stderr,
+        example::format(
+            "05_backpressure: full try_send returned {}, expected no_buffer\n",
+            mpmc::shm::strerror(overflow_status)));
   }
 
   // send_with must reject before running the callback; no reservation is
@@ -230,7 +233,7 @@ auto main() -> int try {
   try {
     name = make_name();
   } catch (const std::exception &e) {
-    (void)std::fprintf(stderr, "05_backpressure: %s\n", e.what());
+    example::print(stderr, example::format("05_backpressure: {}\n", e.what()));
     return 1;
   }
 
@@ -248,13 +251,13 @@ auto main() -> int try {
     const mpmc::shm::status leftover = mpmc::shm::channel::remove(name);
     CHECK(leftover == mpmc::shm::status::not_found);
   } catch (const std::exception &e) {
-    (void)std::fprintf(stderr, "05_backpressure: %s\n", e.what());
+    example::print(stderr, example::format("05_backpressure: {}\n", e.what()));
     return 1;
   }
 
   if (test_counters::failures != 0) {
-    (void)std::fprintf(stderr, "05_backpressure: %d failure(s)\n",
-                       test_counters::failures);
+    example::print(stderr, example::format("05_backpressure: {} failure(s)\n",
+                                           test_counters::failures));
     return 1;
   }
 
@@ -262,10 +265,11 @@ auto main() -> int try {
             "channel removed)");
   return 0;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "05_backpressure: uncaught exception: %s\n",
-                     e.what());
+  example::print(
+      stderr,
+      example::format("05_backpressure: uncaught exception: {}\n", e.what()));
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "05_backpressure: uncaught unknown exception\n");
+  example::print(stderr, "05_backpressure: uncaught unknown exception\n");
   return 1;
 }

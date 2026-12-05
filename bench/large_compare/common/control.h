@@ -110,9 +110,10 @@ inline void control_store(std::uint64_t *pointer, std::uint64_t value,
 
 inline auto control_unique_name(std::uint64_t sequence) -> std::string {
   std::array<char, kControlUniqueNameBytes> buffer{};
-  (void)std::snprintf(buffer.data(), buffer.size(), "/lcc-%lx-%x",
-                      static_cast<unsigned long>(::getpid()),
-                      static_cast<unsigned>(sequence));
+  copy_text(std::format("/lcc-{:x}-{:x}",
+                        static_cast<std::uint64_t>(::getpid()),
+                        static_cast<unsigned>(sequence)),
+            buffer.data(), buffer.size());
   return {buffer.data()};
 }
 
@@ -144,6 +145,7 @@ public:
     const std::size_t bytes =
         static_cast<std::size_t>(words) * sizeof(std::uint64_t);
     const int descriptor =
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): shm_open is variadic by POSIX
         ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (descriptor < 0) {
       error =
@@ -208,6 +210,7 @@ public:
     }
     const std::size_t bytes =
         static_cast<std::size_t>(words) * sizeof(std::uint64_t);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): shm_open is variadic by POSIX
     const int descriptor = ::shm_open(name.c_str(), O_RDWR, 0);
     if (descriptor < 0) {
       error =

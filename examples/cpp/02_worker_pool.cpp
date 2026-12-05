@@ -22,6 +22,7 @@
  * Build and run:
  *   bazel test //examples/cpp:02_worker_pool --test_output=errors
  */
+#include "example_format.h"
 #include "mpmc.h"
 
 #include <atomic>
@@ -49,7 +50,7 @@ struct error_counter {
 
 void note_error(const char *what) {
   if (error_counter::errors.fetch_add(1, std::memory_order_relaxed) == 0) {
-    (void)std::fprintf(stderr, "02_worker_pool: %s\n", what);
+    example::print(stderr, example::format("02_worker_pool: {}\n", what));
   }
 }
 
@@ -156,23 +157,24 @@ auto verify_jobs(const std::vector<std::atomic<unsigned char>> &seen,
 
   int failures = 0;
   if (missing != 0) {
-    (void)std::fprintf(stderr,
-                       "02_worker_pool: %llu job(s) were never delivered\n",
-                       static_cast<unsigned long long>(missing));
+    example::print(stderr,
+                   example::format("02_worker_pool: {} job(s) were never "
+                                   "delivered\n",
+                                   missing));
     ++failures;
   }
   if (duplicated != 0) {
-    (void)std::fprintf(stderr,
-                       "02_worker_pool: %llu job(s) were delivered twice\n",
-                       static_cast<unsigned long long>(duplicated));
+    example::print(stderr,
+                   example::format("02_worker_pool: {} job(s) were delivered "
+                                   "twice\n",
+                                   duplicated));
     ++failures;
   }
   if (consumed.load(std::memory_order_relaxed) != kTotalJobs) {
-    (void)std::fprintf(stderr,
-                       "02_worker_pool: consumers counted %llu of %llu jobs\n",
-                       static_cast<unsigned long long>(
-                           consumed.load(std::memory_order_relaxed)),
-                       static_cast<unsigned long long>(kTotalJobs));
+    example::print(
+        stderr,
+        example::format("02_worker_pool: consumers counted {} of {} jobs\n",
+                        consumed.load(std::memory_order_relaxed), kTotalJobs));
     ++failures;
   }
   if (error_counter::errors.load(std::memory_order_relaxed) != 0) {
@@ -222,11 +224,12 @@ auto main() -> int {
 
     const int failures = verify_jobs(seen, consumed);
     if (failures != 0) {
-      (void)std::fprintf(stderr, "02_worker_pool: %d failure(s)\n", failures);
+      example::print(
+          stderr, example::format("02_worker_pool: {} failure(s)\n", failures));
       return 1;
     }
   } catch (const std::exception &e) {
-    (void)std::fprintf(stderr, "02_worker_pool: %s\n", e.what());
+    example::print(stderr, example::format("02_worker_pool: {}\n", e.what()));
     return 1;
   }
 

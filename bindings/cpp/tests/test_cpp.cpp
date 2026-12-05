@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <exception>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace {
@@ -30,6 +31,17 @@ void require_write(int result) {
   }
 }
 
+void report_failure(const char *file, int line, const char *expression) {
+  std::string message = "FAIL ";
+  message += file;
+  message += ':';
+  message += std::to_string(line);
+  message += ": ";
+  message += expression;
+  message += '\n';
+  require_write(std::fputs(message.c_str(), stderr));
+}
+
 } // namespace
 
 /* Report and stop: a failed check invalidates every later prerequisite, and
@@ -38,8 +50,7 @@ void require_write(int result) {
 #define CHECK(cond)                                                            \
   [&] {                                                                        \
     if (!(cond)) {                                                             \
-      require_write(std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,         \
-                                 __LINE__, #cond));                            \
+      report_failure(__FILE__, __LINE__, #cond);                               \
       ++test_counters::failures;                                               \
       std::abort();                                                            \
     }                                                                          \
@@ -110,14 +121,16 @@ auto main() -> int try {
   check_invalid_geometry();
 
   if (test_counters::failures != 0) {
-    require_write(
-        std::fprintf(stderr, "%d failure(s)\n", test_counters::failures));
+    std::string summary =
+        std::to_string(test_counters::failures) + " failure(s)\n";
+    require_write(std::fputs(summary.c_str(), stderr));
     return 1;
   }
   std::puts("cpp: ok");
   return 0;
 } catch (const std::exception &e) {
-  require_write(
-      std::fprintf(stderr, "cpp: unexpected exception: %s\n", e.what()));
+  (void)std::fputs("cpp: unexpected exception: ", stderr);
+  (void)std::fputs(e.what(), stderr);
+  (void)std::fputs("\n", stderr);
   return 1;
 }

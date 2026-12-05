@@ -24,6 +24,7 @@
  * Build and run:
  *   bazel test //examples/cpp:03_ping_pong --test_output=errors
  */
+#include "example_format.h"
 #include "mpmc/shm.hpp"
 
 #include <chrono>
@@ -82,16 +83,15 @@ static_assert(sizeof(wire_message) <= kSlotSize,
               "one ping/pong message must fit one slot");
 
 auto make_name() -> std::string {
-  std::array<char, MPMC_SHM_NAME_MAX> buffer{};
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const int written = std::snprintf(
-      buffer.data(), buffer.size(), "ex03-pingpong-%ld-%llx",
-      static_cast<long>(getpid()), static_cast<unsigned long long>(stamp));
-  if (written <= 0 || static_cast<std::size_t>(written) >= buffer.size()) {
+  std::string name = example::format(
+      "ex03-pingpong-{}-{}", static_cast<std::int64_t>(getpid()),
+      example::hex(static_cast<std::uint64_t>(stamp)));
+  if (name.empty() || name.size() >= MPMC_SHM_NAME_MAX) {
     throw std::runtime_error("generated channel name is too long");
   }
-  return {buffer.data(), static_cast<std::size_t>(written)};
+  return name;
 }
 
 auto make_config() -> mpmc::shm::config {
@@ -104,9 +104,10 @@ auto make_message(const message_fields &fields) -> wire_message {
   message.kind = fields.kind;
   message.sequence = fields.sequence;
   message.sender = fields.sender;
-  (void)std::snprintf(message.text.data(), message.text.size(), "%s-%llu",
-                      fields.kind == kPing ? "ping" : "pong",
-                      static_cast<unsigned long long>(fields.sequence));
+  example::copy_text(example::format("{}-{}",
+                                     fields.kind == kPing ? "ping" : "pong",
+                                     fields.sequence),
+                     message.text);
   return message;
 }
 
@@ -114,8 +115,8 @@ auto send_message(mpmc::shm::channel &channel, const wire_message &message,
                   const char *side) -> bool {
   const mpmc::shm::status status = channel.try_send(&message, sizeof(message));
   if (status != mpmc::shm::status::ok) {
-    (void)std::fprintf(stderr, "03_ping_pong: %s send failed: %s\n", side,
-                       mpmc::shm::strerror(status));
+    example::print(stderr, example::format("03_ping_pong: {} send failed: {}\n",
+                                           side, mpmc::shm::strerror(status)));
     return false;
   }
   return true;
@@ -131,47 +132,49 @@ auto receive_message(mpmc::shm::channel &channel, wire_message &message,
     const mpmc::shm::status status = channel.try_recv(received);
     if (status == mpmc::shm::status::ok) {
       if (received.size() != sizeof(message)) {
-        (void)std::fprintf(
+        example::print(
             stderr,
-            "03_ping_pong: %s received a %llu-byte message, expected "
-            "%llu\n",
-            side, static_cast<unsigned long long>(received.size()),
-            static_cast<unsigned long long>(sizeof(message)));
+            example::format(
+                "03_ping_pong: {} received a {}-byte message, expected {}\n",
+                side, received.size(), sizeof(message)));
         return false;
       }
       std::memcpy(&message, received.data(), sizeof(message));
       return true; // `received` releases its slot at the end of this scope.
     }
     if (status != mpmc::shm::status::empty) {
-      (void)std::fprintf(stderr, "03_ping_pong: %s receive failed: %s\n", side,
-                         mpmc::shm::strerror(status));
+      example::print(stderr,
+                     example::format("03_ping_pong: {} receive failed: {}\n",
+                                     side, mpmc::shm::strerror(status)));
       return false;
     }
     ++empty_polls;
     std::this_thread::sleep_for(kPause);
   }
-  (void)std::fprintf(
-      stderr, "03_ping_pong: %s timed out after %d empty polls (%.1f s)\n",
-      side, empty_polls,
-      std::chrono::duration<double>(kReceiveTimeout).count());
+  example::print(
+      stderr,
+      example::format(
+          "03_ping_pong: {} timed out after {} empty polls ({} s)\n", side,
+          empty_polls,
+          example::fixed(std::chrono::duration<double>(kReceiveTimeout).count(),
+                         1)));
   return false;
 }
 
 auto validate_message(const wire_message &message, std::uint32_t kind,
                       std::uint64_t sequence, const char *side) -> bool {
   std::array<char, sizeof(message.text)> expected{};
-  (void)std::snprintf(expected.data(), expected.size(), "%s-%llu",
-                      kind == kPing ? "ping" : "pong",
-                      static_cast<unsigned long long>(sequence));
+  example::copy_text(
+      example::format("{}-{}", kind == kPing ? "ping" : "pong", sequence),
+      expected);
   if (message.magic != kMagic || message.kind != kind ||
       message.sequence != sequence ||
       std::strcmp(message.text.data(), expected.data()) != 0) {
-    (void)std::fprintf(stderr,
-                       "03_ping_pong: %s received a malformed message "
-                       "(kind=%u sequence=%llu text='%s')\n",
-                       side, static_cast<unsigned>(message.kind),
-                       static_cast<unsigned long long>(message.sequence),
-                       message.text.data());
+    example::print(
+        stderr, example::format("03_ping_pong: {} received a malformed message "
+                                "(kind={} sequence={} text='{}')\n",
+                                side, message.kind, message.sequence,
+                                message.text.data()));
     return false;
   }
   return true;
@@ -192,12 +195,11 @@ auto parent_exchange(
       return false;
     }
     if (pong.sender != static_cast<std::uint64_t>(child)) {
-      (void)std::fprintf(
+      example::print(
           stderr,
-          "03_ping_pong: parent got a reply from pid %llu, expected "
-          "%llu\n",
-          static_cast<unsigned long long>(pong.sender),
-          static_cast<unsigned long long>(child));
+          example::format(
+              "03_ping_pong: parent got a reply from pid {}, expected {}\n",
+              pong.sender, static_cast<std::uint64_t>(child)));
       return false;
     }
     if (!validate_message(pong, kPong, sequence, "parent")) {
@@ -215,12 +217,11 @@ auto child_exchange(const exchange_channels &channels, pid_t parent) -> bool {
       return false;
     }
     if (ping.sender != static_cast<std::uint64_t>(parent)) {
-      (void)std::fprintf(
+      example::print(
           stderr,
-          "03_ping_pong: child got a request from pid %llu, expected "
-          "%llu\n",
-          static_cast<unsigned long long>(ping.sender),
-          static_cast<unsigned long long>(parent));
+          example::format(
+              "03_ping_pong: child got a request from pid {}, expected {}\n",
+              ping.sender, static_cast<std::uint64_t>(parent)));
       return false;
     }
     if (!validate_message(ping, kPing, sequence, "child")) {
@@ -260,7 +261,7 @@ auto main() -> int try {
   try {
     name = make_name();
   } catch (const std::exception &e) {
-    (void)std::fprintf(stderr, "03_ping_pong: %s\n", e.what());
+    example::print(stderr, example::format("03_ping_pong: {}\n", e.what()));
     return 1;
   }
 
@@ -300,7 +301,8 @@ auto main() -> int try {
         uplink.emplace(mpmc::shm::channel::connect(to_parent, config));
         result = child_exchange({&*down, &*uplink}, getppid()) ? 0 : 1;
       } catch (const std::exception &e) {
-        (void)std::fprintf(stderr, "03_ping_pong: child: %s\n", e.what());
+        example::print(stderr,
+                       example::format("03_ping_pong: child: {}\n", e.what()));
         result = 1;
       }
       down.reset();
@@ -320,12 +322,14 @@ auto main() -> int try {
       ++failures;
     } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
       if (WIFSIGNALED(status)) {
-        (void)std::fprintf(stderr, "03_ping_pong: child killed by signal %d\n",
-                           WTERMSIG(status));
+        example::print(
+            stderr, example::format("03_ping_pong: child killed by signal {}\n",
+                                    WTERMSIG(status)));
       } else {
-        (void)std::fprintf(stderr,
-                           "03_ping_pong: child exited with status %d\n",
-                           WEXITSTATUS(status));
+        example::print(
+            stderr,
+            example::format("03_ping_pong: child exited with status {}\n",
+                            WEXITSTATUS(status)));
       }
       ++failures;
     }
@@ -335,7 +339,7 @@ auto main() -> int try {
     down.reset();
     uplink.reset();
   } catch (const std::exception &e) {
-    (void)std::fprintf(stderr, "03_ping_pong: %s\n", e.what());
+    example::print(stderr, example::format("03_ping_pong: {}\n", e.what()));
     if (child > 0) {
       (void)kill(child, SIGTERM);
       int status = 0;
@@ -348,14 +352,16 @@ auto main() -> int try {
     const mpmc::shm::status removed = mpmc::shm::channel::remove(channel_name);
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
-      (void)std::fprintf(stderr, "03_ping_pong: remove(%s) failed: %s\n",
-                         channel_name.c_str(), mpmc::shm::strerror(removed));
+      example::print(
+          stderr, example::format("03_ping_pong: remove({}) failed: {}\n",
+                                  channel_name, mpmc::shm::strerror(removed)));
       ++failures;
     }
   }
 
   if (failures != 0) {
-    (void)std::fprintf(stderr, "03_ping_pong: %d failure(s)\n", failures);
+    example::print(stderr,
+                   example::format("03_ping_pong: {} failure(s)\n", failures));
     return 1;
   }
 
@@ -363,10 +369,11 @@ auto main() -> int try {
             "channels removed)");
   return 0;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "03_ping_pong: uncaught exception: %s\n",
-                     e.what());
+  example::print(
+      stderr,
+      example::format("03_ping_pong: uncaught exception: {}\n", e.what()));
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "03_ping_pong: uncaught unknown exception\n");
+  example::print(stderr, "03_ping_pong: uncaught unknown exception\n");
   return 1;
 }

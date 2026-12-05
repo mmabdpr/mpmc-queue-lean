@@ -8,6 +8,8 @@
 #ifndef LARGE_COMPARE_COMMON_STATS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_STATS_H
 
+#include "common/format.h"
+
 #include <array>
 #include <algorithm>
 #include <atomic>
@@ -46,7 +48,6 @@ inline constexpr double kP99Quantile = 0.99;
 inline constexpr std::size_t kJsonEscapeSlackBytes = 8;
 inline constexpr std::size_t kUnicodeEscapeBytes = 8;
 inline constexpr int kDefaultPrecision = 6;
-inline constexpr std::size_t kFormatBufferBytes = 64;
 inline constexpr double kNsPerSecond = 1e9;
 inline constexpr double kBytesPerGiB = 1073741824.0;
 inline constexpr unsigned kDecimalBase = 10;
@@ -76,7 +77,7 @@ inline auto error_text(int error) -> std::string {
   return std::string(text);
 #else
   if (strerror_r(error, buffer.data(), buffer.size()) != 0) {
-    (void)std::snprintf(buffer.data(), buffer.size(), "error %d", error);
+    copy_text(std::format("error {}", error), buffer.data(), buffer.size());
   }
   return {buffer.data()};
 #endif
@@ -122,8 +123,8 @@ inline auto self_usage() -> usage {
 #if defined(__linux__)
 inline auto read_linux_pid_usage(pid_t pid, usage &out) -> bool {
   std::array<char, 64> path{};
-  std::snprintf(path.data(), path.size(), "/proc/%ld/stat",
-                static_cast<long>(pid));
+  copy_text(std::format("/proc/{}/stat", static_cast<long>(pid)), path.data(),
+            path.size());
   std::ifstream stat(path.data());
   if (!stat) {
     return false;
@@ -154,8 +155,8 @@ inline auto read_linux_pid_usage(pid_t pid, usage &out) -> bool {
   out.cpu_ns = (utime + stime) * UINT64_C(1000000000) /
                static_cast<std::uint64_t>(ticks);
   std::array<char, 64> status_path{};
-  std::snprintf(status_path.data(), status_path.size(), "/proc/%ld/status",
-                static_cast<long>(pid));
+  copy_text(std::format("/proc/{}/status", static_cast<long>(pid)),
+            status_path.data(), status_path.size());
   std::ifstream status(status_path.data());
   std::string key;
   while (status >> key) {
@@ -296,9 +297,10 @@ inline auto json_escape(const std::string &value) -> std::string {
       if (static_cast<unsigned char>(character) <
           static_cast<unsigned char>(' ')) {
         std::array<char, kUnicodeEscapeBytes> buffer{};
-        (void)std::snprintf(
-            buffer.data(), buffer.size(), "\\u%04x",
-            static_cast<unsigned>(static_cast<unsigned char>(character)));
+        copy_text(std::format("\\u{:04x}",
+                              static_cast<unsigned>(
+                                  static_cast<unsigned char>(character))),
+                  buffer.data(), buffer.size());
         out += buffer.data();
       } else {
         out += character;
@@ -310,9 +312,7 @@ inline auto json_escape(const std::string &value) -> std::string {
 
 inline auto format_double(double value,
                           int precision = kDefaultPrecision) -> std::string {
-  std::array<char, kFormatBufferBytes> buffer{};
-  (void)std::snprintf(buffer.data(), buffer.size(), "%.*f", precision, value);
-  return {buffer.data()};
+  return std::format("{:.{}f}", value, precision);
 }
 
 inline auto median_time_ns(std::vector<std::uint64_t> times) -> std::uint64_t {

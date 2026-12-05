@@ -81,10 +81,11 @@ auto main() -> int try {
   std::puts("consumer-fluent: ok");
   return 0;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "consumer-fluent: uncaught exception: %s\n",
-                     e.what());
+  (void)std::fputs("consumer-fluent: uncaught exception: ", stderr);
+  (void)std::fputs(e.what(), stderr);
+  (void)std::fputs("\n", stderr);
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "consumer-fluent: uncaught unknown exception\n");
+  (void)std::fputs("consumer-fluent: uncaught unknown exception\n", stderr);
   return 1;
 }

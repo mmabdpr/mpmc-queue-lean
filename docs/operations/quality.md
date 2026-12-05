@@ -403,12 +403,18 @@ C/C++ implementation, which must remain valid C11, so `static_cast` cannot be
 used there. There is no family-wide or check-wide google exception.
 
 The `cppcoreguidelines-*` family is enabled check by check, not through a
-family glob, because one rewrite remains outstanding. The current full-family
-measurement on LLVM 18 reports 1,120 `pro-type-vararg` findings. Its deferred
-reason is printf-style benchmark writers. That check stays out of the profile
-until its rewrite is reviewed, and the self-test fails if the enabled set
-differs from the probe table or if the installed family contains an
-unclassified check. `pro-bounds-pointer-arithmetic` is enabled: the
+family glob, so every family member is an explicit reviewed entry. No
+`cppcoreguidelines` check is deferred. The full-family measurement on LLVM 18
+reported 1,121 `pro-type-vararg` findings across 30 files at `cfdf9d4`; those
+first-party variadic call sites were replaced rather than suppressed. C++20
+targets and non-public tools use `std::format`; the C++17 examples use
+`examples/cpp/example_format.h`, a small `std::to_chars`/`std::string`
+formatter, so the public headers stay C++17-compatible. C sources remain C.
+The only `pro-type-vararg` suppressions are exact reasoned
+`NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)` lines on POSIX calls
+(`fcntl`, `open`, `shm_open`, `execl`) whose platform declarations are
+variadic and have no type-safe call form. `pro-bounds-pointer-arithmetic` is
+enabled: the
 benchmark/example findings were removed with `std::span` views and the
 C++17-valid public headers use `std::next` and index views, so no
 pointer-arithmetic finding is suppressed. The non-public benchmark and example
@@ -421,7 +427,7 @@ dispatch loop in `Mpmc/Codegen.lean`, and the generated header contains no
 expressions, and standard integer-limit macros rather than suppressed; the
 public headers, generated kernel, examples, tests, and benchmarks all use the
 named values. `tools/clang_tidy.py` compiles one deliberately flagged probe
-for each of the 39 enabled checks, including the checks that currently have no
+for each of the 40 enabled checks, including the checks that currently have no
 production finding, and removes the probes afterward.
 
 The enabled checks were fixed rather than suppressed. `avoid-do-while` drove

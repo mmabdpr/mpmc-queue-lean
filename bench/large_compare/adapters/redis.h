@@ -454,9 +454,9 @@ public:
 private:
   static auto format_timeout(int milliseconds) -> std::string {
     std::array<char, redis_detail::kTimeoutBufferBytes> buffer{};
-    (void)std::snprintf(buffer.data(), buffer.size(), "%.3f",
-                        static_cast<double>(milliseconds) /
-                            redis_detail::kMsPerSecond);
+    copy_text(std::format("{:.3f}", static_cast<double>(milliseconds) /
+                                        redis_detail::kMsPerSecond),
+              buffer.data(), buffer.size());
     return {buffer.data()};
   }
 

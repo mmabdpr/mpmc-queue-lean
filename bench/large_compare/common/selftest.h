@@ -9,6 +9,7 @@
 #define LARGE_COMPARE_COMMON_SELFTEST_H
 
 #include "common/document.h"
+#include "common/format.h"
 #include "common/frame.h"
 #include "common/payload.h"
 #include "adapters/nats.h"
@@ -76,10 +77,9 @@ inline auto expect_equal(std::uint64_t actual, std::uint64_t expected,
     return true;
   }
   std::array<char, kErrorMessageBytes> buffer{};
-  (void)std::snprintf(buffer.data(), buffer.size(),
-                      "%s: got 0x%016llx, expected 0x%016llx", what,
-                      static_cast<unsigned long long>(actual),
-                      static_cast<unsigned long long>(expected));
+  copy_text(std::format("{}: got 0x{:016x}, expected 0x{:016x}", what, actual,
+                        expected),
+            buffer.data(), buffer.size());
   error = buffer.data();
   return false;
 }
@@ -297,8 +297,8 @@ inline auto document_selftest(std::string &error) -> bool {
       return false;
     }
     std::array<char, kLabelBytes> label{};
-    (void)std::snprintf(label.data(), label.size(), "%s (byte hash)",
-                        test.name);
+    copy_text(std::format("{} (byte hash)", test.name), label.data(),
+              label.size());
     if (!expect_equal(byte, test.byte_hash, label.data(), error)) {
       return false;
     }

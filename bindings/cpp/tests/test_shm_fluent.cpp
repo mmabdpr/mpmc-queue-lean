@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <format>
 #include <optional>
 #include <ratio>
 #include <span>
@@ -201,14 +202,25 @@ void require_write(int result) {
   }
 }
 
+template <typename... Args>
+// NOLINTNEXTLINE(misc-include-cleaner): LLVM 18 include model does not map std::format_string to <format>
+void write_text(std::format_string<Args...> format, Args &&...args) noexcept {
+  try {
+    const std::string message =
+        std::format(format, std::forward<Args>(args)...);
+    require_write(std::fputs(message.c_str(), stderr));
+  } catch (...) {
+    (void)std::fputs("test: formatting failed\n", stderr);
+  }
+}
+
 /* Report and stop: a failed check invalidates every later prerequisite, and
  * `std::abort()` makes that path visibly non-continuing to static analysis. */
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage): assertion macro preserves __FILE__, __LINE__, and expression text; C++17 has no source_location
 #define CHECK(cond)                                                            \
   [&] {                                                                        \
     if (!(cond)) {                                                             \
-      require_write(std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,         \
-                                 __LINE__, #cond));                            \
+      write_text("FAIL {}:{}: {}\n", __FILE__, __LINE__, #cond);               \
       ++test_counters::failures;                                               \
       std::abort();                                                            \
     }                                                                          \
@@ -219,26 +231,23 @@ void require_write(int result) {
   [&] {                                                                        \
     const shm::status status_ = (expr);                                        \
     if (status_ != (expected)) {                                               \
-      const std::string status_text = shm::strerror(status_);                  \
-      const std::string expected_text = shm::strerror(expected);               \
-      require_write(std::fprintf(                                              \
-          stderr, "FAIL %s:%d: %s = %d (%s), expected %d (%s)\n", __FILE__,    \
-          __LINE__, #expr, static_cast<int>(status_), status_text.c_str(),     \
-          static_cast<int>(expected), expected_text.c_str()));                 \
+      write_text("FAIL {}:{}: {} = {} ({}), expected {} ({})\n", __FILE__,     \
+                 __LINE__, #expr, static_cast<int>(status_),                   \
+                 shm::strerror(status_), static_cast<int>(expected),           \
+                 shm::strerror(expected));                                     \
       ++test_counters::failures;                                               \
       std::abort();                                                            \
     }                                                                          \
   }()
 
 auto make_name(const char *tag) -> std::string {
-  std::array<char, kNameBufferBytes> buffer{};
-  const int written = std::snprintf(
-      buffer.data(), buffer.size(), "shm-fluent-%ld-%d-%s",
-      static_cast<long>(getpid()), ++test_counters::name_counter, tag);
-  if (written < 0 || static_cast<std::size_t>(written) >= buffer.size()) {
+  std::string name =
+      std::format("shm-fluent-{}-{}-{}", static_cast<std::int64_t>(getpid()),
+                  ++test_counters::name_counter, tag);
+  if (name.size() >= kNameBufferBytes) {
     std::abort();
   }
-  return {buffer.data()};
+  return name;
 }
 
 auto make_config(std::uint64_t slots, std::uint64_t slot_size) -> shm::config {
@@ -301,21 +310,18 @@ auto crc32_ref(std::span<const std::byte> bytes) -> std::uint32_t {
 template <typename F> void expect_error(shm::status expected, F &&callback) {
   try {
     std::forward<F>(callback)();
-    require_write(
-        std::fprintf(stderr, "FAIL: expected error %d (%s), none thrown\n",
-                     static_cast<int>(expected), shm::strerror(expected)));
+    write_text("FAIL: expected error {} ({}), none thrown\n",
+               static_cast<int>(expected), shm::strerror(expected));
     ++test_counters::failures;
   } catch (const shm::error &e) {
     if (e.code() != expected) {
-      require_write(
-          std::fprintf(stderr, "FAIL: error code %d (%s), expected %d (%s)\n",
-                       static_cast<int>(e.code()), e.what(),
-                       static_cast<int>(expected), shm::strerror(expected)));
+      write_text("FAIL: error code {} ({}), expected {} ({})\n",
+                 static_cast<int>(e.code()), e.what(),
+                 static_cast<int>(expected), shm::strerror(expected));
       ++test_counters::failures;
     }
   } catch (const std::exception &e) {
-    require_write(
-        std::fprintf(stderr, "FAIL: wrong exception type: %s\n", e.what()));
+    write_text("FAIL: wrong exception type: {}\n", e.what());
     ++test_counters::failures;
   }
 }
@@ -324,8 +330,7 @@ template <typename F> void run_test(const char *name, F &&callback) {
   try {
     std::forward<F>(callback)();
   } catch (const std::exception &e) {
-    require_write(std::fprintf(stderr, "FAIL %s: unexpected exception: %s\n",
-                               name, e.what()));
+    write_text("FAIL {}: unexpected exception: {}\n", name, e.what());
     ++test_counters::failures;
   }
 }
@@ -2960,8 +2965,7 @@ auto main() -> int {
   run_test("removed", test_removed);
 
   if (test_counters::failures != 0) {
-    require_write(std::fprintf(stderr, "%d fluent C++ failure(s)\n",
-                               test_counters::failures));
+    write_text("{} fluent C++ failure(s)\n", test_counters::failures);
     return 1;
   }
   std::puts("shm_fluent_cpp: ok");

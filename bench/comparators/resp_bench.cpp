@@ -22,7 +22,7 @@
  * shared-memory benchmark.
  *
  * Build:
- *   clang++ -O3 -std=c++17 -I include bench/comparators/resp_bench.cpp \
+ *   clang++ -O3 -std=c++20 -I include bench/comparators/resp_bench.cpp \
  *       -lpthread -o .bench/build/resp_bench
  */
 #include "../shm/bench_common.h"
@@ -31,13 +31,13 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
-#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <format>
 #include <iterator>
 #include <limits>
 // NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
@@ -138,16 +138,16 @@ struct options {
   std::string server_version;
 };
 
-// NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style diagnostic helper
-__attribute__((noreturn, format(printf, 1, 2))) void die(const char *format,
-                                                         ...) {
-  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
-  va_list args;
-  va_start(args, format);
-  (void)std::fprintf(stderr, "resp_bench: ");
-  (void)std::vfprintf(stderr, format, args);
-  (void)std::fprintf(stderr, "\n");
-  va_end(args);
+template <typename... Args>
+// NOLINTNEXTLINE(misc-include-cleaner): LLVM 18 include model does not map std::format_string to <format>
+[[noreturn]] void die(std::format_string<Args...> format,
+                      Args &&...args) noexcept {
+  try {
+    const std::string text = std::format(format, std::forward<Args>(args)...);
+    mpmc_bench::print(stderr, "resp_bench: {}\n", text);
+  } catch (...) {
+    mpmc_bench::print(stderr, "resp_bench: fatal formatting failure\n");
+  }
   /* `_Exit` skips stdio teardown; flush the buffered header and diagnostic. */
   (void)std::fflush(stdout);
   (void)std::fflush(stderr);
@@ -278,15 +278,15 @@ public:
     }
   }
 
-  // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
-  __attribute__((format(printf, 2, 3))) void write(const char *format, ...) {
-    // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
-    va_list args;
-    va_start(args, format);
-    if (std::vfprintf(file_, format, args) < 0) {
+  void write_raw(std::string_view text) {
+    if (std::fwrite(text.data(), 1, text.size(), file_) != text.size()) {
       ok_ = false;
     }
-    va_end(args);
+  }
+
+  template <typename... Args>
+  void write(std::format_string<Args...> format, Args &&...args) {
+    write_raw(std::format(format, std::forward<Args>(args)...));
   }
 
   /* Flushes and closes the stream; false if any write or the close failed. */
@@ -340,23 +340,23 @@ public:
   auto connect_unix(const std::string &path) -> bool {
     fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd_ < 0) {
-      (void)std::fprintf(stderr, "resp_bench: socket: %s\n",
-                         mpmc_bench::error_text(errno).c_str());
+      mpmc_bench::print(stderr, "resp_bench: socket: {}\n",
+                        mpmc_bench::error_text(errno));
       return false;
     }
     sockaddr_un address{};
     std::memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     if (path.size() >= sizeof(address.sun_path)) {
-      (void)std::fprintf(stderr, "resp_bench: socket path too long\n");
+      mpmc_bench::print(stderr, "resp_bench: socket path too long\n");
       return false;
     }
     std::memcpy(&address.sun_path[0], path.c_str(), path.size() + 1);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): POSIX socket address representation
     if (::connect(fd_, reinterpret_cast<sockaddr *>(&address),
                   sizeof(address)) != 0) {
-      (void)std::fprintf(stderr, "resp_bench: connect(%s): %s\n", path.c_str(),
-                         mpmc_bench::error_text(errno).c_str());
+      mpmc_bench::print(stderr, "resp_bench: connect({}): {}\n", path,
+                        mpmc_bench::error_text(errno));
       return false;
     }
     int buffer = kSocketBufferBytes;
@@ -836,7 +836,7 @@ auto run_bitmap_selftest() -> int;
 
 void expect_selftest(int *failures, const char *name, bool succeeded) {
   if (!succeeded) {
-    std::printf("resp_bench: selftest FAIL: %s\n", name);
+    mpmc_bench::print(stdout, "resp_bench: selftest FAIL: {}\n", name);
     ++*failures;
   }
 }
@@ -1163,10 +1163,11 @@ auto run_selftest() -> int {
   failures += run_bitmap_selftest();
 
   if (failures != 0) {
-    std::printf("resp_bench: selftest failed: %d check(s)\n", failures);
+    mpmc_bench::print(stdout, "resp_bench: selftest failed: {} check(s)\n",
+                      failures);
     return 1;
   }
-  std::printf("resp_bench: selftest ok\n");
+  mpmc_bench::print(stdout, "resp_bench: selftest ok\n");
   return 0;
 }
 
@@ -1221,7 +1222,7 @@ auto read_nonnegative_reply(redis_connection *connection, std::int64_t *value,
   char kind = 0;
   if (!connection->read_reply(&kind, value, nullptr) ||
       !is_nonnegative_integer_reply(kind, *value)) {
-    (void)std::fprintf(stderr, "resp_bench: %s\n", error);
+    mpmc_bench::print(stderr, "resp_bench: {}\n", error);
     return false;
   }
   return true;
@@ -1263,7 +1264,7 @@ auto worker_producer(const options &opts) -> int {
     const u64 batch = std::min<u64>(opts.batch, opts.count - sent);
     std::string out;
     if (!producer_buffer_fits(batch, opts.payload)) {
-      (void)std::fprintf(stderr, "resp_bench: batch buffer overflows size_t\n");
+      mpmc_bench::print(stderr, "resp_bench: batch buffer overflows size_t\n");
       return 2;
     }
     out.reserve(static_cast<std::size_t>(batch) *
@@ -1408,9 +1409,8 @@ auto write_consumer_bitmap(const options &opts,
                            const consumer_accounting &state) -> bool {
   gsl::owner<FILE *> file = std::fopen(opts.bitmap.c_str(), "wb");
   if (file == nullptr) {
-    (void)std::fprintf(stderr, "resp_bench: cannot write bitmap %s: %s\n",
-                       opts.bitmap.c_str(),
-                       mpmc_bench::error_text(errno).c_str());
+    mpmc_bench::print(stderr, "resp_bench: cannot write bitmap {}: {}\n",
+                      opts.bitmap, mpmc_bench::error_text(errno));
     return false;
   }
   bool write_ok =
@@ -1425,8 +1425,8 @@ auto write_consumer_bitmap(const options &opts,
     write_ok = false;
   }
   if (!write_ok) {
-    (void)std::fprintf(stderr, "resp_bench: failed to write bitmap %s\n",
-                       opts.bitmap.c_str());
+    mpmc_bench::print(stderr, "resp_bench: failed to write bitmap {}\n",
+                      opts.bitmap);
   }
   return write_ok;
 }
@@ -1445,13 +1445,13 @@ auto worker_consumer(const options &opts) -> int {
   u64 total = 0;
   if (!checked_mul(static_cast<u64>(opts.producers), opts.per_producer,
                    &total)) {
-    (void)std::fprintf(stderr, "resp_bench: message count overflows u64\n");
+    mpmc_bench::print(stderr, "resp_bench: message count overflows u64\n");
     return 2;
   }
   const u64 total_bits = opts.payload == 0 ? 0 : total;
   std::size_t bitmap_bytes = 0;
   if (!bitmap_bytes_for(total_bits, &bitmap_bytes)) {
-    (void)std::fprintf(stderr, "resp_bench: bitmap size overflows\n");
+    mpmc_bench::print(stderr, "resp_bench: bitmap size overflows\n");
     return 2;
   }
   consumer_accounting state;
@@ -1521,13 +1521,13 @@ struct child_handle {
 };
 
 void set_cloexec(int descriptor) {
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD
+  // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD; fcntl is variadic by POSIX
   const int flags = fcntl(descriptor, F_GETFD);
   if (flags >= 0) {
-    // NOLINTBEGIN(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC
+    // NOLINTBEGIN(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC; fcntl is variadic by POSIX
     fcntl(descriptor, F_SETFD,
           static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
-    // NOLINTEND(misc-include-cleaner)
+    // NOLINTEND(misc-include-cleaner, cppcoreguidelines-pro-type-vararg)
   }
 }
 
@@ -1536,7 +1536,7 @@ auto spawn_worker(const std::string &self,
   std::array<int, 2> ready_pipe = {-1, -1};
   std::array<int, 2> start_pipe = {-1, -1};
   if (pipe(ready_pipe.data()) != 0 || pipe(start_pipe.data()) != 0) {
-    die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
+    die("pipe failed: {}", mpmc_bench::error_text(errno));
   }
   set_cloexec(ready_pipe[0]);
   set_cloexec(ready_pipe[1]);
@@ -1557,7 +1557,7 @@ auto spawn_worker(const std::string &self,
   argv.push_back(nullptr);
   const pid_t pid = fork();
   if (pid < 0) {
-    die("fork failed: %s", mpmc_bench::error_text(errno).c_str());
+    die("fork failed: {}", mpmc_bench::error_text(errno));
   }
   if (pid == 0) {
     close(ready_pipe[0]);
@@ -1574,7 +1574,9 @@ auto spawn_worker(const std::string &self,
       }
       close(start_pipe[0]);
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
     fcntl(3, F_SETFD, 0);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
     fcntl(4, F_SETFD, 0);
     execv(self.c_str(), argv.data());
     _exit(kChildExecExit);
@@ -1697,8 +1699,9 @@ auto read_consumer_file(const options &opts, std::uint32_t rep,
                         std::vector<u64> *totals,
                         consumer_file_header *header_out) -> std::string {
   std::array<char, kBitmapPathBytes> path{};
-  (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
-                      opts.work_dir.c_str(), rep, consumer_index);
+  mpmc_bench::copy_text(
+      std::format("{}/rep{}.c{}.bin", opts.work_dir, rep, consumer_index),
+      path.data(), path.size());
   gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
   if (file == nullptr) {
     return "missing consumer bitmap";
@@ -1844,7 +1847,7 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
 
 void expect_bitmap(int *failures, const char *name, bool succeeded) {
   if (!succeeded) {
-    (void)std::fprintf(stderr, "selftest FAIL: %s\n", name);
+    mpmc_bench::print(stderr, "selftest FAIL: {}\n", name);
     ++*failures;
   }
 }
@@ -1902,8 +1905,8 @@ auto run_bitmap_selftest() -> int {
   if (base == nullptr) {
     base = "/tmp";
   }
-  (void)std::snprintf(template_path.data(), template_path.size(),
-                      "%s/mpmc-bitmap-selftest.XXXXXX", base);
+  mpmc_bench::copy_text(std::format("{}/mpmc-bitmap-selftest.XXXXXX", base),
+                        template_path.data(), template_path.size());
   char *directory = ::mkdtemp(template_path.data());
   if (directory == nullptr) {
     expect_bitmap(&failures, "create temporary directory", false);
@@ -2012,8 +2015,9 @@ void spawn_consumers(const std::string &self, const options &opts,
     const u64 quota = total / opts.consumers +
                       (consumer_index < total % opts.consumers ? 1 : 0);
     std::array<char, kBitmapPathBytes> bitmap{};
-    (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
-                        opts.work_dir.c_str(), rep, consumer_index);
+    mpmc_bench::copy_text(
+        std::format("{}/rep{}.c{}.bin", opts.work_dir, rep, consumer_index),
+        bitmap.data(), bitmap.size());
     children->push_back(spawn_worker(
         self,
         {"--role=consumer", "--socket=" + opts.socket_path,
@@ -2120,7 +2124,7 @@ struct option_pair {
 auto parse_u64_option(const option_pair &option) -> u64 {
   u64 parsed = 0;
   if (!parse_u64(option.value.c_str(), &parsed)) {
-    die("bad number for %s", option.argument.c_str());
+    die("bad number for {}", option.argument);
   }
   return parsed;
 }
@@ -2130,7 +2134,7 @@ auto parse_u64_option(const option_pair &option) -> u64 {
 auto parse_u32_option(const option_pair &option) -> std::uint32_t {
   const u64 parsed = parse_u64_option(option);
   if (parsed > std::numeric_limits<std::uint32_t>::max()) {
-    die("%s exceeds the 32-bit option range", option.argument.c_str());
+    die("{} exceeds the 32-bit option range", option.argument);
   }
   return static_cast<std::uint32_t>(parsed);
 }
@@ -2234,14 +2238,15 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
       continue;
     }
     if (option.argument == "--help" || option.argument == "-h") {
-      std::printf("usage: resp_bench --socket PATH [--producers N] "
+      mpmc_bench::print(
+          stdout, "usage: resp_bench --socket PATH [--producers N] "
                   "[--consumers N] [--payload N] [--count N] [--reps N] "
                   "[--warmup N] [--window N] [--batch N] [--json FILE]\n");
       /* Help is terminal: `main` returns before starting a benchmark. */
       *outputs.help = true;
       return opts;
     }
-    die("unknown argument %s", option.argument.c_str());
+    die("unknown argument {}", option.argument);
   }
   /* `--count 0` selects the default payload-sized count when orchestrating,
    * and `--quota 0` is a valid idle consumer when there are more consumers
@@ -2272,8 +2277,7 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
    * batch * (payload + kFrameOverhead) bytes and that product must not wrap a
    * size_t. */
   if (!producer_buffer_fits(opts.batch, opts.payload)) {
-    die("--batch times (--payload + %llu) overflows size_t",
-        static_cast<unsigned long long>(kFrameOverhead));
+    die("--batch times (--payload + {}) overflows size_t", kFrameOverhead);
   }
   return opts;
 }
@@ -2291,20 +2295,17 @@ void apply_orchestrator_defaults(options *opts) {
     opts->work_dir = "bench-redis-work";
   }
   if (!ensure_dir(opts->work_dir)) {
-    die("cannot create %s", opts->work_dir.c_str());
+    die("cannot create {}", opts->work_dir);
   }
 }
 
 void print_resp_header(const options &opts) {
-  std::printf("resp_bench: redis P=%u C=%u payload=%llu count/producer=%llu "
-              "window=%llu "
-              "batch=%llu verify=%s server=%s\n",
-              opts.producers, opts.consumers,
-              static_cast<unsigned long long>(opts.payload),
-              static_cast<unsigned long long>(opts.count),
-              static_cast<unsigned long long>(opts.window),
-              static_cast<unsigned long long>(opts.batch), opts.verify.c_str(),
-              opts.server_version.c_str());
+  mpmc_bench::print(
+      stdout,
+      "resp_bench: redis P={} C={} payload={} count/producer={} window={} "
+      "batch={} verify={} server={}\n",
+      opts.producers, opts.consumers, opts.payload, opts.count, opts.window,
+      opts.batch, opts.verify, opts.server_version);
 }
 
 void print_resp_run(const options &opts, const run_result &result,
@@ -2313,11 +2314,11 @@ void print_resp_run(const options &opts, const run_result &result,
       result.seconds > 0.0
           ? static_cast<double>(result.messages) / result.seconds
           : 0.0;
-  std::printf("run %u%s: %s %.6f s  %.2f M msg/s  %.3f GiB/s  %s\n", rep,
-              warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-              result.seconds, rate / kMicrosecondsPerSecond,
-              rate * static_cast<double>(opts.payload) / kBytesPerGiB,
-              result.error.c_str());
+  mpmc_bench::print(
+      stdout, "run {}{}: {} {:.6f} s  {:.2f} M msg/s  {:.3f} GiB/s  {}\n", rep,
+      warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL", result.seconds,
+      rate / kMicrosecondsPerSecond,
+      rate * static_cast<double>(opts.payload) / kBytesPerGiB, result.error);
   (void)std::fflush(stdout);
 }
 
@@ -2346,11 +2347,11 @@ void run_resp_reps(const std::string &self, const options &opts,
 void print_resp_summary(const options &opts, const std::vector<double> &rates,
                         std::size_t failures) {
   const double med = median(rates);
-  std::printf(
-      "summary redis %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, "
-      "max %.2f), %.3f GiB/s, failed %zu/%u\n",
-      opts.producers, opts.consumers,
-      static_cast<unsigned long long>(opts.payload),
+  mpmc_bench::print(
+      stdout,
+      "summary redis {}P/{}C payload {} B: median {:.2f} M msg/s (min {:.2f}, "
+      "max {:.2f}), {:.3f} GiB/s, failed {}/{}\n",
+      opts.producers, opts.consumers, opts.payload,
       med / kMicrosecondsPerSecond,
       rates.empty() ? 0.0
                     : *std::min_element(rates.begin(), rates.end()) /
@@ -2379,54 +2380,49 @@ auto write_resp_json(const options &opts, const std::vector<run_result> &runs,
   }
   gsl::owner<FILE *> file = std::fopen(opts.json.c_str(), "wb");
   if (file == nullptr) {
-    (void)std::fprintf(stderr, "resp_bench: cannot write %s: %s\n",
-                       opts.json.c_str(),
-                       mpmc_bench::error_text(errno).c_str());
+    mpmc_bench::print(stderr, "resp_bench: cannot write {}: {}\n", opts.json,
+                      mpmc_bench::error_text(errno));
     return false;
   }
   artifact_writer writer(file);
-  writer.write("{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
-  writer.write("  \"implementation\": \"redis\",\n");
-  writer.write("  \"server_version\": \"%s\",\n",
-               mpmc_bench::json_escape(opts.server_version).c_str());
-  writer.write("  \"mode\": \"throughput\",\n");
-  writer.write("  \"producers\": %u, \"consumers\": %u,\n", opts.producers,
+  writer.write_raw("{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+  writer.write_raw("  \"implementation\": \"redis\",\n");
+  writer.write("  \"server_version\": \"{}\",\n",
+               mpmc_bench::json_escape(opts.server_version));
+  writer.write_raw("  \"mode\": \"throughput\",\n");
+  writer.write("  \"producers\": {}, \"consumers\": {},\n", opts.producers,
                opts.consumers);
-  writer.write("  \"payload_bytes\": %llu,\n",
-               static_cast<unsigned long long>(opts.payload));
-  writer.write("  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
-  writer.write("  \"window\": %llu,\n",
-               static_cast<unsigned long long>(opts.window));
-  writer.write("  \"batch\": %llu,\n",
-               static_cast<unsigned long long>(opts.batch));
-  writer.write("  \"verify\": \"%s\",\n", opts.verify.c_str());
-  writer.write("  \"host\": \"%s\",\n",
-               mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
-  writer.write("  \"runs\": [\n");
+  writer.write("  \"payload_bytes\": {},\n", opts.payload);
+  writer.write_raw("  \"commands\": \"LPUSH/RPOP+BRPOP\",\n");
+  writer.write("  \"window\": {},\n", opts.window);
+  writer.write("  \"batch\": {},\n", opts.batch);
+  writer.write("  \"verify\": \"{}\",\n", opts.verify);
+  writer.write("  \"host\": \"{}\",\n",
+               mpmc_bench::json_escape(mpmc_bench::host_description()));
+  writer.write_raw("  \"runs\": [\n");
   for (std::size_t i = 0; i < runs.size(); ++i) {
     const run_result &run = runs[i];
     const double rate = run.seconds > 0.0
                             ? static_cast<double>(run.messages) / run.seconds
                             : 0.0;
-    writer.write("    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
-                 "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
-                 "\"%s\"}%s\n",
+    writer.write("    {{\"rep\": {}, \"warmup\": {}, \"ok\": {}, "
+                 "\"seconds\": {:.9g}, \"msg_per_s\": {:.9g}, \"error\": "
+                 "\"{}\"}}{}\n",
                  i, run.warmup ? "true" : "false", run.ok ? "true" : "false",
-                 run.seconds, rate, mpmc_bench::json_escape(run.error).c_str(),
+                 run.seconds, rate, mpmc_bench::json_escape(run.error),
                  i + 1 == runs.size() ? "" : ",");
   }
-  writer.write("  ],\n");
+  writer.write_raw("  ],\n");
   writer.write(
-      "  \"summary\": {\"msg_per_s_median\": %.9g, "
-      "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
-      "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+      "  \"summary\": {{\"msg_per_s_median\": {:.9g}, "
+      "\"msg_per_s_min\": {:.9g}, \"msg_per_s_max\": {:.9g}, "
+      "\"measured_runs\": {}, \"failed_runs\": {}}}\n",
       med, rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()),
       rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()),
       rates.size(), failed_run_count(runs));
-  writer.write("}\n");
+  writer.write_raw("}\n");
   if (!writer.finish()) {
-    (void)std::fprintf(stderr, "resp_bench: failed to write %s\n",
-                       opts.json.c_str());
+    mpmc_bench::print(stderr, "resp_bench: failed to write {}\n", opts.json);
     return false;
   }
   return true;
@@ -2475,12 +2471,12 @@ auto main(int argc, char **argv) -> int try {
   if (opts.worker == "consumer") {
     return worker_consumer(opts);
   }
-  die("unknown worker role %s", opts.worker.c_str());
+  die("unknown worker role {}", opts.worker);
   return 2;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "resp_bench: uncaught exception: %s\n", e.what());
+  mpmc_bench::print(stderr, "resp_bench: uncaught exception: {}\n", e.what());
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "resp_bench: uncaught unknown exception\n");
+  mpmc_bench::print(stderr, "resp_bench: uncaught unknown exception\n");
   return 1;
 }

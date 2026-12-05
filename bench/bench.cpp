@@ -12,19 +12,33 @@
 
 #include <atomic>
 #include <chrono>
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
+
+template <typename... Args>
+// NOLINTNEXTLINE(misc-include-cleaner): LLVM 18 include model does not map std::format_string to <format>
+void print(std::FILE *stream, std::format_string<Args...> format,
+           Args &&...args) noexcept {
+  try {
+    const std::string text = std::format(format, std::forward<Args>(args)...);
+    (void)std::fwrite(text.data(), 1, text.size(), stream);
+  } catch (...) {
+    (void)std::fputs("bench: formatting failed\n", stream);
+  }
+}
 
 constexpr int kDecimalBase = 10;
 constexpr std::uint64_t kDefaultValues = 5000000;
@@ -68,21 +82,20 @@ auto parse_config(int argc, char **argv) -> bench_config {
   };
   if (config.producers == 0 || config.consumers == 0 ||
       config.per_producer == 0) {
-    (void)std::fprintf(stderr,
-                       "producers, consumers, and work must be positive\n");
+    print(stderr, "producers, consumers, and work must be positive\n");
     std::_Exit(1);
   }
   if (config.producers > UINT64_MAX / config.per_producer) {
-    (void)std::fprintf(stderr, "work size overflows\n");
+    print(stderr, "work size overflows\n");
     std::_Exit(1);
   }
   if (config.producers > UINT64_MAX - config.consumers) {
-    (void)std::fprintf(stderr, "thread count overflows\n");
+    print(stderr, "thread count overflows\n");
     std::_Exit(1);
   }
   if (config.producers + config.consumers >
       std::numeric_limits<std::size_t>::max() / sizeof(std::thread)) {
-    (void)std::fprintf(stderr, "thread count too large\n");
+    print(stderr, "thread count too large\n");
     std::_Exit(1);
   }
   return config;
@@ -92,7 +105,7 @@ auto create_queue(std::uint64_t capacity) -> std::unique_ptr<mpmc::queue> {
   try {
     return std::make_unique<mpmc::queue>(capacity);
   } catch (const std::exception &error) {
-    (void)std::fprintf(stderr, "create failed: %s\n", error.what());
+    print(stderr, "create failed: {}\n", error.what());
     std::_Exit(1);
   }
 }
@@ -152,12 +165,12 @@ void run_consumer(bench_state &state, consumer_task task) {
 
 void print_result(const bench_config &config, std::uint64_t total,
                   double seconds) {
-  std::printf("%" PRIu64 "P/%" PRIu64 "C cap %" PRIu64 ": %" PRIu64
-              " values in %.3f s, %.1f M transfers/s, %.2f ns/transfer\n",
-              config.producers, config.consumers, config.capacity, total,
-              seconds,
-              static_cast<double>(total) / seconds / kMicrosecondsPerSecond,
-              seconds * kNanosecondsPerSecond / static_cast<double>(total));
+  print(stdout,
+        "{}P/{}C cap {}: {} values in {:.3f} s, {:.1f} M transfers/s, {:.2f} "
+        "ns/transfer\n",
+        config.producers, config.consumers, config.capacity, total, seconds,
+        static_cast<double>(total) / seconds / kMicrosecondsPerSecond,
+        seconds * kNanosecondsPerSecond / static_cast<double>(total));
 }
 
 } // namespace
@@ -205,18 +218,17 @@ auto main(int argc, char **argv) -> int try {
   const std::uint64_t observed = sum_consumers(state);
   const std::uint64_t expected = expected_sum(total);
   if (observed != expected) {
-    (void)std::fprintf(
-        stderr, "value check failed: got %" PRIu64 ", expected %" PRIu64 "\n",
-        observed, expected);
+    print(stderr, "value check failed: got {}, expected {}\n", observed,
+          expected);
     return 1;
   }
 
   print_result(config, total, seconds);
   return 0;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "bench: uncaught exception: %s\n", e.what());
+  print(stderr, "bench: uncaught exception: {}\n", e.what());
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "bench: uncaught unknown exception\n");
+  print(stderr, "bench: uncaught unknown exception\n");
   return 1;
 }

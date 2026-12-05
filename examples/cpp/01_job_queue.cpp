@@ -20,9 +20,9 @@
  * Build and run:
  *   bazel test //examples/cpp:01_job_queue --test_output=errors
  */
+#include "example_format.h"
 #include "mpmc.h"
 
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -49,8 +49,9 @@ void require_write(int result) {
   [&] {                                                                        \
     if (!(cond)) {                                                             \
       if (test_counters::failures < 10) {                                      \
-        require_write(std::fprintf(stderr, "01_job_queue: FAIL %s:%d: %s\n",   \
-                                   __FILE__, __LINE__, #cond));                \
+        require_write(example::write(                                          \
+            stderr, example::format("01_job_queue: FAIL {}:{}: {}\n",          \
+                                    __FILE__, __LINE__, #cond)));              \
       }                                                                        \
       ++test_counters::failures;                                               \
     }                                                                          \
@@ -63,10 +64,10 @@ auto fill(mpmc::queue &jobs) -> bool {
     CHECK(pushed);
     if (!pushed) {
       const auto job_id = static_cast<std::uint64_t>(kFirstJob + i);
-      (void)std::fprintf(
-          stderr,
-          "01_job_queue: push rejected before capacity at job %" PRIu64 "\n",
-          job_id);
+      example::print(
+          stderr, example::format("01_job_queue: push rejected before capacity "
+                                  "at job {}\n",
+                                  job_id));
       return false;
     }
   }
@@ -86,8 +87,9 @@ auto drain(mpmc::queue &jobs) -> bool {
     CHECK(popped);
     CHECK(job == kFirstJob + i);
     if (!popped) {
-      (void)std::fprintf(stderr, "01_job_queue: pop failed at position %llu\n",
-                         static_cast<unsigned long long>(i));
+      example::print(
+          stderr,
+          example::format("01_job_queue: pop failed at position {}\n", i));
       return false;
     }
   }
@@ -120,12 +122,12 @@ auto main() -> int {
     check_empty_and_reuse(jobs);
 
     if (test_counters::failures != 0) {
-      (void)std::fprintf(stderr, "01_job_queue: %d failure(s)\n",
-                         test_counters::failures);
+      example::print(stderr, example::format("01_job_queue: {} failure(s)\n",
+                                             test_counters::failures));
       return 1;
     }
   } catch (const std::exception &e) {
-    (void)std::fprintf(stderr, "01_job_queue: %s\n", e.what());
+    example::print(stderr, example::format("01_job_queue: {}\n", e.what()));
     return 1;
   }
 

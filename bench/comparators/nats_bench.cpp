@@ -18,7 +18,7 @@
  * condition for competing consumers, without application-level acks.
  *
  * Build:
- *   clang++ -O3 -std=c++17 -I include bench/comparators/nats_bench.cpp \
+ *   clang++ -O3 -std=c++20 -I include bench/comparators/nats_bench.cpp \
  *       -lpthread -o .bench/build/nats_bench
  */
 #include "../shm/bench_common.h"
@@ -28,13 +28,13 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <format>
 #include <fcntl.h>
 #include <limits>
 #include <netdb.h>
@@ -56,6 +56,7 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -145,16 +146,16 @@ struct options {
   shared_state *state = nullptr;
 };
 
-// NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style diagnostic helper
-__attribute__((noreturn, format(printf, 1, 2))) void die(const char *format,
-                                                         ...) {
-  // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
-  va_list args;
-  va_start(args, format);
-  (void)std::fprintf(stderr, "nats_bench: ");
-  (void)std::vfprintf(stderr, format, args);
-  (void)std::fprintf(stderr, "\n");
-  va_end(args);
+template <typename... Args>
+// NOLINTNEXTLINE(misc-include-cleaner): LLVM 18 include model does not map std::format_string to <format>
+[[noreturn]] void die(std::format_string<Args...> format,
+                      Args &&...args) noexcept {
+  try {
+    const std::string text = std::format(format, std::forward<Args>(args)...);
+    mpmc_bench::print(stderr, "nats_bench: {}\n", text);
+  } catch (...) {
+    mpmc_bench::print(stderr, "nats_bench: fatal formatting failure\n");
+  }
   /* `_Exit` skips stdio teardown; flush the buffered header and diagnostic. */
   (void)std::fflush(stdout);
   (void)std::fflush(stderr);
@@ -270,15 +271,15 @@ public:
     }
   }
 
-  // NOLINTNEXTLINE(cert-dcl50-cpp): intentional printf-style artifact writer
-  __attribute__((format(printf, 2, 3))) void write(const char *format, ...) {
-    // NOLINTNEXTLINE(cppcoreguidelines-init-variables): va_start initializes the list; C has no portable initializer for va_list
-    va_list args;
-    va_start(args, format);
-    if (std::vfprintf(file_, format, args) < 0) {
+  void write_raw(std::string_view text) {
+    if (std::fwrite(text.data(), 1, text.size(), file_) != text.size()) {
       ok_ = false;
     }
-    va_end(args);
+  }
+
+  template <typename... Args>
+  void write(std::format_string<Args...> format, Args &&...args) {
+    write_raw(std::format(format, std::forward<Args>(args)...));
   }
 
   /* Flushes and closes the stream; false if any write or the close failed. */
@@ -483,15 +484,14 @@ public:
         continue;
       }
       if (line.starts_with("-ERR")) {
-        (void)std::fprintf(stderr, "nats_bench: server error: %s\n",
-                           line.c_str());
+        mpmc_bench::print(stderr, "nats_bench: server error: {}\n", line);
         return -1;
       }
       /* The client understands only the frames a subscribed NATS client can
        * receive.  Silently skipping an unknown line would desynchronise the
        * stream and could hide a protocol violation. */
-      (void)std::fprintf(stderr, "nats_bench: unexpected protocol line: %s\n",
-                         line.c_str());
+      mpmc_bench::print(stderr, "nats_bench: unexpected protocol line: {}\n",
+                        line);
       return -1;
     }
   }
@@ -510,12 +510,11 @@ public:
           return false;
         }
       } else if (line.starts_with("-ERR")) {
-        (void)std::fprintf(stderr, "nats_bench: server error: %s\n",
-                           line.c_str());
+        mpmc_bench::print(stderr, "nats_bench: server error: {}\n", line);
         return false;
       } else if (!line.starts_with("INFO ")) {
-        (void)std::fprintf(stderr, "nats_bench: unexpected protocol line: %s\n",
-                           line.c_str());
+        mpmc_bench::print(stderr, "nats_bench: unexpected protocol line: {}\n",
+                          line);
         return false;
       }
     }
@@ -750,7 +749,7 @@ auto run_selftest() -> int {
   int failures = 0;
   const auto expect = [&failures](const char *name, bool succeeded) {
     if (!succeeded) {
-      std::printf("nats_bench: selftest FAIL: %s\n", name);
+      mpmc_bench::print(stdout, "nats_bench: selftest FAIL: {}\n", name);
       ++failures;
     }
   };
@@ -867,10 +866,11 @@ auto run_selftest() -> int {
   failures += run_bitmap_selftest();
 
   if (failures != 0) {
-    std::printf("nats_bench: selftest failed: %d check(s)\n", failures);
+    mpmc_bench::print(stdout, "nats_bench: selftest failed: {} check(s)\n",
+                      failures);
     return 1;
   }
-  std::printf("nats_bench: selftest ok\n");
+  mpmc_bench::print(stdout, "nats_bench: selftest ok\n");
   return 0;
 }
 
@@ -895,7 +895,7 @@ auto worker_producer(const options &opts) -> int {
   }
   if (!client.send("CONNECT {\"verbose\":false,\"pedantic\":false,"
                    "\"lang\":\"c\",\"version\":\"bench\"}\r\n")) {
-    (void)std::fprintf(stderr, "nats producer: CONNECT write failed\n");
+    mpmc_bench::print(stderr, "nats producer: CONNECT write failed\n");
     return 3;
   }
   const std::uint8_t ready = 1;
@@ -916,8 +916,8 @@ auto worker_producer(const options &opts) -> int {
     }
     std::string out;
     if (!producer_buffer_fits(batch, opts.payload)) {
-      (void)std::fprintf(stderr,
-                         "nats producer: batch buffer overflows size_t\n");
+      mpmc_bench::print(stderr,
+                        "nats producer: batch buffer overflows size_t\n");
       return 2;
     }
     out.reserve(static_cast<std::size_t>(batch) *
@@ -1007,9 +1007,8 @@ auto write_consumer_bitmap(const options &opts,
                            const consumer_accounting &state) -> bool {
   gsl::owner<FILE *> file = std::fopen(opts.bitmap.c_str(), "wb");
   if (file == nullptr) {
-    (void)std::fprintf(stderr, "nats_bench: cannot write bitmap %s: %s\n",
-                       opts.bitmap.c_str(),
-                       mpmc_bench::error_text(errno).c_str());
+    mpmc_bench::print(stderr, "nats_bench: cannot write bitmap {}: {}\n",
+                      opts.bitmap, mpmc_bench::error_text(errno));
     return false;
   }
   bool write_ok =
@@ -1024,8 +1023,8 @@ auto write_consumer_bitmap(const options &opts,
     write_ok = false;
   }
   if (!write_ok) {
-    (void)std::fprintf(stderr, "nats_bench: failed to write bitmap %s\n",
-                       opts.bitmap.c_str());
+    mpmc_bench::print(stderr, "nats_bench: failed to write bitmap {}\n",
+                      opts.bitmap);
   }
   return write_ok;
 }
@@ -1040,7 +1039,7 @@ auto worker_consumer(const options &opts) -> int {
       "\"version\":\"bench\"}\r\nSUB " +
       opts.subject + " " + opts.queue + " 1\r\nPING\r\n";
   if (!client.send(connect) || !client.wait_pong()) {
-    (void)std::fprintf(stderr, "nats consumer: handshake failed\n");
+    mpmc_bench::print(stderr, "nats consumer: handshake failed\n");
     return 3;
   }
   const std::uint8_t ready = 1;
@@ -1052,13 +1051,13 @@ auto worker_consumer(const options &opts) -> int {
   u64 total = 0;
   if (!checked_mul(static_cast<u64>(opts.producers), opts.per_producer,
                    &total)) {
-    (void)std::fprintf(stderr, "nats consumer: message count overflows u64\n");
+    mpmc_bench::print(stderr, "nats consumer: message count overflows u64\n");
     return 2;
   }
   const u64 total_bits = opts.payload == 0 ? 0 : total;
   std::size_t bitmap_bytes = 0;
   if (!bitmap_bytes_for(total_bits, &bitmap_bytes)) {
-    (void)std::fprintf(stderr, "nats consumer: bitmap size overflows\n");
+    mpmc_bench::print(stderr, "nats consumer: bitmap size overflows\n");
     return 2;
   }
   consumer_accounting state;
@@ -1069,7 +1068,7 @@ auto worker_consumer(const options &opts) -> int {
   while (opts.state->received.load(std::memory_order_acquire) < total) {
     const int status = client.read_message(&payload);
     if (status < 0) {
-      (void)std::fprintf(stderr, "nats consumer: read failed\n");
+      mpmc_bench::print(stderr, "nats consumer: read failed\n");
       ++state.errors;
       break;
     }
@@ -1119,11 +1118,11 @@ auto spawn(const options &opts, bool producer, std::uint32_t index,
   std::array<int, 2> ready_pipe = {-1, -1};
   std::array<int, 2> start_pipe = {-1, -1};
   if (pipe(ready_pipe.data()) != 0 || pipe(start_pipe.data()) != 0) {
-    die("pipe failed: %s", mpmc_bench::error_text(errno).c_str());
+    die("pipe failed: {}", mpmc_bench::error_text(errno));
   }
   const pid_t pid = fork();
   if (pid < 0) {
-    die("fork failed: %s", mpmc_bench::error_text(errno).c_str());
+    die("fork failed: {}", mpmc_bench::error_text(errno));
   }
   if (pid == 0) {
     close(ready_pipe[0]);
@@ -1136,8 +1135,9 @@ auto spawn(const options &opts, bool producer, std::uint32_t index,
       dup2(start_pipe[0], 4);
       close(start_pipe[0]);
     }
-    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_SETFD
+    // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to F_SETFD; fcntl is variadic by POSIX
     fcntl(3, F_SETFD, 0);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
     fcntl(4, F_SETFD, 0);
     options child = opts;
     child.bitmap = bitmap;
@@ -1263,8 +1263,9 @@ auto read_consumer_file(const options &opts, std::uint32_t rep,
                         std::vector<u64> *totals,
                         consumer_file_header *header_out) -> std::string {
   std::array<char, kBitmapPathBytes> path{};
-  (void)std::snprintf(path.data(), path.size(), "%s/rep%u.c%u.bin",
-                      opts.work_dir.c_str(), rep, consumer_index);
+  mpmc_bench::copy_text(
+      std::format("{}/rep{}.c{}.bin", opts.work_dir, rep, consumer_index),
+      path.data(), path.size());
   gsl::owner<FILE *> file = std::fopen(path.data(), "rb");
   if (file == nullptr) {
     return "missing consumer bitmap";
@@ -1410,7 +1411,7 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> aggregate {
 
 void expect_bitmap(int *failures, const char *name, bool succeeded) {
   if (!succeeded) {
-    (void)std::fprintf(stderr, "selftest FAIL: %s\n", name);
+    mpmc_bench::print(stderr, "selftest FAIL: {}\n", name);
     ++*failures;
   }
 }
@@ -1468,8 +1469,8 @@ auto run_bitmap_selftest() -> int {
   if (base == nullptr) {
     base = "/tmp";
   }
-  (void)std::snprintf(template_path.data(), template_path.size(),
-                      "%s/mpmc-bitmap-selftest.XXXXXX", base);
+  mpmc_bench::copy_text(std::format("{}/mpmc-bitmap-selftest.XXXXXX", base),
+                        template_path.data(), template_path.size());
   char *directory = ::mkdtemp(template_path.data());
   if (directory == nullptr) {
     expect_bitmap(&failures, "create temporary directory", false);
@@ -1586,8 +1587,9 @@ auto run_once(const options &opts, std::uint32_t rep,
   for (std::uint32_t consumer_index = 0; consumer_index < run_opts.consumers;
        ++consumer_index) {
     std::array<char, kBitmapPathBytes> bitmap{};
-    (void)std::snprintf(bitmap.data(), bitmap.size(), "%s/rep%u.c%u.bin",
-                        run_opts.work_dir.c_str(), rep, consumer_index);
+    mpmc_bench::copy_text(
+        std::format("{}/rep{}.c{}.bin", run_opts.work_dir, rep, consumer_index),
+        bitmap.data(), bitmap.size());
     children.push_back(spawn(run_opts, false, consumer_index, bitmap.data()));
   }
 
@@ -1647,7 +1649,7 @@ struct option_pair {
 auto parse_u64_option(const option_pair &option) -> u64 {
   u64 parsed = 0;
   if (!parse_u64(option.value.c_str(), &parsed)) {
-    die("bad number for %s", option.argument.c_str());
+    die("bad number for {}", option.argument);
   }
   return parsed;
 }
@@ -1657,7 +1659,7 @@ auto parse_u64_option(const option_pair &option) -> u64 {
 auto parse_u32_option(const option_pair &option) -> std::uint32_t {
   const u64 parsed = parse_u64_option(option);
   if (parsed > std::numeric_limits<std::uint32_t>::max()) {
-    die("%s exceeds the 32-bit option range", option.argument.c_str());
+    die("{} exceeds the 32-bit option range", option.argument);
   }
   return static_cast<std::uint32_t>(parsed);
 }
@@ -1770,14 +1772,15 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
       continue;
     }
     if (option.argument == "--help" || option.argument == "-h") {
-      std::printf("usage: nats_bench --port N [--producers N] [--consumers N] "
+      mpmc_bench::print(
+          stdout, "usage: nats_bench --port N [--producers N] [--consumers N] "
                   "[--payload N] [--count N] [--window N] [--batch N] "
                   "[--reps N] [--json FILE]\n");
       /* Help is terminal: `main` returns before starting a benchmark. */
       *outputs.help = true;
       return opts;
     }
-    die("unknown argument %s", option.argument.c_str());
+    die("unknown argument {}", option.argument);
   }
   /* `--count 0` selects the default count when orchestrating and
    * `--warmup 0` is valid.  A zero producer, consumer, batch, window, or
@@ -1807,8 +1810,7 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
    * batch * (payload + kFrameOverhead) bytes and that product must not wrap a
    * size_t. */
   if (!producer_buffer_fits(opts.batch, opts.payload)) {
-    die("--batch times (--payload + %llu) overflows size_t",
-        static_cast<unsigned long long>(kFrameOverhead));
+    die("--batch times (--payload + {}) overflows size_t", kFrameOverhead);
   }
   return opts;
 }
@@ -1823,20 +1825,17 @@ void apply_orchestrator_defaults(options *opts) {
     opts->work_dir = "bench-nats-work";
   }
   if (!ensure_dir(opts->work_dir)) {
-    die("cannot create %s", opts->work_dir.c_str());
+    die("cannot create {}", opts->work_dir);
   }
 }
 
 void print_nats_header(const options &opts) {
-  std::printf(
-      "nats_bench: NATS %uP/%uC payload=%llu count/producer=%llu window=%llu "
-      "batch=%llu verify=%s server=%s\n",
-      opts.producers, opts.consumers,
-      static_cast<unsigned long long>(opts.payload),
-      static_cast<unsigned long long>(opts.count),
-      static_cast<unsigned long long>(opts.window),
-      static_cast<unsigned long long>(opts.batch), opts.verify.c_str(),
-      opts.server_version.c_str());
+  mpmc_bench::print(
+      stdout,
+      "nats_bench: NATS {}P/{}C payload={} count/producer={} window={} "
+      "batch={} verify={} server={}\n",
+      opts.producers, opts.consumers, opts.payload, opts.count, opts.window,
+      opts.batch, opts.verify, opts.server_version);
 }
 
 void print_nats_run(const options &opts, const run_result &result,
@@ -1845,11 +1844,11 @@ void print_nats_run(const options &opts, const run_result &result,
       result.seconds > 0.0
           ? static_cast<double>(result.messages) / result.seconds
           : 0.0;
-  std::printf("run %u%s: %s %.6f s  %.2f M msg/s  %.3f GiB/s  %s\n", rep,
-              warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL",
-              result.seconds, rate / kMicrosecondsPerSecond,
-              rate * static_cast<double>(opts.payload) / kBytesPerGiB,
-              result.error.c_str());
+  mpmc_bench::print(
+      stdout, "run {}{}: {} {:.6f} s  {:.2f} M msg/s  {:.3f} GiB/s  {}\n", rep,
+      warmup ? " (warmup)" : "", result.ok ? "ok" : "FAIL", result.seconds,
+      rate / kMicrosecondsPerSecond,
+      rate * static_cast<double>(opts.payload) / kBytesPerGiB, result.error);
   (void)std::fflush(stdout);
 }
 
@@ -1877,11 +1876,11 @@ void run_nats_reps(const options &opts, std::vector<run_result> *runs,
 void print_nats_summary(const options &opts, const std::vector<double> &rates,
                         std::size_t failures) {
   const double med = median(rates);
-  std::printf(
-      "summary nats %uP/%uC payload %llu B: median %.2f M msg/s (min %.2f, "
-      "max %.2f), %.3f GiB/s, failed %zu/%u\n",
-      opts.producers, opts.consumers,
-      static_cast<unsigned long long>(opts.payload),
+  mpmc_bench::print(
+      stdout,
+      "summary nats {}P/{}C payload {} B: median {:.2f} M msg/s (min {:.2f}, "
+      "max {:.2f}), {:.3f} GiB/s, failed {}/{}\n",
+      opts.producers, opts.consumers, opts.payload,
       med / kMicrosecondsPerSecond,
       rates.empty() ? 0.0
                     : *std::min_element(rates.begin(), rates.end()) /
@@ -1910,52 +1909,48 @@ auto write_nats_json(const options &opts, const std::vector<run_result> &runs,
   }
   gsl::owner<FILE *> file = std::fopen(opts.json.c_str(), "wb");
   if (file == nullptr) {
-    (void)std::fprintf(stderr, "nats_bench: cannot write %s: %s\n",
-                       opts.json.c_str(),
-                       mpmc_bench::error_text(errno).c_str());
+    mpmc_bench::print(stderr, "nats_bench: cannot write {}: {}\n", opts.json,
+                      mpmc_bench::error_text(errno));
     return false;
   }
   artifact_writer writer(file);
-  writer.write("{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
-  writer.write("  \"implementation\": \"nats\",\n");
-  writer.write("  \"server_version\": \"%s\",\n",
-               mpmc_bench::json_escape(opts.server_version).c_str());
-  writer.write("  \"mode\": \"throughput\",\n");
-  writer.write("  \"producers\": %u, \"consumers\": %u,\n", opts.producers,
+  writer.write_raw("{\n  \"schema\": \"mpmc-shm-bench/1\",\n");
+  writer.write_raw("  \"implementation\": \"nats\",\n");
+  writer.write("  \"server_version\": \"{}\",\n",
+               mpmc_bench::json_escape(opts.server_version));
+  writer.write_raw("  \"mode\": \"throughput\",\n");
+  writer.write("  \"producers\": {}, \"consumers\": {},\n", opts.producers,
                opts.consumers);
-  writer.write("  \"payload_bytes\": %llu,\n",
-               static_cast<unsigned long long>(opts.payload));
-  writer.write("  \"queue_group\": \"%s\",\n", opts.queue.c_str());
-  writer.write("  \"window\": %llu,\n",
-               static_cast<unsigned long long>(opts.window));
-  writer.write("  \"verify\": \"%s\",\n", opts.verify.c_str());
-  writer.write("  \"host\": \"%s\",\n",
-               mpmc_bench::json_escape(mpmc_bench::host_description()).c_str());
-  writer.write("  \"runs\": [\n");
+  writer.write("  \"payload_bytes\": {},\n", opts.payload);
+  writer.write("  \"queue_group\": \"{}\",\n", opts.queue);
+  writer.write("  \"window\": {},\n", opts.window);
+  writer.write("  \"verify\": \"{}\",\n", opts.verify);
+  writer.write("  \"host\": \"{}\",\n",
+               mpmc_bench::json_escape(mpmc_bench::host_description()));
+  writer.write_raw("  \"runs\": [\n");
   for (std::size_t i = 0; i < runs.size(); ++i) {
     const run_result &run = runs[i];
     const double rate = run.seconds > 0.0
                             ? static_cast<double>(run.messages) / run.seconds
                             : 0.0;
-    writer.write("    {\"rep\": %zu, \"warmup\": %s, \"ok\": %s, "
-                 "\"seconds\": %.9g, \"msg_per_s\": %.9g, \"error\": "
-                 "\"%s\"}%s\n",
+    writer.write("    {{\"rep\": {}, \"warmup\": {}, \"ok\": {}, "
+                 "\"seconds\": {:.9g}, \"msg_per_s\": {:.9g}, \"error\": "
+                 "\"{}\"}}{}\n",
                  i, run.warmup ? "true" : "false", run.ok ? "true" : "false",
-                 run.seconds, rate, mpmc_bench::json_escape(run.error).c_str(),
+                 run.seconds, rate, mpmc_bench::json_escape(run.error),
                  i + 1 == runs.size() ? "" : ",");
   }
-  writer.write("  ],\n");
+  writer.write_raw("  ],\n");
   writer.write(
-      "  \"summary\": {\"msg_per_s_median\": %.9g, "
-      "\"msg_per_s_min\": %.9g, \"msg_per_s_max\": %.9g, "
-      "\"measured_runs\": %zu, \"failed_runs\": %zu}\n",
+      "  \"summary\": {{\"msg_per_s_median\": {:.9g}, "
+      "\"msg_per_s_min\": {:.9g}, \"msg_per_s_max\": {:.9g}, "
+      "\"measured_runs\": {}, \"failed_runs\": {}}}\n",
       med, rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end()),
       rates.empty() ? 0.0 : *std::max_element(rates.begin(), rates.end()),
       rates.size(), failed_run_count(runs));
-  writer.write("}\n");
+  writer.write_raw("}\n");
   if (!writer.finish()) {
-    (void)std::fprintf(stderr, "nats_bench: failed to write %s\n",
-                       opts.json.c_str());
+    mpmc_bench::print(stderr, "nats_bench: failed to write {}\n", opts.json);
     return false;
   }
   return true;
@@ -2001,9 +1996,9 @@ auto main(int argc, char **argv) -> int try {
   die("workers are internal to the orchestrator");
   return 2;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "nats_bench: uncaught exception: %s\n", e.what());
+  mpmc_bench::print(stderr, "nats_bench: uncaught exception: {}\n", e.what());
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "nats_bench: uncaught unknown exception\n");
+  mpmc_bench::print(stderr, "nats_bench: uncaught unknown exception\n");
   return 1;
 }

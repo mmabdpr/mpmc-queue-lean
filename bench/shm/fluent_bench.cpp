@@ -25,11 +25,11 @@
 #include "mpmc/shm_fluent.hpp"
 
 #include <algorithm>
-#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <span>
 #include <string>
 #include <vector>
@@ -63,9 +63,10 @@ struct scan_parameters {
 auto make_name(const char *tag) -> std::string {
   static int counter = 0;
   std::array<char, kNameBytes> buffer{};
-  (void)std::snprintf(buffer.data(), buffer.size(),
-                      "shm-fluent-bench-%ld-%d-%s", static_cast<long>(getpid()),
-                      ++counter, tag);
+  mpmc_bench::copy_text(std::format("shm-fluent-bench-{}-{}-{}",
+                                    static_cast<std::int64_t>(getpid()),
+                                    ++counter, tag),
+                        buffer.data(), buffer.size());
   return {buffer.data()};
 }
 
@@ -211,8 +212,8 @@ void print(const measurement &row) {
   const double gib =
       seconds > 0.0 ? static_cast<double>(row.bytes) / seconds / (1U << 30U)
                     : 0.0;
-  std::printf("%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%.3f,%" PRIu64 "\n",
-              row.mode, row.size, row.bytes, row.nanos, gib, row.checksum);
+  mpmc_bench::print(stdout, "{},{},{},{},{:.3f},{}\n", row.mode, row.size,
+                    row.bytes, row.nanos, gib, row.checksum);
 }
 
 auto run_size(const scan_parameters &params) -> bool {
@@ -269,8 +270,7 @@ auto run_size(const scan_parameters &params) -> bool {
       print(fluent_hash(fluent_consumer, {params.size, 1}));
     }
   } catch (const std::exception &error) {
-    (void)std::fprintf(stderr, "size %" PRIu64 ": %s\n", params.size,
-                       error.what());
+    mpmc_bench::print(stderr, "size {}: {}\n", params.size, error.what());
     (void)fluent::channel::remove(name);
     return false;
   }
@@ -296,10 +296,9 @@ auto main(int argc, char **argv) -> int try {
   }
   return 0;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "fluent_bench: uncaught exception: %s\n",
-                     e.what());
+  mpmc_bench::print(stderr, "fluent_bench: uncaught exception: {}\n", e.what());
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "fluent_bench: uncaught unknown exception\n");
+  mpmc_bench::print(stderr, "fluent_bench: uncaught unknown exception\n");
   return 1;
 }

@@ -13,7 +13,7 @@
 
 /*
  * Small helpers shared by the shared-memory benchmark and the in-process
- * kernel comparator.  Everything here is portable C++17 with POSIX and
+ * kernel comparator.  Everything here is portable C++20 with POSIX and
  * macOS/Linux placement guarded by the platform macros.
  */
 
@@ -34,9 +34,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <format>
 #include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <sys/types.h>
 #include <vector>
 
@@ -82,6 +85,49 @@ constexpr std::size_t kMachineBufferBytes = 128;
 constexpr std::size_t kJsonEscapeSlackBytes = 8;
 
 /*
+ * Type-safe replacements for the printf-family calls the benchmarks used
+ * for diagnostics.  `print` mirrors an unchecked `fprintf`: a failed write
+ * is ignored.  `write_text` reports whether every byte reached the stream,
+ * which the benchmark artifacts rely on.
+ */
+template <typename... Args>
+void print(std::FILE *stream, std::format_string<Args...> format,
+           Args &&...args) noexcept {
+  try {
+    const std::string text = std::format(format, std::forward<Args>(args)...);
+    (void)std::fwrite(text.data(), 1, text.size(), stream);
+  } catch (...) {
+    (void)std::fputs("mpmc_bench: formatting failed\n", stream);
+  }
+}
+
+template <typename... Args>
+auto write_text(std::FILE *stream, std::format_string<Args...> format,
+                Args &&...args) noexcept -> bool {
+  try {
+    const std::string text = std::format(format, std::forward<Args>(args)...);
+    return std::fwrite(text.data(), 1, text.size(), stream) == text.size();
+  } catch (...) {
+    return false;
+  }
+}
+
+/*
+ * Copy text into a fixed buffer with the truncation semantics of
+ * `snprintf`: at most `size - 1` bytes plus a terminator.
+ */
+inline void copy_text(std::string_view text, char *destination,
+                      std::size_t size) {
+  if (size == 0) {
+    return;
+  }
+  const std::size_t count = text.size() < size - 1 ? text.size() : size - 1;
+  std::memcpy(destination, text.data(), count);
+  const std::span<char> output(destination, size);
+  output[count] = '\0';
+}
+
+/*
  * `std::strerror` returns a pointer into a process-global buffer, so
  * concurrent error paths can overwrite each other's text.  `strerror_r`
  * fills a caller-owned buffer instead; the GNU and XSI variants have
@@ -94,7 +140,7 @@ inline auto error_text(int error) -> std::string {
   return std::string(text);
 #else
   if (strerror_r(error, buffer.data(), buffer.size()) != 0) {
-    (void)std::snprintf(buffer.data(), buffer.size(), "error %d", error);
+    return std::format("error {}", error);
   }
   return {buffer.data()};
 #endif
@@ -347,14 +393,9 @@ inline auto apply_placement(bool pin, int core) -> std::string {
     CPU_ZERO(&set);
     CPU_SET(static_cast<int>(core), &set);
     if (sched_setaffinity(0, sizeof(set), &set) == 0) {
-      std::array<char, 64> text{};
-      std::snprintf(text.data(), text.size(), "linux:affinity=cpu%d", core);
-      return std::string(text.data());
+      return std::format("linux:affinity=cpu{}", core);
     }
-    std::array<char, 96> text{};
-    std::snprintf(text.data(), text.size(), "linux:affinity-failed(errno=%d)",
-                  errno);
-    return std::string(text.data());
+    return std::format("linux:affinity-failed(errno={})", errno);
   }
   return "linux:no-affinity";
 #else

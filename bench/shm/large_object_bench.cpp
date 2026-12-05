@@ -21,11 +21,11 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -728,9 +728,8 @@ struct channel_guard {
       const auto status = mpmc::shm::channel::remove(name);
       if (status != mpmc::shm::status::ok &&
           status != mpmc::shm::status::not_found) {
-        (void)std::fprintf(stderr,
-                           "large_object_bench: remove failed for channel %s\n",
-                           name.c_str());
+        mpmc_bench::print(
+            stderr, "large_object_bench: remove failed for channel {}\n", name);
       }
     }
   }
@@ -762,9 +761,11 @@ auto run_once(const options &opts, std::uint64_t sequence) -> result {
        << (4U * kBitsPerByte)) ^
       static_cast<std::uint64_t>(sequence + 1) * UINT64_C(0x9e3779b97f4a7c15);
   std::array<char, MPMC_SHM_NAME_MAX + 1> name{};
-  (void)std::snprintf(name.data(), name.size(), "mpmc-large-bench-%ld-%" PRIx64,
-                      static_cast<long>(::getpid()), stream_id);
-  (void)std::fprintf(stderr, "large_object_bench: channel=%s\n", name.data());
+  mpmc_bench::copy_text(std::format("mpmc-large-bench-{}-{:x}",
+                                    static_cast<std::int64_t>(::getpid()),
+                                    stream_id),
+                        name.data(), name.size());
+  mpmc_bench::print(stderr, "large_object_bench: channel={}\n", name.data());
   mpmc::shm::channel channel = mpmc::shm::channel::connect(
       name.data(), {opts.slots, slot_size, mpmc::shm::peers::same_uid});
   channel_guard guard{name.data()};
@@ -888,7 +889,7 @@ auto parse_size(const char *text) -> std::uint64_t {
 }
 
 void usage() {
-  (void)std::fprintf(
+  mpmc_bench::print(
       stderr, "usage: large_object_bench [--bytes N] [--chunk N] [--slots N] "
               "[--reps N] [--warmup N]\n"
               "         [--api zero|copy] [--verify checksum|full|none] "
@@ -1084,11 +1085,11 @@ auto summarize(const options &opts,
 void format_percentile(const std::vector<std::uint64_t> &latency, double buffer,
                        std::array<char, kPercentileBufferBytes> &out) {
   if (latency.empty()) {
-    (void)std::snprintf(out.data(), out.size(), "N/A");
+    mpmc_bench::copy_text("N/A", out.data(), out.size());
     return;
   }
-  (void)std::snprintf(out.data(), out.size(), "%.0f",
-                      percentile(latency, buffer));
+  mpmc_bench::copy_text(std::format("{:.0f}", percentile(latency, buffer)),
+                        out.data(), out.size());
 }
 
 void print_summary(const options &opts, const benchmark_summary &summary,
@@ -1099,14 +1100,15 @@ void print_summary(const options &opts, const benchmark_summary &summary,
   format_percentile(summary.latency, kP50, p50);
   format_percentile(summary.latency, kP95, p95);
   format_percentile(summary.latency, kP99, p99);
-  std::printf("large_object_bench: bytes=%" PRIu64 " chunk=%" PRIu64
-              " slots=%" PRIu64 " api=%s verify=%s kind=%s median=%.3f GiB/s "
-              "min=%.3f max=%.3f chunks=%" PRIu64 " peak_rss=%" PRIu64
-              " p50=%s p95=%s p99=%s ns\n",
-              opts.bytes, opts.chunk, opts.slots, opts.api.c_str(),
-              opts.verify.c_str(), kind_name(opts.kind), summary.median,
-              summary.sorted.front(), summary.sorted.back(),
-              summary.chunk_count, peak, p50.data(), p95.data(), p99.data());
+  mpmc_bench::print(
+      stdout,
+      "large_object_bench: bytes={} chunk={} slots={} api={} verify={} kind={} "
+      "median={:.3f} GiB/s min={:.3f} max={:.3f} chunks={} peak_rss={} p50={} "
+      "p95={} p99={} ns\n",
+      opts.bytes, opts.chunk, opts.slots, opts.api, opts.verify,
+      kind_name(opts.kind), summary.median, summary.sorted.front(),
+      summary.sorted.back(), summary.chunk_count, peak, p50.data(), p95.data(),
+      p99.data());
 }
 
 void write_json_latency(std::ofstream &out,
@@ -1176,8 +1178,8 @@ auto run_benchmark(const options &opts) -> int {
 
 auto main(int argc, char **argv) -> int try {
   if (!document_conformance()) {
-    (void)std::fprintf(stderr,
-                       "large_object_bench: document conformance failed\n");
+    mpmc_bench::print(stderr,
+                      "large_object_bench: document conformance failed\n");
     return 1;
   }
   try {
@@ -1188,15 +1190,14 @@ auto main(int argc, char **argv) -> int try {
     validate_options(parsed.opts);
     return run_benchmark(parsed.opts);
   } catch (const std::exception &error) {
-    (void)std::fprintf(stderr, "large_object_bench: %s\n", error.what());
+    mpmc_bench::print(stderr, "large_object_bench: {}\n", error.what());
     return 1;
   }
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "large_object_bench: uncaught exception: %s\n",
-                     e.what());
+  mpmc_bench::print(stderr, "large_object_bench: uncaught exception: {}\n",
+                    e.what());
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr,
-                     "large_object_bench: uncaught unknown exception\n");
+  mpmc_bench::print(stderr, "large_object_bench: uncaught unknown exception\n");
   return 1;
 }

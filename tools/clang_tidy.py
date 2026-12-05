@@ -126,11 +126,9 @@ FAMILY_PROBES = (
     ),
 )
 # The cppcoreguidelines checks are enabled individually rather than through
-# the family glob because this rewrite is still outstanding.  The reason must
-# appear in docs/operations/quality.md.
-CPPCOREGUIDELINES_DEFERRED = {
-    "cppcoreguidelines-pro-type-vararg": "printf-style benchmark writers",
-}
+# the family glob so every family member is an explicit reviewed entry.  No
+# cppcoreguidelines check is deferred.
+CPPCOREGUIDELINES_DEFERRED: dict[str, str] = {}
 # One probe per enabled cppcoreguidelines check.  A check without a probe is
 # rejected by the self-test, so adding an entry here and to `.clang-tidy` is
 # the only way to enable a new family member.
@@ -392,6 +390,11 @@ CPPCOREGUIDELINES_PROBES = (
     ),
     FamilyProbe(
         "cppcoreguidelines",
+        "cppcoreguidelines-pro-type-vararg",
+        '#include <cstdio>\nvoid probe_vararg() { std::printf("probe %d\\n", 1); }\n',
+    ),
+    FamilyProbe(
+        "cppcoreguidelines",
         "cppcoreguidelines-rvalue-reference-param-not-moved",
         "struct probe_rvalue {};\n"
         "void probe_rvalue_param(probe_rvalue &&value) { (void)value; }\n",
@@ -583,7 +586,7 @@ EXPLICIT_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "bench/compare.cpp",
         (
-            "-std=c++17",
+            "-std=c++20",
             "-DMPMC_REFERENCE_ANALYSIS_ONLY=1",
             "-Ibindings/c/include",
             "-Ibindings/cpp/include",
@@ -1187,6 +1190,9 @@ INCLUDE_CLEANER_DIAGNOSTIC = re.compile(
 # finding; an entry this audit no longer reproduces is stale.  Both fail,
 # so a source or toolchain change cannot silently widen the exception.
 DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
+    "bench/bench.cpp": (
+        (33, 36, 'no header providing "std::format_string" is directly included'),
+    ),
     "bench/bench_header.c": (
         (81, 3, 'no header providing "clock_gettime" is directly included'),
         (81, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
@@ -1196,18 +1202,20 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
     "bench/comparators/nats_bench.cpp": (
         (44, 1, "included header new is not used directly"),
         (55, 1, "included header types.h is not used directly"),
-        (96, 35, 'no header providing "UINT64_C" is directly included'),
-        (380, 13, 'no header providing "ssize_t" is directly included'),
-        (596, 14, 'no header providing "pollfd" is directly included'),
-        (599, 23, 'no header providing "POLLIN" is directly included'),
-        (602, 27, 'no header providing "poll" is directly included'),
-        (1112, 3, 'no header providing "pid_t" is directly included'),
-        (1140, 5, 'no header providing "fcntl" is directly included'),
-        (1140, 14, 'no header providing "F_SETFD" is directly included'),
+        (97, 35, 'no header providing "UINT64_C" is directly included'),
+        (151, 28, 'no header providing "std::format_string" is directly included'),
+        (381, 13, 'no header providing "ssize_t" is directly included'),
+        (595, 14, 'no header providing "pollfd" is directly included'),
+        (598, 23, 'no header providing "POLLIN" is directly included'),
+        (601, 27, 'no header providing "poll" is directly included'),
+        (1111, 3, 'no header providing "pid_t" is directly included'),
+        (1139, 5, 'no header providing "fcntl" is directly included'),
+        (1139, 14, 'no header providing "F_SETFD" is directly included'),
         (1207, 32, 'no header providing "SIGKILL" is directly included'),
     ),
     "bench/comparators/resp_bench.cpp": (
         (57, 1, "included header types.h is not used directly"),
+        (143, 28, 'no header providing "std::format_string" is directly included'),
         (384, 13, 'no header providing "ssize_t" is directly included'),
         (693, 14, 'no header providing "pollfd" is directly included'),
         (696, 23, 'no header providing "POLLIN" is directly included'),
@@ -1219,42 +1227,46 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (1525, 39, 'no header providing "F_GETFD" is directly included'),
         (1528, 23, 'no header providing "F_SETFD" is directly included'),
         (1529, 64, 'no header providing "FD_CLOEXEC" is directly included'),
-        (1640, 32, 'no header providing "SIGKILL" is directly included'),
+        (1642, 32, 'no header providing "SIGKILL" is directly included'),
+    ),
+    "bench/compare.cpp": (
+        (73, 36, 'no header providing "std::format_string" is directly included'),
     ),
     "bench/large_compare/main.cpp": (
-        (40, 1, "included header types.h is not used directly"),
-        (62, 20, 'no header providing "PATH_MAX" is directly included'),
-        (67, 9, 'no header providing "realpath" is directly included'),
-        (220, 35, 'no header providing "pid_t" is directly included'),
-        (439, 11, 'no header providing "ssize_t" is directly included'),
-        (522, 50, 'no header providing "UINT64_C" is directly included'),
-        (1153, 21, 'no header providing "SIGHUP" is directly included'),
-        (1155, 21, 'no header providing "SIGQUIT" is directly included'),
-        (1196, 3, 'no header providing "sigset_t" is directly included'),
-        (1201, 27, 'no header providing "SIG_SETMASK" is directly included'),
-        (1203, 21, 'no header providing "SIGPIPE" is directly included'),
+        (42, 1, "included header types.h is not used directly"),
+        (64, 20, 'no header providing "PATH_MAX" is directly included'),
+        (69, 9, 'no header providing "realpath" is directly included'),
+        (222, 35, 'no header providing "pid_t" is directly included'),
+        (441, 11, 'no header providing "ssize_t" is directly included'),
+        (524, 50, 'no header providing "UINT64_C" is directly included'),
+        (1156, 21, 'no header providing "SIGHUP" is directly included'),
+        (1158, 21, 'no header providing "SIGQUIT" is directly included'),
+        (1199, 3, 'no header providing "sigset_t" is directly included'),
+        (1204, 27, 'no header providing "SIG_SETMASK" is directly included'),
+        (1206, 21, 'no header providing "SIGPIPE" is directly included'),
     ),
     "bench/shm/fluent_bench.cpp": (
-        (171, 28, 'no header providing "UINT64_C" is directly included'),
+        (172, 28, 'no header providing "UINT64_C" is directly included'),
     ),
     "bench/shm/large_object_bench.cpp": (
         (47, 34, 'no header providing "UINT64_C" is directly included'),
     ),
     "bench/shm/shm_bench.cpp": (
-        (75, 1, "included header types.h is not used directly"),
-        (165, 3, 'no header providing "pid_t" is directly included'),
-        (1050, 22, 'no header providing "PATH_MAX" is directly included'),
-        (1052, 9, 'no header providing "realpath" is directly included'),
-        (1073, 21, 'no header providing "fcntl" is directly included'),
-        (1073, 39, 'no header providing "F_GETFD" is directly included'),
-        (1076, 23, 'no header providing "F_SETFD" is directly included'),
-        (1077, 64, 'no header providing "FD_CLOEXEC" is directly included'),
-        (1147, 10, 'no header providing "pollfd" is directly included'),
-        (1150, 19, 'no header providing "POLLIN" is directly included'),
-        (1154, 23, 'no header providing "poll" is directly included'),
-        (1169, 11, 'no header providing "ssize_t" is directly included'),
-        (1217, 32, 'no header providing "SIGKILL" is directly included'),
-        (2575, 44, 'no header providing "X_OK" is directly included'),
+        (74, 1, "included header types.h is not used directly"),
+        (164, 3, 'no header providing "pid_t" is directly included'),
+        (211, 28, 'no header providing "std::format_string" is directly included'),
+        (1043, 22, 'no header providing "PATH_MAX" is directly included'),
+        (1045, 9, 'no header providing "realpath" is directly included'),
+        (1066, 21, 'no header providing "fcntl" is directly included'),
+        (1066, 39, 'no header providing "F_GETFD" is directly included'),
+        (1069, 23, 'no header providing "F_SETFD" is directly included'),
+        (1070, 64, 'no header providing "FD_CLOEXEC" is directly included'),
+        (1142, 10, 'no header providing "pollfd" is directly included'),
+        (1145, 19, 'no header providing "POLLIN" is directly included'),
+        (1149, 23, 'no header providing "poll" is directly included'),
+        (1164, 11, 'no header providing "ssize_t" is directly included'),
+        (1213, 32, 'no header providing "SIGKILL" is directly included'),
+        (2558, 44, 'no header providing "X_OK" is directly included'),
     ),
     "bindings/c/src/mpmc_shm.c": (
         (86, 1, "included header file.h is not used directly"),
@@ -1343,11 +1355,12 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (31, 1, "included header wait.h is not used directly"),
     ),
     "bindings/cpp/tests/test_shm_fluent.cpp": (
-        (39, 1, "included header types.h is not used directly"),
-        (280, 24, 'no header providing "UINT64_C" is directly included'),
-        (290, 23, 'no header providing "UINT32_C" is directly included'),
-        (1728, 27, 'no header providing "pid_t" is directly included'),
-        (2872, 42, 'no header providing "UINT16_C" is directly included'),
+        (40, 1, "included header types.h is not used directly"),
+        (207, 22, 'no header providing "std::format_string" is directly included'),
+        (289, 24, 'no header providing "UINT64_C" is directly included'),
+        (299, 23, 'no header providing "UINT32_C" is directly included'),
+        (1733, 27, 'no header providing "pid_t" is directly included'),
+        (2877, 42, 'no header providing "UINT16_C" is directly included'),
     ),
     "examples/c/01_job_queue.c": (
         (50, 5, 'no header providing "abort" is directly included'),
@@ -1381,11 +1394,11 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (875, 3, 'no header providing "pthread_t" is directly included'),
     ),
     "examples/cpp/03_ping_pong.cpp": (
-        (44, 1, "included header types.h is not used directly"),
-        (183, 5, 'no header providing "pid_t" is directly included'),
+        (45, 1, "included header types.h is not used directly"),
+        (186, 5, 'no header providing "pid_t" is directly included'),
     ),
     "examples/cpp/06_large_object.cpp": (
-        (42, 34, 'no header providing "UINT64_C" is directly included'),
+        (43, 34, 'no header providing "UINT64_C" is directly included'),
     ),
 }
 NOLINT_DIRECTIVE = re.compile(

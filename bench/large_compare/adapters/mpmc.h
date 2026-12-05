@@ -197,18 +197,15 @@ public:
 
   [[nodiscard]] auto config_json() const -> std::string override {
     std::array<char, kConfigJsonBytes> buffer{};
-    (void)std::snprintf(
-        buffer.data(), buffer.size(),
-        "{\"data\":\"%s\",\"ack\":\"%s\",\"slots\":%llu,"
-        "\"slot_size\":%llu,\"subscriber_slots\":0,"
-        "\"pool_slots\":%llu,\"initial_slice_bytes\":0,"
-        "\"first_touch\":\"%s\",\"page_coverage\":\"not_asserted\"}",
-        json_escape(opts_.data_name).c_str(),
-        json_escape(opts_.ack_name).c_str(),
-        static_cast<unsigned long long>(opts_.slots),
-        static_cast<unsigned long long>(opts_.slot_size),
-        static_cast<unsigned long long>(opts_.slots),
-        json_escape(opts_.first_touch).c_str());
+    const std::string text =
+        R"({"data":")" + json_escape(opts_.data_name) + R"(","ack":")" +
+        json_escape(opts_.ack_name) + R"(","slots":)" +
+        std::to_string(opts_.slots) + R"(,"slot_size":)" +
+        std::to_string(opts_.slot_size) +
+        R"(,"subscriber_slots":0,"pool_slots":)" + std::to_string(opts_.slots) +
+        R"(,"initial_slice_bytes":0,"first_touch":")" +
+        json_escape(opts_.first_touch) + R"(","page_coverage":"not_asserted"})";
+    copy_text(text, buffer.data(), buffer.size());
     return {buffer.data()};
   }
 

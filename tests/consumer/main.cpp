@@ -39,10 +39,11 @@ auto main() -> int try {
   std::puts("consumer-cpp: ok");
   return 0;
 } catch (const std::exception &e) {
-  (void)std::fprintf(stderr, "consumer-cpp: uncaught exception: %s\n",
-                     e.what());
+  (void)std::fputs("consumer-cpp: uncaught exception: ", stderr);
+  (void)std::fputs(e.what(), stderr);
+  (void)std::fputs("\n", stderr);
   return 1;
 } catch (...) {
-  (void)std::fprintf(stderr, "consumer-cpp: uncaught unknown exception\n");
+  (void)std::fputs("consumer-cpp: uncaught unknown exception\n", stderr);
   return 1;
 }

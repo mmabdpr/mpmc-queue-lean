@@ -404,10 +404,9 @@ inline auto preflight_mpmc(const geometry &geo, const mpmc_sizing &sizing,
                                     static_cast<std::uint64_t>(info.f_frsize);
     if (available < required) {
       std::array<char, kRunIdBytes> buffer{};
-      std::snprintf(buffer.data(), buffer.size(),
-                    "insufficient /dev/shm: need %llu bytes, have %llu",
-                    static_cast<unsigned long long>(required),
-                    static_cast<unsigned long long>(available));
+      copy_text(std::format("insufficient /dev/shm: need {} bytes, have {}",
+                            required, available),
+                buffer.data(), buffer.size());
       error = buffer.data();
       return false;
     }
@@ -491,9 +490,11 @@ public:
        * termination reaches the workers too. The supervisor still kills each
        * child explicitly during normal cleanup. */
       if (spawn_worker_subcommand) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): execl is variadic by POSIX
         ::execl(self_path.c_str(), self_path.c_str(), "worker", "--config",
                 config_paths.at(index).c_str(), static_cast<char *>(nullptr));
       } else {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): execl is variadic by POSIX
         ::execl(self_path.c_str(), self_path.c_str(), "--config",
                 config_paths.at(index).c_str(), static_cast<char *>(nullptr));
       }
@@ -696,14 +697,12 @@ inline auto fill_row_metadata(row &out, const run_config &config,
     out.stream_id = make_stream_id(sequence, rep, warmup);
   }
   std::array<char, kRunIdBytes> run_id{};
-  (void)std::snprintf(run_id.data(), run_id.size(),
-                      "%s-%s-%s-%llu-%llu-r%u-%s-%llx",
-                      config.label.empty() ? "run" : config.label.c_str(),
-                      config.adapter.c_str(), kind_name(geo.kind),
-                      static_cast<unsigned long long>(geo.total_bytes),
-                      static_cast<unsigned long long>(geo.chunk_bytes), rep,
-                      warmup ? "warmup" : "measured",
-                      static_cast<unsigned long long>(out.stream_id));
+  copy_text(std::format("{}-{}-{}-{}-{}-r{}-{}-{:x}",
+                        config.label.empty() ? "run" : config.label,
+                        config.adapter, kind_name(geo.kind), geo.total_bytes,
+                        geo.chunk_bytes, rep, warmup ? "warmup" : "measured",
+                        out.stream_id),
+            run_id.data(), run_id.size());
   out.run_id = run_id.data();
   return warmup_stream;
 }
@@ -1323,16 +1322,15 @@ inline void ensure_artifact_directory(run_config &config) {
         std::filesystem::temp_directory_path(ignored);
     if (!ignored) {
       std::array<char, kArtifactNameBytes> name{};
-      (void)std::snprintf(name.data(), name.size(), "large_compare-%ld-%llu",
-                          static_cast<long>(::getpid()),
-                          static_cast<unsigned long long>(now_ns()));
+      copy_text(std::format("large_compare-{}-{}",
+                            static_cast<std::int64_t>(::getpid()), now_ns()),
+                name.data(), name.size());
       config.artifact_dir = (base / name.data()).string();
       std::filesystem::create_directories(config.artifact_dir, ignored);
     }
   }
   if (!config.artifact_dir.empty()) {
-    (void)std::fprintf(stderr, "large_compare: artifacts=%s\n",
-                       config.artifact_dir.c_str());
+    print(stderr, "large_compare: artifacts={}\n", config.artifact_dir);
   }
 }
 

@@ -17,10 +17,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include "example_format.h"
+
 #include <array>
 #include <chrono>
 #include <cerrno>
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -650,11 +651,11 @@ auto parse_size(const char *text) -> std::uint64_t {
 }
 
 void usage(std::FILE *out) {
-  (void)std::fprintf(
-      out, "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] "
-           "[--kind array|records|document]\n"
-           "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n"
-           "  suffixes: K, M, G (powers of 1024)\n");
+  example::print(out, "usage: 06_large_object [--bytes N] [--chunk N] "
+                      "[--slots N] [--kind array|records|document]\n"
+                      "  defaults: --bytes 64M --chunk 4M --slots 2 --kind "
+                      "document\n"
+                      "  suffixes: K, M, G (powers of 1024)\n");
 }
 
 struct option_token {
@@ -768,14 +769,17 @@ void make_channel_name(run &state,
        << (4U * kBitsPerByte)) ^
       static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
-  (void)std::snprintf(name.data(), name.size(), "mpmc-large-%ld-%" PRIx64,
-                      static_cast<long>(::getpid()), state.stream_id);
+  example::copy_text(example::format("mpmc-large-{}-{}",
+                                     static_cast<std::int64_t>(::getpid()),
+                                     example::hex(state.stream_id)),
+                     name);
 }
 
 void run_channel(run &state,
                  const std::array<char, MPMC_SHM_NAME_MAX + 1> &name,
                  std::uint64_t slots) {
-  (void)std::fprintf(stderr, "06_large_object: channel=%s\n", name.data());
+  example::print(stderr,
+                 example::format("06_large_object: channel={}\n", name.data()));
   mpmc::shm::channel channel = mpmc::shm::channel::connect(
       name.data(),
       {slots, state.chunk + kHeaderBytes, mpmc::shm::peers::same_uid});
@@ -802,14 +806,18 @@ void run_channel(run &state,
                                                    : state.error);
     }
 
-    std::printf("06_large_object: kind=%s bytes=%" PRIu64 " chunks=%" PRIu64
-                " chunk=%" PRIu64 " slots=%" PRIu64 " stream=%" PRIx64 "\n",
-                kind_name(state.kind), state.total, state.chunk_count,
-                state.chunk, slots, state.stream_id);
+    example::print(
+        stdout,
+        example::format(
+            "06_large_object: kind={} bytes={} chunks={} chunk={} slots={} "
+            "stream={}\n",
+            kind_name(state.kind), state.total, state.chunk_count, state.chunk,
+            slots, example::hex(state.stream_id)));
     const mpmc::shm::status removed = mpmc::shm::channel::remove(name.data());
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
-      (void)std::fprintf(stderr, "warning: remove %s failed\n", name.data());
+      example::print(
+          stderr, example::format("warning: remove {} failed\n", name.data()));
     }
   } catch (...) {
     (void)mpmc::shm::channel::remove(name.data());
@@ -821,8 +829,7 @@ void run_channel(run &state,
 
 auto main(int argc, char **argv) -> int {
   if (!document_conformance()) {
-    (void)std::fprintf(stderr,
-                       "06_large_object: document conformance failed\n");
+    example::print(stderr, "06_large_object: document conformance failed\n");
     return 1;
   }
   run state;
@@ -845,7 +852,8 @@ auto main(int argc, char **argv) -> int {
     run_channel(state, name, slots);
     return 0;
   } catch (const std::exception &error) {
-    (void)std::fprintf(stderr, "06_large_object failed: %s\n", error.what());
+    example::print(
+        stderr, example::format("06_large_object failed: {}\n", error.what()));
     return 1;
   }
 }
