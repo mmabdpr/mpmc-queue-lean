@@ -208,13 +208,16 @@ The production root profile enables
 rest of the `clang-analyzer-*` family. Its only suggested replacement is a C11
 Annex-K `_s` function, which does not exist on Linux or macOS. The check only
 diagnoses non-builtin C11 calls, so the audit removed 195 stale annotations
-that sat above `memset`, `memcpy`, `snprintf`, `vsnprintf`, or `MPMC_MEMSET`.
-It also converted 63 literal-only `fprintf` calls to `fputs`. The 263 remaining
+above calls where the check does not fire under the production profile. It also
+converted 63 literal-only `fprintf` calls to `fputs`. The 269 remaining
 line-local entries cover 93 direct `fprintf` diagnostics (including fixed-prefix
 writes), 9 `FAIL` macro invocations whose macro checks the return, two checked
-helper writes, and 159 buffer-call sites where the glibc header model offers no
-Annex-K replacement; each reason names the destination (not a caller buffer),
-the return-value handling, and the unavailable Annex-K alternative. Unchecked
+helper writes, and 165 glibc buffer-call entries. Six of those entries are exact
+`snprintf` sites in `bindings/c/src/mpmc_shm.c` that remain because the separate
+kernel-diagnostics audit compiles C11 without `_GNU_SOURCE`, where the check
+does fire; each is an exact line-local exception, not a family-wide disable.
+Each reason names the unavailable Annex-K alternative, and most also name the
+destination (not a caller buffer) and return-value handling. Unchecked
 `snprintf`/`vsnprintf` sites now use `mpmc_test_format`, which aborts on
 truncation, or an explicit return-value bound check. The tool's self-test
 compiles one probe that must report the check and one line-local suppression
