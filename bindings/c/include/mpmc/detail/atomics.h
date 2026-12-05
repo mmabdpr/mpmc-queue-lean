@@ -176,7 +176,8 @@ static inline int mpmc_cell_lock_free(void) {
   unsigned int ebx = 0;
   unsigned int ecx = 0;
   unsigned int edx = 0;
-  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) || (ecx & bit_CMPXCHG16B) == 0) {
+  if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) == 0 ||
+      (ecx & bit_CMPXCHG16B) == 0) {
     return 0;
   }
 #if defined(__GNUC__) && !defined(__clang__) &&                                \

@@ -1419,6 +1419,7 @@ static mpmc_shm_status mpmc_shm_anchor_dir_path(char *dir_path, size_t cap) {
   int count =
       snprintf(dir_path, cap, "%s/Library/Application Support/mpmc", home);
 #else
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
   int count = snprintf(dir_path, cap, "%s/.mpmc", home);
 #endif
   if (count < 0 || (size_t)count >= cap) {
@@ -1526,6 +1527,7 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   if (status != MPMC_SHM_OK) {
     return status;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
   int count = snprintf(info->anchor_path, sizeof(info->anchor_path),
                        "%s/anchor", info->dir_path);
   if (count < 0 || (size_t)count >= sizeof(info->anchor_path)) {
@@ -1583,19 +1585,23 @@ static mpmc_shm_status mpmc_shm_build_names(const char *name,
   hash = mpmc_shm_fnv_bytes(hash, discriminator, discriminator_len);
   names->scope_hash = hash.value;
 
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
   int count = snprintf(names->key, sizeof(names->key),
                        "m%08" PRIx32 "%016" PRIx64, (uint32_t)uid, hash.value);
   if (count < 0 || (size_t)count >= sizeof(names->key)) {
     return MPMC_SHM_IO;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
   count = snprintf(names->shm, sizeof(names->shm), "/%s", names->key);
   if (count < 0 || (size_t)count >= sizeof(names->shm)) {
     return MPMC_SHM_IO;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
   count = snprintf(names->lock, sizeof(names->lock), "%s.lock", names->key);
   if (count < 0 || (size_t)count >= sizeof(names->lock)) {
     return MPMC_SHM_IO;
   }
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
   count = snprintf(names->live, sizeof(names->live), "%s.live", names->key);
   if (count < 0 || (size_t)count >= sizeof(names->live)) {
     return MPMC_SHM_IO;
