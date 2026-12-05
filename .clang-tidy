@@ -41,31 +41,14 @@ Checks:
   # self-test in tools/clang_tidy.py runs one active probe per check.
   - "llvm-*"
 
-  # Selected readability checks; the rest of the family stays off.
-  - "readability-avoid-nested-conditional-operator"
-  - "readability-braces-around-statements"
-  - "readability-const-return-type"
-  - "readability-container-size-empty"
-  - "readability-convert-member-functions-to-static"
-  # Functions over the default threshold of 25 are decomposed into named
-  # helpers instead of suppressing the finding; see docs/operations/quality.md.
-  - "readability-function-cognitive-complexity"
-  - "readability-identifier-length"
-  - "readability-implicit-bool-conversion"
-  - "readability-isolate-declaration"
-  - "readability-make-member-function-const"
-  - "readability-misleading-indentation"
-  - "readability-non-const-parameter"
-  - "readability-static-definition-in-anonymous-namespace"
-  # Every redundant-* check.  The macOS SDK <sys/sysctl.h> redeclaration of
-  # `sysctlbyname` is silenced at the first-party declaration with a
-  # check-specific NOLINT in atomics.h, not by a line filter or a profile-wide
-  # exclusion.
-  - "readability-redundant-*"
-  - "readability-simplify-boolean-expr"
-  - "readability-static-accessed-through-instance"
-  - "readability-uppercase-literal-suffix"
-  - "readability-use-anyofallof"
+  # The whole readability family is enabled.  The family self-test in
+  # tools/clang_tidy.py runs one active probe per reporting member and proves
+  # the two policy-silent members are resolved as enabled, so a toolchain bump
+  # that drops or renames a member fails instead of silently narrowing the
+  # profile.  The macOS SDK <sys/sysctl.h> redeclaration of `sysctlbyname` is
+  # silenced at the first-party declaration with a check-specific NOLINT in
+  # atomics.h, not by a line filter or a profile-wide exclusion.
+  - "readability-*"
 
   # The whole modernize family is enabled.  Shared C headers that must also
   # compile as C keep line-local NOLINT exceptions for the C++-only spellings

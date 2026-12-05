@@ -57,7 +57,6 @@
 #include <pthread.h>
 #include <sys/sysctl.h>
 #elif defined(__linux__)
-#include <sched.h>
 #include <sys/sysinfo.h>
 #endif
 

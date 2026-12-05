@@ -120,19 +120,10 @@ revision, not an ad-hoc suppression.
 
 The clang-tidy root profile enables `clang-diagnostic`, every check in the
 `clang-analyzer`, `bugprone`, `cert`, `concurrency`, `google`, `hicpp`, `llvm`,
-`misc`, `modernize`, `performance`, and `portability` families, and a selected
-`readability` subset:
-`readability-avoid-nested-conditional-operator`,
-`readability-braces-around-statements`, `readability-const-return-type`,
-`readability-container-size-empty`,
-`readability-convert-member-functions-to-static`,
-`readability-implicit-bool-conversion`, `readability-identifier-length`,
-`readability-isolate-declaration`, `readability-make-member-function-const`,
-`readability-misleading-indentation`, `readability-non-const-parameter`,
-`readability-static-definition-in-anonymous-namespace`, the full
-`readability-redundant-*` family, `readability-simplify-boolean-expr`,
-`readability-static-accessed-through-instance`,
-`readability-uppercase-literal-suffix`, and `readability-use-anyofallof`.
+`misc`, `modernize`, `performance`, `portability`, and `readability` families.
+The readability family is enabled as a whole through `readability-*`; no member
+is listed individually or disabled, and the family self-test proves every
+installed check is resolved as enabled.
 `WarningsAsErrors` is `*`, and the header filter covers first-party headers.
 POSIX and Darwin feature-test macros
 (`_GNU_SOURCE`, `_DEFAULT_SOURCE`, `_DARWIN_C_SOURCE`, `_POSIX_C_SOURCE`) are
@@ -361,6 +352,19 @@ nested unit and kind ternaries became `if`/`else` chains or a `kind_name`
 helper without changing their values. `readability-use-anyofallof` is enabled;
 the two needle loops now use `std::ranges::all_of` with the same predicates.
 
+The rest of the readability family is enabled through the same glob. Its only
+finding was a duplicate `<sched.h>` include in `bench/shm/bench_common.h`,
+visible only when the Linux branch of that header is compiled; the redundant
+include was removed, so no site needed a suppression.
+`tools/clang_tidy.py` compiles one deliberately flagged probe for each of the
+47 reporting members. Two members are table-driven and stay silent until a
+style policy is configured: `readability-identifier-naming` has no naming rules
+in this profile, so it reports nothing until a case policy is configured, and
+`readability-operators-representation` has no operator spelling preferences in
+this profile, so it reports nothing until CheckOptions are configured. Both are
+still enabled by the glob; the self-test requires `--explain-config` to resolve
+every installed member, including these two, as enabled.
+
 The whole `modernize-*` family is enabled. The previous named removals
 (`use-trailing-return-type`, `use-nodiscard`, `avoid-c-arrays`,
 `macro-to-enum`, `raw-string-literal`, `use-using`,
@@ -411,12 +415,15 @@ The remaining exceptions are proved false positives, not style choices:
   array.
 
 `tools/clang_tidy.py` proves each enabled family is active. It rejects any
-`-modernize-` or `-google-` entry in the root profile unless the entry appears
-in an explicit documented-exception map whose reason is present in this
-document; a synthetic negative entry proves the rejection path, and a synthetic
-documented entry proves the reason check. It also compiles one deliberately
-flagged C++ probe per family: `modernize-use-trailing-return-type` for
-`modernize` and `google-runtime-int` for `google`. The probes live only in a
+negative entry for an enabled family, including `readability`, in the root
+profile unless the entry appears in an explicit documented-exception map whose
+reason is present in this document; a synthetic negative entry proves the
+rejection path, and a synthetic documented entry proves the reason check. It
+also compiles deliberately flagged C++ probes: one for `modernize`, one for
+`google`, one per installed `llvm` and `hicpp` check, and one per reporting
+`readability` check. The `readability` self-test additionally resolves the full
+family through `--explain-config`, so the two policy-silent members stay in the
+inventory instead of disappearing from the guard. The probes live only in a
 temporary directory and are removed afterward.
 
 The whole `google-*` family is enabled. The actionable findings were fixed:

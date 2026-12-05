@@ -85,7 +85,7 @@ ANALYZER_CHECK = "clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHa
 # Families enabled as a whole in the root profile.  A negative check entry for
 # one of these is rejected unless it appears in FAMILY_NARROWING_EXCEPTIONS and
 # its reason is documented in docs/operations/quality.md.
-ENABLED_FAMILIES = ("modernize", "google", "llvm", "hicpp")
+ENABLED_FAMILIES = ("modernize", "google", "llvm", "hicpp", "readability")
 FAMILY_NARROWING_EXCEPTIONS: Mapping[tuple[str, str], str] = {}
 
 
@@ -100,8 +100,9 @@ class FamilyProbe:
     header: bool = False
 
 
-# One probe per newly enabled family.  The files live in a temporary directory
-# and are removed after the self-test.
+# One probe for each exemplar family whose coverage is proved by a single
+# representative check.  The files live in a temporary directory and are
+# removed after the self-test.
 FAMILY_PROBES = (
     FamilyProbe(
         "modernize",
@@ -112,19 +113,6 @@ FAMILY_PROBES = (
         "google",
         "google-runtime-int",
         "long long google_probe(long long value) { return value; }\n",
-    ),
-    FamilyProbe(
-        "readability",
-        "readability-function-cognitive-complexity",
-        "auto readability_probe(int value) -> int {\n"
-        "  int total = 0;\n"
-        "  for (int i = 0; i < value; ++i) {\n"
-        + "".join(
-            f"    if (i == {step}) {{ total += {step}; }}\n" for step in range(1, 14)
-        )
-        + "  }\n"
-        "  return total;\n"
-        "}\n",
     ),
 )
 # The llvm and hicpp families are enabled through their family globs.  One
@@ -400,6 +388,342 @@ HICPP_PROBES = (
         'void probe() { probe_variadic("value", 1); }\n',
     ),
 )
+# The readability family is enabled through its family glob.  One active probe
+# per installed member proves the glob enables the whole family, not just the
+# checks that happened to appear in the tree.  Two members are table-driven and
+# stay silent until a style policy is configured; they are inventoried in
+# READABILITY_UNCONFIGURED instead of being left out of the coverage guard.
+READABILITY_PROBES = (
+    FamilyProbe(
+        "readability",
+        "readability-avoid-const-params-in-decls",
+        "void probe_f(const int value);\nvoid probe_f(int value) { (void)value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-avoid-nested-conditional-operator",
+        "int probe_f(int left, int right) {\n  return left ? 1 : right ? 2 : 3;\n}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-avoid-return-with-void-value",
+        "void probe_g();\nvoid probe_f() { return probe_g(); }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-avoid-unconditional-preprocessor-if",
+        "#if 1\nint probe_value = 1;\n#endif\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-braces-around-statements",
+        "void probe_f(int value) { if (value > 0) ++value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-const-return-type",
+        "const int probe_f() { return 1; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-container-contains",
+        # libc++ spells the standard containers through an inline namespace,
+        # which the LLVM 18 check does not match.  The check's own test uses
+        # this simplified declaration to exercise the matcher on every host.
+        "namespace std {\n"
+        "template <class Key>\n"
+        "struct set {\n"
+        "  unsigned count(const Key &key) const;\n"
+        "  bool contains(const Key &key) const;\n"
+        "};\n"
+        "}  // namespace std\n"
+        "bool probe_f(std::set<int> &values, int key) {\n"
+        "  return values.count(key) != 0;\n"
+        "}\n",
+        "c++20",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-container-data-pointer",
+        "#include <vector>\n"
+        "int *probe_f(std::vector<int> &values) { return &values[0]; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-container-size-empty",
+        "#include <vector>\n"
+        "bool probe_f(std::vector<int> &values) { return values.size() == 0; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-convert-member-functions-to-static",
+        "struct probe_s { int f() { return 1; } };\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-delete-null-pointer",
+        "void probe_f(int *value) { if (value != nullptr) delete value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-duplicate-include",
+        "#include <vector>\n#include <vector>\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-else-after-return",
+        "int probe_f(int value) {\n"
+        "  if (value > 0) {\n"
+        "    return 1;\n"
+        "  } else {\n"
+        "    return 2;\n"
+        "  }\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-function-cognitive-complexity",
+        "int probe_f(int value) {\n"
+        "  int total = 0;\n"
+        "  for (int i = 0; i < value; ++i) {\n"
+        + "".join(
+            f"    if (i == {step}) {{ total += {step}; }}\n" for step in range(1, 14)
+        )
+        + "  }\n"
+        "  return total;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-function-size",
+        "void probe_f() {\n"
+        "  int value = 0;\n"
+        + "".join("  value += 1;\n" for _ in range(810))
+        + "  (void)value;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-identifier-length",
+        "int probe_f() { int x = 1; return x; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-implicit-bool-conversion",
+        "bool probe_f(int *value) { return value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-inconsistent-declaration-parameter-name",
+        "void probe_f(int first);\nvoid probe_f(int second) { (void)second; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-isolate-declaration",
+        "void probe_f() {\n"
+        "  int first = 1, second = 2;\n"
+        "  (void)first;\n"
+        "  (void)second;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-magic-numbers",
+        "int probe_f() { return 12345; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-make-member-function-const",
+        "struct probe_s {\n  int value;\n  int f() { return value; }\n};\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-misleading-indentation",
+        "void probe_f(bool first, bool second) {\n"
+        "  if (first)\n"
+        "    (void)second;\n"
+        "    (void)first;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-misplaced-array-index",
+        "int probe_f(int *values, int index) { return index[values]; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-named-parameter",
+        "void probe_f(int) {}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-non-const-parameter",
+        "int probe_f(int *value) { return *value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-qualified-auto",
+        "int *probe_g();\nvoid probe_f() { auto value = probe_g(); (void)value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-access-specifiers",
+        "class probe_s {\n public:\n  int first;\n public:\n  int second;\n};\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-casting",
+        "int probe_f(int value) { return (int)value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-control-flow",
+        "void probe_g();\nvoid probe_f() { probe_g(); return; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-declaration",
+        "extern int probe_value;\nextern int probe_value;\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-function-ptr-dereference",
+        "int probe_g(int, int);\n"
+        "int (*probe_pointer)(int, int) = &probe_g;\n"
+        "int probe_f() { return (**probe_pointer)(10, 50); }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-inline-specifier",
+        "struct probe_s { inline void f() {} };\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-member-init",
+        "#include <string>\n"
+        "struct probe_s {\n"
+        "  std::string value;\n"
+        "  probe_s() : value() {}\n"
+        "};\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-preprocessor",
+        "#define PROBE_A 1\n"
+        "#if defined(PROBE_A)\n"
+        "#if defined(PROBE_A)\n"
+        "int probe_value = 1;\n"
+        "#endif\n"
+        "#endif\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-smartptr-get",
+        "#include <memory>\n"
+        "struct probe_s { int value; };\n"
+        "int probe_f(std::unique_ptr<probe_s> &pointer) {\n"
+        "  return pointer.get()->value;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-string-cstr",
+        "#include <string>\n"
+        "void probe_g(const std::string &);\n"
+        "void probe_f(std::string &value) { probe_g(value.c_str()); }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-redundant-string-init",
+        '#include <string>\nvoid probe_f() { std::string value = ""; (void)value; }\n',
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-reference-to-constructed-temporary",
+        "struct probe_point { int first; int second; };\n"
+        "void probe_f() { const probe_point &value = {1, 2}; (void)value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-simplify-boolean-expr",
+        "bool probe_f(bool value) {\n"
+        "  if (value) {\n"
+        "    return true;\n"
+        "  } else {\n"
+        "    return false;\n"
+        "  }\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-simplify-subscript-expr",
+        "#include <string>\n"
+        "char probe_f(std::string &value) { return value.data()[0]; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-static-accessed-through-instance",
+        "struct probe_s { static int f() { return 1; } };\n"
+        "int probe_g(probe_s &value) { return value.f(); }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-static-definition-in-anonymous-namespace",
+        "namespace { static int probe_value = 1; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-string-compare",
+        "#include <string>\n"
+        'bool probe_f(std::string &value) { return value.compare("x") == 0; }\n',
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-suspicious-call-argument",
+        "void probe_g(int first, int second);\n"
+        "void probe_f(int second, int first) { probe_g(second, first); }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-uniqueptr-delete-release",
+        "#include <memory>\n"
+        "void probe_f(std::unique_ptr<int> &value) { delete value.release(); }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-uppercase-literal-suffix",
+        "void probe_f() { auto value = 1l; (void)value; }\n",
+    ),
+    FamilyProbe(
+        "readability",
+        "readability-use-anyofallof",
+        "#include <algorithm>\n"
+        "#include <vector>\n"
+        "bool probe_f(std::vector<int> &values) {\n"
+        "  for (int value : values) {\n"
+        "    if (value == 1) {\n"
+        "      return true;\n"
+        "    }\n"
+        "  }\n"
+        "  return false;\n"
+        "}\n",
+    ),
+)
+# Members that the glob enables but that report nothing until a style policy is
+# configured through CheckOptions.  The value is the exact reason text required
+# in docs/operations/quality.md; the self-test also proves each name is
+# resolved as enabled by the root profile.
+READABILITY_UNCONFIGURED: Mapping[str, str] = {
+    "readability-identifier-naming": (
+        "readability-identifier-naming has no naming rules in this profile, so "
+        "it reports nothing until a case policy is configured"
+    ),
+    "readability-operators-representation": (
+        "readability-operators-representation has no operator spelling "
+        "preferences in this profile, so it reports nothing until CheckOptions "
+        "are configured"
+    ),
+}
 # The cppcoreguidelines checks are enabled individually rather than through
 # the family glob so every family member is an explicit reviewed entry.  No
 # cppcoreguidelines check is deferred.
@@ -2495,11 +2819,8 @@ def run_family_selftest(tidy: str) -> None:
             print(f"clang-tidy: self-test: {probe.check} is active for a probe")
 
 
-def run_glob_family_selftest(
-    tidy: str, family: str, probes: tuple[FamilyProbe, ...]
-) -> None:
-    """Prove a family glob enables every installed check and each probe fires."""
-    config_text = ROOT_CONFIG.read_text(encoding="utf-8")
+def _require_family_glob(family: str, config_text: str) -> None:
+    """Require one family glob and reject individually listed family checks."""
     if not re.search(
         rf'^\s*-\s*"{re.escape(family)}-\*"\s*$', config_text, re.MULTILINE
     ):
@@ -2516,6 +2837,14 @@ def run_glob_family_selftest(
             f"in the family glob profile: {sorted(individual)}"
         )
         raise SystemExit(msg)
+
+
+def run_glob_family_selftest(
+    tidy: str, family: str, probes: tuple[FamilyProbe, ...]
+) -> None:
+    """Prove a family glob enables every installed check and each probe fires."""
+    config_text = ROOT_CONFIG.read_text(encoding="utf-8")
+    _require_family_glob(family, config_text)
 
     expected = {probe.check for probe in probes}
     if any(probe.family != family for probe in probes):
@@ -2554,6 +2883,103 @@ def run_glob_family_selftest(
                 )
                 raise SystemExit(msg)
             print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+
+
+def _enabled_check_names(tidy: str, directory: Path) -> set[str]:
+    """Return every check the root profile resolves as enabled."""
+    source = directory / "enabled-checks.cpp"
+    source.write_text("int probe_value = 0;\n", encoding="utf-8")
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [
+            tidy,
+            "--explain-config",
+            f"--config-file={ROOT_CONFIG}",
+            str(source),
+            "--",
+            "-std=c++17",
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = result.stdout + result.stderr
+    if result.returncode != 0:
+        msg = f"clang-tidy: could not resolve the enabled checks:\n{output}"
+        raise SystemExit(msg)
+    enabled: set[str] = set()
+    for line in output.splitlines():
+        match = re.match(r"^'(?P<check>[a-z0-9.-]+)' is enabled\b", line)
+        if match is not None:
+            enabled.add(match.group("check"))
+    return enabled
+
+
+def run_readability_selftest(tidy: str) -> None:
+    """Prove the readability glob enables the complete installed family."""
+    config_text = ROOT_CONFIG.read_text(encoding="utf-8")
+    docs_text = QUALITY_DOCS.read_text(encoding="utf-8")
+    _require_family_glob("readability", config_text)
+    if any(probe.family != "readability" for probe in READABILITY_PROBES):
+        msg = "clang-tidy: readability self-test has a probe from another family"
+        raise SystemExit(msg)
+
+    expected = {probe.check for probe in READABILITY_PROBES} | set(
+        READABILITY_UNCONFIGURED
+    )
+    listed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [tidy, "--list-checks", "-checks=-*,readability-*"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    available = {
+        line.strip()
+        for line in (listed.stdout + listed.stderr).splitlines()
+        if line.strip().startswith("readability-")
+    }
+    if available != expected:
+        missing = sorted(expected - available)
+        extra = sorted(available - expected)
+        msg = (
+            "clang-tidy: readability self-test: probes do not match the "
+            f"installed family; missing={missing}, extra={extra}"
+        )
+        raise SystemExit(msg)
+
+    documented = " ".join(docs_text.replace("`", "").split())
+    for check, reason in READABILITY_UNCONFIGURED.items():
+        if reason not in documented:
+            msg = (
+                "clang-tidy: readability self-test: unconfigured-check reason "
+                f"for {check} is missing from docs/operations/quality.md"
+            )
+            raise SystemExit(msg)
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-readability-selftest-") as tmp:
+        directory = Path(tmp)
+        enabled = _enabled_check_names(tidy, directory)
+        silent = sorted(expected - enabled)
+        if silent:
+            msg = (
+                "clang-tidy: readability self-test: the root profile does not "
+                f"resolve the complete family as enabled; missing={silent}"
+            )
+            raise SystemExit(msg)
+        for probe in READABILITY_PROBES:
+            output, returncode = _run_family_probe(tidy, probe, directory)
+            if probe.check not in output or returncode == 0:
+                msg = (
+                    "clang-tidy: readability self-test did not report the "
+                    f"active {probe.check} check:\n{output}"
+                )
+                raise SystemExit(msg)
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+        for check in READABILITY_UNCONFIGURED:
+            print(
+                f"clang-tidy: self-test: {check} is enabled without a configured policy"
+            )
 
 
 def run_cppcoreguidelines_selftest(tidy: str) -> None:
@@ -2693,6 +3119,7 @@ def main() -> int:
     run_family_selftest(args.tidy)
     run_glob_family_selftest(args.tidy, "llvm", LLVM_PROBES)
     run_glob_family_selftest(args.tidy, "hicpp", HICPP_PROBES)
+    run_readability_selftest(args.tidy)
     run_cppcoreguidelines_selftest(args.tidy)
     run_include_cleaner_selftest(args.tidy)
     print("clang-tidy: self-test: include-cleaner annotations are strippable")
