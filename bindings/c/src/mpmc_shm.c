@@ -3737,6 +3737,12 @@ void mpmc_shm_test_set_kernel_abi(mpmc_shm *channel, uint32_t value) {
   }
 }
 
+void mpmc_shm_test_set_kernel_abi64(mpmc_shm *channel, uint64_t value) {
+  if (mpmc_shm_handle_valid(channel)) {
+    __atomic_store_n(&channel->header->kernel_abi64, value, __ATOMIC_RELEASE);
+  }
+}
+
 mpmc_shm_status mpmc_shm_test_internal_name(const char *name, char *out,
                                             size_t cap) {
   mpmc_shm_status status = mpmc_shm_validate_name(name);

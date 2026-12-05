@@ -454,7 +454,7 @@ assumptions. Neither proves the end-to-end IPC layer.
   including claimed-but-unobserved tokens, crashes at kernel-event granularity,
   exhaustion, and independent horizons. The abstract model is not that proof.
 - CBMC checks the public-name validator over its length domain and the
-  in-place initializer and one FIFO schedule at capacity 2 (unwind 3 and 3,
+  in-place initializer and one FIFO schedule at capacity 2 (unwind 3 and 5,
   respectively). The bounded checks assume SC atomic-hook contracts and a
   successful platform capability probe; they do not check the shipped atomics.
 

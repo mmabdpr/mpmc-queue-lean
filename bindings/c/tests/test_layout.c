@@ -55,12 +55,20 @@ int main(void) {
   if (sizeof(struct mpmc_queue) != (size_t)LAYOUT_QUEUE_BYTES) {
     return 1;
   }
+  if (MPMC_HEADER_BYTES != (size_t)LAYOUT_QUEUE_BYTES) {
+    return 1;
+  }
 
   mpmc_queue *queue = mpmc_create(SLOTS);
   if (queue == NULL) {
     return 1;
   }
   const mpmc_slot *slots = mpmc_slots_const(queue);
+  if ((const char *)mpmc_slots_const(queue) - (const char *)queue !=
+      (ptrdiff_t)LAYOUT_QUEUE_BYTES) {
+    mpmc_destroy(queue);
+    return 1;
+  }
   if (((uintptr_t)slots & (uintptr_t)(LAYOUT_SLOT_BYTES - 1)) != 0) {
     mpmc_destroy(queue);
     return 1;

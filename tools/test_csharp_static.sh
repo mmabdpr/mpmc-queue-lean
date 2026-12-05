@@ -99,9 +99,15 @@ cat >"$fixture_dir/Directory.Build.props" <<'EOF'
   </PropertyGroup>
 </Project>
 EOF
-if python3 "$root/tools/check_config.py" \
-  --directory-props "$fixture_dir/Directory.Build.props" >/dev/null 2>&1; then
+if rejection="$(python3 "$root/tools/check_config.py" \
+  --directory-props "$fixture_dir/Directory.Build.props" 2>&1 >/dev/null)"; then
   echo "FAIL: a later contradictory property override was accepted" >&2
+  exit 1
+fi
+if ! grep -Fq 'NuGetAuditLevel' <<<"$rejection" ||
+  ! grep -Fq 'must be low for every declaration' <<<"$rejection"; then
+  echo "FAIL: contradictory override did not report the expected rejection" >&2
+  printf '%s\n' "$rejection" >&2
   exit 1
 fi
 echo "C# audit and analyzer policy: canonical projects effective; override rejected"

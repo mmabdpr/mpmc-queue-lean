@@ -34,7 +34,7 @@ Run `tools/verify_cbmc.sh` with CBMC 6.11.0 or newer. The script uses
 | `mpmc_shm_compute_layout` | Geometry, offsets, guards, alignment, non-overlap, total-size bound, and `INT64_MAX`/`SIZE_MAX` containment. | Full 64-bit `slots`/`slot_size` input; no loop.                  |
 | `mpmc_shm_validate_name`  | Accepted names satisfy 1..200 bytes, no `/`, and not `.` or `..`; rejected inputs return `INVALID_NAME`.     | All input lengths in a 202-byte buffer, unwind 202.              |
 | `mpmc_init_in_place`      | Header fields and every cell marker/payload are initialized.                                                 | One capacity-2 execution, unwind 3; `MPMC_CBMC` SC hook profile. |
-| Printed kernel push/pop   | Two pushes, full rejection, two FIFO pops, empty rejection.                                                  | One capacity-2 schedule, unwind 3; `MPMC_CBMC` SC hook profile.  |
+| Printed kernel push/pop   | Two pushes, full rejection, two FIFO pops, empty rejection.                                                  | One capacity-2 schedule, unwind 5; `MPMC_CBMC` SC hook profile.  |
 
 The bounded rows model the platform capability probe as true and the four
 atomic hooks as sequentially consistent contracts. They verify the production

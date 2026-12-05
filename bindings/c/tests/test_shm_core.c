@@ -1031,6 +1031,30 @@ enum { BASE_KERNEL_ABI32 = 485300250 };
 
 static const uint64_t BASE_KERNEL_ABI64 = UINT64_C(6019101490980657178);
 
+/* Probe one attach attempt and close the channel when it is accepted.  The
+ * vector test uses these so each gate assertion stays a single CHECK. */
+static int kernel_abi_attach_accepts(const char *name,
+                                     const mpmc_shm_config *cfg,
+                                     mpmc_shm_status *err) {
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, err);
+  if (channel != NULL) {
+    mpmc_shm_close(channel);
+    return 1;
+  }
+  return 0;
+}
+
+static int kernel_abi_attach_rejects(const char *name,
+                                     const mpmc_shm_config *cfg,
+                                     mpmc_shm_status *err) {
+  mpmc_shm *channel = mpmc_shm_connect(name, cfg, err);
+  if (channel != NULL) {
+    mpmc_shm_close(channel);
+    return 0;
+  }
+  return *err == MPMC_SHM_VERSION_MISMATCH;
+}
+
 static void test_kernel_abi_compatibility_vector(void) {
   char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "abi-base");
@@ -1038,9 +1062,9 @@ static void test_kernel_abi_compatibility_vector(void) {
       (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_WIDE_PAYLOAD});
   mpmc_shm_status err = MPMC_SHM_OK;
 
-  CHECK(mpmc_shm_kernel_abi() == (uint32_t)BASE_KERNEL_ABI32);
+  CHECK(mpmc_shm_kernel_abi() == (uint32_t)BASE_KERNEL_ABI32 &&
+        (mpmc_shm_kernel_abi() >> 28U) == MPMC_SHM_KERNEL_ABI_SCHEME);
   CHECK(mpmc_shm_kernel_abi64() == BASE_KERNEL_ABI64);
-  CHECK((mpmc_shm_kernel_abi() >> 28U) == MPMC_SHM_KERNEL_ABI_SCHEME);
 
   mpmc_shm *ch1 = mpmc_shm_connect(name, &cfg, &err);
   CHECK(ch1 != NULL);
@@ -1053,20 +1077,24 @@ static void test_kernel_abi_compatibility_vector(void) {
    * the same pinned value because the current function equals the base
    * vector. */
   mpmc_shm_test_set_kernel_abi(ch1, (uint32_t)BASE_KERNEL_ABI32);
-  mpmc_shm *ch2 = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(ch2 != NULL);
-  if (ch2 != NULL) {
-    mpmc_shm_close(ch2);
-  }
+  CHECK(kernel_abi_attach_accepts(name, &cfg, &err));
 
   /* Keep the comparison live: a one-bit change at the pinned base value must
    * still reject the attach. */
   mpmc_shm_test_set_kernel_abi(ch1, (uint32_t)BASE_KERNEL_ABI32 ^ UINT32_C(1));
-  mpmc_shm *bad = mpmc_shm_connect(name, &cfg, &err);
-  CHECK(bad == NULL);
-  CHECK(err == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(kernel_abi_attach_rejects(name, &cfg, &err));
 
+  /* Restore the 32-bit gate and exercise the 64-bit fingerprint on its own:
+   * the pinned value accepts, and a one-bit change must reject with
+   * MPMC_SHM_VERSION_MISMATCH even though the 32-bit truncation matches. */
   mpmc_shm_test_set_kernel_abi(ch1, (uint32_t)BASE_KERNEL_ABI32);
+  mpmc_shm_test_set_kernel_abi64(ch1, BASE_KERNEL_ABI64);
+  CHECK(kernel_abi_attach_accepts(name, &cfg, &err));
+
+  mpmc_shm_test_set_kernel_abi64(ch1, BASE_KERNEL_ABI64 ^ UINT64_C(1));
+  CHECK(kernel_abi_attach_rejects(name, &cfg, &err));
+
+  mpmc_shm_test_set_kernel_abi64(ch1, BASE_KERNEL_ABI64);
   mpmc_shm_close(ch1);
   (void)mpmc_shm_remove(name, NULL);
 }
