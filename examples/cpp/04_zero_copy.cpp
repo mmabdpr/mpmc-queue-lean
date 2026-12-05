@@ -31,8 +31,10 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 
@@ -78,17 +80,17 @@ struct frame_geometry {
   std::uint32_t height;
 };
 
-auto fnv1a_update(std::uint32_t hash, const std::uint8_t *data,
-                  std::size_t size) -> std::uint32_t {
-  for (std::size_t i = 0; i < size; ++i) {
-    hash ^= static_cast<std::uint32_t>(data[i]);
+auto fnv1a_update(std::uint32_t hash,
+                  std::span<const std::uint8_t> data) -> std::uint32_t {
+  for (const std::uint8_t byte : data) {
+    hash ^= static_cast<std::uint32_t>(byte);
     hash *= kFnvPrime;
   }
   return hash;
 }
 
-auto fnv1a(const std::uint8_t *data, std::size_t size) -> std::uint32_t {
-  return fnv1a_update(kFnvOffset, data, size);
+auto fnv1a(std::span<const std::uint8_t> data) -> std::uint32_t {
+  return fnv1a_update(kFnvOffset, data);
 }
 
 auto payload_byte(std::uint32_t frame_id, std::size_t offset) -> std::uint8_t {
@@ -97,21 +99,21 @@ auto payload_byte(std::uint32_t frame_id, std::size_t offset) -> std::uint8_t {
   return static_cast<std::uint8_t>(mixed & kByteMask);
 }
 
-void fill_payload(std::uint8_t *payload, std::size_t size,
+void fill_payload(std::span<std::uint8_t> payload,
                   const frame_geometry &geometry) {
-  for (std::size_t i = 0; i < size; ++i) {
+  for (std::size_t i = 0; i < payload.size(); ++i) {
     payload[i] = payload_byte(geometry.frame_id, i);
   }
 }
 
 auto frame_checksum(const frame_header &header,
-                    const std::uint8_t *payload) -> std::uint32_t {
+                    std::span<const std::uint8_t> payload) -> std::uint32_t {
   frame_header canonical = header;
   canonical.checksum = 0;
-  const std::uint32_t hash = fnv1a(
+  const std::uint32_t hash = fnv1a(std::span<const std::uint8_t>(
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire frame bytes are an object representation
-      reinterpret_cast<const std::uint8_t *>(&canonical), sizeof(canonical));
-  return fnv1a_update(hash, payload, header.payload_bytes);
+      reinterpret_cast<const std::uint8_t *>(&canonical), sizeof(canonical)));
+  return fnv1a_update(hash, payload);
 }
 
 auto make_header(const frame_geometry &geometry) -> frame_header {
@@ -130,8 +132,9 @@ auto make_header(const frame_geometry &geometry) -> frame_header {
   return header;
 }
 
-auto validate_contents(const frame_header &header, const std::uint8_t *payload,
-                       std::uint64_t available, const frame_geometry &geometry,
+auto validate_contents(const frame_header &header,
+                       std::span<const std::uint8_t> payload,
+                       const frame_geometry &geometry,
                        const char *label) -> bool {
   const std::uint64_t expected_bytes =
       static_cast<std::uint64_t>(geometry.width) * geometry.height;
@@ -155,13 +158,14 @@ auto validate_contents(const frame_header &header, const std::uint8_t *payload,
         static_cast<unsigned>(geometry.height));
     return false;
   }
-  if (header.payload_bytes != expected_bytes || available != expected_bytes) {
+  if (header.payload_bytes != expected_bytes ||
+      payload.size() != expected_bytes) {
     (void)std::fprintf(
         stderr,
         "04_zero_copy: %s length mismatch (header=%u available=%llu, "
         "expected=%llu)\n",
         label, static_cast<unsigned>(header.payload_bytes),
-        static_cast<unsigned long long>(available),
+        static_cast<unsigned long long>(payload.size()),
         static_cast<unsigned long long>(expected_bytes));
     return false;
   }
@@ -195,9 +199,10 @@ auto validate_message(const mpmc::shm::message &message,
     return false;
   }
   frame_header header{};
-  std::memcpy(&header, message.data(), sizeof(header));
-  return validate_contents(header, message.data() + sizeof(header),
-                           message.size() - sizeof(header), geometry, label);
+  const std::span<const std::uint8_t> bytes(message.data(), message.size());
+  std::memcpy(&header, bytes.data(), sizeof(header));
+  return validate_contents(header, bytes.subspan(sizeof(header)), geometry,
+                           label);
 }
 
 // Zero-copy send: the callback writes the frame directly into the reserved
@@ -213,12 +218,14 @@ auto send_reserved(mpmc::shm::channel &channel, const frame_geometry &geometry,
         if (total > capacity) {
           throw std::length_error("frame exceeds the slot capacity");
         }
+        const std::span<std::uint8_t> slot(buffer,
+                                           static_cast<std::size_t>(capacity));
         frame_header header = make_header(geometry);
-        std::memcpy(buffer, &header, sizeof(header));
-        std::uint8_t *payload = buffer + sizeof(header);
-        fill_payload(payload, payload_bytes, geometry);
+        std::memcpy(slot.data(), &header, sizeof(header));
+        const auto payload = slot.subspan(sizeof(header), payload_bytes);
+        fill_payload(payload, geometry);
         header.checksum = frame_checksum(header, payload);
-        std::memcpy(buffer, &header, sizeof(header));
+        std::memcpy(slot.data(), &header, sizeof(header));
         return static_cast<std::uint64_t>(total);
       });
   if (status != mpmc::shm::status::ok) {
@@ -238,8 +245,8 @@ auto send_copy(mpmc::shm::channel &channel, const frame_geometry &geometry,
   std::vector<std::uint8_t> frame(sizeof(frame_header) + payload_bytes);
   frame_header header = make_header(geometry);
   std::memcpy(frame.data(), &header, sizeof(header));
-  std::uint8_t *payload = frame.data() + sizeof(header);
-  fill_payload(payload, payload_bytes, geometry);
+  const auto payload = std::span<std::uint8_t>(frame).subspan(sizeof(header));
+  fill_payload(payload, geometry);
   header.checksum = frame_checksum(header, payload);
   std::memcpy(frame.data(), &header, sizeof(header));
 
@@ -280,6 +287,7 @@ struct name_guard {
   std::string name;
 
   name_guard() = default;
+  explicit name_guard(std::string guard_name) : name(std::move(guard_name)) {}
   name_guard(const name_guard &) = delete;
   auto operator=(const name_guard &) -> name_guard & = delete;
   name_guard(name_guard &&) = delete;
@@ -347,10 +355,11 @@ auto main() -> int try {
           return 1;
         }
         std::vector<std::uint8_t> copied(header.payload_bytes);
-        std::memcpy(copied.data(), message.data() + sizeof(header),
+        const std::span<const std::uint8_t> bytes(message.data(),
+                                                  message.size());
+        std::memcpy(copied.data(), bytes.subspan(sizeof(frame_header)).data(),
                     copied.size());
-        if (!validate_contents(header, copied.data(), copied.size(), frame2,
-                               "frame 2 (copy-out)")) {
+        if (!validate_contents(header, copied, frame2, "frame 2 (copy-out)")) {
           return 1;
         }
       }

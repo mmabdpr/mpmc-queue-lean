@@ -35,6 +35,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -221,15 +222,16 @@ struct parse_result {
   bool should_exit = false;
 };
 
-auto take_argument(int argc, char **argv, int &index) -> argument_value {
-  std::string name = argv[index];
+auto take_argument(std::span<char *> arguments,
+                   std::size_t &index) -> argument_value {
+  std::string name = arguments[index];
   std::string value;
   const std::size_t equals = name.find('=');
   if (equals != std::string::npos) {
     value = name.substr(equals + 1);
     name = name.substr(0, equals);
-  } else if (index + 1 < argc) {
-    value = argv[++index];
+  } else if (index + 1 < arguments.size()) {
+    value = arguments[++index];
   }
   return argument_value{name, value};
 }
@@ -303,9 +305,10 @@ auto apply_option(options &opts,
 
 auto parse_arguments(int argc, char **argv) -> parse_result {
   options opts;
-  int index = 1;
-  while (index < argc) {
-    const argument_value argument = take_argument(argc, argv, index);
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  std::size_t index = 1;
+  while (index < arguments.size()) {
+    const argument_value argument = take_argument(arguments, index);
     const parse_action action = apply_option(opts, argument);
     if (action == parse_action::help) {
       std::printf("usage: kernel_bench [--producers N --consumers N "

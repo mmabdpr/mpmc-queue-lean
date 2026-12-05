@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -58,10 +59,11 @@ struct bench_state {
 
 auto parse_config(int argc, char **argv) -> bench_config {
   bench_config config{
-      argc > 1 ? std::strtoull(argv[1], nullptr, kDecimalBase) : 1,
-      argc > 2 ? std::strtoull(argv[2], nullptr, kDecimalBase) : 1,
-      argc > 3 ? std::strtoull(argv[3], nullptr, kDecimalBase) : kDefaultValues,
-      argc > 4 ? std::strtoull(argv[4], nullptr, kDecimalBase)
+      argc > 1 ? std::strtoull(*std::next(argv, 1), nullptr, kDecimalBase) : 1,
+      argc > 2 ? std::strtoull(*std::next(argv, 2), nullptr, kDecimalBase) : 1,
+      argc > 3 ? std::strtoull(*std::next(argv, 3), nullptr, kDecimalBase)
+               : kDefaultValues,
+      argc > 4 ? std::strtoull(*std::next(argv, 4), nullptr, kDecimalBase)
                : kDefaultCapacity,
   };
   if (config.producers == 0 || config.consumers == 0 ||

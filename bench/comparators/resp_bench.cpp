@@ -38,6 +38,7 @@
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <iterator>
 #include <limits>
 // NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
@@ -45,7 +46,9 @@
 #include <signal.h>
 // NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
 #include <stdlib.h>
+#include <span>
 #include <string>
+#include <string_view>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -220,11 +223,12 @@ auto parse_protocol_length(const char *text, std::int64_t *out) -> bool {
   }
   /* RESP lengths are a bare decimal or `-<decimal>`; strtoll would also
    * accept leading whitespace and a `+` sign, which are frame junk. */
-  if (text[0] == '-') {
-    if (text[1] < '0' || text[1] > '9') {
+  const std::string_view digits(text);
+  if (digits.front() == '-') {
+    if (digits.size() < 2 || digits[1] < '0' || digits[1] > '9') {
       return false;
     }
-  } else if (text[0] < '0' || text[0] > '9') {
+  } else if (digits.front() < '0' || digits.front() > '9') {
     return false;
   }
   char *end = nullptr;
@@ -373,10 +377,12 @@ public:
   }
 
   auto send_bytes(const char *data, std::size_t length) const -> bool {
+    const std::span<const char> bytes(data, length);
     std::size_t done = 0;
-    while (done < length) {
+    while (done < bytes.size()) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-      const ssize_t written = ::write(fd_, data + done, length - done);
+      const ssize_t written =
+          ::write(fd_, bytes.subspan(done).data(), bytes.size() - done);
       if (written < 0) {
         if (errno == EINTR) {
           continue;
@@ -437,13 +443,16 @@ public:
 
   auto read_exact(void *data, std::size_t length) -> bool {
     auto *out = static_cast<std::uint8_t *>(data);
+    const std::span<std::uint8_t> destination(out, length);
+    const std::span<const char> buffered(buffer_);
     std::size_t done = 0;
     start_frame();
-    while (done < length) {
+    while (done < destination.size()) {
       if (begin_ != end_) {
         const std::size_t available = end_ - begin_;
-        const std::size_t take = std::min(available, length - done);
-        std::memcpy(out + done, buffer_.data() + begin_, take);
+        const std::size_t take = std::min(available, destination.size() - done);
+        std::memcpy(destination.subspan(done).data(),
+                    buffered.subspan(begin_, take).data(), take);
         begin_ += take;
         done += take;
         continue;
@@ -452,7 +461,8 @@ public:
         return false;
       }
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-      const ssize_t got = ::read(fd_, out + done, length - done);
+      const ssize_t got = ::read(fd_, destination.subspan(done).data(),
+                                 destination.size() - done);
       if (got < 0) {
         if (errno == EINTR) {
           continue;
@@ -491,7 +501,7 @@ public:
     std::int64_t value = 0;
     /* Validate the integer even when the caller discards it: a partial
      * conversion or trailing junk is a malformed reply. */
-    if (!parse_protocol_length(line.c_str() + 1, &value)) {
+    if (!parse_protocol_length(std::next(line.c_str(), 1), &value)) {
       return false;
     }
     if (integer != nullptr) {
@@ -503,7 +513,7 @@ public:
   auto read_bulk_reply(const std::string &line, std::string *bulk,
                        bool *nil) -> bool {
     std::int64_t length = 0;
-    if (!parse_protocol_length(line.c_str() + 1, &length)) {
+    if (!parse_protocol_length(std::next(line.c_str(), 1), &length)) {
       return false;
     }
     if (length == -1) {
@@ -574,7 +584,7 @@ public:
       return false;
     }
     std::int64_t count = 0;
-    if (!parse_protocol_length(line.c_str() + 1, &count)) {
+    if (!parse_protocol_length(std::next(line.c_str(), 1), &count)) {
       return false;
     }
     if (count == -1) {
@@ -602,7 +612,7 @@ public:
       return false;
     }
     std::int64_t length = 0;
-    if (!parse_protocol_length(line.c_str() + 1, &length)) {
+    if (!parse_protocol_length(std::next(line.c_str(), 1), &length)) {
       return false;
     }
     if (length == -1) {
@@ -2205,15 +2215,16 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
   options opts;
   *outputs.orchestrator = true;
   *outputs.help = false;
-  for (int i = 1; i < argc; ++i) {
-    std::string argument = argv[i];
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    std::string argument = arguments[i];
     std::string value;
     const std::size_t equals_position = argument.find('=');
     if (equals_position != std::string::npos) {
       value = argument.substr(equals_position + 1);
       argument = argument.substr(0, equals_position);
-    } else if (i + 1 < argc) {
-      value = argv[++i];
+    } else if (i + 1 < arguments.size()) {
+      value = arguments[++i];
     }
     const option_pair option{argument, value};
     if (apply_worker_option(&opts, outputs, option) ||
@@ -2443,8 +2454,9 @@ auto run_orchestrator(const options &input) -> int {
 auto main(int argc, char **argv) -> int try {
   /* Run the parser checks before option parsing so the mode needs no
    * socket, no Redis server, and no benchmark arguments. */
-  for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], "--selftest") == 0) {
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    if (std::strcmp(arguments[i], "--selftest") == 0) {
       return run_selftest();
     }
   }

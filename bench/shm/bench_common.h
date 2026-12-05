@@ -34,7 +34,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <string>
+#include <string_view>
 #include <sys/types.h>
 #include <vector>
 
@@ -109,11 +111,11 @@ inline auto parse_u64(const char *text, std::uint64_t *out) -> bool {
     return false;
   }
   std::uint64_t value = 0;
-  for (const char *cursor = text; *cursor != '\0'; ++cursor) {
-    if (*cursor < '0' || *cursor > '9') {
+  for (const char current : std::string_view(text)) {
+    if (current < '0' || current > '9') {
       return false;
     }
-    const auto digit = static_cast<std::uint64_t>(*cursor - '0');
+    const auto digit = static_cast<std::uint64_t>(current - '0');
     if (value > (UINT64_MAX - digit) / kDecimalBase) {
       return false;
     }
@@ -271,7 +273,7 @@ inline void fill_message(std::uint8_t *destination, std::uint64_t len,
   fill_header(destination, identity);
   const auto &pattern = pattern_for(len);
   if (!pattern.empty()) {
-    std::memcpy(destination + sizeof(message_header), pattern.data(),
+    std::memcpy(std::next(destination, sizeof(message_header)), pattern.data(),
                 pattern.size());
   }
 }
@@ -297,7 +299,7 @@ inline auto verify_message(const std::uint8_t *source, std::uint64_t len,
   if (pattern.empty()) {
     return true;
   }
-  return std::memcmp(source + sizeof(message_header), pattern.data(),
+  return std::memcmp(std::next(source, sizeof(message_header)), pattern.data(),
                      pattern.size()) == 0;
 }
 
@@ -436,7 +438,9 @@ inline auto write_all(int descriptor, const void *data,
   const auto *bytes = static_cast<const std::uint8_t *>(data);
   std::size_t done = 0;
   while (done < length) {
-    const ssize_t written = ::write(descriptor, bytes + done, length - done);
+    const ssize_t written =
+        ::write(descriptor, std::next(bytes, static_cast<std::ptrdiff_t>(done)),
+                length - done);
     if (written < 0) {
       if (errno == EINTR) {
         continue;
@@ -452,7 +456,9 @@ inline auto read_all(int descriptor, void *data, std::size_t length) -> bool {
   auto *bytes = static_cast<std::uint8_t *>(data);
   std::size_t done = 0;
   while (done < length) {
-    const ssize_t got = ::read(descriptor, bytes + done, length - done);
+    const ssize_t got =
+        ::read(descriptor, std::next(bytes, static_cast<std::ptrdiff_t>(done)),
+               length - done);
     if (got < 0) {
       if (errno == EINTR) {
         continue;

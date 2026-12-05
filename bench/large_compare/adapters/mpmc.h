@@ -15,8 +15,10 @@
 #include "mpmc/shm.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -73,8 +75,10 @@ public:
             if (capacity < kHeaderBytes + payload_len) {
               throw std::runtime_error("mpmc slot is too small");
             }
-            fill(buffer + kHeaderBytes, payload_len);
-            encode_header(buffer, header);
+            const std::span<std::uint8_t> slot(
+                buffer, static_cast<std::size_t>(capacity));
+            fill(slot.subspan(kHeaderBytes).data(), payload_len);
+            encode_header(slot, header);
             return kHeaderBytes + payload_len;
           });
       if (status == mpmc::shm::status::ok) {
@@ -138,7 +142,7 @@ public:
       return -1;
     }
     std::array<std::uint8_t, kWordBytes> payload{};
-    put_u64(payload.data(), bytes);
+    put_u64(payload, bytes);
     const mpmc::shm::status status =
         ack_->try_send(payload.data(), payload.size());
     if (status == mpmc::shm::status::ok) {
@@ -171,7 +175,8 @@ public:
       error = "mpmc ack has the wrong size";
       return -1;
     }
-    bytes = get_u64(message.data());
+    bytes =
+        get_u64(std::span<const std::uint8_t>(message.data(), message.size()));
     const mpmc::shm::status released = message.release();
     if (released != mpmc::shm::status::ok) {
       error = std::string("mpmc ack release: ") + mpmc::shm::strerror(released);

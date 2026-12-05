@@ -53,16 +53,19 @@
 #include <climits>
 #include <cmath>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <iterator>
 // NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
 // NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL and kill are POSIX symbols that the include model maps from <signal.h>
 #include <signal.h>
+#include <span>
 // NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
 #include <stdlib.h>
 #include <string>
@@ -234,9 +237,11 @@ auto parse_line_int(const char *line, const char *prefix, int *out) -> bool {
   }
   char *end = nullptr;
   errno = 0;
-  const std::int64_t value = std::strtol(line + length, &end, 10);
-  if (errno != 0 || end == line + length || !at_line_end(end) ||
-      value < INT_MIN || value > INT_MAX) {
+  const char *const digits =
+      std::next(line, static_cast<std::ptrdiff_t>(length));
+  const std::int64_t value = std::strtol(digits, &end, 10);
+  if (errno != 0 || end == digits || !at_line_end(end) || value < INT_MIN ||
+      value > INT_MAX) {
     return false;
   }
   *out = static_cast<int>(value);
@@ -250,8 +255,10 @@ auto parse_line_u64(const char *line, const char *prefix, u64 *out) -> bool {
   }
   char *end = nullptr;
   errno = 0;
-  const std::uint64_t value = std::strtoull(line + length, &end, 10);
-  if (errno != 0 || end == line + length || !at_line_end(end)) {
+  const char *const digits =
+      std::next(line, static_cast<std::ptrdiff_t>(length));
+  const std::uint64_t value = std::strtoull(digits, &end, 10);
+  if (errno != 0 || end == digits || !at_line_end(end)) {
     return false;
   }
   *out = static_cast<u64>(value);
@@ -266,8 +273,10 @@ auto parse_line_double(const char *line, const char *prefix,
   }
   char *end = nullptr;
   errno = 0;
-  const double value = std::strtod(line + length, &end);
-  if (errno != 0 || end == line + length || !at_line_end(end)) {
+  const char *const digits =
+      std::next(line, static_cast<std::ptrdiff_t>(length));
+  const double value = std::strtod(digits, &end);
+  if (errno != 0 || end == digits || !at_line_end(end)) {
     return false;
   }
   *out = value;
@@ -1674,7 +1683,7 @@ auto run_latency_selftest() -> int {
    * TEST_TMPDIR for the whole test process. */
   // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread or fork
   const char *temp_root = std::getenv("TEST_TMPDIR");
-  std::string pattern = (temp_root != nullptr && temp_root[0] != '\0')
+  std::string pattern = (temp_root != nullptr && *temp_root != '\0')
                             ? std::string(temp_root) + "/mpmc-latency-XXXXXX"
                             : std::string("/tmp/mpmc-latency-XXXXXX");
   std::vector<char> buffer(pattern.begin(), pattern.end());
@@ -2335,15 +2344,16 @@ void print_usage() {
 auto parse_arguments(int argc, char **argv, options *opts,
                      bool *orchestrator) -> bool {
   *orchestrator = true;
-  for (int i = 1; i < argc; ++i) {
-    std::string argument = argv[i];
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    std::string argument = arguments[i];
     std::string value;
     const std::size_t equals = argument.find('=');
     if (equals != std::string::npos) {
       value = argument.substr(equals + 1);
       argument = argument.substr(0, equals);
-    } else if (i + 1 < argc) {
-      value = argv[++i];
+    } else if (i + 1 < arguments.size()) {
+      value = arguments[++i];
     }
     const option_pair option{argument, value};
     if (apply_worker_option(opts, orchestrator, option) ||
@@ -2619,8 +2629,9 @@ auto run_worker(const options &input_opts) -> int {
 } /* namespace */
 
 auto main(int argc, char **argv) -> int try {
-  for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], "--selftest-latency") == 0) {
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    if (std::strcmp(arguments[i], "--selftest-latency") == 0) {
       return run_latency_selftest();
     }
   }

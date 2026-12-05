@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -94,12 +95,11 @@ auto raw_scan(shm::channel &consumer,
       if (consumer.try_recv(message) != shm::status::ok) {
         return {"raw-bytes", params.size, bytes, 0, checksum};
       }
-      const std::uint8_t *data = message.data();
-      const std::uint64_t length = message.size();
-      for (std::uint64_t i = 0; i < length; ++i) {
-        checksum += data[i];
+      const std::span<const std::uint8_t> data(message.data(), message.size());
+      for (const std::uint8_t byte : data) {
+        checksum += byte;
       }
-      bytes += length;
+      bytes += data.size();
       if (message.release() != shm::status::ok) {
         return {"raw-bytes", params.size, bytes, 0, checksum};
       }
@@ -169,14 +169,13 @@ auto raw_hash(shm::channel &consumer,
       }
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
       std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
-      const std::uint8_t *data = message.data();
-      const std::uint64_t length = message.size();
-      for (std::uint64_t i = 0; i < length; ++i) {
-        hash ^= data[i];
+      const std::span<const std::uint8_t> data(message.data(), message.size());
+      for (const std::uint8_t byte : data) {
+        hash ^= byte;
         hash *= UINT64_C(0x100000001b3);
       }
       checksum += hash;
-      bytes += length;
+      bytes += data.size();
       if (message.release() != shm::status::ok) {
         return {"raw-hash", params.size, bytes, 0, checksum};
       }
@@ -282,10 +281,11 @@ auto run_size(const scan_parameters &params) -> bool {
 } // namespace
 
 auto main(int argc, char **argv) -> int try {
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
   std::uint64_t reps = kDefaultReps;
-  if (argc > 1) {
+  if (arguments.size() > 1) {
     reps = std::max<std::uint64_t>(
-        1, std::strtoull(argv[1], nullptr, kDecimalBase));
+        1, std::strtoull(arguments[1], nullptr, kDecimalBase));
   }
   std::puts("mode,size,bytes,nanos,gib_s,checksum");
   for (const std::uint64_t size :

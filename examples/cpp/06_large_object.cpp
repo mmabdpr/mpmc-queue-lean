@@ -27,8 +27,10 @@
 #include <cstring>
 #include <exception>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -164,75 +166,77 @@ auto monotonic_ms() -> std::uint64_t {
           .count());
 }
 
-void put_u32(std::uint8_t *buffer, std::uint32_t value) {
+void put_u32(std::span<std::uint8_t> buffer, std::uint32_t value) {
   buffer[0] = static_cast<std::uint8_t>(value);
   buffer[1] = static_cast<std::uint8_t>(value >> kBitsPerByte);
   buffer[2] = static_cast<std::uint8_t>(value >> (2U * kBitsPerByte));
   buffer[3] = static_cast<std::uint8_t>(value >> (3U * kBitsPerByte));
 }
 
-void put_u64(std::uint8_t *buffer, std::uint64_t value) {
+void put_u64(std::span<std::uint8_t> buffer, std::uint64_t value) {
   put_u32(buffer, static_cast<std::uint32_t>(value));
-  put_u32(buffer + 4, static_cast<std::uint32_t>(value >> (4U * kBitsPerByte)));
+  put_u32(buffer.subspan(4),
+          static_cast<std::uint32_t>(value >> (4U * kBitsPerByte)));
 }
 
-auto get_u32(const std::uint8_t *buffer) -> std::uint32_t {
+auto get_u32(std::span<const std::uint8_t> buffer) -> std::uint32_t {
   return static_cast<std::uint32_t>(buffer[0]) |
          (static_cast<std::uint32_t>(buffer[1]) << kBitsPerByte) |
          (static_cast<std::uint32_t>(buffer[2]) << (2U * kBitsPerByte)) |
          (static_cast<std::uint32_t>(buffer[3]) << (3U * kBitsPerByte));
 }
 
-auto get_u64(const std::uint8_t *buffer) -> std::uint64_t {
+auto get_u64(std::span<const std::uint8_t> buffer) -> std::uint64_t {
   return static_cast<std::uint64_t>(get_u32(buffer)) |
-         (static_cast<std::uint64_t>(get_u32(buffer + 4))
+         (static_cast<std::uint64_t>(get_u32(buffer.subspan(4)))
           << (4U * kBitsPerByte));
 }
 
-auto hash_update(std::uint64_t hash, const std::uint8_t *data,
-                 std::size_t len) -> std::uint64_t {
+auto hash_update(std::uint64_t hash,
+                 std::span<const std::uint8_t> data) -> std::uint64_t {
   std::size_t index = 0;
-  for (; index + kWordBytes <= len; index += kWordBytes) {
-    hash = (hash ^ get_u64(data + index)) * kHashPrime;
+  for (; index + kWordBytes <= data.size(); index += kWordBytes) {
+    hash = (hash ^ get_u64(data.subspan(index))) * kHashPrime;
   }
-  for (; index < len; ++index) {
+  for (; index < data.size(); ++index) {
     hash = (hash ^ data[index]) * kHashPrime;
   }
   return hash;
 }
 
-auto hash_byte(std::uint64_t hash, const std::uint8_t *data,
-               std::size_t len) -> std::uint64_t {
-  for (std::size_t i = 0; i < len; ++i) {
-    hash = (hash ^ data[i]) * kHashPrime;
+auto hash_byte(std::uint64_t hash,
+               std::span<const std::uint8_t> data) -> std::uint64_t {
+  for (const std::uint8_t byte : data) {
+    hash = (hash ^ byte) * kHashPrime;
   }
   return hash;
 }
 
 void document_fill(std::uint64_t stream_id, std::uint64_t record,
-                   std::uint8_t *out) {
-  std::memset(out, 0, kDocumentBytes);
+                   std::span<std::uint8_t> out) {
+  std::memset(out.data(), 0, kDocumentBytes);
   const std::uint64_t string_len = 32 + record % 193;
   const std::uint64_t map_count = kDocumentMapMin + record % kDocumentMapRange;
   const std::uint64_t tree_nodes = UINT64_C(8) << (record % 3);
   const std::uint64_t graph_edges =
       kDocumentGraphMin + record % kDocumentGraphRange;
-  put_u64(out + 0, kDocumentMagic);
-  put_u64(out + kDocumentRecordOffset, record);
-  put_u64(out + kDocumentStreamOffset, stream_id);
-  put_u32(out + kDocumentTotalOffset,
+  put_u64(out, kDocumentMagic);
+  put_u64(out.subspan(kDocumentRecordOffset), record);
+  put_u64(out.subspan(kDocumentStreamOffset), stream_id);
+  put_u32(out.subspan(kDocumentTotalOffset),
           static_cast<std::uint32_t>(kDocumentBytes));
-  put_u32(out + kDocumentFieldMaskOffset, kDocumentFieldMask);
-  put_u32(out + kDocumentStringLengthOffset,
+  put_u32(out.subspan(kDocumentFieldMaskOffset), kDocumentFieldMask);
+  put_u32(out.subspan(kDocumentStringLengthOffset),
           static_cast<std::uint32_t>(string_len));
-  put_u32(out + kDocumentMapCountOffset, static_cast<std::uint32_t>(map_count));
-  put_u32(out + kDocumentTreeCountOffset,
+  put_u32(out.subspan(kDocumentMapCountOffset),
+          static_cast<std::uint32_t>(map_count));
+  put_u32(out.subspan(kDocumentTreeCountOffset),
           static_cast<std::uint32_t>(tree_nodes));
-  put_u32(out + kDocumentGraphCountOffset,
+  put_u32(out.subspan(kDocumentGraphCountOffset),
           static_cast<std::uint32_t>(graph_edges));
-  put_u32(out + kDocumentFormatVersionOffset, 1);
-  put_u32(out + kDocumentReservedOffset, 0);
-  put_u64(out + kDocumentChecksumOffset, 0);
+  put_u32(out.subspan(kDocumentFormatVersionOffset), 1);
+  put_u32(out.subspan(kDocumentReservedOffset), 0);
+  put_u64(out.subspan(kDocumentChecksumOffset), 0);
   for (std::uint64_t j = 0; j < string_len; ++j) {
     const std::uint64_t byte =
         (stream_id >> ((j % kWordBytes) * kBitsPerByte)) & 0xffU;
@@ -243,9 +247,10 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
   }
   for (std::uint64_t k = 0; k < map_count; ++k) {
     const std::uint64_t key = (record * kValuePrime) ^ (k * kHashPrime);
-    put_u64(out + kDocumentMapBase + k * kDocumentMapEntryBytes, key);
-    put_u64(out + kDocumentMapBase + k * kDocumentMapEntryBytes + kWordBytes,
-            key ^ (stream_id + k));
+    const auto entry =
+        out.subspan(kDocumentMapBase + k * kDocumentMapEntryBytes);
+    put_u64(entry, key);
+    put_u64(entry.subspan(kWordBytes), key ^ (stream_id + k));
   }
   for (std::uint64_t node_index = 0; node_index < tree_nodes; ++node_index) {
     const std::uint64_t parent =
@@ -258,24 +263,20 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
     if (2 * node_index + 2 < tree_nodes) {
       child_mask |= 2U;
     }
-    put_u64(out + kDocumentTreeBase + node_index * kDocumentTreeEntryBytes,
-            parent);
-    put_u64(out + kDocumentTreeBase + node_index * kDocumentTreeEntryBytes +
-                kWordBytes,
-            value);
-    put_u64(out + kDocumentTreeBase + node_index * kDocumentTreeEntryBytes +
-                2U * kWordBytes,
-            child_mask);
+    const auto entry =
+        out.subspan(kDocumentTreeBase + node_index * kDocumentTreeEntryBytes);
+    put_u64(entry, parent);
+    put_u64(entry.subspan(kWordBytes), value);
+    put_u64(entry.subspan(2U * kWordBytes), child_mask);
   }
   const std::uint64_t mask = tree_nodes - 1;
   for (std::uint64_t edge_index = 0; edge_index < graph_edges; ++edge_index) {
-    put_u64(out + kDocumentGraphBase + edge_index * kDocumentGraphEntryBytes,
-            (record + edge_index * kDocumentGraphKeyStep) & mask);
-    put_u64(out + kDocumentGraphBase + edge_index * kDocumentGraphEntryBytes +
-                kWordBytes,
+    const auto entry =
+        out.subspan(kDocumentGraphBase + edge_index * kDocumentGraphEntryBytes);
+    put_u64(entry, (record + edge_index * kDocumentGraphKeyStep) & mask);
+    put_u64(entry.subspan(kWordBytes),
             (record + edge_index * kDocumentGraphValueStep + 1) & mask);
-    put_u64(out + kDocumentGraphBase + edge_index * kDocumentGraphEntryBytes +
-                2U * kWordBytes,
+    put_u64(entry.subspan(2U * kWordBytes),
             stream_id ^ (record * kValuePrime) ^ edge_index);
   }
   for (std::uint64_t i = 0; i < kDocumentPaddingBytes; ++i) {
@@ -285,7 +286,8 @@ void document_fill(std::uint64_t stream_id, std::uint64_t record,
   }
 }
 
-void document_fill_range(const document_range &range, std::uint8_t *out) {
+void document_fill_range(const document_range &range,
+                         std::span<std::uint8_t> out) {
   std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::size_t done = 0;
   while (done < range.length) {
@@ -294,14 +296,16 @@ void document_fill_range(const document_range &range, std::uint8_t *out) {
     const auto within = static_cast<std::size_t>(global % kDocumentBytes);
     const std::size_t take = std::min(
         range.length - done, static_cast<std::size_t>(kDocumentBytes - within));
-    document_fill(range.stream_id, record, scratch.data());
-    std::memcpy(out + done, scratch.data() + within, take);
+    document_fill(range.stream_id, record, scratch);
+    std::memcpy(out.subspan(done).data(),
+                std::span<const std::uint8_t>(scratch).subspan(within).data(),
+                take);
     done += take;
   }
 }
 
 auto document_check_range(const document_range &range,
-                          const std::uint8_t *data) -> bool {
+                          std::span<const std::uint8_t> data) -> bool {
   std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::size_t done = 0;
   while (done < range.length) {
@@ -310,8 +314,10 @@ auto document_check_range(const document_range &range,
     const auto within = static_cast<std::size_t>(global % kDocumentBytes);
     const std::size_t take = std::min(
         range.length - done, static_cast<std::size_t>(kDocumentBytes - within));
-    document_fill(range.stream_id, record, scratch.data());
-    if (std::memcmp(scratch.data() + within, data + done, take) != 0) {
+    document_fill(range.stream_id, record, scratch);
+    if (std::memcmp(
+            std::span<const std::uint8_t>(scratch).subspan(within).data(),
+            data.subspan(done).data(), take) != 0) {
       return false;
     }
     done += take;
@@ -349,76 +355,78 @@ auto document_conformance() -> bool {
   std::uint64_t wire = kHashOffset;
   std::uint64_t byte = kByteHashOffset;
   for (const test_case &test : cases) {
-    const std::uint8_t *data = nullptr;
+    std::span<const std::uint8_t> data;
     if (test.global) {
-      document_fill_range({test.stream, test.offset, test.len}, slice.data());
-      data = slice.data();
+      document_fill_range({test.stream, test.offset, test.len}, slice);
+      data = slice;
     } else {
-      document_fill(test.stream, test.record, record.data());
-      data = record.data() + test.begin;
+      document_fill(test.stream, test.record, record);
+      data =
+          std::span<const std::uint8_t>(record).subspan(test.begin, test.len);
     }
-    wire = hash_update(wire, data, test.len);
-    byte = hash_byte(byte, data, test.len);
+    wire = hash_update(wire, data);
+    byte = hash_byte(byte, data);
   }
   std::array<std::uint8_t, kDocumentBytes> first{};
-  document_fill(UINT64_C(0x0123456789abcdef), 0, first.data());
-  std::uint64_t chunked =
-      hash_update(kHashOffset, first.data(), kHashSplitBytes);
-  chunked = hash_update(chunked, first.data() + kHashSplitBytes,
-                        kDocumentBytes - kHashSplitBytes);
+  document_fill(UINT64_C(0x0123456789abcdef), 0, first);
+  std::uint64_t chunked = hash_update(
+      kHashOffset,
+      std::span<const std::uint8_t>(first).subspan(0, kHashSplitBytes));
+  chunked = hash_update(
+      chunked, std::span<const std::uint8_t>(first).subspan(kHashSplitBytes));
   std::array<std::uint8_t, kConformanceRangeBytes> range{};
   document_fill_range({UINT64_C(0x0123456789abcdef),
                        kDocumentBytes + kConformanceRangeBytes, sizeof(range)},
-                      range.data());
+                      range);
   if (chunked != UINT64_C(0x327cc9a6152af18d) ||
       !document_check_range({UINT64_C(0x0123456789abcdef),
                              kDocumentBytes + kConformanceRangeBytes,
                              sizeof(range)},
-                            range.data())) {
+                            range)) {
     return false;
   }
   range[0] ^= 1U;
   if (document_check_range({UINT64_C(0x0123456789abcdef),
                             kDocumentBytes + kConformanceRangeBytes,
                             sizeof(range)},
-                           range.data())) {
+                           range)) {
     return false;
   }
   return wire == UINT64_C(0x34f3b4e52e57f20b) &&
          byte == UINT64_C(0x238fb2d77ea8c547);
 }
 
-void write_header(std::uint8_t *buffer, const run &state,
+void write_header(std::span<std::uint8_t> buffer, const run &state,
                   const header_fields &fields) {
-  std::memset(buffer, 0, kHeaderBytes);
-  put_u64(buffer + 0, kMagic);
-  put_u32(buffer + kFrameVersionOffset, kVersion);
-  put_u32(buffer + kFrameHeaderBytesOffset,
+  std::memset(buffer.data(), 0, kHeaderBytes);
+  put_u64(buffer, kMagic);
+  put_u32(buffer.subspan(kFrameVersionOffset), kVersion);
+  put_u32(buffer.subspan(kFrameHeaderBytesOffset),
           static_cast<std::uint32_t>(kHeaderBytes));
-  put_u64(buffer + kFrameStreamOffset, state.stream_id);
-  put_u64(buffer + kFrameTotalOffset, state.total);
-  put_u64(buffer + kFrameOffsetOffset, fields.offset);
-  put_u32(buffer + kFramePayloadOffset,
+  put_u64(buffer.subspan(kFrameStreamOffset), state.stream_id);
+  put_u64(buffer.subspan(kFrameTotalOffset), state.total);
+  put_u64(buffer.subspan(kFrameOffsetOffset), fields.offset);
+  put_u32(buffer.subspan(kFramePayloadOffset),
           static_cast<std::uint32_t>(fields.payload));
-  put_u32(buffer + kFrameIndexOffset, fields.index);
-  put_u32(buffer + kFrameChunkCountOffset,
+  put_u32(buffer.subspan(kFrameIndexOffset), fields.index);
+  put_u32(buffer.subspan(kFrameChunkCountOffset),
           static_cast<std::uint32_t>(state.chunk_count));
   buffer[kFrameKindOffset] = static_cast<std::uint8_t>(state.kind);
   buffer[kFrameFlagsOffset] =
       static_cast<std::uint8_t>(fields.last ? kFlagLast : 0);
-  put_u64(buffer + kFrameChecksumOffset, fields.checksum);
+  put_u64(buffer.subspan(kFrameChecksumOffset), fields.checksum);
 }
 
-auto read_header(const std::uint8_t *buffer, const run &state,
+auto read_header(std::span<const std::uint8_t> buffer, const run &state,
                  std::uint64_t &offset, std::uint64_t &payload,
                  std::uint32_t &index, bool &last,
                  std::uint64_t &checksum) -> bool {
-  if (get_u64(buffer + 0) != kMagic ||
-      get_u32(buffer + kFrameVersionOffset) != kVersion ||
-      get_u32(buffer + kFrameHeaderBytesOffset) != kHeaderBytes ||
-      get_u64(buffer + kFrameStreamOffset) != state.stream_id ||
-      get_u64(buffer + kFrameTotalOffset) != state.total ||
-      get_u32(buffer + kFrameChunkCountOffset) != state.chunk_count ||
+  if (get_u64(buffer) != kMagic ||
+      get_u32(buffer.subspan(kFrameVersionOffset)) != kVersion ||
+      get_u32(buffer.subspan(kFrameHeaderBytesOffset)) != kHeaderBytes ||
+      get_u64(buffer.subspan(kFrameStreamOffset)) != state.stream_id ||
+      get_u64(buffer.subspan(kFrameTotalOffset)) != state.total ||
+      get_u32(buffer.subspan(kFrameChunkCountOffset)) != state.chunk_count ||
       buffer[kFrameKindOffset] != state.kind ||
       buffer[kFrameReserved53Offset] != 0 ||
       buffer[kFrameReserved55Offset] != 0 ||
@@ -426,11 +434,11 @@ auto read_header(const std::uint8_t *buffer, const run &state,
        ~static_cast<unsigned>(kFlagLast)) != 0) {
     return false;
   }
-  offset = get_u64(buffer + kFrameOffsetOffset);
-  payload = get_u32(buffer + kFramePayloadOffset);
-  index = get_u32(buffer + kFrameIndexOffset);
+  offset = get_u64(buffer.subspan(kFrameOffsetOffset));
+  payload = get_u32(buffer.subspan(kFramePayloadOffset));
+  index = get_u32(buffer.subspan(kFrameIndexOffset));
   last = (buffer[kFrameFlagsOffset] & kFlagLast) != 0;
-  checksum = get_u64(buffer + kFrameChecksumOffset);
+  checksum = get_u64(buffer.subspan(kFrameChecksumOffset));
   const std::uint64_t expected =
       state.total - offset < state.chunk ? state.total - offset : state.chunk;
   return index < state.chunk_count &&
@@ -444,37 +452,38 @@ auto array_value(std::uint64_t stream_id,
   return stream_id ^ (index * kValuePrime);
 }
 
-void fill_payload(const run &state, std::uint8_t *data, std::uint64_t offset,
-                  std::size_t len) {
+void fill_payload(const run &state, std::span<std::uint8_t> data,
+                  std::uint64_t offset, std::size_t len) {
   if (state.kind == kKindDocument) {
     document_fill_range({state.stream_id, offset, len}, data);
     return;
   }
   if (state.kind == kKindArray) {
     for (std::size_t i = 0; i + kWordBytes <= len; i += kWordBytes) {
-      put_u64(data + i,
+      put_u64(data.subspan(i),
               array_value(state.stream_id, (offset + i) / kWordBytes));
     }
   } else {
     for (std::size_t i = 0; i + kRecordBytes <= len; i += kRecordBytes) {
       const std::uint64_t index = (offset + i) / kRecordBytes;
       const std::uint64_t value = index * kValuePrime;
-      put_u64(data + i + 0, index);
-      put_u64(data + i + kWordBytes, value);
-      put_u64(data + i + 2U * kWordBytes, state.stream_id);
-      put_u64(data + i + 3U * kWordBytes, index ^ value);
+      const auto record = data.subspan(i);
+      put_u64(record, index);
+      put_u64(record.subspan(kWordBytes), value);
+      put_u64(record.subspan(2U * kWordBytes), state.stream_id);
+      put_u64(record.subspan(3U * kWordBytes), index ^ value);
     }
   }
 }
 
-auto check_payload(const run &state, const std::uint8_t *data,
+auto check_payload(const run &state, std::span<const std::uint8_t> data,
                    std::uint64_t offset, std::size_t len) -> bool {
   if (state.kind == kKindDocument) {
     return document_check_range({state.stream_id, offset, len}, data);
   }
   if (state.kind == kKindArray) {
     for (std::size_t i = 0; i + kWordBytes <= len; i += kWordBytes) {
-      if (get_u64(data + i) !=
+      if (get_u64(data.subspan(i)) !=
           array_value(state.stream_id, (offset + i) / kWordBytes)) {
         return false;
       }
@@ -483,10 +492,11 @@ auto check_payload(const run &state, const std::uint8_t *data,
     for (std::size_t i = 0; i + kRecordBytes <= len; i += kRecordBytes) {
       const std::uint64_t index = (offset + i) / kRecordBytes;
       const std::uint64_t value = index * kValuePrime;
-      if (get_u64(data + i + 0) != index ||
-          get_u64(data + i + kWordBytes) != value ||
-          get_u64(data + i + 2U * kWordBytes) != state.stream_id ||
-          get_u64(data + i + 3U * kWordBytes) != (index ^ value)) {
+      const auto record = data.subspan(i);
+      if (get_u64(record) != index ||
+          get_u64(record.subspan(kWordBytes)) != value ||
+          get_u64(record.subspan(2U * kWordBytes)) != state.stream_id ||
+          get_u64(record.subspan(3U * kWordBytes)) != (index ^ value)) {
         return false;
       }
     }
@@ -518,19 +528,20 @@ void consume(run &state) {
         return;
       }
       bool valid = false;
-      if (message.size() >= kHeaderBytes) {
+      const std::span<const std::uint8_t> bytes(message.data(), message.size());
+      if (bytes.size() >= kHeaderBytes) {
         std::uint64_t offset = 0;
         std::uint64_t payload = 0;
         std::uint32_t index = 0;
         bool last = false;
         std::uint64_t checksum = 0;
-        if (read_header(message.data(), state, offset, payload, index, last,
-                        checksum) &&
-            message.size() == kHeaderBytes + payload && index == received) {
-          hash = hash_update(hash, message.data() + kHeaderBytes, payload);
+        if (read_header(bytes, state, offset, payload, index, last, checksum) &&
+            bytes.size() == kHeaderBytes + payload && index == received) {
+          const std::span<const std::uint8_t> payload_bytes =
+              bytes.subspan(kHeaderBytes, payload);
+          hash = hash_update(hash, payload_bytes);
           valid = hash == checksum &&
-                  check_payload(state, message.data() + kHeaderBytes, offset,
-                                payload) &&
+                  check_payload(state, payload_bytes, offset, payload) &&
                   last == (index + 1 == state.chunk_count);
         }
       }
@@ -571,9 +582,12 @@ void produce(run &state) {
             if (capacity < kHeaderBytes + payload) {
               throw std::runtime_error("reserved slot is too small");
             }
-            fill_payload(state, buffer + kHeaderBytes, offset, payload);
-            checksum = hash_update(hash, buffer + kHeaderBytes, payload);
-            write_header(buffer, state,
+            const std::span<std::uint8_t> slot(
+                buffer, static_cast<std::size_t>(capacity));
+            const auto payload_bytes = slot.subspan(kHeaderBytes, payload);
+            fill_payload(state, payload_bytes, offset, payload);
+            checksum = hash_update(hash, payload_bytes);
+            write_header(slot, state,
                          {offset, payload, static_cast<std::uint32_t>(index),
                           index + 1 == state.chunk_count, checksum});
             return kHeaderBytes + payload;
@@ -596,7 +610,7 @@ void produce(run &state) {
 }
 
 auto parse_size(const char *text) -> std::uint64_t {
-  if (text == nullptr || text[0] < '0' || text[0] > '9') {
+  if (text == nullptr || *text < '0' || *text > '9') {
     throw std::runtime_error("invalid size");
   }
   char *end = nullptr;
@@ -606,24 +620,30 @@ auto parse_size(const char *text) -> std::uint64_t {
     throw std::runtime_error("invalid size");
   }
   std::uint64_t multiplier = 1;
-  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
-      *end == 'G') {
-    if (*end == 'g' || *end == 'G') {
+  const std::string_view suffix(end);
+  std::size_t position = 0;
+  if (position < suffix.size() &&
+      (suffix[position] == 'k' || suffix[position] == 'K' ||
+       suffix[position] == 'm' || suffix[position] == 'M' ||
+       suffix[position] == 'g' || suffix[position] == 'G')) {
+    if (suffix[position] == 'g' || suffix[position] == 'G') {
       multiplier = UINT64_C(1) << kGiBShift;
-    } else if (*end == 'm' || *end == 'M') {
+    } else if (suffix[position] == 'm' || suffix[position] == 'M') {
       multiplier = UINT64_C(1) << kMiBShift;
     } else {
       multiplier = UINT64_C(1) << kKiBShift;
     }
-    ++end;
+    ++position;
   }
-  if (*end == 'i' || *end == 'I') {
-    ++end;
+  if (position < suffix.size() &&
+      (suffix[position] == 'i' || suffix[position] == 'I')) {
+    ++position;
   }
-  if (*end == 'b' || *end == 'B') {
-    ++end;
+  if (position < suffix.size() &&
+      (suffix[position] == 'b' || suffix[position] == 'B')) {
+    ++position;
   }
-  if (*end != '\0' || value > UINT64_MAX / multiplier) {
+  if (position != suffix.size() || value > UINT64_MAX / multiplier) {
     throw std::runtime_error("invalid size");
   }
   return value * multiplier;
@@ -666,7 +686,7 @@ auto apply_option(run &state, std::uint64_t &slots, option_token token) -> int {
       return -2;
     }
     char *end = nullptr;
-    if (value[0] < '0' || value[0] > '9') {
+    if (*value < '0' || *value > '9') {
       throw std::runtime_error("invalid --slots");
     }
     slots = std::strtoull(value, &end, kDecimalBase);
@@ -697,18 +717,20 @@ auto apply_option(run &state, std::uint64_t &slots, option_token token) -> int {
 /* Returns 0 for success, 1 after printing help, and 2 for an unknown option. */
 auto parse_arguments(int argc, char **argv, run &state,
                      std::uint64_t &slots) -> int {
-  for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], "--help") == 0) {
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    if (std::strcmp(arguments[i], "--help") == 0) {
       usage(stdout);
       return 1;
     }
-    const option_token token{argv[i], i + 1 < argc ? argv[i + 1] : nullptr};
+    const option_token token{
+        arguments[i], i + 1 < arguments.size() ? arguments[i + 1] : nullptr};
     const int effect = apply_option(state, slots, token);
     if (effect == -2) {
       usage(stderr);
       return 2;
     }
-    i += effect;
+    i += static_cast<std::size_t>(effect);
   }
   return 0;
 }

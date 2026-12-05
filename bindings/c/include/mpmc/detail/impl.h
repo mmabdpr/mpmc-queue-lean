@@ -32,8 +32,10 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #else
 #include <stdlib.h>
 #include <string.h>
@@ -182,6 +184,45 @@ static_assert(sizeof(struct mpmc_queue) == MPMC_HEADER_BYTES,
 static_assert(MPMC_HEADER_BYTES % MPMC_SLOT_BYTES == 0,
               "slot array must start on a slot boundary");
 
+#if defined(__cplusplus)
+/*
+ * C++17 index views over the slot array that follows the fixed 384-byte
+ * header.  The shared header stays valid C11, so it cannot use std::span
+ * (C++20) here.  Each view exposes bounds-free indexing without raw pointer
+ * arithmetic: std::next advances the iterator exactly as `slots + index`
+ * would, but the arithmetic stays inside the standard iterator facility.
+ */
+struct mpmc_slots_view {
+  mpmc_slot *slots;
+  auto operator[](uint64_t index) const -> mpmc_slot & {
+    return *std::next(slots, static_cast<std::ptrdiff_t>(index));
+  }
+};
+
+struct mpmc_slots_const_view {
+  const mpmc_slot *slots;
+  auto operator[](uint64_t index) const -> const mpmc_slot & {
+    return *std::next(slots, static_cast<std::ptrdiff_t>(index));
+  }
+};
+
+static inline auto mpmc_slots(mpmc_queue *queue) -> mpmc_slots_view {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): object representation view of the C ABI buffer
+  auto *bytes = reinterpret_cast<unsigned char *>(queue);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): slots begin after the fixed C ABI header
+  return {reinterpret_cast<mpmc_slot *>(std::next(bytes, MPMC_HEADER_BYTES))};
+}
+
+static inline auto
+mpmc_slots_const(const mpmc_queue *queue) -> mpmc_slots_const_view {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): object representation view of the C ABI buffer
+  const auto *bytes = reinterpret_cast<const unsigned char *>(queue);
+  const auto *slots =
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): slots begin after the fixed C ABI header
+      reinterpret_cast<const mpmc_slot *>(std::next(bytes, MPMC_HEADER_BYTES));
+  return {slots};
+}
+#else
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline mpmc_slot *mpmc_slots(mpmc_queue *queue) {
   // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
@@ -193,6 +234,7 @@ static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *queue) {
   // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
   return (const mpmc_slot *)((const uint8_t *)queue + MPMC_HEADER_BYTES);
 }
+#endif
 
 /* A live queue handle.  The magic check rejects NULL and a handle whose
  * magic no longer matches; destroyed/stale handles are outside the lifetime
@@ -274,7 +316,11 @@ static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
 
   __atomic_store_n(&queue->write_index, 0, __ATOMIC_RELAXED);
   __atomic_store_n(&queue->read_index, 0, __ATOMIC_RELAXED);
+#if defined(__cplusplus)
+  auto slots = mpmc_slots(queue);
+#else
   mpmc_slot *slots = mpmc_slots(queue);
+#endif
   for (uint64_t j = 0; j < capacity; ++j) {
     /* Initialization runs before `magic` is published, so there is no
      * concurrent observer.  Plain 64-bit stores avoid a 16-byte

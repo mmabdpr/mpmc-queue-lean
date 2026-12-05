@@ -17,10 +17,12 @@
 #include <fcntl.h>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <span>
 #include <string>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -196,11 +198,12 @@ struct write_request {
 
 inline auto write_all(const write_request &request,
                       std::string &error) -> bool {
-  const auto *bytes = static_cast<const std::uint8_t *>(request.data);
+  const std::span<const std::uint8_t> bytes(
+      static_cast<const std::uint8_t *>(request.data), request.length);
   std::size_t done = 0;
-  while (done < request.length) {
+  while (done < bytes.size()) {
     const ssize_t written =
-        ::write(request.fd, bytes + done, request.length - done);
+        ::write(request.fd, bytes.subspan(done).data(), bytes.size() - done);
     if (written > 0) {
       done += static_cast<std::size_t>(written);
       continue;
@@ -231,22 +234,26 @@ struct writev_request {
 
 inline auto writev_all(const writev_request &request,
                        std::string &error) -> bool {
+  const std::span<struct iovec> vectors(
+      request.vectors, static_cast<std::size_t>(request.count));
   int index = 0;
   while (index < request.count) {
-    const ssize_t written =
-        ::writev(request.fd, request.vectors + index, request.count - index);
+    const ssize_t written = ::writev(
+        request.fd, vectors.subspan(static_cast<std::size_t>(index)).data(),
+        static_cast<int>(vectors.size()) - index);
     if (written > 0) {
       auto remaining = static_cast<std::size_t>(written);
       while (index < request.count &&
-             remaining >= request.vectors[index].iov_len) {
-        remaining -= request.vectors[index].iov_len;
+             remaining >= vectors[static_cast<std::size_t>(index)].iov_len) {
+        remaining -= vectors[static_cast<std::size_t>(index)].iov_len;
         ++index;
       }
       if (index < request.count && remaining > 0) {
-        auto *base =
-            static_cast<std::uint8_t *>(request.vectors[index].iov_base);
-        request.vectors[index].iov_base = base + remaining;
-        request.vectors[index].iov_len -= remaining;
+        auto *base = static_cast<std::uint8_t *>(
+            vectors[static_cast<std::size_t>(index)].iov_base);
+        vectors[static_cast<std::size_t>(index)].iov_base =
+            std::next(base, static_cast<std::ptrdiff_t>(remaining));
+        vectors[static_cast<std::size_t>(index)].iov_len -= remaining;
       }
       continue;
     }
@@ -398,21 +405,28 @@ public:
   [[nodiscard]] auto buffered() const -> bool { return begin_ < end_; }
 
   /* 1 = filled, 0 = deadline, -1 = fatal. */
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): buffer-length pair follows the POSIX read convention
   auto read_exact(void *out, std::size_t length, std::uint64_t deadline_ns,
                   std::string &error) -> int {
-    auto *destination = static_cast<std::uint8_t *>(out);
+    const std::span<std::uint8_t> destination(static_cast<std::uint8_t *>(out),
+                                              length);
     std::size_t done = 0;
-    while (done < length) {
+    while (done < destination.size()) {
       if (begin_ < end_) {
-        const std::size_t take = std::min(length - done, end_ - begin_);
-        std::memcpy(destination + done, buffer_.data() + begin_, take);
+        const std::size_t take =
+            std::min(destination.size() - done, end_ - begin_);
+        std::memcpy(
+            destination.subspan(done).data(),
+            std::span<const std::uint8_t>(buffer_).subspan(begin_).data(),
+            take);
         begin_ += take;
         done += take;
         continue;
       }
       ssize_t got = 0;
-      const int result = read_some(destination + done,
-                                   {length - done, deadline_ns}, got, error);
+      const int result =
+          read_some(destination.subspan(done).data(),
+                    {destination.size() - done, deadline_ns}, got, error);
       if (result != 1) {
         return result;
       }
@@ -456,7 +470,8 @@ public:
         return -1;
       }
       const ssize_t got =
-          ::read(fd_, buffer_.data() + end_, buffer_.size() - end_);
+          ::read(fd_, std::span<std::uint8_t>(buffer_).subspan(end_).data(),
+                 buffer_.size() - end_);
       if (got > 0) {
         end_ += static_cast<std::size_t>(got);
         continue;
@@ -484,17 +499,22 @@ public:
    */
   auto read_exact_available(void *out, std::size_t length, std::size_t &done,
                             std::string &error) -> int {
-    auto *destination = static_cast<std::uint8_t *>(out);
-    while (done < length && begin_ < end_) {
-      const std::size_t take = std::min(length - done, end_ - begin_);
-      std::memcpy(destination + done, buffer_.data() + begin_, take);
+    const std::span<std::uint8_t> destination(static_cast<std::uint8_t *>(out),
+                                              length);
+    while (done < destination.size() && begin_ < end_) {
+      const std::size_t take =
+          std::min(destination.size() - done, end_ - begin_);
+      std::memcpy(destination.subspan(done).data(),
+                  std::span<const std::uint8_t>(buffer_).subspan(begin_).data(),
+                  take);
       begin_ += take;
       done += take;
     }
-    if (done == length) {
+    if (done == destination.size()) {
       return 1;
     }
-    const ssize_t got = ::read(fd_, destination + done, length - done);
+    const ssize_t got = ::read(fd_, destination.subspan(done).data(),
+                               destination.size() - done);
     if (got > 0) {
       done += static_cast<std::size_t>(got);
       return done == length ? 1 : 0;
@@ -529,9 +549,11 @@ private:
         error = "socket line is too long";
         return -1;
       }
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
-      line.assign(reinterpret_cast<const char *>(buffer_.data() + begin_),
-                  length);
+      const auto *text =
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
+          reinterpret_cast<const char *>(
+              std::span<const std::uint8_t>(buffer_).subspan(begin_).data());
+      line.assign(text, length);
       begin_ = i + 1;
       return 1;
     }
@@ -549,7 +571,10 @@ private:
     }
     if (end_ == buffer_.size()) {
       if (begin_ > 0) {
-        std::memmove(buffer_.data(), buffer_.data() + begin_, end_ - begin_);
+        std::memmove(
+            buffer_.data(),
+            std::span<const std::uint8_t>(buffer_).subspan(begin_).data(),
+            end_ - begin_);
         end_ -= begin_;
         begin_ = 0;
       } else {
@@ -569,8 +594,8 @@ private:
     }
     ssize_t got = 0;
     const int result =
-        read_some(buffer_.data() + end_, {buffer_.size() - end_, deadline_ns},
-                  got, error);
+        read_some(std::span<std::uint8_t>(buffer_).subspan(end_).data(),
+                  {buffer_.size() - end_, deadline_ns}, got, error);
     if (result != 1) {
       return result;
     }

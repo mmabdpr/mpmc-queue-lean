@@ -403,13 +403,17 @@ C/C++ implementation, which must remain valid C11, so `static_cast` cannot be
 used there. There is no family-wide or check-wide google exception.
 
 The `cppcoreguidelines-*` family is enabled check by check, not through a
-family glob, because two rewrites remain outstanding. The current full-family
-measurement on LLVM 18 reports 1,120 `pro-type-vararg` and 494
-`pro-bounds-pointer-arithmetic` findings. Their deferred reasons are
-printf-style benchmark writers and C ABI pointer arithmetic. Those two checks
-stay out of the profile until their rewrites are reviewed, and the self-test
-fails if the enabled set differs from the probe table or if the installed
-family contains an unclassified check. `avoid-goto` is enabled: the 28
+family glob, because one rewrite remains outstanding. The current full-family
+measurement on LLVM 18 reports 1,120 `pro-type-vararg` findings. Its deferred
+reason is printf-style benchmark writers. That check stays out of the profile
+until its rewrite is reviewed, and the self-test fails if the enabled set
+differs from the probe table or if the installed family contains an
+unclassified check. `pro-bounds-pointer-arithmetic` is enabled: the
+benchmark/example findings were removed with `std::span` views and the
+C++17-valid public headers use `std::next` and index views, so no
+pointer-arithmetic finding is suppressed. The non-public benchmark and example
+targets that need `std::span` compile as C++20; the public headers remain
+C++17-compatible. `avoid-goto` is enabled: the 28
 generated-kernel `goto` statements were replaced by a `switch`-based state
 dispatch loop in `Mpmc/Codegen.lean`, and the generated header contains no
 `goto`. `avoid-magic-numbers` is enabled: its 1,329 production findings across
@@ -417,7 +421,7 @@ dispatch loop in `Mpmc/Codegen.lean`, and the generated header contains no
 expressions, and standard integer-limit macros rather than suppressed; the
 public headers, generated kernel, examples, tests, and benchmarks all use the
 named values. `tools/clang_tidy.py` compiles one deliberately flagged probe
-for each of the 38 enabled checks, including the checks that currently have no
+for each of the 39 enabled checks, including the checks that currently have no
 production finding, and removes the probes afterward.
 
 The enabled checks were fixed rather than suppressed. `avoid-do-while` drove

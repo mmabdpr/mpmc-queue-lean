@@ -27,6 +27,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <span>
 // NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
 #include <pthread.h>
@@ -119,9 +120,9 @@ struct option_text {
 
 enum class argument_kind : std::uint8_t { matched, help, unknown };
 
-auto split_run_argument(char **argv, int index,
+auto split_run_argument(std::span<char *> arguments, std::size_t index,
                         option_text &option) -> argument_kind {
-  const std::string argument = argv[index];
+  const std::string argument = arguments[index];
   if (argument == "--help") {
     return argument_kind::help;
   }
@@ -374,9 +375,10 @@ auto find_run_option(const std::string &name) -> const run_option * {
 auto parse_run(int argc, char **argv, large_compare::run_config &config,
                bool &help, std::string &error) -> bool {
   help = false;
-  for (int index = 2; index < argc; ++index) {
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t index = 2; index < arguments.size(); ++index) {
     option_text option;
-    const argument_kind kind = split_run_argument(argv, index, option);
+    const argument_kind kind = split_run_argument(arguments, index, option);
     if (kind == argument_kind::help) {
       usage();
       /* Help is terminal: `main` returns before starting a run. */
@@ -385,19 +387,19 @@ auto parse_run(int argc, char **argv, large_compare::run_config &config,
     }
     const run_option *handler = find_run_option(option.name);
     if (handler == nullptr) {
-      error = std::string("unknown argument: ") + argv[index];
+      error = std::string("unknown argument: ") + arguments[index];
       return false;
     }
     if (!handler->takes_value && option.has_value) {
-      error = std::string("unknown argument: ") + argv[index];
+      error = std::string("unknown argument: ") + arguments[index];
       return false;
     }
     if (handler->takes_value && !option.has_value) {
-      if (index + 1 >= argc) {
-        error = std::string("unknown argument: ") + argv[index];
+      if (index + 1 >= arguments.size()) {
+        error = std::string("unknown argument: ") + arguments[index];
         return false;
       }
-      option.value = argv[++index];
+      option.value = arguments[++index];
     }
     if (!handler->apply(option.value, config, error)) {
       return false;
@@ -414,7 +416,7 @@ auto smoke_directory() -> std::string {
    * Bazel fixes TEST_TMPDIR for the whole test process. */
   // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread or fork
   const char *temp = std::getenv("TEST_TMPDIR");
-  if (temp != nullptr && temp[0] != '\0') {
+  if (temp != nullptr && *temp != '\0') {
     return {temp};
   }
   std::error_code ignored;
@@ -430,11 +432,12 @@ auto smoke_path(const char *name) -> std::string {
 }
 
 auto write_full(int descriptor, const void *data, std::size_t size) -> bool {
-  const char *bytes = static_cast<const char *>(data);
+  const std::span<const char> bytes(static_cast<const char *>(data), size);
   std::size_t written = 0;
-  while (written < size) {
+  while (written < bytes.size()) {
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-    const ssize_t result = ::write(descriptor, bytes + written, size - written);
+    const ssize_t result = ::write(descriptor, bytes.subspan(written).data(),
+                                   bytes.size() - written);
     if (result < 0) {
       if (errno == EINTR) {
         continue;
@@ -450,11 +453,11 @@ auto write_full(int descriptor, const void *data, std::size_t size) -> bool {
 }
 
 auto read_full(int descriptor, void *data, std::size_t size) -> bool {
-  char *bytes = static_cast<char *>(data);
+  const std::span<char> bytes(static_cast<char *>(data), size);
   std::size_t read_bytes = 0;
-  while (read_bytes < size) {
-    const ssize_t result =
-        ::read(descriptor, bytes + read_bytes, size - read_bytes);
+  while (read_bytes < bytes.size()) {
+    const ssize_t result = ::read(descriptor, bytes.subspan(read_bytes).data(),
+                                  bytes.size() - read_bytes);
     if (result < 0) {
       if (errno == EINTR) {
         continue;
@@ -1041,7 +1044,7 @@ auto run_barrier_smoke_command(int, char **) -> int {
 }
 
 auto run_stream_smoke_command(int, char **argv) -> int {
-  if (!run_stream_smoke(executable_path(argv[0]))) {
+  if (!run_stream_smoke(executable_path(*argv))) {
     (void)std::fprintf(stderr, "large_compare stream-smoke: failed\n");
     return 1;
   }
@@ -1053,23 +1056,27 @@ auto run_barrier_command(int argc, char **argv) -> int {
   std::string path;
   std::string operation;
   std::uint32_t count = 0;
-  for (int index = 2; index < argc; ++index) {
-    if (std::strcmp(argv[index], "--file") == 0 && index + 1 < argc) {
-      path = argv[++index];
-    } else if (std::strcmp(argv[index], "--count") == 0 && index + 1 < argc) {
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t index = 2; index < arguments.size(); ++index) {
+    if (std::strcmp(arguments[index], "--file") == 0 &&
+        index + 1 < arguments.size()) {
+      path = arguments[++index];
+    } else if (std::strcmp(arguments[index], "--count") == 0 &&
+               index + 1 < arguments.size()) {
       char *end = nullptr;
-      const std::uint64_t value = std::strtoul(argv[++index], &end, 10);
-      if (end == argv[index] || *end != '\0' || value == 0 ||
+      const std::uint64_t value = std::strtoul(arguments[++index], &end, 10);
+      if (end == arguments[index] || *end != '\0' || value == 0 ||
           value > UINT32_MAX) {
         (void)std::fprintf(stderr, "large_compare barrier: invalid --count\n");
         return 2;
       }
       count = static_cast<std::uint32_t>(value);
-    } else if (std::strcmp(argv[index], "--op") == 0 && index + 1 < argc) {
-      operation = argv[++index];
+    } else if (std::strcmp(arguments[index], "--op") == 0 &&
+               index + 1 < arguments.size()) {
+      operation = arguments[++index];
     } else {
       (void)std::fprintf(stderr, "large_compare barrier: unknown argument %s\n",
-                         argv[index]);
+                         arguments[index]);
       return 2;
     }
   }
@@ -1111,12 +1118,14 @@ auto run_barrier_command(int argc, char **argv) -> int {
 
 auto run_worker_command(int argc, char **argv) -> int {
   std::string config_path;
-  for (int index = 2; index < argc; ++index) {
-    if (std::strcmp(argv[index], "--config") == 0 && index + 1 < argc) {
-      config_path = argv[++index];
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t index = 2; index < arguments.size(); ++index) {
+    if (std::strcmp(arguments[index], "--config") == 0 &&
+        index + 1 < arguments.size()) {
+      config_path = arguments[++index];
     } else {
       (void)std::fprintf(stderr, "large_compare worker: unknown argument %s\n",
-                         argv[index]);
+                         arguments[index]);
       return 2;
     }
   }
@@ -1148,7 +1157,7 @@ void install_run_signals() {
 
 auto run_benchmark_command(int argc, char **argv) -> int {
   large_compare::run_config config;
-  config.self_path = executable_path(argv[0]);
+  config.self_path = executable_path(*argv);
   bool help = false;
   std::string error;
   if (!parse_run(argc, argv, config, help, error)) {
@@ -1196,8 +1205,9 @@ auto main(int argc, char **argv) -> int try {
     usage();
     return 2;
   }
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
   for (const auto &command : kCommands) {
-    if (std::strcmp(argv[1], command.name) == 0) {
+    if (std::strcmp(arguments[1], command.name) == 0) {
       return command.run(argc, argv);
     }
   }

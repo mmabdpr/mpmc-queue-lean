@@ -6,6 +6,11 @@ load("//bindings/c:copts.bzl", "COPTS", "LINKOPTS")
 
 package(default_visibility = ["//visibility:public"])
 
+CXX20_COPTS = COPTS + [
+    "-O3",
+    "-std=c++20",
+]
+
 cc_library(
     name = "large_compare_lib",
     hdrs = glob([
@@ -13,7 +18,7 @@ cc_library(
         "common/*.h",
         "adapters/*.h",
     ]),
-    copts = COPTS,
+    copts = CXX20_COPTS,
     includes = ["."],
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
@@ -25,7 +30,7 @@ cc_library(
 cc_binary(
     name = "large_compare",
     srcs = ["main.cpp"],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     deps = [":large_compare_lib"],
 )
@@ -36,7 +41,7 @@ cc_test(
     timeout = "moderate",
     srcs = ["main.cpp"],
     args = ["selftest"],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     deps = [":large_compare_lib"],
 )
@@ -47,7 +52,7 @@ cc_test(
     timeout = "short",
     srcs = ["main.cpp"],
     args = ["barrier-smoke"],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     deps = [":large_compare_lib"],
 )
@@ -60,7 +65,7 @@ cc_test(
     timeout = "short",
     srcs = ["main.cpp"],
     args = ["stream-smoke"],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
@@ -82,7 +87,7 @@ cc_test(
         "--warmup=1",
         "--deadline-ms=60000",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
@@ -104,7 +109,7 @@ cc_test(
         "--warmup=1",
         "--deadline-ms=60000",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
@@ -126,7 +131,7 @@ cc_test(
         "--warmup=1",
         "--deadline-ms=60000",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
@@ -148,7 +153,7 @@ cc_test(
         "--warmup=0",
         "--deadline-ms=60000",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
@@ -170,7 +175,7 @@ cc_test(
         "--warmup=0",
         "--deadline-ms=60000",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
@@ -192,7 +197,7 @@ cc_test(
         "--warmup=0",
         "--deadline-ms=60000",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],
@@ -215,7 +220,7 @@ cc_test(
         "--deadline-ms=60000",
         "--prezero",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     linkopts = LINKOPTS,
     tags = ["no-sandbox"],
     deps = [":large_compare_lib"],

@@ -115,6 +115,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -292,8 +293,8 @@ inline auto hash_bytes(const std::byte *data,
   /* FNV-1a 64-bit. */
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
   std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
-  for (std::size_t i = 0; i < size; ++i) {
-    hash ^= byte_value(data[i]);
+  for (const std::byte byte : std::span<const std::byte>(data, size)) {
+    hash ^= byte_value(byte);
     hash *= UINT64_C(0x100000001b3);
   }
   return hash;
@@ -321,11 +322,11 @@ inline auto crc32_bytes(const std::byte *data,
                         std::size_t size) noexcept -> std::uint32_t {
   /* IEEE CRC-32, reflected polynomial 0xEDB88320; CRC-32("") == 0. */
   std::uint32_t crc = UINT32_C(0xffffffff);
-  for (std::size_t i = 0; i < size; ++i) {
+  for (const std::byte byte : std::span<const std::byte>(data, size)) {
     crc =
         (crc >> kBitsPerByte) ^
         // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): masked index is bounded; at() would make this noexcept function throwing
-        crc_table[(crc ^ byte_value(data[i])) & UINT32_C(0xff)];
+        crc_table[(crc ^ byte_value(byte)) & UINT32_C(0xff)];
   }
   return ~crc;
 }
@@ -335,11 +336,13 @@ inline auto find_byte(const std::byte *data, std::size_t size,
   if (size == 0) {
     return static_cast<std::size_t>(-1);
   }
-  const void *found = std::memchr(data, byte_value(value), size);
+  const std::span<const std::byte> bytes(data, size);
+  const void *found = std::memchr(bytes.data(), byte_value(value), size);
   if (found == nullptr) {
     return static_cast<std::size_t>(-1);
   }
-  return static_cast<const std::byte *>(found) - data;
+  return static_cast<std::size_t>(
+      std::distance(bytes.data(), static_cast<const std::byte *>(found)));
 }
 
 inline auto starts_with_bytes(const std::byte *data, std::size_t size,
@@ -360,8 +363,10 @@ inline auto contains_bytes(const std::byte *data, std::size_t size,
   if (needle_size > size) {
     return false;
   }
-  return std::search(data, data + size, needle, needle + needle_size) !=
-         data + size;
+  const std::span<const std::byte> haystack(data, size);
+  const std::span<const std::byte> needle_view(needle, needle_size);
+  return std::search(haystack.begin(), haystack.end(), needle_view.begin(),
+                     needle_view.end()) != haystack.end();
 }
 
 inline auto compare_bytes(const std::byte *left, std::size_t left_size,
@@ -514,7 +519,7 @@ public:
       throw std::out_of_range(
           "mpmc::shm::fluent::pinned_borrow::at: index out of range");
     }
-    return data_[index];
+    return std::span<const std::byte>(data_, size_)[index];
   }
 
   auto operator[](std::size_t index) const -> std::byte { return at(index); }
@@ -559,7 +564,9 @@ public:
           "mpmc::shm::fluent::pinned_borrow::load: range out of bounds");
     }
     T value{};
-    std::memcpy(&value, data_ + offset, sizeof(T));
+    std::memcpy(&value,
+                std::span<const std::byte>(data_, size_).subspan(offset).data(),
+                sizeof(T));
     return value;
   }
 
@@ -660,7 +667,7 @@ public:
       throw std::out_of_range(
           "mpmc::shm::fluent::borrow_ref::at: index out of range");
     }
-    return data_[index];
+    return std::span<const std::byte>(data_, size_)[index];
   }
 
   auto operator[](std::size_t index) const -> std::byte { return at(index); }
@@ -705,7 +712,9 @@ public:
           "mpmc::shm::fluent::borrow_ref::load: range out of bounds");
     }
     T value{};
-    std::memcpy(&value, data_ + offset, sizeof(T));
+    std::memcpy(&value,
+                std::span<const std::byte>(data_, size_).subspan(offset).data(),
+                sizeof(T));
     return value;
   }
 
@@ -736,8 +745,8 @@ public:
     require_live();
     const bool previous = visiting_;
     visiting_ = true;
-    const std::byte *const bytes = data_;
-    const std::size_t length = size_;
+    const std::span<const std::byte> bytes(data_, size_);
+    const std::size_t length = bytes.size();
     try {
       for (std::size_t i = 0; i < length; ++i) {
         std::invoke(std::forward<F>(visitor),
@@ -826,7 +835,7 @@ public:
       throw std::out_of_range(
           "mpmc::shm::fluent::disposition_borrow::at: index out of range");
     }
-    return data_[index];
+    return std::span<const std::byte>(data_, size_)[index];
   }
 
   auto operator[](std::size_t index) const -> std::byte { return at(index); }
@@ -863,7 +872,9 @@ public:
           "mpmc::shm::fluent::disposition_borrow::load: range out of bounds");
     }
     T value{};
-    std::memcpy(&value, data_ + offset, sizeof(T));
+    std::memcpy(&value,
+                std::span<const std::byte>(data_, size_).subspan(offset).data(),
+                sizeof(T));
     return value;
   }
 
@@ -886,9 +897,10 @@ public:
   template <typename F> void for_each_byte(F &&visitor) const {
     static_assert(std::is_invocable_v<F &, std::byte>,
                   "for_each_byte visitor must accept std::byte by value");
+    const std::span<const std::byte> bytes(data_, size_);
     for (std::size_t i = 0; i < size_; ++i) {
       std::invoke(std::forward<F>(visitor),
-                  std::byte{std::to_integer<unsigned char>(data_[i])});
+                  std::byte{std::to_integer<unsigned char>(bytes[i])});
     }
   }
 
@@ -1133,7 +1145,7 @@ struct plan {
 
   auto passes_filters(const std::byte *data,
                       std::size_t size) const noexcept -> bool {
-    if (first_byte.has_value() && (size == 0 || data[0] != *first_byte)) {
+    if (first_byte.has_value() && (size == 0 || *data != *first_byte)) {
       return false;
     }
     const auto length = static_cast<std::uint64_t>(size);

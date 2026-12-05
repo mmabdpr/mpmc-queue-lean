@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -120,10 +121,9 @@ inline auto frame_selftest(std::string &error) -> bool {
   last.checksum = UINT64_C(0xdeadbeefcafebabe);
 
   std::array<std::uint8_t, kHeaderBytes> encoded{};
-  encode_header(encoded.data(), last);
+  encode_header(encoded, last);
   frame_header decoded;
-  if (!expect(decode_header(encoded.data(), decoded), "decode short tail",
-              error) ||
+  if (!expect(decode_header(encoded, decoded), "decode short tail", error) ||
       !expect(validate_header(decoded, geo, last.stream_id),
               "validate short tail", error)) {
     return false;
@@ -149,9 +149,8 @@ inline auto frame_selftest(std::string &error) -> bool {
       static_cast<std::uint64_t>(above_four.chunk_index) * big.chunk_bytes;
   above_four.payload_bytes = static_cast<std::uint32_t>(big.chunk_bytes);
   above_four.kind = kKindDocument;
-  encode_header(encoded.data(), above_four);
-  if (!expect(decode_header(encoded.data(), decoded), "decode >4 GiB offset",
-              error) ||
+  encode_header(encoded, above_four);
+  if (!expect(decode_header(encoded, decoded), "decode >4 GiB offset", error) ||
       !expect(validate_header(decoded, big, above_four.stream_id),
               "validate >4 GiB offset", error) ||
       !expect_equal(decoded.offset, above_four.offset, ">4 GiB offset value",
@@ -161,7 +160,8 @@ inline auto frame_selftest(std::string &error) -> bool {
     return false;
   }
 
-  const auto rejects = [&](std::uint8_t *bytes, const char *what) {
+  const auto rejects = [&](std::span<const std::uint8_t> bytes,
+                           const char *what) {
     frame_header candidate;
     const bool decoded_ok = decode_header(bytes, candidate);
     return expect(!decoded_ok ||
@@ -171,59 +171,59 @@ inline auto frame_selftest(std::string &error) -> bool {
 
   std::array<std::uint8_t, kHeaderBytes> tamper{};
   std::memcpy(tamper.data(), encoded.data(), tamper.size());
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[0] ^= 0x01U;
-  if (!rejects(tamper.data(), "tampered magic accepted")) {
+  if (!rejects(tamper, "tampered magic accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameVersionOffset] ^= 0x01U;
-  if (!rejects(tamper.data(), "tampered version accepted")) {
+  if (!rejects(tamper, "tampered version accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameHeaderBytesOffset] = kHeaderBytes - 1;
-  if (!rejects(tamper.data(), "tampered header size accepted")) {
+  if (!rejects(tamper, "tampered header size accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameTotalBytesOffset] ^= 0x01U;
-  if (!rejects(tamper.data(), "tampered total accepted")) {
+  if (!rejects(tamper, "tampered total accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameOffsetOffset] ^= 0x01U;
-  if (!rejects(tamper.data(), "tampered offset accepted")) {
+  if (!rejects(tamper, "tampered offset accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFramePayloadBytesOffset] ^= 0x01U;
-  if (!rejects(tamper.data(), "tampered payload length accepted")) {
+  if (!rejects(tamper, "tampered payload length accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameChunkIndexOffset] ^= 0x01U;
-  if (!rejects(tamper.data(), "tampered index accepted")) {
+  if (!rejects(tamper, "tampered index accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameChunkCountOffset] ^= 0x01U;
-  if (!rejects(tamper.data(), "tampered count accepted")) {
+  if (!rejects(tamper, "tampered count accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameKindOffset] = kKindArray;
-  if (!rejects(tamper.data(), "tampered kind accepted")) {
+  if (!rejects(tamper, "tampered kind accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameFlagsOffset] = 0;
-  if (!rejects(tamper.data(), "missing final flag accepted")) {
+  if (!rejects(tamper, "missing final flag accepted")) {
     return false;
   }
-  encode_header(tamper.data(), last);
+  encode_header(tamper, last);
   tamper[kFrameFlagsOffset - 1] = 1;
-  if (!rejects(tamper.data(), "reserved byte accepted")) {
+  if (!rejects(tamper, "reserved byte accepted")) {
     return false;
   }
 
@@ -281,18 +281,18 @@ inline auto document_selftest(std::string &error) -> bool {
      * a zero-initialized buffer. */
     std::memset(record.data(), kPoisonByte, record.size());
     std::memset(slice.data(), kPoisonByte, slice.size());
-    const std::uint8_t *data = nullptr;
+    std::span<const std::uint8_t> data;
     if (test.use_global_offset) {
       document_fill_range({test.stream_id, test.global_offset, test.length},
-                          slice.data());
-      data = slice.data();
+                          slice);
+      data = slice;
     } else {
-      document_fill(test.stream_id, test.record_index, record.data());
-      data = record.data() + test.begin;
+      document_fill(test.stream_id, test.record_index, record);
+      data = std::span<const std::uint8_t>(record).subspan(test.begin,
+                                                           test.length);
     }
-    const std::uint64_t wire = hash_whole(data, test.length);
-    const std::uint64_t byte =
-        hash_byte(UINT64_C(0x84222325cbf29ce4), data, test.length);
+    const std::uint64_t wire = hash_whole(data);
+    const std::uint64_t byte = hash_byte(UINT64_C(0x84222325cbf29ce4), data);
     if (!expect_equal(wire, test.wire_hash, test.name, error)) {
       return false;
     }
@@ -302,8 +302,8 @@ inline auto document_selftest(std::string &error) -> bool {
     if (!expect_equal(byte, test.byte_hash, label.data(), error)) {
       return false;
     }
-    aggregate_wire = hash_update(aggregate_wire, data, test.length);
-    aggregate_byte = hash_byte(aggregate_byte, data, test.length);
+    aggregate_wire = hash_update(aggregate_wire, data);
+    aggregate_byte = hash_byte(aggregate_byte, data);
   }
   if (!expect_equal(aggregate_wire, UINT64_C(0x34f3b4e52e57f20b),
                     "document golden wire aggregate", error) ||
@@ -314,11 +314,12 @@ inline auto document_selftest(std::string &error) -> bool {
 
   /* The wire hash groups words per frame and carries the seed. This vector is
    * independent of the producer/consumer implementation. */
-  document_fill(UINT64_C(0x0123456789abcdef), 0, record.data());
-  std::uint64_t chunked =
-      hash_update(kHashOffset, record.data(), kHashSplitOffset);
-  chunked = hash_update(chunked, record.data() + kHashSplitOffset,
-                        kDocumentBytes - kHashSplitOffset);
+  document_fill(UINT64_C(0x0123456789abcdef), 0, record);
+  std::uint64_t chunked = hash_update(
+      kHashOffset,
+      std::span<const std::uint8_t>(record).subspan(0, kHashSplitOffset));
+  chunked = hash_update(
+      chunked, std::span<const std::uint8_t>(record).subspan(kHashSplitOffset));
   if (!expect_equal(chunked, UINT64_C(0x327cc9a6152af18d), "chunked wire hash",
                     error)) {
     return false;
@@ -329,11 +330,11 @@ inline auto document_selftest(std::string &error) -> bool {
   std::array<std::uint8_t, kDocumentSelftestBytes> document_a{};
   document_fill_range({UINT64_C(0x0123456789abcdef), UINT64_C(4294996091),
                        kDocumentSelftestBytes},
-                      document_a.data());
+                      document_a);
   if (!expect(
           document_check_range({UINT64_C(0x0123456789abcdef),
                                 UINT64_C(4294996091), kDocumentSelftestBytes},
-                               document_a.data()),
+                               document_a),
           "high-offset document check", error)) {
     return false;
   }
@@ -341,7 +342,7 @@ inline auto document_selftest(std::string &error) -> bool {
   if (!expect(
           !document_check_range({UINT64_C(0x0123456789abcdef),
                                  UINT64_C(4294996091), kDocumentSelftestBytes},
-                                document_a.data()),
+                                document_a),
           "corruption before boundary accepted", error)) {
     return false;
   }
@@ -350,12 +351,12 @@ inline auto document_selftest(std::string &error) -> bool {
   if (!expect(
           !document_check_range({UINT64_C(0x0123456789abcdef),
                                  UINT64_C(4294996091), kDocumentSelftestBytes},
-                                document_a.data()),
+                                document_a),
           "corruption after boundary accepted", error)) {
     return false;
   }
 
-  document_fill(UINT64_C(0x0123456789abcdef), 0, record.data());
+  document_fill(UINT64_C(0x0123456789abcdef), 0, record);
   const std::array<std::uint8_t, kDocumentPrefixBytes> prefix = {
       0x4d, 0x50, 0x4d, 0x43, 0x44, 0x4f, 0x43, 0x31, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x00, 0x00, 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45,
@@ -369,15 +370,19 @@ inline auto document_selftest(std::string &error) -> bool {
   std::array<std::uint8_t, kDocumentSelftestBytes> document_b{};
   document_fill_range({UINT64_C(0x0123456789abcdef), UINT64_C(4294996091),
                        kDocumentSelftestBytes},
-                      document_a.data());
+                      document_a);
   document_fill(UINT64_C(0x0123456789abcdef), kDocumentLargeRecordIndex,
-                record.data());
-  std::memcpy(document_b.data(), record.data() + kDocumentCopyOffset,
-              kDocumentBoundaryIndex + 1);
+                record);
+  std::memcpy(
+      document_b.data(),
+      std::span<const std::uint8_t>(record).subspan(kDocumentCopyOffset).data(),
+      kDocumentBoundaryIndex + 1);
   document_fill(UINT64_C(0x0123456789abcdef), kDocumentLargeRecordIndex + 1,
-                record.data());
-  std::memcpy(document_b.data() + kDocumentBoundaryIndex + 1, record.data(),
-              kDocumentTailRemainder);
+                record);
+  std::memcpy(std::span<std::uint8_t>(document_b)
+                  .subspan(kDocumentBoundaryIndex + 1)
+                  .data(),
+              record.data(), kDocumentTailRemainder);
   return expect(std::memcmp(document_a.data(), document_b.data(),
                             kDocumentSelftestBytes) == 0,
                 "document boundary mismatch", error);
@@ -385,27 +390,28 @@ inline auto document_selftest(std::string &error) -> bool {
 
 inline auto payload_selftest(std::string &error) -> bool {
   std::array<std::uint8_t, kPayloadBufferBytes> array{};
+  const std::span<std::uint8_t> array_bytes(array);
   if (!expect(fill_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
-                           array.data(), array.size()),
+                           array_bytes),
               "array fill", error)) {
     return false;
   }
-  if (!expect_equal(get_u64(array.data()), UINT64_C(0x0123456789abcdef),
+  if (!expect_equal(get_u64(array_bytes), UINT64_C(0x0123456789abcdef),
                     "array first value", error) ||
       !expect(check_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
-                            array.data(), array.size()),
+                            array_bytes),
               "array check", error) ||
       !expect(!check_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
-                             array.data(), kPayloadMisalignedBytes),
+                             array_bytes.first(kPayloadMisalignedBytes)),
               "array misaligned check accepted", error) ||
       !expect(!fill_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
-                            array.data(), kPayloadMisalignedBytes),
+                            array_bytes.first(kPayloadMisalignedBytes)),
               "array misaligned fill accepted", error)) {
     return false;
   }
   array[0] ^= 1U;
   if (!expect(!check_payload(kKindArray, {UINT64_C(0x0123456789abcdef), 0},
-                             array.data(), array.size()),
+                             array_bytes),
               "array corruption accepted", error)) {
     return false;
   }
@@ -414,13 +420,15 @@ inline auto payload_selftest(std::string &error) -> bool {
     for (const std::uint64_t length :
          {UINT64_C(32), UINT64_C(40), UINT64_C(48), UINT64_C(56)}) {
       std::array<std::uint8_t, kPayloadBufferBytes> tail{};
+      const std::span<std::uint8_t> tail_bytes =
+          std::span<std::uint8_t>(tail).first(length);
       if (!expect(fill_payload(kKindArray,
                                {UINT64_C(0x0123456789abcdef), offset},
-                               tail.data(), length),
+                               tail_bytes),
                   "array offset fill", error) ||
           !expect(check_payload(kKindArray,
                                 {UINT64_C(0x0123456789abcdef), offset},
-                                tail.data(), length),
+                                tail_bytes),
                   "array offset check", error)) {
         return false;
       }
@@ -429,7 +437,7 @@ inline auto payload_selftest(std::string &error) -> bool {
         tail.at(position) ^= 1U;
         if (!expect(!check_payload(kKindArray,
                                    {UINT64_C(0x0123456789abcdef), offset},
-                                   tail.data(), length),
+                                   tail_bytes),
                     "array offset corruption accepted", error)) {
           return false;
         }
@@ -439,21 +447,22 @@ inline auto payload_selftest(std::string &error) -> bool {
   }
 
   std::array<std::uint8_t, kPayloadBufferBytes> records{};
+  const std::span<std::uint8_t> record_bytes(records);
   if (!expect(fill_payload(kKindRecords, {UINT64_C(0x0123456789abcdef), 0},
-                           records.data(), records.size()),
+                           record_bytes),
               "records fill", error) ||
       !expect(check_payload(kKindRecords, {UINT64_C(0x0123456789abcdef), 0},
-                            records.data(), records.size()),
+                            record_bytes),
               "records check", error)) {
     return false;
   }
-  if (!expect_equal(get_u64(records.data()), 0, "records key", error) ||
-      !expect_equal(get_u64(records.data() + kRecordsTagOffset),
+  if (!expect_equal(get_u64(record_bytes), 0, "records key", error) ||
+      !expect_equal(get_u64(record_bytes.subspan(kRecordsTagOffset)),
                     UINT64_C(0x0123456789abcdef), "records tag", error)) {
     return false;
   }
   if (!expect(!check_payload(kKindRecords, {UINT64_C(0x0123456789abcdef), 0},
-                             records.data(), kPayloadMisalignedBytes),
+                             record_bytes.first(kPayloadMisalignedBytes)),
               "records misaligned check accepted", error)) {
     return false;
   }
@@ -671,9 +680,9 @@ inline auto nats_ack_selftest(std::string &error) -> bool {
     const int complete =
         nats_detail::poll_ack(reader_fd, reader, "ack", "1", state, bytes,
                               now_ns() + UINT64_C(2000000000), local);
-    const std::uint64_t expected =
+    const std::uint64_t expected = get_u64(std::span<const std::uint8_t>(
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): test wire bytes are an object representation
-        get_u64(reinterpret_cast<const std::uint8_t *>("ABCDEFGH"));
+        reinterpret_cast<const std::uint8_t *>("ABCDEFGH"), kWordBytes));
     if (!expect(complete == 1, "split NATS ack did not complete", error) ||
         !expect(bytes == expected, "split NATS ack value mismatch", error)) {
       return false;
@@ -873,7 +882,7 @@ inline auto redis_ack_reply_selftest(std::string &error) -> bool {
   }
   socket_reader reader(pair.fds[0]);
   std::array<std::uint8_t, kWordBytes> payload{};
-  put_u64(payload.data(), UINT64_C(0x1122334455667788));
+  put_u64(payload, UINT64_C(0x1122334455667788));
   if (!write_text(pair.fds[1], "$8\r\n", error) ||
       !write_text(
           pair.fds[1],
@@ -889,7 +898,7 @@ inline auto redis_ack_reply_selftest(std::string &error) -> bool {
                                              now_ns() + UINT64_C(2000000000),
                                              local) == 1,
                 "Redis ack reply did not parse", error) &&
-         expect(get_u64(out.data()) == UINT64_C(0x1122334455667788),
+         expect(get_u64(out) == UINT64_C(0x1122334455667788),
                 "Redis ack value mismatch", error);
 }
 

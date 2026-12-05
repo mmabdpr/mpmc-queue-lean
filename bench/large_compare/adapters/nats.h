@@ -24,6 +24,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -105,8 +107,10 @@ inline auto find_json_u64(const std::string &json, const char *key,
   }
   char *end = nullptr;
   errno = 0;
-  const std::uint64_t parsed = std::strtoull(json.c_str() + position, &end, 10);
-  if (errno != 0 || end == json.c_str() + position) {
+  const char *const digits =
+      std::next(json.c_str(), static_cast<std::ptrdiff_t>(position));
+  const std::uint64_t parsed = std::strtoull(digits, &end, 10);
+  if (errno != 0 || end == digits) {
     return false;
   }
   if (*end != ',' && *end != '}' && *end != ' ' && *end != '\t' &&
@@ -216,7 +220,7 @@ inline auto find_json_bool(const std::string &json, const char *key,
 /* Parse an INFO line into optional fields. Missing fields stay unset. */
 inline auto parse_info_line(const std::string &line, info_fields &out,
                             std::string &error) -> bool {
-  if (line.rfind("INFO ", 0) != 0) {
+  if (!line.starts_with("INFO ")) {
     error = "NATS did not send INFO";
     return false;
   }
@@ -260,7 +264,7 @@ inline auto parse_msg_line(const std::string &line, const std::string &subject,
   const std::string field_sid =
       line.substr(positions[1] + 1, positions[2] - positions[1] - 1);
   const std::string field_length = line.substr(positions[2] + 1);
-  if (line.rfind("MSG ", 0) != 0 || field_subject != subject ||
+  if (!line.starts_with("MSG ") || field_subject != subject ||
       field_sid != sid || field_length.empty()) {
     error = "NATS MSG does not match the subscription";
     return false;
@@ -327,15 +331,14 @@ inline auto read_ack_header(fd_guard &guard, socket_reader &reader,
     }
     return ack_line_status::consumed;
   }
-  if (line.rfind("+OK", 0) == 0 || line == "PONG" ||
-      line.rfind("INFO", 0) == 0) {
+  if (line.starts_with("+OK") || line == "PONG" || line.starts_with("INFO")) {
     return ack_line_status::consumed;
   }
   if (!line.empty() && line[0] == '-') {
     error = line;
     return ack_line_status::failed;
   }
-  if (line.rfind("MSG ", 0) != 0) {
+  if (!line.starts_with("MSG ")) {
     error = "unexpected NATS ack line: " + line;
     return ack_line_status::failed;
   }
@@ -399,7 +402,7 @@ inline auto poll_ack(fd_guard &guard, socket_reader &reader,
     if (body != 1) {
       return body;
     }
-    bytes = get_u64(state.payload.data());
+    bytes = get_u64(state.payload);
     state = ack_state{};
     return 1;
   }
@@ -467,8 +470,8 @@ public:
       error = "NATS data connection is not open";
       return -1;
     }
-    fill(frame_.data() + kHeaderBytes, payload_len);
-    encode_header(frame_.data(), header);
+    fill(std::span(frame_).subspan(kHeaderBytes).data(), payload_len);
+    encode_header(frame_, header);
     const std::uint64_t framed = kHeaderBytes + payload_len;
     if (framed > limits_.max_payload) {
       error = "NATS frame exceeds max_payload";
@@ -546,7 +549,7 @@ public:
       return -1;
     }
     std::array<std::uint8_t, kWordBytes> count{};
-    put_u64(count.data(), bytes);
+    put_u64(count, bytes);
     std::string prefix = "PUB " + opts_.ack_subject + " 8\r\n";
     if (!check_control_line(prefix, error) ||
         !check_pending_limit(kWordBytes, prefix.size(), error)) {
@@ -659,10 +662,10 @@ private:
       }
       return message_line_status::consumed;
     }
-    if (line.rfind("+OK", 0) == 0 || line == "PONG") {
+    if (line.starts_with("+OK") || line == "PONG") {
       return message_line_status::consumed;
     }
-    if (line.rfind("INFO ", 0) == 0) {
+    if (line.starts_with("INFO ")) {
       if (!apply_info(line, error) || !check_open_limits(error)) {
         set_terminal(error);
         return message_line_status::failed;
@@ -674,7 +677,7 @@ private:
       set_terminal(error);
       return message_line_status::failed;
     }
-    if (line.rfind("MSG ", 0) != 0) {
+    if (!line.starts_with("MSG ")) {
       error = "unexpected NATS line: " + line;
       set_terminal(error);
       return message_line_status::failed;
@@ -964,10 +967,10 @@ private:
         }
         continue;
       }
-      if (line.rfind("+OK", 0) == 0) {
+      if (line.starts_with("+OK")) {
         continue;
       }
-      if (line.rfind("INFO ", 0) == 0) {
+      if (line.starts_with("INFO ")) {
         if (!apply_info(line, error)) {
           return false;
         }
@@ -1002,10 +1005,10 @@ private:
         }
         continue;
       }
-      if (line.rfind("+OK", 0) == 0 || line == "PONG") {
+      if (line.starts_with("+OK") || line == "PONG") {
         continue;
       }
-      if (line.rfind("INFO ", 0) == 0) {
+      if (line.starts_with("INFO ")) {
         if (!apply_info(line, error)) {
           return false;
         }

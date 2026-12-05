@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
 #
-# Runnable C++17 examples, also executed as tests.
+# Runnable C++ examples, also executed as tests. The large-object examples use
+# C++20 spans; the others keep the C++17 baseline.
 #
 # The shared-memory anchor lives below the real home directory (resolved with
 # getpwuid, not HOME) and the channel object lives in the system shm mount;
@@ -39,7 +40,8 @@ _EXAMPLES = {
         name = name,
         size = size,
         srcs = ["%s.cpp" % name],
-        copts = COPTS,
+        copts = COPTS +
+                (["-std=c++20"] if name in ("04_zero_copy", "06_large_object") else []),
         tags = tags,
         deps = ["//bindings/cpp:mpmc_cpp"],
     )

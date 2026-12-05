@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -74,8 +76,10 @@ inline auto read_header(socket_reader &reader, std::uint64_t deadline_ns,
   }
   char *end = nullptr;
   errno = 0;
-  const std::int64_t value = std::strtoll(line.c_str() + 1, &end, 10);
-  if (errno != 0 || end == line.c_str() + 1 || *end != '\0') {
+  const char *const digits =
+      std::next(line.c_str(), static_cast<std::ptrdiff_t>(1));
+  const std::int64_t value = std::strtoll(digits, &end, 10);
+  if (errno != 0 || end == digits || *end != '\0') {
     error = "invalid Redis numeric reply";
     return -1;
   }
@@ -272,8 +276,8 @@ public:
       error = "redis data connection is not open";
       return -1;
     }
-    fill(frame_.data() + kHeaderBytes, payload_len);
-    encode_header(frame_.data(), header);
+    fill(std::span(frame_).subspan(kHeaderBytes).data(), payload_len);
+    encode_header(frame_, header);
     const std::uint64_t framed = kHeaderBytes + payload_len;
     std::string prefix = "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.data_key) + "$" +
                          std::to_string(framed) + "\r\n";
@@ -361,7 +365,7 @@ public:
       return -1;
     }
     std::array<std::uint8_t, kWordBytes> count{};
-    put_u64(count.data(), bytes);
+    put_u64(count, bytes);
     std::string prefix =
         "*3\r\n$5\r\nLPUSH\r\n" + bulk(opts_.ack_key) + "$8\r\n";
     std::array<char, 2> crlf{};
@@ -421,7 +425,7 @@ public:
     if (result == 0) {
       return 0;
     }
-    bytes = get_u64(payload.data());
+    bytes = get_u64(payload);
     return 1;
   }
 

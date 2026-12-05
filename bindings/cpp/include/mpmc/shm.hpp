@@ -48,6 +48,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -211,7 +212,7 @@ inline auto copy_name(std::string_view name, char *out,
     }
   }
   std::memcpy(out, name.data(), name.size());
-  out[name.size()] = '\0';
+  *std::next(out, static_cast<std::ptrdiff_t>(name.size())) = '\0';
   return true;
 }
 
@@ -264,7 +265,7 @@ public:
   [[nodiscard]] auto empty() const noexcept -> bool { return raw_.len == 0; }
 
   auto operator[](std::uint64_t index) const noexcept -> const std::uint8_t & {
-    return raw_.data[index];
+    return *std::next(raw_.data, static_cast<std::ptrdiff_t>(index));
   }
 
   [[nodiscard]] auto begin() const noexcept -> const std::uint8_t * {
@@ -272,7 +273,9 @@ public:
   }
 
   [[nodiscard]] auto end() const noexcept -> const std::uint8_t * {
-    return raw_.data == nullptr ? nullptr : raw_.data + raw_.len;
+    return raw_.data == nullptr
+               ? nullptr
+               : std::next(raw_.data, static_cast<std::ptrdiff_t>(raw_.len));
   }
 
   /*

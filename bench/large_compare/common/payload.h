@@ -14,6 +14,7 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace large_compare {
 
@@ -49,13 +50,14 @@ inline auto record_value(const record_position &position) -> record_fields {
 }
 
 inline auto fill_payload(std::uint16_t kind, const payload_position &position,
-                         std::uint8_t *data, std::uint64_t len) -> bool {
+                         std::span<std::uint8_t> data) -> bool {
+  const std::uint64_t len = data.size();
   if (kind == kKindArray) {
     if (len % sizeof(std::uint64_t) != 0) {
       return false;
     }
     for (std::uint64_t i = 0; i < len; i += sizeof(std::uint64_t)) {
-      put_u64(data + i,
+      put_u64(data.subspan(i),
               array_value(position.stream_id,
                           (position.offset + i) / sizeof(std::uint64_t)));
     }
@@ -68,10 +70,10 @@ inline auto fill_payload(std::uint16_t kind, const payload_position &position,
     for (std::uint64_t i = 0; i < len; i += sizeof(record_fields)) {
       const record_fields fields = record_value(
           {position.stream_id, (position.offset + i) / sizeof(record_fields)});
-      put_u64(data + i + offsetof(record_fields, key), fields.key);
-      put_u64(data + i + offsetof(record_fields, value), fields.value);
-      put_u64(data + i + offsetof(record_fields, tag), fields.tag);
-      put_u64(data + i + offsetof(record_fields, check), fields.check);
+      put_u64(data.subspan(i + offsetof(record_fields, key)), fields.key);
+      put_u64(data.subspan(i + offsetof(record_fields, value)), fields.value);
+      put_u64(data.subspan(i + offsetof(record_fields, tag)), fields.tag);
+      put_u64(data.subspan(i + offsetof(record_fields, check)), fields.check);
     }
     return true;
   }
@@ -83,7 +85,8 @@ inline auto fill_payload(std::uint16_t kind, const payload_position &position,
 }
 
 inline auto check_payload(std::uint16_t kind, const payload_position &position,
-                          const std::uint8_t *data, std::uint64_t len) -> bool {
+                          std::span<const std::uint8_t> data) -> bool {
+  const std::uint64_t len = data.size();
   if (kind == kKindArray) {
     if (len % sizeof(std::uint64_t) != 0) {
       return false;
@@ -94,19 +97,19 @@ inline auto check_payload(std::uint16_t kind, const payload_position &position,
     for (; offset + sizeof(record_fields) <= len;
          offset += sizeof(record_fields)) {
       const std::uint64_t index = base + offset / sizeof(std::uint64_t);
-      diff |=
-          get_u64(data + offset) ^ (position.stream_id ^ (index * kValuePrime));
-      diff |= get_u64(data + offset + sizeof(std::uint64_t)) ^
+      diff |= get_u64(data.subspan(offset)) ^
+              (position.stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data.subspan(offset + sizeof(std::uint64_t))) ^
               (position.stream_id ^ ((index + 1) * kValuePrime));
-      diff |= get_u64(data + offset + 2 * sizeof(std::uint64_t)) ^
+      diff |= get_u64(data.subspan(offset + 2 * sizeof(std::uint64_t))) ^
               (position.stream_id ^ ((index + 2) * kValuePrime));
-      diff |= get_u64(data + offset + 3 * sizeof(std::uint64_t)) ^
+      diff |= get_u64(data.subspan(offset + 3 * sizeof(std::uint64_t))) ^
               (position.stream_id ^ ((index + 3) * kValuePrime));
     }
     for (; offset < len; offset += sizeof(std::uint64_t)) {
       const std::uint64_t index = base + offset / sizeof(std::uint64_t);
-      diff |=
-          get_u64(data + offset) ^ (position.stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data.subspan(offset)) ^
+              (position.stream_id ^ (index * kValuePrime));
     }
     return diff == 0;
   }
@@ -117,10 +120,14 @@ inline auto check_payload(std::uint16_t kind, const payload_position &position,
     for (std::uint64_t i = 0; i < len; i += sizeof(record_fields)) {
       const record_fields fields = record_value(
           {position.stream_id, (position.offset + i) / sizeof(record_fields)});
-      if (get_u64(data + i + offsetof(record_fields, key)) != fields.key ||
-          get_u64(data + i + offsetof(record_fields, value)) != fields.value ||
-          get_u64(data + i + offsetof(record_fields, tag)) != fields.tag ||
-          get_u64(data + i + offsetof(record_fields, check)) != fields.check) {
+      if (get_u64(data.subspan(i + offsetof(record_fields, key))) !=
+              fields.key ||
+          get_u64(data.subspan(i + offsetof(record_fields, value))) !=
+              fields.value ||
+          get_u64(data.subspan(i + offsetof(record_fields, tag))) !=
+              fields.tag ||
+          get_u64(data.subspan(i + offsetof(record_fields, check))) !=
+              fields.check) {
         return false;
       }
     }
@@ -138,31 +145,30 @@ inline auto check_payload(std::uint16_t kind, const payload_position &position,
  * result, so the compiler cannot delete the touch loop. This is the
  * Transport-track read path; it is not a cryptographic checksum.
  */
-inline auto touch_payload(const std::uint8_t *data,
-                          std::uint64_t len) -> std::uint64_t {
+inline auto touch_payload(std::span<const std::uint8_t> data) -> std::uint64_t {
   std::uint64_t sink = 0;
   std::uint64_t index = 0;
-  for (; index + sizeof(std::uint64_t) <= len; index += sizeof(std::uint64_t)) {
-    sink ^= get_u64(data + index);
+  for (; index + sizeof(std::uint64_t) <= data.size();
+       index += sizeof(std::uint64_t)) {
+    sink ^= get_u64(data.subspan(index));
   }
-  for (; index < len; ++index) {
+  for (; index < data.size(); ++index) {
     sink ^= static_cast<std::uint64_t>(data[index])
             << ((index % sizeof(std::uint64_t)) * CHAR_BIT);
   }
   return sink;
 }
 
-inline auto hash_byte(std::uint64_t hash, const std::uint8_t *data,
-                      std::uint64_t len) -> std::uint64_t {
-  for (std::uint64_t i = 0; i < len; ++i) {
-    hash = (hash ^ data[i]) * kHashPrime;
+inline auto hash_byte(std::uint64_t hash,
+                      std::span<const std::uint8_t> data) -> std::uint64_t {
+  for (const std::uint8_t byte : data) {
+    hash = (hash ^ byte) * kHashPrime;
   }
   return hash;
 }
 
-inline auto hash_whole(const std::uint8_t *data,
-                       std::uint64_t len) -> std::uint64_t {
-  return hash_update(kHashOffset, data, len);
+inline auto hash_whole(std::span<const std::uint8_t> data) -> std::uint64_t {
+  return hash_update(kHashOffset, data);
 }
 
 } // namespace large_compare

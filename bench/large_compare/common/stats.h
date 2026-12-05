@@ -18,6 +18,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <sys/resource.h>
@@ -337,7 +338,7 @@ inline auto gib_per_second(std::uint64_t bytes,
 
 inline auto parse_u64_arg(const char *text, bool &succeeded) -> std::uint64_t {
   succeeded = false;
-  if (text == nullptr || text[0] == '\0') {
+  if (text == nullptr || *text == '\0') {
     return 0;
   }
   char *end = nullptr;
@@ -358,28 +359,33 @@ inline auto parse_u64_arg(const char *text, bool &succeeded) -> std::uint64_t {
 inline auto parse_stream_id_arg(const char *text,
                                 bool &succeeded) -> std::uint64_t {
   succeeded = false;
-  if (text == nullptr || text[0] == '\0') {
+  if (text == nullptr || *text == '\0') {
     return 0;
   }
-  const char *cursor = text;
+  const std::string_view digits(text);
+  std::size_t position = 0;
   bool hexadecimal = false;
-  if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+  if (digits.size() >= 2 && digits[0] == '0' &&
+      (digits[1] == 'x' || digits[1] == 'X')) {
     hexadecimal = true;
-    cursor += 2;
+    position = 2;
   }
-  if (*cursor == '\0') {
+  if (position == digits.size()) {
     return 0;
   }
   const std::uint64_t base = hexadecimal ? kHexBase : kDecimalBase;
   std::uint64_t value = 0;
-  for (; *cursor != '\0'; ++cursor) {
+  for (; position < digits.size(); ++position) {
+    const char digit_character = digits[position];
     unsigned digit = 0;
-    if (*cursor >= '0' && *cursor <= '9') {
-      digit = static_cast<unsigned>(*cursor - '0');
-    } else if (hexadecimal && *cursor >= 'a' && *cursor <= 'f') {
-      digit = static_cast<unsigned>(*cursor - 'a') + kDecimalBase;
-    } else if (hexadecimal && *cursor >= 'A' && *cursor <= 'F') {
-      digit = static_cast<unsigned>(*cursor - 'A') + kDecimalBase;
+    if (digit_character >= '0' && digit_character <= '9') {
+      digit = static_cast<unsigned>(digit_character - '0');
+    } else if (hexadecimal && digit_character >= 'a' &&
+               digit_character <= 'f') {
+      digit = static_cast<unsigned>(digit_character - 'a') + kDecimalBase;
+    } else if (hexadecimal && digit_character >= 'A' &&
+               digit_character <= 'F') {
+      digit = static_cast<unsigned>(digit_character - 'A') + kDecimalBase;
     } else {
       return 0;
     }
@@ -397,7 +403,7 @@ inline auto parse_stream_id_arg(const char *text,
 
 inline auto parse_size_arg(const char *text, bool &succeeded) -> std::uint64_t {
   succeeded = false;
-  if (text == nullptr || text[0] < '0' || text[0] > '9') {
+  if (text == nullptr || *text < '0' || *text > '9') {
     return 0;
   }
   char *end = nullptr;
@@ -406,25 +412,31 @@ inline auto parse_size_arg(const char *text, bool &succeeded) -> std::uint64_t {
   if (errno != 0 || end == text || value == 0) {
     return 0;
   }
+  const std::string_view suffix(end);
+  std::size_t position = 0;
   std::uint64_t multiplier = 1;
-  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' || *end == 'g' ||
-      *end == 'G') {
-    if (*end == 'g' || *end == 'G') {
+  if (position < suffix.size() &&
+      (suffix[position] == 'k' || suffix[position] == 'K' ||
+       suffix[position] == 'm' || suffix[position] == 'M' ||
+       suffix[position] == 'g' || suffix[position] == 'G')) {
+    if (suffix[position] == 'g' || suffix[position] == 'G') {
       multiplier = UINT64_C(1) << kGibShift;
-    } else if (*end == 'm' || *end == 'M') {
+    } else if (suffix[position] == 'm' || suffix[position] == 'M') {
       multiplier = UINT64_C(1) << kMibShift;
     } else {
       multiplier = UINT64_C(1) << kKibShift;
     }
-    ++end;
+    ++position;
   }
-  if (*end == 'i' || *end == 'I') {
-    ++end;
+  if (position < suffix.size() &&
+      (suffix[position] == 'i' || suffix[position] == 'I')) {
+    ++position;
   }
-  if (*end == 'b' || *end == 'B') {
-    ++end;
+  if (position < suffix.size() &&
+      (suffix[position] == 'b' || suffix[position] == 'B')) {
+    ++position;
   }
-  if (*end != '\0' || value > UINT64_MAX / multiplier) {
+  if (position != suffix.size() || value > UINT64_MAX / multiplier) {
     return 0;
   }
   succeeded = true;

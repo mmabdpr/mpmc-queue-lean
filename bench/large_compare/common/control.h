@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <iterator>
 #include <ctime>
 #include <string>
 #include <sys/mman.h>
@@ -283,10 +284,14 @@ public:
   }
 
   auto word(std::size_t index) -> std::uint64_t * {
-    return base_ == nullptr ? nullptr : base_ + index;
+    return base_ == nullptr
+               ? nullptr
+               : std::next(base_, static_cast<std::ptrdiff_t>(index));
   }
   [[nodiscard]] auto word(std::size_t index) const -> const std::uint64_t * {
-    return base_ == nullptr ? nullptr : base_ + index;
+    return base_ == nullptr
+               ? nullptr
+               : std::next(base_, static_cast<std::ptrdiff_t>(index));
   }
 
   [[nodiscard]] auto load(std::size_t index,
@@ -311,11 +316,11 @@ public:
     return word(kCtlFixedWords + control_bitmap_words(chunk_count_));
   }
   auto published_slot(std::uint64_t index) -> std::uint64_t * {
-    return published() + (index % window_);
+    return std::next(published(), static_cast<std::ptrdiff_t>(index % window_));
   }
   [[nodiscard]] auto
   published_slot(std::uint64_t index) const -> const std::uint64_t * {
-    return published() + (index % window_);
+    return std::next(published(), static_cast<std::ptrdiff_t>(index % window_));
   }
 
   void mark_endpoint_ready(bool producer) {
@@ -443,14 +448,18 @@ public:
     std::uint64_t *bits = bitmap();
     const std::uint64_t word_index = index / 64;
     const std::uint64_t mask = UINT64_C(1) << (index % 64);
-    __atomic_fetch_or(bits + word_index, mask, __ATOMIC_RELAXED);
+    __atomic_fetch_or(std::next(bits, static_cast<std::ptrdiff_t>(word_index)),
+                      mask, __ATOMIC_RELAXED);
   }
 
   [[nodiscard]] auto test_bit(std::uint64_t index) const -> bool {
     const std::uint64_t *bits = bitmap();
     const std::uint64_t word_index = index / 64;
     const std::uint64_t mask = UINT64_C(1) << (index % 64);
-    return (control_load(bits + word_index, __ATOMIC_RELAXED) & mask) != 0;
+    return (control_load(
+                std::next(bits, static_cast<std::ptrdiff_t>(word_index)),
+                __ATOMIC_RELAXED) &
+            mask) != 0;
   }
 
 private:

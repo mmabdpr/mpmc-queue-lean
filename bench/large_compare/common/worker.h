@@ -19,6 +19,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <span>
 #include <string>
 
 namespace large_compare {
@@ -118,15 +119,16 @@ struct producer_fill_context {
   }
 
   void operator()(std::uint8_t *destination, std::uint64_t length) {
+    const std::span<std::uint8_t> bytes(destination,
+                                        static_cast<std::size_t>(length));
     if (config->prezero && config->adapter == "mpmc") {
-      std::memset(destination, 0, static_cast<std::size_t>(length));
+      std::memset(bytes.data(), 0, bytes.size());
     }
     const std::uint64_t fill_started = now_ns();
-    ok = fill_payload(geo->kind, {stream_id, header->offset}, destination,
-                      length);
+    ok = fill_payload(geo->kind, {stream_id, header->offset}, bytes);
     const std::uint64_t fill_done = now_ns();
     if (config->track == "object") {
-      hash = hash_update(hash, destination, length);
+      hash = hash_update(hash, bytes);
       header->checksum = hash;
     }
     const std::uint64_t hash_done = now_ns();
@@ -417,7 +419,8 @@ inline auto validate_chunk(consumer_state &state, const chunk_view &view,
     *state.error = "short framed chunk";
     return false;
   }
-  if (!decode_header(view.data, header) ||
+  const std::span<const std::uint8_t> bytes(view.data, view.size);
+  if (!decode_header(bytes, header) ||
       view.size != kHeaderBytes + header.payload_bytes ||
       !validate_header(header, *state.geo, state.stream_id) ||
       header.chunk_index != received) {
@@ -440,10 +443,12 @@ struct payload_measurement {
 inline auto measure_payload(consumer_state &state, const chunk_view &view,
                             const frame_header &header) -> payload_measurement {
   payload_measurement measurement;
+  const std::span<const std::uint8_t> bytes(view.data, view.size);
+  const std::span<const std::uint8_t> payload =
+      bytes.subspan(kHeaderBytes, header.payload_bytes);
   if (state.config->track == "object") {
     const std::uint64_t hash_started = now_ns();
-    state.hash =
-        hash_update(state.hash, view.data + kHeaderBytes, header.payload_bytes);
+    state.hash = hash_update(state.hash, payload);
     measurement.hash_elapsed = now_ns() - hash_started;
     if (state.hash != header.checksum) {
       *state.error = "cumulative checksum mismatch";
@@ -451,14 +456,13 @@ inline auto measure_payload(consumer_state &state, const chunk_view &view,
       return measurement;
     }
     const std::uint64_t check_started = now_ns();
-    measurement.valid =
-        check_payload(state.geo->kind, {state.stream_id, header.offset},
-                      view.data + kHeaderBytes, header.payload_bytes);
+    measurement.valid = check_payload(
+        state.geo->kind, {state.stream_id, header.offset}, payload);
     measurement.payload_check_elapsed = now_ns() - check_started;
     return measurement;
   }
   const std::uint64_t check_started = now_ns();
-  state.touch ^= touch_payload(view.data + kHeaderBytes, header.payload_bytes);
+  state.touch ^= touch_payload(payload);
   measurement.payload_check_elapsed = now_ns() - check_started;
   return measurement;
 }

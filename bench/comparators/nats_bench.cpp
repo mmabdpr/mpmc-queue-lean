@@ -45,7 +45,9 @@
 #include <poll.h>
 // NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL is a POSIX symbol that the include model maps from <signal.h>
 #include <signal.h>
+#include <span>
 #include <string>
+#include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -182,11 +184,11 @@ auto parse_msg_bytes(const char *text, u64 *out) -> bool {
     return false;
   }
   u64 value = 0;
-  for (const char *cursor = text; *cursor != '\0'; ++cursor) {
-    if (*cursor < '0' || *cursor > '9') {
+  for (const char character : std::string_view(text)) {
+    if (character < '0' || character > '9') {
       return false;
     }
-    const auto digit = static_cast<u64>(*cursor - '0');
+    const auto digit = static_cast<u64>(character - '0');
     if (value > (std::numeric_limits<u64>::max() - digit) / kDecimalBase) {
       return false;
     }
@@ -357,7 +359,7 @@ public:
     if (read_line(&line) != io_status::ok) {
       return false;
     }
-    if (line.rfind("INFO ", 0) != 0) {
+    if (!line.starts_with("INFO ")) {
       return false;
     }
     if (info != nullptr) {
@@ -371,10 +373,12 @@ public:
   }
 
   auto send_bytes(const char *data, std::size_t length) const -> bool {
+    const std::span<const char> bytes(data, length);
     std::size_t done = 0;
-    while (done < length) {
+    while (done < bytes.size()) {
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-      const ssize_t written = ::write(fd_, data + done, length - done);
+      const ssize_t written =
+          ::write(fd_, bytes.subspan(done).data(), bytes.size() - done);
       if (written < 0) {
         if (errno == EINTR) {
           continue;
@@ -427,7 +431,10 @@ public:
         }
       }
       start_frame();
-      pending_.append(buffer_.data() + begin_, end_ - begin_);
+      const std::span<const char> buffered(buffer_);
+      const std::span<const char> chunk =
+          buffered.subspan(begin_, end_ - begin_);
+      pending_.append(chunk.data(), chunk.size());
       begin_ = end_;
     }
   }
@@ -463,7 +470,7 @@ public:
       if (status != io_status::ok) {
         return -1;
       }
-      if (line.rfind("MSG ", 0) == 0) {
+      if (line.starts_with("MSG ")) {
         return read_msg_frame(line, out) ? 1 : -1;
       }
       if (line == "PING") {
@@ -472,10 +479,10 @@ public:
         }
         continue;
       }
-      if (line == "PONG" || line == "+OK" || line.rfind("INFO ", 0) == 0) {
+      if (line == "PONG" || line == "+OK" || line.starts_with("INFO ")) {
         continue;
       }
-      if (line.rfind("-ERR", 0) == 0) {
+      if (line.starts_with("-ERR")) {
         (void)std::fprintf(stderr, "nats_bench: server error: %s\n",
                            line.c_str());
         return -1;
@@ -502,11 +509,11 @@ public:
         if (!send("PONG\r\n")) {
           return false;
         }
-      } else if (line.rfind("-ERR", 0) == 0) {
+      } else if (line.starts_with("-ERR")) {
         (void)std::fprintf(stderr, "nats_bench: server error: %s\n",
                            line.c_str());
         return false;
-      } else if (line.rfind("INFO ", 0) != 0) {
+      } else if (!line.starts_with("INFO ")) {
         (void)std::fprintf(stderr, "nats_bench: unexpected protocol line: %s\n",
                            line.c_str());
         return false;
@@ -639,24 +646,27 @@ private:
    * within the frame deadline; it is never retried past it. */
   auto read_exact(void *data, std::size_t length) -> io_status {
     auto *out = static_cast<std::uint8_t *>(data);
+    const std::span<std::uint8_t> destination(out, length);
     std::size_t done = 0;
-    while (done < length && !pending_.empty()) {
-      const std::size_t take = std::min(pending_.size(), length - done);
-      std::memcpy(out + done, pending_.data(), take);
+    while (done < destination.size() && !pending_.empty()) {
+      const std::size_t take =
+          std::min(pending_.size(), destination.size() - done);
+      std::memcpy(destination.subspan(done).data(), pending_.data(), take);
       pending_.erase(0, take);
       done += take;
     }
-    if (done == length) {
+    if (done == destination.size()) {
       return io_status::ok;
     }
     start_frame();
-    while (done < length) {
+    while (done < destination.size()) {
       const io_status status = wait_readable();
       if (status != io_status::ok) {
         return status;
       }
       // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
-      const ssize_t got = ::read(fd_, out + done, length - done);
+      const ssize_t got = ::read(fd_, destination.subspan(done).data(),
+                                 destination.size() - done);
       if (got < 0) {
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
           continue;
@@ -1740,15 +1750,16 @@ auto parse(int argc, char **argv, parse_outputs outputs) -> options {
   options opts;
   *outputs.orchestrator = true;
   *outputs.help = false;
-  for (int i = 1; i < argc; ++i) {
-    std::string argument = argv[i];
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    std::string argument = arguments[i];
     std::string value;
     const std::size_t equals_position = argument.find('=');
     if (equals_position != std::string::npos) {
       value = argument.substr(equals_position + 1);
       argument = argument.substr(0, equals_position);
-    } else if (i + 1 < argc) {
-      value = argv[++i];
+    } else if (i + 1 < arguments.size()) {
+      value = arguments[++i];
     }
     const option_pair option{argument, value};
     if (apply_worker_option(&opts, outputs, option) ||
@@ -1971,8 +1982,9 @@ auto run_orchestrator(const options &input) -> int {
 auto main(int argc, char **argv) -> int try {
   /* Run the frame-parser checks before option parsing so the mode needs no
    * port, no NATS server, and no benchmark arguments. */
-  for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], "--selftest") == 0) {
+  const std::span<char *> arguments(argv, static_cast<std::size_t>(argc));
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    if (std::strcmp(arguments[i], "--selftest") == 0) {
       return run_selftest();
     }
   }

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <span>
 
 namespace large_compare {
 
@@ -70,7 +71,7 @@ __attribute__((always_inline))
 #endif
 inline void
 document_fill(std::uint64_t stream_id, std::uint64_t record_index,
-              std::uint8_t *out) {
+              std::span<std::uint8_t> out) {
   const std::uint64_t string_len = 32 + record_index % 193;
   const std::uint64_t map_count = 8 + record_index % 25;
   const std::uint64_t tree_nodes = UINT64_C(8) << (record_index % 3);
@@ -78,36 +79,44 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
 
   /* Zero only the unused tails. Every other byte is written by a field below,
    * so a full-record memset would write the whole record twice. */
-  std::memset(out + kDocumentStringOffset + string_len, 0,
+  std::memset(out.subspan(kDocumentStringOffset + string_len).data(), 0,
               kDocumentStringBytes - string_len);
-  std::memset(out + kDocumentMapOffset + map_count * kDocumentMapEntryBytes, 0,
-              (kDocumentTreeOffset - kDocumentMapOffset) -
-                  map_count * kDocumentMapEntryBytes);
-  std::memset(out + kDocumentTreeOffset + tree_nodes * kDocumentTreeEntryBytes,
-              0,
-              (kDocumentGraphOffset - kDocumentTreeOffset) -
-                  tree_nodes * kDocumentTreeEntryBytes);
   std::memset(
-      out + kDocumentGraphOffset + graph_edges * kDocumentGraphEntryBytes, 0,
+      out.subspan(kDocumentMapOffset + map_count * kDocumentMapEntryBytes)
+          .data(),
+      0,
+      (kDocumentTreeOffset - kDocumentMapOffset) -
+          map_count * kDocumentMapEntryBytes);
+  std::memset(
+      out.subspan(kDocumentTreeOffset + tree_nodes * kDocumentTreeEntryBytes)
+          .data(),
+      0,
+      (kDocumentGraphOffset - kDocumentTreeOffset) -
+          tree_nodes * kDocumentTreeEntryBytes);
+  std::memset(
+      out.subspan(kDocumentGraphOffset + graph_edges * kDocumentGraphEntryBytes)
+          .data(),
+      0,
       (kDocumentBlobOffset - kDocumentGraphOffset) -
           graph_edges * kDocumentGraphEntryBytes);
 
-  put_u64(out + 0, kDocumentMagic);
-  put_u64(out + kDocumentRecordIndexOffset, record_index);
-  put_u64(out + kDocumentStreamIdOffset, stream_id);
-  put_u32(out + kDocumentTotalBytesOffset,
+  put_u64(out, kDocumentMagic);
+  put_u64(out.subspan(kDocumentRecordIndexOffset), record_index);
+  put_u64(out.subspan(kDocumentStreamIdOffset), stream_id);
+  put_u32(out.subspan(kDocumentTotalBytesOffset),
           static_cast<std::uint32_t>(kDocumentBytes));
-  put_u32(out + kDocumentFieldMaskOffset, kDocumentFieldMask);
-  put_u32(out + kDocumentStringLengthOffset,
+  put_u32(out.subspan(kDocumentFieldMaskOffset), kDocumentFieldMask);
+  put_u32(out.subspan(kDocumentStringLengthOffset),
           static_cast<std::uint32_t>(string_len));
-  put_u32(out + kDocumentMapCountOffset, static_cast<std::uint32_t>(map_count));
-  put_u32(out + kDocumentTreeCountOffset,
+  put_u32(out.subspan(kDocumentMapCountOffset),
+          static_cast<std::uint32_t>(map_count));
+  put_u32(out.subspan(kDocumentTreeCountOffset),
           static_cast<std::uint32_t>(tree_nodes));
-  put_u32(out + kDocumentGraphCountOffset,
+  put_u32(out.subspan(kDocumentGraphCountOffset),
           static_cast<std::uint32_t>(graph_edges));
-  put_u32(out + kDocumentFormatVersionOffset, 1);
-  put_u32(out + kDocumentReservedOffset, 0);
-  put_u64(out + kDocumentReserved64Offset, 0);
+  put_u32(out.subspan(kDocumentFormatVersionOffset), 1);
+  put_u32(out.subspan(kDocumentReservedOffset), 0);
+  put_u64(out.subspan(kDocumentReserved64Offset), 0);
 
   for (std::uint64_t j = 0; j < string_len; ++j) {
     const std::uint64_t byte =
@@ -121,10 +130,9 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
   for (std::uint64_t k = 0; k < map_count; ++k) {
     const std::uint64_t key = (record_index * kValuePrime) ^ (k * kHashPrime);
     const std::uint64_t value = key ^ (stream_id + k);
-    put_u64(out + kDocumentMapOffset + k * kDocumentMapEntryBytes, key);
-    put_u64(out + kDocumentMapOffset + k * kDocumentMapEntryBytes +
-                sizeof(std::uint64_t),
-            value);
+    const std::uint64_t entry = kDocumentMapOffset + k * kDocumentMapEntryBytes;
+    put_u64(out.subspan(entry), key);
+    put_u64(out.subspan(entry + sizeof(std::uint64_t)), value);
   }
 
   for (std::uint64_t node_index = 0; node_index < tree_nodes; ++node_index) {
@@ -138,14 +146,11 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
     if (2 * node_index + 2 < tree_nodes) {
       child_mask |= 2U;
     }
-    put_u64(out + kDocumentTreeOffset + node_index * kDocumentTreeEntryBytes,
-            parent);
-    put_u64(out + kDocumentTreeOffset + node_index * kDocumentTreeEntryBytes +
-                sizeof(std::uint64_t),
-            value);
-    put_u64(out + kDocumentTreeOffset + node_index * kDocumentTreeEntryBytes +
-                2 * sizeof(std::uint64_t),
-            child_mask);
+    const std::uint64_t entry =
+        kDocumentTreeOffset + node_index * kDocumentTreeEntryBytes;
+    put_u64(out.subspan(entry), parent);
+    put_u64(out.subspan(entry + sizeof(std::uint64_t)), value);
+    put_u64(out.subspan(entry + 2 * sizeof(std::uint64_t)), child_mask);
   }
 
   const std::uint64_t mask = tree_nodes - 1;
@@ -154,14 +159,11 @@ document_fill(std::uint64_t stream_id, std::uint64_t record_index,
     const std::uint64_t target = (record_index + edge_index * 13 + 1) & mask;
     const std::uint64_t weight =
         stream_id ^ (record_index * kValuePrime) ^ edge_index;
-    put_u64(out + kDocumentGraphOffset + edge_index * kDocumentGraphEntryBytes,
-            source);
-    put_u64(out + kDocumentGraphOffset + edge_index * kDocumentGraphEntryBytes +
-                sizeof(std::uint64_t),
-            target);
-    put_u64(out + kDocumentGraphOffset + edge_index * kDocumentGraphEntryBytes +
-                2 * sizeof(std::uint64_t),
-            weight);
+    const std::uint64_t entry =
+        kDocumentGraphOffset + edge_index * kDocumentGraphEntryBytes;
+    put_u64(out.subspan(entry), source);
+    put_u64(out.subspan(entry + sizeof(std::uint64_t)), target);
+    put_u64(out.subspan(entry + 2 * sizeof(std::uint64_t)), weight);
   }
 
   for (std::uint64_t i = 0; i < kDocumentBlobBytes; ++i) {
@@ -182,7 +184,7 @@ struct document_range {
  * the middle of a document; one document of scratch covers the boundary.
  */
 inline void document_fill_range(const document_range &range,
-                                std::uint8_t *out) {
+                                std::span<std::uint8_t> out) {
   std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::uint64_t done = 0;
   while (done < range.length) {
@@ -192,10 +194,11 @@ inline void document_fill_range(const document_range &range,
     const std::uint64_t take =
         std::min(range.length - done, kDocumentBytes - within);
     if (within == 0 && take == kDocumentBytes) {
-      document_fill(range.stream_id, record_index, out + done);
+      document_fill(range.stream_id, record_index, out.subspan(done));
     } else {
-      document_fill(range.stream_id, record_index, scratch.data());
-      std::memcpy(out + done, scratch.data() + within,
+      document_fill(range.stream_id, record_index, scratch);
+      std::memcpy(out.subspan(done).data(),
+                  std::span<const std::uint8_t>(scratch).subspan(within).data(),
                   static_cast<std::size_t>(take));
     }
     done += take;
@@ -203,7 +206,7 @@ inline void document_fill_range(const document_range &range,
 }
 
 inline auto document_check_range(const document_range &range,
-                                 const std::uint8_t *data) -> bool {
+                                 std::span<const std::uint8_t> data) -> bool {
   std::array<std::uint8_t, kDocumentBytes> scratch{};
   std::uint64_t done = 0;
   while (done < range.length) {
@@ -212,12 +215,16 @@ inline auto document_check_range(const document_range &range,
     const std::uint64_t within = global % kDocumentBytes;
     const std::uint64_t take =
         std::min(range.length - done, kDocumentBytes - within);
-    document_fill(range.stream_id, record_index, scratch.data());
+    document_fill(range.stream_id, record_index, scratch);
     if (within == 0 && take == kDocumentBytes) {
-      if (std::memcmp(scratch.data(), data + done, kDocumentBytes) != 0) {
+      if (std::memcmp(scratch.data(), data.subspan(done).data(),
+                      kDocumentBytes) != 0) {
         return false;
       }
-    } else if (std::memcmp(scratch.data() + within, data + done,
+    } else if (std::memcmp(std::span<const std::uint8_t>(scratch)
+                               .subspan(within)
+                               .data(),
+                           data.subspan(done).data(),
                            static_cast<std::size_t>(take)) != 0) {
       return false;
     }

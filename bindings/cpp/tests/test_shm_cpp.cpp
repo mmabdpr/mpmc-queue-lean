@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -279,7 +280,7 @@ void check_received_first(mpmc::shm::channel &channel) {
   check_first_content(first);
   CHECK(first[0] == 'h');
   CHECK(first[4] == 'o');
-  CHECK(first.begin() + 5 == first.end());
+  CHECK(std::next(first.begin(), 5) == first.end());
   CHECK(!first.empty());
 }
 

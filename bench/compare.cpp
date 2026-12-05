@@ -53,8 +53,10 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -94,11 +96,11 @@ auto parse_u64(const char *text, u64 *out) -> bool {
     return false;
   }
   u64 value = 0;
-  for (const char *cursor = text; *cursor != '\0'; ++cursor) {
-    if (*cursor < '0' || *cursor > '9') {
+  for (const char character : std::string_view(text)) {
+    if (character < '0' || character > '9') {
       return false;
     }
-    const u64 digit = static_cast<u64>(*cursor - '0');
+    const u64 digit = static_cast<u64>(character - '0');
     if (value > (std::numeric_limits<u64>::max() - digit) / kDecimalBase) {
       return false;
     }
@@ -261,16 +263,16 @@ void compare_pair(const comparison_setup &setup, comparison_rates &rates) {
 } // namespace
 
 auto main(int argc, char **argv) -> int try {
-  const int rounds = argc > 1 ? parse_int(argv[1]) : 5;
+  const int rounds = argc > 1 ? parse_int(*std::next(argv, 1)) : 5;
   u64 per = kDefaultPerProducer;
-  if (argc > 2 && !parse_u64(argv[2], &per)) {
+  if (argc > 2 && !parse_u64(*std::next(argv, 2), &per)) {
     (void)std::fprintf(stderr, "invalid per-producer work value: %s\n",
-                       argv[2]);
+                       *std::next(argv, 2));
     return 1;
   }
-  const int only_p = argc > 3 ? parse_int(argv[3]) : 0;
-  const int only_c = argc > 4 ? parse_int(argv[4]) : 0;
-  const bool print_rounds = argc > 5 && parse_int(argv[5]) != 0;
+  const int only_p = argc > 3 ? parse_int(*std::next(argv, 3)) : 0;
+  const int only_c = argc > 4 ? parse_int(*std::next(argv, 4)) : 0;
+  const bool print_rounds = argc > 5 && parse_int(*std::next(argv, 5)) != 0;
   if (rounds <= 0 || per == 0) {
     (void)std::fprintf(stderr, "rounds and work must be positive\n");
     return 1;
