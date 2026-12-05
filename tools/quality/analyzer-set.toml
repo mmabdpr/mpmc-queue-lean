@@ -44,6 +44,7 @@ tools = [
   "clippy",
   "rustdoc",
   "cargo-audit",
+  "codeql-rust",
   "taplo",
   "typos",
   "editorconfig-checker",
@@ -126,7 +127,13 @@ name = "yaml"
 kind = "config"
 extensions = [".yml", ".yaml"]
 names = [".yamllint", ".clang-format", ".clang-tidy", ".gersemirc"]
-tools = ["yamllint", "typos", "editorconfig-checker", "reuse"]
+tools = [
+  "yamllint",
+  "check-embedded-python",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
 
 [[language]]
 name = "workflows"
@@ -249,7 +256,3 @@ reason = "Separate benchmark gate, not per-change lint."
 [[exclusion]]
 name = "compiler-warning-expansion"
 reason = "The named strict warning set is the policy; expanding Clang -Wconversion/-Wsign-conversion or any GCC -W flag is a policy revision."
-
-[[exclusion]]
-name = "codeql-rust"
-reason = "CodeQL has no Rust analyzer; tool limitation, not a waiver for any other Rust gate."

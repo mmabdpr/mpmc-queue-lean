@@ -16,15 +16,24 @@ by a suffix.  The precedence lets a shared name such as ``Cargo.toml`` or
 ``.toml`` or ``.txt`` file.  Duplicate class names and duplicate selectors are
 rejected, so a file can never match two classes at the same precedence level.
 
+The configured gates are part of the contract.  The CodeQL language matrix in
+``.github/workflows/codeql.yml`` and the tool lanes required by
+``tools/quality.sh`` are read from their real sources, and every configured
+lane must have a matching blocking tool in the manifest.  Adding a lane without
+adding its manifest binding therefore fails this check instead of silently
+leaving the new gate outside the closed set.
+
 ``--selftest`` exercises the validator with in-memory fixtures for unmapped
-files, duplicate languages, empty tool lists, unknown tools, and unreasoned
-exclusions.  It does not read the real manifest or the working tree.
+files, duplicate languages, empty tool lists, unknown tools, unreasoned
+exclusions, and omitted gate bindings.  It does not read the real manifest or
+the working tree.
 """
 
 from __future__ import annotations
 
 import argparse
 import copy
+import re
 import subprocess
 import sys
 import tomllib
@@ -34,6 +43,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = ROOT / "tools/quality/analyzer-set.toml"
+CODEQL_WORKFLOW = ROOT / ".github/workflows/codeql.yml"
+QUALITY_SCRIPT = ROOT / "tools/quality.sh"
 SCHEMA_VERSION = 1
 TOP_LEVEL_KEYS = frozenset({"schema_version", "language", "exclusion"})
 LANGUAGE_KEYS = frozenset({"name", "kind", "extensions", "names", "paths", "tools"})
@@ -61,6 +72,7 @@ KNOWN_TOOLS = frozenset(
         "codeql-c-cpp",
         "codeql-csharp",
         "codeql-python",
+        "codeql-rust",
         "dotnet-analyzers",
         "dotnet-format",
         "editorconfig-checker",
@@ -101,6 +113,34 @@ class Language:
     extensions: tuple[str, ...]
     names: tuple[str, ...]
     paths: tuple[str, ...]
+    tools: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ConfiguredGates:
+    """The analyzer lanes declared by the executable CI configuration."""
+
+    codeql_languages: tuple[str, ...]
+    quality_tools: tuple[str, ...]
+
+
+# A CodeQL matrix language is bound to the manifest class that owns its source
+# tree.  The matrix entry must also name the matching ``codeql-*`` tool.
+CODEQL_LANGUAGE_CLASSES = {
+    "actions": "workflows",
+    "c-cpp": "c-cpp",
+    "csharp": "csharp",
+    "python": "python",
+    "rust": "rust",
+}
+# ``tools/quality.sh`` requires these command names; a manifest tool name can
+# differ from the executable, but only through this explicit alias table.
+QUALITY_TOOL_ALIASES = {"npm": "npm-audit"}
+CODEQL_LANGUAGE = re.compile(r"^[ \t]*-[ \t]+language:[ \t]*(\S+)[ \t]*$")
+QUALITY_REQUIRED_BLOCK = re.compile(
+    r"^required=\(\n(?P<body>.*?)^\)[ \t]*$",
+    re.MULTILINE | re.DOTALL,
+)
 
 
 class ManifestError(ValueError):
@@ -231,7 +271,7 @@ def _parse_language(
     paths = _optional_list(entry.get("paths"), f"{label} paths", errors)
     selectors = (extensions, names, paths)
     _validate_selectors(name, selectors, seen_selectors, errors)
-    return Language(name, kind, extensions, names, paths)
+    return Language(name, kind, extensions, names, paths, tools)
 
 
 def _parse_languages(raw: object, errors: list[str]) -> list[Language]:
@@ -251,14 +291,14 @@ def _parse_languages(raw: object, errors: list[str]) -> list[Language]:
     return languages
 
 
-def _parse_exclusions(raw: object, errors: list[str]) -> None:
-    """Validate exclusion entries and their reasons."""
+def _parse_exclusions(raw: object, errors: list[str]) -> set[str]:
+    """Validate exclusion entries and their reasons, returning their names."""
+    names: set[str] = set()
     if raw is None:
-        return
+        return names
     if not isinstance(raw, list):
         errors.append("exclusion must be an array of tables")
-        return
-    seen: set[str] = set()
+        return names
     for index, entry in enumerate(raw):
         label = f"exclusion[{index}]"
         if not isinstance(entry, dict):
@@ -271,12 +311,101 @@ def _parse_exclusions(raw: object, errors: list[str]) -> None:
         if not isinstance(name, str) or not name:
             errors.append(f"{label} has no name")
             continue
-        if name in seen:
+        if name in names:
             errors.append(f"duplicate exclusion name '{name}'")
-        seen.add(name)
+        names.add(name)
         reason = entry.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             errors.append(f"exclusion '{name}' has no reason")
+    return names
+
+
+def _read_gate_text(path: Path, label: str) -> str:
+    """Read one configured gate source, failing closed when it is unavailable."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        msg = f"cannot read {label}: {error}"
+        raise ManifestError(msg) from error
+
+
+def configured_gates(
+    codeql_workflow: Path = CODEQL_WORKFLOW,
+    quality_script: Path = QUALITY_SCRIPT,
+) -> ConfiguredGates:
+    """Return the CodeQL languages and quality lanes from their real sources."""
+    codeql_text = _read_gate_text(codeql_workflow, "the CodeQL workflow")
+    languages = tuple(
+        match.group(1)
+        for line in codeql_text.splitlines()
+        if (match := CODEQL_LANGUAGE.match(line)) is not None
+    )
+    if not languages:
+        msg = "the CodeQL workflow declares no matrix languages"
+        raise ManifestError(msg)
+    quality_text = _read_gate_text(quality_script, "the quality lanes")
+    block = QUALITY_REQUIRED_BLOCK.search(quality_text)
+    if block is None:
+        msg = "tools/quality.sh has no required-tool block"
+        raise ManifestError(msg)
+    tools: list[str] = []
+    for line in block.group("body").splitlines():
+        content = line.split("#", 1)[0].strip()
+        if content:
+            tools.extend(content.split())
+    if not tools:
+        msg = "tools/quality.sh requires no tools"
+        raise ManifestError(msg)
+    return ConfiguredGates(languages, tuple(tools))
+
+
+def _binding_errors(
+    languages: list[Language],
+    exclusions: set[str],
+    gates: ConfiguredGates,
+) -> list[str]:
+    """Require every configured gate lane to name a manifest tool."""
+    errors: list[str] = []
+    by_name = {language.name: language for language in languages}
+    for language in gates.codeql_languages:
+        class_name = CODEQL_LANGUAGE_CLASSES.get(language)
+        if class_name is None:
+            errors.append(
+                f"configured CodeQL language '{language}' has no manifest class binding"
+            )
+            continue
+        owner = by_name.get(class_name)
+        if owner is None:
+            errors.append(
+                f"configured CodeQL language '{language}' requires missing "
+                f"language class '{class_name}'"
+            )
+            continue
+        tool = f"codeql-{language}"
+        if tool not in owner.tools:
+            errors.append(
+                f"configured CodeQL language '{language}' requires tool '{tool}' "
+                f"in language '{class_name}'"
+            )
+    for required in gates.quality_tools:
+        tool = QUALITY_TOOL_ALIASES.get(required, required)
+        if tool not in KNOWN_TOOLS:
+            errors.append(
+                f"quality lane '{required}' maps to unknown analyzer tool '{tool}'"
+            )
+            continue
+        if tool in exclusions:
+            errors.append(
+                f"configured quality lane '{required}' is excluded as '{tool}'; "
+                "a blocking lane must be bound to a manifest language class"
+            )
+            continue
+        if not any(tool in language.tools for language in languages):
+            errors.append(
+                f"configured quality lane '{required}' is not bound to a "
+                f"manifest language class (tool '{tool}')"
+            )
+    return errors
 
 
 def _selected_language(path: str, languages: list[Language]) -> str | None:
@@ -304,8 +433,12 @@ def _coverage_errors(languages: list[Language], tracked: list[str]) -> list[str]
     return errors
 
 
-def validate(manifest: object, tracked: list[str]) -> list[str]:
-    """Return every manifest or coverage violation for one tracked inventory."""
+def validate(
+    manifest: object,
+    tracked: list[str],
+    gates: ConfiguredGates | None = None,
+) -> list[str]:
+    """Return every manifest, coverage, or gate-binding violation."""
     errors: list[str] = []
     if not isinstance(manifest, dict):
         return ["manifest root must be a table"]
@@ -320,10 +453,14 @@ def validate(manifest: object, tracked: list[str]) -> list[str]:
         languages: list[Language] = []
     else:
         languages = _parse_languages(manifest["language"], errors)
-    _parse_exclusions(manifest.get("exclusion"), errors)
+    exclusions = _parse_exclusions(manifest.get("exclusion"), errors)
     if errors:
         return errors
-    return _coverage_errors(languages, tracked)
+    if gates is None:
+        gates = configured_gates()
+    errors.extend(_binding_errors(languages, exclusions, gates))
+    errors.extend(_coverage_errors(languages, tracked))
+    return errors
 
 
 def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
@@ -335,7 +472,7 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
                 "name": "c-cpp",
                 "kind": "code",
                 "extensions": [".c"],
-                "tools": ["clang-tidy"],
+                "tools": ["clang-tidy", "codeql-c-cpp"],
             },
             {
                 "name": "markdown",
@@ -353,7 +490,7 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
                 "name": "rust",
                 "kind": "code",
                 "names": ["Cargo.lock"],
-                "tools": ["cargo-audit"],
+                "tools": ["cargo-audit", "codeql-rust"],
             },
             {
                 "name": "text",
@@ -365,7 +502,7 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
                 "name": "workflows",
                 "kind": "config",
                 "paths": [".github/workflows/ci.yml"],
-                "tools": ["actionlint"],
+                "tools": ["actionlint", "typos"],
             },
         ],
         "exclusion": [{"name": "cppcheck", "reason": "overlaps the pinned stack"}],
@@ -381,15 +518,24 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
     return manifest, tracked
 
 
-def _expect_error(
+def _selftest_gates() -> ConfiguredGates:
+    """Return the configured lanes used by the self-test fixtures."""
+    return ConfiguredGates(
+        codeql_languages=("c-cpp", "rust"),
+        quality_tools=("cargo-audit", "actionlint"),
+    )
+
+
+def _expect_error(  # noqa: PLR0913, PLR0917 - explicit fixture inputs
     name: str,
     manifest: dict[str, Any],
     tracked: list[str],
     needle: str,
     failures: list[str],
+    gates: ConfiguredGates | None = None,
 ) -> None:
     """Require one fixture to fail with the expected error text."""
-    errors = validate(manifest, tracked)
+    errors = validate(manifest, tracked, gates or _selftest_gates())
     if not any(needle in error for error in errors):
         failures.append(f"{name}: expected {needle!r}, observed {errors}")
 
@@ -397,9 +543,10 @@ def _expect_error(
 def selftest() -> int:
     """Run the in-memory validator fixtures and report their status."""
     base, tracked = _selftest_fixture()
+    gates = _selftest_gates()
     failures: list[str] = []
 
-    valid_errors = validate(base, tracked)
+    valid_errors = validate(base, tracked, gates)
     if valid_errors:
         failures.append(f"valid fixture rejected: {valid_errors}")
 
@@ -455,13 +602,47 @@ def selftest() -> int:
         failures,
     )
 
+    omitted_codeql = copy.deepcopy(base)
+    omitted_codeql["language"][3]["tools"].remove("codeql-rust")
+    _expect_error(
+        "omitted CodeQL binding",
+        omitted_codeql,
+        tracked,
+        "configured CodeQL language 'rust' requires tool 'codeql-rust'",
+        failures,
+    )
+
+    omitted_quality = copy.deepcopy(base)
+    omitted_quality["language"][5]["tools"].remove("actionlint")
+    _expect_error(
+        "omitted quality binding",
+        omitted_quality,
+        tracked,
+        "configured quality lane 'actionlint'",
+        failures,
+    )
+
+    excluded_quality = copy.deepcopy(base)
+    excluded_quality["language"][5]["tools"].remove("actionlint")
+    excluded_quality["exclusion"].append(
+        {"name": "actionlint", "reason": "fixture exclusion"}
+    )
+    _expect_error(
+        "excluded quality lane",
+        excluded_quality,
+        tracked,
+        "configured quality lane 'actionlint' is excluded",
+        failures,
+    )
+
     if failures:
         for failure in failures:
             print(f"analyzer-set selftest: {failure}", file=sys.stderr)
         return 1
     print(
         "analyzer-set selftest: ok (mapping, duplicate languages and selectors, "
-        "empty and unknown tools, unreasoned exclusions)"
+        "empty and unknown tools, unreasoned exclusions, omitted and excluded "
+        "gate bindings)"
     )
     return 0
 
