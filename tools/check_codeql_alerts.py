@@ -413,12 +413,19 @@ def parse_analyses(text: str) -> list[Analysis]:
 
 
 def parse_sarif_status(text: str) -> SarifStatus:
-    """Validate one SARIF upload status object."""
+    """Validate one SARIF upload status object.
+
+    GitHub omits ``errors`` when the upload has none, so a missing or null
+    field means an empty error list.  A present value of any other type is
+    malformed and fails closed.
+    """
     raw = parse_single_object(text, "SARIF upload status")
     status = _string(raw, "processing_status", "SARIF upload status")
     errors = raw.get("errors")
-    if not isinstance(errors, list):
-        msg = "SARIF upload status.errors is missing or not a list"
+    if errors is None:
+        errors = []
+    elif not isinstance(errors, list):
+        msg = "SARIF upload status.errors is present but not a list"
         raise AlertQueryError(msg)
     return SarifStatus(
         processing_status=status,
@@ -1740,6 +1747,29 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         gaps = sarif_status_failures(parse_sarif_status(text), _sarif_id("rust"))
         if not any(needle in gap for gap in gaps):
             failures.append(f"{label}: expected {needle!r}, got {gaps}")
+
+    # GitHub omits `errors` when a SARIF upload has none.  A missing or null
+    # field is the empty list; a present non-list value is malformed.
+    accepted_statuses: dict[str, dict[str, object]] = {
+        "missing errors": {"processing_status": "complete"},
+        "null errors": {"processing_status": "complete", "errors": None},
+        "empty errors": {"processing_status": "complete", "errors": []},
+    }
+    for label, sarif_status in accepted_statuses.items():
+        gaps = sarif_status_failures(
+            parse_sarif_status(json.dumps(sarif_status)), _sarif_id("rust")
+        )
+        if gaps:
+            failures.append(f"{label}: expected a complete upload, got {gaps}")
+    for label, bad_status in {
+        "string errors": {"processing_status": "complete", "errors": "bad"},
+        "object errors": {"processing_status": "complete", "errors": {}},
+    }.items():
+        try:
+            parse_sarif_status(json.dumps(bad_status))
+        except AlertQueryError:
+            continue
+        failures.append(f"{label} did not fail closed")
 
     for label, text in _SELFTEST_MALFORMED_PROVENANCE.items():
         try:

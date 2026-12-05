@@ -946,7 +946,7 @@ static int mpmc_shm_filesystem_is_local(int descriptor) {
   return (filesystem_status.f_flags & MNT_LOCAL) != 0;
 #else
   struct statfs s;
-  if (fstatfs(fd, &s) != 0) {
+  if (fstatfs(descriptor, &s) != 0) {
     return 0;
   }
   switch ((unsigned long)s.f_type) {
@@ -1609,7 +1609,7 @@ static int mpmc_shm_validate_shm_fd(int descriptor, uint64_t *size_out) {
     return MPMC_SHM_PERMISSION;
   }
 #else
-  if (!S_ISREG(st.st_mode)) {
+  if (!S_ISREG(metadata.st_mode)) {
     return MPMC_SHM_PERMISSION;
   }
 #endif

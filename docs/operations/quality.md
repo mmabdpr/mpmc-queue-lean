@@ -271,27 +271,29 @@ not a family disable, and a header without a guard is still reported.
 `misc-include-cleaner` is enabled. The tool runs a second audit over a copy
 of the first-party tree with every `misc-include-cleaner` NOLINT (including
 `NOLINTBEGIN`/`NOLINTEND` pairs and bare `NOLINT`s) removed, then runs each
-unit with `--checks=-*,misc-include-cleaner`. On Linux any finding fails the
-gate, so no annotation can hide a first-party Linux finding. On macOS the
-audit must reproduce exactly the reviewed diagnostic allowlist in
-`tools/clang_tidy.py`; a new diagnostic or a stale allowlist entry fails. The
-allowlist is 146 exact `path:line:column: message` diagnostics compiled from
-the LLVM 18.1.8 macOS 15 run: even a direct `<sys/types.h>`, `<fcntl.h>`,
-`<sys/file.h>`, `<sys/stat.h>`, `<signal.h>`, `<poll.h>`, `<time.h>`,
-`<pthread.h>`, `<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols
-it declares (for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`,
-`pollfd`, `CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the
-C++ model does not map the `UINT*_C` macros or placement `new`. The repository
+unit with `--checks=-*,misc-include-cleaner`. The audit must reproduce exactly
+the reviewed `path:line:column: message` baseline for the running platform and
+pinned clang-tidy version in `tools/clang_tidy.py`; a new diagnostic, a stale
+entry, or an unreviewed tool version fails. The Darwin baseline is 152 exact
+diagnostics compiled from the LLVM 18.1.8 macOS 15 run. The Linux baseline is
+74 exact diagnostics from the apt clang-tidy 18.1.3 Quality lane; x86_64 and
+arm64 reported the identical set after annotations were stripped. On both
+platforms even a direct `<sys/types.h>`, `<fcntl.h>`, `<sys/file.h>`,
+`<sys/stat.h>`, `<signal.h>`, `<poll.h>`, `<time.h>`, `<pthread.h>`,
+`<stdlib.h>`, or `<limits.h>` does not map the POSIX/BSD symbols it declares
+(for example `pid_t`, `O_RDONLY`, `flock`, `S_IFMT`, `sigset_t`, `pollfd`,
+`CLOCK_MONOTONIC`, `pthread_t`, `realpath`, and `PATH_MAX`), and the C++ model
+does not map the `UINT*_C` macros or placement `new`. The repository
 has 139 line-local `misc-include-cleaner` directives: 129 `NOLINTNEXTLINE`
 comments, two trailing `NOLINT`s (one in a macro, one on a `poll` call), and
 eight directives forming four
 `NOLINTBEGIN`/`NOLINTEND` pairs around short local sequences. They name the
 header and symbol the model misses. There is no global exception for the
-check. Remove a suppression only after the LLVM macOS header model maps the
-named symbol and the Darwin audit reports the diagnostic as stale; a pin bump
-alone is not the removal condition. A synthetic self-test proves the stripper,
-the exact-diagnostic parser, new-finding rejection, and stale-entry rejection
-on every host.
+check. Remove a suppression only after the corresponding platform header
+model maps the named symbol and that platform's audit reports the diagnostic
+as stale; a pin bump alone is not the removal condition. A synthetic
+self-test proves the stripper, the exact-diagnostic parser, platform/toolchain
+selection, new-finding rejection, and stale-entry rejection on every host.
 
 `readability-redundant-declaration` is enabled. The macOS SDK
 `<sys/sysctl.h>` redeclaration of `sysctlbyname` is suppressed by a

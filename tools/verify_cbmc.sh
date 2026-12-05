@@ -51,8 +51,12 @@ run "$cbmc" verification/cbmc/queue_init.c \
   -I bindings/c/include -I bindings/c/src "${common[@]}" -DMPMC_CBMC \
   --unwind 3 --unwinding-assertions
 
+# The generated kernel push state-switch loop executes five iterations for
+# this fixed schedule: states 0, 1, 2, and 3, then the state-4 return.  Unwind
+# 4 leaves the push unwinding assertion reachable; unwind 5 is the smallest
+# bound that discharges both the push and pop assertions.
 run "$cbmc" verification/cbmc/kernel_fifo.c \
   -I bindings/c/include -I bindings/c/src "${common[@]}" -DMPMC_CBMC \
-  --unwind 3 --unwinding-assertions
+  --unwind 5 --unwinding-assertions
 
 echo "verify_cbmc: all source-level checks passed"

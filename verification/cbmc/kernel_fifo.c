@@ -5,9 +5,12 @@
 /*
  * Source-level CBMC harness for the generated C kernel and the in-place
  * initializer.  The values, operation sequence, capacity, and loop unwind
- * bound are fixed.  The `MPMC_CBMC` verification profile models the platform
- * capability probe as true and the four atomic hooks as sequentially
- * consistent contracts; the production hook implementation is not exercised.
+ * bound are fixed.  The push state-switch loop needs five iterations for this
+ * schedule (see tools/verify_cbmc.sh); the bound is bounded-model-checking
+ * coverage, not an unbounded queue theorem.  The `MPMC_CBMC` verification
+ * profile models the platform capability probe as true and the four atomic
+ * hooks as sequentially consistent contracts; the production hook
+ * implementation is not exercised.
  * This is a bounded check of the exact shipped kernel source for that
  * schedule, not an unbounded queue theorem.  The queue uses static aligned
  * storage and is initialized by the production initializer; non-zero-storage

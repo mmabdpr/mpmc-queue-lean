@@ -21,14 +21,15 @@ inactive branch.  Public installed headers are additionally required to be
 reachable from an explicit header profile.
 
 On Linux and macOS, a second `misc-include-cleaner` pass runs over a copy of
-the tree with every `misc-include-cleaner` NOLINT removed.  On Linux any
-finding is a failure.  On macOS the LLVM 18 SDK model cannot map several
-POSIX/BSD and C++ symbols even when the declaring header is included directly,
-so the pass must reproduce exactly the reviewed diagnostics listed in
-``DARWIN_INCLUDE_CLEANER_ALLOWLIST``.  A new diagnostic means an annotation
-hides a new finding; a stale allowlist entry means the annotation or source
-changed without a review, and both fail.  A synthetic self-test exercises the
-stripping and allowlist logic on every host.
+the tree with every `misc-include-cleaner` NOLINT removed.  The pass must
+reproduce exactly the reviewed diagnostics for the running platform and pinned
+clang-tidy version listed in ``INCLUDE_CLEANER_BASELINES``.  LLVM 18's glibc
+and macOS SDK header models cannot map several declared POSIX/BSD and C++
+symbols even when the declaring header is included directly.  A new diagnostic
+means an annotation hides a new finding; a stale allowlist entry means the
+annotation or source changed without a review, and both fail.  A tool version
+without a reviewed baseline also fails.  A synthetic self-test exercises the
+stripping, platform/version selection, and allowlist logic on every host.
 """
 
 from __future__ import annotations
@@ -1181,6 +1182,17 @@ INCLUDE_CLEANER_DIAGNOSTIC = re.compile(
     r"^(?P<path>.+?):(?P<line>\d+):(?P<column>\d+): error: "
     r"(?P<message>.+?) \[misc-include-cleaner(?:,[^\]]*)?\]$"
 )
+
+
+@dataclass(frozen=True)
+class IncludeCleanerBaseline:
+    """One reviewed include-cleaner diagnostic baseline."""
+
+    platform: str
+    tool_version: str
+    allowlist: Mapping[str, tuple[tuple[int, int, str], ...]]
+
+
 # Exact diagnostics the annotation-stripped Darwin audit must reproduce.
 # Every entry is (line, column, message) for one reviewed
 # `misc-include-cleaner` diagnostic collected with LLVM 18.1.8 and the
@@ -1401,6 +1413,199 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (43, 34, 'no header providing "UINT64_C" is directly included'),
     ),
 }
+
+# Exact diagnostics the annotation-stripped audit must reproduce on Linux with
+# the pinned apt clang-tidy 18.1.3.  The x86_64 and arm64 Quality lanes
+# reported this identical set after every annotation was stripped.  Most are
+# LLVM 18 glibc header-model gaps: the declaring header is included directly,
+# but the model cannot map the named POSIX/BSD symbol or C23 macro.  The
+# remaining unused-header findings are intentional transitive or platform
+# includes and mirror the reviewed Darwin exceptions.  A new or stale entry
+# fails.
+LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
+    "bench/bench_header.c": (
+        (81, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (109, 40, 'no header providing "pthread_t" is directly included'),
+    ),
+    "bench/comparators/nats_bench.cpp": (
+        (41, 1, "included header in.h is not used directly"),
+        (44, 1, "included header new is not used directly"),
+        (55, 1, "included header types.h is not used directly"),
+        (97, 35, 'no header providing "UINT64_C" is directly included'),
+        (357, 21, 'no header providing "SOL_SOCKET" is directly included'),
+        (357, 33, 'no header providing "SO_SNDBUF" is directly included'),
+        (358, 33, 'no header providing "SO_RCVBUF" is directly included'),
+        (595, 14, 'no header providing "pollfd" is directly included'),
+        (598, 23, 'no header providing "POLLIN" is directly included'),
+        (601, 27, 'no header providing "poll" is directly included'),
+        (1111, 3, 'no header providing "pid_t" is directly included'),
+        (1188, 63, 'no header providing "WNOHANG" is directly included'),
+        (1192, 12, 'no header providing "WIFEXITED" is directly included'),
+        (1192, 33, 'no header providing "WEXITSTATUS" is directly included'),
+        (1474, 23, 'no header providing "mkdtemp" is directly included'),
+    ),
+    "bench/comparators/resp_bench.cpp": (
+        (57, 1, "included header types.h is not used directly"),
+        (363, 21, 'no header providing "SOL_SOCKET" is directly included'),
+        (363, 33, 'no header providing "SO_SNDBUF" is directly included'),
+        (364, 33, 'no header providing "SO_RCVBUF" is directly included'),
+        (693, 14, 'no header providing "pollfd" is directly included'),
+        (696, 23, 'no header providing "POLLIN" is directly included'),
+        (699, 13, 'no header providing "poll" is directly included'),
+        (1518, 3, 'no header providing "pid_t" is directly included'),
+    ),
+    "bench/large_compare/main.cpp": (
+        (35, 1, "included header pthread.h is not used directly"),
+        (75, 20, 'no header providing "PATH_MAX" is directly included'),
+        (76, 9, 'no header providing "ssize_t" is directly included'),
+        (524, 50, 'no header providing "UINT64_C" is directly included'),
+        (1199, 3, 'no header providing "sigset_t" is directly included'),
+    ),
+    "bench/shm/fluent_bench.cpp": (
+        (172, 28, 'no header providing "UINT64_C" is directly included'),
+    ),
+    "bench/shm/large_object_bench.cpp": (
+        (47, 34, 'no header providing "UINT64_C" is directly included'),
+        (901, 10, 'no header providing "rusage" is directly included'),
+    ),
+    "bench/shm/shm_bench.cpp": (
+        (74, 1, "included header types.h is not used directly"),
+        (1142, 10, 'no header providing "pollfd" is directly included'),
+        (1145, 19, 'no header providing "POLLIN" is directly included'),
+        (1149, 23, 'no header providing "poll" is directly included'),
+    ),
+    "bindings/c/src/mpmc_shm.c": (
+        (402, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (948, 10, 'no header providing "statfs" is directly included'),
+        (949, 7, 'no header providing "fstatfs" is directly included'),
+        (1835, 8, 'no header providing "pthread_once_t" is directly included'),
+    ),
+    "bindings/c/tests/test_exhaustion_concurrent.c": (
+        (80, 3, 'no header providing "pthread_t" is directly included'),
+    ),
+    "bindings/c/tests/test_mixed.c": (
+        (108, 60, 'no header providing "pthread_t" is directly included'),
+    ),
+    "bindings/c/tests/test_shm_core.c": (
+        (186, 9, 'no header providing "WIFEXITED" is directly included'),
+        (186, 36, 'no header providing "WEXITSTATUS" is directly included'),
+    ),
+    "bindings/c/tests/test_shm_lifecycle_stress.c": (
+        (41, 1, "included header errno.h is not used directly"),
+    ),
+    "bindings/c/tests/test_shm_process.c": (
+        (33, 1, "included header errno.h is not used directly"),
+    ),
+    "bindings/c/tests/test_shm_requeue.c": (
+        (291, 9, 'no header providing "WIFEXITED" is directly included'),
+        (292, 9, 'no header providing "WEXITSTATUS" is directly included'),
+    ),
+    "bindings/c/tests/test_stress.c": (
+        (136, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (161, 42, 'no header providing "pthread_t" is directly included'),
+    ),
+    "bindings/cpp/include/mpmc/shm_fluent.hpp": (
+        (295, 24, 'no header providing "UINT64_C" is directly included'),
+        (310, 34, 'no header providing "UINT32_C" is directly included'),
+    ),
+    "bindings/cpp/tests/test_shm_cpp.cpp": (
+        (31, 1, "included header wait.h is not used directly"),
+    ),
+    "bindings/cpp/tests/test_shm_fluent.cpp": (
+        (40, 1, "included header types.h is not used directly"),
+        (289, 24, 'no header providing "UINT64_C" is directly included'),
+        (299, 23, 'no header providing "UINT32_C" is directly included'),
+        (1733, 27, 'no header providing "pid_t" is directly included'),
+        (1737, 9, 'no header providing "WIFEXITED" is directly included'),
+        (1739, 11, 'no header providing "WEXITSTATUS" is directly included'),
+        (2877, 42, 'no header providing "UINT16_C" is directly included'),
+    ),
+    "examples/c/02_worker_pool.c": (
+        (139, 22, 'no header providing "pthread_t" is directly included'),
+    ),
+    "examples/c/03_ping_pong.c": (
+        (107, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+    ),
+    "examples/c/04_zero_copy.c": (
+        (116, 21, 'no header providing "CLOCK_REALTIME" is directly included'),
+    ),
+    "examples/c/05_backpressure.c": (
+        (73, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (91, 21, 'no header providing "CLOCK_REALTIME" is directly included'),
+    ),
+    "examples/c/06_large_object.c": (
+        (152, 21, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (844, 23, 'no header providing "CLOCK_REALTIME" is directly included'),
+        (875, 3, 'no header providing "pthread_t" is directly included'),
+    ),
+    "examples/cpp/03_ping_pong.cpp": (
+        (323, 17, 'no header providing "WIFEXITED" is directly included'),
+        (323, 38, 'no header providing "WEXITSTATUS" is directly included'),
+        (324, 11, 'no header providing "WIFSIGNALED" is directly included'),
+        (327, 37, 'no header providing "WTERMSIG" is directly included'),
+    ),
+    "examples/cpp/06_large_object.cpp": (
+        (43, 34, 'no header providing "UINT64_C" is directly included'),
+    ),
+}
+
+INCLUDE_CLEANER_BASELINES: dict[tuple[str, str], IncludeCleanerBaseline] = {
+    ("linux", "18.1.3"): IncludeCleanerBaseline(
+        platform="linux",
+        tool_version="18.1.3",
+        allowlist=LINUX_INCLUDE_CLEANER_ALLOWLIST,
+    ),
+    ("darwin", "18.1.8"): IncludeCleanerBaseline(
+        platform="darwin",
+        tool_version="18.1.8",
+        allowlist=DARWIN_INCLUDE_CLEANER_ALLOWLIST,
+    ),
+}
+
+
+def include_cleaner_baseline(
+    platform_name: str, tool_version: str
+) -> IncludeCleanerBaseline:
+    """Return the reviewed baseline for one platform and clang-tidy version."""
+    if platform_name == "darwin":
+        platform = "darwin"
+    elif platform_name.startswith("linux"):
+        platform = "linux"
+    else:
+        platform = platform_name
+    baseline = INCLUDE_CLEANER_BASELINES.get((platform, tool_version))
+    if baseline is None:
+        reviewed = ", ".join(
+            f"{key[0]} clang-tidy {key[1]}" for key in sorted(INCLUDE_CLEANER_BASELINES)
+        )
+        msg = (
+            "clang-tidy: no reviewed include-cleaner baseline for "
+            f"{platform} clang-tidy {tool_version}; reviewed: {reviewed}"
+        )
+        raise SystemExit(msg)
+    return baseline
+
+
+TOOL_VERSION_PATTERN = re.compile(r"\b(\d+\.\d+\.\d+)\b")
+
+
+def clang_tidy_version(tidy: str) -> str:
+    """Return the MAJOR.MINOR.PATCH version printed by the selected binary."""
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [tidy, "--version"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = (result.stdout + result.stderr).strip()
+    match = TOOL_VERSION_PATTERN.search(output)
+    if result.returncode != 0 or match is None:
+        msg = f"clang-tidy: could not determine the version of {tidy}:\n{output}"
+        raise SystemExit(msg)
+    return match.group(1)
+
+
 NOLINT_DIRECTIVE = re.compile(
     r"NOLINT(?P<kind>BEGIN|END|NEXTLINE)?(?P<checks>\s*\([^)]*\))?"
 )
@@ -1531,7 +1736,7 @@ def _include_cleaner_diagnostics(
 
 
 def _flat_include_cleaner_allowlist(
-    allowlist: dict[str, tuple[tuple[int, int, str], ...]],
+    allowlist: Mapping[str, tuple[tuple[int, int, str], ...]],
 ) -> set[str]:
     """Return one canonical ``path:line:column: message`` entry per diagnostic."""
     return {
@@ -1553,7 +1758,7 @@ def include_cleaner_audit(
     units: list[TranslationUnit],
     execution_root: Path,
     jobs: int,
-    allowlist: dict[str, tuple[tuple[int, int, str], ...]],
+    baseline: IncludeCleanerBaseline,
 ) -> None:
     """Prove the include-cleaner annotations hide no first-party finding.
 
@@ -1561,10 +1766,10 @@ def include_cleaner_audit(
     `misc-include-cleaner` NOLINT, and analyzes each unit with the copy as the
     working directory.  Relative include roots therefore resolve inside the
     copy, while Bazel output roots still resolve through the execution root.
-    Linux expects no diagnostic.  Darwin must reproduce exactly the reviewed
-    SDK-model allowlist; an extra or missing entry fails.
+    The selected platform/toolchain baseline must be reproduced exactly; an
+    extra or missing entry fails.
     """
-    expected = _flat_include_cleaner_allowlist(allowlist)
+    expected = _flat_include_cleaner_allowlist(baseline.allowlist)
     observed: set[str] = set()
     failures: list[tuple[str, str]] = []
     with tempfile.TemporaryDirectory(prefix="mpmc-include-cleaner-") as tmp:
@@ -1623,7 +1828,7 @@ def include_cleaner_audit(
         print(
             "clang-tidy: include-cleaner audit: "
             f"{len(units)} units reproduced {len(expected)} reviewed "
-            "Darwin SDK-model diagnostics"
+            f"{baseline.platform} clang-tidy {baseline.tool_version} diagnostics"
         )
     else:
         print(
@@ -1789,7 +1994,7 @@ def run_include_cleaner_selftest(tidy: str) -> None:
 
 
 def run_include_cleaner_allowlist_selftest() -> None:
-    """Prove the Darwin audit compares exact diagnostics and rejects drift."""
+    """Prove the platform audit compares exact diagnostics and rejects drift."""
     copy_root = Path(tempfile.gettempdir()) / "mpmc-include-cleaner-fixture"
     output = (
         f'{copy_root}/probe.c:4:7: error: no header providing "pid_t" is '
@@ -1827,6 +2032,50 @@ def run_include_cleaner_allowlist_selftest() -> None:
         msg = (
             "clang-tidy: include-cleaner allowlist self-test did not reject a "
             f"stale entry: new={new}, stale={stale}"
+        )
+        raise SystemExit(msg)
+
+    _include_cleaner_baseline_selftest()
+
+
+def _include_cleaner_baseline_selftest() -> None:
+    """Prove baseline selection is exact and Linux drift is rejected."""
+    if include_cleaner_baseline("linux", "18.1.3").platform != "linux":
+        msg = "clang-tidy: include-cleaner baseline self-test rejected Linux"
+        raise SystemExit(msg)
+    if include_cleaner_baseline("darwin", "18.1.8").platform != "darwin":
+        msg = "clang-tidy: include-cleaner baseline self-test rejected Darwin"
+        raise SystemExit(msg)
+    for platform_name, version in (
+        ("linux", "18.1.2"),
+        ("darwin", "18.1.3"),
+        ("win32", "18.1.3"),
+    ):
+        try:
+            include_cleaner_baseline(platform_name, version)
+        except SystemExit:
+            continue
+        msg = (
+            "clang-tidy: include-cleaner baseline self-test accepted an "
+            f"unreviewed platform/toolchain: {platform_name} {version}"
+        )
+        raise SystemExit(msg)
+
+    linux = _flat_include_cleaner_allowlist(LINUX_INCLUDE_CLEANER_ALLOWLIST)
+    missing = min(linux)
+    new, stale = _include_cleaner_difference(linux - {missing}, linux)
+    if new or stale != [missing]:
+        msg = (
+            "clang-tidy: include-cleaner Linux baseline self-test did not "
+            f"reject a missing entry: new={new}, stale={stale}"
+        )
+        raise SystemExit(msg)
+    extra = "bindings/c/src/mpmc_shm.c:1:1: synthetic extra finding"
+    new, stale = _include_cleaner_difference(linux | {extra}, linux)
+    if new != [extra] or stale:
+        msg = (
+            "clang-tidy: include-cleaner Linux baseline self-test did not "
+            f"reject an extra diagnostic: new={new}, stale={stale}"
         )
         raise SystemExit(msg)
 
@@ -2085,8 +2334,8 @@ def main() -> int:
         default="auto",
         help=(
             "run the annotation-stripped include-cleaner audit; auto runs it "
-            "on Linux with zero findings and on macOS against the reviewed "
-            "SDK-model diagnostic allowlist"
+            "on Linux and macOS against the reviewed platform/toolchain "
+            "diagnostic baseline"
         ),
     )
     args = parser.parse_args()
@@ -2106,7 +2355,7 @@ def main() -> int:
     run_include_cleaner_selftest(args.tidy)
     print("clang-tidy: self-test: include-cleaner annotations are strippable")
     run_include_cleaner_allowlist_selftest()
-    print("clang-tidy: self-test: include-cleaner allowlist rejects drift")
+    print("clang-tidy: self-test: include-cleaner baselines are exact and reject drift")
 
     execution_root = Path(run_bazel(["info", "execution_root"]).strip())
     units = compile_actions(execution_root)
@@ -2119,13 +2368,13 @@ def main() -> int:
     if audit_mode == "always" or (
         audit_mode == "auto" and sys.platform.startswith(("linux", "darwin"))
     ):
-        darwin = sys.platform == "darwin"
+        baseline = include_cleaner_baseline(sys.platform, clang_tidy_version(args.tidy))
         include_cleaner_audit(
             args.tidy,
             units,
             execution_root,
             args.jobs,
-            DARWIN_INCLUDE_CLEANER_ALLOWLIST if darwin else {},
+            baseline,
         )
     else:
         print(
