@@ -303,16 +303,13 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
 /* ------------------------------------------------------------------------- */
 
 static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
-  uint64_t value;
+  uint64_t value = 0;
   if (order == __ATOMIC_SEQ_CST) {
     // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
     __asm__ __volatile__("mfence" ::: "memory");
   }
   // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
-  __asm__ __volatile__("movq %1, %0"
-                       : "=r"(value)
-                       : "m"(*(const uint64_t *)pointer)
-                       : "memory");
+  __asm__ __volatile__("movq %1, %0" : "=r"(value) : "m"(*pointer) : "memory");
   return value;
 }
 
@@ -346,7 +343,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
                                      uint64_t desired_marker,
                                      uint64_t desired_payload,
                                      int success_order, int fail) {
-  unsigned char success;
+  unsigned char success = 0;
   uint64_t low = expected_marker;
   uint64_t high = expected_payload;
   uint64_t desired_lo = desired_marker;
@@ -363,9 +360,10 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
   return success ? 1 : 0;
 }
 
+// NOLINTNEXTLINE(readability-non-const-parameter): CAS updates the pointed-to word
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
-  unsigned char success;
+  unsigned char success = 0;
   uint64_t previous = expected;
   // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
   __asm__ __volatile__("lock cmpxchgq %3, %1\n\t"
