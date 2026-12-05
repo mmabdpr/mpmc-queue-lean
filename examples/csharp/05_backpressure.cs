@@ -11,6 +11,7 @@
 // Usage: bazel test //examples/csharp:05_backpressure
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using Mpmc.Lean;
@@ -21,6 +22,8 @@ internal static class Program
 {
     private const int Capacity = 4;
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Standalone example entry point converts any failure into its documented nonzero exit code.")]
     private static int Main()
     {
         string name = NewChannelName();
@@ -151,6 +154,8 @@ internal static class Program
         }
     }
 
-    private static string NewChannelName() =>
-        $"mpmc-cs-backpressure-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    private static string NewChannelName()
+    {
+        return $"mpmc-cs-backpressure-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    }
 }

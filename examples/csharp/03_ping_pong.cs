@@ -16,6 +16,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -31,13 +32,15 @@ internal static class Program
     private const int Rounds = 32;
     private const int TimeoutSeconds = 20;
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Standalone example entry point converts any failure into its documented nonzero exit code.")]
     private static async Task<int> Main(string[] args)
     {
         try
         {
             if (args.Length == 0)
             {
-                return await RunParent();
+                return await RunParent().ConfigureAwait(false);
             }
 
             if (args is
@@ -57,16 +60,21 @@ internal static class Program
                 return RunChild(requestsName, responsesName, rounds);
             }
 
-            Console.Error.WriteLine(
+            WriteError(
                 "usage: 03_ping_pong [--role child --requests <name> " +
                 "--responses <name> --rounds <count>]");
             return 2;
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"03_ping_pong failed: {error.Message}");
+            WriteError($"03_ping_pong failed: {error.Message}");
             return 1;
         }
+    }
+
+    private static void WriteError(string message)
+    {
+        Console.Error.WriteLine(message);
     }
 
     private static async Task<int> RunParent()
@@ -98,7 +106,7 @@ internal static class Program
                 try
                 {
                     await child.WaitForExitAsync()
-                        .WaitAsync(TimeSpan.FromSeconds(TimeoutSeconds));
+                        .WaitAsync(TimeSpan.FromSeconds(TimeoutSeconds)).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
@@ -106,8 +114,8 @@ internal static class Program
                         $"child did not exit within {TimeoutSeconds}s after the last pong");
                 }
 
-                string output = await childOutput;
-                string errors = await childErrors;
+                string output = await childOutput.ConfigureAwait(false);
+                string errors = await childErrors.ConfigureAwait(false);
                 if (child.ExitCode != 0)
                 {
                     throw new InvalidOperationException(
@@ -172,7 +180,7 @@ internal static class Program
             ?? throw new InvalidOperationException(
                 "cannot locate this example's assembly (Assembly.Location is empty)");
 
-        var start = new ProcessStartInfo(host)
+        ProcessStartInfo start = new(host)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -235,7 +243,7 @@ internal static class Program
     private static string Receive(ShmChannel channel, TimeSpan timeout)
     {
         byte[] buffer = new byte[channel.SlotSize];
-        var clock = Stopwatch.StartNew();
+        Stopwatch clock = Stopwatch.StartNew();
         while (clock.Elapsed < timeout)
         {
             ShmReceiveResult result = channel.TryReceive(buffer, out int length);
@@ -246,6 +254,16 @@ internal static class Program
                 case ShmReceiveStatus.Empty:
                     Thread.Sleep(1);
                     continue;
+                case ShmReceiveStatus.None:
+                    break;
+                case ShmReceiveStatus.Exhausted:
+                    break;
+                case ShmReceiveStatus.Removed:
+                    break;
+                case ShmReceiveStatus.Corrupt:
+                    break;
+                case ShmReceiveStatus.Forked:
+                    break;
                 default:
                     throw new InvalidOperationException(
                         $"receive failed: {result.Status}");
@@ -272,12 +290,20 @@ internal static class Program
         }
     }
 
-    private static string NewChannelName() =>
-        $"mpmc-cs-pingpong-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    private static string NewChannelName()
+    {
+        return $"mpmc-cs-pingpong-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    }
 
-    private static string RequestName(string baseName) => $"{baseName}-req";
+    private static string RequestName(string baseName)
+    {
+        return $"{baseName}-req";
+    }
 
-    private static string ResponseName(string baseName) => $"{baseName}-rep";
+    private static string ResponseName(string baseName)
+    {
+        return $"{baseName}-rep";
+    }
 
     private static void Remove(string name)
     {
@@ -289,6 +315,8 @@ internal static class Program
         }
     }
 
-    private static ShmOptions Options() =>
-        new(Capacity: 8, SlotSize: 128, Peers: ShmPeers.SameUid);
+    private static ShmOptions Options()
+    {
+        return new(Capacity: 8, SlotSize: 128, Peers: ShmPeers.SameUid);
+    }
 }

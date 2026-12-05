@@ -1,0 +1,30 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+[tool.ruff]
+# Ubuntu 24.04 CI ships Python 3.12, but the operator docs and the quality
+# tooling require the Python tools to stay runnable on 3.11.
+target-version = "py311"
+line-length = 88
+extend-exclude = [".bench", ".lake", "bazel-*", "build-*", "stage*", "target"]
+
+[tool.ruff.lint]
+# Start from the complete rule set; every ignore below is a deliberate
+# exception with a stated reason.
+select = ["ALL"]
+ignore = [
+  # These are command-line tools: writing to stdout/stderr is their output
+  # channel, not diagnostic logging.
+  "T20",
+  # The formatter owns trailing-comma placement and single-line string
+  # joining; these rules conflict with its output.
+  "COM812",
+  "ISC001",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+files = ["tools"]
+python_version = "3.11"
+strict = true

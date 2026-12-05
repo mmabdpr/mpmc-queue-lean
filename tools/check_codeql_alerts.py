@@ -1,0 +1,2884 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+"""Gate CodeQL evidence: exact SARIF provenance, open alerts, and inventory.
+
+The CodeQL workflow and the release workflow must gate on the analysis of the
+commit they just built, not on alerts inherited from an older commit or an
+older upload for the same commit.  Each analyze job records the ``sarif-id``
+returned by the pinned action after querying that upload's processing status
+and filtered analysis records.  The aggregate gate then accepts exactly one
+provenance document per expected language, from the current workflow run and
+attempt, validates its independently expected analysis key and category, and
+re-queries the SARIF upload and its analysis before querying open alerts.  A
+missing, duplicate, stale, failed, or unprepared upload never turns into a
+clean result.  A failed ``gh`` call, empty output, or JSON that does not match
+the API schema is a failure rather than an empty result.
+
+The release gate verifies the recorded push run attempt through the Actions
+API, requires one completed successful ``Analyze <language>`` job per expected
+language and no other analyze job, then requires exactly one clean analysis per
+expected language at the exact ref and commit created at or after that attempt
+started.  A duplicate analysis fails closed; the code-scanning API does not
+expose a run id or attempt, so the job set and start time are the attribution
+boundary.
+
+``--inventory`` checks the other direction: every tracked first-party C/C++
+file must be referenced by a target in the C/C++ extraction build or listed in
+a reasoned exclusion.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+DEFAULT_TOOL = "CodeQL"
+CODEQL_CLI_VERSION = "2.27.4"
+GH_TIMEOUT_SECONDS = 120
+BAZEL_TIMEOUT_SECONDS = 300
+SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
+EXPECTED_CATEGORIES = ("c-cpp", "csharp", "python", "actions", "rust")
+EXPECTED_ANALYSIS_KEY = ".github/workflows/codeql.yml:analyze"
+EXPECTED_WORKFLOW = ".github/workflows/codeql.yml"
+# The analyze step passes ``category: /language:<lang>``.  The action keeps
+# that literal value in the SARIF run and GitHub records it as the analysis
+# category; it does not prefix the workflow/analyze key.
+EXPECTED_CATEGORY_PREFIX = "/language:"
+PROVENANCE_SCHEMA = 1
+ROOT = Path(__file__).resolve().parents[1]
+INVENTORY_GLOBS = (
+    "*.c",
+    "*.cc",
+    "*.cpp",
+    "*.cxx",
+    "*.h",
+    "*.hh",
+    "*.hpp",
+    "*.hxx",
+    "*.inc",
+)
+CODEQL_COMPILE_QUERY = (
+    'mnemonic("CppCompile", deps('
+    "//bindings/c/... union //bindings/cpp/... union "
+    "//examples/c/... union //examples/cpp/... union "
+    "//bench/... union //bench:compare union //bench:shm_fluent_bench union "
+    "//tests/consumer/...))"
+)
+AQUERY_INPUTS = re.compile(r"^  Inputs: \[(?P<inputs>.*)\]$")
+# A CBMC harness is consumed by the bounded model checker and the explicit
+# clang-tidy profile, not by a Bazel compile action.  Each exclusion needs a
+# reason; an exclusion that becomes covered fails the inventory check.
+INVENTORY_EXCLUSIONS: dict[str, str] = {
+    "verification/cbmc/kernel_fifo.c": (
+        "CBMC proof harness, not a linked target; tools/verify_cbmc.sh is its "
+        "semantic gate and tools/clang_tidy.py parses it explicitly."
+    ),
+    "verification/cbmc/queue_bytes.c": (
+        "CBMC proof harness, not a linked target; tools/verify_cbmc.sh is its "
+        "semantic gate and tools/clang_tidy.py parses it explicitly."
+    ),
+    "verification/cbmc/queue_init.c": (
+        "CBMC proof harness, not a linked target; tools/verify_cbmc.sh is its "
+        "semantic gate and tools/clang_tidy.py parses it explicitly."
+    ),
+    "verification/cbmc/shm_layout.c": (
+        "CBMC proof harness, not a linked target; tools/verify_cbmc.sh is its "
+        "semantic gate and tools/clang_tidy.py parses it explicitly."
+    ),
+    "verification/cbmc/shm_name.c": (
+        "CBMC proof harness, not a linked target; tools/verify_cbmc.sh is its "
+        "semantic gate and tools/clang_tidy.py parses it explicitly."
+    ),
+}
+# Sources whose only Bazel target is restricted to a platform that the CodeQL
+# extraction cell does not run on.  The target is still queried below and must
+# remain platform-restricted, and on its native platform the source must appear
+# in an actual compile action.
+INVENTORY_ARCH_EXCLUSIONS: dict[str, tuple[str, str, str]] = {
+    "bindings/c/tests/test_lse_gate.c": (
+        "//bindings/c/tests:lse_gate",
+        "@platforms//cpu:arm64",
+        (
+            "the lse_gate target is arm64-only and is built and run by the "
+            "arm64 CI cells; the CodeQL C/C++ extraction runs on x86_64 and "
+            "cannot compile it"
+        ),
+    ),
+}
+ARM64_MACHINES = frozenset({"arm64", "aarch64"})
+
+
+class AlertQueryError(Exception):
+    """The alert or analysis response is unavailable or cannot be trusted."""
+
+
+@dataclass(frozen=True)
+class Alert:
+    """The fields of one code-scanning alert that the gate needs."""
+
+    number: int
+    rule: str
+    path: str
+    line: int
+    commit_sha: str
+    tool: str
+    state: str
+    url: str
+
+    def report(self) -> str:
+        """Return one operator-facing line with every required field."""
+        return (
+            f"#{self.number} {self.rule} {self.path}:{self.line}"
+            f" (latest instance {self.commit_sha}) {self.url}"
+        )
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """The fields of one code-scanning analysis that the gate needs."""
+
+    id: int
+    category: str
+    ref: str
+    commit_sha: str
+    analysis_key: str
+    results_count: int
+    rules_count: int
+    sarif_id: str
+    created_at: str
+    tool: str
+    tool_version: str
+    error: str
+
+
+@dataclass(frozen=True)
+class SarifStatus:
+    """The processing state of one uploaded SARIF file."""
+
+    processing_status: str
+    errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RunEvidence:
+    """The exact workflow run attempt, verified through the Actions API."""
+
+    id: int
+    attempt: int
+    ref: str
+    sha: str
+    event: str
+    status: str
+    conclusion: str
+    workflow_path: str
+    started_at: str
+
+
+@dataclass(frozen=True)
+class JobEvidence:
+    """One workflow job in the recorded run attempt."""
+
+    name: str
+    status: str
+    conclusion: str
+
+
+@dataclass(frozen=True)
+class RunIdentity:
+    """The exact workflow run, ref, and commit that must be named."""
+
+    run_id: int
+    run_attempt: int
+    ref: str
+    sha: str
+
+
+@dataclass(frozen=True)
+class AnalysisExpectation:
+    """The exact analysis identity one SARIF upload must carry."""
+
+    language: str
+    sarif_id: str
+    ref: str
+    sha: str
+    tool: str
+
+    @property
+    def category(self) -> str:
+        """Return the independently expected category for this language."""
+        return expected_category(self.language)
+
+
+@dataclass(frozen=True)
+class ProvenanceRequest:
+    """The inputs for validating and recording one analyze job's upload."""
+
+    path: Path
+    language: str
+    sarif_id: str
+    repo: str
+    identity: RunIdentity
+    tool: str
+
+    def expectation(self) -> AnalysisExpectation:
+        """Return the analysis identity this request must observe."""
+        return AnalysisExpectation(
+            language=self.language,
+            sarif_id=self.sarif_id,
+            ref=self.identity.ref,
+            sha=self.identity.sha,
+            tool=self.tool,
+        )
+
+
+@dataclass(frozen=True)
+class GateSpec:
+    """The exact evidence one alert gate must validate."""
+
+    repo: str
+    identity: RunIdentity
+    tool: str
+    provenance_dir: Path
+    expected_categories: tuple[str, ...] = EXPECTED_CATEGORIES
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """The identity of one analyze job's exact SARIF upload."""
+
+    schema: int
+    language: str
+    analysis_key: str
+    category: str
+    sarif_id: str
+    run_id: int
+    run_attempt: int
+    ref: str
+    sha: str
+    workflow: str
+
+    def as_json(self) -> dict[str, object]:
+        """Return the JSON object written to the provenance artifact."""
+        return {
+            "schema": self.schema,
+            "language": self.language,
+            "analysis_key": self.analysis_key,
+            "category": self.category,
+            "sarif_id": self.sarif_id,
+            "run_id": self.run_id,
+            "run_attempt": self.run_attempt,
+            "ref": self.ref,
+            "sha": self.sha,
+            "workflow": self.workflow,
+        }
+
+
+@dataclass(frozen=True)
+class ReleaseSpec:
+    """The exact API evidence a release gate must validate."""
+
+    repo: str
+    identity: RunIdentity
+    tool: str
+    expected_categories: tuple[str, ...] = EXPECTED_CATEGORIES
+
+
+def _object(value: object, label: str) -> dict[str, Any]:
+    """Return ``value`` as a JSON object or fail with the field label."""
+    if not isinstance(value, dict):
+        msg = f"{label} is not a JSON object"
+        raise AlertQueryError(msg)
+    return value
+
+
+def _string(mapping: dict[str, Any], key: str, label: str) -> str:
+    """Return a required non-empty string field."""
+    value = mapping.get(key)
+    if not isinstance(value, str) or not value:
+        msg = f"{label}.{key} is missing or not a non-empty string"
+        raise AlertQueryError(msg)
+    return value
+
+
+def _optional_string(mapping: dict[str, Any], key: str, label: str) -> str:
+    """Return an optional string field, treating an absent value as empty."""
+    value = mapping.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        msg = f"{label}.{key} is present but not a string"
+        raise AlertQueryError(msg)
+    return value
+
+
+def _explicit_string(mapping: dict[str, Any], key: str, label: str) -> str:
+    """Return a required string field that may be empty but not absent or null."""
+    value = mapping.get(key)
+    if not isinstance(value, str):
+        msg = f"{label}.{key} is missing, null, or not a string"
+        raise AlertQueryError(msg)
+    return value
+
+
+def _integer(mapping: dict[str, Any], key: str, label: str) -> int:
+    """Return a required non-negative integer field."""
+    value = mapping.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        msg = f"{label}.{key} is missing or not a non-negative integer"
+        raise AlertQueryError(msg)
+    return value
+
+
+def _positive_integer(mapping: dict[str, Any], key: str, label: str) -> int:
+    """Return a required positive integer field."""
+    value = mapping.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        msg = f"{label}.{key} is missing or not a positive integer"
+        raise AlertQueryError(msg)
+    return value
+
+
+def _optional_integer(mapping: dict[str, Any], key: str, label: str) -> int:
+    """Return an optional non-negative integer field, defaulting to zero."""
+    value = mapping.get(key)
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        msg = f"{label}.{key} is present but not a non-negative integer"
+        raise AlertQueryError(msg)
+    return value
+
+
+def parse_pages(text: str) -> list[object]:
+    """Parse the concatenated JSON arrays emitted by ``gh api --paginate``.
+
+    An empty response is treated as an error: a successful query with no
+    results still returns one page containing ``[]``.
+    """
+    decoder = json.JSONDecoder()
+    pages: list[object] = []
+    position = 0
+    while True:
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position == len(text):
+            break
+        try:
+            value, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError as error:
+            msg = f"malformed API JSON at byte {position}: {error}"
+            raise AlertQueryError(msg) from error
+        if not isinstance(value, list):
+            msg = "API response page is not a JSON array"
+            raise AlertQueryError(msg)
+        pages.extend(value)
+    if not pages and not text.strip():
+        msg = "API response is empty"
+        raise AlertQueryError(msg)
+    return pages
+
+
+def parse_single_object(text: str, label: str) -> dict[str, Any]:
+    """Parse one JSON object response, rejecting empty or non-object text."""
+    if not text.strip():
+        msg = f"{label} response is empty"
+        raise AlertQueryError(msg)
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as error:
+        msg = f"{label} response is not valid JSON: {error}"
+        raise AlertQueryError(msg) from error
+    return _object(value, label)
+
+
+def parse_alert(raw: object) -> Alert:
+    """Validate one code-scanning alert object and return its gate fields."""
+    alert = _object(raw, "alert")
+    instance = _object(alert.get("most_recent_instance"), "alert.most_recent_instance")
+    location = _object(instance.get("location"), "alert.most_recent_instance.location")
+    rule = _object(alert.get("rule"), "alert.rule")
+    tool = _object(alert.get("tool"), "alert.tool")
+    return Alert(
+        number=_integer(alert, "number", "alert"),
+        rule=_string(rule, "id", "alert.rule"),
+        path=_string(location, "path", "alert.most_recent_instance.location"),
+        line=_integer(location, "start_line", "alert.most_recent_instance.location"),
+        commit_sha=_string(instance, "commit_sha", "alert.most_recent_instance"),
+        tool=_string(tool, "name", "alert.tool"),
+        state=_string(alert, "state", "alert"),
+        url=_string(alert, "html_url", "alert"),
+    )
+
+
+def parse_analysis(raw: object) -> Analysis:
+    """Validate one code-scanning analysis object and return its gate fields."""
+    analysis = _object(raw, "analysis")
+    tool = _object(analysis.get("tool"), "analysis.tool")
+    return Analysis(
+        id=_integer(analysis, "id", "analysis"),
+        category=_string(analysis, "category", "analysis"),
+        ref=_string(analysis, "ref", "analysis"),
+        commit_sha=_string(analysis, "commit_sha", "analysis"),
+        analysis_key=_optional_string(analysis, "analysis_key", "analysis"),
+        results_count=_integer(analysis, "results_count", "analysis"),
+        rules_count=_optional_integer(analysis, "rules_count", "analysis"),
+        sarif_id=_optional_string(analysis, "sarif_id", "analysis"),
+        created_at=_string(analysis, "created_at", "analysis"),
+        tool=_string(tool, "name", "analysis.tool"),
+        tool_version=_optional_string(tool, "version", "analysis.tool"),
+        error=_explicit_string(analysis, "error", "analysis"),
+    )
+
+
+def parse_alerts(text: str) -> list[Alert]:
+    """Parse and validate every alert in the paginated response text."""
+    return [parse_alert(raw) for raw in parse_pages(text)]
+
+
+def parse_analyses(text: str) -> list[Analysis]:
+    """Parse and validate every analysis in the paginated response text."""
+    return [parse_analysis(raw) for raw in parse_pages(text)]
+
+
+def parse_sarif_status(text: str) -> SarifStatus:
+    """Validate one SARIF upload status object.
+
+    GitHub omits ``errors`` when the upload has none, so a missing or null
+    field means an empty error list.  A present value of any other type is
+    malformed and fails closed.
+    """
+    raw = parse_single_object(text, "SARIF upload status")
+    status = _string(raw, "processing_status", "SARIF upload status")
+    errors = raw.get("errors")
+    if errors is None:
+        errors = []
+    elif not isinstance(errors, list):
+        msg = "SARIF upload status.errors is present but not a list"
+        raise AlertQueryError(msg)
+    return SarifStatus(
+        processing_status=status,
+        errors=tuple(str(error) for error in errors),
+    )
+
+
+def parse_run_evidence(text: str) -> RunEvidence:
+    """Validate one workflow run attempt object and return its gate fields."""
+    raw = parse_single_object(text, "workflow run attempt")
+    return RunEvidence(
+        id=_integer(raw, "id", "workflow run attempt"),
+        attempt=_integer(raw, "run_attempt", "workflow run attempt"),
+        ref=_string(raw, "ref", "workflow run attempt"),
+        sha=_string(raw, "head_sha", "workflow run attempt"),
+        event=_string(raw, "event", "workflow run attempt"),
+        status=_string(raw, "status", "workflow run attempt"),
+        conclusion=_optional_string(raw, "conclusion", "workflow run attempt"),
+        workflow_path=_string(raw, "path", "workflow run attempt"),
+        started_at=_string(raw, "run_started_at", "workflow run attempt"),
+    )
+
+
+def parse_job(raw: object) -> JobEvidence:
+    """Validate one workflow job object and return its gate fields."""
+    job = _object(raw, "workflow job")
+    return JobEvidence(
+        name=_string(job, "name", "workflow job"),
+        status=_string(job, "status", "workflow job"),
+        conclusion=_optional_string(job, "conclusion", "workflow job"),
+    )
+
+
+def parse_jobs(text: str) -> list[JobEvidence]:
+    """Parse every job in one or more paginated job-list responses."""
+    decoder = json.JSONDecoder()
+    jobs: list[JobEvidence] = []
+    position = 0
+    while True:
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position == len(text):
+            break
+        try:
+            value, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError as error:
+            msg = f"malformed job-list JSON at byte {position}: {error}"
+            raise AlertQueryError(msg) from error
+        page = _object(value, "workflow job page")
+        raw_jobs = page.get("jobs")
+        if not isinstance(raw_jobs, list):
+            msg = "workflow job page.jobs is missing or not a JSON array"
+            raise AlertQueryError(msg)
+        jobs.extend(parse_job(raw) for raw in raw_jobs)
+    if not jobs and not text.strip():
+        msg = "workflow job response is empty"
+        raise AlertQueryError(msg)
+    return jobs
+
+
+def parse_provenance(text: str, label: str) -> Provenance:
+    """Validate one recorded provenance document."""
+    raw = parse_single_object(text, label)
+    schema = _integer(raw, "schema", label)
+    if schema != PROVENANCE_SCHEMA:
+        msg = f"{label}.schema is {schema}, expected {PROVENANCE_SCHEMA}"
+        raise AlertQueryError(msg)
+    return Provenance(
+        schema=schema,
+        language=_string(raw, "language", label),
+        analysis_key=_string(raw, "analysis_key", label),
+        category=_string(raw, "category", label),
+        sarif_id=_string(raw, "sarif_id", label),
+        run_id=_positive_integer(raw, "run_id", label),
+        run_attempt=_positive_integer(raw, "run_attempt", label),
+        ref=_string(raw, "ref", label),
+        sha=_string(raw, "sha", label),
+        workflow=_string(raw, "workflow", label),
+    )
+
+
+def _run_gh(command: list[str]) -> str:
+    """Run one fixed ``gh api`` command and return its stdout."""
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed argument vector, no shell
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=GH_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        msg = f"could not run gh api: {error}"
+        raise AlertQueryError(msg) from error
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "no error output"
+        msg = f"gh api failed with exit {result.returncode}: {detail}"
+        raise AlertQueryError(msg)
+    return result.stdout
+
+
+def fetch_alert_json(repo: str, ref: str) -> str:
+    """Return the concatenated open-alert pages for one exact ref."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-f",
+            "state=open",
+            "-f",
+            f"tool_name={DEFAULT_TOOL}",
+            "-f",
+            f"ref={ref}",
+            "-f",
+            "per_page=100",
+            f"repos/{repo}/code-scanning/alerts",
+        ]
+    )
+
+
+def fetch_sarif_json(repo: str, sarif_id: str) -> str:
+    """Return the processing status of one exact SARIF upload."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "-H",
+            "Accept: application/vnd.github+json",
+            f"repos/{repo}/code-scanning/sarifs/{sarif_id}",
+        ]
+    )
+
+
+def fetch_sarif_analysis_json(repo: str, sarif_id: str) -> str:
+    """Return the analyses attributed to one exact SARIF upload."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-f",
+            f"sarif_id={sarif_id}",
+            "-f",
+            "per_page=100",
+            f"repos/{repo}/code-scanning/analyses",
+        ]
+    )
+
+
+def fetch_run_attempt_json(repo: str, run_id: int, attempt: int) -> str:
+    """Return one exact workflow run attempt."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "-H",
+            "Accept: application/vnd.github+json",
+            f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}",
+        ]
+    )
+
+
+def fetch_run_jobs_json(repo: str, run_id: int, attempt: int) -> str:
+    """Return every job in one exact workflow run attempt."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-f",
+            "per_page=100",
+            f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
+        ]
+    )
+
+
+def fetch_ref_analyses_json(repo: str, ref: str) -> str:
+    """Return every analysis attributed to one exact ref."""
+    return _run_gh(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-f",
+            f"ref={ref}",
+            "-f",
+            f"tool_name={DEFAULT_TOOL}",
+            "-f",
+            "per_page=100",
+            f"repos/{repo}/code-scanning/analyses",
+        ]
+    )
+
+
+@dataclass(frozen=True)
+class Fetchers:
+    """Injectable GitHub API readers used by the gate and its self-test."""
+
+    sarif: Callable[[str, str], str] = fetch_sarif_json
+    analyses: Callable[[str, str], str] = fetch_sarif_analysis_json
+    alerts: Callable[[str, str], str] = fetch_alert_json
+
+
+DEFAULT_FETCHERS = Fetchers()
+
+
+@dataclass(frozen=True)
+class ReleaseFetchers:
+    """Injectable API readers used by the API-authoritative release gate."""
+
+    run: Callable[[str, int, int], str] = fetch_run_attempt_json
+    jobs: Callable[[str, int, int], str] = fetch_run_jobs_json
+    analyses: Callable[[str, str], str] = fetch_ref_analyses_json
+    alerts: Callable[[str, str], str] = fetch_alert_json
+
+
+DEFAULT_RELEASE_FETCHERS = ReleaseFetchers()
+
+
+def open_alerts(alerts: list[Alert], *, tool: str) -> list[Alert]:
+    """Return every open alert from ``tool`` at the queried ref."""
+    return [alert for alert in alerts if alert.state == "open" and alert.tool == tool]
+
+
+def expected_category(language: str) -> str:
+    """Return the independently expected category for one analyze job."""
+    return f"{EXPECTED_CATEGORY_PREFIX}{language}"
+
+
+def sarif_status_failures(status: SarifStatus, sarif_id: str) -> list[str]:
+    """Return the processing failures for one SARIF upload."""
+    failures: list[str] = []
+    if status.processing_status != "complete":
+        failures.append(
+            f"SARIF upload {sarif_id} processing status is "
+            f"{status.processing_status!r}, expected 'complete'"
+        )
+    if status.errors:
+        failures.append(
+            f"SARIF upload {sarif_id} reports errors: " + "; ".join(status.errors)
+        )
+    return failures
+
+
+def analysis_evidence_failures(  # noqa: C901 - explicit evidence fields
+    analyses: list[Analysis],
+    expectation: AnalysisExpectation,
+) -> list[str]:
+    """Validate the single analysis record for one exact SARIF upload."""
+    category = expectation.category
+    matching = [
+        analysis for analysis in analyses if analysis.sarif_id == expectation.sarif_id
+    ]
+    if not matching:
+        return [
+            (
+                f"no {expectation.tool} analysis record for SARIF upload "
+                f"{expectation.sarif_id}"
+            )
+        ]
+    if len(matching) != 1:
+        return [
+            (
+                f"{len(matching)} {expectation.tool} analysis records reference SARIF "
+                f"upload {expectation.sarif_id}, expected exactly one"
+            )
+        ]
+    analysis = matching[0]
+    failures: list[str] = []
+    if analysis.category != category:
+        failures.append(
+            f"analysis category is {analysis.category!r}, expected {category!r}"
+        )
+    if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
+        failures.append(
+            f"analysis key is {analysis.analysis_key!r}, expected "
+            f"{EXPECTED_ANALYSIS_KEY!r}"
+        )
+    if analysis.ref != expectation.ref:
+        failures.append(
+            f"analysis ref is {analysis.ref!r}, expected {expectation.ref!r}"
+        )
+    if analysis.commit_sha != expectation.sha:
+        failures.append(
+            f"analysis commit is {analysis.commit_sha}, expected {expectation.sha}"
+        )
+    if analysis.tool != expectation.tool:
+        failures.append(
+            f"analysis tool is {analysis.tool!r}, expected {expectation.tool!r}"
+        )
+    if analysis.tool_version != CODEQL_CLI_VERSION:
+        failures.append(
+            f"analysis used CLI {analysis.tool_version}, expected reviewed "
+            f"{CODEQL_CLI_VERSION}"
+        )
+    if analysis.results_count != 0:
+        failures.append(
+            f"analysis reports {analysis.results_count} result(s), expected zero"
+        )
+    if analysis.rules_count <= 0:
+        failures.append(
+            "analysis reports no rules, expected a non-empty rule inventory"
+        )
+    if analysis.error:
+        failures.append(f"analysis failed: {analysis.error!r}")
+    return failures
+
+
+def provenance_failures(  # noqa: C901 - explicit provenance fields
+    provenances: list[Provenance],
+    identity: RunIdentity,
+    expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
+) -> list[str]:
+    """Validate the exact per-language provenance document set."""
+    failures: list[str] = []
+    by_language: dict[str, Provenance] = {}
+    expected = set(expected_languages)
+    for provenance in provenances:
+        language = provenance.language
+        if language not in expected:
+            failures.append(f"unexpected provenance language {language!r}")
+        if language in by_language:
+            failures.append(f"duplicate provenance for language {language!r}")
+        else:
+            by_language[language] = provenance
+        if provenance.analysis_key != EXPECTED_ANALYSIS_KEY:
+            failures.append(
+                f"provenance for {language!r} names analysis key "
+                f"{provenance.analysis_key!r}, expected {EXPECTED_ANALYSIS_KEY!r}"
+            )
+        if provenance.category != expected_category(language):
+            failures.append(
+                f"provenance for {language!r} names category "
+                f"{provenance.category!r}, expected "
+                f"{expected_category(language)!r}"
+            )
+        if provenance.run_id != identity.run_id:
+            failures.append(
+                f"provenance for {language!r} is from run {provenance.run_id}, "
+                f"expected {identity.run_id}"
+            )
+        if provenance.run_attempt != identity.run_attempt:
+            failures.append(
+                f"provenance for {language!r} is from attempt "
+                f"{provenance.run_attempt}, expected {identity.run_attempt}"
+            )
+        if provenance.ref != identity.ref:
+            failures.append(
+                f"provenance for {language!r} is for ref {provenance.ref!r}, "
+                f"expected {identity.ref!r}"
+            )
+        if provenance.sha != identity.sha:
+            failures.append(
+                f"provenance for {language!r} is for commit {provenance.sha}, "
+                f"expected {identity.sha}"
+            )
+        if provenance.workflow != EXPECTED_WORKFLOW:
+            failures.append(
+                f"provenance for {language!r} names workflow "
+                f"{provenance.workflow!r}, expected {EXPECTED_WORKFLOW!r}"
+            )
+    failures.extend(
+        f"no provenance document for expected language {language!r}"
+        for language in expected_languages
+        if language not in by_language
+    )
+    return failures
+
+
+def load_provenances(directory: Path) -> list[Provenance]:
+    """Read every provenance JSON document below ``directory``."""
+    if not directory.is_dir():
+        msg = f"provenance directory does not exist: {directory}"
+        raise AlertQueryError(msg)
+    files = sorted(path for path in directory.rglob("*") if path.is_file())
+    if not files:
+        msg = f"provenance directory is empty: {directory}"
+        raise AlertQueryError(msg)
+    non_json = [path for path in files if path.suffix != ".json"]
+    if non_json:
+        msg = "provenance artifacts contain unexpected files: " + ", ".join(
+            str(path) for path in non_json
+        )
+        raise AlertQueryError(msg)
+    provenances: list[Provenance] = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            msg = f"could not read provenance document {path}: {error}"
+            raise AlertQueryError(msg) from error
+        provenances.append(parse_provenance(text, f"provenance {path.name}"))
+    return provenances
+
+
+def record_provenance(
+    request: ProvenanceRequest,
+    fetchers: Fetchers = DEFAULT_FETCHERS,
+) -> int:
+    """Validate one analyze job's upload and record its exact identity."""
+    try:
+        status = parse_sarif_status(fetchers.sarif(request.repo, request.sarif_id))
+        analyses = parse_analyses(fetchers.analyses(request.repo, request.sarif_id))
+    except AlertQueryError as error:
+        print(f"codeql-provenance: {error}", file=sys.stderr)
+        return 1
+    failures = sarif_status_failures(status, request.sarif_id)
+    failures.extend(analysis_evidence_failures(analyses, request.expectation()))
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        return 1
+    provenance = Provenance(
+        schema=PROVENANCE_SCHEMA,
+        language=request.language,
+        analysis_key=EXPECTED_ANALYSIS_KEY,
+        category=expected_category(request.language),
+        sarif_id=request.sarif_id,
+        run_id=request.identity.run_id,
+        run_attempt=request.identity.run_attempt,
+        ref=request.identity.ref,
+        sha=request.identity.sha,
+        workflow=EXPECTED_WORKFLOW,
+    )
+    request.path.parent.mkdir(parents=True, exist_ok=True)
+    request.path.write_text(
+        json.dumps(provenance.as_json(), indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"codeql-provenance: recorded {request.language} SARIF "
+        f"{request.sarif_id} for run {request.identity.run_id} attempt "
+        f"{request.identity.run_attempt}"
+    )
+    return 0
+
+
+def run_gate(
+    spec: GateSpec,
+    fetchers: Fetchers = DEFAULT_FETCHERS,
+) -> int:
+    """Require exact SARIF provenance, then reject every open alert at the ref."""
+    try:
+        provenances = load_provenances(spec.provenance_dir)
+    except AlertQueryError as error:
+        print(f"codeql-alerts: {error}", file=sys.stderr)
+        return 1
+    failures = provenance_failures(
+        provenances,
+        spec.identity,
+        expected_languages=spec.expected_categories,
+    )
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        return 1
+    by_language = {provenance.language: provenance for provenance in provenances}
+    for language in spec.expected_categories:
+        provenance = by_language[language]
+        try:
+            status = parse_sarif_status(fetchers.sarif(spec.repo, provenance.sarif_id))
+            analyses = parse_analyses(fetchers.analyses(spec.repo, provenance.sarif_id))
+        except AlertQueryError as error:
+            failures.append(f"{language}: {error}")
+            continue
+        evidence = sarif_status_failures(status, provenance.sarif_id)
+        evidence.extend(
+            analysis_evidence_failures(
+                analyses,
+                AnalysisExpectation(
+                    language=language,
+                    sarif_id=provenance.sarif_id,
+                    ref=spec.identity.ref,
+                    sha=spec.identity.sha,
+                    tool=spec.tool,
+                ),
+            )
+        )
+        failures.extend(f"{language}: {failure}" for failure in evidence)
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        return 1
+    try:
+        alerts = parse_alerts(fetchers.alerts(spec.repo, spec.identity.ref))
+    except AlertQueryError as error:
+        print(f"codeql-alerts: {error}", file=sys.stderr)
+        return 1
+    matches = open_alerts(alerts, tool=spec.tool)
+    exact = [alert for alert in matches if alert.commit_sha == spec.identity.sha]
+    for alert in matches:
+        print(alert.report(), file=sys.stderr)
+    if matches:
+        print(
+            f"codeql-alerts: {len(matches)} open {spec.tool} alert(s) at "
+            f"{spec.identity.ref} ({len(exact)} with a latest instance at "
+            f"{spec.identity.sha})",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"codeql-alerts: no open {spec.tool} alerts at {spec.identity.ref} "
+        f"for commit {spec.identity.sha}"
+    )
+    return 0
+
+
+def run_evidence_failures(evidence: RunEvidence, identity: RunIdentity) -> list[str]:
+    """Validate one workflow run attempt against the release identity."""
+    failures: list[str] = []
+    if evidence.id != identity.run_id:
+        failures.append(f"workflow run id is {evidence.id}, expected {identity.run_id}")
+    if evidence.attempt != identity.run_attempt:
+        failures.append(
+            f"workflow attempt is {evidence.attempt}, expected {identity.run_attempt}"
+        )
+    if evidence.ref != identity.ref:
+        failures.append(
+            f"workflow run ref is {evidence.ref!r}, expected {identity.ref!r}"
+        )
+    if evidence.sha != identity.sha:
+        failures.append(
+            f"workflow run commit is {evidence.sha}, expected {identity.sha}"
+        )
+    if evidence.event != "push":
+        failures.append(f"workflow run event is {evidence.event!r}, expected 'push'")
+    if evidence.status != "completed":
+        failures.append(
+            f"workflow run status is {evidence.status!r}, expected 'completed'"
+        )
+    if evidence.conclusion != "success":
+        failures.append(
+            f"workflow run conclusion is {evidence.conclusion!r}, expected 'success'"
+        )
+    if evidence.workflow_path != EXPECTED_WORKFLOW:
+        failures.append(
+            f"workflow run path is {evidence.workflow_path!r}, expected "
+            f"{EXPECTED_WORKFLOW!r}"
+        )
+    return failures
+
+
+def job_evidence_failures(
+    jobs: list[JobEvidence],
+    expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
+) -> list[str]:
+    """Require exactly one completed successful analyze job per language."""
+    failures: list[str] = []
+    expected_names = {f"Analyze {language}" for language in expected_languages}
+    unexpected = sorted(
+        {
+            job.name
+            for job in jobs
+            if job.name.startswith("Analyze ") and job.name not in expected_names
+        }
+    )
+    if unexpected:
+        failures.append(
+            "recorded run attempt has unexpected analyze jobs: "
+            + ", ".join(repr(name) for name in unexpected)
+        )
+    for language in expected_languages:
+        expected_name = f"Analyze {language}"
+        matching = [job for job in jobs if job.name == expected_name]
+        if not matching:
+            failures.append(f"recorded run attempt has no {expected_name!r} job")
+            continue
+        if len(matching) != 1:
+            failures.append(
+                f"recorded run attempt has {len(matching)} {expected_name!r} jobs, "
+                "expected exactly one"
+            )
+            continue
+        job = matching[0]
+        if job.status != "completed":
+            failures.append(
+                f"{expected_name!r} job status is {job.status!r}, expected 'completed'"
+            )
+        if job.conclusion != "success":
+            failures.append(
+                f"{expected_name!r} job conclusion is {job.conclusion!r}, "
+                "expected 'success'"
+            )
+    return failures
+
+
+def release_analysis_failures(  # noqa: C901 - explicit evidence fields
+    analyses: list[Analysis],
+    identity: RunIdentity,
+    *,
+    tool: str,
+    started_at: str,
+    expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
+) -> list[str]:
+    """Require exactly one clean analysis per language attributable to the attempt."""
+    failures: list[str] = []
+    attributable = [
+        analysis
+        for analysis in analyses
+        if analysis.ref == identity.ref
+        and analysis.commit_sha == identity.sha
+        and analysis.created_at >= started_at
+    ]
+    expected = {expected_category(language) for language in expected_languages}
+    unexpected = sorted({analysis.category for analysis in attributable} - expected)
+    if unexpected:
+        failures.append(
+            "recorded run attempt produced unexpected CodeQL analysis "
+            f"categories: {', '.join(unexpected)}"
+        )
+    for language in expected_languages:
+        category = expected_category(language)
+        matching = [
+            analysis for analysis in attributable if analysis.category == category
+        ]
+        if not matching:
+            failures.append(
+                f"no {tool} analysis for {language!r} from run attempt at "
+                f"{identity.ref} commit {identity.sha}"
+            )
+            continue
+        if len(matching) != 1:
+            failures.append(
+                f"{language!r} has {len(matching)} analyses from run attempt at "
+                f"{identity.ref} commit {identity.sha}, expected exactly one"
+            )
+            continue
+        analysis = matching[0]
+        if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
+            failures.append(
+                f"{language}: analysis key is {analysis.analysis_key!r}, "
+                f"expected {EXPECTED_ANALYSIS_KEY!r}"
+            )
+        if analysis.tool != tool:
+            failures.append(
+                f"{language}: analysis tool is {analysis.tool!r}, expected {tool!r}"
+            )
+        if analysis.tool_version != CODEQL_CLI_VERSION:
+            failures.append(
+                f"{language}: analysis used CLI {analysis.tool_version}, "
+                f"expected reviewed {CODEQL_CLI_VERSION}"
+            )
+        if analysis.results_count != 0:
+            failures.append(
+                f"{language}: analysis reports {analysis.results_count} "
+                "result(s), expected zero"
+            )
+        if analysis.rules_count is None or analysis.rules_count <= 0:
+            failures.append(
+                f"{language}: analysis reports no rules, expected a non-empty "
+                "rule inventory"
+            )
+        if analysis.error:
+            failures.append(f"{language}: analysis failed: {analysis.error!r}")
+    return failures
+
+
+def run_release(
+    spec: ReleaseSpec,
+    fetchers: ReleaseFetchers = DEFAULT_RELEASE_FETCHERS,
+) -> int:
+    """Verify the exact run attempt and analyses, then reject open alerts."""
+    try:
+        evidence = parse_run_evidence(
+            fetchers.run(spec.repo, spec.identity.run_id, spec.identity.run_attempt)
+        )
+    except AlertQueryError as error:
+        print(f"codeql-alerts: {error}", file=sys.stderr)
+        return 1
+    failures = run_evidence_failures(evidence, spec.identity)
+    try:
+        jobs = parse_jobs(
+            fetchers.jobs(
+                spec.repo,
+                spec.identity.run_id,
+                spec.identity.run_attempt,
+            )
+        )
+    except AlertQueryError as error:
+        failures.append(f"jobs: {error}")
+    else:
+        failures.extend(job_evidence_failures(jobs, spec.expected_categories))
+    try:
+        analyses = parse_analyses(fetchers.analyses(spec.repo, spec.identity.ref))
+    except AlertQueryError as error:
+        failures.append(f"analyses: {error}")
+        analyses = []
+    failures.extend(
+        release_analysis_failures(
+            analyses,
+            spec.identity,
+            tool=spec.tool,
+            started_at=evidence.started_at,
+            expected_languages=spec.expected_categories,
+        )
+    )
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        return 1
+    try:
+        alerts = parse_alerts(fetchers.alerts(spec.repo, spec.identity.ref))
+    except AlertQueryError as error:
+        print(f"codeql-alerts: {error}", file=sys.stderr)
+        return 1
+    matches = open_alerts(alerts, tool=spec.tool)
+    for alert in matches:
+        print(alert.report(), file=sys.stderr)
+    if matches:
+        print(
+            f"codeql-alerts: {len(matches)} open {spec.tool} alert(s) at "
+            f"{spec.identity.ref}",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"codeql-alerts: release gate verified run {spec.identity.run_id} "
+        f"attempt {spec.identity.run_attempt} for {spec.identity.ref} commit "
+        f"{spec.identity.sha}, one clean analysis per language, and no open "
+        f"{spec.tool} alerts"
+    )
+    return 0
+
+
+def tracked_cpp_files() -> list[str]:
+    """Return every tracked first-party C/C++ source and header."""
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed argument vector, no shell
+            ["git", "ls-files", "-z", "--", *INVENTORY_GLOBS],  # noqa: S607
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+        )
+    except OSError as error:
+        msg = f"could not run git ls-files: {error}"
+        raise AlertQueryError(msg) from error
+    if result.returncode != 0:
+        msg = f"git ls-files failed with exit {result.returncode}"
+        raise AlertQueryError(msg)
+    names = [name.decode() for name in result.stdout.split(b"\0") if name]
+    # Archive extraction on some hosts creates AppleDouble sidecars (`._name`)
+    # that are not tracked source.  Ignore them in the inventory audit.
+    return [name for name in names if not Path(name).name.startswith("._")]
+
+
+def _run_bazel(bazel: str, arguments: list[str]) -> str:
+    """Run one read-only Bazel query and return its stdout."""
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed argument vector, no shell
+            [bazel, *arguments],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=BAZEL_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        msg = f"could not run {bazel} {arguments[0]}: {error}"
+        raise AlertQueryError(msg) from error
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "no error output"
+        msg = f"{bazel} {arguments[0]} failed with exit {result.returncode}: {detail}"
+        raise AlertQueryError(msg)
+    return result.stdout
+
+
+def parse_aquery_inputs(text: str) -> set[str]:
+    """Return the source inputs of the compile actions in ``aquery`` text."""
+    paths: set[str] = set()
+    for line in text.splitlines():
+        match = AQUERY_INPUTS.match(line)
+        if match is None or not match.group("inputs"):
+            continue
+        for raw in match.group("inputs").split(", "):
+            path = raw.strip()
+            if not path or path.startswith(("bazel-out/", "external/", "/")):
+                continue
+            paths.add(path)
+    return paths
+
+
+def covered_source_paths(bazel: str) -> set[str]:
+    """Return the first-party sources in actual CodeQL C/C++ compile actions.
+
+    ``deps()`` proves target reachability only; an ``aquery`` over the same
+    graph proves that the extraction configuration emits a ``CppCompile``
+    action with the file as an input.
+    """
+    output = _run_bazel(
+        bazel,
+        ["aquery", "-c", "dbg", "--output=text", CODEQL_COMPILE_QUERY],
+    )
+    covered = parse_aquery_inputs(output)
+    if not covered:
+        msg = "aquery returned no C/C++ compile inputs"
+        raise AlertQueryError(msg)
+    return covered
+
+
+def parse_execution_log(text: str) -> list[dict[str, Any]]:
+    """Parse Bazel's concatenated JSON execution-log objects."""
+    objects: list[dict[str, Any]] = []
+    decoder = json.JSONDecoder()
+    index = 0
+    while index < len(text):
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            break
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except json.JSONDecodeError as error:
+            msg = f"malformed Bazel execution log: {error}"
+            raise AlertQueryError(msg) from error
+        if not isinstance(value, dict):
+            msg = "Bazel execution log contains a non-object entry"
+            raise AlertQueryError(msg)
+        objects.append(value)
+    if not objects:
+        msg = "Bazel execution log is empty"
+        raise AlertQueryError(msg)
+    return objects
+
+
+def _first_party_paths(
+    paths: set[str],
+    execution_root: Path | None = None,
+    repo_root: Path = ROOT,
+) -> set[str]:
+    """Return repository-relative first-party paths from one path set.
+
+    Bazel compiles ``hdrs`` through ``bazel-out/.../_virtual_includes``
+    symlinks.  The compiler depfile records those symlink paths, so resolve
+    them back to the workspace source they are evidence for.  Only a symlink
+    that stays inside ``repo_root`` is accepted; a generated or external file
+    never becomes first-party coverage.
+    """
+    first_party: set[str] = set()
+    for path in paths:
+        if path.startswith(("external/", "/")):
+            continue
+        if path.startswith("bazel-out/"):
+            if execution_root is None:
+                continue
+            try:
+                resolved = (execution_root / path).resolve()
+                relative = resolved.relative_to(repo_root.resolve())
+            except (OSError, ValueError):
+                continue
+            if relative.parts:
+                first_party.add(relative.as_posix())
+            continue
+        if "/" in path and not Path(path).name.startswith("._"):
+            first_party.add(path)
+    return first_party
+
+
+def _depfile_paths(text: str) -> set[str]:
+    """Return the dependency paths from one makefile-style depfile."""
+    flattened = text.replace("\\\n", " ")
+    _, _, dependencies = flattened.partition(":")
+    return {word for word in dependencies.split() if word}
+
+
+def execution_log_coverage(
+    execution_log: Path,
+    execution_root: Path,
+    tracked: list[str],
+    repo_root: Path = ROOT,
+) -> tuple[set[str], list[str]]:
+    """Return actual compiled sources and actively included headers.
+
+    The log is produced by the same Bazel invocation CodeQL traced, so a
+    ``CppCompile`` entry is an action the extractor saw.  A cached action did
+    not run and cannot be evidence.  The compiler's depfile, not the declared
+    Bazel inputs, proves which first-party headers were actually included.
+    Bazel virtual-include symlinks in a depfile are resolved to the workspace
+    source they point at.
+    """
+    try:
+        text = execution_log.read_text(encoding="utf-8")
+    except OSError as error:
+        msg = f"cannot read Bazel execution log {execution_log}: {error}"
+        raise AlertQueryError(msg) from error
+    objects = parse_execution_log(text)
+    source_suffixes = {".c", ".cc", ".cpp", ".cxx"}
+    covered: set[str] = set()
+    problems: list[str] = []
+    actions = 0
+    for entry in objects:
+        if entry.get("mnemonic") != "CppCompile":
+            continue
+        actions += 1
+        label = entry.get("targetLabel", "<unknown>")
+        if entry.get("cacheHit"):
+            problems.append(f"compile action was served from cache: {label}")
+        if entry.get("exitCode") != 0:
+            problems.append(
+                f"compile action failed with {entry.get('exitCode')}: {label}"
+            )
+        inputs = {
+            item["path"]
+            for item in entry.get("inputs", [])
+            if isinstance(item, dict) and isinstance(item.get("path"), str)
+        }
+        covered.update(
+            path
+            for path in _first_party_paths(inputs)
+            if Path(path).suffix.lower() in source_suffixes
+        )
+        depfiles = [
+            output
+            for output in entry.get("listedOutputs", [])
+            if isinstance(output, str) and output.endswith(".d")
+        ]
+        if not depfiles:
+            problems.append(f"compile action has no depfile: {label}")
+            continue
+        for depfile in depfiles:
+            path = execution_root / depfile
+            try:
+                dependencies = _depfile_paths(path.read_text(encoding="utf-8"))
+            except OSError as error:
+                problems.append(f"cannot read depfile {depfile}: {error}")
+                continue
+            covered.update(
+                path
+                for path in _first_party_paths(dependencies, execution_root, repo_root)
+                if path in set(tracked)
+            )
+    if actions == 0:
+        problems.append("execution log contains no CppCompile action")
+    return covered, problems
+
+
+def _arch_gated_target_failures(bazel: str) -> list[str]:
+    """Verify every platform-restricted exclusion still names a gated target."""
+    failures: list[str] = []
+    for path, (label, target_platform, reason) in sorted(
+        INVENTORY_ARCH_EXCLUSIONS.items()
+    ):
+        if not reason.strip():
+            failures.append(f"architecture exclusion has no reason: {path}")
+            continue
+        try:
+            matches = _run_bazel(
+                bazel,
+                [
+                    "query",
+                    "--output=label",
+                    f'attr(target_compatible_with, "{target_platform}", {label})',
+                ],
+            )
+        except AlertQueryError as error:
+            failures.append(f"cannot verify architecture exclusion {path}: {error}")
+            continue
+        if label not in matches.split():
+            failures.append(
+                f"architecture exclusion {path} no longer names a target "
+                f"restricted to {target_platform}: {label}"
+            )
+    return failures
+
+
+def inventory_failures(
+    tracked: list[str],
+    covered: set[str],
+    exclusions: dict[str, str],
+    *,
+    host_arch: str,
+) -> list[str]:
+    """Return uncovered files, stale exclusions, and reasonless exclusions."""
+    tracked_set = set(tracked)
+    excluded = set(exclusions)
+    arch_excluded = set(INVENTORY_ARCH_EXCLUSIONS)
+    required = tracked_set - excluded - arch_excluded
+    failures = [
+        f"not covered by a CodeQL-built target or exclusion: {path}"
+        for path in sorted(required - covered)
+    ]
+    if host_arch in ARM64_MACHINES:
+        failures.extend(
+            f"not covered by an actual compile action on arm64: {path}"
+            for path in sorted(arch_excluded - covered)
+        )
+    for path, reason in sorted(exclusions.items()):
+        if not reason.strip():
+            failures.append(f"exclusion has no reason: {path}")
+        if path not in tracked_set:
+            failures.append(f"exclusion is not a tracked C/C++ file: {path}")
+        elif path in covered:
+            failures.append(f"exclusion is already covered by a build target: {path}")
+    for path, (_label, _platform, reason) in sorted(INVENTORY_ARCH_EXCLUSIONS.items()):
+        if not reason.strip():
+            failures.append(f"architecture exclusion has no reason: {path}")
+        if path not in tracked_set:
+            failures.append(
+                f"architecture exclusion is not a tracked C/C++ file: {path}"
+            )
+    return failures
+
+
+def run_inventory(
+    bazel: str,
+    execution_log: Path | None = None,
+    execution_root: Path | None = None,
+) -> int:
+    """Check that every tracked first-party C/C++ file has extraction evidence.
+
+    With ``--execution-log`` the coverage comes from the same build CodeQL
+    traced: executed ``CppCompile`` actions and their depfiles.  Without it,
+    the declared ``aquery`` inputs remain the local fallback; CI always passes
+    the execution log.
+    """
+    if execution_log is not None and execution_root is None:
+        print(
+            "codeql-inventory: --execution-log requires --execution-root",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        tracked = tracked_cpp_files()
+        arch_failures = _arch_gated_target_failures(bazel)
+        if execution_log is not None:
+            covered, execution_failures = execution_log_coverage(
+                execution_log, cast("Path", execution_root), tracked
+            )
+        else:
+            covered = covered_source_paths(bazel)
+            execution_failures = []
+    except AlertQueryError as error:
+        print(f"codeql-inventory: {error}", file=sys.stderr)
+        return 1
+    failures = (
+        execution_failures
+        + arch_failures
+        + inventory_failures(
+            tracked,
+            covered,
+            INVENTORY_EXCLUSIONS,
+            host_arch=platform.machine(),
+        )
+    )
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        return 1
+    compiled = len(set(tracked) & covered)
+    mode = "executed compile actions" if execution_log else "declared compile actions"
+    print(
+        f"codeql-inventory: {compiled} tracked C/C++ file(s) in {mode} "
+        f"({len(INVENTORY_EXCLUSIONS)} reasoned exclusions, "
+        f"{len(INVENTORY_ARCH_EXCLUSIONS)} architecture-gated)"
+    )
+    return 0
+
+
+_SELFTEST_PAGES = """
+[
+  {
+    "number": 7,
+    "state": "open",
+    "html_url": "https://example.invalid/alerts/7",
+    "rule": {"id": "cpp/uncontrolled-arithmetic"},
+    "tool": {"name": "CodeQL"},
+    "most_recent_instance": {
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "location": {"path": "bindings/c/src/mpmc.c", "start_line": 42}
+    }
+  },
+  {
+    "number": 2,
+    "state": "open",
+    "html_url": "https://example.invalid/alerts/2",
+    "rule": {"id": "other/rule"},
+    "tool": {"name": "OtherTool"},
+    "most_recent_instance": {
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "location": {"path": "other/file.c", "start_line": 1}
+    }
+  }
+]
+[
+  {
+    "number": 3,
+    "state": "open",
+    "html_url": "https://example.invalid/alerts/3",
+    "rule": {"id": "cpp/wrong-commit"},
+    "tool": {"name": "CodeQL"},
+    "most_recent_instance": {
+      "commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "location": {"path": "bindings/c/src/mpmc.c", "start_line": 9}
+    }
+  },
+  {
+    "number": 4,
+    "state": "dismissed",
+    "html_url": "https://example.invalid/alerts/4",
+    "rule": {"id": "cpp/dismissed"},
+    "tool": {"name": "CodeQL"},
+    "most_recent_instance": {
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "location": {"path": "bindings/c/src/mpmc.c", "start_line": 7}
+    }
+  },
+  {
+    "number": 9,
+    "state": "open",
+    "html_url": "https://example.invalid/alerts/9",
+    "rule": {"id": "csharp/unsafe-call"},
+    "tool": {"name": "CodeQL"},
+    "most_recent_instance": {
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "location": {"path": "bindings/csharp/Mpmc.Lean/ShmBorrow.cs", "start_line": 5}
+    }
+  }
+]
+"""
+
+_SELFTEST_MALFORMED = {
+    "empty response": "",
+    "truncated JSON": '{bad-json"',
+    "object instead of page": "{}",
+    "alert without an instance": '[{"number": 7}]',
+    "negative alert number": (
+        '[{"number": -1, "state": "open", "html_url": "u",'
+        ' "rule": {"id": "r"}, "tool": {"name": "CodeQL"},'
+        ' "most_recent_instance": {"commit_sha": "c",'
+        ' "location": {"path": "p", "start_line": 1}}}]'
+    ),
+}
+
+_SELFTEST_REF = "refs/heads/main"
+_SELFTEST_SHA = "a" * 40
+_SELFTEST_OTHER_SHA = "b" * 40
+_SELFTEST_RUN_ID = 4242
+_SELFTEST_RUN_ATTEMPT = 3
+_SELFTEST_CREATED = "2026-01-01T00:00:00Z"
+_SELFTEST_IDENTITY = RunIdentity(
+    run_id=_SELFTEST_RUN_ID,
+    run_attempt=_SELFTEST_RUN_ATTEMPT,
+    ref=_SELFTEST_REF,
+    sha=_SELFTEST_SHA,
+)
+
+
+def _sarif_id(language: str) -> str:
+    """Return the self-test SARIF upload id for one language."""
+    return f"sarif-{language}"
+
+
+# Literal analysis categories produced by the pinned analyze action's uploaded
+# SARIF fixture for the workflow's explicit ``category: /language:<lang>``.
+# These are copied from the SARIF run's automation identity, not derived from
+# EXPECTED_ANALYSIS_KEY; the self-test below requires the checker's independent
+# expectation to agree with them for every language.
+_SELFTEST_ACTION_SARIF_CATEGORIES = {
+    "c-cpp": "/language:c-cpp",
+    "csharp": "/language:csharp",
+    "python": "/language:python",
+    "actions": "/language:actions",
+    "rust": "/language:rust",
+}
+
+
+@dataclass(frozen=True)
+class AnalysisFixture:
+    """Optional field overrides for one synthetic analysis record."""
+
+    error: str = ""
+    results: int = 0
+    rules: int = 10
+    sha: str = _SELFTEST_SHA
+    ref: str = _SELFTEST_REF
+    analysis_key: str = EXPECTED_ANALYSIS_KEY
+    category: str | None = None
+    sarif: str | None = None
+    tool: str = DEFAULT_TOOL
+    tool_version: str = CODEQL_CLI_VERSION
+    id: int = 1
+    created_at: str = _SELFTEST_CREATED
+
+
+@dataclass(frozen=True)
+class ProvenanceFixture:
+    """Optional field overrides for one synthetic provenance document."""
+
+    schema: int = PROVENANCE_SCHEMA
+    analysis_key: str = EXPECTED_ANALYSIS_KEY
+    category: str | None = None
+    sarif: str | None = None
+    run_id: int = _SELFTEST_RUN_ID
+    run_attempt: int = _SELFTEST_RUN_ATTEMPT
+    ref: str = _SELFTEST_REF
+    sha: str = _SELFTEST_SHA
+    workflow: str = EXPECTED_WORKFLOW
+
+
+def _job_fixture(
+    language: str,
+    *,
+    name: str | None = None,
+    status: str = "completed",
+    conclusion: str = "success",
+) -> dict[str, Any]:
+    """Return one synthetic analyze job for the self-test attempt."""
+    return {
+        "name": name if name is not None else f"Analyze {language}",
+        "status": status,
+        "conclusion": conclusion,
+    }
+
+
+def _analysis_fixture(
+    language: str,
+    fixture: AnalysisFixture | None = None,
+) -> dict[str, Any]:
+    """Return one analysis API object for the self-test target commit."""
+    values = fixture or AnalysisFixture()
+    return {
+        "id": values.id,
+        "category": (
+            values.category
+            if values.category is not None
+            else _SELFTEST_ACTION_SARIF_CATEGORIES.get(
+                language, f"{EXPECTED_CATEGORY_PREFIX}{language}"
+            )
+        ),
+        "ref": values.ref,
+        "commit_sha": values.sha,
+        "analysis_key": values.analysis_key,
+        "results_count": values.results,
+        "rules_count": values.rules,
+        "sarif_id": (values.sarif if values.sarif is not None else _sarif_id(language)),
+        "created_at": values.created_at,
+        "tool": {"name": values.tool, "version": values.tool_version},
+        "error": values.error,
+    }
+
+
+def _provenance_fixture(
+    language: str,
+    fixture: ProvenanceFixture | None = None,
+) -> dict[str, Any]:
+    """Return one provenance document for the self-test run."""
+    values = fixture or ProvenanceFixture()
+    return {
+        "schema": values.schema,
+        "language": language,
+        "analysis_key": values.analysis_key,
+        "category": (
+            values.category
+            if values.category is not None
+            else _SELFTEST_ACTION_SARIF_CATEGORIES.get(
+                language, f"{EXPECTED_CATEGORY_PREFIX}{language}"
+            )
+        ),
+        "sarif_id": (values.sarif if values.sarif is not None else _sarif_id(language)),
+        "run_id": values.run_id,
+        "run_attempt": values.run_attempt,
+        "ref": values.ref,
+        "sha": values.sha,
+        "workflow": values.workflow,
+    }
+
+
+def _provenance(
+    language: str,
+    fixture: ProvenanceFixture | None = None,
+) -> Provenance:
+    """Parse one provenance fixture into a dataclass."""
+    raw = _provenance_fixture(language, fixture)
+    return parse_provenance(json.dumps(raw), f"{language} provenance")
+
+
+def _provenance_documents() -> list[Provenance]:
+    """Return one clean provenance document per expected language."""
+    return [_provenance(language) for language in EXPECTED_CATEGORIES]
+
+
+def _write_provenances(directory: Path, documents: list[Provenance]) -> None:
+    """Write provenance documents as artifact files."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for index, document in enumerate(documents):
+        (directory / f"{index}-{document.language}.json").write_text(
+            json.dumps(document.as_json()), encoding="utf-8"
+        )
+
+
+def _missing_field(mapping: dict[str, Any], key: str) -> str:
+    """Return a one-analysis page without ``key``."""
+    raw = dict(mapping)
+    del raw[key]
+    return json.dumps([raw])
+
+
+_SELFTEST_COMPLETE_SARIF = json.dumps(
+    {"processing_status": "complete", "analyses_url": "u", "errors": []}
+)
+_SELFTEST_MALFORMED_ANALYSES = {
+    "analysis without a category": _missing_field(
+        _analysis_fixture("rust"), "category"
+    ),
+    "analysis without a ref": _missing_field(_analysis_fixture("rust"), "ref"),
+    "analysis without a result count": _missing_field(
+        _analysis_fixture("rust"), "results_count"
+    ),
+    "analysis without a creation time": _missing_field(
+        _analysis_fixture("rust"), "created_at"
+    ),
+    "analysis with a non-string error": json.dumps(
+        [{**_analysis_fixture("rust"), "error": 7}]
+    ),
+    "analysis without an error field": _missing_field(
+        _analysis_fixture("rust"), "error"
+    ),
+    "analysis with a null error": json.dumps(
+        [{**_analysis_fixture("rust"), "error": None}]
+    ),
+}
+_SELFTEST_MALFORMED_PROVENANCE = {
+    "empty provenance": "",
+    "non-object provenance": "[]",
+    "zero schema": json.dumps({**_provenance_fixture("rust"), "schema": 0}),
+    "zero run id": json.dumps({**_provenance_fixture("rust"), "run_id": 0}),
+    "string run attempt": json.dumps(
+        {**_provenance_fixture("rust"), "run_attempt": "3"}
+    ),
+    "missing workflow": json.dumps(
+        {k: v for k, v in _provenance_fixture("rust").items() if k != "workflow"}
+    ),
+}
+_SELFTEST_CLEAN_ANALYSIS = json.dumps([_analysis_fixture("rust")])
+_SELFTEST_OTHER_ANALYSIS_SHA = "b" * 40
+
+
+def _alert_fixture(
+    number: int,
+    *,
+    state: str = "open",
+    tool: str = DEFAULT_TOOL,
+    commit_sha: str = _SELFTEST_SHA,
+) -> dict[str, Any]:
+    """Return one code-scanning alert API object for the self-test."""
+    return {
+        "number": number,
+        "state": state,
+        "html_url": f"https://example.invalid/alerts/{number}",
+        "rule": {"id": "cpp/fixture"},
+        "tool": {"name": tool},
+        "most_recent_instance": {
+            "commit_sha": commit_sha,
+            "location": {"path": "bindings/c/src/mpmc.c", "start_line": 1},
+        },
+    }
+
+
+_SELFTEST_CLEAN_ALERTS = json.dumps([_alert_fixture(6, state="dismissed")])
+_SELFTEST_DISPLACED_ALERTS = json.dumps(
+    [_alert_fixture(5, commit_sha=_SELFTEST_OTHER_SHA)]
+)
+_SELFTEST_MATCHING_ALERTS = json.dumps([_alert_fixture(7)])
+
+
+def _selftest_error(text: str) -> str | None:
+    """Return the fail-closed error for ``text``, or ``None`` when accepted."""
+    try:
+        [parse_alert(raw) for raw in parse_pages(text)]
+    except AlertQueryError as error:
+        return str(error)
+    return None
+
+
+def _expect_provenance_failure(
+    failures: list[str],
+    label: str,
+    documents: list[Provenance],
+    needle: str,
+) -> None:
+    """Append a self-test failure unless the provenance set is rejected."""
+    gaps = provenance_failures(documents, _SELFTEST_IDENTITY)
+    if not gaps or not any(needle in gap for gap in gaps):
+        failures.append(f"{label}: expected a {needle!r} failure, got {gaps}")
+
+
+def _expect_analysis_failure(
+    failures: list[str],
+    label: str,
+    analyses: list[dict[str, Any]],
+    needle: str,
+    *,
+    sarif_id: str | None = None,
+) -> None:
+    """Append a self-test failure unless the analysis set is rejected."""
+    parsed = [parse_analysis(raw) for raw in analyses]
+    gaps = analysis_evidence_failures(
+        parsed,
+        AnalysisExpectation(
+            language="rust",
+            sarif_id=sarif_id if sarif_id is not None else _sarif_id("rust"),
+            ref=_SELFTEST_REF,
+            sha=_SELFTEST_SHA,
+            tool=DEFAULT_TOOL,
+        ),
+    )
+    if not gaps or not any(needle in gap for gap in gaps):
+        failures.append(f"{label}: expected a {needle!r} failure, got {gaps}")
+
+
+def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
+    failures: list[str],
+) -> None:
+    """Exercise provenance, SARIF status, analysis identity, and API failures."""
+    clean = _provenance_documents()
+    if provenance_failures(clean, _SELFTEST_IDENTITY):
+        failures.append("a clean provenance set was rejected")
+    failures.extend(
+        f"expected category for {language} is "
+        f"{expected_category(language)!r}, but the action's SARIF records "
+        f"{_SELFTEST_ACTION_SARIF_CATEGORIES[language]!r}"
+        for language in EXPECTED_CATEGORIES
+        if expected_category(language) != _SELFTEST_ACTION_SARIF_CATEGORIES[language]
+    )
+    for language in EXPECTED_CATEGORIES:
+        parsed = parse_analysis(_analysis_fixture(language))
+        if analysis_evidence_failures(
+            [parsed],
+            AnalysisExpectation(
+                language=language,
+                sarif_id=_sarif_id(language),
+                ref=_SELFTEST_REF,
+                sha=_SELFTEST_SHA,
+                tool=DEFAULT_TOOL,
+            ),
+        ):
+            failures.append(f"clean {language} analysis evidence was rejected")
+    complete = parse_sarif_status(_SELFTEST_COMPLETE_SARIF)
+    if sarif_status_failures(complete, _sarif_id("rust")):
+        failures.append("a complete SARIF upload was rejected")
+
+    def recording_analyses(_repo: str, sarif_id_value: str) -> str:
+        """Return the clean analysis for the language in the SARIF id."""
+        language = sarif_id_value.removeprefix("sarif-")
+        return json.dumps([_analysis_fixture(language)])
+
+    def record_complete_status(_repo: str, _sarif_id_value: str) -> str:
+        """Return a complete upload for the recording test."""
+        return _SELFTEST_COMPLETE_SARIF
+
+    with tempfile.TemporaryDirectory(prefix="codeql-record-") as temp:
+        record_path = Path(temp) / "nested" / "provenance.json"
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            status = record_provenance(
+                ProvenanceRequest(
+                    path=record_path,
+                    language="rust",
+                    sarif_id=_sarif_id("rust"),
+                    repo="owner/repo",
+                    identity=_SELFTEST_IDENTITY,
+                    tool=DEFAULT_TOOL,
+                ),
+                Fetchers(
+                    sarif=record_complete_status,
+                    analyses=recording_analyses,
+                ),
+            )
+        if status != 0 or not record_path.is_file():
+            failures.append("valid SARIF provenance was not recorded")
+        else:
+            recorded = parse_provenance(
+                record_path.read_text(encoding="utf-8"), "recorded provenance"
+            )
+            if (
+                recorded.language != "rust"
+                or recorded.sarif_id != _sarif_id("rust")
+                or recorded.run_attempt != _SELFTEST_RUN_ATTEMPT
+            ):
+                failures.append(f"recorded provenance has wrong fields: {recorded}")
+
+    def pending_record_status(_repo: str, _sarif_id_value: str) -> str:
+        """Return a pending upload for the recording test."""
+        return json.dumps({"processing_status": "pending", "errors": []})
+
+    with tempfile.TemporaryDirectory(prefix="codeql-record-") as temp:
+        rejected_path = Path(temp) / "provenance.json"
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            status = record_provenance(
+                ProvenanceRequest(
+                    path=rejected_path,
+                    language="rust",
+                    sarif_id=_sarif_id("rust"),
+                    repo="owner/repo",
+                    identity=_SELFTEST_IDENTITY,
+                    tool=DEFAULT_TOOL,
+                ),
+                Fetchers(
+                    sarif=pending_record_status,
+                    analyses=recording_analyses,
+                ),
+            )
+        if status != 1 or rejected_path.exists():
+            failures.append("pending SARIF upload was recorded as provenance")
+
+    _expect_provenance_failure(
+        failures,
+        "missing language",
+        [document for document in clean if document.language != "rust"],
+        "no provenance document",
+    )
+    _expect_provenance_failure(
+        failures,
+        "duplicate language",
+        [*clean, _provenance("rust")],
+        "duplicate provenance",
+    )
+    _expect_provenance_failure(
+        failures,
+        "extra language",
+        [*clean, _provenance("go")],
+        "unexpected provenance language",
+    )
+    replacements = {
+        "wrong run id": (
+            _provenance("rust", ProvenanceFixture(run_id=_SELFTEST_RUN_ID + 1)),
+            "from run",
+        ),
+        "wrong attempt": (
+            _provenance(
+                "rust", ProvenanceFixture(run_attempt=_SELFTEST_RUN_ATTEMPT + 1)
+            ),
+            "from attempt",
+        ),
+        "wrong ref": (
+            _provenance("rust", ProvenanceFixture(ref="refs/heads/other")),
+            "is for ref",
+        ),
+        "wrong commit": (
+            _provenance("rust", ProvenanceFixture(sha=_SELFTEST_OTHER_SHA)),
+            "is for commit",
+        ),
+        "wrong key": (
+            _provenance(
+                "rust",
+                ProvenanceFixture(analysis_key=".github/workflows/other.yml:analyze"),
+            ),
+            "names analysis key",
+        ),
+        "wrong category": (
+            _provenance("rust", ProvenanceFixture(category="/language:csharp")),
+            "names category",
+        ),
+        "wrong workflow": (
+            _provenance(
+                "rust",
+                ProvenanceFixture(workflow=".github/workflows/other.yml"),
+            ),
+            "names workflow",
+        ),
+    }
+    for label, (replacement, needle) in replacements.items():
+        _expect_provenance_failure(
+            failures,
+            label,
+            [
+                replacement if document.language == "rust" else document
+                for document in clean
+            ],
+            needle,
+        )
+
+    analysis_cases = {
+        "wrong analysis category": (
+            _analysis_fixture("rust", AnalysisFixture(category="/language:csharp")),
+            "analysis category",
+        ),
+        "wrong analysis key": (
+            _analysis_fixture(
+                "rust",
+                AnalysisFixture(analysis_key=".github/workflows/other.yml:analyze"),
+            ),
+            "analysis key",
+        ),
+        "wrong analysis ref": (
+            _analysis_fixture("rust", AnalysisFixture(ref="refs/heads/other")),
+            "analysis ref",
+        ),
+        "wrong analysis commit": (
+            _analysis_fixture("rust", AnalysisFixture(sha=_SELFTEST_OTHER_SHA)),
+            "analysis commit",
+        ),
+        "wrong analysis tool": (
+            _analysis_fixture("rust", AnalysisFixture(tool="OtherTool")),
+            "analysis tool",
+        ),
+        "CLI version drift": (
+            _analysis_fixture("rust", AnalysisFixture(tool_version="2.27.3")),
+            "used CLI 2.27.3",
+        ),
+        "nonzero result count": (
+            _analysis_fixture("rust", AnalysisFixture(results=2)),
+            "reports 2 result",
+        ),
+        "empty rule inventory": (
+            _analysis_fixture("rust", AnalysisFixture(rules=0)),
+            "reports no rules",
+        ),
+        "analysis error": (
+            _analysis_fixture("rust", AnalysisFixture(error="analysis failed")),
+            "analysis failed",
+        ),
+        "whitespace analysis error": (
+            _analysis_fixture("rust", AnalysisFixture(error=" ")),
+            "analysis failed",
+        ),
+        "wrong SARIF identity": (
+            _analysis_fixture("rust", AnalysisFixture(sarif="other-sarif")),
+            "no CodeQL analysis record",
+        ),
+    }
+    for label, (analysis, needle) in analysis_cases.items():
+        _expect_analysis_failure(failures, label, [analysis], needle)
+    _expect_analysis_failure(
+        failures, "missing analysis", [], "no CodeQL analysis record"
+    )
+    _expect_analysis_failure(
+        failures,
+        "duplicate analysis",
+        [_analysis_fixture("rust"), _analysis_fixture("rust")],
+        "expected exactly one",
+    )
+
+    for label, text, needle in (
+        (
+            "pending SARIF",
+            json.dumps({"processing_status": "pending", "errors": []}),
+            "status is 'pending'",
+        ),
+        (
+            "failed SARIF",
+            json.dumps({"processing_status": "failed", "errors": []}),
+            "status is 'failed'",
+        ),
+        (
+            "SARIF errors",
+            json.dumps(
+                {"processing_status": "complete", "errors": [{"message": "bad"}]}
+            ),
+            "reports errors",
+        ),
+    ):
+        gaps = sarif_status_failures(parse_sarif_status(text), _sarif_id("rust"))
+        if not any(needle in gap for gap in gaps):
+            failures.append(f"{label}: expected {needle!r}, got {gaps}")
+
+    # GitHub omits `errors` when a SARIF upload has none.  A missing or null
+    # field is the empty list; a present non-list value is malformed.
+    accepted_statuses: dict[str, dict[str, object]] = {
+        "missing errors": {"processing_status": "complete"},
+        "null errors": {"processing_status": "complete", "errors": None},
+        "empty errors": {"processing_status": "complete", "errors": []},
+    }
+    for label, sarif_status in accepted_statuses.items():
+        gaps = sarif_status_failures(
+            parse_sarif_status(json.dumps(sarif_status)), _sarif_id("rust")
+        )
+        if gaps:
+            failures.append(f"{label}: expected a complete upload, got {gaps}")
+    for label, bad_status in {
+        "string errors": {"processing_status": "complete", "errors": "bad"},
+        "object errors": {"processing_status": "complete", "errors": {}},
+    }.items():
+        try:
+            parse_sarif_status(json.dumps(bad_status))
+        except AlertQueryError:
+            continue
+        failures.append(f"{label} did not fail closed")
+
+    for label, text in _SELFTEST_MALFORMED_PROVENANCE.items():
+        try:
+            parse_provenance(text, label)
+        except AlertQueryError:
+            continue
+        failures.append(f"{label} did not fail closed")
+
+    def clean_status(_repo: str, _sarif_id_value: str) -> str:
+        """Return a complete upload status."""
+        return _SELFTEST_COMPLETE_SARIF
+
+    def clean_analyses(_repo: str, sarif_id_value: str) -> str:
+        """Return the analysis for the language encoded in the SARIF id."""
+        language = sarif_id_value.removeprefix("sarif-")
+        return json.dumps([_analysis_fixture(language)])
+
+    def clean_alerts(_repo: str, _ref: str) -> str:
+        """Return a dismissed alert."""
+        return _SELFTEST_CLEAN_ALERTS
+
+    clean_fetchers = Fetchers(
+        sarif=clean_status,
+        analyses=clean_analyses,
+        alerts=clean_alerts,
+    )
+
+    def run_case(
+        label: str,
+        documents: list[Provenance],
+        expected_status: int,
+        fetchers: Fetchers = clean_fetchers,
+    ) -> None:
+        """Run one gate scenario against a temporary provenance directory."""
+        with tempfile.TemporaryDirectory(prefix="codeql-selftest-") as temp:
+            directory = Path(temp)
+            _write_provenances(directory, documents)
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                status = run_gate(
+                    GateSpec(
+                        repo="owner/repo",
+                        identity=_SELFTEST_IDENTITY,
+                        tool=DEFAULT_TOOL,
+                        provenance_dir=directory,
+                    ),
+                    fetchers,
+                )
+        if status != expected_status:
+            failures.append(
+                f"{label}: expected gate exit {expected_status}, got {status}"
+            )
+
+    run_case("clean gate", clean, 0)
+
+    def pending_status(_repo: str, sarif_id_value: str) -> str:
+        """Return pending for c-cpp and complete otherwise."""
+        if sarif_id_value == _sarif_id("c-cpp"):
+            return json.dumps({"processing_status": "pending", "errors": []})
+        return _SELFTEST_COMPLETE_SARIF
+
+    def bad_analyses(_repo: str, sarif_id_value: str) -> str:
+        """Return an empty rule inventory for rust and clean data otherwise."""
+        language = sarif_id_value.removeprefix("sarif-")
+        rules = 0 if language == "rust" else 10
+        return json.dumps([_analysis_fixture(language, AnalysisFixture(rules=rules))])
+
+    def failing_status(_repo: str, _sarif_id_value: str) -> str:
+        """Raise a simulated SARIF status API failure."""
+        msg = "simulated SARIF status API failure"
+        raise AlertQueryError(msg)
+
+    def failing_analyses(_repo: str, _sarif_id_value: str) -> str:
+        """Raise a simulated analyses API failure."""
+        msg = "simulated analyses API failure"
+        raise AlertQueryError(msg)
+
+    def failing_alerts(_repo: str, _ref: str) -> str:
+        """Raise a simulated alerts API failure."""
+        msg = "simulated alerts API failure"
+        raise AlertQueryError(msg)
+
+    def matching_alerts(_repo: str, _ref: str) -> str:
+        """Return an open alert at the gated commit."""
+        return _SELFTEST_MATCHING_ALERTS
+
+    def displaced_alerts(_repo: str, _ref: str) -> str:
+        """Return an open alert whose latest instance moved to another commit."""
+        return _SELFTEST_DISPLACED_ALERTS
+
+    run_case("missing provenance at gate", clean[:-1], 1)
+    run_case("duplicate provenance at gate", [*clean, _provenance("rust")], 1)
+    run_case(
+        "pending SARIF at gate",
+        clean,
+        1,
+        Fetchers(sarif=pending_status),
+    )
+    run_case(
+        "bad analysis at gate",
+        clean,
+        1,
+        Fetchers(analyses=bad_analyses),
+    )
+    run_case(
+        "SARIF API failure",
+        clean,
+        1,
+        Fetchers(sarif=failing_status),
+    )
+    run_case(
+        "analyses API failure",
+        clean,
+        1,
+        Fetchers(analyses=failing_analyses),
+    )
+    run_case(
+        "alerts API failure",
+        clean,
+        1,
+        Fetchers(alerts=failing_alerts),
+    )
+    run_case(
+        "matching alert",
+        clean,
+        1,
+        Fetchers(alerts=matching_alerts),
+    )
+    run_case(
+        "displaced alert",
+        clean,
+        1,
+        Fetchers(alerts=displaced_alerts),
+    )
+    run_case("dismissed alert", clean, 0)
+
+
+def _inventory_selftest(failures: list[str]) -> None:
+    """Exercise compile-action parsing, coverage gaps, and exclusions."""
+    inputs = parse_aquery_inputs(
+        "action 'Compiling x'\n"
+        "  Mnemonic: CppCompile\n"
+        "  Inputs: [bazel-out/x.cppmap, bindings/c/src/mpmc.c,"
+        " external/foo.h, /abs.cc, bindings/c/include/mpmc.h]\n"
+        "  Outputs: [bazel-out/x.o]\n"
+    )
+    expected_inputs = {
+        "bindings/c/src/mpmc.c",
+        "bindings/c/include/mpmc.h",
+    }
+    if inputs != expected_inputs:
+        failures.append(
+            f"aquery input parsing returned {sorted(inputs)}, "
+            f"expected {sorted(expected_inputs)}"
+        )
+    tracked = [
+        "bindings/c/src/mpmc.c",
+        "tests/consumer/main.c",
+        "verification/cbmc/queue_init.c",
+        "bindings/c/tests/test_lse_gate.c",
+    ]
+    covered = {"bindings/c/src/mpmc.c", "tests/consumer/main.c"}
+    exclusions = {"verification/cbmc/queue_init.c": "CBMC proof harness"}
+    if inventory_failures(tracked, covered, exclusions, host_arch="x86_64"):
+        failures.append("clean x86_64 inventory reported a gap")
+    arm_missing = inventory_failures(tracked, covered, exclusions, host_arch="arm64")
+    if not any("on arm64" in failure for failure in arm_missing):
+        failures.append("uncovered architecture source was accepted on arm64")
+    missing = inventory_failures(
+        [*tracked, "bindings/c/src/uncovered.c"],
+        covered,
+        exclusions,
+        host_arch="x86_64",
+    )
+    if not any("uncovered.c" in failure for failure in missing):
+        failures.append("uncovered source was not reported")
+    stale = inventory_failures(
+        tracked,
+        covered | {"verification/cbmc/queue_init.c"},
+        exclusions,
+        host_arch="x86_64",
+    )
+    if not any("already covered" in failure for failure in stale):
+        failures.append("stale exclusion was not reported")
+    unknown = inventory_failures(
+        tracked,
+        covered,
+        {"verification/cbmc/missing.c": "reason"},
+        host_arch="x86_64",
+    )
+    if not any("not a tracked" in failure for failure in unknown):
+        failures.append("untracked exclusion was not reported")
+    unreasoned = inventory_failures(
+        tracked,
+        covered,
+        {"verification/cbmc/queue_init.c": " "},
+        host_arch="x86_64",
+    )
+    if not any("no reason" in failure for failure in unreasoned):
+        failures.append("reasonless exclusion was not reported")
+    _execution_log_selftest(failures)
+
+
+def _execution_log_selftest(failures: list[str]) -> None:
+    """Exercise executed-action, depfile, virtual-include, and cache checks."""
+    with tempfile.TemporaryDirectory(prefix="codeql-execution-selftest-") as tmp:
+        root = Path(tmp)
+        included = root / "src/include/mpmc.h"
+        included.parent.mkdir(parents=True)
+        included.write_text("/* header */\n", encoding="utf-8")
+        virtual = root / "bazel-out/bin/_virtual_includes/pkg/mpmc.h"
+        virtual.parent.mkdir(parents=True)
+        virtual.symlink_to(included)
+        depfile = root / "bazel-out/x.d"
+        depfile.parent.mkdir(parents=True, exist_ok=True)
+        depfile.write_text(
+            "x.o: bindings/c/src/mpmc.c bindings/c/include/mpmc.h "
+            "bazel-out/bin/_virtual_includes/pkg/mpmc.h\n",
+            encoding="utf-8",
+        )
+        entry = {
+            "mnemonic": "CppCompile",
+            "targetLabel": "//bindings/c:mpmc",
+            "exitCode": 0,
+            "cacheHit": False,
+            "inputs": [
+                {"path": "bindings/c/src/mpmc.c"},
+                {"path": "external/sdk/header.h"},
+            ],
+            "listedOutputs": ["bazel-out/x.d", "bazel-out/x.o"],
+        }
+        log = root / "execution.json"
+        log.write_text(json.dumps(entry), encoding="utf-8")
+        actual_tracked = [
+            "bindings/c/src/mpmc.c",
+            "bindings/c/include/mpmc.h",
+            "src/include/mpmc.h",
+        ]
+        covered_actual, actual_problems = execution_log_coverage(
+            log, root, actual_tracked, repo_root=root
+        )
+        if actual_problems or covered_actual != set(actual_tracked):
+            failures.append(
+                "execution-log coverage did not use depfile inclusions or "
+                "virtual-include sources: "
+                f"{sorted(covered_actual)} {actual_problems}"
+            )
+        cached = dict(entry, cacheHit=True)
+        log.write_text(json.dumps(cached), encoding="utf-8")
+        _, cached_problems = execution_log_coverage(log, root, actual_tracked)
+        if not any("cache" in problem for problem in cached_problems):
+            failures.append("cached compile action was accepted as execution evidence")
+        failed = dict(entry, exitCode=1)
+        log.write_text(json.dumps(failed), encoding="utf-8")
+        _, failed_problems = execution_log_coverage(log, root, actual_tracked)
+        if not any("failed" in problem for problem in failed_problems):
+            failures.append("failed compile action was accepted as execution evidence")
+        log.write_text("{not json", encoding="utf-8")
+        try:
+            parse_execution_log(log.read_text(encoding="utf-8"))
+        except AlertQueryError:
+            pass
+        else:
+            failures.append("malformed execution log was accepted")
+
+
+def _release_selftest(failures: list[str]) -> None:
+    """Exercise the API-authoritative release gate and its rejection paths."""
+    run_evidence = {
+        "id": _SELFTEST_RUN_ID,
+        "run_attempt": _SELFTEST_RUN_ATTEMPT,
+        "ref": _SELFTEST_REF,
+        "head_sha": _SELFTEST_SHA,
+        "event": "push",
+        "status": "completed",
+        "conclusion": "success",
+        "path": EXPECTED_WORKFLOW,
+        "run_started_at": _SELFTEST_CREATED,
+    }
+    clean_analyses = [_analysis_fixture(language) for language in EXPECTED_CATEGORIES]
+    clean_jobs = [_job_fixture(language) for language in EXPECTED_CATEGORIES]
+    spec = ReleaseSpec(
+        repo="owner/repo",
+        identity=_SELFTEST_IDENTITY,
+        tool=DEFAULT_TOOL,
+    )
+
+    def release_error(
+        *,
+        evidence: dict[str, Any] | None = None,
+        jobs: list[dict[str, Any]] | None = None,
+        analyses: list[dict[str, Any]] | None = None,
+        alerts: str = "[]",
+    ) -> tuple[int, str]:
+        """Run the release gate with synthetic API responses."""
+        fetchers = ReleaseFetchers(
+            run=lambda _repo, _id, _attempt: json.dumps(evidence or run_evidence),
+            jobs=lambda _repo, _id, _attempt: json.dumps(
+                {
+                    "total_count": len(clean_jobs if jobs is None else jobs),
+                    "jobs": clean_jobs if jobs is None else jobs,
+                }
+            ),
+            analyses=lambda _repo, _ref: json.dumps(
+                clean_analyses if analyses is None else analyses
+            ),
+            alerts=lambda _repo, _ref: alerts,
+        )
+        stderr = io.StringIO()
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            status = run_release(spec, fetchers)
+        return status, stderr.getvalue()
+
+    def expect_rejected(  # noqa: PLR0913 - explicit fixture inputs
+        label: str,
+        expected_text: str,
+        *,
+        evidence: dict[str, Any] | None = None,
+        jobs: list[dict[str, Any]] | None = None,
+        analyses: list[dict[str, Any]] | None = None,
+        alerts: str = "[]",
+    ) -> None:
+        """Require one release-gate scenario to fail with the expected text."""
+        status, error = release_error(
+            evidence=evidence, jobs=jobs, analyses=analyses, alerts=alerts
+        )
+        if status == 0:
+            failures.append(f"release gate accepted {label}")
+        elif expected_text not in error:
+            failures.append(
+                f"release gate rejected {label} without {expected_text!r}: {error}"
+            )
+
+    if release_error()[0] != 0:
+        failures.append("release gate rejected a clean API response")
+
+    # An older rerun analysis at the same commit predates this attempt and is
+    # not attributable to it; it is ignored rather than selected.
+    for label, extra in {
+        "a superseded failed analysis": _analysis_fixture(
+            "rust",
+            AnalysisFixture(
+                id=7, created_at="2025-12-31T00:00:00Z", error="superseded failure"
+            ),
+        ),
+        "a newer analysis at another commit": _analysis_fixture(
+            "rust",
+            AnalysisFixture(
+                id=9,
+                sha=_SELFTEST_OTHER_SHA,
+                created_at="2026-02-01T00:00:00Z",
+                error="other commit failure",
+            ),
+        ),
+    }.items():
+        status, error = release_error(analyses=[*clean_analyses, extra])
+        if status != 0:
+            failures.append(f"release gate rejected {label}: {error}")
+
+    expect_rejected(
+        "a duplicate analysis for one language",
+        "expected exactly one",
+        analyses=[
+            *clean_analyses,
+            _analysis_fixture("rust", AnalysisFixture(id=2)),
+        ],
+    )
+    expect_rejected(
+        "an analysis predating the run attempt",
+        "no CodeQL analysis for 'rust'",
+        analyses=[
+            _analysis_fixture(
+                "rust", AnalysisFixture(created_at="2025-12-31T00:00:00Z")
+            )
+            if fixture["category"] == "/language:rust"
+            else fixture
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "an unexpected analysis category",
+        "unexpected CodeQL analysis",
+        analyses=[
+            *clean_analyses,
+            _analysis_fixture("rust", AnalysisFixture(category="/language:ruby")),
+        ],
+    )
+    expect_rejected(
+        "a missing analyze job",
+        "has no 'Analyze rust' job",
+        jobs=[job for job in clean_jobs if job["name"] != "Analyze rust"],
+    )
+    expect_rejected(
+        "a failed analyze job",
+        "job conclusion is 'failure'",
+        jobs=[
+            _job_fixture("rust", conclusion="failure")
+            if job["name"] == "Analyze rust"
+            else job
+            for job in clean_jobs
+        ],
+    )
+    expect_rejected(
+        "a duplicate analyze job",
+        "expected exactly one",
+        jobs=[*clean_jobs, _job_fixture("rust")],
+    )
+    expect_rejected(
+        "an unexpected analyze job",
+        "unexpected analyze jobs: 'Analyze ruby'",
+        jobs=[*clean_jobs, _job_fixture("ruby")],
+    )
+
+    expect_rejected(
+        "an unclean analysis",
+        "analysis failed",
+        analyses=[
+            _analysis_fixture(
+                "rust",
+                AnalysisFixture(
+                    id=9,
+                    created_at="2026-01-02T00:00:00Z",
+                    error="failed",
+                ),
+            )
+            if fixture["category"] == "/language:rust"
+            else fixture
+            for fixture in clean_analyses
+        ],
+    )
+
+    expect_rejected(
+        "a wrong run ref",
+        "workflow run ref",
+        evidence={**run_evidence, "ref": "refs/heads/dev"},
+    )
+    expect_rejected(
+        "a wrong run attempt",
+        "workflow attempt",
+        evidence={**run_evidence, "run_attempt": _SELFTEST_RUN_ATTEMPT + 1},
+    )
+    expect_rejected(
+        "a failed run",
+        "conclusion",
+        evidence={**run_evidence, "conclusion": "failure"},
+    )
+    expect_rejected(
+        "a missing language",
+        "no CodeQL analysis for 'rust'",
+        analyses=[
+            fixture
+            for fixture in clean_analyses
+            if fixture["category"] != "/language:rust"
+        ],
+    )
+    expect_rejected(
+        "a wrong category",
+        "no CodeQL analysis for 'c-cpp'",
+        analyses=[
+            {
+                **fixture,
+                "category": (
+                    "/language:python"
+                    if fixture["category"] == "/language:c-cpp"
+                    else fixture["category"]
+                ),
+            }
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "a wrong analysis ref",
+        "no CodeQL analysis for 'python'",
+        analyses=[
+            {
+                **fixture,
+                "ref": (
+                    "refs/heads/dev"
+                    if fixture["category"] == "/language:python"
+                    else fixture["ref"]
+                ),
+            }
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "an analysis error",
+        "analysis failed",
+        analyses=[
+            {
+                **fixture,
+                "error": "database finalization failed"
+                if fixture["category"] == "/language:python"
+                else fixture["error"],
+            }
+            for fixture in clean_analyses
+        ],
+    )
+    expect_rejected(
+        "open alerts",
+        "open CodeQL alert",
+        alerts=_SELFTEST_PAGES,
+    )
+
+
+def selftest() -> int:
+    """Exercise parsing, filtering, reporting, and fail-closed behavior."""
+    try:
+        alerts = parse_alerts(_SELFTEST_PAGES)
+    except AlertQueryError as error:
+        print(f"selftest: fixture failed to parse: {error}", file=sys.stderr)
+        return 1
+    matching_sha = "a" * 40
+    matches = open_alerts(alerts, tool=DEFAULT_TOOL)
+    failures: list[str] = []
+    numbers = [alert.number for alert in matches]
+    if numbers != [7, 3, 9]:
+        failures.append(f"open-alert filter returned {numbers}, expected [7, 3, 9]")
+    exact = [alert for alert in matches if alert.commit_sha == matching_sha]
+    if [alert.number for alert in exact] != [7, 9]:
+        failures.append("failed to separate exact-commit alert instances")
+    reported = matches[0].report() if matches else ""
+    failures.extend(
+        f"report {reported!r} lacks {field!r}"
+        for field in (
+            "#7",
+            "cpp/uncontrolled-arithmetic",
+            "bindings/c/src/mpmc.c:42",
+            "https://example.invalid/alerts/7",
+            matching_sha,
+        )
+        if field not in reported
+    )
+    for label, text in _SELFTEST_MALFORMED.items():
+        if _selftest_error(text) is None:
+            failures.append(f"{label} did not fail closed")
+    for label, text in _SELFTEST_MALFORMED_ANALYSES.items():
+        try:
+            parse_analyses(text)
+        except AlertQueryError:
+            continue
+        failures.append(f"{label} did not fail closed")
+    _evidence_selftest(failures)
+    _release_selftest(failures)
+    _inventory_selftest(failures)
+    if failures:
+        for failure in failures:
+            print(f"selftest: {failure}", file=sys.stderr)
+        return 1
+    print(
+        "codeql selftest: ok (pagination, exact SARIF provenance, processing "
+        "status, filtered analyses, rules/results counts, independent analysis "
+        "keys, CLI version, run/attempt/ref/commit identity, displaced alert "
+        "instances, API failures, API-authoritative release jobs, unique "
+        "attempt analyses, and run identity, compile-action inventory, "
+        "fail-closed JSON)"
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912, PLR0915
+    """Record one SARIF provenance, run the gate, or run the self-test."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--repo", help="repository as OWNER/NAME")
+    parser.add_argument("--ref", help="full ref, for example refs/heads/main")
+    parser.add_argument("--sha", help="exact 40-character commit SHA")
+    parser.add_argument("--tool", default=DEFAULT_TOOL, help="alert tool name")
+    parser.add_argument(
+        "--record-provenance",
+        metavar="FILE",
+        help="validate one analyze job's SARIF upload and write FILE",
+    )
+    parser.add_argument(
+        "--provenance-dir",
+        metavar="DIR",
+        help="gate on the provenance artifacts downloaded below DIR",
+    )
+    parser.add_argument(
+        "--release",
+        action="store_true",
+        help=(
+            "verify the exact successful codeql.yml push run attempt and its "
+            "analyses through the API instead of downloading artifacts"
+        ),
+    )
+    parser.add_argument(
+        "--language",
+        choices=EXPECTED_CATEGORIES,
+        help="CodeQL language for --record-provenance",
+    )
+    parser.add_argument(
+        "--sarif-id",
+        help="SARIF upload id returned by the analyze step",
+    )
+    parser.add_argument("--run-id", type=int, help="exact workflow run id")
+    parser.add_argument("--run-attempt", type=int, help="exact workflow attempt")
+    parser.add_argument(
+        "--inventory",
+        action="store_true",
+        help="check tracked first-party C/C++ files against the CodeQL build",
+    )
+    parser.add_argument(
+        "--bazel",
+        default="bazel",
+        help="Bazel/Bazelisk executable used by --inventory (default: bazel)",
+    )
+    parser.add_argument(
+        "--execution-log",
+        type=Path,
+        help="Bazel JSON execution log from the CodeQL-traced build",
+    )
+    parser.add_argument(
+        "--execution-root",
+        type=Path,
+        help="Bazel execution root containing the depfiles named in the log",
+    )
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="run the offline self-test instead of querying the API",
+    )
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.inventory:
+        return run_inventory(args.bazel, args.execution_log, args.execution_root)
+    if args.record_provenance is not None and args.provenance_dir is not None:
+        parser.error("--record-provenance and --provenance-dir are exclusive")
+    if args.release and (
+        args.record_provenance is not None or args.provenance_dir is not None
+    ):
+        parser.error(
+            "--release is exclusive with --record-provenance and --provenance-dir"
+        )
+    if args.repo is None or args.ref is None or args.sha is None:
+        parser.error("--repo, --ref, and --sha are required unless --selftest is used")
+    repo = args.repo
+    if repo.count("/") != 1 or not all(repo.split("/")):
+        parser.error("--repo must be OWNER/NAME")
+    ref = args.ref
+    if not ref.startswith("refs/") or " " in ref:
+        parser.error("--ref must be a full ref such as refs/heads/main")
+    sha = args.sha
+    if SHA_PATTERN.fullmatch(sha) is None:
+        parser.error("--sha must be a 40-character lowercase hexadecimal commit id")
+    tool = args.tool
+    if not tool:
+        parser.error("--tool must be a non-empty alert tool name")
+
+    def positive(name: str, value: int | None) -> int:
+        """Return a required positive integer argument."""
+        if value is None or value <= 0:
+            parser.error(f"{name} must be a positive integer")
+        return value
+
+    if args.record_provenance is not None:
+        if args.language is None:
+            parser.error("--language is required with --record-provenance")
+        if not args.sarif_id:
+            parser.error("--sarif-id is required with --record-provenance")
+        return record_provenance(
+            ProvenanceRequest(
+                path=Path(args.record_provenance),
+                language=args.language,
+                sarif_id=args.sarif_id,
+                repo=repo,
+                identity=RunIdentity(
+                    run_id=positive("--run-id", args.run_id),
+                    run_attempt=positive("--run-attempt", args.run_attempt),
+                    ref=ref,
+                    sha=sha,
+                ),
+                tool=tool,
+            )
+        )
+    if args.provenance_dir is not None:
+        return run_gate(
+            GateSpec(
+                repo=repo,
+                identity=RunIdentity(
+                    run_id=positive("--run-id", args.run_id),
+                    run_attempt=positive("--run-attempt", args.run_attempt),
+                    ref=ref,
+                    sha=sha,
+                ),
+                tool=tool,
+                provenance_dir=Path(args.provenance_dir),
+            )
+        )
+    if args.release:
+        return run_release(
+            ReleaseSpec(
+                repo=repo,
+                identity=RunIdentity(
+                    run_id=positive("--run-id", args.run_id),
+                    run_attempt=positive("--run-attempt", args.run_attempt),
+                    ref=ref,
+                    sha=sha,
+                ),
+                tool=tool,
+            )
+        )
+    parser.error(
+        "--record-provenance, --provenance-dir, or --release is required for "
+        "the evidence gate"
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

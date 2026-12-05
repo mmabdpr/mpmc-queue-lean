@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -14,35 +15,47 @@
  * library; it proves that the four public functions are self-contained.
  */
 #include "mpmc.h"
+#include "mpmc/detail/impl.h"
 
 #include "test_util.h"
+#include <stdint.h>
 
 #include <stdio.h>
 
+static void check_two_items(mpmc_queue *queue) {
+  CHECK(mpmc_push(queue, 11));
+  CHECK(mpmc_push(queue, 22));
+  CHECK(mpmc_size_approx_internal(queue) == 2);
+}
+
+static void check_drain_two(mpmc_queue *queue) {
+  uint64_t value = 0;
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 11);
+  CHECK(mpmc_pop(queue, &value));
+  CHECK(value == 22);
+  CHECK(!mpmc_pop(queue, &value));
+}
+
+static void check_wrap_fill(mpmc_queue *queue) {
+  for (uint64_t i = 0; i < 4; ++i) {
+    CHECK(mpmc_push(queue, 100 + i));
+  }
+  CHECK(!mpmc_push(queue, 999));
+}
+
 int main(void) {
-  mpmc_queue *q = mpmc_create(4);
-  CHECK(q != NULL);
-  if (q == NULL) {
+  mpmc_queue *queue = mpmc_create(4);
+  CHECK(queue != NULL);
+  if (queue == NULL) {
     return 1;
   }
 
-  CHECK(mpmc_push(q, 11));
-  CHECK(mpmc_push(q, 22));
-  CHECK(mpmc_size_approx_internal(q) == 2);
+  check_two_items(queue);
+  check_drain_two(queue);
+  check_wrap_fill(queue);
 
-  uint64_t value = 0;
-  CHECK(mpmc_pop(q, &value));
-  CHECK(value == 11);
-  CHECK(mpmc_pop(q, &value));
-  CHECK(value == 22);
-  CHECK(!mpmc_pop(q, &value));
-
-  for (uint64_t i = 0; i < 4; ++i) {
-    CHECK(mpmc_push(q, 100 + i));
-  }
-  CHECK(!mpmc_push(q, 999));
-
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   printf("header_only: %s\n", failures == 0 ? "ok" : "failed");
   return failures == 0 ? 0 : 1;
 }

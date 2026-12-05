@@ -1,15 +1,20 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # C++ binding
 
 Two APIs: `mpmc::queue` in `mpmc.h` for the in-process queue, and
 `mpmc::shm::channel` in `mpmc/shm.hpp` for named shared-memory channels. Both
 are thin RAII wrappers over the C implementation.
 
-| | |
-|---|---|
-| Queue | `mpmc::queue`, a bounded MPMC FIFO of `std::uint64_t`. |
-| Channel | `mpmc::shm::channel` with `message` and `send_with` for zero-copy I/O. |
-| Install | `//bindings/cpp:mpmc_cpp`, or `tools/install.sh` for the installed SDK. |
-| Proof | Lean checks the SC kernel core; CBMC checks selected C. The C++ wrapper is audited, not proved. |
+|         |                                                                                                 |
+| ------- | ----------------------------------------------------------------------------------------------- |
+| Queue   | `mpmc::queue`, a bounded MPMC FIFO of `std::uint64_t`.                                          |
+| Channel | `mpmc::shm::channel` with `message` and `send_with` for zero-copy I/O.                          |
+| Install | `//bindings/cpp:mpmc_cpp`, or `tools/install.sh` for the installed SDK.                         |
+| Proof   | Lean checks the SC kernel core; CBMC checks selected C. The C++ wrapper is audited, not proved. |
 
 ## Overview
 
@@ -106,13 +111,13 @@ closes.
 
 ## Queue API
 
-| Member | Signature |
-|---|---|
-| constructor/destructor | `explicit queue(std::uint64_t capacity)`; `~queue()` |
-| move | `queue(queue&&) noexcept`; `queue& operator=(queue&&) noexcept` |
-| copy | deleted |
-| push | `bool push(std::uint64_t value) noexcept` |
-| pop | `bool pop(std::uint64_t& value) noexcept` |
+| Member                 | Signature                                                       |
+| ---------------------- | --------------------------------------------------------------- |
+| constructor/destructor | `explicit queue(std::uint64_t capacity)`; `~queue()`            |
+| move                   | `queue(queue&&) noexcept`; `queue& operator=(queue&&) noexcept` |
+| copy                   | deleted                                                         |
+| push                   | `bool push(std::uint64_t value) noexcept`                       |
+| pop                    | `bool pop(std::uint64_t& value) noexcept`                       |
 
 Capacity must be a power of two in `[2, 2^24]`. Construction allocates
 `384 + 128 * capacity` bytes and touches every slot. It throws
@@ -133,19 +138,19 @@ assignment leaves the object usable.
 `mpmc/shm.hpp` calls the compiled C implementation. It adds no C++ object to
 shared memory and no hot-path allocation.
 
-| Member | Behavior |
-|---|---|
-| `channel::connect(name, config)` | Create or attach; throws `mpmc::shm::error`. |
-| `channel::remove(name)` | Retire the name; returns a status. |
-| `channel::remove_if_generation(name, generation)` | Retire only the given generation; `mismatch` leaves a replacement untouched. |
-| `atomic_backend_class()` | Observe the compiled 16-byte atomic backend after the runtime CPU gate. |
-| `channel::recover(name)` | Recover a pre-prefix creator death. |
-| `capacity()`, `slot_size()`, `generation()` | Geometry and 128-bit nonce. |
-| `try_send(data, len)` / `try_send(string_view)` | Copy once; returns a status. |
-| `send_with(fn)` | Reserve, call `fn(buffer, capacity)`, publish the returned length. |
-| `try_recv(message&)` | Receive in publication order; `invalid` if `out` already owns a message. |
-| `message::release()` | Consume the token; return the C status. Invalidates the message and its views even on failure. |
-| `message::requeue()` | Consume the token and append the same descriptor as a new publication event; no payload copy. |
+| Member                                            | Behavior                                                                                       |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `channel::connect(name, config)`                  | Create or attach; throws `mpmc::shm::error`.                                                   |
+| `channel::remove(name)`                           | Retire the name; returns a status.                                                             |
+| `channel::remove_if_generation(name, generation)` | Retire only the given generation; `mismatch` leaves a replacement untouched.                   |
+| `atomic_backend_class()`                          | Observe the compiled 16-byte atomic backend after the runtime CPU gate.                        |
+| `channel::recover(name)`                          | Recover a pre-prefix creator death.                                                            |
+| `capacity()`, `slot_size()`, `generation()`       | Geometry and 128-bit nonce.                                                                    |
+| `try_send(data, len)` / `try_send(string_view)`   | Copy once; returns a status.                                                                   |
+| `send_with(fn)`                                   | Reserve, call `fn(buffer, capacity)`, publish the returned length.                             |
+| `try_recv(message&)`                              | Receive in publication order; `invalid` if `out` already owns a message.                       |
+| `message::release()`                              | Consume the token; return the C status. Invalidates the message and its views even on failure. |
+| `message::requeue()`                              | Consume the token and append the same descriptor as a new publication event; no payload copy.  |
 
 `config` is aggregate-initialized as `{slots, slot_size, peers}`. Slots are a
 power of two in `[2, 2^24]`, slot size is `[1, 1 GiB]`, and the mapping is at
@@ -282,16 +287,16 @@ The queue constructor throws `std::invalid_argument` or `std::runtime_error`;
 `connect`, which throws `mpmc::shm::error`, and `send_with`, which throws
 `std::length_error` for an oversized result and propagates callback exceptions.
 
-| Status | Meaning |
-|---|---|
-| `ok`, `empty`, `no_buffer` | Success; no message now; no free slot now (retryable). |
-| `too_large`, `exhausted` | Payload too large; horizon reached (unreachable in practice). |
-| `removed`, `not_found` | Retirement observed; no object for the name. |
-| `corrupt`, `mismatch`, `version_mismatch` | Inconsistent state; different identity; incompatible ABI. |
-| `forked`, `unsupported` | Inherited across `fork`; atomic backend unavailable. |
-| `invalid`, `invalid_name`, `invalid_config`, `trust_not_declared` | Bad argument, name, geometry, or undeclared trust. |
-| `permission`, `name_collision` | Wrong owner or mode; name collision during creation (not proof of another scope). |
-| `timeout`, `busy`, `io`, `no_space` | Lock timeout; holder busy; I/O failure; store full. |
+| Status                                                            | Meaning                                                                           |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `ok`, `empty`, `no_buffer`                                        | Success; no message now; no free slot now (retryable).                            |
+| `too_large`, `exhausted`                                          | Payload too large; horizon reached (unreachable in practice).                     |
+| `removed`, `not_found`                                            | Retirement observed; no object for the name.                                      |
+| `corrupt`, `mismatch`, `version_mismatch`                         | Inconsistent state; different identity; incompatible ABI.                         |
+| `forked`, `unsupported`                                           | Inherited across `fork`; atomic backend unavailable.                              |
+| `invalid`, `invalid_name`, `invalid_config`, `trust_not_declared` | Bad argument, name, geometry, or undeclared trust.                                |
+| `permission`, `name_collision`                                    | Wrong owner or mode; name collision during creation (not proof of another scope). |
+| `timeout`, `busy`, `io`, `no_space`                               | Lock timeout; holder busy; I/O failure; store full.                               |
 
 Limits match the C API: queue capacity `[2, 2^24]`; channel slots
 `[2, 2^24]`; slot size `[1, 1 GiB]`; names 1..200 bytes. There is no blocking

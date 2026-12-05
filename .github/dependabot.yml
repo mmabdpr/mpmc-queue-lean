@@ -1,24 +1,59 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
+---
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directory: /.github/actions/install-bazelisk
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /bindings/rust
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: cargo
+    directory: /examples/rust
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /bench/comparators/iceoryx2
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /bench/large_compare/iceoryx2
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: npm
+    directory: /tools/quality
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: pip
+    directory: /tools/quality
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: nuget
     directory: /bindings/csharp
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

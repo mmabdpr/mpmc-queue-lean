@@ -1,0 +1,690 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+"""Validate the closed analyzer set manifest.
+
+The manifest is the canonical list of blocking tools for every tracked
+language and file class, plus the deliberate exclusions and their reasons.  This
+checker enumerates the tracked tree with ``git ls-files`` and fails closed on a
+Git error or an empty inventory.  Every tracked file must then map to exactly
+one language class, every class must name at least one blocking tool, every
+named tool must be known, and every exclusion must have a non-empty reason.
+
+A file is mapped by its exact repository path first, then by its basename, then
+by a suffix.  The precedence lets a shared name such as ``Cargo.toml`` or
+``CMakeLists.txt`` belong to its ecosystem class without claiming every
+``.toml`` or ``.txt`` file.  Duplicate class names and duplicate selectors are
+rejected, so a file can never match two classes at the same precedence level.
+
+The configured gates are part of the contract.  The CodeQL language matrix in
+``.github/workflows/codeql.yml`` and the tool lanes required by
+``tools/quality.sh`` are read from their real sources, and every configured
+lane must have a matching blocking tool in the manifest.  Adding a lane without
+adding its manifest binding therefore fails this check instead of silently
+leaving the new gate outside the closed set.
+
+``--selftest`` exercises the validator with in-memory fixtures for unmapped
+files, duplicate languages, empty tool lists, unknown tools, unreasoned
+exclusions, and omitted gate bindings.  It does not read the real manifest or
+the working tree.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import re
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MANIFEST = ROOT / "tools/quality/analyzer-set.toml"
+CODEQL_WORKFLOW = ROOT / ".github/workflows/codeql.yml"
+QUALITY_SCRIPT = ROOT / "tools/quality.sh"
+SCHEMA_VERSION = 1
+TOP_LEVEL_KEYS = frozenset({"schema_version", "language", "exclusion"})
+LANGUAGE_KEYS = frozenset({"name", "kind", "extensions", "names", "paths", "tools"})
+EXCLUSION_KEYS = frozenset({"name", "reason"})
+KINDS = frozenset({"code", "config", "docs", "text"})
+# Every blocking tool named by the manifest.  A typo or an unapproved tool is a
+# manifest error, never a silently weaker gate.
+KNOWN_TOOLS = frozenset(
+    {
+        "actionlint",
+        "asan",
+        "buildifier",
+        "cargo-audit",
+        "cbmc",
+        "check-axioms",
+        "check-config",
+        "check-docs",
+        "check-embedded-python",
+        "clang-format",
+        "clang-strict",
+        "clang-tidy",
+        "clippy",
+        "codegen-drift",
+        "codeql-actions",
+        "codeql-c-cpp",
+        "codeql-csharp",
+        "codeql-python",
+        "codeql-rust",
+        "dotnet-analyzers",
+        "dotnet-format",
+        "editorconfig-checker",
+        "gersemi",
+        "gcc-strict",
+        "lake-build",
+        "lake-lint",
+        "lean-fmt",
+        "lychee",
+        "markdownlint-cli2",
+        "mypy",
+        "npm-audit",
+        "nuget-audit",
+        "pip-audit",
+        "prettier",
+        "reuse",
+        "ruff",
+        "rustdoc",
+        "rustfmt",
+        "shellcheck",
+        "shfmt",
+        "taplo",
+        "typos",
+        "ubsan",
+        "tsan",
+        "yamllint",
+        "zizmor",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Language:
+    """One manifest language class and its file selectors."""
+
+    name: str
+    kind: str
+    extensions: tuple[str, ...]
+    names: tuple[str, ...]
+    paths: tuple[str, ...]
+    tools: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ConfiguredGates:
+    """The analyzer lanes declared by the executable CI configuration."""
+
+    codeql_languages: tuple[str, ...]
+    quality_tools: tuple[str, ...]
+
+
+# A CodeQL matrix language is bound to the manifest class that owns its source
+# tree.  The matrix entry must also name the matching ``codeql-*`` tool.
+CODEQL_LANGUAGE_CLASSES = {
+    "actions": "workflows",
+    "c-cpp": "c-cpp",
+    "csharp": "csharp",
+    "python": "python",
+    "rust": "rust",
+}
+# ``tools/quality.sh`` requires these command names; a manifest tool name can
+# differ from the executable, but only through this explicit alias table.
+QUALITY_TOOL_ALIASES = {"npm": "npm-audit"}
+CODEQL_LANGUAGE = re.compile(r"^[ \t]*-[ \t]+language:[ \t]*(\S+)[ \t]*$")
+QUALITY_REQUIRED_BLOCK = re.compile(
+    r"^required=\(\n(?P<body>.*?)^\)[ \t]*$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+class ManifestError(ValueError):
+    """The manifest is malformed or the tracked inventory is unreadable."""
+
+
+def tracked_files() -> list[str]:
+    """Return every tracked path, failing closed on a Git or decode error."""
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-z"],  # noqa: S607 - git is resolved from PATH
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+        )
+    except OSError as error:
+        msg = f"cannot run git ls-files: {error}"
+        raise ManifestError(msg) from error
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        msg = f"git ls-files failed ({result.returncode}): {detail}"
+        raise ManifestError(msg)
+    try:
+        names = result.stdout.decode("utf-8").split("\0")
+    except UnicodeDecodeError as error:
+        msg = f"git ls-files returned a non-UTF-8 path: {error}"
+        raise ManifestError(msg) from error
+    files = [name for name in names if name]
+    if not files:
+        msg = "git ls-files returned no tracked files"
+        raise ManifestError(msg)
+    return files
+
+
+def _string_list(value: object, label: str, errors: list[str]) -> tuple[str, ...]:
+    """Return a non-empty list of non-empty strings, recording a violation."""
+    if not isinstance(value, list):
+        errors.append(f"{label} must be a list of strings")
+        return ()
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item:
+            errors.append(f"{label} must contain only non-empty strings")
+            return ()
+        items.append(item)
+    if not items:
+        errors.append(f"{label} is an empty list")
+    return tuple(items)
+
+
+def _optional_list(value: object, label: str, errors: list[str]) -> tuple[str, ...]:
+    """Return an optional selector list, accepting an absent field."""
+    if value is None:
+        return ()
+    return _string_list(value, label, errors)
+
+
+def _validate_selectors(
+    name: str,
+    selectors: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]],
+    seen: dict[str, str],
+    errors: list[str],
+) -> None:
+    """Validate selector spelling and reject a selector owned twice."""
+    extensions, names, paths = selectors
+    label = f"language '{name}'"
+    errors.extend(
+        f"{label} has invalid extension '{extension}'"
+        for extension in extensions
+        if not extension.startswith(".") or "/" in extension
+    )
+    errors.extend(
+        f"{label} name '{basename}' is not a basename"
+        for basename in names
+        if "/" in basename
+    )
+    errors.extend(
+        f"{label} path '{path}' is not repository-relative"
+        for path in paths
+        if "/" not in path or path.startswith("/")
+    )
+    if not (extensions or names or paths):
+        errors.append(f"{label} has no extensions, names, or paths")
+    for selector in (*extensions, *names, *paths):
+        owner = seen.get(selector)
+        if owner is not None and owner != name:
+            errors.append(
+                f"selector '{selector}' is claimed by both '{owner}' and '{name}'"
+            )
+        seen[selector] = name
+
+
+def _parse_language(
+    entry: object,
+    index: int,
+    seen_names: set[str],
+    seen_selectors: dict[str, str],
+    errors: list[str],
+) -> Language | None:
+    """Parse one language entry, recording every structural violation."""
+    label = f"language[{index}]"
+    if not isinstance(entry, dict):
+        errors.append(f"{label} must be a table")
+        return None
+    unknown = set(entry) - LANGUAGE_KEYS
+    if unknown:
+        errors.append(f"{label} has unknown keys: {sorted(unknown)}")
+    name = entry.get("name")
+    if not isinstance(name, str) or not name:
+        errors.append(f"{label} has no name")
+        return None
+    label = f"language '{name}'"
+    if name in seen_names:
+        errors.append(f"duplicate language name '{name}'")
+    seen_names.add(name)
+    raw_kind = entry.get("kind")
+    kind = raw_kind if isinstance(raw_kind, str) and raw_kind in KINDS else ""
+    if not kind:
+        errors.append(f"{label} has unknown kind {raw_kind!r}")
+    tools = _string_list(entry.get("tools"), f"{label} tools", errors)
+    errors.extend(
+        f"{label} names unknown tool '{tool}'"
+        for tool in tools
+        if tool not in KNOWN_TOOLS
+    )
+    extensions = _optional_list(entry.get("extensions"), f"{label} extensions", errors)
+    names = _optional_list(entry.get("names"), f"{label} names", errors)
+    paths = _optional_list(entry.get("paths"), f"{label} paths", errors)
+    selectors = (extensions, names, paths)
+    _validate_selectors(name, selectors, seen_selectors, errors)
+    return Language(name, kind, extensions, names, paths, tools)
+
+
+def _parse_languages(raw: object, errors: list[str]) -> list[Language]:
+    """Parse and validate the language table entries."""
+    if not isinstance(raw, list):
+        errors.append("language must be an array of tables")
+        return []
+    languages: list[Language] = []
+    seen_names: set[str] = set()
+    seen_selectors: dict[str, str] = {}
+    for index, entry in enumerate(raw):
+        language = _parse_language(entry, index, seen_names, seen_selectors, errors)
+        if language is not None:
+            languages.append(language)
+    if not languages and not errors:
+        errors.append("manifest has no language entries")
+    return languages
+
+
+def _parse_exclusions(raw: object, errors: list[str]) -> set[str]:
+    """Validate exclusion entries and their reasons, returning their names."""
+    names: set[str] = set()
+    if raw is None:
+        return names
+    if not isinstance(raw, list):
+        errors.append("exclusion must be an array of tables")
+        return names
+    for index, entry in enumerate(raw):
+        label = f"exclusion[{index}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{label} must be a table")
+            continue
+        unknown = set(entry) - EXCLUSION_KEYS
+        if unknown:
+            errors.append(f"{label} has unknown keys: {sorted(unknown)}")
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            errors.append(f"{label} has no name")
+            continue
+        if name in names:
+            errors.append(f"duplicate exclusion name '{name}'")
+        names.add(name)
+        reason = entry.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append(f"exclusion '{name}' has no reason")
+    return names
+
+
+def _read_gate_text(path: Path, label: str) -> str:
+    """Read one configured gate source, failing closed when it is unavailable."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        msg = f"cannot read {label}: {error}"
+        raise ManifestError(msg) from error
+
+
+def configured_gates(
+    codeql_workflow: Path = CODEQL_WORKFLOW,
+    quality_script: Path = QUALITY_SCRIPT,
+) -> ConfiguredGates:
+    """Return the CodeQL languages and quality lanes from their real sources."""
+    codeql_text = _read_gate_text(codeql_workflow, "the CodeQL workflow")
+    languages = tuple(
+        match.group(1)
+        for line in codeql_text.splitlines()
+        if (match := CODEQL_LANGUAGE.match(line)) is not None
+    )
+    if not languages:
+        msg = "the CodeQL workflow declares no matrix languages"
+        raise ManifestError(msg)
+    quality_text = _read_gate_text(quality_script, "the quality lanes")
+    block = QUALITY_REQUIRED_BLOCK.search(quality_text)
+    if block is None:
+        msg = "tools/quality.sh has no required-tool block"
+        raise ManifestError(msg)
+    tools: list[str] = []
+    for line in block.group("body").splitlines():
+        content = line.split("#", 1)[0].strip()
+        if content:
+            tools.extend(content.split())
+    if not tools:
+        msg = "tools/quality.sh requires no tools"
+        raise ManifestError(msg)
+    return ConfiguredGates(languages, tuple(tools))
+
+
+def _binding_errors(
+    languages: list[Language],
+    exclusions: set[str],
+    gates: ConfiguredGates,
+) -> list[str]:
+    """Require every configured gate lane to name a manifest tool."""
+    errors: list[str] = []
+    by_name = {language.name: language for language in languages}
+    for language in gates.codeql_languages:
+        class_name = CODEQL_LANGUAGE_CLASSES.get(language)
+        if class_name is None:
+            errors.append(
+                f"configured CodeQL language '{language}' has no manifest class binding"
+            )
+            continue
+        owner = by_name.get(class_name)
+        if owner is None:
+            errors.append(
+                f"configured CodeQL language '{language}' requires missing "
+                f"language class '{class_name}'"
+            )
+            continue
+        tool = f"codeql-{language}"
+        if tool not in owner.tools:
+            errors.append(
+                f"configured CodeQL language '{language}' requires tool '{tool}' "
+                f"in language '{class_name}'"
+            )
+    for required in gates.quality_tools:
+        tool = QUALITY_TOOL_ALIASES.get(required, required)
+        if tool not in KNOWN_TOOLS:
+            errors.append(
+                f"quality lane '{required}' maps to unknown analyzer tool '{tool}'"
+            )
+            continue
+        if tool in exclusions:
+            errors.append(
+                f"configured quality lane '{required}' is excluded as '{tool}'; "
+                "a blocking lane must be bound to a manifest language class"
+            )
+            continue
+        if not any(tool in language.tools for language in languages):
+            errors.append(
+                f"configured quality lane '{required}' is not bound to a "
+                f"manifest language class (tool '{tool}')"
+            )
+    return errors
+
+
+def _selected_language(path: str, languages: list[Language]) -> str | None:
+    """Return the language selected by path, basename, or suffix precedence."""
+    for language in languages:
+        if path in language.paths:
+            return language.name
+    basename = path.rsplit("/", 1)[-1]
+    for language in languages:
+        if basename in language.names:
+            return language.name
+    for language in languages:
+        if any(path.endswith(extension) for extension in language.extensions):
+            return language.name
+    return None
+
+
+def _coverage_errors(languages: list[Language], tracked: list[str]) -> list[str]:
+    """Require every tracked file to map to exactly one language."""
+    errors: list[str] = []
+    for path in tracked:
+        language = _selected_language(path, languages)
+        if language is None:
+            errors.append(f"unmapped tracked file: {path}")
+    return errors
+
+
+def validate(
+    manifest: object,
+    tracked: list[str],
+    gates: ConfiguredGates | None = None,
+) -> list[str]:
+    """Return every manifest, coverage, or gate-binding violation."""
+    errors: list[str] = []
+    if not isinstance(manifest, dict):
+        return ["manifest root must be a table"]
+    unknown = set(manifest) - TOP_LEVEL_KEYS
+    if unknown:
+        errors.append(f"manifest has unknown keys: {sorted(unknown)}")
+    version = manifest.get("schema_version")
+    if version != SCHEMA_VERSION:
+        errors.append(f"schema_version must be {SCHEMA_VERSION}, found {version!r}")
+    if "language" not in manifest:
+        errors.append("manifest has no language array")
+        languages: list[Language] = []
+    else:
+        languages = _parse_languages(manifest["language"], errors)
+    exclusions = _parse_exclusions(manifest.get("exclusion"), errors)
+    if errors:
+        return errors
+    if gates is None:
+        gates = configured_gates()
+    errors.extend(_binding_errors(languages, exclusions, gates))
+    errors.extend(_coverage_errors(languages, tracked))
+    return errors
+
+
+def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
+    """Return a valid fixture manifest and its tracked inventory."""
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "language": [
+            {
+                "name": "c-cpp",
+                "kind": "code",
+                "extensions": [".c"],
+                "tools": ["clang-tidy", "codeql-c-cpp"],
+            },
+            {
+                "name": "markdown",
+                "kind": "docs",
+                "extensions": [".md"],
+                "tools": ["markdownlint-cli2"],
+            },
+            {
+                "name": "shell",
+                "kind": "code",
+                "extensions": [".sh"],
+                "tools": ["shellcheck"],
+            },
+            {
+                "name": "rust",
+                "kind": "code",
+                "names": ["Cargo.lock"],
+                "tools": ["cargo-audit", "codeql-rust"],
+            },
+            {
+                "name": "text",
+                "kind": "text",
+                "names": ["LICENSE"],
+                "tools": ["typos"],
+            },
+            {
+                "name": "workflows",
+                "kind": "config",
+                "paths": [".github/workflows/ci.yml"],
+                "tools": ["actionlint", "typos"],
+            },
+        ],
+        "exclusion": [{"name": "cppcheck", "reason": "overlaps the pinned stack"}],
+    }
+    tracked = [
+        "src/main.c",
+        "README.md",
+        "tools/run.sh",
+        "Cargo.lock",
+        "LICENSE",
+        ".github/workflows/ci.yml",
+    ]
+    return manifest, tracked
+
+
+def _selftest_gates() -> ConfiguredGates:
+    """Return the configured lanes used by the self-test fixtures."""
+    return ConfiguredGates(
+        codeql_languages=("c-cpp", "rust"),
+        quality_tools=("cargo-audit", "actionlint"),
+    )
+
+
+def _expect_error(  # noqa: PLR0913, PLR0917 - explicit fixture inputs
+    name: str,
+    manifest: dict[str, Any],
+    tracked: list[str],
+    needle: str,
+    failures: list[str],
+    gates: ConfiguredGates | None = None,
+) -> None:
+    """Require one fixture to fail with the expected error text."""
+    errors = validate(manifest, tracked, gates or _selftest_gates())
+    if not any(needle in error for error in errors):
+        failures.append(f"{name}: expected {needle!r}, observed {errors}")
+
+
+def selftest() -> int:
+    """Run the in-memory validator fixtures and report their status."""
+    base, tracked = _selftest_fixture()
+    gates = _selftest_gates()
+    failures: list[str] = []
+
+    valid_errors = validate(base, tracked, gates)
+    if valid_errors:
+        failures.append(f"valid fixture rejected: {valid_errors}")
+
+    _expect_error(
+        "unmapped file",
+        base,
+        [*tracked, "src/extra.py"],
+        "unmapped tracked file",
+        failures,
+    )
+
+    duplicate = copy.deepcopy(base)
+    duplicate["language"].append(
+        {
+            "name": "c-cpp",
+            "kind": "code",
+            "extensions": [".cc"],
+            "tools": ["clang-tidy"],
+        }
+    )
+    _expect_error(
+        "duplicate language", duplicate, tracked, "duplicate language", failures
+    )
+
+    empty_tools = copy.deepcopy(base)
+    empty_tools["language"][0]["tools"] = []
+    _expect_error("empty tool list", empty_tools, tracked, "empty list", failures)
+
+    unknown_tool = copy.deepcopy(base)
+    unknown_tool["language"][0]["tools"] = ["not-a-real-tool"]
+    _expect_error("unknown tool", unknown_tool, tracked, "unknown tool", failures)
+
+    unreasoned = copy.deepcopy(base)
+    unreasoned["exclusion"][0]["reason"] = "   "
+    _expect_error(
+        "unreasoned exclusion", unreasoned, tracked, "has no reason", failures
+    )
+
+    duplicate_selector = copy.deepcopy(base)
+    duplicate_selector["language"].append(
+        {
+            "name": "other",
+            "kind": "config",
+            "extensions": [".c"],
+            "tools": ["typos"],
+        }
+    )
+    _expect_error(
+        "duplicate selector",
+        duplicate_selector,
+        tracked,
+        "is claimed by both",
+        failures,
+    )
+
+    omitted_codeql = copy.deepcopy(base)
+    omitted_codeql["language"][3]["tools"].remove("codeql-rust")
+    _expect_error(
+        "omitted CodeQL binding",
+        omitted_codeql,
+        tracked,
+        "configured CodeQL language 'rust' requires tool 'codeql-rust'",
+        failures,
+    )
+
+    omitted_quality = copy.deepcopy(base)
+    omitted_quality["language"][5]["tools"].remove("actionlint")
+    _expect_error(
+        "omitted quality binding",
+        omitted_quality,
+        tracked,
+        "configured quality lane 'actionlint'",
+        failures,
+    )
+
+    excluded_quality = copy.deepcopy(base)
+    excluded_quality["language"][5]["tools"].remove("actionlint")
+    excluded_quality["exclusion"].append(
+        {"name": "actionlint", "reason": "fixture exclusion"}
+    )
+    _expect_error(
+        "excluded quality lane",
+        excluded_quality,
+        tracked,
+        "configured quality lane 'actionlint' is excluded",
+        failures,
+    )
+
+    if failures:
+        for failure in failures:
+            print(f"analyzer-set selftest: {failure}", file=sys.stderr)
+        return 1
+    print(
+        "analyzer-set selftest: ok (mapping, duplicate languages and selectors, "
+        "empty and unknown tools, unreasoned exclusions, omitted and excluded "
+        "gate bindings)"
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Validate the real manifest or run the self-test fixtures."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="run the validator fixtures instead of reading the manifest",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST,
+        help="manifest path (default: tools/quality/analyzer-set.toml)",
+    )
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    try:
+        text = args.manifest.read_text(encoding="utf-8")
+        manifest = tomllib.loads(text)
+        tracked = tracked_files()
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        print(
+            f"analyzer-set: cannot read manifest or inventory: {error}",
+            file=sys.stderr,
+        )
+        return 1
+    except ManifestError as manifest_error:
+        print(f"analyzer-set: {manifest_error}", file=sys.stderr)
+        return 1
+    errors = validate(manifest, tracked)
+    if errors:
+        for violation in errors:
+            print(f"analyzer-set: {violation}", file=sys.stderr)
+        return 1
+    print(f"analyzer-set: {len(tracked)} tracked files covered by the closed manifest")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Large-object stream
 
 The channel carries one fixed-size slot per message. A 4 GiB or 8 GiB object
@@ -15,20 +20,20 @@ I/O.
 Each published message is a 64-byte header followed by `payload_bytes` bytes.
 The header is a fixed encoding, not a native struct.
 
-| Offset | Size | Field | Meaning |
-|---:|---:|---|---|
-| 0 | 8 | `magic` | `0x4d504d434c415247` |
-| 8 | 4 | `version` | `1` |
-| 12 | 4 | `header_bytes` | `64` |
-| 16 | 8 | `stream_id` | Unique id for this transfer |
-| 24 | 8 | `total_bytes` | Logical object size |
-| 32 | 8 | `offset` | Byte offset of this chunk |
-| 40 | 4 | `payload_bytes` | Chunk length, at most `slot_size - 64` |
-| 44 | 4 | `chunk_index` | Zero-based index |
-| 48 | 4 | `chunk_count` | Total number of chunks |
-| 52 | 2 | `kind` | `1` = u64 array, `2` = 32-byte records, `3` = document |
-| 54 | 2 | `flags` | Bit 0 set on the final chunk |
-| 56 | 8 | `checksum` | Cumulative word-wise FNV-1a-style hash over all payload bytes so far |
+| Offset | Size | Field           | Meaning                                                              |
+| -----: | ---: | --------------- | -------------------------------------------------------------------- |
+|      0 |    8 | `magic`         | `0x4d504d434c415247`                                                 |
+|      8 |    4 | `version`       | `1`                                                                  |
+|     12 |    4 | `header_bytes`  | `64`                                                                 |
+|     16 |    8 | `stream_id`     | Unique id for this transfer                                          |
+|     24 |    8 | `total_bytes`   | Logical object size                                                  |
+|     32 |    8 | `offset`        | Byte offset of this chunk                                            |
+|     40 |    4 | `payload_bytes` | Chunk length, at most `slot_size - 64`                               |
+|     44 |    4 | `chunk_index`   | Zero-based index                                                     |
+|     48 |    4 | `chunk_count`   | Total number of chunks                                               |
+|     52 |    2 | `kind`          | `1` = u64 array, `2` = 32-byte records, `3` = document               |
+|     54 |    2 | `flags`         | Bit 0 set on the final chunk                                         |
+|     56 |    8 | `checksum`      | Cumulative word-wise FNV-1a-style hash over all payload bytes so far |
 
 `offset = chunk_index * chunk_capacity`, `slot_size = 64 + chunk_capacity`, and
 `payload_bytes = min(chunk_capacity, total_bytes - offset)`. The final chunk has
@@ -81,25 +86,25 @@ byte is a pure function of `stream_id`, the record index
 All arithmetic is unsigned 64-bit and wraps modulo 2^64 before each remainder.
 Unused entries and padding are zero.
 
-| Offset | Size | Field |
-|---:|---:|---|
-| 0 | 8 | `magic` = `0x31434f44434d504d` (`MPMCDOC1`) |
-| 8 | 8 | `record_index` |
-| 16 | 8 | `stream_id` |
-| 24 | 4 | `doc_bytes` = 4096 |
-| 28 | 4 | `field_mask` = `0x1f` |
-| 32 | 4 | `string_len` |
-| 36 | 4 | `map_count` |
-| 40 | 4 | `tree_nodes` |
-| 44 | 4 | `graph_edges` |
-| 48 | 4 | `version` = 1 |
-| 52 | 4 | reserved = 0 |
-| 56 | 8 | reserved = 0 |
-| 64 | 256 | `string`: printable ASCII, zero padded |
-| 320 | 512 | `map`: 32 entries of `{u64 key, u64 value}` |
-| 832 | 768 | `tree`: 32 nodes of `{u64 parent, u64 value, u64 child_mask}` |
-| 1600 | 1536 | `graph`: 64 edges of `{u64 from, u64 to, u64 weight}` |
-| 3136 | 960 | `blob`: opaque deterministic bytes |
+| Offset | Size | Field                                                         |
+| -----: | ---: | ------------------------------------------------------------- |
+|      0 |    8 | `magic` = `0x31434f44434d504d` (`MPMCDOC1`)                   |
+|      8 |    8 | `record_index`                                                |
+|     16 |    8 | `stream_id`                                                   |
+|     24 |    4 | `doc_bytes` = 4096                                            |
+|     28 |    4 | `field_mask` = `0x1f`                                         |
+|     32 |    4 | `string_len`                                                  |
+|     36 |    4 | `map_count`                                                   |
+|     40 |    4 | `tree_nodes`                                                  |
+|     44 |    4 | `graph_edges`                                                 |
+|     48 |    4 | `version` = 1                                                 |
+|     52 |    4 | reserved = 0                                                  |
+|     56 |    8 | reserved = 0                                                  |
+|     64 |  256 | `string`: printable ASCII, zero padded                        |
+|    320 |  512 | `map`: 32 entries of `{u64 key, u64 value}`                   |
+|    832 |  768 | `tree`: 32 nodes of `{u64 parent, u64 value, u64 child_mask}` |
+|   1600 | 1536 | `graph`: 64 edges of `{u64 from, u64 to, u64 weight}`         |
+|   3136 |  960 | `blob`: opaque deterministic bytes                            |
 
 The variable fields are generated with `r = record_index` and
 `kValuePrime = 0x9e3779b97f4a7c15`:

@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -7,7 +8,7 @@
  * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
  * Abdollahpour. See LICENSE and NOTICE.
  */
-#ifndef MPMC_SHM_TEST_HOOKS_H
+#ifndef MPMC_SHM_TEST_HOOKS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define MPMC_SHM_TEST_HOOKS_H
 
 /*
@@ -36,16 +37,20 @@ void mpmc_shm_test_corrupt_prefix(mpmc_shm *channel);
  * Call with the value from mpmc_shm_kernel_abi() to restore. */
 void mpmc_shm_test_set_kernel_abi(mpmc_shm *channel, uint32_t value);
 
+/* Overwrite the versioned header's kernel_abi64 field, for attach-gate tests.
+ * Call with the value from mpmc_shm_kernel_abi64() to restore. */
+void mpmc_shm_test_set_kernel_abi64(mpmc_shm *channel, uint64_t value);
+
 /* Compute the internal POSIX shm name used for a public name.  `out` must
  * have room for the 40-byte internal name buffer. */
 mpmc_shm_status mpmc_shm_test_internal_name(const char *name, char *out,
-                                             size_t cap);
+                                            size_t cap);
 
 /* Copy the anchor sidecar directory and file names for inspection. */
 mpmc_shm_status mpmc_shm_test_sidecar_paths(const mpmc_shm *channel, char *dir,
-                                             size_t dir_cap, char *lock,
-                                             size_t lock_cap, char *live,
-                                             size_t live_cap);
+                                            size_t dir_cap, char *lock,
+                                            size_t lock_cap, char *live,
+                                            size_t live_cap);
 
 /*
  * Deterministic creator-crash injection.  A process arms a point, then calls
@@ -71,15 +76,15 @@ typedef enum mpmc_shm_test_crash_point {
   MPMC_SHM_TEST_CRASH_AFTER_REQUEUE = 8
 } mpmc_shm_test_crash_point;
 
-#define MPMC_SHM_TEST_CRASH_EXIT_BASE 100
+enum { MPMC_SHM_TEST_CRASH_EXIT_BASE = 100 };
 
 void mpmc_shm_test_set_crash_point(int point);
 
 /* Force shm_open(O_CREAT|O_EXCL) to report EEXIST without creating an object. */
-void mpmc_shm_test_arm_shm_open_eexist(int on);
+void mpmc_shm_test_arm_shm_open_eexist(int enabled);
 
 /* Force the Linux prefix/remainder posix_fallocate calls to report ENOSPC. */
-void mpmc_shm_test_arm_fallocate_failure(int on);
+void mpmc_shm_test_arm_fallocate_failure(int enabled);
 
 /* Force the data-queue publication horizon to zero for the next push.  The
  * channel must not be used for normal traffic afterward; this exists only to
@@ -108,8 +113,7 @@ typedef struct mpmc_shm_test_layout {
   uint64_t total_bytes;
 } mpmc_shm_test_layout;
 
-mpmc_shm_status mpmc_shm_test_compute_layout(uint64_t slots,
-                                             uint64_t slot_size,
+mpmc_shm_status mpmc_shm_test_compute_layout(uint64_t slots, uint64_t slot_size,
                                              mpmc_shm_test_layout *out);
 
 /* Expose the production public-name validator for a source-level harness. */
@@ -119,4 +123,4 @@ mpmc_shm_status mpmc_shm_test_validate_name(const char *name);
 } /* extern "C" */
 #endif
 
-#endif /* MPMC_SHM_TEST_HOOKS_H */
+#endif // MPMC_SHM_TEST_HOOKS_H

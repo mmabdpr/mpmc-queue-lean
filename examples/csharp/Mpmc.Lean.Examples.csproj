@@ -1,0 +1,45 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Share the binding tree's fail-closed audit profile and explicit audit
+      source.  This project is outside bindings/csharp, so the SDK does not
+      discover that Directory.Build.props or NuGet.config automatically. -->
+  <Import Project="../../bindings/csharp/Directory.Build.props" />
+  <PropertyGroup>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)../../bindings/csharp/NuGet.config</RestoreConfigFile>
+  </PropertyGroup>
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- Every example is a standalone program, so this project builds them as
+        one library: several files define Main, which is only an error for an
+        executable. The solution build and dotnet format then analyze all of
+        them with the same profile as the binding tree. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-all</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- IDE0005 requires a documentation file. All example types are internal,
+        so no CS1591 suppression is needed. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The examples are also compiled by Bazel, which does not synthesize
+        implicit usings, so every example keeps its explicit directives.
+        Removing the matching implicit imports keeps IDE0005 meaningful: an
+        actually unused directive is still reported, while the explicit one
+        that Bazel needs is not flagged as a duplicate. -->
+    <Using Remove="System" />
+    <Using Remove="System.IO" />
+    <Using Remove="System.Threading" />
+    <Using Remove="System.Threading.Tasks" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj" />
+  </ItemGroup>
+</Project>

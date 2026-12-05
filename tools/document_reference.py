@@ -93,7 +93,7 @@ def document(stream_id: int, record_index: int) -> bytes:
 
 
 def document_slice(stream_id: int, offset: int, length: int) -> bytes:
-    """The object is the first `length` bytes of the infinite document stream."""
+    """Return the first `length` bytes of the infinite document stream at offset."""
     out = bytearray()
     position = offset
     remaining = length
@@ -108,6 +108,7 @@ def document_slice(stream_id: int, offset: int, length: int) -> bytes:
 
 
 def hash_wire(data: bytes, seed: int = HASH_OFFSET) -> int:
+    """Hash `data` as little-endian 64-bit words followed by any tail bytes."""
     value = seed
     index = 0
     while index + 8 <= len(data):
@@ -121,6 +122,7 @@ def hash_wire(data: bytes, seed: int = HASH_OFFSET) -> int:
 
 
 def hash_byte(data: bytes, seed: int = SECOND_OFFSET) -> int:
+    """Hash `data` byte by byte (the second golden aggregate)."""
     value = seed
     for byte in data:
         value = _u64((value ^ byte) * HASH_PRIME)
@@ -128,7 +130,7 @@ def hash_byte(data: bytes, seed: int = SECOND_OFFSET) -> int:
 
 
 def _slices() -> list[tuple[str, int, int, int, int, int]]:
-    """name, stream, record, begin, end, whole_document"""
+    """Return the slice cases as name, stream, record, begin, end, whole_document."""
     return [
         ("record0", 0x0123456789ABCDEF, 0, 0, DOC_BYTES, 1),
         ("record1", 0x0123456789ABCDEF, 1, 0, DOC_BYTES, 1),
@@ -144,17 +146,20 @@ def _slices() -> list[tuple[str, int, int, int, int, int]]:
 
 
 def cross_4g_slice() -> tuple[str, int, int, int, int, int]:
+    """Return the case whose slice crosses the 4 GiB record boundary."""
     record = (1 << 32) // DOC_BYTES + 7
     return ("slice-4g-cross", 0x0123456789ABCDEF, record, 123, 5123, 0)
 
 
 def chunked_hash_golden() -> int:
+    """Return the golden wire hash of record 0 hashed in two chunks."""
     record = document(0x0123456789ABCDEF, 0)
     value = hash_wire(record[:13])
     return hash_wire(record[13:], value)
 
 
 def golden() -> tuple[int, int]:
+    """Return the aggregate wire and byte hashes over every golden case."""
     aggregate_wire = HASH_OFFSET
     aggregate_byte = SECOND_OFFSET
     for case in _slices():
@@ -162,7 +167,7 @@ def golden() -> tuple[int, int]:
         data = document(stream, record)[begin:end]
         aggregate_wire = hash_wire(data, aggregate_wire)
         aggregate_byte = hash_byte(data, aggregate_byte)
-    name, stream, record, begin, end, _whole = cross_4g_slice()
+    _name, stream, record, begin, end, _whole = cross_4g_slice()
     data = document_slice(stream, record * DOC_BYTES + begin, end - begin)
     aggregate_wire = hash_wire(data, aggregate_wire)
     aggregate_byte = hash_byte(data, aggregate_byte)
@@ -170,6 +175,7 @@ def golden() -> tuple[int, int]:
 
 
 def main() -> None:
+    """Print the golden vectors consumed by the C, C++, Rust, and C# examples."""
     for name, stream, record, begin, end, _whole in _slices():
         data = document(stream, record)[begin:end]
         print(

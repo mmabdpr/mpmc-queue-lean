@@ -6,6 +6,7 @@
 # https://opensource.org/license/cpal-1-0.
 # The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 # Abdollahpour. See LICENSE and NOTICE.
+---
 name: CI
 
 on:
@@ -32,9 +33,24 @@ jobs:
   lean:
     name: Lean proofs and generated files
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python 3.11 compatibility
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+
+      - name: Parse the Python tools with 3.11
+        run: |
+          python3 --version | grep -q '^Python 3\.11\.'
+          python3 -m compileall -q tools
+
+      - name: CI guard policy self-test
+        run: python3 tools/check_ci_guards.py --selftest
 
       - name: Install elan
         env:
@@ -50,31 +66,84 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Build
-        run: lake build
+        run: lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace
+
+      - name: Check Lean formatting
+        run: lake exe lean-fmt format --check
+
+      - name: Lint proofs
+        run: lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
 
       - name: Audit proof sources
         run: |
-          if grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean; then
+          audit_no_match() {
+            label=$1
+            pattern=$2
+            file=$3
+            status=0
+            grep -qE "$pattern" "$file" || status=$?
+            if [ "$status" -gt 1 ]; then
+              echo "grep failed while checking $label" >&2
+              exit 1
+            fi
+            if [ "$status" -eq 0 ]; then
+              echo "$label" >&2
+              exit 1
+            fi
+          }
+          status=0
+          grep_matches="$(grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean)" || \
+            status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "grep failed while scanning proof sources for sorry/admit" >&2
+            exit 1
+          fi
+          if [ "$status" -eq 0 ]; then
+            printf '%s\n' "$grep_matches" >&2
             echo "proof sources contain sorry or admit" >&2
             exit 1
           fi
-          if grep -rnE '\baxiom\b' Mpmc Mpmc.lean; then
+          status=0
+          grep_matches="$(grep -rnE '\baxiom\b' Mpmc Mpmc.lean)" || \
+            status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "grep failed while scanning proof sources for axioms" >&2
+            exit 1
+          fi
+          if [ "$status" -eq 0 ]; then
+            printf '%s\n' "$grep_matches" >&2
             echo "proof sources declare an axiom" >&2
             exit 1
           fi
-          lake env lean scripts/CheckAxioms.lean > "$RUNNER_TEMP/axioms.log"
-          checked="$(grep -cE 'depends on axioms|does not depend on any axioms' "$RUNNER_TEMP/axioms.log" || true)"
+          lake env lean -DwarningAsError=true scripts/CheckAxioms.lean \
+            > "$RUNNER_TEMP/axioms.log"
+          grep_status=0
+          checked="$(grep -cE 'depends on axioms|does not depend on any axioms' \
+            "$RUNNER_TEMP/axioms.log")" || grep_status=$?
+          if [ "$grep_status" -gt 1 ]; then
+            cat "$RUNNER_TEMP/axioms.log" >&2
+            echo "grep failed while counting axiom audit results" >&2
+            exit 1
+          fi
           if [ "$checked" -lt 150 ]; then
             cat "$RUNNER_TEMP/axioms.log" >&2
             echo "axiom audit produced only $checked results" >&2
             exit 1
           fi
-          if grep -q 'sorryAx' "$RUNNER_TEMP/axioms.log"; then
+          audit_no_match "a checked theorem depends on sorryAx" \
+            'sorryAx' "$RUNNER_TEMP/axioms.log"
+          allowed='propext|Classical\.choice|Quot\.sound'
+          axiom_re="depends on axioms: \\\\[(${allowed})(, (${allowed}))*\\\\]$"
+          awk_status=0
+          awk -v re="$axiom_re" \
+            'NF && $0 !~ re && !/does not depend on any axioms$/ { bad = 1 } END { exit bad }' \
+            "$RUNNER_TEMP/axioms.log" || awk_status=$?
+          if [ "$awk_status" -gt 1 ]; then
             cat "$RUNNER_TEMP/axioms.log" >&2
-            echo "a checked theorem depends on sorryAx" >&2
+            echo "awk failed while checking axiom dependencies" >&2
             exit 1
           fi
-          if ! awk 'NF && !/depends on axioms: \[(propext|Classical\.choice|Quot\.sound)(, (propext|Classical\.choice|Quot\.sound))*\]$/ && !/does not depend on any axioms$/ { bad = 1 } END { exit bad }' "$RUNNER_TEMP/axioms.log"; then
+          if [ "$awk_status" -eq 1 ]; then
             cat "$RUNNER_TEMP/axioms.log" >&2
             echo "unexpected axiom dependency" >&2
             exit 1
@@ -84,7 +153,7 @@ jobs:
         run: |
           lake exe mpmc-codegen
           lake exe mpmc-kernel-trace
-          test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+          python3 tools/check_ci_guards.py generated
 
       - name: Documentation contract
         run: |
@@ -92,6 +161,8 @@ jobs:
           python3 -m py_compile tools/bench_large_compare.py \
             tools/summarize_large_compare.py tools/clean_shm_sidecars.py
           python3 tools/summarize_large_compare.py --selftest
+          python3 tools/bench_large_compare.py --selftest
+          tools/test_bench_summary.sh
 
       - name: Document golden reference
         run: |
@@ -103,11 +174,14 @@ jobs:
   verify_cbmc:
     name: Source verification (CBMC)
     runs-on: ubuntu-24.04
-    # The bounded kernel harness completes at unwind 3.  Keep a hard fence:
-    # a timeout or missing harness result is a failure, never a pass.
+    # The bounded kernel harnesses complete at unwind 3 (queue_init.c) and
+    # unwind 5 (kernel_fifo.c).  Keep a hard fence: a timeout or missing
+    # harness result is a failure, never a pass.
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install CBMC 6.11.0
         env:
@@ -160,23 +234,39 @@ jobs:
       CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Toolchain
         run: |
-          "$CC" --version | sed -n '1p'
-          "$CXX" --version | sed -n '1p'
+          source tools/quality/toolchains.env
+          case "$CC" in
+            gcc-13) compiler_version="$GCC_VERSION" ;;
+            clang-18) compiler_version="$CLANG_VERSION" ;;
+            *)
+              echo "unsupported compiler $CC" >&2
+              exit 1
+              ;;
+          esac
+          require_version "$CC" "$compiler_version" "$("$CC" --version)"
+          require_version "$CXX" "$compiler_version" "$("$CXX" --version)"
           bazel --version
 
       - name: Build and test
         run: |
           bazel test -c opt ${{ matrix.config }} \
+            --define=mpmc_strict_warnings=1 \
             --test_env=CC="$CC" --test_env=CXX="$CXX" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
             //bench:large_object_bench_smoke \
             //bench:large_object_bench_copy_smoke \
+            //bench:shm_latency_selftest \
+            //bench:shm_latency_smoke \
+            //bench:reference_link_fail \
+            //bench/comparators/... \
             //bench/large_compare/... \
             --test_output=errors
 
@@ -196,7 +286,10 @@ jobs:
           fake="$RUNNER_TEMP/fake-invalid.py"
           cat > "$fake" <<'PY'
           #!/usr/bin/env python3
-          import json, sys
+          import json
+          import sys
+          from pathlib import Path
+
           args = dict(a.split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
           row = {
               "schema": "large_compare/1",
@@ -208,7 +301,7 @@ jobs:
               "status": "pass", "stream_id": args["--stream-id"],
               "completion_ns": 1000000, "error": "",
           }
-          with open(args["--jsonl"], "a", encoding="utf-8") as handle:
+          with Path(args["--jsonl"]).open("a", encoding="utf-8") as handle:
               handle.write(json.dumps(row) + "\n")
               handle.write("{bad-json\n")
           PY
@@ -226,7 +319,10 @@ jobs:
           result="${results[0]}"
           test "$(grep -c '"status": "fail"' "$result")" -eq 1
           test "$(wc -l < "$result")" -eq 1
-          ! grep -q '"status": "pass"' "$result"
+          if grep -q '"status": "pass"' "$result"; then
+            echo "rejected row was reported as a pass" >&2
+            exit 1
+          fi
           rejected_files=("$RUNNER_TEMP"/lc-invalid/*/runs/*/rejected.jsonl)
           test "${#rejected_files[@]}" -eq 1
           grep -q '{bad-json' "${rejected_files[0]}"
@@ -235,6 +331,7 @@ jobs:
           cat > "$sleep_harness" <<'PY'
           #!/usr/bin/env python3
           import time
+
           time.sleep(30)
           PY
           chmod +x "$sleep_harness"
@@ -244,7 +341,7 @@ jobs:
             --chunks=1M --kinds=document --tracks=object --reps=1 \
             --warmup=0 --streams=1 --deadline-ms=60000 >/dev/null 2>&1 &
           runner=$!
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             if pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
               break
             fi
@@ -263,35 +360,31 @@ jobs:
           set -e
           test "$cancel_rc" -eq 130
           test "$cancel_elapsed" -lt 5
-          ! pgrep -f 'fake[-]sleep\.py run' >/dev/null
+          if pgrep -f 'fake[-]sleep\.py run' >/dev/null; then
+            echo "cancellation sleeper survived the cancelled run" >&2
+            exit 1
+          fi
 
       - name: Public header warnings
         run: |
-          extra='${{ matrix.arch_flags }}'
+          extra=()
+          read -r -a extra <<< '${{ matrix.arch_flags }}'
           case "$(uname -m)" in
-            x86_64|amd64) extra="$extra -mcx16" ;;
+            x86_64|amd64) extra+=(-mcx16) ;;
           esac
-          # shellcheck disable=SC2086
-          "$CC" -std=c11 $extra -Wall -Wextra -Wpedantic -Werror \
+          "$CC" -std=c11 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -c tests/consumer/main.c -o /dev/null
-          # shellcheck disable=SC2086
-          "$CXX" -std=c++17 $extra -Wall -Wextra -Wpedantic -Werror \
+          "$CXX" -std=c++17 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -c tests/consumer/main.cpp -o /dev/null
-          # shellcheck disable=SC2086
-          "$CXX" -std=c++20 $extra -Wall -Wextra -Wpedantic -Werror \
+          "$CXX" -std=c++20 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -fsyntax-only tests/consumer/main_fluent.cpp
 
       - name: Atomic backend audit
         run: |
-          set +e
-          tools/check_shm_atomics.sh "$CC" "$PWD" "${{ matrix.arch_flags }}"
-          status=$?
-          set -e
-          if [ "$status" -ne 0 ] && [ "$status" -ne 77 ]; then
-            exit "$status"
-          fi
+          python3 tools/check_ci_guards.py atomics \
+            --cc "$CC" --root "$PWD" --cflags="${{ matrix.arch_flags }}"
 
       - name: Install and consumers
         run: |
@@ -312,14 +405,14 @@ jobs:
           ./build-consumer/mpmc_consumer_fluent
           export PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig"
           pkg-config --cflags --libs mpmc
-          # shellcheck disable=SC2046
+          read -r -a pkg_cflags <<< "$(pkg-config --cflags mpmc)"
+          read -r -a pkg_libs <<< "$(pkg-config --libs mpmc)"
           "$CC" -std=c11 ${{ matrix.arch_flags }} \
-            $(pkg-config --cflags mpmc) tests/consumer/main.c \
-            $(pkg-config --libs mpmc) -o pkg-consumer
-          # shellcheck disable=SC2046
+            "${pkg_cflags[@]}" tests/consumer/main.c \
+            "${pkg_libs[@]}" -o pkg-consumer
           "$CXX" -std=c++17 ${{ matrix.arch_flags }} \
-            $(pkg-config --cflags mpmc) tests/consumer/main.cpp \
-            $(pkg-config --libs mpmc) -o pkg-consumer-cpp
+            "${pkg_cflags[@]}" tests/consumer/main.cpp \
+            "${pkg_libs[@]}" -o pkg-consumer-cpp
           ./pkg-consumer
           ./pkg-consumer-cpp
           cmake -S tests/consumer -B build-consumer-shared \
@@ -350,8 +443,7 @@ jobs:
               echo "archive object is not native relocatable code: $obj" >&2
               exit 1
             fi
-            if command -v readelf >/dev/null &&
-               readelf -S "$obj" | grep -q 'gnu\.lto'; then
+            if command -v readelf >/dev/null && readelf -S "$obj" | grep -q 'gnu\.lto'; then
               echo "archive object contains GCC LTO sections: $obj" >&2
               exit 1
             fi
@@ -360,7 +452,7 @@ jobs:
   rust:
     name: Rust ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -373,34 +465,50 @@ jobs:
           - name: Linux x86_64 stable
             os: ubuntu-24.04
             cc: clang-18
-            toolchain: stable
+            toolchain: 1.89.0
             bazel: true
           - name: Linux arm64 stable
             os: ubuntu-24.04-arm
             cc: clang-18
-            toolchain: stable
+            toolchain: 1.89.0
             bazel: true
     env:
       CC: ${{ matrix.cc }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Rust toolchain
+        env:
+          EXPECTED: ${{ matrix.toolchain }}
         run: |
-          rustup toolchain install "${{ matrix.toolchain }}" \
-            --profile minimal --no-self-update
-          rustup default "${{ matrix.toolchain }}"
+          rustup toolchain install "$EXPECTED" --profile minimal --no-self-update
+          rustup default "$EXPECTED"
+          # The Rustfmt and Clippy components are installed with the toolchain
+          # so every lane is provisioned before its first formatter or linter
+          # use, including a cold runner that starts without either binary.
+          rustup component add --toolchain "$EXPECTED" rustfmt clippy
+          for tool in rustc cargo; do
+            actual="$("$tool" --version | awk '{print $2}')"
+            if [[ "$actual" != "$EXPECTED" ]]; then
+              echo "$tool version $actual does not match pinned $EXPECTED" >&2
+              exit 1
+            fi
+          done
           rustc --version
           cargo --version
+          rustfmt --version
+          cargo clippy --version
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Bazel tests
         run: |
           bazel test -c opt //bindings/rust/... --test_output=errors
 
       - name: Rust examples
-        if: matrix.toolchain == 'stable'
+        if: matrix.name == 'Linux x86_64 stable'
         run: |
           bazel test -c opt //examples/rust/... --test_output=errors
 
@@ -411,12 +519,26 @@ jobs:
           cargo test --manifest-path bindings/rust/Cargo.toml --release --all-targets --locked
           cargo test --manifest-path bindings/rust/Cargo.toml --doc --locked
 
-      - name: Format and lint
+      - name: Format, lint, and docs
         if: matrix.name == 'Linux arm64 stable'
         run: |
-          rustup component add rustfmt clippy
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
-          cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+          status=0
+          git ls-files -z '*.rs' > "$RUNNER_TEMP/rust-sources" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "git ls-files failed while enumerating Rust sources" >&2
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/rust-sources" ]; then
+            echo "git ls-files reported no Rust sources" >&2
+            exit 1
+          fi
+          xargs -0 rustfmt --edition 2021 --check < "$RUNNER_TEMP/rust-sources"
+          cargo clippy --manifest-path bindings/rust/Cargo.toml \
+            --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks \
+            -D clippy::all -D clippy::pedantic -D clippy::cargo
+          RUSTDOCFLAGS="-D warnings" cargo doc \
+            --manifest-path bindings/rust/Cargo.toml --no-deps --locked
 
       - name: Comparative iceoryx2 adapter
         if: matrix.name == 'Linux x86_64 stable'
@@ -427,8 +549,26 @@ jobs:
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml
           cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
             -- --check
-          cargo clippy --release --locked \
-            --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- -D warnings
+          cargo clippy --release --locked --all-targets \
+            --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+            -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::all -D clippy::pedantic -D clippy::cargo
+
+      # Comparator crates pin iceoryx2 0.10.1, which requires Rust 1.89, so
+      # this step runs on the pinned 1.89.0 lanes only.  The examples manifest
+      # declares 1.74 and Bazel's pinned 1.74 toolchain already builds it;
+      # Clippy runs on 1.89.0.
+      - name: Rust examples and comparator quality
+        if: matrix.name == 'Linux x86_64 stable'
+        run: |
+          cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
+          cargo clippy --manifest-path examples/rust/Cargo.toml \
+            --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+            -- --check
+          cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+            --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+          cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+            --all-targets --locked
 
       - name: Staged crate
         if: matrix.name == 'Linux arm64 stable'
@@ -464,13 +604,20 @@ jobs:
       MPMC_CSHARP_STATIC_CHECKS: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: .NET SDK 11
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '11.0.x'
+          dotnet-version: '11.0.100'
 
-      - uses: ./.github/actions/install-bazelisk
+      - name: Check .NET SDK
+        run: |
+          source tools/quality/toolchains.env
+          require_version dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version)"
+
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Build and test
         run: tools/test_csharp.sh
@@ -491,11 +638,18 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: .NET SDK 11
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '11.0.x'
+          dotnet-version: '11.0.100'
+
+      - name: Check .NET SDK
+        run: |
+          source tools/quality/toolchains.env
+          require_version dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version)"
 
       - name: Formatting and scoped-span fixture
         run: tools/test_csharp_static.sh
@@ -520,8 +674,16 @@ jobs:
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
+
+      - name: Toolchain
+        run: |
+          source tools/quality/toolchains.env
+          require_version "$CC" "$CLANG_VERSION" "$("$CC" --version)"
+          require_version "$CXX" "$CLANG_VERSION" "$("$CXX" --version)"
 
       - name: Sanitizer tests
         run: |
@@ -536,8 +698,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/install-bazelisk
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Install brokers
         run: |
@@ -548,10 +712,14 @@ jobs:
           redis-server --version
           curl -fsSL -o "$RUNNER_TEMP/nats.tar.gz" \
             https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz
-          echo "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797  $RUNNER_TEMP/nats.tar.gz" | sha256sum -c -
+          echo "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797  $RUNNER_TEMP/nats.tar.gz" \
+            | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/nats"
           tar -xzf "$RUNNER_TEMP/nats.tar.gz" -C "$RUNNER_TEMP/nats" --strip-components=1
           "$RUNNER_TEMP/nats/nats-server" --version
+
+      - name: Self-test NATS /varz parser
+        run: python3 tools/parse_nats_varz.py --selftest
 
       - name: Start brokers
         run: |
@@ -569,7 +737,7 @@ jobs:
           cd "$RUNNER_TEMP/lc-brokers"
           redis-server redis.conf > redis.log 2>&1 &
           echo $! > redis.pid
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             test -S "$RUNNER_TEMP/lc-brokers/redis.sock" && break
             if ! kill -0 "$(cat "$RUNNER_TEMP/lc-brokers/redis.pid")" 2>/dev/null; then
               echo "Redis exited during startup" >&2
@@ -594,7 +762,10 @@ jobs:
             > "$RUNNER_TEMP/lc-brokers/nats.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/lc-brokers/nats.pid"
           python3 - <<'PY'
-          import socket, time
+          import socket
+          import sys
+          import time
+
           for _ in range(100):
               try:
                   with socket.create_connection(("127.0.0.1", 4622), 0.2):
@@ -602,7 +773,8 @@ jobs:
               except OSError:
                   time.sleep(0.1)
           else:
-              raise SystemExit("NATS did not start")
+              print("NATS did not start", file=sys.stderr)
+              raise SystemExit(1)
           PY
 
       - name: Build and run broker smoke
@@ -621,10 +793,10 @@ jobs:
 
       - name: Broker disconnect must fail the row
         run: |
-          baseline=$(curl -fsS http://127.0.0.1:8222/varz | \
-            python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))')
+          set -euo pipefail
+          baseline_json=$(curl -fsS http://127.0.0.1:8222/varz)
+          baseline=$(printf '%s' "$baseline_json" | python3 tools/parse_nats_varz.py)
           measured_threshold=$((baseline + 64))
-          set +e
           python3 tools/bench_large_compare.py --no-build \
             --harness="$PWD/bazel-bin/bench/large_compare/large_compare" \
             --out="$RUNNER_TEMP/lc-brokers/disconnect" \
@@ -635,22 +807,32 @@ jobs:
             --nats-pid="$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")" \
             > "$RUNNER_TEMP/lc-brokers/disconnect.log" 2>&1 &
           runner=$!
-          for attempt in $(seq 1 100); do
-            if pgrep -f 'large_[c]ompare worker --config' >/dev/null; then
+          for _ in $(seq 1 100); do
+            if pgrep -f 'large_compare[ ]worker --config' >/dev/null; then
               break
             fi
             sleep 0.05
           done
-          for attempt in $(seq 1 100); do
-            current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
-              python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))' 2>/dev/null || echo 0)
-            if [ "$current" -gt "$measured_threshold" ]; then
+          for _ in $(seq 1 100); do
+            if current_json=$(curl -fsS http://127.0.0.1:8222/varz) &&
+              current=$(printf '%s' "$current_json" | \
+                python3 tools/parse_nats_varz.py) &&
+              [ "$current" -gt "$measured_threshold" ]; then
               break
             fi
             sleep 0.05
           done
-          current=$(curl -fsS http://127.0.0.1:8222/varz 2>/dev/null | \
-            python3 -c 'import json,sys; print(json.load(sys.stdin).get("in_msgs", 0))' 2>/dev/null || echo 0)
+          if ! current_json=$(curl -fsS http://127.0.0.1:8222/varz); then
+            echo "could not read NATS /varz after starting the transfer" >&2
+            kill "$runner" 2>/dev/null || true
+            exit 1
+          fi
+          if ! current=$(printf '%s' "$current_json" | \
+            python3 tools/parse_nats_varz.py); then
+            echo "could not parse NATS /varz after starting the transfer" >&2
+            kill "$runner" 2>/dev/null || true
+            exit 1
+          fi
           if [ "$current" -le "$measured_threshold" ]; then
             echo "measured NATS traffic never started" >&2
             kill "$runner" 2>/dev/null || true
@@ -662,24 +844,86 @@ jobs:
             kill "$runner" 2>/dev/null || true
             exit 1
           fi
+          # The worker is expected to fail once the broker disconnects.  Scope
+          # that expected nonzero status to the wait builtin alone so a parser,
+          # curl, or shell failure above cannot be mistaken for the disconnect.
+          set +e
           wait "$runner"
           rc=$?
-          disconnect_elapsed=$(( $(date +%s) - disconnect_start ))
           set -e
+          disconnect_elapsed=$(( $(date +%s) - disconnect_start ))
           if [ "$rc" -eq 0 ]; then
             echo "NATS disconnect was silently accepted" >&2
             exit 1
           fi
-          test "$disconnect_elapsed" -lt 8
-          row=$(grep -m1 '"status": "fail"' "$RUNNER_TEMP"/lc-brokers/disconnect/*/results.jsonl)
-          if echo "$row" | grep -Eq 'did not send INFO|handshake|malformed NATS INFO'; then
-            echo "NATS failed during handshake, not during transfer" >&2
+          if [ "$disconnect_elapsed" -ge 8 ]; then
+            echo "NATS disconnect took ${disconnect_elapsed}s; expected under 8s" >&2
             exit 1
           fi
-          if ! echo "$row" | grep -Eqi 'PUB write failed|socket write failed|terminal|not open|protocol|message body timed out|connection reset|connection closed|socket poll failed|broken pipe|timed out'; then
-            echo "NATS failure is not a post-start disconnect: $row" >&2
-            exit 1
-          fi
+          python3 - "$RUNNER_TEMP/lc-brokers/disconnect" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          result_files = sorted(root.glob("*/results.jsonl"))
+          if len(result_files) != 1:
+              message = (
+                  f"expected exactly one results.jsonl, found {len(result_files)}"
+              )
+              raise SystemExit(message)
+          rows = [
+              json.loads(line)
+              for line in result_files[0].read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+          if len(rows) != 1:
+              message = f"expected exactly one measured row, found {len(rows)}: {rows!r}"
+              raise SystemExit(message)
+          row = rows[0]
+          expected = {
+              "schema": "large_compare/1",
+              "adapter": "nats",
+              "kind": "document",
+              "track": "object",
+              "bytes": 8 * (1 << 30),
+              "chunk": 4 * (1 << 20),
+              "chunks": 2048,
+              "window": 8,
+              "slots": 16,
+              "prezero": False,
+              "stream_count": 1,
+              "stream_index": 0,
+              "rep": 0,
+              "warmup": False,
+              "status": "fail",
+          }
+          problems = [
+              f"{key}={row.get(key)!r} expected {value!r}"
+              for key, value in expected.items()
+              if row.get(key) != value
+          ]
+          error = row.get("error")
+          if not isinstance(error, str) or not error:
+              problems.append(f"error={error!r} is not a nonempty string")
+          else:
+              handshake = r"did not send INFO|handshake|malformed NATS INFO"
+              if re.search(handshake, error, re.IGNORECASE):
+                  problems.append(f"failure occurred during handshake: {error!r}")
+              disconnect = (
+                  r"PUB write failed|socket write failed|terminal|not open|protocol|"
+                  r"message body timed out|connection reset|connection closed|"
+                  r"socket poll failed|broken pipe|timed out"
+              )
+              if not re.search(disconnect, error, re.IGNORECASE):
+                  problems.append(f"failure is not a post-start disconnect: {error!r}")
+          if problems:
+              raise SystemExit(
+                  "unexpected NATS disconnect row: " + "; ".join(problems)
+              )
+          print("NATS disconnect row matched the exact measured cell")
+          PY
 
       - name: Stop brokers
         if: always()

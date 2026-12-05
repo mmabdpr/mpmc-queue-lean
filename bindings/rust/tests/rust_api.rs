@@ -7,7 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
-#![allow(missing_docs)]
+//! Integration tests for the safe Rust queue API.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -158,16 +158,14 @@ fn concurrent_exactly_once_delivery() {
                 let value = ((producer as u64) << 32) | index as u64;
                 let mut spins = 0;
                 loop {
-                    match queue.push(value) {
-                        Ok(()) => break,
-                        Err(_) => {
-                            assert!(
-                                Instant::now() < deadline,
-                                "producer {producer} timed out waiting for space"
-                            );
-                            backoff(&mut spins);
-                        }
+                    if queue.push(value).is_ok() {
+                        break;
                     }
+                    assert!(
+                        Instant::now() < deadline,
+                        "producer {producer} timed out waiting for space"
+                    );
+                    backoff(&mut spins);
                 }
             }
         }));
@@ -183,36 +181,33 @@ fn concurrent_exactly_once_delivery() {
             let mut last_seen: [Option<u64>; PRODUCERS] = [None; PRODUCERS];
             let mut spins = 0;
             loop {
-                match queue.pop() {
-                    Some(value) => {
-                        let producer = (value >> 32) as usize;
-                        let index = (value & 0xffff_ffff) as usize;
-                        assert!(producer < PRODUCERS);
-                        assert!(index < PER_PRODUCER);
-                        if let Some(previous) = last_seen[producer] {
-                            assert!(
-                                index as u64 > previous,
-                                "producer {producer} was reordered: {previous} after {index}"
-                            );
-                        }
-                        last_seen[producer] = Some(index as u64);
-
-                        let slot = producer * PER_PRODUCER + index;
-                        let previous = seen[slot].fetch_add(1, Ordering::SeqCst);
-                        assert_eq!(previous, 0, "value {value:#x} delivered twice");
-
-                        let count = consumed.fetch_add(1, Ordering::SeqCst) + 1;
-                        if count == TOTAL {
-                            break;
-                        }
+                let Some(value) = queue.pop() else {
+                    if consumed.load(Ordering::SeqCst) == TOTAL {
+                        break;
                     }
-                    None => {
-                        if consumed.load(Ordering::SeqCst) == TOTAL {
-                            break;
-                        }
-                        assert!(Instant::now() < deadline, "consumer timed out");
-                        backoff(&mut spins);
-                    }
+                    assert!(Instant::now() < deadline, "consumer timed out");
+                    backoff(&mut spins);
+                    continue;
+                };
+                let producer = (value >> 32) as usize;
+                let index = (value & 0xffff_ffff) as usize;
+                assert!(producer < PRODUCERS);
+                assert!(index < PER_PRODUCER);
+                if let Some(previous) = last_seen[producer] {
+                    assert!(
+                        index as u64 > previous,
+                        "producer {producer} was reordered: {previous} after {index}"
+                    );
+                }
+                last_seen[producer] = Some(index as u64);
+
+                let slot = producer * PER_PRODUCER + index;
+                let previous = seen[slot].fetch_add(1, Ordering::SeqCst);
+                assert_eq!(previous, 0, "value {value:#x} delivered twice");
+
+                let count = consumed.fetch_add(1, Ordering::SeqCst) + 1;
+                if count == TOTAL {
+                    break;
                 }
             }
         }));
@@ -249,13 +244,11 @@ fn single_consumer_preserves_per_producer_order() {
             for index in 0..PER_PRODUCER {
                 let value = ((producer as u64) << 32) | index as u64;
                 loop {
-                    match queue.push(value) {
-                        Ok(()) => break,
-                        Err(_) => {
-                            assert!(Instant::now() < deadline, "producer timed out");
-                            backoff(&mut spins);
-                        }
+                    if queue.push(value).is_ok() {
+                        break;
                     }
+                    assert!(Instant::now() < deadline, "producer timed out");
+                    backoff(&mut spins);
                 }
             }
         }));
@@ -319,19 +312,15 @@ fn mixed_push_pop_threads_preserve_values() {
                     // immediately after a successful push returns.
                     seen[slot].store(1, Ordering::SeqCst);
                     loop {
-                        match queue.push(value) {
-                            Ok(()) => {
-                                pushed += 1;
-                                break;
-                            }
-                            Err(_) => {
-                                if let Some(other) = queue.pop() {
-                                    mark_consumed(&seen, other, THREADS, PUSHES);
-                                }
-                                assert!(Instant::now() < deadline, "push timed out");
-                                backoff(&mut spins);
-                            }
+                        if queue.push(value).is_ok() {
+                            pushed += 1;
+                            break;
                         }
+                        if let Some(other) = queue.pop() {
+                            mark_consumed(&seen, other, THREADS, PUSHES);
+                        }
+                        assert!(Instant::now() < deadline, "push timed out");
+                        backoff(&mut spins);
                     }
                 } else if let Some(value) = queue.pop() {
                     mark_consumed(&seen, value, THREADS, PUSHES);

@@ -1,0 +1,45 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Installed-package consumers.  CMake remains the authoritative way these
+# translation units are built and run; these targets exist so the CodeQL C/C++
+# extraction build sees the same first-party sources.  They are binaries, not
+# tests, because running them outside the installed-package harness would test
+# the in-tree target rather than the package contract.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bindings/c:copts.bzl", "COPTS", "LINKOPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "mpmc_consumer",
+    srcs = ["main.c"],
+    copts = COPTS + ["-std=c11"],
+    linkopts = LINKOPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_binary(
+    name = "mpmc_consumer_ffi",
+    srcs = ["main_ffi.c"],
+    copts = COPTS + ["-std=c11"],
+    linkopts = LINKOPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+cc_binary(
+    name = "mpmc_consumer_cpp",
+    srcs = ["main.cpp"],
+    copts = COPTS + ["-std=c++17"],
+    linkopts = LINKOPTS,
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+cc_binary(
+    name = "mpmc_consumer_fluent",
+    srcs = ["main_fluent.cpp"],
+    copts = COPTS + ["-std=c++20"],
+    linkopts = LINKOPTS,
+    deps = ["//bindings/cpp:mpmc_cpp_fluent"],
+)

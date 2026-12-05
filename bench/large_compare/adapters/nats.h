@@ -13,43 +13,51 @@
  * server-side disconnect.
  */
 
-#ifndef LARGE_COMPARE_ADAPTERS_NATS_H
+#ifndef LARGE_COMPARE_ADAPTERS_NATS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_ADAPTERS_NATS_H
 
 #include "adapters/socket_io.h"
 #include "transport.h"
 
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace large_compare {
 namespace nats_detail {
 
+inline constexpr std::uint64_t kNatsDefaultControlLine = 4096;
+inline constexpr std::size_t kNatsMaxLineBytes = 65536;
+inline constexpr unsigned kNatsDataSocketBufferBytes = 4U << 20U;
+inline constexpr unsigned kNatsAckSocketBufferBytes = 1U << 20U;
+
 struct info_fields {
   bool has_max_payload = false;
-  std::uint64_t max_payload = 0;
   bool has_max_pending = false;
-  std::uint64_t max_pending = 0;
   bool has_max_control_line = false;
-  std::uint64_t max_control_line = 0;
   bool has_version = false;
-  std::string version;
   bool has_server_id = false;
-  std::string server_id;
   bool has_server_name = false;
-  std::string server_name;
   bool has_auth_required = false;
   bool auth_required = false;
   bool has_tls_required = false;
   bool tls_required = false;
+  std::uint64_t max_payload = 0;
+  std::uint64_t max_pending = 0;
+  std::uint64_t max_control_line = 0;
+  std::string version;
+  std::string server_id;
+  std::string server_name;
 };
 
-inline bool find_key(const std::string &json, const char *key,
-                     std::size_t &after) {
+inline auto find_key(const std::string &json, const char *key,
+                     std::size_t &after) -> bool {
   const std::string needle = std::string("\"") + key + "\"";
   std::size_t search = 0;
   for (;;) {
@@ -58,7 +66,8 @@ inline bool find_key(const std::string &json, const char *key,
       return false;
     }
     std::size_t before = position;
-    while (before > 0 && (json[before - 1] == ' ' || json[before - 1] == '\t')) {
+    while (before > 0 &&
+           (json[before - 1] == ' ' || json[before - 1] == '\t')) {
       --before;
     }
     if (before == 0 || json[before - 1] == '{' || json[before - 1] == ',') {
@@ -69,9 +78,14 @@ inline bool find_key(const std::string &json, const char *key,
   }
 }
 
-inline bool find_json_u64(const std::string &json, const char *key,
-                          std::uint64_t &value, bool &found) {
-  found = false;
+struct json_u64_target {
+  std::uint64_t *value;
+  bool *found;
+};
+
+inline auto find_json_u64(const std::string &json, const char *key,
+                          json_u64_target target) -> bool {
+  *target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
     return true;
@@ -93,22 +107,23 @@ inline bool find_json_u64(const std::string &json, const char *key,
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long parsed =
-      std::strtoull(json.c_str() + position, &end, 10);
-  if (errno != 0 || end == json.c_str() + position) {
+  const char *const digits =
+      std::next(json.c_str(), static_cast<std::ptrdiff_t>(position));
+  const std::uint64_t parsed = std::strtoull(digits, &end, 10);
+  if (errno != 0 || end == digits) {
     return false;
   }
   if (*end != ',' && *end != '}' && *end != ' ' && *end != '\t' &&
       *end != '\r') {
     return false;
   }
-  value = parsed;
-  found = true;
+  *target.value = parsed;
+  *target.found = true;
   return true;
 }
 
-inline bool find_json_string(const std::string &json, const char *key,
-                             std::string &value, bool &found) {
+inline auto find_json_string(const std::string &json, const char *key,
+                             std::string &value, bool &found) -> bool {
   found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
@@ -132,13 +147,13 @@ inline bool find_json_string(const std::string &json, const char *key,
   ++position;
   std::string parsed;
   while (position < json.size()) {
-    const char c = json[position++];
-    if (c == '"') {
+    const char character = json[position++];
+    if (character == '"') {
       value = parsed;
       found = true;
       return true;
     }
-    if (c == '\\') {
+    if (character == '\\') {
       if (position >= json.size()) {
         return false;
       }
@@ -160,14 +175,19 @@ inline bool find_json_string(const std::string &json, const char *key,
       }
       continue;
     }
-    parsed += c;
+    parsed += character;
   }
   return false;
 }
 
-inline bool find_json_bool(const std::string &json, const char *key,
-                           bool &value, bool &found) {
-  found = false;
+struct json_bool_target {
+  bool *value;
+  bool *found;
+};
+
+inline auto find_json_bool(const std::string &json, const char *key,
+                           json_bool_target target) -> bool {
+  *target.found = false;
   std::size_t position = 0;
   if (!find_key(json, key, position)) {
     return true;
@@ -184,55 +204,55 @@ inline bool find_json_bool(const std::string &json, const char *key,
          (json[position] == ' ' || json[position] == '\t')) {
     ++position;
   }
-  if (json.compare(position, 4, "true") == 0) {
-    value = true;
-    found = true;
+  if (json.compare(position, sizeof("true") - 1, "true") == 0) {
+    *target.value = true;
+    *target.found = true;
     return true;
   }
-  if (json.compare(position, 5, "false") == 0) {
-    value = false;
-    found = true;
+  if (json.compare(position, sizeof("false") - 1, "false") == 0) {
+    *target.value = false;
+    *target.found = true;
     return true;
   }
   return false;
 }
 
 /* Parse an INFO line into optional fields. Missing fields stay unset. */
-inline bool parse_info_line(const std::string &line, info_fields &out,
-                            std::string &error) {
-  if (line.rfind("INFO ", 0) != 0) {
+inline auto parse_info_line(const std::string &line, info_fields &out,
+                            std::string &error) -> bool {
+  if (!line.starts_with("INFO ")) {
     error = "NATS did not send INFO";
     return false;
   }
   const std::string json = line.substr(5);
-  if (!find_json_u64(json, "max_payload", out.max_payload,
-                     out.has_max_payload) ||
-      !find_json_u64(json, "max_pending", out.max_pending,
-                     out.has_max_pending) ||
-      !find_json_u64(json, "max_control_line", out.max_control_line,
-                     out.has_max_control_line) ||
+  if (!find_json_u64(json, "max_payload",
+                     {&out.max_payload, &out.has_max_payload}) ||
+      !find_json_u64(json, "max_pending",
+                     {&out.max_pending, &out.has_max_pending}) ||
+      !find_json_u64(json, "max_control_line",
+                     {&out.max_control_line, &out.has_max_control_line}) ||
       !find_json_string(json, "version", out.version, out.has_version) ||
       !find_json_string(json, "server_id", out.server_id, out.has_server_id) ||
       !find_json_string(json, "server_name", out.server_name,
                         out.has_server_name) ||
-      !find_json_bool(json, "auth_required", out.auth_required,
-                      out.has_auth_required) ||
-      !find_json_bool(json, "tls_required", out.tls_required,
-                      out.has_tls_required)) {
+      !find_json_bool(json, "auth_required",
+                      {&out.auth_required, &out.has_auth_required}) ||
+      !find_json_bool(json, "tls_required",
+                      {&out.tls_required, &out.has_tls_required})) {
     error = "malformed NATS INFO";
     return false;
   }
   return true;
 }
 
-inline bool parse_msg_line(const std::string &line,
-                           const std::string &subject, const std::string &sid,
-                           std::uint64_t &length, std::string &error) {
-  std::size_t positions[3];
+inline auto parse_msg_line(const std::string &line, const std::string &subject,
+                           const std::string &sid, std::uint64_t &length,
+                           std::string &error) -> bool {
+  std::array<std::size_t, 3> positions{};
   std::size_t found = 0;
   for (std::size_t i = 0; i < line.size() && found < 3; ++i) {
     if (line[i] == ' ') {
-      positions[found++] = i;
+      positions.at(found++) = i;
     }
   }
   if (found != 3) {
@@ -244,21 +264,20 @@ inline bool parse_msg_line(const std::string &line,
   const std::string field_sid =
       line.substr(positions[1] + 1, positions[2] - positions[1] - 1);
   const std::string field_length = line.substr(positions[2] + 1);
-  if (line.rfind("MSG ", 0) != 0 || field_subject != subject ||
+  if (!line.starts_with("MSG ") || field_subject != subject ||
       field_sid != sid || field_length.empty()) {
     error = "NATS MSG does not match the subscription";
     return false;
   }
-  for (char c : field_length) {
-    if (c < '0' || c > '9') {
+  for (const char character : field_length) {
+    if (character < '0' || character > '9') {
       error = "malformed NATS MSG length";
       return false;
     }
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value =
-      std::strtoull(field_length.c_str(), &end, 10);
+  const std::uint64_t value = std::strtoull(field_length.c_str(), &end, 10);
   if (errno != 0 || end == field_length.c_str() || *end != '\0') {
     error = "malformed NATS MSG length";
     return false;
@@ -274,9 +293,9 @@ inline bool parse_msg_line(const std::string &line,
  */
 struct ack_state {
   bool body_pending = false;
-  std::uint8_t payload[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  std::array<std::uint8_t, kWordBytes> payload{};
   std::size_t payload_filled = 0;
-  std::uint8_t crlf[2] = {0, 0};
+  std::array<std::uint8_t, 2> crlf{};
   std::size_t crlf_filled = 0;
 };
 
@@ -285,65 +304,103 @@ struct ack_state {
  * 1 = one ack, 0 = no complete ack available right now, -1 = fatal.
  * Partial lines/bodies stay in the reader and in `state`.
  */
-inline int poll_ack(fd_guard &fd, socket_reader &reader,
-                    const std::string &subject, const std::string &sid,
-                    ack_state &state, std::uint64_t &bytes,
-                    std::uint64_t deadline_ns, std::string &error) {
+enum class ack_line_status : std::int8_t {
+  no_data = 0,
+  ready = 1,
+  consumed = 2,
+  failed = -1,
+};
+
+inline auto read_ack_header(fd_guard &guard, socket_reader &reader,
+                            const std::string &subject, const std::string &sid,
+                            ack_state &state, std::uint64_t deadline_ns,
+                            std::string &error) -> ack_line_status {
+  std::string line;
+  const int result = reader.read_line_available(line, kNatsMaxLineBytes, error);
+  if (result == 0) {
+    return ack_line_status::no_data;
+  }
+  if (result < 0) {
+    return ack_line_status::failed;
+  }
+  if (line == "PING") {
+    if (!write_all(
+            {guard.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline_ns},
+            error)) {
+      return ack_line_status::failed;
+    }
+    return ack_line_status::consumed;
+  }
+  if (line.starts_with("+OK") || line == "PONG" || line.starts_with("INFO")) {
+    return ack_line_status::consumed;
+  }
+  if (!line.empty() && line[0] == '-') {
+    error = line;
+    return ack_line_status::failed;
+  }
+  if (!line.starts_with("MSG ")) {
+    error = "unexpected NATS ack line: " + line;
+    return ack_line_status::failed;
+  }
+  std::uint64_t length = 0;
+  if (!parse_msg_line(line, subject, sid, length, error)) {
+    return ack_line_status::failed;
+  }
+  if (length != kWordBytes) {
+    error = "NATS ack has the wrong size";
+    return ack_line_status::failed;
+  }
+  state.body_pending = true;
+  state.payload_filled = 0;
+  state.crlf_filled = 0;
+  return ack_line_status::ready;
+}
+
+inline auto read_ack_body(socket_reader &reader, ack_state &state,
+                          std::string &error) -> int {
+  if (state.payload_filled < sizeof(state.payload)) {
+    const int body =
+        reader.read_exact_available(state.payload.data(), state.payload.size(),
+                                    state.payload_filled, error);
+    if (body != 1) {
+      return body;
+    }
+  }
+  if (state.crlf_filled < sizeof(state.crlf)) {
+    const int tail = reader.read_exact_available(
+        state.crlf.data(), state.crlf.size(), state.crlf_filled, error);
+    if (tail != 1) {
+      return tail;
+    }
+    if (state.crlf[0] != '\r' || state.crlf[1] != '\n') {
+      error = "NATS ack is missing CRLF";
+      return -1;
+    }
+  }
+  return 1;
+}
+
+inline auto poll_ack(fd_guard &guard, socket_reader &reader,
+                     const std::string &subject, const std::string &sid,
+                     ack_state &state, std::uint64_t &bytes,
+                     std::uint64_t deadline_ns, std::string &error) -> int {
   for (;;) {
     if (!state.body_pending) {
-      std::string line;
-      const int result = reader.read_line_available(line, 65536, error);
-      if (result != 1) {
-        return result;
+      const ack_line_status line = read_ack_header(guard, reader, subject, sid,
+                                                   state, deadline_ns, error);
+      if (line == ack_line_status::failed) {
+        return -1;
       }
-      if (line == "PING") {
-        if (!write_all(fd.get(), "PONG\r\n", 6, deadline_ns, error)) {
-          return -1;
-        }
+      if (line == ack_line_status::no_data) {
+        return 0;
+      }
+      if (line == ack_line_status::consumed) {
         continue;
       }
-      if (line.rfind("+OK", 0) == 0 || line == "PONG" ||
-          line.rfind("INFO", 0) == 0) {
-        continue;
-      }
-      if (!line.empty() && line[0] == '-') {
-        error = line;
-        return -1;
-      }
-      if (line.rfind("MSG ", 0) != 0) {
-        error = "unexpected NATS ack line: " + line;
-        return -1;
-      }
-      std::uint64_t length = 0;
-      if (!parse_msg_line(line, subject, sid, length, error)) {
-        return -1;
-      }
-      if (length != 8) {
-        error = "NATS ack has the wrong size";
-        return -1;
-      }
-      state.body_pending = true;
-      state.payload_filled = 0;
-      state.crlf_filled = 0;
     }
-    if (state.payload_filled < sizeof(state.payload)) {
-      const int body = reader.read_exact_available(
-          state.payload, sizeof(state.payload), state.payload_filled, error);
-      if (body != 1) {
-        return body;
-      }
-    }
-    if (state.crlf_filled < sizeof(state.crlf)) {
-      const int tail = reader.read_exact_available(state.crlf,
-                                                   sizeof(state.crlf),
-                                                   state.crlf_filled, error);
-      if (tail != 1) {
-        return tail;
-      }
-      if (state.crlf[0] != '\r' || state.crlf[1] != '\n') {
-        error = "NATS ack is missing CRLF";
-        return -1;
-      }
+    const int body = read_ack_body(reader, state, error);
+    if (body != 1) {
+      return body;
     }
     bytes = get_u64(state.payload);
     state = ack_state{};
@@ -357,7 +414,7 @@ class nats_transport : public transport {
 public:
   struct options {
     std::string host;
-    int port = 4222;
+    int port = kDefaultNatsPort;
     std::string subject;
     std::string ack_subject;
     std::uint64_t chunk = 0;
@@ -367,10 +424,10 @@ public:
     frame_.resize(static_cast<std::size_t>(opts_.chunk + kHeaderBytes));
   }
 
-  const char *name() const override { return "nats"; }
-  bool is_shared_memory() const override { return false; }
+  [[nodiscard]] auto name() const -> const char * override { return "nats"; }
+  [[nodiscard]] auto is_shared_memory() const -> bool override { return false; }
 
-  bool producer_open(std::string &error) override {
+  auto producer_open(std::string &error) -> bool override {
     if (!open_connections(error)) {
       return false;
     }
@@ -378,23 +435,22 @@ public:
       return false;
     }
     const std::string subscribe = "SUB " + opts_.ack_subject + " 1\r\n";
-    if (!check_control_line(subscribe, error) ||
-        !write_all(ack_.get(), subscribe.data(), subscribe.size(),
-                   now_ns() + deadline_ns(), error) ||
-        !wait_pong(ack_, ack_reader_, now_ns() + deadline_ns(), error)) {
-      return false;
-    }
-    return true;
+    return check_control_line(subscribe, error) &&
+           write_all({ack_.get(), subscribe.data(), subscribe.size(),
+                      now_ns() + deadline_ns()},
+                     error) &&
+           wait_pong(ack_, ack_reader_, now_ns() + deadline_ns(), error);
   }
 
-  bool consumer_open(std::string &error) override {
+  auto consumer_open(std::string &error) -> bool override {
     if (!open_connections(error)) {
       return false;
     }
     const std::string subscribe = "SUB " + opts_.subject + " 1\r\n";
     if (!check_control_line(subscribe, error) ||
-        !write_all(data_.get(), subscribe.data(), subscribe.size(),
-                   now_ns() + deadline_ns(), error) ||
+        !write_all({data_.get(), subscribe.data(), subscribe.size(),
+                    now_ns() + deadline_ns()},
+                   error) ||
         !wait_pong(data_, data_reader_, now_ns() + deadline_ns(), error)) {
       return false;
     }
@@ -404,9 +460,9 @@ public:
     return true;
   }
 
-  int send(frame_header &header, std::uint64_t payload_len,
-           const fill_fn &fill, std::uint64_t deadline_ns,
-           std::string &error) override {
+  auto send(frame_header &header, std::uint64_t payload_len,
+            const fill_fn &fill, std::uint64_t deadline_ns,
+            std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -414,29 +470,32 @@ public:
       error = "NATS data connection is not open";
       return -1;
     }
-    fill(frame_.data() + kHeaderBytes, payload_len);
-    encode_header(frame_.data(), header);
+    fill(std::span(frame_).subspan(kHeaderBytes).data(), payload_len);
+    encode_header(frame_, header);
     const std::uint64_t framed = kHeaderBytes + payload_len;
     if (framed > limits_.max_payload) {
       error = "NATS frame exceeds max_payload";
       set_terminal(error);
       return -1;
     }
-    const std::string prefix =
+    std::string prefix =
         "PUB " + opts_.subject + " " + std::to_string(framed) + "\r\n";
     if (!check_control_line(prefix, error) ||
         !check_pending_limit(framed, prefix.size(), error)) {
       set_terminal(error);
       return -1;
     }
-    struct iovec vectors[3];
-    vectors[0].iov_base = const_cast<char *>(prefix.data());
+    std::array<char, 2> crlf{};
+    crlf[0] = '\r';
+    crlf[1] = '\n';
+    std::array<struct iovec, 3> vectors{};
+    vectors[0].iov_base = prefix.data();
     vectors[0].iov_len = prefix.size();
     vectors[1].iov_base = frame_.data();
     vectors[1].iov_len = static_cast<std::size_t>(framed);
-    vectors[2].iov_base = const_cast<char *>("\r\n");
+    vectors[2].iov_base = crlf.data();
     vectors[2].iov_len = 2;
-    if (!writev_all(data_.get(), vectors, 3, deadline_ns, error)) {
+    if (!writev_all({data_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("NATS PUB write failed");
       return -1;
     }
@@ -447,8 +506,8 @@ public:
     return 1;
   }
 
-  int receive(chunk_view &view, std::uint64_t deadline_ns,
-              std::string &error) override {
+  auto receive(chunk_view &view, std::uint64_t deadline_ns,
+               std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -458,80 +517,30 @@ public:
     }
     for (;;) {
       std::string line;
-      const int result =
-          data_reader_.read_line(line, 65536, deadline_ns, error);
-      if (result != 1) {
-        return result;
+      const message_line_status status =
+          read_message_line(line, deadline_ns, error);
+      if (status == message_line_status::failed) {
+        return -1;
       }
-      if (line == "PING") {
-        if (!write_all(data_.get(), "PONG\r\n", 6, deadline_ns, error)) {
-          set_terminal(error);
-          return -1;
-        }
+      if (status == message_line_status::no_data) {
+        return 0;
+      }
+      if (status == message_line_status::consumed) {
         continue;
       }
-      if (line.rfind("+OK", 0) == 0 || line == "PONG") {
-        continue;
-      }
-      if (line.rfind("INFO ", 0) == 0) {
-        if (!apply_info(line, error) || !check_open_limits(error)) {
-          set_terminal(error);
-          return -1;
-        }
-        continue;
-      }
-      if (!line.empty() && line[0] == '-') {
-        error = line;
-        set_terminal(error);
-        return -1;
-      }
-      if (line.rfind("MSG ", 0) != 0) {
-        error = "unexpected NATS line: " + line;
-        set_terminal(error);
-        return -1;
-      }
-      std::uint64_t length = 0;
-      if (!nats_detail::parse_msg_line(line, opts_.subject, "1", length,
-                                       error)) {
-        set_terminal(error);
-        return -1;
-      }
-      if (length < kHeaderBytes || length > frame_.size()) {
-        error = "NATS message has an invalid length";
-        set_terminal(error);
-        return -1;
-      }
-      const int body = data_reader_.read_exact(frame_.data(),
-                                               static_cast<std::size_t>(length),
-                                               deadline_ns, error);
-      if (body == 0) {
-        error = "NATS message body timed out";
-        set_terminal(error);
-        return -1;
-      }
-      if (body < 0) {
-        set_terminal(error);
-        return -1;
-      }
-      if (!consume_crlf(data_reader_, deadline_ns, error)) {
-        set_terminal(error);
-        return -1;
-      }
-      view.data = frame_.data();
-      view.size = length;
-      view.token = nullptr;
-      return 1;
+      return read_message_body(line, view, deadline_ns, error);
     }
   }
 
-  int release(chunk_view &view, std::string &error) override {
+  auto release(chunk_view &view, std::string &error) -> int override {
     (void)view;
     (void)error;
     return 1;
   }
 
-  int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  auto send_ack(const ack_send &request, std::string &error) -> int override {
+    const std::uint64_t bytes = request.bytes;
+    const std::uint64_t deadline_ns = request.deadline_ns;
     if (!check_terminal(error)) {
       return -1;
     }
@@ -539,22 +548,25 @@ public:
       error = "NATS ack connection is not open";
       return -1;
     }
-    std::uint8_t count[8];
+    std::array<std::uint8_t, kWordBytes> count{};
     put_u64(count, bytes);
-    const std::string prefix = "PUB " + opts_.ack_subject + " 8\r\n";
+    std::string prefix = "PUB " + opts_.ack_subject + " 8\r\n";
     if (!check_control_line(prefix, error) ||
-        !check_pending_limit(8, prefix.size(), error)) {
+        !check_pending_limit(kWordBytes, prefix.size(), error)) {
       set_terminal(error);
       return -1;
     }
-    struct iovec vectors[3];
-    vectors[0].iov_base = const_cast<char *>(prefix.data());
+    std::array<char, 2> crlf{};
+    crlf[0] = '\r';
+    crlf[1] = '\n';
+    std::array<struct iovec, 3> vectors{};
+    vectors[0].iov_base = prefix.data();
     vectors[0].iov_len = prefix.size();
-    vectors[1].iov_base = count;
-    vectors[1].iov_len = sizeof(count);
-    vectors[2].iov_base = const_cast<char *>("\r\n");
+    vectors[1].iov_base = count.data();
+    vectors[1].iov_len = count.size();
+    vectors[2].iov_base = crlf.data();
     vectors[2].iov_len = 2;
-    if (!writev_all(ack_.get(), vectors, 3, deadline_ns, error)) {
+    if (!writev_all({ack_.get(), vectors.data(), 3, deadline_ns}, error)) {
       set_terminal("NATS ack PUB write failed");
       return -1;
     }
@@ -565,8 +577,8 @@ public:
     return 1;
   }
 
-  int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
-               std::string &error) override {
+  auto poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
+                std::string &error) -> int override {
     if (!check_terminal(error)) {
       return -1;
     }
@@ -589,24 +601,23 @@ public:
     ack_state_ = nats_detail::ack_state{};
   }
 
-  std::string config_json() const override {
-    return "{\"host\":\"" + json_escape(opts_.host) + "\",\"port\":" +
-           std::to_string(opts_.port) + ",\"subject\":\"" +
-           json_escape(opts_.subject) + "\",\"ack_subject\":\"" +
-           json_escape(opts_.ack_subject) + "\",\"max_payload\":" +
-           std::to_string(limits_.max_payload) + ",\"max_pending\":" +
-           std::to_string(limits_.max_pending) +
+  [[nodiscard]] auto config_json() const -> std::string override {
+    return R"({"host":")" + json_escape(opts_.host) + R"(","port":)" +
+           std::to_string(opts_.port) + R"(,"subject":")" +
+           json_escape(opts_.subject) + R"(","ack_subject":")" +
+           json_escape(opts_.ack_subject) + R"(","max_payload":)" +
+           std::to_string(limits_.max_payload) +
+           ",\"max_pending\":" + std::to_string(limits_.max_pending) +
            ",\"max_pending_advertised\":" +
            (limits_.has_max_pending ? "true" : "false") +
            ",\"max_control_line\":" + std::to_string(max_control_line()) +
            ",\"max_control_line_advertised\":" +
            (limits_.has_max_control_line ? "true" : "false") +
-           ",\"server_version\":\"" + json_escape(limits_.version) +
-           "\",\"server_id\":\"" + json_escape(limits_.server_id) +
-           "\",\"auth_required\":" +
+           R"(,"server_version":")" + json_escape(limits_.version) +
+           R"(","server_id":")" + json_escape(limits_.server_id) +
+           R"(","auth_required":)" +
            (limits_.auth_required ? "true" : "false") +
-           ",\"tls_required\":" +
-           (limits_.tls_required ? "true" : "false") +
+           ",\"tls_required\":" + (limits_.tls_required ? "true" : "false") +
            ",\"tcp_nodelay\":" +
            (data_tuning_.tcp_nodelay && ack_tuning_.tcp_nodelay ? "true"
                                                                 : "false") +
@@ -614,17 +625,99 @@ public:
            ",\"data_rcvbuf\":" + std::to_string(data_tuning_.rcvbuf) +
            ",\"ack_sndbuf\":" + std::to_string(ack_tuning_.sndbuf) +
            ",\"ack_rcvbuf\":" + std::to_string(ack_tuning_.rcvbuf) +
-           ",\"ack_mode\":\"nonblocking-line\",\"buffer_error\":\"" +
+           R"(,"ack_mode":"nonblocking-line","buffer_error":")" +
            json_escape(buffer_error_) + "\"}";
   }
 
-  std::uint64_t max_framed_chunk() const override {
+  [[nodiscard]] auto max_framed_chunk() const -> std::uint64_t override {
     return limits_.max_payload > kHeaderBytes
                ? limits_.max_payload - kHeaderBytes
                : 0;
   }
 
 private:
+  enum class message_line_status : std::int8_t {
+    no_data = 0,
+    ready = 1,
+    consumed = 2,
+    failed = -1,
+  };
+
+  auto read_message_line(std::string &line, std::uint64_t deadline_ns,
+                         std::string &error) -> message_line_status {
+    const int result =
+        data_reader_.read_line(line, {65536, deadline_ns}, error);
+    if (result == 0) {
+      return message_line_status::no_data;
+    }
+    if (result < 0) {
+      return message_line_status::failed;
+    }
+    if (line == "PING") {
+      if (!write_all(
+              {data_.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline_ns},
+              error)) {
+        set_terminal(error);
+        return message_line_status::failed;
+      }
+      return message_line_status::consumed;
+    }
+    if (line.starts_with("+OK") || line == "PONG") {
+      return message_line_status::consumed;
+    }
+    if (line.starts_with("INFO ")) {
+      if (!apply_info(line, error) || !check_open_limits(error)) {
+        set_terminal(error);
+        return message_line_status::failed;
+      }
+      return message_line_status::consumed;
+    }
+    if (!line.empty() && line[0] == '-') {
+      error = line;
+      set_terminal(error);
+      return message_line_status::failed;
+    }
+    if (!line.starts_with("MSG ")) {
+      error = "unexpected NATS line: " + line;
+      set_terminal(error);
+      return message_line_status::failed;
+    }
+    return message_line_status::ready;
+  }
+
+  auto read_message_body(const std::string &line, chunk_view &view,
+                         std::uint64_t deadline_ns, std::string &error) -> int {
+    std::uint64_t length = 0;
+    if (!nats_detail::parse_msg_line(line, opts_.subject, "1", length, error)) {
+      set_terminal(error);
+      return -1;
+    }
+    if (length < kHeaderBytes || length > frame_.size()) {
+      error = "NATS message has an invalid length";
+      set_terminal(error);
+      return -1;
+    }
+    const int body = data_reader_.read_exact(
+        frame_.data(), static_cast<std::size_t>(length), deadline_ns, error);
+    if (body == 0) {
+      error = "NATS message body timed out";
+      set_terminal(error);
+      return -1;
+    }
+    if (body < 0) {
+      set_terminal(error);
+      return -1;
+    }
+    if (!consume_crlf(data_reader_, deadline_ns, error)) {
+      set_terminal(error);
+      return -1;
+    }
+    view.data = frame_.data();
+    view.size = length;
+    view.token = nullptr;
+    return 1;
+  }
+
   struct limits {
     std::uint64_t max_payload = 0;
     std::uint64_t max_pending = 0;
@@ -638,14 +731,17 @@ private:
     bool tls_required = false;
   };
 
-  std::uint64_t deadline_ns() const { return 120000 * UINT64_C(1000000); }
-
-  std::uint64_t max_control_line() const {
-    /* 4096 is the long-standing Core NATS default when INFO omits it. */
-    return limits_.has_max_control_line ? limits_.max_control_line : 4096;
+  [[nodiscard]] static auto deadline_ns() -> std::uint64_t {
+    return kDefaultDeadlineMs * UINT64_C(1000000);
   }
 
-  bool check_terminal(std::string &error) const {
+  [[nodiscard]] auto max_control_line() const -> std::uint64_t {
+    /* 4096 is the long-standing Core NATS default when INFO omits it. */
+    return limits_.has_max_control_line ? limits_.max_control_line
+                                        : nats_detail::kNatsDefaultControlLine;
+  }
+
+  auto check_terminal(std::string &error) const -> bool {
     if (!terminal_) {
       return true;
     }
@@ -661,7 +757,7 @@ private:
     }
   }
 
-  bool apply_info(const std::string &line, std::string &error) {
+  auto apply_info(const std::string &line, std::string &error) -> bool {
     nats_detail::info_fields fields;
     if (!nats_detail::parse_info_line(line, fields, error)) {
       return false;
@@ -699,10 +795,11 @@ private:
     return true;
   }
 
-  bool read_info(socket_reader &reader, std::uint64_t deadline,
-                 bool require_payload, std::string &error) {
+  auto read_info(socket_reader &reader, std::uint64_t deadline,
+                 bool require_payload, std::string &error) -> bool {
     std::string line;
-    if (reader.read_line(line, 65536, deadline, error) != 1) {
+    if (reader.read_line(line, {nats_detail::kNatsMaxLineBytes, deadline},
+                         error) != 1) {
       return false;
     }
     nats_detail::info_fields fields;
@@ -747,7 +844,8 @@ private:
     return true;
   }
 
-  bool check_control_line(const std::string &line, std::string &error) const {
+  auto check_control_line(const std::string &line,
+                          std::string &error) const -> bool {
     const std::uint64_t limit = max_control_line();
     if (static_cast<std::uint64_t>(line.size()) > limit) {
       error = "NATS control line exceeds max_control_line";
@@ -756,24 +854,22 @@ private:
     return true;
   }
 
-  bool check_pending_limit(std::uint64_t framed, std::size_t prefix,
-                           std::string &error) const {
+  auto check_pending_limit(std::uint64_t framed, std::size_t prefix,
+                           std::string &error) const -> bool {
     if (!limits_.has_max_pending) {
       return true;
     }
     if (framed > limits_.max_pending ||
-        static_cast<std::uint64_t>(prefix) + 2 >
-            limits_.max_pending - framed) {
+        static_cast<std::uint64_t>(prefix) + 2 > limits_.max_pending - framed) {
       error = "NATS message exceeds the advertised max_pending";
       return false;
     }
     return true;
   }
 
-  bool check_open_limits(std::string &error) const {
+  auto check_open_limits(std::string &error) const -> bool {
     const std::uint64_t framed = opts_.chunk + kHeaderBytes;
-    if (limits_.max_payload == 0 ||
-        framed > limits_.max_payload) {
+    if (limits_.max_payload == 0 || framed > limits_.max_payload) {
       error = "chunk + 64 exceeds the NATS max_payload of " +
               std::to_string(limits_.max_payload);
       return false;
@@ -797,7 +893,7 @@ private:
     return true;
   }
 
-  bool open_connections(std::string &error) {
+  auto open_connections(std::string &error) -> bool {
     const int data_fd = connect_tcp(opts_.host, opts_.port, error);
     if (data_fd < 0) {
       return false;
@@ -809,8 +905,12 @@ private:
     }
     ack_.reset(ack_fd);
 
-    tune_socket_buffers(data_.get(), 4 << 20, 4 << 20, data_tuning_);
-    tune_socket_buffers(ack_.get(), 1 << 20, 1 << 20, ack_tuning_);
+    tune_socket_buffers({data_.get(), nats_detail::kNatsDataSocketBufferBytes,
+                         nats_detail::kNatsDataSocketBufferBytes},
+                        data_tuning_);
+    tune_socket_buffers({ack_.get(), nats_detail::kNatsAckSocketBufferBytes,
+                         nats_detail::kNatsAckSocketBufferBytes},
+                        ack_tuning_);
     buffer_error_ = data_tuning_.error;
     if (!ack_tuning_.error.empty()) {
       if (!buffer_error_.empty()) {
@@ -836,24 +936,23 @@ private:
     const std::string connect =
         "CONNECT {\"verbose\":false,\"pedantic\":false,\"name\":"
         "\"large_compare\",\"lang\":\"c\",\"version\":\"1\"}\r\n";
-    if (!check_control_line(connect, error) ||
-        !write_all(data_.get(), connect.data(), connect.size(), deadline,
-                   error) ||
-        !write_all(ack_.get(), connect.data(), connect.size(), deadline,
-                   error)) {
-      return false;
-    }
-    return true;
+    return check_control_line(connect, error) &&
+           write_all({data_.get(), connect.data(), connect.size(), deadline},
+                     error) &&
+           write_all({ack_.get(), connect.data(), connect.size(), deadline},
+                     error);
   }
 
-  bool wait_pong(fd_guard &fd, socket_reader &reader, std::uint64_t deadline,
-                 std::string &error) {
-    if (!write_all(fd.get(), "PING\r\n", 6, deadline, error)) {
+  auto wait_pong(fd_guard &guard, socket_reader &reader, std::uint64_t deadline,
+                 std::string &error) -> bool {
+    if (!write_all({guard.get(), "PING\r\n", sizeof("PING\r\n") - 1, deadline},
+                   error)) {
       return false;
     }
     for (;;) {
       std::string line;
-      const int result = reader.read_line(line, 65536, deadline, error);
+      const int result = reader.read_line(
+          line, {nats_detail::kNatsMaxLineBytes, deadline}, error);
       if (result != 1) {
         return false;
       }
@@ -861,15 +960,17 @@ private:
         return true;
       }
       if (line == "PING") {
-        if (!write_all(fd.get(), "PONG\r\n", 6, deadline, error)) {
+        if (!write_all(
+                {guard.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline},
+                error)) {
           return false;
         }
         continue;
       }
-      if (line.rfind("+OK", 0) == 0) {
+      if (line.starts_with("+OK")) {
         continue;
       }
-      if (line.rfind("INFO ", 0) == 0) {
+      if (line.starts_with("INFO ")) {
         if (!apply_info(line, error)) {
           return false;
         }
@@ -884,11 +985,12 @@ private:
     }
   }
 
-  bool service_pending(fd_guard &fd, socket_reader &reader,
-                       std::uint64_t deadline, std::string &error) {
+  auto service_pending(fd_guard &guard, socket_reader &reader,
+                       std::uint64_t deadline, std::string &error) -> bool {
     for (;;) {
       std::string line;
-      const int result = reader.read_line_available(line, 65536, error);
+      const int result = reader.read_line_available(
+          line, nats_detail::kNatsMaxLineBytes, error);
       if (result == 0) {
         return true;
       }
@@ -896,15 +998,17 @@ private:
         return false;
       }
       if (line == "PING") {
-        if (!write_all(fd.get(), "PONG\r\n", 6, deadline, error)) {
+        if (!write_all(
+                {guard.get(), "PONG\r\n", sizeof("PONG\r\n") - 1, deadline},
+                error)) {
           return false;
         }
         continue;
       }
-      if (line.rfind("+OK", 0) == 0 || line == "PONG") {
+      if (line.starts_with("+OK") || line == "PONG") {
         continue;
       }
-      if (line.rfind("INFO ", 0) == 0) {
+      if (line.starts_with("INFO ")) {
         if (!apply_info(line, error)) {
           return false;
         }
@@ -919,11 +1023,11 @@ private:
     }
   }
 
-  static bool consume_crlf(socket_reader &reader, std::uint64_t deadline_ns,
-                           std::string &error) {
-    std::uint8_t crlf[2];
+  static auto consume_crlf(socket_reader &reader, std::uint64_t deadline_ns,
+                           std::string &error) -> bool {
+    std::array<std::uint8_t, 2> crlf{};
     const int result =
-        reader.read_exact(crlf, sizeof(crlf), deadline_ns, error);
+        reader.read_exact(crlf.data(), crlf.size(), deadline_ns, error);
     if (result != 1) {
       return false;
     }
@@ -952,4 +1056,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_ADAPTERS_NATS_H */
+#endif // LARGE_COMPARE_ADAPTERS_NATS_H

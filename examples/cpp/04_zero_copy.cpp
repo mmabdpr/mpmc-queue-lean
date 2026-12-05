@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -21,6 +22,7 @@
  * Build and run:
  *   bazel test //examples/cpp:04_zero_copy --test_output=errors
  */
+#include "example_format.h"
 #include "mpmc/shm.hpp"
 
 #include <chrono>
@@ -29,20 +31,28 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
 
-constexpr std::uint32_t kFrameMagic = 0x4D504D43u; // "MPMC"
+constexpr std::uint32_t kFrameMagic = 0x4D504D43U; // "MPMC"
 constexpr std::uint16_t kFrameVersion = 1;
 constexpr std::uint16_t kFrameKind = 7; // monochrome frame
 constexpr std::uint64_t kSlots = 4;
 constexpr std::uint64_t kSlotSize = 4096;
-constexpr std::uint32_t kFnvOffset = 2166136261u;
-constexpr std::uint32_t kFnvPrime = 16777619u;
+constexpr std::uint32_t kFnvOffset = 2166136261U;
+constexpr std::uint32_t kFnvPrime = 16777619U;
+constexpr std::size_t kFrameHeaderBytes = 40;
+constexpr std::size_t kPayloadChunkBytes = 64;
+constexpr std::size_t kMaxPayloadChunks = 36;
+constexpr std::size_t kExpectedPayloadChunks = 24;
+constexpr std::uint32_t kByteMask = 0xFFU;
+constexpr std::uint64_t kNanosecondsPerMillisecond = 1000000U;
 
 struct frame_header {
   std::uint32_t magic;
@@ -57,154 +67,169 @@ struct frame_header {
   std::uint32_t reserved;
 };
 
-static_assert(sizeof(frame_header) == 40,
+static_assert(sizeof(frame_header) == kFrameHeaderBytes,
               "the frame header is a fixed 40-byte wire format");
-static_assert(kSlotSize >= sizeof(frame_header) + 64 * 36,
+static_assert(kSlotSize >=
+                  sizeof(frame_header) +
+                      std::size_t{kPayloadChunkBytes} * kMaxPayloadChunks,
               "the largest example frame must fit one slot");
 
-std::uint32_t fnv1a(const std::uint8_t *data, std::size_t size,
-                    std::uint32_t hash) {
-  for (std::size_t i = 0; i < size; ++i) {
-    hash ^= static_cast<std::uint32_t>(data[i]);
+struct frame_geometry {
+  std::uint32_t frame_id;
+  std::uint32_t width;
+  std::uint32_t height;
+};
+
+auto fnv1a_update(std::uint32_t hash,
+                  std::span<const std::uint8_t> data) -> std::uint32_t {
+  for (const std::uint8_t byte : data) {
+    hash ^= static_cast<std::uint32_t>(byte);
     hash *= kFnvPrime;
   }
   return hash;
 }
 
-std::uint8_t payload_byte(std::uint32_t frame_id, std::size_t offset) {
-  const std::uint32_t mixed =
-      static_cast<std::uint32_t>(offset) * 31u + frame_id * 17u;
-  return static_cast<std::uint8_t>(mixed & 0xFFu);
+auto fnv1a(std::span<const std::uint8_t> data) -> std::uint32_t {
+  return fnv1a_update(kFnvOffset, data);
 }
 
-void fill_payload(std::uint8_t *payload, std::size_t size,
-                  std::uint32_t frame_id) {
-  for (std::size_t i = 0; i < size; ++i) {
-    payload[i] = payload_byte(frame_id, i);
+auto payload_byte(std::uint32_t frame_id, std::size_t offset) -> std::uint8_t {
+  const std::uint32_t mixed =
+      static_cast<std::uint32_t>(offset) * 31U + frame_id * 17U;
+  return static_cast<std::uint8_t>(mixed & kByteMask);
+}
+
+void fill_payload(std::span<std::uint8_t> payload,
+                  const frame_geometry &geometry) {
+  for (std::size_t i = 0; i < payload.size(); ++i) {
+    payload[i] = payload_byte(geometry.frame_id, i);
   }
 }
 
-std::uint32_t frame_checksum(const frame_header &header,
-                             const std::uint8_t *payload) {
+auto frame_checksum(const frame_header &header,
+                    std::span<const std::uint8_t> payload) -> std::uint32_t {
   frame_header canonical = header;
   canonical.checksum = 0;
-  std::uint32_t hash =
-      fnv1a(reinterpret_cast<const std::uint8_t *>(&canonical),
-            sizeof(canonical), kFnvOffset);
-  return fnv1a(payload, header.payload_bytes, hash);
+  const std::uint32_t hash = fnv1a(std::span<const std::uint8_t>(
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire frame bytes are an object representation
+      reinterpret_cast<const std::uint8_t *>(&canonical), sizeof(canonical)));
+  return fnv1a_update(hash, payload);
 }
 
-frame_header make_header(std::uint32_t frame_id, std::uint32_t width,
-                         std::uint32_t height) {
+auto make_header(const frame_geometry &geometry) -> frame_header {
   frame_header header{};
   header.magic = kFrameMagic;
   header.version = kFrameVersion;
   header.kind = kFrameKind;
-  header.frame_id = frame_id;
-  header.width = width;
-  header.height = height;
-  header.payload_bytes = width * height;
-  header.timestamp_ns = static_cast<std::uint64_t>(frame_id) * 1000000u;
+  header.frame_id = geometry.frame_id;
+  header.width = geometry.width;
+  header.height = geometry.height;
+  header.payload_bytes = geometry.width * geometry.height;
+  header.timestamp_ns = static_cast<std::uint64_t>(geometry.frame_id) *
+                        kNanosecondsPerMillisecond;
   header.checksum = 0;
   header.reserved = 0;
   return header;
 }
 
-bool validate_contents(const frame_header &header, const std::uint8_t *payload,
-                       std::uint64_t available, std::uint32_t frame_id,
-                       std::uint32_t width, std::uint32_t height,
-                       const char *label) {
+auto validate_contents(const frame_header &header,
+                       std::span<const std::uint8_t> payload,
+                       const frame_geometry &geometry,
+                       const char *label) -> bool {
   const std::uint64_t expected_bytes =
-      static_cast<std::uint64_t>(width) * height;
+      static_cast<std::uint64_t>(geometry.width) * geometry.height;
   if (header.magic != kFrameMagic || header.version != kFrameVersion ||
       header.kind != kFrameKind) {
-    std::fprintf(stderr, "04_zero_copy: %s has a bad frame header\n", label);
+    example::print(
+        stderr,
+        example::format("04_zero_copy: {} has a bad frame header\n", label));
     return false;
   }
-  if (header.frame_id != frame_id || header.width != width ||
-      header.height != height) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s geometry mismatch (id=%u %ux%u, expected "
-                 "id=%u %ux%u)\n",
-                 label, static_cast<unsigned>(header.frame_id),
-                 static_cast<unsigned>(header.width),
-                 static_cast<unsigned>(header.height),
-                 static_cast<unsigned>(frame_id), static_cast<unsigned>(width),
-                 static_cast<unsigned>(height));
+  if (header.frame_id != geometry.frame_id || header.width != geometry.width ||
+      header.height != geometry.height) {
+    example::print(
+        stderr, example::format(
+                    "04_zero_copy: {} geometry mismatch (id={} {}x{}, expected "
+                    "id={} {}x{})\n",
+                    label, header.frame_id, header.width, header.height,
+                    geometry.frame_id, geometry.width, geometry.height));
     return false;
   }
   if (header.payload_bytes != expected_bytes ||
-      available != expected_bytes) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s length mismatch (header=%u available=%llu, "
-                 "expected=%llu)\n",
-                 label, static_cast<unsigned>(header.payload_bytes),
-                 static_cast<unsigned long long>(available),
-                 static_cast<unsigned long long>(expected_bytes));
+      payload.size() != expected_bytes) {
+    example::print(
+        stderr,
+        example::format(
+            "04_zero_copy: {} length mismatch (header={} available={}, "
+            "expected={})\n",
+            label, header.payload_bytes, payload.size(), expected_bytes));
     return false;
   }
   const std::uint32_t expected_checksum = frame_checksum(header, payload);
   if (header.checksum != expected_checksum) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s checksum mismatch (0x%08x, expected "
-                 "0x%08x)\n",
-                 label, static_cast<unsigned>(header.checksum),
-                 static_cast<unsigned>(expected_checksum));
+    example::print(
+        stderr,
+        example::format(
+            "04_zero_copy: {} checksum mismatch (0x{}, expected 0x{})\n", label,
+            example::hex8(header.checksum), example::hex8(expected_checksum)));
     return false;
   }
   for (std::size_t i = 0; i < expected_bytes; ++i) {
-    if (payload[i] != payload_byte(frame_id, i)) {
-      std::fprintf(stderr,
-                   "04_zero_copy: %s payload mismatch at byte %llu\n", label,
-                   static_cast<unsigned long long>(i));
+    if (payload[i] != payload_byte(geometry.frame_id, i)) {
+      example::print(
+          stderr,
+          example::format("04_zero_copy: {} payload mismatch at byte {}\n",
+                          label, i));
       return false;
     }
   }
   return true;
 }
 
-bool validate_message(const mpmc::shm::message &message, std::uint32_t frame_id,
-                      std::uint32_t width, std::uint32_t height,
-                      const char *label) {
+auto validate_message(const mpmc::shm::message &message,
+                      const frame_geometry &geometry,
+                      const char *label) -> bool {
   if (message.size() < sizeof(frame_header)) {
-    std::fprintf(stderr,
-                 "04_zero_copy: %s is %llu bytes, shorter than the header\n",
-                 label,
-                 static_cast<unsigned long long>(message.size()));
+    example::print(
+        stderr, example::format(
+                    "04_zero_copy: {} is {} bytes, shorter than the header\n",
+                    label, message.size()));
     return false;
   }
   frame_header header{};
-  std::memcpy(&header, message.data(), sizeof(header));
-  return validate_contents(header, message.data() + sizeof(header),
-                           message.size() - sizeof(header), frame_id, width,
-                           height, label);
+  const std::span<const std::uint8_t> bytes(message.data(), message.size());
+  std::memcpy(&header, bytes.data(), sizeof(header));
+  return validate_contents(header, bytes.subspan(sizeof(header)), geometry,
+                           label);
 }
 
 // Zero-copy send: the callback writes the frame directly into the reserved
 // slot and returns the number of bytes to publish.  Throwing would cancel
 // the reservation, but the fitted frame below never needs to throw.
-bool send_reserved(mpmc::shm::channel &channel, std::uint32_t frame_id,
-                   std::uint32_t width, std::uint32_t height,
-                   const char *label) {
+auto send_reserved(mpmc::shm::channel &channel, const frame_geometry &geometry,
+                   const char *label) -> bool {
   const std::size_t payload_bytes =
-      static_cast<std::size_t>(width) * height;
+      static_cast<std::size_t>(geometry.width) * geometry.height;
   const mpmc::shm::status status = channel.send_with(
       [&](std::uint8_t *buffer, std::uint64_t capacity) -> std::uint64_t {
         const std::size_t total = sizeof(frame_header) + payload_bytes;
         if (total > capacity) {
           throw std::length_error("frame exceeds the slot capacity");
         }
-        frame_header header = make_header(frame_id, width, height);
-        std::memcpy(buffer, &header, sizeof(header));
-        std::uint8_t *payload = buffer + sizeof(header);
-        fill_payload(payload, payload_bytes, frame_id);
+        const std::span<std::uint8_t> slot(buffer,
+                                           static_cast<std::size_t>(capacity));
+        frame_header header = make_header(geometry);
+        std::memcpy(slot.data(), &header, sizeof(header));
+        const auto payload = slot.subspan(sizeof(header), payload_bytes);
+        fill_payload(payload, geometry);
         header.checksum = frame_checksum(header, payload);
-        std::memcpy(buffer, &header, sizeof(header));
+        std::memcpy(slot.data(), &header, sizeof(header));
         return static_cast<std::uint64_t>(total);
       });
   if (status != mpmc::shm::status::ok) {
-    std::fprintf(stderr, "04_zero_copy: %s send_with failed: %s\n", label,
-                 mpmc::shm::strerror(status));
+    example::print(stderr,
+                   example::format("04_zero_copy: {} send_with failed: {}\n",
+                                   label, mpmc::shm::strerror(status)));
     return false;
   }
   return true;
@@ -212,94 +237,101 @@ bool send_reserved(mpmc::shm::channel &channel, std::uint32_t frame_id,
 
 // Copy-in send: build the frame in ordinary memory and let try_send copy it
 // once into shared memory.  Useful when the frame already exists elsewhere.
-bool send_copy(mpmc::shm::channel &channel, std::uint32_t frame_id,
-               std::uint32_t width, std::uint32_t height, const char *label) {
+auto send_copy(mpmc::shm::channel &channel, const frame_geometry &geometry,
+               const char *label) -> bool {
   const std::size_t payload_bytes =
-      static_cast<std::size_t>(width) * height;
+      static_cast<std::size_t>(geometry.width) * geometry.height;
   std::vector<std::uint8_t> frame(sizeof(frame_header) + payload_bytes);
-  frame_header header = make_header(frame_id, width, height);
+  frame_header header = make_header(geometry);
   std::memcpy(frame.data(), &header, sizeof(header));
-  std::uint8_t *payload = frame.data() + sizeof(header);
-  fill_payload(payload, payload_bytes, frame_id);
+  const auto payload = std::span<std::uint8_t>(frame).subspan(sizeof(header));
+  fill_payload(payload, geometry);
   header.checksum = frame_checksum(header, payload);
   std::memcpy(frame.data(), &header, sizeof(header));
 
-  const mpmc::shm::status status =
-      channel.try_send(frame.data(), frame.size());
+  const mpmc::shm::status status = channel.try_send(frame.data(), frame.size());
   if (status != mpmc::shm::status::ok) {
-    std::fprintf(stderr, "04_zero_copy: %s try_send failed: %s\n", label,
-                 mpmc::shm::strerror(status));
+    example::print(stderr,
+                   example::format("04_zero_copy: {} try_send failed: {}\n",
+                                   label, mpmc::shm::strerror(status)));
     return false;
   }
   return true;
 }
 
-bool receive(mpmc::shm::channel &channel, mpmc::shm::message &message,
-             const char *label) {
+auto receive(mpmc::shm::channel &channel, mpmc::shm::message &message,
+             const char *label) -> bool {
   const mpmc::shm::status status = channel.try_recv(message);
   if (status != mpmc::shm::status::ok) {
-    std::fprintf(stderr, "04_zero_copy: %s receive failed: %s\n", label,
-                 mpmc::shm::strerror(status));
+    example::print(stderr,
+                   example::format("04_zero_copy: {} receive failed: {}\n",
+                                   label, mpmc::shm::strerror(status)));
     return false;
   }
   return true;
 }
 
-std::string make_name() {
-  char buffer[MPMC_SHM_NAME_MAX];
+auto make_name() -> std::string {
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const int written =
-      std::snprintf(buffer, sizeof(buffer), "ex04-zerocopy-%ld-%llx",
-                    static_cast<long>(getpid()),
-                    static_cast<unsigned long long>(stamp));
-  if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
+  std::string name = example::format(
+      "ex04-zerocopy-{}-{}", static_cast<std::int64_t>(getpid()),
+      example::hex(static_cast<std::uint64_t>(stamp)));
+  if (name.empty() || name.size() >= MPMC_SHM_NAME_MAX) {
     throw std::runtime_error("generated channel name is too long");
   }
-  return std::string(buffer, static_cast<std::size_t>(written));
+  return name;
 }
 
 struct name_guard {
   std::string name;
+
+  name_guard() = default;
+  explicit name_guard(std::string guard_name) : name(std::move(guard_name)) {}
+  name_guard(const name_guard &) = delete;
+  auto operator=(const name_guard &) -> name_guard & = delete;
+  name_guard(name_guard &&) = delete;
+  auto operator=(name_guard &&) -> name_guard & = delete;
 
   ~name_guard() { (void)mpmc::shm::channel::remove(name); }
 };
 
 } // namespace
 
-int main() {
+auto main() -> int try {
   std::string name;
   try {
     name = make_name();
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "04_zero_copy: %s\n", e.what());
+    example::print(stderr, example::format("04_zero_copy: {}\n", e.what()));
     return 1;
   }
 
   name_guard guard{name};
-  const mpmc::shm::config config{kSlots, kSlotSize,
-                                 mpmc::shm::peers::same_uid};
+  const mpmc::shm::config config{kSlots, kSlotSize, mpmc::shm::peers::same_uid};
 
   try {
     {
-      mpmc::shm::channel channel =
-          mpmc::shm::channel::connect(name, config);
+      mpmc::shm::channel channel = mpmc::shm::channel::connect(name, config);
+      const frame_geometry frame1{1, 32, 32};
+      const frame_geometry frame2{2, 64, 24};
+      const frame_geometry frame3{3, 16, 16};
 
       // 1. Zero-copy publish, zero-copy receive: parse in place.
-      if (!send_reserved(channel, 1, 32, 32, "frame 1")) {
+      if (!send_reserved(channel, frame1, "frame 1")) {
         return 1;
       }
       {
         mpmc::shm::message message;
         if (!receive(channel, message, "frame 1") ||
-            !validate_message(message, 1, 32, 32, "frame 1 (in place)")) {
+            !validate_message(message, frame1, "frame 1 (in place)")) {
           return 1;
         }
       } // The message destructor releases the slot here.
 
       // 2. Zero-copy publish, copy-out receive: copy the bytes into local
       // storage, then validate the copy while the slot is still pinned.
-      if (!send_reserved(channel, 2, 64, 24, "frame 2")) {
+      if (!send_reserved(channel, frame2, "frame 2")) {
         return 1;
       }
       {
@@ -308,35 +340,38 @@ int main() {
           return 1;
         }
         if (message.size() < sizeof(frame_header)) {
-          std::fprintf(stderr,
-                       "04_zero_copy: frame 2 is shorter than the header\n");
+          example::print(stderr,
+                         "04_zero_copy: frame 2 is shorter than the header\n");
           return 1;
         }
         frame_header header{};
         std::memcpy(&header, message.data(), sizeof(header));
-        if (header.payload_bytes != 64u * 24u ||
+        if (header.payload_bytes !=
+                static_cast<std::uint32_t>(kPayloadChunkBytes) *
+                    static_cast<std::uint32_t>(kExpectedPayloadChunks) ||
             message.size() != sizeof(header) + header.payload_bytes) {
-          std::fprintf(stderr,
-                       "04_zero_copy: frame 2 has an invalid length\n");
+          example::print(stderr,
+                         "04_zero_copy: frame 2 has an invalid length\n");
           return 1;
         }
         std::vector<std::uint8_t> copied(header.payload_bytes);
-        std::memcpy(copied.data(), message.data() + sizeof(header),
+        const std::span<const std::uint8_t> bytes(message.data(),
+                                                  message.size());
+        std::memcpy(copied.data(), bytes.subspan(sizeof(frame_header)).data(),
                     copied.size());
-        if (!validate_contents(header, copied.data(), copied.size(), 2, 64, 24,
-                               "frame 2 (copy-out)")) {
+        if (!validate_contents(header, copied, frame2, "frame 2 (copy-out)")) {
           return 1;
         }
       }
 
       // 3. Ordinary copy-in publish, parsed in place on receive.
-      if (!send_copy(channel, 3, 16, 16, "frame 3")) {
+      if (!send_copy(channel, frame3, "frame 3")) {
         return 1;
       }
       {
         mpmc::shm::message message;
         if (!receive(channel, message, "frame 3") ||
-            !validate_message(message, 3, 16, 16, "frame 3 (copy-in send)")) {
+            !validate_message(message, frame3, "frame 3 (copy-in send)")) {
           return 1;
         }
       }
@@ -344,9 +379,10 @@ int main() {
       mpmc::shm::message none;
       const mpmc::shm::status status = channel.try_recv(none);
       if (status != mpmc::shm::status::empty) {
-        std::fprintf(stderr,
-                     "04_zero_copy: channel should be empty, got %s\n",
-                     mpmc::shm::strerror(status));
+        example::print(
+            stderr,
+            example::format("04_zero_copy: channel should be empty, got {}\n",
+                            mpmc::shm::strerror(status)));
         return 1;
       }
     } // Channel closes here.
@@ -354,16 +390,25 @@ int main() {
     const mpmc::shm::status removed = mpmc::shm::channel::remove(name);
     if (removed != mpmc::shm::status::ok &&
         removed != mpmc::shm::status::not_found) {
-      std::fprintf(stderr, "04_zero_copy: remove failed: %s\n",
-                   mpmc::shm::strerror(removed));
+      example::print(stderr,
+                     example::format("04_zero_copy: remove failed: {}\n",
+                                     mpmc::shm::strerror(removed)));
       return 1;
     }
   } catch (const std::exception &e) {
-    std::fprintf(stderr, "04_zero_copy: %s\n", e.what());
+    example::print(stderr, example::format("04_zero_copy: {}\n", e.what()));
     return 1;
   }
 
   std::puts("04_zero_copy: ok (reserve/publish, in-place and copy-out "
             "receive, copy-in send)");
   return 0;
+} catch (const std::exception &e) {
+  example::print(
+      stderr,
+      example::format("04_zero_copy: uncaught exception: {}\n", e.what()));
+  return 1;
+} catch (...) {
+  example::print(stderr, "04_zero_copy: uncaught unknown exception\n");
+  return 1;
 }

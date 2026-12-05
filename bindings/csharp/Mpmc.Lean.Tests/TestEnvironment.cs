@@ -52,12 +52,10 @@ internal static class TestEnvironment
         string? configured = Environment.GetEnvironmentVariable("MPMC_HARNESS_DLL");
         if (!string.IsNullOrEmpty(configured))
         {
-            if (!File.Exists(configured))
-            {
-                throw new InvalidOperationException(
-                    $"MPMC_HARNESS_DLL does not exist: {configured}");
-            }
-            return configured;
+            return !File.Exists(configured)
+                ? throw new InvalidOperationException(
+                    $"MPMC_HARNESS_DLL does not exist: {configured}")
+                : configured;
         }
 
         string[] configurations = ["Release", "Debug"];
@@ -81,8 +79,10 @@ internal static class TestEnvironment
             "Mpmc.Lean.ProcessHarness.dll was not built; build the solution first");
     }
 
-    internal static string NewChannelName(string prefix = "cs") =>
-        $"{prefix}-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    internal static string NewChannelName(string prefix = "cs")
+    {
+        return $"{prefix}-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    }
 
     internal static ChannelScope NewChannelScope(out string name, string prefix = "cs")
     {
@@ -106,6 +106,9 @@ internal static class TestEnvironment
 
     internal sealed class ChannelScope(string name) : IDisposable
     {
-        public void Dispose() => _ = ShmChannel.Remove(name);
+        public void Dispose()
+        {
+            _ = ShmChannel.Remove(name);
+        }
     }
 }

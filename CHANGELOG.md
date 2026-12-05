@@ -1,7 +1,14 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Changelog
 
 ## Unreleased
 
+- Mark the Rust `Config` as `Clone` but not `Copy`: `Channel::connect` takes it
+  by value, so callers clone it to reuse the same configuration.
 - Fix C++ `timeout` and backoff tick conversion for huge integral durations:
   integral periods now use exact checked conversion and saturate at the clock
   maximum instead of rounding through `long double`.

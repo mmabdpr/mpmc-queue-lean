@@ -1,3 +1,7 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
 <Project>
 
   <PropertyGroup>
@@ -8,6 +12,24 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
+    <!-- Pin the complete built-in analyzer profile and run IDE code-style
+        rules so the C# tree (library, tests, harnesses, examples, benchmarks,
+        and package consumers) is gated by every rule the pinned SDK exposes.
+        The repository-root .editorconfig promotes the resulting diagnostics to
+        warnings, which TreatWarningsAsErrors makes blocking. -->
+    <AnalysisLevel>latest-all</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- Audit every direct and transitive package from the explicit audit
+        source in NuGet.config, and make every NuGet audit diagnostic a hard
+        error.  NU1900 is an audit-source failure, NU1905 means an audit
+        source returned no vulnerability data, and NU1901 through NU1904 are
+        the four vulnerability severities.  The CI and packaging paths restore
+        this tree before building, so a missing source or an advisory fails
+        the C# build instead of remaining a warning. -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsAsErrors>
   </PropertyGroup>
 
 </Project>

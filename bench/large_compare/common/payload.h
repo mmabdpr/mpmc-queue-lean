@@ -5,114 +5,137 @@
  * Payload generation and validation for the comparison harness.
  */
 
-#ifndef LARGE_COMPARE_COMMON_PAYLOAD_H
+#ifndef LARGE_COMPARE_COMMON_PAYLOAD_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_PAYLOAD_H
 
 #include "common/document.h"
 #include "common/frame.h"
 
+#include <climits>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace large_compare {
 
-inline std::uint64_t array_value(std::uint64_t stream_id,
-                                 std::uint64_t index) {
+inline auto array_value(std::uint64_t stream_id,
+                        std::uint64_t index) -> std::uint64_t {
   return stream_id ^ (index * kValuePrime);
 }
 
-inline void record_value(std::uint64_t stream_id, std::uint64_t index,
-                         std::uint64_t *key, std::uint64_t *value,
-                         std::uint64_t *tag, std::uint64_t *check) {
-  *key = index;
-  *value = index * kValuePrime;
-  *tag = stream_id;
-  *check = *key ^ *value;
+struct payload_position {
+  std::uint64_t stream_id;
+  std::uint64_t offset;
+};
+
+struct record_position {
+  std::uint64_t stream_id;
+  std::uint64_t index;
+};
+
+struct record_fields {
+  std::uint64_t key;
+  std::uint64_t value;
+  std::uint64_t tag;
+  std::uint64_t check;
+};
+
+inline auto record_value(const record_position &position) -> record_fields {
+  record_fields fields{};
+  fields.key = position.index;
+  fields.value = position.index * kValuePrime;
+  fields.tag = position.stream_id;
+  fields.check = fields.key ^ fields.value;
+  return fields;
 }
 
-inline bool fill_payload(std::uint16_t kind, std::uint64_t stream_id,
-                         std::uint64_t offset, std::uint8_t *data,
-                         std::uint64_t len) {
+inline auto fill_payload(std::uint16_t kind, const payload_position &position,
+                         std::span<std::uint8_t> data) -> bool {
+  const std::uint64_t len = data.size();
   if (kind == kKindArray) {
-    if (len % 8 != 0) {
+    if (len % sizeof(std::uint64_t) != 0) {
       return false;
     }
-    for (std::uint64_t i = 0; i < len; i += 8) {
-      put_u64(data + i, array_value(stream_id, (offset + i) / 8));
+    for (std::uint64_t i = 0; i < len; i += sizeof(std::uint64_t)) {
+      put_u64(data.subspan(i),
+              array_value(position.stream_id,
+                          (position.offset + i) / sizeof(std::uint64_t)));
     }
     return true;
   }
   if (kind == kKindRecords) {
-    if (len % 32 != 0) {
+    if (len % sizeof(record_fields) != 0) {
       return false;
     }
-    for (std::uint64_t i = 0; i < len; i += 32) {
-      std::uint64_t key = 0;
-      std::uint64_t value = 0;
-      std::uint64_t tag = 0;
-      std::uint64_t check = 0;
-      record_value(stream_id, (offset + i) / 32, &key, &value, &tag, &check);
-      put_u64(data + i + 0, key);
-      put_u64(data + i + 8, value);
-      put_u64(data + i + 16, tag);
-      put_u64(data + i + 24, check);
+    for (std::uint64_t i = 0; i < len; i += sizeof(record_fields)) {
+      const record_fields fields = record_value(
+          {position.stream_id, (position.offset + i) / sizeof(record_fields)});
+      put_u64(data.subspan(i + offsetof(record_fields, key)), fields.key);
+      put_u64(data.subspan(i + offsetof(record_fields, value)), fields.value);
+      put_u64(data.subspan(i + offsetof(record_fields, tag)), fields.tag);
+      put_u64(data.subspan(i + offsetof(record_fields, check)), fields.check);
     }
     return true;
   }
   if (kind == kKindDocument) {
-    document_fill_range(stream_id, offset, data, len);
+    document_fill_range({position.stream_id, position.offset, len}, data);
     return true;
   }
   return false;
 }
 
-inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
-                          std::uint64_t offset, const std::uint8_t *data,
-                          std::uint64_t len) {
+inline auto check_payload(std::uint16_t kind, const payload_position &position,
+                          std::span<const std::uint8_t> data) -> bool {
+  const std::uint64_t len = data.size();
   if (kind == kKindArray) {
-    if (len % 8 != 0) {
+    if (len % sizeof(std::uint64_t) != 0) {
       return false;
     }
-    const std::uint64_t base = offset / 8;
-    std::uint64_t i = 0;
+    const std::uint64_t base = position.offset / sizeof(std::uint64_t);
+    std::uint64_t offset = 0;
     std::uint64_t diff = 0;
-    for (; i + 32 <= len; i += 32) {
-      const std::uint64_t index = base + i / 8;
-      diff |= get_u64(data + i + 0) ^
-              (stream_id ^ (index * kValuePrime));
-      diff |= get_u64(data + i + 8) ^
-              (stream_id ^ ((index + 1) * kValuePrime));
-      diff |= get_u64(data + i + 16) ^
-              (stream_id ^ ((index + 2) * kValuePrime));
-      diff |= get_u64(data + i + 24) ^
-              (stream_id ^ ((index + 3) * kValuePrime));
+    for (; offset + sizeof(record_fields) <= len;
+         offset += sizeof(record_fields)) {
+      const std::uint64_t index = base + offset / sizeof(std::uint64_t);
+      diff |= get_u64(data.subspan(offset)) ^
+              (position.stream_id ^ (index * kValuePrime));
+      diff |= get_u64(data.subspan(offset + sizeof(std::uint64_t))) ^
+              (position.stream_id ^ ((index + 1) * kValuePrime));
+      diff |= get_u64(data.subspan(offset + 2 * sizeof(std::uint64_t))) ^
+              (position.stream_id ^ ((index + 2) * kValuePrime));
+      diff |= get_u64(data.subspan(offset + 3 * sizeof(std::uint64_t))) ^
+              (position.stream_id ^ ((index + 3) * kValuePrime));
     }
-    for (; i < len; i += 8) {
-      const std::uint64_t index = base + i / 8;
-      diff |= get_u64(data + i) ^
-              (stream_id ^ (index * kValuePrime));
+    for (; offset < len; offset += sizeof(std::uint64_t)) {
+      const std::uint64_t index = base + offset / sizeof(std::uint64_t);
+      diff |= get_u64(data.subspan(offset)) ^
+              (position.stream_id ^ (index * kValuePrime));
     }
     return diff == 0;
   }
   if (kind == kKindRecords) {
-    if (len % 32 != 0) {
+    if (len % sizeof(record_fields) != 0) {
       return false;
     }
-    for (std::uint64_t i = 0; i < len; i += 32) {
-      std::uint64_t key = 0;
-      std::uint64_t value = 0;
-      std::uint64_t tag = 0;
-      std::uint64_t check = 0;
-      record_value(stream_id, (offset + i) / 32, &key, &value, &tag, &check);
-      if (get_u64(data + i + 0) != key || get_u64(data + i + 8) != value ||
-          get_u64(data + i + 16) != tag ||
-          get_u64(data + i + 24) != check) {
+    for (std::uint64_t i = 0; i < len; i += sizeof(record_fields)) {
+      const record_fields fields = record_value(
+          {position.stream_id, (position.offset + i) / sizeof(record_fields)});
+      if (get_u64(data.subspan(i + offsetof(record_fields, key))) !=
+              fields.key ||
+          get_u64(data.subspan(i + offsetof(record_fields, value))) !=
+              fields.value ||
+          get_u64(data.subspan(i + offsetof(record_fields, tag))) !=
+              fields.tag ||
+          get_u64(data.subspan(i + offsetof(record_fields, check))) !=
+              fields.check) {
         return false;
       }
     }
     return true;
   }
   if (kind == kKindDocument) {
-    return document_check_range(stream_id, offset, data, len);
+    return document_check_range({position.stream_id, position.offset, len},
+                                data);
   }
   return false;
 }
@@ -122,31 +145,32 @@ inline bool check_payload(std::uint16_t kind, std::uint64_t stream_id,
  * result, so the compiler cannot delete the touch loop. This is the
  * Transport-track read path; it is not a cryptographic checksum.
  */
-inline std::uint64_t touch_payload(const std::uint8_t *data,
-                                   std::uint64_t len) {
+inline auto touch_payload(std::span<const std::uint8_t> data) -> std::uint64_t {
   std::uint64_t sink = 0;
-  std::uint64_t i = 0;
-  for (; i + 8 <= len; i += 8) {
-    sink ^= get_u64(data + i);
+  std::uint64_t index = 0;
+  for (; index + sizeof(std::uint64_t) <= data.size();
+       index += sizeof(std::uint64_t)) {
+    sink ^= get_u64(data.subspan(index));
   }
-  for (; i < len; ++i) {
-    sink ^= static_cast<std::uint64_t>(data[i]) << ((i % 8) * 8);
+  for (; index < data.size(); ++index) {
+    sink ^= static_cast<std::uint64_t>(data[index])
+            << ((index % sizeof(std::uint64_t)) * CHAR_BIT);
   }
   return sink;
 }
 
-inline std::uint64_t hash_byte(std::uint64_t hash, const std::uint8_t *data,
-                               std::uint64_t len) {
-  for (std::uint64_t i = 0; i < len; ++i) {
-    hash = (hash ^ data[i]) * kHashPrime;
+inline auto hash_byte(std::uint64_t hash,
+                      std::span<const std::uint8_t> data) -> std::uint64_t {
+  for (const std::uint8_t byte : data) {
+    hash = (hash ^ byte) * kHashPrime;
   }
   return hash;
 }
 
-inline std::uint64_t hash_whole(const std::uint8_t *data, std::uint64_t len) {
-  return hash_update(kHashOffset, data, len);
+inline auto hash_whole(std::span<const std::uint8_t> data) -> std::uint64_t {
+  return hash_update(kHashOffset, data);
 }
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_PAYLOAD_H */
+#endif // LARGE_COMPARE_COMMON_PAYLOAD_H

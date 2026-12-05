@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Shared-memory channel
 
 A named, same-machine FIFO of fixed-size byte slots. Producers and consumers
@@ -68,13 +73,13 @@ the guarantee and can cause wrong bytes, corruption, or `SIGBUS`.
 
 ## Send and receive
 
-| Path | Calls | Ownership |
-|---|---|---|
-| Copy send | `send` | Copies once into a free slot. |
-| Zero-copy send | `try_reserve` → write → `publish` or `cancel` | The ticket is single-use. |
-| Zero-copy receive | `try_recv` → read → `release` | The message token is single-use. |
-| Zero-copy retry | `try_recv` → read → `requeue` | The same descriptor becomes a new tail publication event; no copy. |
-| Copy receive | receive into a destination, then release | The slot is returned before the call ends. |
+| Path              | Calls                                         | Ownership                                                          |
+| ----------------- | --------------------------------------------- | ------------------------------------------------------------------ |
+| Copy send         | `send`                                        | Copies once into a free slot.                                      |
+| Zero-copy send    | `try_reserve` → write → `publish` or `cancel` | The ticket is single-use.                                          |
+| Zero-copy receive | `try_recv` → read → `release`                 | The message token is single-use.                                   |
+| Zero-copy retry   | `try_recv` → read → `requeue`                 | The same descriptor becomes a new tail publication event; no copy. |
+| Copy receive      | receive into a destination, then release      | The slot is returned before the call ends.                         |
 
 A wrong-owner or out-of-range token returns `INVALID`. A stale in-range token
 cannot be authenticated, so exactly-once disposition is a caller precondition.
@@ -85,13 +90,13 @@ binding pages.
 
 ## Lifecycle
 
-| Operation | Result |
-|---|---|
-| `connect` | Creates a channel or attaches to a compatible live one. |
-| `remove` | Retires the name. Existing handles keep their mapping; the last close or a later connect finishes cleanup. |
-| `remove_if_generation` | Retires only the authenticated generation; a stale supervisor gets `MISMATCH` and leaves a replacement untouched. |
-| `recover` | Handles a creator that died after writing its recovery witness but before committing the ownership prefix. It is not a retry loop. |
-| `fork` | Inherited handles and tokens are unusable in the child; operations report `FORKED` and leak any inherited reservation. |
+| Operation              | Result                                                                                                                             |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `connect`              | Creates a channel or attaches to a compatible live one.                                                                            |
+| `remove`               | Retires the name. Existing handles keep their mapping; the last close or a later connect finishes cleanup.                         |
+| `remove_if_generation` | Retires only the authenticated generation; a stale supervisor gets `MISMATCH` and leaves a replacement untouched.                  |
+| `recover`              | Handles a creator that died after writing its recovery witness but before committing the ownership prefix. It is not a retry loop. |
+| `fork`                 | Inherited handles and tokens are unusable in the child; operations report `FORKED` and leak any inherited reservation.             |
 
 After `remove`, new sends return `REMOVED`. Receives drain queued messages; a
 receive may still see a reservation admitted before removal. `REMOVED` is not a
@@ -102,13 +107,13 @@ child may close the inherited handle and connect again.
 
 ## Limits
 
-| Item | Value |
-|---|---|
-| Slots | Power of two in `[2, 2^24]` |
-| Slot size | `[1, 1 GiB]` |
+| Item           | Value                                          |
+| -------------- | ---------------------------------------------- |
+| Slots          | Power of two in `[2, 2^24]`                    |
+| Slot size      | `[1, 1 GiB]`                                   |
 | Message length | `0..slot_size`; zero-length messages are valid |
-| Mapping | 64 GiB by default; compile-time override |
-| Name | 1..200 bytes; no `/` or NUL; not `.` or `..` |
+| Mapping        | 64 GiB by default; compile-time override       |
+| Name           | 1..200 bytes; no `/` or NUL; not `.` or `..`   |
 
 All peers must use the same name, geometry, kernel ABI, and atomic backend.
 Different geometry or identity is a mismatch, not a reinterpretation.

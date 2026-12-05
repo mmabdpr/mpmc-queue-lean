@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -12,26 +13,37 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <type_traits>
 
-static_assert(std::is_nothrow_move_constructible<mpmc::shm::channel>::value,
+static_assert(std::is_nothrow_move_constructible_v<mpmc::shm::channel>,
               "mpmc/shm.hpp must expose a nothrow-movable channel");
 
-int main() {
-  mpmc::queue q(8);
-  for (std::uint64_t i = 0; i < 8; ++i) {
-    if (!q.push(i)) {
-      std::fputs("consumer-cpp: push failed\n", stderr);
+constexpr std::uint64_t kCapacity = 8;
+
+auto main() -> int try {
+  mpmc::queue queue(kCapacity);
+  for (std::uint64_t i = 0; i < kCapacity; ++i) {
+    if (!queue.push(i)) {
+      (void)std::fputs("consumer-cpp: push failed\n", stderr);
       return 1;
     }
   }
-  for (std::uint64_t i = 0; i < 8; ++i) {
+  for (std::uint64_t i = 0; i < kCapacity; ++i) {
     std::uint64_t value = 0;
-    if (!q.pop(value) || value != i) {
-      std::fputs("consumer-cpp: pop mismatch\n", stderr);
+    if (!queue.pop(value) || value != i) {
+      (void)std::fputs("consumer-cpp: pop mismatch\n", stderr);
       return 2;
     }
   }
   std::puts("consumer-cpp: ok");
   return 0;
+} catch (const std::exception &e) {
+  (void)std::fputs("consumer-cpp: uncaught exception: ", stderr);
+  (void)std::fputs(e.what(), stderr);
+  (void)std::fputs("\n", stderr);
+  return 1;
+} catch (...) {
+  (void)std::fputs("consumer-cpp: uncaught unknown exception\n", stderr);
+  return 1;
 }

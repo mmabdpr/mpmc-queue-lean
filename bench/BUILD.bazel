@@ -1,15 +1,21 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
 
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bindings/c:copts.bzl", "COPTS")
 
 package(default_visibility = ["//visibility:public"])
 
+CXX20_COPTS = COPTS + [
+    "-O3",
+    "-std=c++20",
+]
+
 cc_binary(
     name = "mpmc_bench",
     srcs = ["bench.cpp"],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     deps = ["//bindings/c:mpmc"],
 )
 
@@ -26,7 +32,7 @@ cc_binary(
         "shm/bench_common.h",
         "shm/shm_bench.cpp",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     deps = ["//bindings/c:mpmc"],
 )
 
@@ -36,47 +42,60 @@ cc_binary(
         "shm/bench_common.h",
         "shm/large_object_bench.cpp",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
 
 cc_test(
     name = "large_object_bench_smoke",
+    size = "small",
     srcs = [
         "shm/bench_common.h",
         "shm/large_object_bench.cpp",
     ],
     args = [
-        "--bytes", "8M",
-        "--chunk", "1M",
-        "--slots", "2",
-        "--reps", "1",
-        "--warmup", "0",
-        "--verify", "full",
+        "--bytes",
+        "8M",
+        "--chunk",
+        "1M",
+        "--slots",
+        "2",
+        "--reps",
+        "1",
+        "--warmup",
+        "0",
+        "--verify",
+        "full",
     ],
-    copts = COPTS + ["-O3"],
-    size = "small",
+    copts = CXX20_COPTS,
     tags = ["no-sandbox"],
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
 
 cc_test(
     name = "large_object_bench_copy_smoke",
+    size = "small",
     srcs = [
         "shm/bench_common.h",
         "shm/large_object_bench.cpp",
     ],
     args = [
-        "--bytes", "8388640",
-        "--chunk", "1M",
-        "--slots", "2",
-        "--reps", "1",
-        "--warmup", "0",
-        "--api", "copy",
-        "--verify", "full",
+        "--bytes",
+        "8388640",
+        "--chunk",
+        "1M",
+        "--slots",
+        "2",
+        "--reps",
+        "1",
+        "--warmup",
+        "0",
+        "--api",
+        "copy",
+        "--verify",
+        "full",
     ],
-    copts = COPTS + ["-O3"],
-    size = "small",
+    copts = CXX20_COPTS,
     tags = ["no-sandbox"],
     deps = ["//bindings/cpp:mpmc_cpp"],
 )
@@ -87,7 +106,7 @@ cc_binary(
         "shm/bench_common.h",
         "shm/fluent_bench.cpp",
     ],
-    copts = COPTS + ["-O3", "-std=c++20"],
+    copts = CXX20_COPTS,
     tags = ["manual"],
     deps = ["//bindings/cpp:mpmc_cpp_fluent"],
 )
@@ -98,24 +117,111 @@ cc_binary(
         "shm/bench_common.h",
         "shm/kernel_bench.cpp",
     ],
-    copts = COPTS + ["-O3"],
+    copts = CXX20_COPTS,
     deps = ["//bindings/c:mpmc"],
+)
+
+# Offline latency evidence cases: duplicate/missing/mismatched fields, a
+# malformed row, a missing result, a write failure, and count-range checks.
+cc_test(
+    name = "shm_latency_selftest",
+    size = "small",
+    srcs = [
+        "shm/bench_common.h",
+        "shm/shm_bench.cpp",
+    ],
+    args = ["--selftest-latency"],
+    copts = CXX20_COPTS,
+    deps = ["//bindings/c:mpmc"],
+)
+
+# A real but tiny multi-process latency run, plus write-failure and CLI count
+# checks.  It does not need a broker, unlike the hosted comparative smoke.
+sh_test(
+    name = "shm_latency_smoke",
+    size = "small",
+    srcs = ["shm/latency_smoke.sh"],
+    data = [
+        ":kernel_bench",
+        ":shm_bench",
+    ],
+    tags = ["no-sandbox"],
 )
 
 cc_test(
     name = "bench_smoke",
-    srcs = ["bench.cpp"],
-    args = ["1", "1", "1000", "4"],
-    copts = COPTS + ["-O3"],
     size = "small",
+    srcs = ["bench.cpp"],
+    args = [
+        "1",
+        "1",
+        "1000",
+        "4",
+    ],
+    copts = CXX20_COPTS,
     deps = ["//bindings/c:mpmc"],
 )
 
 cc_test(
     name = "bench_header_smoke",
-    srcs = ["bench_header.c"],
-    args = ["1", "1", "1000", "4"],
-    copts = COPTS + ["-O3"],
     size = "small",
+    srcs = ["bench_header.c"],
+    args = [
+        "1",
+        "1",
+        "1000",
+        "4",
+    ],
+    copts = COPTS + ["-O3"],
     deps = ["//bindings/c:mpmc_header_only"],
+)
+
+# The un-linkable analysis-only reference stub described by the comments in
+# bench/compare.cpp.  It supplies only the external queue interface, and it is
+# private to this package so no other target can mistake it for the reference
+# implementation.  Consumers must define MPMC_REFERENCE_ANALYSIS_ONLY to
+# compile it; nothing here is linked into a runnable binary.
+cc_library(
+    name = "reference_stub",
+    hdrs = [
+        "reference/mpmc/mpmc_queue.hpp",
+        "reference/mpmc_queue.hpp",
+    ],
+    strip_include_prefix = "reference",
+    visibility = ["//visibility:private"],
+)
+
+# The header above has declarations only, so a stub-backed executable must
+# fail at link time.  Bazel cannot express an expected link failure directly;
+# the script compiles the fixture (which must succeed) and then requires the
+# link step to fail.
+sh_test(
+    name = "reference_link_fail",
+    size = "small",
+    srcs = ["reference_link_fail.sh"],
+    data = [
+        "reference/mpmc/mpmc_queue.hpp",
+        "reference/mpmc_queue.hpp",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# CodeQL-visible compile of the historical comparison.  The external
+# `mpmc-queue` checkout is not vendored, so this target defines the
+# analysis-only macro and uses the stub above.  It is a library, not a binary:
+# it emits the compile action CodeQL needs without producing a runnable program
+# that could be mistaken for comparison evidence.  The target is tagged manual
+# so ordinary wildcard builds stay unchanged.
+cc_library(
+    name = "compare",
+    srcs = ["compare.cpp"],
+    copts = COPTS + [
+        "-DMPMC_REFERENCE_ANALYSIS_ONLY=1",
+        "-std=c++20",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":reference_stub",
+        "//bindings/c:mpmc",
+    ],
 )

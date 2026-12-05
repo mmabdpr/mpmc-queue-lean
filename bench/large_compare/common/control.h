@@ -9,16 +9,21 @@
  * builtins so the layout does not depend on std::atomic's C++ object model.
  */
 
-#ifndef LARGE_COMPARE_COMMON_CONTROL_H
+#ifndef LARGE_COMPARE_COMMON_CONTROL_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_CONTROL_H
 
+#include "common/stats.h"
+
+#include <array>
 #include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <ctime>
+#include <fcntl.h>
+#include <iterator>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -30,7 +35,7 @@ inline constexpr std::uint64_t kControlMagic = UINT64_C(0x4c434354524c3031);
 inline constexpr std::uint64_t kControlVersion = 1;
 
 /* Fixed word offsets. Words 32..63 are reserved for future fields. */
-enum control_word : std::size_t {
+enum control_word : std::uint8_t {
   kCtlMagic = 0,
   kCtlVersion = 1,
   kCtlProducerReady = 2,
@@ -61,21 +66,26 @@ enum control_word : std::size_t {
 };
 
 inline constexpr std::size_t kErrorTextWords = 8;
-inline constexpr std::size_t kErrorTextBytes = kErrorTextWords * 8;
+inline constexpr std::size_t kErrorTextBytes =
+    kErrorTextWords * sizeof(std::uint64_t);
+inline constexpr std::uint64_t kControlWordBits =
+    sizeof(std::uint64_t) * CHAR_BIT;
+inline constexpr std::uint64_t kControlMaxChunkCount = UINT64_C(1) << 24U;
+inline constexpr std::uint64_t kControlMaxWindow = 64;
+inline constexpr std::size_t kControlUniqueNameBytes = 64;
 
-inline std::uint64_t control_bitmap_words(std::uint64_t chunk_count) {
-  return (chunk_count + 63) / 64;
+inline auto control_bitmap_words(std::uint64_t chunk_count) -> std::uint64_t {
+  return (chunk_count + kControlWordBits - 1) / kControlWordBits;
 }
 
-inline bool control_size_words(std::uint64_t chunk_count,
-                               std::uint64_t window,
-                               std::uint64_t &words) {
-  if (chunk_count == 0 || chunk_count > (UINT64_C(1) << 24)) {
+inline auto control_size_words(std::uint64_t chunk_count, std::uint64_t window,
+                               std::uint64_t &words) -> bool {
+  if (chunk_count == 0 || chunk_count > kControlMaxChunkCount) {
     return false;
   }
   /* Timestamps use a W-entry ring. The credit window bounds outstanding
    * chunks, so an entry cannot be overwritten while its chunk is in flight. */
-  if (window == 0 || window > 64 || window > chunk_count) {
+  if (window == 0 || window > kControlMaxWindow || window > chunk_count) {
     return false;
   }
   const std::uint64_t bitmap = control_bitmap_words(chunk_count);
@@ -87,20 +97,24 @@ inline bool control_size_words(std::uint64_t chunk_count,
   return words <= SIZE_MAX / sizeof(std::uint64_t);
 }
 
-inline std::uint64_t control_load(const std::uint64_t *p, int order) {
-  return __atomic_load_n(p, order);
+inline auto control_load(const std::uint64_t *pointer,
+                         int order) -> std::uint64_t {
+  return __atomic_load_n(pointer, order);
 }
 
-inline void control_store(std::uint64_t *p, std::uint64_t value, int order) {
-  __atomic_store_n(p, value, order);
+// NOLINTNEXTLINE(readability-non-const-parameter): __atomic_store_n writes through p
+inline void control_store(std::uint64_t *pointer, std::uint64_t value,
+                          int order) {
+  __atomic_store_n(pointer, value, order);
 }
 
-inline std::string control_unique_name(std::uint64_t sequence) {
-  char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "/lcc-%lx-%x",
-                static_cast<unsigned long>(::getpid()),
-                static_cast<unsigned>(sequence));
-  return std::string(buffer);
+inline auto control_unique_name(std::uint64_t sequence) -> std::string {
+  std::array<char, kControlUniqueNameBytes> buffer{};
+  copy_text(std::format("/lcc-{:x}-{:x}",
+                        static_cast<std::uint64_t>(::getpid()),
+                        static_cast<unsigned>(sequence)),
+            buffer.data(), buffer.size());
+  return {buffer.data()};
 }
 
 class control_region {
@@ -109,11 +123,11 @@ public:
   ~control_region() { close(true); }
 
   control_region(const control_region &) = delete;
-  control_region &operator=(const control_region &) = delete;
+  auto operator=(const control_region &) -> control_region & = delete;
 
   control_region(control_region &&other) noexcept { move_from(other); }
 
-  control_region &operator=(control_region &&other) noexcept {
+  auto operator=(control_region &&other) noexcept -> control_region & {
     if (this != &other) {
       close(true);
       move_from(other);
@@ -121,44 +135,51 @@ public:
     return *this;
   }
 
-  bool create(const std::string &name, std::uint64_t chunk_count,
-              std::uint64_t window, std::string &error) {
+  auto create(const std::string &name, std::uint64_t chunk_count,
+              std::uint64_t window, std::string &error) -> bool {
     std::uint64_t words = 0;
     if (!control_size_words(chunk_count, window, words)) {
       error = "invalid control geometry";
       return false;
     }
-    const std::size_t bytes = static_cast<std::size_t>(words) * 8;
-    const int fd = ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd < 0) {
-      error = std::string("shm_open failed: ") + std::strerror(errno);
+    const std::size_t bytes =
+        static_cast<std::size_t>(words) * sizeof(std::uint64_t);
+    const int descriptor =
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): shm_open is variadic by POSIX
+        ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (descriptor < 0) {
+      error =
+          std::string("shm_open failed: ") + large_compare::error_text(errno);
       return false;
     }
-    bool ok = true;
+    bool succeeded = true;
 #if defined(__linux__)
     /* Back the tiny control mapping so a full /dev/shm cannot SIGBUS later. */
-    const int allocated = ::posix_fallocate(fd, 0, static_cast<off_t>(bytes));
+    const int allocated =
+        ::posix_fallocate(descriptor, 0, static_cast<off_t>(bytes));
     if (allocated != 0 && allocated != EOPNOTSUPP && allocated != ENOSYS) {
       error = std::string("posix_fallocate failed: ") +
-              std::strerror(allocated);
-      ok = false;
+              large_compare::error_text(allocated);
+      succeeded = false;
     }
 #endif
-    if (ok && ::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
-      error = std::string("ftruncate failed: ") + std::strerror(errno);
-      ok = false;
+    if (succeeded && ::ftruncate(descriptor, static_cast<off_t>(bytes)) != 0) {
+      error =
+          std::string("ftruncate failed: ") + large_compare::error_text(errno);
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
-      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (succeeded) {
+      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    descriptor, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap failed: ") + std::strerror(errno);
-        ok = false;
+        error = std::string("mmap failed: ") + large_compare::error_text(errno);
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       ::shm_unlink(name.c_str());
       return false;
     }
@@ -181,39 +202,44 @@ public:
     return true;
   }
 
-  bool open(const std::string &name, std::uint64_t chunk_count,
-            std::uint64_t window, std::string &error) {
+  auto open(const std::string &name, std::uint64_t chunk_count,
+            std::uint64_t window, std::string &error) -> bool {
     std::uint64_t words = 0;
     if (!control_size_words(chunk_count, window, words)) {
       error = "invalid control geometry";
       return false;
     }
-    const std::size_t bytes = static_cast<std::size_t>(words) * 8;
-    const int fd = ::shm_open(name.c_str(), O_RDWR, 0);
-    if (fd < 0) {
-      error = std::string("shm_open failed: ") + std::strerror(errno);
+    const std::size_t bytes =
+        static_cast<std::size_t>(words) * sizeof(std::uint64_t);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): shm_open is variadic by POSIX
+    const int descriptor = ::shm_open(name.c_str(), O_RDWR, 0);
+    if (descriptor < 0) {
+      error =
+          std::string("shm_open failed: ") + large_compare::error_text(errno);
       return false;
     }
-    struct stat info;
-    bool ok = true;
+    struct stat info {};
+    bool succeeded = true;
     /* POSIX shm may round the backing size up to a page. The header check
      * below validates the logical extent, and the mapping uses `bytes`. */
-    if (::fstat(fd, &info) != 0 ||
-        static_cast<std::uint64_t>(info.st_size) < words * 8) {
+    if (::fstat(descriptor, &info) != 0 ||
+        static_cast<std::uint64_t>(info.st_size) <
+            words * sizeof(std::uint64_t)) {
       error = "control region is too small";
-      ok = false;
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
-      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (succeeded) {
+      base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    descriptor, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap failed: ") + std::strerror(errno);
-        ok = false;
+        error = std::string("mmap failed: ") + large_compare::error_text(errno);
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       return false;
     }
     close(false);
@@ -237,7 +263,8 @@ public:
 
   void close(bool unlink) {
     if (base_ != nullptr) {
-      ::munmap(base_, static_cast<std::size_t>(size_words_) * 8);
+      ::munmap(base_,
+               static_cast<std::size_t>(size_words_) * sizeof(std::uint64_t));
       base_ = nullptr;
     }
     if (owner_ && unlink && !name_.empty()) {
@@ -250,22 +277,29 @@ public:
     window_ = 0;
   }
 
-  bool valid() const { return base_ != nullptr; }
-  const std::string &name() const { return name_; }
-  std::uint64_t chunk_count() const { return chunk_count_; }
-  std::uint64_t window() const { return window_; }
-  std::uint64_t supervisor_pid() const {
+  [[nodiscard]] auto valid() const -> bool { return base_ != nullptr; }
+  [[nodiscard]] auto name() const -> const std::string & { return name_; }
+  [[nodiscard]] auto chunk_count() const -> std::uint64_t {
+    return chunk_count_;
+  }
+  [[nodiscard]] auto window() const -> std::uint64_t { return window_; }
+  [[nodiscard]] auto supervisor_pid() const -> std::uint64_t {
     return load(kCtlSupervisorPid, __ATOMIC_ACQUIRE);
   }
 
-  std::uint64_t *word(std::size_t index) {
-    return base_ == nullptr ? nullptr : base_ + index;
+  auto word(std::size_t index) -> std::uint64_t * {
+    return base_ == nullptr
+               ? nullptr
+               : std::next(base_, static_cast<std::ptrdiff_t>(index));
   }
-  const std::uint64_t *word(std::size_t index) const {
-    return base_ == nullptr ? nullptr : base_ + index;
+  [[nodiscard]] auto word(std::size_t index) const -> const std::uint64_t * {
+    return base_ == nullptr
+               ? nullptr
+               : std::next(base_, static_cast<std::ptrdiff_t>(index));
   }
 
-  std::uint64_t load(std::size_t index, int order = __ATOMIC_RELAXED) const {
+  [[nodiscard]] auto load(std::size_t index,
+                          int order = __ATOMIC_RELAXED) const -> std::uint64_t {
     return control_load(word(index), order);
   }
   void store(std::size_t index, std::uint64_t value,
@@ -273,21 +307,24 @@ public:
     control_store(word(index), value, order);
   }
 
-  std::uint64_t *bitmap() { return word(kCtlFixedWords); }
-  const std::uint64_t *bitmap() const { return word(kCtlFixedWords); }
+  auto bitmap() -> std::uint64_t * { return word(kCtlFixedWords); }
+  [[nodiscard]] auto bitmap() const -> const std::uint64_t * {
+    return word(kCtlFixedWords);
+  }
 
   /* W-entry timestamp ring, indexed by chunk_index % window. */
-  std::uint64_t *published() {
+  auto published() -> std::uint64_t * {
     return word(kCtlFixedWords + control_bitmap_words(chunk_count_));
   }
-  const std::uint64_t *published() const {
+  [[nodiscard]] auto published() const -> const std::uint64_t * {
     return word(kCtlFixedWords + control_bitmap_words(chunk_count_));
   }
-  std::uint64_t *published_slot(std::uint64_t index) {
-    return published() + (index % window_);
+  auto published_slot(std::uint64_t index) -> std::uint64_t * {
+    return std::next(published(), static_cast<std::ptrdiff_t>(index % window_));
   }
-  const std::uint64_t *published_slot(std::uint64_t index) const {
-    return published() + (index % window_);
+  [[nodiscard]] auto
+  published_slot(std::uint64_t index) const -> const std::uint64_t * {
+    return std::next(published(), static_cast<std::ptrdiff_t>(index % window_));
   }
 
   void mark_endpoint_ready(bool producer) {
@@ -295,23 +332,23 @@ public:
           __ATOMIC_RELEASE);
   }
 
-  bool endpoint_ready(bool producer) const {
+  [[nodiscard]] auto endpoint_ready(bool producer) const -> bool {
     return load(producer ? kCtlProducerEndpoint : kCtlConsumerEndpoint,
                 __ATOMIC_ACQUIRE) != 0;
   }
 
-  bool wait_endpoint_ready(bool producer, std::uint64_t deadline_ns,
-                           std::string &error) const {
+  auto wait_endpoint_ready(bool producer, std::uint64_t deadline_ns,
+                           std::string &error) const -> bool {
     while (!endpoint_ready(producer)) {
       if (load(kCtlAbort, __ATOMIC_ACQUIRE) != 0) {
         error = "supervisor requested abort";
         return false;
       }
-      struct timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
+      struct timespec wait_time {};
+      clock_gettime(CLOCK_MONOTONIC, &wait_time);
       const std::uint64_t now =
-          static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
-          static_cast<std::uint64_t>(ts.tv_nsec);
+          static_cast<std::uint64_t>(wait_time.tv_sec) * UINT64_C(1000000000) +
+          static_cast<std::uint64_t>(wait_time.tv_nsec);
       if (now > deadline_ns) {
         error = "peer endpoint did not become ready";
         return false;
@@ -326,21 +363,25 @@ public:
           __ATOMIC_RELEASE);
   }
 
-  bool producer_ready() const {
+  [[nodiscard]] auto producer_ready() const -> bool {
     return load(kCtlProducerReady, __ATOMIC_ACQUIRE) != 0;
   }
-  bool consumer_ready() const {
+  [[nodiscard]] auto consumer_ready() const -> bool {
     return load(kCtlConsumerReady, __ATOMIC_ACQUIRE) != 0;
   }
-  bool both_ready() const { return producer_ready() && consumer_ready(); }
+  [[nodiscard]] auto both_ready() const -> bool {
+    return producer_ready() && consumer_ready();
+  }
 
   void release_start(std::uint64_t start_ns) {
     store(kCtlStartNs, start_ns, __ATOMIC_RELAXED);
     store(kCtlStart, 1, __ATOMIC_RELEASE);
   }
 
-  bool started() const { return load(kCtlStart, __ATOMIC_ACQUIRE) != 0; }
-  std::uint64_t start_ns() const {
+  [[nodiscard]] auto started() const -> bool {
+    return load(kCtlStart, __ATOMIC_ACQUIRE) != 0;
+  }
+  [[nodiscard]] auto start_ns() const -> std::uint64_t {
     return load(kCtlStartNs, __ATOMIC_ACQUIRE);
   }
 
@@ -349,13 +390,13 @@ public:
     store(producer ? kCtlProducerStartNs : kCtlConsumerStartNs, start_ns,
           __ATOMIC_RELEASE);
   }
-  std::uint64_t worker_start_ns(bool producer) const {
+  [[nodiscard]] auto worker_start_ns(bool producer) const -> std::uint64_t {
     return load(producer ? kCtlProducerStartNs : kCtlConsumerStartNs,
                 __ATOMIC_ACQUIRE);
   }
 
   void request_abort() { store(kCtlAbort, 1, __ATOMIC_RELEASE); }
-  bool abort_requested() const {
+  [[nodiscard]] auto abort_requested() const -> bool {
     return load(kCtlAbort, __ATOMIC_ACQUIRE) != 0;
   }
 
@@ -368,6 +409,7 @@ public:
   void set_error(bool producer, const std::string &message) {
     const std::size_t base =
         producer ? kCtlProducerErrorText : kCtlConsumerErrorText;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): fixed ABI control-region bytes
     char *text = reinterpret_cast<char *>(word(base));
     if (text != nullptr) {
       std::memset(text, 0, kErrorTextBytes);
@@ -378,29 +420,30 @@ public:
           __ATOMIC_RELEASE);
   }
 
-  bool has_error(bool producer) const {
+  [[nodiscard]] auto has_error(bool producer) const -> bool {
     return load(producer ? kCtlProducerError : kCtlConsumerError,
                 __ATOMIC_ACQUIRE) != 0;
   }
 
-  std::string error_text(bool producer) const {
+  [[nodiscard]] auto error_text(bool producer) const -> std::string {
     const std::size_t base =
         producer ? kCtlProducerErrorText : kCtlConsumerErrorText;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): fixed ABI control-region bytes
     const char *text = reinterpret_cast<const char *>(word(base));
     if (text == nullptr) {
-      return std::string();
+      return {};
     }
-    char copy[kErrorTextBytes + 1];
-    std::memcpy(copy, text, kErrorTextBytes);
+    std::array<char, kErrorTextBytes + 1> copy{};
+    std::memcpy(copy.data(), text, kErrorTextBytes);
     copy[kErrorTextBytes] = '\0';
-    return std::string(copy);
+    return {copy.data()};
   }
 
   void mark_done(bool producer, std::uint64_t done_ns) {
     store(producer ? kCtlProducerDoneNs : kCtlConsumerDoneNs, done_ns,
           __ATOMIC_RELEASE);
   }
-  std::uint64_t done_ns(bool producer) const {
+  [[nodiscard]] auto done_ns(bool producer) const -> std::uint64_t {
     return load(producer ? kCtlProducerDoneNs : kCtlConsumerDoneNs,
                 __ATOMIC_ACQUIRE);
   }
@@ -409,14 +452,18 @@ public:
     std::uint64_t *bits = bitmap();
     const std::uint64_t word_index = index / 64;
     const std::uint64_t mask = UINT64_C(1) << (index % 64);
-    __atomic_fetch_or(bits + word_index, mask, __ATOMIC_RELAXED);
+    __atomic_fetch_or(std::next(bits, static_cast<std::ptrdiff_t>(word_index)),
+                      mask, __ATOMIC_RELAXED);
   }
 
-  bool test_bit(std::uint64_t index) const {
+  [[nodiscard]] auto test_bit(std::uint64_t index) const -> bool {
     const std::uint64_t *bits = bitmap();
     const std::uint64_t word_index = index / 64;
     const std::uint64_t mask = UINT64_C(1) << (index % 64);
-    return (control_load(bits + word_index, __ATOMIC_RELAXED) & mask) != 0;
+    return (control_load(
+                std::next(bits, static_cast<std::ptrdiff_t>(word_index)),
+                __ATOMIC_RELAXED) &
+            mask) != 0;
   }
 
 private:
@@ -445,4 +492,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_CONTROL_H */
+#endif // LARGE_COMPARE_COMMON_CONTROL_H

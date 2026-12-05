@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # C# `SafeHandle` lease benchmark
 
 Measures the public `MpmcQueue` wrapper through the per-call

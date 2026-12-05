@@ -1,14 +1,19 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # mpmc-lean
 
 A bounded MPMC queue and a named shared-memory channel for C11, C++17, Rust,
 and C# 15 / .NET 11.
 
-| | |
-|---|---|
-| **Queue** | Bounded FIFO of 64-bit values. Any thread may push or pop; calls never block. |
-| **Channel** | Same-machine, multi-process FIFO of fixed-size byte slots. Zero-copy receive; optional zero-copy send. |
-| **Build** | Bazel. Cargo and the .NET SDK only package the published artifacts. |
-| **Proof** | Lean checks the sequentially-consistent kernel core; CBMC checks selected C functions. This is not an end-to-end proof. |
+|             |                                                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------- |
+| **Queue**   | Bounded FIFO of 64-bit values. Any thread may push or pop; calls never block.                                           |
+| **Channel** | Same-machine, multi-process FIFO of fixed-size byte slots. Zero-copy receive; optional zero-copy send.                  |
+| **Build**   | Bazel. Cargo and the .NET SDK only package the published artifacts.                                                     |
+| **Proof**   | Lean checks the sequentially-consistent kernel core; CBMC checks selected C functions. This is not an end-to-end proof. |
 
 ## Quick start
 
@@ -58,7 +63,7 @@ atomic, and package details.
   [C++](docs/bindings/cpp.md), [Rust](docs/bindings/rust.md),
   [C#](docs/bindings/csharp.md)
 - [Examples](examples/): six runnable scenarios per language
-- [Operations](docs/operations/build.md): build, test, benchmark, verify, release
+- [Operations](docs/operations/build.md): build, test, benchmark, verify, quality, release
 - [Design](docs/design/proof.md): algorithm, proof, shared-memory, C# design,
   [fluent consumers](docs/design/fluent-api.md),
   [cooperative disposition](docs/design/disposition.md)

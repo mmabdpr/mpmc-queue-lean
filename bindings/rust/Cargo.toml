@@ -29,18 +29,18 @@ build = "build.rs"
 # The repository checkout keeps the production C sources in ../c. Release
 # staging copies them to native/ and rewrites this list before `cargo package`.
 include = [
-    "Cargo.toml",
-    "build.rs",
-    "src/lib.rs",
-    "src/shm.rs",
-    "src/shm_ffi.rs",
-    "tests/rust_api.rs",
-    "tests/shm_rust.rs",
-    "tests/shm_fluent.rs",
-    "README.md",
-    "LICENSE",
-    "NOTICE",
-    "CHANGELOG.md",
+  "Cargo.toml",
+  "build.rs",
+  "src/lib.rs",
+  "src/shm.rs",
+  "src/shm_ffi.rs",
+  "tests/rust_api.rs",
+  "tests/shm_rust.rs",
+  "tests/shm_fluent.rs",
+  "README.md",
+  "LICENSE",
+  "NOTICE",
+  "CHANGELOG.md",
 ]
 
 [build-dependencies]
@@ -49,3 +49,11 @@ cc = "1.2"
 [lints.rust]
 missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "deny"
+
+# The closed Rust gate: every lint in the stable all, pedantic, and cargo
+# groups is an error on every target.  A future Clippy release that adds a
+# lint to one of these groups is picked up by the pinned-toolchain review.
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }

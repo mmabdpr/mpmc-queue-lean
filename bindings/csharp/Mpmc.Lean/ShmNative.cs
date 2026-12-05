@@ -15,7 +15,7 @@ namespace Mpmc.Lean;
 /// <summary>Native shared-memory ABI values and status text.</summary>
 public static class ShmNative
 {
-    private static readonly object Sync = new();
+    private static readonly Lock Sync = new();
     private static bool _validated;
     private static bool _dispositionValidated;
 
@@ -87,7 +87,7 @@ public static class ShmNative
             if ((kernel >> 28) != 1)
             {
                 throw new PlatformNotSupportedException(
-                    $"native shared-memory ABI scheme is {(kernel >> 28)}, expected 1");
+                    $"native shared-memory ABI scheme is {kernel >> 28}, expected 1");
             }
 
             ulong atomic = NativeMethods.ShmAtomicAbi();

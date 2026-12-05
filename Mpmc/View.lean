@@ -1,5 +1,6 @@
 /-
   Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+  SPDX-License-Identifier: CPAL-1.0
   The contents of this file are subject to the Common Public Attribution
   License Version 1.0 (the "License"); you may not use this file except in
   compliance with the License. You may obtain a copy of the License at
@@ -29,8 +30,7 @@ def slotPos (R j C : Nat) : Nat :=
   j + slotQ R j C * C
 
 /-- `slotPos` is in the slot it names. -/
-theorem slotPos_mod {R j C : Nat} (hj : j < C) :
-    slotPos R j C % C = j := by
+theorem slotPos_mod {R j C : Nat} (hj : j < C) : slotPos R j C % C = j := by
   unfold slotPos slotQ
   rw [Nat.mul_comm]
   rw [Nat.add_mul_mod_self_left]
@@ -45,13 +45,11 @@ theorem slotPos_ge {R j C : Nat} (hC : 0 < C) : R ≤ slotPos R j C := by
   have h2 : R + C - 1 - j < (slotQ R j C + 1) * C := by
     unfold slotQ
     exact (Nat.div_lt_iff_lt_mul hC).1 (Nat.lt_succ_self _)
-  have h2' : R + C - 1 - j < slotQ R j C * C + C := by
-    simpa [Nat.add_mul] using h2
+  have h2' : R + C - 1 - j < slotQ R j C * C + C := by simpa [Nat.add_mul] using h2
   omega
 
 /-- `slotPos` is below `R + C`. -/
-theorem slotPos_lt {R j C : Nat} (hj : j < C) :
-    slotPos R j C < R + C := by
+theorem slotPos_lt {R j C : Nat} (hj : j < C) : slotPos R j C < R + C := by
   unfold slotPos
   have h1 : slotQ R j C * C ≤ R + C - 1 - j := by
     unfold slotQ
@@ -59,9 +57,8 @@ theorem slotPos_lt {R j C : Nat} (hj : j < C) :
   omega
 
 /-- There is exactly one representative of slot `j` in `[R, R+C)`. -/
-theorem slotPos_unique {R j C p : Nat} (hC : 0 < C) (_hj : j < C)
-    (hR : R ≤ p) (hp : p < R + C) (hmod : p % C = j) :
-    p = slotPos R j C := by
+theorem slotPos_unique {R j C p : Nat} (hC : 0 < C) (_hj : j < C) (hR : R ≤ p) (hp : p < R + C)
+    (hmod : p % C = j) : p = slotPos R j C := by
   have hsp : slotPos R j C = j + slotQ R j C * C := rfl
   have hp_decomp : p = j + (p / C) * C := by
     have h := Nat.div_add_mod p C
@@ -75,10 +72,8 @@ theorem slotPos_unique {R j C p : Nat} (hC : 0 < C) (_hj : j < C)
     · by_cases hle : slotQ R j C ≤ p / C
       · exact hle
       · have hk1 : p / C + 1 ≤ slotQ R j C := by omega
-        have hmul : (p / C + 1) * C ≤ slotQ R j C * C :=
-          Nat.mul_le_mul_right C hk1
-        have hmul' : (p / C) * C + C ≤ slotQ R j C * C := by
-          simpa [Nat.add_mul] using hmul
+        have hmul : (p / C + 1) * C ≤ slotQ R j C * C := Nat.mul_le_mul_right C hk1
+        have hmul' : (p / C) * C + C ≤ slotQ R j C * C := by simpa [Nat.add_mul] using hmul
         have h1 : slotQ R j C * C ≤ R + C - 1 - j := by
           unfold slotQ
           exact Nat.div_mul_le_self _ _

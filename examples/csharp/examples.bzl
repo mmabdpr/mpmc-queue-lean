@@ -1,6 +1,8 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
 
+"""Macros that declare the C# example tests."""
+
 load("@rules_dotnet//dotnet:defs.bzl", "csharp_test")
 
 def csharp_example(name, tags = []):

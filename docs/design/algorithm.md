@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Algorithm
 
 A bounded MPMC queue in the cell/marker family. The proof and pseudocode use a
@@ -7,17 +12,17 @@ not a theorem.
 
 ## At a glance
 
-| Item | Value |
-|---|---|
-| Slots | `C`, a power of two in `[2, 2^24]` |
-| Payload | One 64-bit word |
-| Publication unit | One 16-byte cell: marker and payload |
-| Hints | `write_index`, `read_index`; monotone, may lag by one |
-| Public horizon | `2^63 - C`; a test constructor may use a smaller limit |
+| Item             | Value                                                  |
+| ---------------- | ------------------------------------------------------ |
+| Slots            | `C`, a power of two in `[2, 2^24]`                     |
+| Payload          | One 64-bit word                                        |
+| Publication unit | One 16-byte cell: marker and payload                   |
+| Hints            | `write_index`, `read_index`; monotone, may lag by one  |
+| Public horizon   | `2^63 - C`; a test constructor may use a smaller limit |
 
 ## Layout
 
-```
+```text
 offset 0     magic, version, cell size, capacity, mask, limit, ...
 offset 128   write_index   (atomic uint64, own 128-byte line)
 offset 256   read_index    (atomic uint64, own 128-byte line)
@@ -42,14 +47,14 @@ can never see a marker for position `p` with a payload from another position.
 
 A marker is:
 
-```
+```text
 marker = 2 * position + ready     ready in {0, 1}
 ```
 
-| Marker | Meaning |
-|---|---|
-| even | Empty for that position: not published, or consumed and reset. |
-| odd | Published at that position; the payload is the value. |
+| Marker | Meaning                                                        |
+| ------ | -------------------------------------------------------------- |
+| even   | Empty for that position: not published, or consumed and reset. |
+| odd    | Published at that position; the payload is the value.          |
 
 Position `p` uses slot `p & (C - 1)`. Each slot has a 128-byte stride, so
 adjacent slots do not share a cache line. The slot array starts at offset 384.
@@ -62,7 +67,7 @@ ghost counters in the proof; the implementation stores only the two hints.
 
 For slot `j`:
 
-```
+```text
 slotPos(R, j, C) = the unique p in [R, R+C) with p % C = j
                  = j + ceil((R - j) / C) * C
 ```
@@ -87,7 +92,7 @@ Consequences:
 
 ## Push
 
-```
+```text
 loop:
   w = load(write_index, acquire)
   if w >= limit: return EXHAUSTED
@@ -125,7 +130,7 @@ another producer advanced it. Hints are monotone.
 
 ## Pop
 
-```
+```text
 loop:
   r = load(read_index, acquire)
   if r >= limit: return EXHAUSTED
@@ -195,14 +200,14 @@ position `limit - 1` writes `2*(limit - 1 + C)`, which must fit an unsigned
 
 ## Memory ordering
 
-| Operation | Order | Why |
-|---|---|---|
-| Cell load | seq_cst | SC snapshot; aligns C with the SC proof |
-| Push cell CAS | seq_cst / seq_cst | Publishes payload and readiness as one unit |
-| Pop cell CAS | seq_cst / seq_cst | Consumes and resets; latest reset visible |
-| Hint load | acquire | Acquires the cell state ordered before the hint CAS |
-| Hint CAS | release | Publishes the preceding cell state |
-| Creation / cell init | relaxed | No concurrent access before handle publication |
+| Operation            | Order             | Why                                                 |
+| -------------------- | ----------------- | --------------------------------------------------- |
+| Cell load            | seq_cst           | SC snapshot; aligns C with the SC proof             |
+| Push cell CAS        | seq_cst / seq_cst | Publishes payload and readiness as one unit         |
+| Pop cell CAS         | seq_cst / seq_cst | Consumes and resets; latest reset visible           |
+| Hint load            | acquire           | Acquires the cell state ordered before the hint CAS |
+| Hint CAS             | release           | Publishes the preceding cell state                  |
+| Creation / cell init | relaxed           | No concurrent access before handle publication      |
 
 Only the cell carries a payload. Hints say where to look; a stale hint costs
 work but cannot cause a wrong result, because a successful cell CAS validates

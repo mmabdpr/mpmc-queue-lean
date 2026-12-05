@@ -13,6 +13,8 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -37,6 +39,8 @@ internal static class Program
     private const ulong DocumentMagic = 0x31434f44434d504d;
     private const ulong ByteHashOffset = 0x84222325cbf29ce4;
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Standalone example entry point converts any failure into its documented nonzero exit code.")]
     private static int Main(string[] args)
     {
         if (!DocumentConformance())
@@ -63,7 +67,8 @@ internal static class Program
                         chunk = checked((int)ParseSize(Next(args, ref i)));
                         break;
                     case "--slots":
-                        slots = ulong.Parse(Next(args, ref i));
+                        slots = ulong.Parse(
+                            Next(args, ref i), CultureInfo.InvariantCulture);
                         break;
                     case "--kind":
                         kind = Next(args, ref i) switch
@@ -89,9 +94,9 @@ internal static class Program
             {
                 throw new ArgumentException("invalid geometry or object width");
             }
-            ulong chunkCount = checked(total / (ulong)chunk +
+            ulong chunkCount = checked((total / (ulong)chunk) +
                 (total % (ulong)chunk != 0 ? 1UL : 0UL));
-            if (chunkCount == 0 || chunkCount > uint.MaxValue)
+            if (chunkCount is 0 or > uint.MaxValue)
             {
                 throw new ArgumentException("object needs too many chunks");
             }
@@ -111,9 +116,9 @@ internal static class Program
             Console.Error.WriteLine($"06_large_object: channel={name}");
             channel = ShmChannel.Connect(
                 name,
-                new ShmOptions((int)slots, slotSize, ShmPeers.SameUid));
-            var run = new Runner(channel, total, (ulong)chunk, chunkCount, streamId, kind);
-            var consumer = new Thread(run.Consume)
+                new((int)slots, slotSize, ShmPeers.SameUid));
+            Runner run = new(channel, total, (ulong)chunk, chunkCount, streamId, kind);
+            Thread consumer = new(run.Consume)
             {
                 IsBackground = true,
                 Name = "large-object-consumer",
@@ -159,8 +164,10 @@ internal static class Program
         }
     }
 
-    private static string Next(string[] args, ref int index) =>
-        index + 1 < args.Length ? args[++index] : throw new ArgumentException("missing value");
+    private static string Next(string[] args, ref int index)
+    {
+        return index + 1 < args.Length ? args[++index] : throw new ArgumentException("missing value");
+    }
 
     private static ulong ParseSize(string text)
     {
@@ -169,36 +176,38 @@ internal static class Program
         {
             split++;
         }
-        ulong value = ulong.Parse(text[..split]);
-        ulong multiplier = text[split..].ToLowerInvariant() switch
+        ulong value = ulong.Parse(text[..split], CultureInfo.InvariantCulture);
+        ulong multiplier = text[split..].ToUpperInvariant() switch
         {
             "" => 1,
-            "k" or "kb" or "kib" => 1UL << 10,
-            "m" or "mb" or "mib" => 1UL << 20,
-            "g" or "gb" or "gib" => 1UL << 30,
+            "K" or "KB" or "KIB" => 1UL << 10,
+            "M" or "MB" or "MIB" => 1UL << 20,
+            "G" or "GB" or "GIB" => 1UL << 30,
             _ => throw new ArgumentException("invalid size suffix"),
         };
         return checked(value * multiplier);
     }
 
-    private static void Usage(TextWriter output) =>
+    private static void Usage(TextWriter output)
+    {
         output.WriteLine(
             "usage: 06_large_object [--bytes N] [--chunk N] [--slots N] " +
             "[--kind array|records|document]\n" +
             "  defaults: --bytes 64M --chunk 4M --slots 2 --kind document\n" +
             "  suffixes: K, M, G (powers of 1024)");
+    }
 
     private static void DocumentFill(Span<byte> output, ulong streamId, ulong record)
     {
         output.Clear();
-        ulong stringLength = 32 + record % 193;
-        ulong mapCount = 8 + record % 25;
+        ulong stringLength = 32 + (record % 193);
+        ulong mapCount = 8 + (record % 25);
         ulong treeNodes = 8UL << (int)(record % 3);
-        ulong edgeCount = 16 + record % 49;
+        ulong edgeCount = 16 + (record % 49);
         BinaryPrimitives.WriteUInt64LittleEndian(output, DocumentMagic);
         BinaryPrimitives.WriteUInt64LittleEndian(output[8..], record);
         BinaryPrimitives.WriteUInt64LittleEndian(output[16..], streamId);
-        BinaryPrimitives.WriteUInt32LittleEndian(output[24..], (uint)DocumentBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(output[24..], DocumentBytes);
         BinaryPrimitives.WriteUInt32LittleEndian(output[28..], 0x1f);
         BinaryPrimitives.WriteUInt32LittleEndian(output[32..], (uint)stringLength);
         BinaryPrimitives.WriteUInt32LittleEndian(output[36..], (uint)mapCount);
@@ -209,47 +218,47 @@ internal static class Program
         BinaryPrimitives.WriteUInt64LittleEndian(output[56..], 0);
         for (ulong j = 0; j < stringLength; j++)
         {
-            ulong value = (streamId >> (int)((j % 8) * 8)) & 0xff;
-            ulong mixed = unchecked(record * 37 + j * 11 + value) % 95;
+            ulong value = (streamId >> (int)(j % 8 * 8)) & 0xff;
+            ulong mixed = unchecked((record * 37) + (j * 11) + value) % 95;
             output[64 + (int)j] = (byte)(0x20 + mixed);
         }
         for (ulong k = 0; k < mapCount; k++)
         {
             ulong key = unchecked(record * ValuePrime) ^ unchecked(k * HashPrime);
             ulong value = key ^ unchecked(streamId + k);
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(320 + (int)k * 16)..], key);
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(320 + (int)k * 16 + 8)..], value);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(320 + ((int)k * 16))..], key);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(320 + ((int)k * 16) + 8)..], value);
         }
         for (ulong n = 0; n < treeNodes; n++)
         {
             ulong parent = n == 0 ? ulong.MaxValue : (n - 1) / 2;
-            ulong value = unchecked(record * ValuePrime + n);
+            ulong value = unchecked((record * ValuePrime) + n);
             ulong childMask = 0;
-            if (2 * n + 1 < treeNodes)
+            if ((2 * n) + 1 < treeNodes)
             {
                 childMask |= 1;
             }
-            if (2 * n + 2 < treeNodes)
+            if ((2 * n) + 2 < treeNodes)
             {
                 childMask |= 2;
             }
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + (int)n * 24)..], parent);
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + (int)n * 24 + 8)..], value);
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + (int)n * 24 + 16)..], childMask);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + ((int)n * 24))..], parent);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + ((int)n * 24) + 8)..], value);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(832 + ((int)n * 24) + 16)..], childMask);
         }
         ulong mask = treeNodes - 1;
         for (ulong e = 0; e < edgeCount; e++)
         {
-            ulong source = unchecked(record + e * 7) & mask;
-            ulong target = unchecked(record + e * 13 + 1) & mask;
+            ulong source = unchecked(record + (e * 7)) & mask;
+            ulong target = unchecked(record + (e * 13) + 1) & mask;
             ulong weight = streamId ^ unchecked(record * ValuePrime) ^ e;
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + (int)e * 24)..], source);
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + (int)e * 24 + 8)..], target);
-            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + (int)e * 24 + 16)..], weight);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + ((int)e * 24))..], source);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + ((int)e * 24) + 8)..], target);
+            BinaryPrimitives.WriteUInt64LittleEndian(output[(1600 + ((int)e * 24) + 16)..], weight);
         }
         for (int i = 0; i < 960; i++)
         {
-            output[3136 + i] = unchecked((byte)(0x5a + record * 31 + (ulong)i * 17));
+            output[3136 + i] = unchecked((byte)(0x5a + (record * 31) + ((ulong)i * 17)));
         }
     }
 
@@ -301,7 +310,7 @@ internal static class Program
     private static bool DocumentConformance()
     {
         (ulong Stream, ulong Record, int Begin, int Length, ulong Offset, bool Global)[] cases =
-        {
+        [
             (0x0123456789abcdef, 0, 0, DocumentBytes, 0, false),
             (0x0123456789abcdef, 1, 0, DocumentBytes, 0, false),
             (0x0123456789abcdef, 2, 0, DocumentBytes, 0, false),
@@ -313,12 +322,12 @@ internal static class Program
             (0x0123456789abcdef, 2, 0, 32, 0, false),
             (0xfedcba9876543210, 3, 0, 13, 0, false),
             (0x0123456789abcdef, 0, 0, 5000, 4_294_996_091, true),
-        };
+        ];
         byte[] record = new byte[DocumentBytes];
         byte[] slice = new byte[5000];
         ulong wire = HashOffset;
         ulong byteHash = ByteHashOffset;
-        foreach (var test in cases)
+        foreach ((ulong Stream, ulong Record, int Begin, int Length, ulong Offset, bool Global) test in cases)
         {
             ReadOnlySpan<byte> data;
             if (test.Global)
@@ -346,11 +355,9 @@ internal static class Program
             return false;
         }
         range[0] ^= 1;
-        if (DocumentCheckRange(range, 4096 + 1000, 0x0123456789abcdef))
-        {
-            return false;
-        }
-        return wire == 0x34f3b4e52e57f20b && byteHash == 0x238fb2d77ea8c547;
+        return !DocumentCheckRange(range, 4096 + 1000, 0x0123456789abcdef)
+            && wire == 0x34f3b4e52e57f20b
+            && byteHash == 0x238fb2d77ea8c547;
     }
 
     private sealed class WriteState
@@ -373,11 +380,9 @@ internal static class Program
         private readonly ShmChannel _channel;
         private readonly ulong _total;
         private readonly ulong _chunk;
-        private readonly ulong _chunkCount;
         private readonly ulong _streamId;
         private readonly ushort _kind;
-        private readonly object _errorLock = new();
-        private string _error = string.Empty;
+        private readonly Lock _errorLock = new();
         private volatile bool _failed;
         private ulong _received;
         private ulong _hash = HashOffset;
@@ -393,18 +398,21 @@ internal static class Program
             _channel = channel;
             _total = total;
             _chunk = chunk;
-            _chunkCount = chunkCount;
+            ChunkCount = chunkCount;
             _streamId = streamId;
             _kind = kind;
         }
 
-        internal ulong ChunkCount => _chunkCount;
+        internal ulong ChunkCount { get; }
 
         internal bool Failed => _failed;
 
-        internal string ErrorMessage => _failed && _error.Length != 0
-            ? _error
-            : "consumer failed";
+        internal string ErrorMessage
+        {
+            get => _failed && field.Length != 0
+            ? field
+            : "consumer failed"; private set;
+        } = string.Empty;
 
         internal void MarkFailed(string message)
         {
@@ -412,7 +420,7 @@ internal static class Program
             {
                 if (!_failed)
                 {
-                    _error = message;
+                    ErrorMessage = message;
                     _failed = true;
                 }
             }
@@ -421,9 +429,9 @@ internal static class Program
         internal void Produce()
         {
             ulong hash = HashOffset;
-            var write = new WriteState(this);
+            WriteState write = new(this);
             long deadline = Environment.TickCount64 + WaitMilliseconds;
-            for (ulong index = 0; index < _chunkCount; index++)
+            for (ulong index = 0; index < ChunkCount; index++)
             {
                 if (_failed)
                 {
@@ -431,7 +439,7 @@ internal static class Program
                 }
                 ulong offset = index * _chunk;
                 ulong payload = Math.Min(_chunk, _total - offset);
-                for (;;)
+                for (; ; )
                 {
                     if (_failed)
                     {
@@ -453,7 +461,7 @@ internal static class Program
                             Span<byte> payloadSpan = destination[
                                 HeaderBytes..(HeaderBytes + (int)state.Payload)];
                             state.Run.FillPayload(payloadSpan, state.Offset);
-                            state.Hash = Runner.HashUpdate(state.Hash, payloadSpan);
+                            state.Hash = HashUpdate(state.Hash, payloadSpan);
                             state.Checksum = state.Hash;
                             state.Run.WriteHeader(
                                 destination[..HeaderBytes],
@@ -470,7 +478,7 @@ internal static class Program
                         {
                             throw new TimeoutException("producer timed out");
                         }
-                        Thread.Yield();
+                        _ = Thread.Yield();
                         continue;
                     }
                     if (!result.IsPublished)
@@ -485,10 +493,12 @@ internal static class Program
             }
         }
 
+        [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+            Justification = "The consumer worker records any failure for the main thread instead of terminating the process.")]
         internal void Consume()
         {
             long deadline = Environment.TickCount64 + WaitMilliseconds;
-            while (_received < _chunkCount)
+            while (_received < ChunkCount)
             {
                 if (_failed)
                 {
@@ -513,7 +523,7 @@ internal static class Program
                         MarkFailed("consumer timed out");
                         return;
                     }
-                    Thread.Yield();
+                    _ = Thread.Yield();
                     continue;
                 }
                 if (!result.IsDelivered)
@@ -548,7 +558,7 @@ internal static class Program
             BinaryPrimitives.WriteUInt64LittleEndian(header[32..], offset);
             BinaryPrimitives.WriteUInt32LittleEndian(header[40..], (uint)payload);
             BinaryPrimitives.WriteUInt32LittleEndian(header[44..], index);
-            BinaryPrimitives.WriteUInt32LittleEndian(header[48..], (uint)_chunkCount);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[48..], (uint)ChunkCount);
             header[52] = (byte)_kind;
             header[54] = (byte)(last ? FlagLast : 0);
             BinaryPrimitives.WriteUInt64LittleEndian(header[56..], checksum);
@@ -566,7 +576,7 @@ internal static class Program
                 BinaryPrimitives.ReadUInt32LittleEndian(header[12..]) != HeaderBytes ||
                 BinaryPrimitives.ReadUInt64LittleEndian(header[16..]) != _streamId ||
                 BinaryPrimitives.ReadUInt64LittleEndian(header[24..]) != _total ||
-                BinaryPrimitives.ReadUInt32LittleEndian(header[48..]) != (uint)_chunkCount ||
+                BinaryPrimitives.ReadUInt32LittleEndian(header[48..]) != (uint)ChunkCount ||
                 header[52] != (byte)_kind || header[53] != 0 || header[55] != 0 ||
                 (header[54] & ~(byte)FlagLast) != 0)
             {
@@ -579,10 +589,10 @@ internal static class Program
             ulong checksum = BinaryPrimitives.ReadUInt64LittleEndian(header[56..]);
             ulong expected = Math.Min(_chunk, _total - offset);
             if (index != _received ||
-                offset != (ulong)index * _chunk ||
+                offset != index * _chunk ||
                 offset >= _total ||
                 payload != expected ||
-                last != (index + 1 == _chunkCount) ||
+                last != (index + 1 == ChunkCount) ||
                 message.Length != checked(HeaderBytes + (int)payload))
             {
                 throw new InvalidDataException("bad chunk geometry");
@@ -611,7 +621,7 @@ internal static class Program
             {
                 for (int i = 0; i < words.Length; i++)
                 {
-                    ulong index = (offset + (ulong)i * 8) / 8;
+                    ulong index = (offset + ((ulong)i * 8)) / 8;
                     words[i] = _streamId ^ unchecked(index * ValuePrime);
                 }
             }
@@ -619,7 +629,7 @@ internal static class Program
             {
                 for (int i = 0; i < words.Length; i += 4)
                 {
-                    ulong index = (offset + (ulong)i * 8) / 32;
+                    ulong index = (offset + ((ulong)i * 8)) / 32;
                     ulong value = unchecked(index * ValuePrime);
                     words[i] = index;
                     words[i + 1] = value;
@@ -644,7 +654,7 @@ internal static class Program
             {
                 for (int i = 0; i < words.Length; i++)
                 {
-                    ulong index = (offset + (ulong)i * 8) / 8;
+                    ulong index = (offset + ((ulong)i * 8)) / 8;
                     if (words[i] != (_streamId ^ unchecked(index * ValuePrime)))
                     {
                         return false;
@@ -655,7 +665,7 @@ internal static class Program
             {
                 for (int i = 0; i < words.Length; i += 4)
                 {
-                    ulong index = (offset + (ulong)i * 8) / 32;
+                    ulong index = (offset + ((ulong)i * 8)) / 32;
                     ulong value = unchecked(index * ValuePrime);
                     if (words[i] != index || words[i + 1] != value ||
                         words[i + 2] != _streamId || words[i + 3] != (index ^ value))

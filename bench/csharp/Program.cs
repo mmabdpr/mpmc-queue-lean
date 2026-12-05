@@ -8,7 +8,7 @@ const int capacity = 4096;
 const int seconds = 3;
 const int warmupSeconds = 1;
 int[] threadCounts = [1, 4];
-var results = new List<(string Mode, int Threads, double Ops)>();
+List<(string Mode, int Threads, double Ops)> results = [];
 foreach (int threads in threadCounts)
 {
     _ = Measure(threads, warmupSeconds, out _);
@@ -18,11 +18,11 @@ foreach (int threads in threadCounts)
     }
 }
 
-Console.WriteLine("mode,threads,median_pairs_per_second,min,max,samples");
+Console.Out.WriteLine("mode,threads,median_pairs_per_second,min,max,samples");
 foreach (IGrouping<(string Mode, int Threads), (string Mode, int Threads, double Ops)> group in
          results.GroupBy(static item => (item.Mode, item.Threads)))
 {
-    double[] values = group.Select(static item => item.Ops).OrderBy(static value => value).ToArray();
+    double[] values = [.. group.Select(static item => item.Ops).OrderBy(static value => value)];
     double median = values[values.Length / 2];
     Console.WriteLine(
         $"{group.Key.Mode},{group.Key.Threads},{median:F0},{values[0]:F0},{values[^1]:F0},{values.Length}");
@@ -30,41 +30,43 @@ foreach (IGrouping<(string Mode, int Threads), (string Mode, int Threads, double
 
 static double Measure(int threads, int seconds, out long failedOperations)
 {
-    using var queue = new MpmcQueue(capacity);
-    using var start = new Barrier(threads + 1);
+    using MpmcQueue queue = new(capacity);
+    using Barrier start = new(threads + 1);
     long operations = 0;
     long failures = 0;
-    Task[] workers = Enumerable.Range(0, threads).Select(_ => Task.Run(() =>
+    Task[] workers = new Task[threads];
+    for (int workerIndex = 0; workerIndex < threads; workerIndex++)
     {
-        long local = 0;
-        long localFailures = 0;
-        start.SignalAndWait();
-        var watch = Stopwatch.StartNew();
-        while (watch.Elapsed < TimeSpan.FromSeconds(seconds))
+        workers[workerIndex] = Task.Run(() =>
         {
-            // One push/pop pair per iteration, each through the public
-            // SafeHandle lease used by the binding.
-            if (!queue.TryPush(1))
+            long local = 0;
+            long localFailures = 0;
+            start.SignalAndWait();
+            Stopwatch watch = Stopwatch.StartNew();
+            while (watch.Elapsed < TimeSpan.FromSeconds(seconds))
             {
-                localFailures++;
-                Thread.SpinWait(8);
-                continue;
+                // One push/pop pair per iteration, each through the public
+                // SafeHandle lease used by the binding.
+                if (!queue.TryPush(1))
+                {
+                    localFailures++;
+                    Thread.SpinWait(8);
+                    continue;
+                }
+                while (!queue.TryPop(out ulong _))
+                {
+                    Thread.SpinWait(8);
+                }
+                local++;
             }
-            while (!queue.TryPop(out ulong _))
-            {
-                Thread.SpinWait(8);
-            }
-            local++;
-        }
-        Interlocked.Add(ref operations, local);
-        Interlocked.Add(ref failures, localFailures);
-    })).ToArray();
+            _ = Interlocked.Add(ref operations, local);
+            _ = Interlocked.Add(ref failures, localFailures);
+        });
+    }
     start.SignalAndWait();
     Task.WaitAll(workers);
     failedOperations = failures;
-    if (failures != 0)
-    {
-        throw new InvalidOperationException($"benchmark observed {failures} failed native operations");
-    }
-    return operations / (double)seconds;
+    return failures != 0
+        ? throw new InvalidOperationException($"benchmark observed {failures} failed native operations")
+        : operations / (double)seconds;
 }

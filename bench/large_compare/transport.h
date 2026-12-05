@@ -5,7 +5,7 @@
  * Adapter interface for the large-object comparison harness.
  */
 
-#ifndef LARGE_COMPARE_TRANSPORT_H
+#ifndef LARGE_COMPARE_TRANSPORT_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_TRANSPORT_H
 
 #include "common/frame.h"
@@ -22,6 +22,11 @@ struct chunk_view {
   void *token = nullptr;
 };
 
+struct ack_send {
+  std::uint64_t bytes;
+  std::uint64_t deadline_ns;
+};
+
 /*
  * Fill exactly `len` bytes of the destination. The producer owns the header;
  * the callback may update `header.checksum` through its capture before the
@@ -32,45 +37,51 @@ using fill_fn = std::function<void(std::uint8_t *, std::uint64_t)>;
 
 class transport {
 public:
+  transport() = default;
+  transport(const transport &) = default;
+  auto operator=(const transport &) -> transport & = default;
+  transport(transport &&) = default;
+  auto operator=(transport &&) -> transport & = default;
   virtual ~transport() = default;
 
-  virtual const char *name() const = 0;
-  virtual bool is_shared_memory() const = 0;
+  [[nodiscard]] virtual auto name() const -> const char * = 0;
+  [[nodiscard]] virtual auto is_shared_memory() const -> bool = 0;
 
-  virtual bool producer_open(std::string &error) = 0;
-  virtual bool consumer_open(std::string &error) = 0;
+  virtual auto producer_open(std::string &error) -> bool = 0;
+  virtual auto consumer_open(std::string &error) -> bool = 0;
 
   /*
    * 1 = sent, 0 = retryable (no slot/backpressure), -1 = fatal.
    * The adapter encodes the header after `fill` returns.
    */
-  virtual int send(frame_header &header, std::uint64_t payload_len,
-                   const fill_fn &fill, std::uint64_t deadline_ns,
-                   std::string &error) = 0;
+  virtual auto send(frame_header &header, std::uint64_t payload_len,
+                    const fill_fn &fill, std::uint64_t deadline_ns,
+                    std::string &error) -> int = 0;
 
   /* 1 = received, 0 = empty, -1 = fatal. The view is valid until release. */
-  virtual int receive(chunk_view &view, std::uint64_t deadline_ns,
-                      std::string &error) = 0;
+  virtual auto receive(chunk_view &view, std::uint64_t deadline_ns,
+                       std::string &error) -> int = 0;
   /* 1 = released, -1 = fatal. A release failure is a failed run. */
-  virtual int release(chunk_view &view, std::string &error) = 0;
+  virtual auto release(chunk_view &view, std::string &error) -> int = 0;
 
   /* Consumer -> producer credit return. 1 = queued, 0 = retry, -1 = fatal. */
-  virtual int send_ack(std::uint64_t bytes, std::uint64_t deadline_ns,
-                       std::string &error) = 0;
+  virtual auto send_ack(const ack_send &request, std::string &error) -> int = 0;
 
   /* Producer poll. 1 = one ack, 0 = none, -1 = fatal. */
-  virtual int poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
-                       std::string &error) = 0;
+  virtual auto poll_ack(std::uint64_t &bytes, std::uint64_t deadline_ns,
+                        std::string &error) -> int = 0;
 
   virtual void close() = 0;
 
   /* Optional adapter-specific configuration for the result row. */
-  virtual std::string config_json() const { return "{}"; }
+  [[nodiscard]] virtual auto config_json() const -> std::string { return "{}"; }
 
   /* Effective maximum framed chunk size, or zero when unbounded. */
-  virtual std::uint64_t max_framed_chunk() const { return 0; }
+  [[nodiscard]] virtual auto max_framed_chunk() const -> std::uint64_t {
+    return 0;
+  }
 };
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_TRANSPORT_H */
+#endif // LARGE_COMPARE_TRANSPORT_H
