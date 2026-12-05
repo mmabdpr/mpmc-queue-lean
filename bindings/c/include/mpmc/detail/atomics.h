@@ -238,7 +238,7 @@ static inline uint64_t mpmc_cas_cell(
 }
 
 static inline uint64_t mpmc_cas_u64(
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed 16-byte atomic ABI parameter order
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired)
     uint64_t *pointer, uint64_t expected, uint64_t desired, int order) {
   (void)order;
   if (*pointer == expected) {
@@ -359,7 +359,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
   return success ? 1 : 0;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed 16-byte atomic ABI parameter order; CAS updates the pointed-to word
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired); CAS updates the pointed-to word
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   unsigned char success = 0;
@@ -447,7 +447,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
   return success;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed 16-byte atomic ABI parameter order; the atomic builtin requires a non-const address
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired); the atomic builtin requires a non-const address
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   /* LSE has a single-instruction 64-bit compare-and-swap.  Using it instead
@@ -552,7 +552,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
   return success;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed 16-byte atomic ABI parameter order; the atomic builtin requires a non-const address
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired); the atomic builtin requires a non-const address
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   /* ARMv8.0 has no LSE CAS.  Use an acquire/release LL/SC loop; a failed

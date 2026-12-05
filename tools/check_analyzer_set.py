@@ -654,18 +654,28 @@ def _selftest_gates() -> ConfiguredGates:
     )
 
 
-def _expect_error(  # noqa: PLR0913, PLR0917 - explicit fixture inputs
-    name: str,
-    manifest: dict[str, Any],
-    tracked: list[str],
-    needle: str,
-    failures: list[str],
-    gates: ConfiguredGates | None = None,
-) -> None:
+@dataclass(frozen=True)
+class FixtureExpectation:
+    """One invalid manifest fixture and the validator error it must produce."""
+
+    name: str
+    manifest: dict[str, Any]
+    tracked: list[str]
+    needle: str
+    gates: ConfiguredGates | None = None
+
+
+def _expect_error(expectation: FixtureExpectation, failures: list[str]) -> None:
     """Require one fixture to fail with the expected error text."""
-    errors = validate(manifest, tracked, gates or _selftest_gates())
-    if not any(needle in error for error in errors):
-        failures.append(f"{name}: expected {needle!r}, observed {errors}")
+    errors = validate(
+        expectation.manifest,
+        expectation.tracked,
+        expectation.gates or _selftest_gates(),
+    )
+    if not any(expectation.needle in error for error in errors):
+        failures.append(
+            f"{expectation.name}: expected {expectation.needle!r}, observed {errors}"
+        )
 
 
 def selftest() -> int:
@@ -679,10 +689,12 @@ def selftest() -> int:
         failures.append(f"valid fixture rejected: {valid_errors}")
 
     _expect_error(
-        "unmapped file",
-        base,
-        [*tracked, "src/extra.go"],
-        "unmapped tracked file",
+        FixtureExpectation(
+            "unmapped file",
+            base,
+            [*tracked, "src/extra.go"],
+            "unmapped tracked file",
+        ),
         failures,
     )
 
@@ -696,21 +708,33 @@ def selftest() -> int:
         }
     )
     _expect_error(
-        "duplicate language", duplicate, tracked, "duplicate language", failures
+        FixtureExpectation(
+            "duplicate language", duplicate, tracked, "duplicate language"
+        ),
+        failures,
     )
 
     empty_tools = copy.deepcopy(base)
     empty_tools["language"][0]["tools"] = []
-    _expect_error("empty tool list", empty_tools, tracked, "empty list", failures)
+    _expect_error(
+        FixtureExpectation("empty tool list", empty_tools, tracked, "empty list"),
+        failures,
+    )
 
     unknown_tool = copy.deepcopy(base)
     unknown_tool["language"][0]["tools"] = ["not-a-real-tool"]
-    _expect_error("unknown tool", unknown_tool, tracked, "unknown tool", failures)
+    _expect_error(
+        FixtureExpectation("unknown tool", unknown_tool, tracked, "unknown tool"),
+        failures,
+    )
 
     unreasoned = copy.deepcopy(base)
     unreasoned["exclusion"][0]["reason"] = "   "
     _expect_error(
-        "unreasoned exclusion", unreasoned, tracked, "has no reason", failures
+        FixtureExpectation(
+            "unreasoned exclusion", unreasoned, tracked, "has no reason"
+        ),
+        failures,
     )
 
     duplicate_selector = copy.deepcopy(base)
@@ -723,30 +747,36 @@ def selftest() -> int:
         }
     )
     _expect_error(
-        "duplicate selector",
-        duplicate_selector,
-        tracked,
-        "is claimed by both",
+        FixtureExpectation(
+            "duplicate selector",
+            duplicate_selector,
+            tracked,
+            "is claimed by both",
+        ),
         failures,
     )
 
     omitted_codeql = copy.deepcopy(base)
     omitted_codeql["language"][2]["tools"].remove("codeql-python")
     _expect_error(
-        "omitted CodeQL binding",
-        omitted_codeql,
-        tracked,
-        "configured CodeQL language 'python' requires tool 'codeql-python'",
+        FixtureExpectation(
+            "omitted CodeQL binding",
+            omitted_codeql,
+            tracked,
+            "configured CodeQL language 'python' requires tool 'codeql-python'",
+        ),
         failures,
     )
 
     omitted_quality = copy.deepcopy(base)
     omitted_quality["language"][6]["tools"].remove("actionlint")
     _expect_error(
-        "omitted quality binding",
-        omitted_quality,
-        tracked,
-        "configured quality lane 'actionlint'",
+        FixtureExpectation(
+            "omitted quality binding",
+            omitted_quality,
+            tracked,
+            "configured quality lane 'actionlint'",
+        ),
         failures,
     )
 
@@ -756,10 +786,12 @@ def selftest() -> int:
         {"name": "actionlint", "reason": "fixture exclusion"}
     )
     _expect_error(
-        "excluded quality lane",
-        excluded_quality,
-        tracked,
-        "configured quality lane 'actionlint' is excluded",
+        FixtureExpectation(
+            "excluded quality lane",
+            excluded_quality,
+            tracked,
+            "configured quality lane 'actionlint' is excluded",
+        ),
         failures,
     )
 
@@ -768,10 +800,12 @@ def selftest() -> int:
         {"name": "codeql-c-cpp", "reason": "fixture exclusion"}
     )
     _expect_error(
-        "excluded CodeQL tool",
-        excluded_codeql,
-        tracked,
-        "configured CodeQL tool 'codeql-c-cpp' is excluded",
+        FixtureExpectation(
+            "excluded CodeQL tool",
+            excluded_codeql,
+            tracked,
+            "configured CodeQL tool 'codeql-c-cpp' is excluded",
+        ),
         failures,
     )
 
@@ -797,36 +831,42 @@ def selftest() -> int:
                 if tool != QUALITY_SCRIPT_TOOLS[script]
             ]
         _expect_error(
-            f"omitted script lane {script}",
-            omitted_script,
-            tracked,
-            needle,
+            FixtureExpectation(
+                f"omitted script lane {script}",
+                omitted_script,
+                tracked,
+                needle,
+            ),
             failures,
         )
 
     _expect_error(
-        "missing script lane",
-        base,
-        tracked,
-        "required quality script lane 'tools/check_embedded_python.py' is missing",
-        failures,
-        ConfiguredGates(
-            codeql_languages=gates.codeql_languages,
-            quality_tools=gates.quality_tools,
-            quality_scripts=("check_analyzer_set", "check_config", "check_docs"),
+        FixtureExpectation(
+            "missing script lane",
+            base,
+            tracked,
+            "required quality script lane 'tools/check_embedded_python.py' is missing",
+            ConfiguredGates(
+                codeql_languages=gates.codeql_languages,
+                quality_tools=gates.quality_tools,
+                quality_scripts=("check_analyzer_set", "check_config", "check_docs"),
+            ),
         ),
+        failures,
     )
     _expect_error(
-        "unmapped script lane",
-        base,
-        tracked,
-        "quality script lane 'tools/new_check.py' has no manifest tool binding",
-        failures,
-        ConfiguredGates(
-            codeql_languages=gates.codeql_languages,
-            quality_tools=gates.quality_tools,
-            quality_scripts=(*gates.quality_scripts, "new_check"),
+        FixtureExpectation(
+            "unmapped script lane",
+            base,
+            tracked,
+            "quality script lane 'tools/new_check.py' has no manifest tool binding",
+            ConfiguredGates(
+                codeql_languages=gates.codeql_languages,
+                quality_tools=gates.quality_tools,
+                quality_scripts=(*gates.quality_scripts, "new_check"),
+            ),
         ),
+        failures,
     )
 
     matrix_languages = _parse_codeql_languages(

@@ -13,15 +13,17 @@ workflows, and from the ``run:`` steps of tracked composite actions
 inline ``- run:`` list-item spelling and both ``shell: bash`` command snippets
 and direct ``shell: python`` bodies.  Each body is parsed with the CPython 3.11
 grammar and linted with the repository's own Ruff configuration
-(``select = ["ALL"]``, Python 3.11, line length 88).  Only rules that describe a
-standalone module rather than a host-owned fragment are ignored, by exact rule
-code; every other rule applies as it does to a tracked ``.py`` file.  It never
+(``select = ["ALL"]``, Python 3.11, line length 88).  Every rule applies as it
+does to a tracked ``.py`` file.  Three rules describe a standalone module rather
+than a host-owned fragment; their exact first-line diagnostic in one named
+fragment is suppressed only by a per-fragment entry below, with a reason.  A
+new fragment or code without such an entry fails closed.  The tool never
 executes a snippet, never requires its runtime arguments, and never writes to
 the repository.
 
-Workflow diagnostics name the file, job, step, and line.  A snippet that cannot
-satisfy a rule because of its embedding form carries an exact line-local
-``# noqa`` comment with a concrete reason.
+Workflow diagnostics name the file, job, step, and line.  Every other snippet
+that cannot satisfy a rule because of its embedding form carries an exact
+line-local ``# noqa`` comment with a concrete reason.
 """
 
 from __future__ import annotations
@@ -37,24 +39,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURE_VERSION = (3, 11)
-# Rules that describe a standalone module file, not a fragment embedded in a
-# shell heredoc or workflow argument.  Only the three module-shape rules remain:
-# the host file carries the SPDX header, the fragment is not a package, and its
-# public documentation belongs to the enclosing command.  File handling and
-# import formatting are no longer exempt: file-processing fragments live in
-# tracked helpers with context managers, and the remaining short snippets are
-# formatted as tracked modules.  Every ignore is exercised by at least one
-# snippet in the quality gate; an ignore no snippet needs is an error.
-FRAGMENT_IGNORES = frozenset(
-    {
-        # The enclosing shell script or workflow owns the SPDX header.
-        "CPY001",
-        # A command fragment does not own a module docstring.
-        "D100",
-        # A stdin fragment is not a file in an importable package.
-        "INP001",
-    }
-)
+# Ruff reports these synthetic-module rules at line 1 of a stdin fragment
+# because the fragment is not a standalone module file.  The enclosing shell
+# script, workflow, or action owns the SPDX header, the public module
+# docstring, and the importable package placement, so the rule cannot be
+# satisfied inside the fragment.  Each exact fragment that triggers one of
+# these rules carries a `FragmentSuppression` entry below; the entry covers
+# only that fragment's first diagnostic line, never an unrelated fragment.
+FRAGMENT_MODULE_RULES = frozenset({"CPY001", "D100", "INP001"})
 PY_DELIMITER = "PY"
 SHELL_SUFFIXES = (".sh", ".bash")
 SHELL_DIRECTIVE = "# shellcheck shell="
@@ -65,7 +57,7 @@ ACTION_BASENAMES = ("action.yml", "action.yaml")
 PYTHON_SHELLS = frozenset({"python", "python3"})
 RUFF_VIOLATIONS = 1
 MIN_QUOTED_LENGTH = 2
-SELFTEST_SNIPPET_FORMS = {"shell": 5, "workflow": 7, "action": 7}
+SELFTEST_SNIPPET_FORMS = {"shell": 5, "workflow": 9, "action": 7}
 HEREDOC = re.compile(
     r"(?<!<)<<(?P<strip>-?)(?![<])[ \t]*"
     r"(?P<quote>['\"]?)(?P<word>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
@@ -86,7 +78,10 @@ RUN_INLINE = re.compile(
 )
 STEP_ITEM = re.compile(r"^(?P<indent>[ \t]*)- (?P<rest>.*)$")
 STEP_NAME = re.compile(r"^[ \t]*name:[ \t]*(?P<name>.+?)[ \t]*$")
-SHELL_KEY = re.compile(r"^(?P<indent>[ \t]*)shell:[ \t]*(?P<value>.+?)[ \t]*$")
+SHELL_KEY = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<quote>['\"]?)shell(?P=quote):[ \t]*"
+    r"(?P<value>.+?)[ \t]*$"
+)
 RUFF_MESSAGE = re.compile(
     r"^embedded_snippet\.py:(?P<line>\d+):(?P<column>\d+): (?P<text>.+)$"
 )
@@ -112,6 +107,73 @@ class Snippet:
     def location(self) -> str:
         """Return the file, line, and workflow context."""
         return f"{self.path}:{self.start_line} ({self.context})"
+
+
+@dataclass(frozen=True)
+class FragmentSuppression:
+    """One exact embedded fragment allowed to omit synthetic module shape.
+
+    ``codes`` names the synthetic-module rules Ruff emits at the fragment's
+    first line.  The suppression applies only to that fragment location and
+    only to those codes on that first line; every other diagnostic is
+    reported.  A missing entry fails the gate, and an entry whose codes or
+    location no longer match fails as stale.
+    """
+
+    path: str
+    start_line: int
+    codes: frozenset[str]
+    reason: str
+
+
+_FRAGMENT_REASON = (
+    "the enclosing shell command owns the SPDX header and documentation, "
+    "and a stdin fragment is not part of an importable package"
+)
+FRAGMENT_SUPPRESSIONS = (
+    FragmentSuppression(
+        path="tools/bench_shm.sh",
+        start_line=339,
+        codes=frozenset({"CPY001", "D100", "INP001"}),
+        reason=_FRAGMENT_REASON,
+    ),
+    FragmentSuppression(
+        path="tools/bench_shm.sh",
+        start_line=365,
+        codes=frozenset({"CPY001", "D100", "INP001"}),
+        reason=_FRAGMENT_REASON,
+    ),
+    FragmentSuppression(
+        path="tools/test_csharp_static.sh",
+        start_line=39,
+        codes=frozenset({"CPY001", "D100", "INP001"}),
+        reason=_FRAGMENT_REASON,
+    ),
+    FragmentSuppression(
+        path=".github/workflows/ci.yml",
+        start_line=287,
+        codes=frozenset({"CPY001", "D100"}),
+        reason=_FRAGMENT_REASON,
+    ),
+    FragmentSuppression(
+        path=".github/workflows/ci.yml",
+        start_line=331,
+        codes=frozenset({"CPY001", "D100"}),
+        reason=_FRAGMENT_REASON,
+    ),
+    FragmentSuppression(
+        path=".github/workflows/ci.yml",
+        start_line=764,
+        codes=frozenset({"CPY001", "D100", "INP001"}),
+        reason=_FRAGMENT_REASON,
+    ),
+    FragmentSuppression(
+        path=".github/workflows/ci.yml",
+        start_line=863,
+        codes=frozenset({"CPY001", "D100", "INP001"}),
+        reason=_FRAGMENT_REASON,
+    ),
+)
 
 
 def _run_git(arguments: list[str]) -> bytes:
@@ -545,47 +607,52 @@ def _inline_run_snippets(
     ]
 
 
-def _block_run_snippets(  # noqa: PLR0913, PLR0917 - explicit scanner inputs
-    lines: list[str],
-    path: str,
-    index: int,
-    block: re.Match[str],
-    cursor: WorkflowCursor,
-    shell: str,
-) -> tuple[list[Snippet], int]:
+@dataclass(frozen=True)
+class BlockRequest:
+    """One YAML block scalar to scan for embedded Python."""
+
+    lines: list[str]
+    path: str
+    index: int
+    block: re.Match[str]
+    cursor: WorkflowCursor
+    shell: str
+
+
+def _block_run_snippets(request: BlockRequest) -> tuple[list[Snippet], int]:
     """Extract snippets from one YAML block scalar and return the next index."""
-    run_indent = len(block.group("indent"))
-    body_start = index + 1
-    end = _block_end(lines, body_start, run_indent)
-    body = lines[body_start:end]
-    if block.group("value") == ">":
-        if shell in PYTHON_SHELLS or any(
+    run_indent = len(request.block.group("indent"))
+    body_start = request.index + 1
+    end = _block_end(request.lines, body_start, run_indent)
+    body = request.lines[body_start:end]
+    if request.block.group("value") == ">":
+        if request.shell in PYTHON_SHELLS or any(
             "python" in line or "<<" in line for line in body
         ):
             msg = (
-                f"{path}:{index + 1}: folded run block contains Python; "
-                "use a literal | block so line numbers stay exact, or move the "
-                "code to a tracked .py helper"
+                f"{request.path}:{request.index + 1}: folded run block contains "
+                "Python; use a literal | block so line numbers stay exact, or "
+                "move the code to a tracked .py helper"
             )
             raise SnippetError(msg)
         return [], end
     text = _dedent_block(body)
-    if shell in PYTHON_SHELLS:
+    if request.shell in PYTHON_SHELLS:
         if not text.strip():
             return [], end
         return [
             Snippet(
-                path=path,
+                path=request.path,
                 start_line=body_start + 1,
                 source=text,
-                context=cursor.context,
+                context=request.cursor.context,
                 kind="python",
             )
         ], end
     return extract_snippets(
         text,
-        path,
-        cursor.context,
+        request.path,
+        request.cursor.context,
         line_offset=body_start,
     ), end
 
@@ -622,12 +689,14 @@ def workflow_snippets(path: str, text: str) -> list[Snippet]:
         block = RUN_KEY.match(raw)
         if block:
             block_snippets, index = _block_run_snippets(
-                lines,
-                path,
-                index,
-                block,
-                cursor,
-                shell,
+                BlockRequest(
+                    lines=lines,
+                    path=path,
+                    index=index,
+                    block=block,
+                    cursor=cursor,
+                    shell=shell,
+                )
             )
             snippets.extend(block_snippets)
             continue
@@ -670,12 +739,14 @@ def action_snippets(path: str, text: str) -> list[Snippet]:
         block = RUN_KEY.match(raw)
         if block:
             block_snippets, index = _block_run_snippets(
-                lines,
-                path,
-                index,
-                block,
-                cursor,
-                shell,
+                BlockRequest(
+                    lines=lines,
+                    path=path,
+                    index=index,
+                    block=block,
+                    cursor=cursor,
+                    shell=shell,
+                )
             )
             snippets.extend(block_snippets)
             continue
@@ -690,6 +761,15 @@ def action_snippets(path: str, text: str) -> list[Snippet]:
     return snippets
 
 
+def _host_line(snippet: Snippet, inner_line: int) -> int:
+    """Map a one-based snippet line to its one-based host-file line."""
+    if snippet.kind == "heredoc":
+        # ``start_line`` is the heredoc opener; its body begins on the next line.
+        return snippet.start_line + inner_line
+    # ``argument`` lines and ``python`` blocks start at their first source line.
+    return snippet.start_line + inner_line - 1
+
+
 def syntax_error(snippet: Snippet) -> str | None:
     """Return a formatted Python syntax error, or ``None`` when it parses."""
     try:
@@ -701,16 +781,16 @@ def syntax_error(snippet: Snippet) -> str | None:
     except SyntaxError as error:
         line = error.lineno if error.lineno is not None else 1
         return (
-            f"{snippet.path}:{snippet.start_line + line}: python syntax error in "
+            f"{snippet.path}:{_host_line(snippet, line)}: python syntax error in "
             f"{snippet.kind} for {snippet.context} "
             f"(snippet at line {snippet.start_line}): {error.msg}"
         )
     return None
 
 
-def _ruff_command(ruff: str, ignored: frozenset[str]) -> list[str]:
+def _ruff_command(ruff: str) -> list[str]:
     """Build the non-mutating Ruff command for one snippet."""
-    command = [
+    return [
         ruff,
         "check",
         "--no-cache",
@@ -718,11 +798,8 @@ def _ruff_command(ruff: str, ignored: frozenset[str]) -> list[str]:
         "concise",
         "--stdin-filename",
         "embedded_snippet.py",
+        "-",
     ]
-    if ignored:
-        command.extend(["--ignore", ",".join(sorted(ignored))])
-    command.append("-")
-    return command
 
 
 def _ruff_messages(output: str) -> list[str]:
@@ -732,23 +809,154 @@ def _ruff_messages(output: str) -> list[str]:
     ]
 
 
+def _message_code(message: str) -> str | None:
+    """Return the Ruff rule code in one concise diagnostic."""
+    match = RUFF_CODE.match(message)
+    return match.group("code") if match is not None else None
+
+
+def _message_line(message: str) -> int | None:
+    """Return the one-based snippet line in one concise diagnostic."""
+    match = RUFF_MESSAGE.match(message)
+    return int(match.group("line")) if match is not None else None
+
+
 def _ruff_codes(output: str) -> set[str]:
     """Return the Ruff rule codes in concise diagnostic output."""
-    codes: set[str] = set()
-    for line in _ruff_messages(output):
-        match = RUFF_CODE.match(line)
-        if match is not None:
-            codes.add(match.group("code"))
-    return codes
+    return {
+        code
+        for message in _ruff_messages(output)
+        if (code := _message_code(message)) is not None
+    }
 
 
-def unused_fragment_ignore_errors(emitted: set[str]) -> list[str]:
-    """Return one error for every fragment ignore no snippet exercises."""
+def _fragment_suppression(
+    snippet: Snippet,
+    suppressions: tuple[FragmentSuppression, ...] = FRAGMENT_SUPPRESSIONS,
+) -> FragmentSuppression | None:
+    """Return the exact suppression entry for one fragment, if any."""
+    return next(
+        (
+            entry
+            for entry in suppressions
+            if entry.path == snippet.path and entry.start_line == snippet.start_line
+        ),
+        None,
+    )
+
+
+def _suppressed_diagnostic(
+    snippet: Snippet,
+    message: str,
+    suppressions: tuple[FragmentSuppression, ...] = FRAGMENT_SUPPRESSIONS,
+) -> bool:
+    """Return whether a message is the exact suppressed first-line diagnostic."""
+    suppression = _fragment_suppression(snippet, suppressions)
+    return (
+        suppression is not None
+        and _message_line(message) == 1
+        and _message_code(message) in suppression.codes
+    )
+
+
+def _fragment_entry_errors(
+    entry: FragmentSuppression,
+    emitted: list[str],
+) -> list[str]:
+    """Return the errors for one suppression entry against its fragment."""
+    location = f"{entry.path}:{entry.start_line}"
+    failures: list[str] = []
+    if not entry.reason.strip():
+        failures.append(f"fragment suppression at {location} has no reason")
+    unknown = entry.codes - FRAGMENT_MODULE_RULES
+    if unknown:
+        failures.append(
+            f"fragment suppression at {location} names non-module rule(s) "
+            + ", ".join(sorted(unknown))
+        )
+    failures.extend(
+        f"fragment suppression at {location} names unused {code}"
+        for code in sorted(entry.codes)
+        if not any(
+            _message_code(message) == code and _message_line(message) == 1
+            for message in emitted
+        )
+    )
+    return failures
+
+
+def _fragment_diagnostic_errors(
+    snippet: Snippet,
+    emitted: list[str],
+    suppression: FragmentSuppression | None,
+) -> list[str]:
+    """Return errors for synthetic-module diagnostics without an exact entry."""
     return [
-        f"fragment Ruff ignore {code} is unused; remove it"
-        for code in sorted(FRAGMENT_IGNORES)
-        if code not in emitted
+        f"{snippet.location}: {code} is a synthetic-module diagnostic; add an "
+        "exact FragmentSuppression with a reason or fix the fragment"
+        for message in emitted
+        if (code := _message_code(message)) in FRAGMENT_MODULE_RULES
+        and _message_line(message) == 1
+        and (suppression is None or code not in suppression.codes)
     ]
+
+
+def fragment_suppression_errors(
+    snippets: list[Snippet],
+    messages: dict[tuple[str, int], list[str]],
+    suppressions: tuple[FragmentSuppression, ...] = FRAGMENT_SUPPRESSIONS,
+) -> list[str]:
+    """Validate exact fragment suppressions against the emitted diagnostics."""
+    failures: list[str] = []
+    locations: dict[tuple[str, int], Snippet] = {}
+    for snippet in snippets:
+        key = (snippet.path, snippet.start_line)
+        if key in locations:
+            failures.append(
+                f"{snippet.location}: multiple fragments start on this line; "
+                "an exact fragment suppression is ambiguous"
+            )
+        locations[key] = snippet
+    by_location = {(entry.path, entry.start_line): entry for entry in suppressions}
+    if len(by_location) != len(suppressions):
+        failures.append("fragment suppressions contain duplicate locations")
+    for key, entry in by_location.items():
+        if key not in locations:
+            failures.append(
+                f"fragment suppression at {key[0]}:{key[1]} matches no "
+                "extracted fragment"
+            )
+            continue
+        failures.extend(_fragment_entry_errors(entry, messages.get(key, [])))
+    for snippet in snippets:
+        key = (snippet.path, snippet.start_line)
+        failures.extend(
+            _fragment_diagnostic_errors(
+                snippet, messages.get(key, []), by_location.get(key)
+            )
+        )
+    return failures
+
+
+def _raw_ruff_messages(snippet: Snippet, ruff: str) -> tuple[list[str], str | None]:
+    """Run Ruff once and return its diagnostic lines or a failure message."""
+    result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
+        _ruff_command(ruff),
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        input=snippet.source.encode("utf-8"),
+    )
+    if result.returncode == 0:
+        return [], None
+    messages = _ruff_messages(result.stdout.decode("utf-8", errors="replace"))
+    if result.returncode == RUFF_VIOLATIONS and messages:
+        return messages, None
+    detail = result.stderr.decode("utf-8", errors="replace").strip()
+    return (
+        [],
+        f"{snippet.location}: ruff failed with exit {result.returncode}: {detail}",
+    )
 
 
 def _ruff_diagnostic(snippet: Snippet, message: str) -> str:
@@ -756,47 +964,11 @@ def _ruff_diagnostic(snippet: Snippet, message: str) -> str:
     match = RUFF_MESSAGE.match(message)
     if match is None:
         return f"{snippet.location}: {message}"
-    inner_line = int(match.group("line"))
-    offset = inner_line - 1 if snippet.kind == "heredoc" else 0
-    line = snippet.start_line + offset
+    line = _host_line(snippet, int(match.group("line")))
     return (
         f"{snippet.path}:{line}:{match.group('column')} "
         f"({snippet.context}): {match.group('text')}"
     )
-
-
-def lint_snippet(snippet: Snippet, ruff: str) -> list[str]:
-    """Run the selected Ruff checks over one snippet without executing it."""
-    result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
-        _ruff_command(ruff, FRAGMENT_IGNORES),
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        input=snippet.source.encode("utf-8"),
-    )
-    if result.returncode == 0:
-        return []
-    messages = _ruff_messages(result.stdout.decode("utf-8", errors="replace"))
-    if result.returncode == RUFF_VIOLATIONS and messages:
-        return [_ruff_diagnostic(snippet, message) for message in messages]
-    detail = result.stderr.decode("utf-8", errors="replace").strip()
-    return [f"{snippet.location}: ruff failed with exit {result.returncode}: {detail}"]
-
-
-def emitted_fragment_codes(snippets: list[Snippet], ruff: str) -> set[str]:
-    """Return every rule code the raw snippets trigger without fragment ignores."""
-    codes: set[str] = set()
-    for snippet in snippets:
-        result = subprocess.run(  # noqa: S603 - pinned Ruff path and fixed flags
-            _ruff_command(ruff, frozenset()),
-            cwd=ROOT,
-            check=False,
-            capture_output=True,
-            input=snippet.source.encode("utf-8"),
-        )
-        if result.returncode in (0, RUFF_VIOLATIONS):
-            codes.update(_ruff_codes(result.stdout.decode("utf-8", errors="replace")))
-    return codes
 
 
 def _read_text(path: Path) -> str | None:
@@ -845,15 +1017,27 @@ def _collect_snippets(
     return snippets, errors
 
 
-def _snippet_errors(snippets: list[Snippet], ruff: str) -> list[str]:
-    """Return the syntax and Ruff errors for every extracted snippet."""
+def _snippet_errors(
+    snippets: list[Snippet], ruff: str
+) -> tuple[list[str], dict[tuple[str, int], list[str]]]:
+    """Return syntax/Ruff errors and the raw Ruff diagnostics per fragment."""
     errors: list[str] = []
+    raw: dict[tuple[str, int], list[str]] = {}
     for snippet in snippets:
         message = syntax_error(snippet)
         if message is not None:
             errors.append(message)
-        errors.extend(lint_snippet(snippet, ruff))
-    return errors
+        messages, failure = _raw_ruff_messages(snippet, ruff)
+        if failure is not None:
+            errors.append(failure)
+            continue
+        raw[(snippet.path, snippet.start_line)] = messages
+        errors.extend(
+            _ruff_diagnostic(snippet, message)
+            for message in messages
+            if not _suppressed_diagnostic(snippet, message)
+        )
+    return errors, raw
 
 
 def check_tracked_files() -> int:
@@ -880,8 +1064,9 @@ def check_tracked_files() -> int:
         shell_names, workflow_names, action_names
     )
     errors.extend(extraction_errors)
-    errors.extend(_snippet_errors(snippets, ruff))
-    errors.extend(unused_fragment_ignore_errors(emitted_fragment_codes(snippets, ruff)))
+    snippet_errors, raw_diagnostics = _snippet_errors(snippets, ruff)
+    errors.extend(snippet_errors)
+    errors.extend(fragment_suppression_errors(snippets, raw_diagnostics))
     if errors:
         print("\n".join(errors), file=sys.stderr)  # noqa: T201 - CLI output
         print(  # noqa: T201 - CLI output
@@ -1007,6 +1192,15 @@ def _selftest_workflow() -> list[str]:
         "      - name: Python comment\n"
         "        run: print('python comment')\n"
         "        shell: python # trailing shell comment\n"
+        "      - name: Quoted shell\n"
+        "        'shell': python\n"
+        "        run: |\n"
+        "          print('quoted shell')\n"
+        "      - name: Multiline shell\n"
+        "        shell: python\n"
+        "        run: |\n"
+        "          first = 1\n"
+        "          print(first)\n"
     )
     snippets = workflow_snippets(".github/workflows/selftest.yml", workflow)
     if len(snippets) != SELFTEST_SNIPPET_FORMS["workflow"]:
@@ -1025,6 +1219,8 @@ def _selftest_workflow() -> list[str]:
         (19, "argument", 'job "sample", step "Quoted inline"'),
         (22, "argument", 'job "sample", step "Quoted block"'),
         (24, "python", 'job "sample", step "Python comment"'),
+        (29, "python", 'job "sample", step "Quoted shell"'),
+        (33, "python", 'job "sample", step "Multiline shell"'),
     ]
     if kinds != expected:
         failures.append(f"workflow fixture produced {kinds!r}, expected {expected!r}")
@@ -1160,13 +1356,138 @@ def _selftest_action() -> list[str]:
     return failures
 
 
-def _selftest_policy() -> list[str]:
-    """Return every failure of the fragment-ignore policy self-test."""
+def _selftest_line_mapping() -> list[str]:
+    """Return every failure of the host-line mapping self-test."""
     failures: list[str] = []
-    if unused_fragment_ignore_errors(set(FRAGMENT_IGNORES)):
-        failures.append("the complete fragment ignore set was reported as unused")
-    if not unused_fragment_ignore_errors(set(FRAGMENT_IGNORES) - {"D100"}):
-        failures.append("an unused fragment ignore was accepted")
+    cases = (
+        (
+            Snippet(
+                path="selftest.sh",
+                start_line=9,
+                source="first = 1\nsecond = 2\n",
+                context="selftest",
+                kind="heredoc",
+            ),
+            2,
+            11,
+        ),
+        (
+            Snippet(
+                path="selftest.yml",
+                start_line=10,
+                source="first = 1\nsecond = 2\nthird = 3\n",
+                context="selftest",
+                kind="python",
+            ),
+            3,
+            12,
+        ),
+        (
+            Snippet(
+                path="selftest.sh",
+                start_line=20,
+                source="print(1)",
+                context="selftest",
+                kind="argument",
+            ),
+            1,
+            20,
+        ),
+    )
+    for snippet, inner_line, expected in cases:
+        rendered = _ruff_diagnostic(
+            snippet, f"embedded_snippet.py:{inner_line}:5: E501 line too long"
+        )
+        needle = f"{snippet.path}:{expected}:5"
+        if needle not in rendered:
+            failures.append(
+                f"Ruff line mapping produced {rendered!r}, expected {needle!r}"
+            )
+    broken_python = Snippet(
+        path="selftest.yml",
+        start_line=10,
+        source="first = 1\nsecond = 2\ndef broken(:\n",
+        context="selftest",
+        kind="python",
+    )
+    python_error = syntax_error(broken_python)
+    if python_error is None or "selftest.yml:12:" not in python_error:
+        failures.append(
+            f"python syntax error line mapping produced {python_error!r}, "
+            "expected selftest.yml:12"
+        )
+    broken_heredoc = Snippet(
+        path="selftest.sh",
+        start_line=9,
+        source="first = 1\ndef broken(:\n",
+        context="selftest",
+        kind="heredoc",
+    )
+    heredoc_error = syntax_error(broken_heredoc)
+    if heredoc_error is None or "selftest.sh:11:" not in heredoc_error:
+        failures.append(
+            f"heredoc syntax error line mapping produced {heredoc_error!r}, "
+            "expected selftest.sh:11"
+        )
+    return failures
+
+
+def _selftest_policy() -> list[str]:
+    """Return every failure of the exact fragment-suppression self-test."""
+    failures: list[str] = []
+    snippet = Snippet(
+        path="selftest-fragment.py",
+        start_line=7,
+        source="value = 1\n",
+        context="selftest",
+        kind="argument",
+    )
+    first_line = "embedded_snippet.py:1:1: D100 Missing docstring in public module"
+    emitted = {("selftest-fragment.py", 7): [first_line]}
+    supplied = (
+        FragmentSuppression(
+            path="selftest-fragment.py",
+            start_line=7,
+            codes=frozenset({"D100"}),
+            reason="fixture fragment",
+        ),
+    )
+    if not fragment_suppression_errors([snippet], emitted, ()):
+        failures.append(
+            "a synthetic-module diagnostic without an exact suppression was accepted"
+        )
+    gaps = fragment_suppression_errors([snippet], emitted, supplied)
+    if gaps:
+        failures.append(f"an exact fragment suppression was rejected: {gaps}")
+    if not _suppressed_diagnostic(snippet, first_line, supplied):
+        failures.append("an exact first-line fragment suppression did not apply")
+    second_line = "embedded_snippet.py:2:1: D100 Missing docstring in public module"
+    if _suppressed_diagnostic(snippet, second_line, supplied):
+        failures.append("a non-first-line synthetic-module diagnostic was suppressed")
+    stale = FragmentSuppression(
+        path="selftest-fragment.py",
+        start_line=99,
+        codes=frozenset({"D100"}),
+        reason="stale fixture",
+    )
+    if not fragment_suppression_errors([snippet], emitted, (stale,)):
+        failures.append("a stale fragment suppression was accepted")
+    blank = FragmentSuppression(
+        path="selftest-fragment.py",
+        start_line=7,
+        codes=frozenset({"D100"}),
+        reason=" ",
+    )
+    if not any(
+        "has no reason" in error
+        for error in fragment_suppression_errors([snippet], emitted, (blank,))
+    ):
+        failures.append("a reasonless fragment suppression was accepted")
+    if not any(
+        "unused D100" in error
+        for error in fragment_suppression_errors([snippet], {}, supplied)
+    ):
+        failures.append("an unused fragment suppression was accepted")
     sample = "embedded_snippet.py:1:1: CPY001 Missing copyright notice"
     if _ruff_codes(sample) != {"CPY001"}:
         failures.append(f"Ruff code parsing returned {_ruff_codes(sample)!r}")
@@ -1179,6 +1500,7 @@ def _selftest_failures() -> list[str]:
         _selftest_shell()
         + _selftest_workflow()
         + _selftest_action()
+        + _selftest_line_mapping()
         + _selftest_policy()
     )
 
@@ -1192,9 +1514,10 @@ def selftest() -> int:
         return 1
     print(  # noqa: T201 - CLI output
         "embedded-python selftest: ok (shell, workflow, and composite-action "
-        "heredocs, python3 -c, inline - run, shell: python, folded blocks, "
-        "commented jobs/steps, quoted run keys, commented shell values, "
-        "ignored text, 3.11 grammar, and fragment-ignore policy)"
+        "heredocs, python3 -c, inline - run, shell: python, quoted shell keys, "
+        "folded blocks, commented jobs/steps, quoted run keys, commented shell "
+        "values, ignored text, 3.11 grammar, host line mapping, and exact "
+        "fragment-suppression policy)"
     )
     return 0
 

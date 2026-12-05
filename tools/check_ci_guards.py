@@ -464,8 +464,8 @@ def _grouped_diagnostic_output(line: int, checks: Sequence[str]) -> str:
     )
 
 
-def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901, PLR0912 - scenarios
-    """Exercise suppression stripping, diagnostic parsing, and the audit."""
+def _selftest_strip_and_parse(failures: list[str]) -> None:
+    """Exercise kernel suppression stripping and diagnostic parsing."""
     source = (
         "int a; // NOLINT(alpha)\n"
         "int b;\n"
@@ -501,6 +501,10 @@ def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901, PLR0912 - scen
     grouped_checks = {diagnostic.check for diagnostic in grouped}
     if grouped_checks != {"alpha", "beta", "gamma"}:
         failures.append(f"grouped diagnostic parsing returned {sorted(grouped_checks)}")
+
+
+def _selftest_kernel_audit(failures: list[str]) -> None:
+    """Exercise the exact reviewed C11 and C++ kernel diagnostic audit."""
     clean_real = CommandResult(0, "", "")
     exact_c = CommandResult(1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_C), "")
     if kernel_audit_failures(
@@ -593,6 +597,12 @@ def _selftest_kernel(failures: list[str]) -> None:  # noqa: C901, PLR0912 - scen
         require_clean_exit=True,
     ):
         failures.append("a nonzero real C++ audit exit was accepted")
+
+
+def _selftest_kernel(failures: list[str]) -> None:
+    """Exercise suppression stripping, diagnostic parsing, and the audit."""
+    _selftest_strip_and_parse(failures)
+    _selftest_kernel_audit(failures)
 
 
 def _selftest_failures() -> list[str]:

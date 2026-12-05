@@ -103,8 +103,8 @@ revision, not an ad-hoc suppression.
 | Licensing             | REUSE                            | Every tracked file must resolve copyright and `CPAL-1.0` data, including generated files mapped in `REUSE.toml`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Text                  | typos                            | Every tracked file, including hidden paths such as `.github`; repository dictionary with documented exceptions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Hygiene               | editorconfig-checker             | Charset, EOL, final newline, trailing whitespace, and indentation; indentation size is scoped to `unset` only for files whose indentation is owned by a pinned formatter, the generated lake manifest, and verbatim license texts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Python                | Ruff, mypy                       | Tracked `*.py` paths only; Ruff `select = ["ALL"]` with only the formatter-conflict global ignores (`COM812`, `ISC001`); CLI output is suppressed by an exact line-local `# noqa: T201` with a stated reason, and every other suppression is likewise line-local; mypy `strict` targeting Python 3.11                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Embedded Python       | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs, the `run:` blocks of tracked workflows, and composite-action `run:` steps (`.github/actions/**/action.yml` and `action.yaml`), including inline `- run:` list items and direct `shell: python` bodies; reports the file, job, step, line, and syntax error; lints the same snippets with the repository Ruff configuration (`select = ["ALL"]`, Python 3.11, 88 columns), ignoring only the exact fragment-shaped rules `CPY001`, `D100`, and `INP001`; never executes a snippet                                                                                                                                                                                          |
+| Python                | Ruff, mypy                       | Tracked `*.py` paths only; Ruff `select = ["ALL"]`; the only global ignores are the exact formatter-owned `COM812`/`ISC001` pair, which are tool-level configuration exceptions rather than code suppressions; CLI output is suppressed by an exact line-local `# noqa: T201` with a stated reason; no complexity or argument-count suppression remains; mypy `strict` targeting Python 3.11                                                                                                                                                                                                                                                                                                                                                                       |
+| Embedded Python       | `tools/check_embedded_python.py` | Parses every `PY` heredoc and single-line `python3 -c` argument in tracked shell inputs, the `run:` blocks of tracked workflows, and composite-action `run:` steps (`.github/actions/**/action.yml` and `action.yaml`), including inline `- run:` list items and direct `shell: python` bodies, quoted or unquoted `shell` keys; reports the file, job, step, line, and syntax error; lints the same snippets with the repository Ruff configuration (`select = ["ALL"]`, Python 3.11, 88 columns); the three synthetic-module rules `CPY001`, `D100`, and `INP001` are suppressed only by an exact per-fragment entry with a reason, and a new fragment or code without one fails closed; never executes a snippet                                                |
 | TOML                  | Taplo                            | Format and schema-free lint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | CMake                 | gersemi                          | Safe formatting and parse check for every tracked `CMakeLists.txt`, `CMakeLists.txt.in`, `*.cmake`, and `*.cmake.in` file, including the installed-package templates in `cmake/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | JSON/XML              | `tools/check_config.py`          | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint and Prettier pins shared by `tools/quality/package.json` and its lockfile, the reviewed `Directory.Build.props` policy on every declaration (including `AnalysisLevel`, `EnforceCodeStyleInBuild`, and `NuGetAuditLevel`), project and package shape, and the `Project` or `Solution` root element of each tracked MSBuild file and the `configuration` root of each tracked `NuGet.config`; no general JSON, TOML, or XML schema is enforced |
@@ -222,10 +222,11 @@ unrelated findings, so the profile keeps the default options. Every non-ABI
 site was refactored instead of annotated: benchmark, example, test, and
 internal helpers now pass parameter structs or named option objects where two
 adjacent arguments were role-specific, and the fnv and hash helpers use a
-distinct accumulator type. The public 16-byte atomic helpers in
+distinct accumulator type. The public `mpmc_cas_cell` (16-byte cell) and
+`mpmc_cas_u64` (64-bit word) helpers in
 `bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
 `impl.h` carry exact line-local `NOLINTNEXTLINE` annotations because their
-argument order is the compiled ABI. The generator puts a line-local
+parameter order is the compiled C ABI. The generator puts a line-local
 `// NOLINTNEXTLINE(misc-use-anonymous-namespace,
 modernize-use-trailing-return-type)` annotation immediately before each kernel
 entry-point signature and a line-local
@@ -727,19 +728,25 @@ the installer renders.
 list items, and single-line `python3 -c` arguments from those shell inputs, the
 `run:` blocks of `.github/workflows/*.yml`, and the `run:` steps of tracked
 composite actions under `.github/actions/**/action.yml` or `action.yaml`. A
-step that sets `shell: python` or `shell: python3` is linted as a Python body
-rather than as shell. Each body is parsed with the CPython 3.11 grammar and
-lints it with the repository `pyproject.toml` Ruff configuration through
-standard input. Embedded fragments therefore use `select = ["ALL"]`, the same
-88-column limit and Python 3.11 target as a tracked `.py` file. Only rules that
-describe a standalone module rather than a host-owned fragment are ignored, by
-exact code: `CPY001`, `D100`, and `INP001`. The host shell, workflow, or action
-owns the SPDX header, the module docstring, and the importable package
-placement, so those rules would rewrite the host command rather than the
-fragment. Every other rule applies unchanged. A snippet that cannot satisfy a
-rule because of its embedding form carries an exact line-local
-`# noqa: <code> - <reason>` comment; no source-digest exemption table remains.
-Ruff's formatter and mypy are not applied to these
+step that sets a quoted or unquoted `shell: python` or `shell: python3` key is
+linted as a Python body rather than as shell. Each body is parsed with the
+CPython 3.11 grammar and lints it with the repository `pyproject.toml` Ruff
+configuration through standard input. Embedded fragments therefore use
+`select = ["ALL"]`, the same 88-column limit and Python 3.11 target as a
+tracked `.py` file. Only the three synthetic-module rules `CPY001`, `D100`,
+and `INP001` need an exception: the host shell, workflow, or action owns the
+SPDX header, the module docstring, and the importable package placement, so
+those rules describe the host command rather than the fragment. The tool does
+not ignore them for every fragment. Each exact fragment that triggers one
+carries a `FragmentSuppression` entry naming its path, first line, exact codes,
+and reason; the entry suppresses only that fragment's first-line diagnostic, a
+new fragment or code without an entry fails the gate, and an entry that no
+longer matches its fragment fails as stale. Every other rule applies unchanged.
+A snippet that cannot satisfy another rule because of its embedding form
+carries an exact line-local `# noqa: <code> - <reason>` comment. Ruff
+diagnostics and syntax errors use one per-kind host-line mapping: a heredoc
+reports its body line, a `python3 -c` argument and a `shell: python` block
+report their own source line. Ruff's formatter and mypy are not applied to these
 fragments: the formatter would rewrite the enclosing shell/workflow layout as
 if it were Python, and mypy cannot resolve names the host shell supplies.
 Tracked `.py` files remain covered by Ruff lint, Ruff format, and mypy strict.
@@ -1161,12 +1168,19 @@ channel, ABI, or proof.
 - `_typos.toml` accepts Lean hypothesis names, benchmark labels, test vectors,
   the `CPY001` Ruff rule identifier, and the verbatim `declatory` spelling in
   CPAL-1.0.
-- `pyproject.toml` runs Ruff with `select = ["ALL"]`. The only global ignores
-  are the two rules the formatter owns (`COM812`, `ISC001`); CLI `print` calls
-  carry an exact line-local `# noqa: T201` with a stated reason, and docstring,
-  exception-message, boolean-argument, complexity, and magic-value findings
-  were fixed in the tools rather than ignored. Every remaining suppression is
-  line-local; mypy runs `strict` with `python_version = "3.11"` and no ignores.
+- `pyproject.toml` runs Ruff with `select = ["ALL"]`. Its only global ignores
+  are `COM812` and `ISC001`, the exact rules the Ruff formatter owns; they are
+  tool-level configuration exceptions, not code suppressions, because a
+  line-local `# noqa` cannot survive formatter output. CLI `print` calls carry
+  an exact line-local `# noqa: T201` with a stated reason, and docstring,
+  exception-message, boolean-argument, and magic-value findings were fixed in
+  the tools rather than ignored. The five real complexity suppressions and the
+  three argument-count suppressions in the Python tools were refactored away,
+  so zero complexity and zero argument-count `noqa` comments remain there. The
+  comparator Cargo profiles keep the exact duplicate-version policy described
+  in the Rust section, not a crate-wide lint disable. No other global or
+  family-wide ignore remains. mypy runs `strict` with
+  `python_version = "3.11"` and no ignores.
 - `.yamllint` requires `document-start` and a 120-column line-length policy.
   Every tracked YAML document, including the extensionless config files, starts
   with `---`; `truthy` keys are checked as strings because GitHub's `on:` is a
@@ -1185,9 +1199,12 @@ channel, ABI, or proof.
   regions were removed. The installer no longer strips formatting directives,
   and the rendered installed package keeps the same CMake semantics.
 - `tools/check_embedded_python.py` applies the repository Ruff configuration
-  and ignores only the exact fragment-shaped codes listed in
-  [Profiles](#profiles). The three `T201` sites carry exact line-local
-  `# noqa: T201 - <reason>` comments: the `choose_port` heredoc in
+  to every fragment and has no fragment-wide ignore. The three synthetic-module
+  rules (`CPY001`, `D100`, `INP001`) are suppressed only by an exact
+  `FragmentSuppression` entry naming the fragment path, first line, codes, and
+  reason; a new fragment or code without an entry, or an entry that no longer
+  matches its fragment, fails the gate. The three `T201` sites carry exact
+  line-local `# noqa: T201 - <reason>` comments: the `choose_port` heredoc in
   `tools/bench_shm.sh` and the two NATS broker heredocs in `ci.yml` print their
   command result to stdout/stderr, which is their interface. No source-digest
   exemption table remains.

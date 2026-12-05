@@ -740,30 +740,12 @@ def sarif_status_failures(status: SarifStatus, sarif_id: str) -> list[str]:
     return failures
 
 
-def analysis_evidence_failures(  # noqa: C901 - explicit evidence fields
-    analyses: list[Analysis],
+def _analysis_field_failures(
+    analysis: Analysis,
     expectation: AnalysisExpectation,
 ) -> list[str]:
-    """Validate the single analysis record for one exact SARIF upload."""
+    """Return the field failures for one matched analysis record."""
     category = expectation.category
-    matching = [
-        analysis for analysis in analyses if analysis.sarif_id == expectation.sarif_id
-    ]
-    if not matching:
-        return [
-            (
-                f"no {expectation.tool} analysis record for SARIF upload "
-                f"{expectation.sarif_id}"
-            )
-        ]
-    if len(matching) != 1:
-        return [
-            (
-                f"{len(matching)} {expectation.tool} analysis records reference SARIF "
-                f"upload {expectation.sarif_id}, expected exactly one"
-            )
-        ]
-    analysis = matching[0]
     failures: list[str] = []
     if analysis.category != category:
         failures.append(
@@ -804,7 +786,78 @@ def analysis_evidence_failures(  # noqa: C901 - explicit evidence fields
     return failures
 
 
-def provenance_failures(  # noqa: C901 - explicit provenance fields
+def analysis_evidence_failures(
+    analyses: list[Analysis],
+    expectation: AnalysisExpectation,
+) -> list[str]:
+    """Validate the single analysis record for one exact SARIF upload."""
+    matching = [
+        analysis for analysis in analyses if analysis.sarif_id == expectation.sarif_id
+    ]
+    if not matching:
+        return [
+            (
+                f"no {expectation.tool} analysis record for SARIF upload "
+                f"{expectation.sarif_id}"
+            )
+        ]
+    if len(matching) != 1:
+        return [
+            (
+                f"{len(matching)} {expectation.tool} analysis records reference SARIF "
+                f"upload {expectation.sarif_id}, expected exactly one"
+            )
+        ]
+    return _analysis_field_failures(matching[0], expectation)
+
+
+def _provenance_entry_failures(
+    provenance: Provenance,
+    identity: RunIdentity,
+) -> list[str]:
+    """Return the identity failures for one provenance document."""
+    language = provenance.language
+    failures: list[str] = []
+    if provenance.analysis_key != EXPECTED_ANALYSIS_KEY:
+        failures.append(
+            f"provenance for {language!r} names analysis key "
+            f"{provenance.analysis_key!r}, expected {EXPECTED_ANALYSIS_KEY!r}"
+        )
+    if provenance.category != expected_category(language):
+        failures.append(
+            f"provenance for {language!r} names category "
+            f"{provenance.category!r}, expected "
+            f"{expected_category(language)!r}"
+        )
+    if provenance.run_id != identity.run_id:
+        failures.append(
+            f"provenance for {language!r} is from run {provenance.run_id}, "
+            f"expected {identity.run_id}"
+        )
+    if provenance.run_attempt != identity.run_attempt:
+        failures.append(
+            f"provenance for {language!r} is from attempt "
+            f"{provenance.run_attempt}, expected {identity.run_attempt}"
+        )
+    if provenance.ref != identity.ref:
+        failures.append(
+            f"provenance for {language!r} is for ref {provenance.ref!r}, "
+            f"expected {identity.ref!r}"
+        )
+    if provenance.sha != identity.sha:
+        failures.append(
+            f"provenance for {language!r} is for commit {provenance.sha}, "
+            f"expected {identity.sha}"
+        )
+    if provenance.workflow != EXPECTED_WORKFLOW:
+        failures.append(
+            f"provenance for {language!r} names workflow "
+            f"{provenance.workflow!r}, expected {EXPECTED_WORKFLOW!r}"
+        )
+    return failures
+
+
+def provenance_failures(
     provenances: list[Provenance],
     identity: RunIdentity,
     expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
@@ -821,42 +874,7 @@ def provenance_failures(  # noqa: C901 - explicit provenance fields
             failures.append(f"duplicate provenance for language {language!r}")
         else:
             by_language[language] = provenance
-        if provenance.analysis_key != EXPECTED_ANALYSIS_KEY:
-            failures.append(
-                f"provenance for {language!r} names analysis key "
-                f"{provenance.analysis_key!r}, expected {EXPECTED_ANALYSIS_KEY!r}"
-            )
-        if provenance.category != expected_category(language):
-            failures.append(
-                f"provenance for {language!r} names category "
-                f"{provenance.category!r}, expected "
-                f"{expected_category(language)!r}"
-            )
-        if provenance.run_id != identity.run_id:
-            failures.append(
-                f"provenance for {language!r} is from run {provenance.run_id}, "
-                f"expected {identity.run_id}"
-            )
-        if provenance.run_attempt != identity.run_attempt:
-            failures.append(
-                f"provenance for {language!r} is from attempt "
-                f"{provenance.run_attempt}, expected {identity.run_attempt}"
-            )
-        if provenance.ref != identity.ref:
-            failures.append(
-                f"provenance for {language!r} is for ref {provenance.ref!r}, "
-                f"expected {identity.ref!r}"
-            )
-        if provenance.sha != identity.sha:
-            failures.append(
-                f"provenance for {language!r} is for commit {provenance.sha}, "
-                f"expected {identity.sha}"
-            )
-        if provenance.workflow != EXPECTED_WORKFLOW:
-            failures.append(
-                f"provenance for {language!r} names workflow "
-                f"{provenance.workflow!r}, expected {EXPECTED_WORKFLOW!r}"
-            )
+        failures.extend(_provenance_entry_failures(provenance, identity))
     failures.extend(
         f"no provenance document for expected language {language!r}"
         for language in expected_languages
@@ -1086,7 +1104,44 @@ def job_evidence_failures(
     return failures
 
 
-def release_analysis_failures(  # noqa: C901 - explicit evidence fields
+def _release_language_failures(
+    language: str,
+    matching: list[Analysis],
+    tool: str,
+) -> list[str]:
+    """Return the field failures for one language's unique analysis."""
+    analysis = matching[0]
+    failures: list[str] = []
+    if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
+        failures.append(
+            f"{language}: analysis key is {analysis.analysis_key!r}, "
+            f"expected {EXPECTED_ANALYSIS_KEY!r}"
+        )
+    if analysis.tool != tool:
+        failures.append(
+            f"{language}: analysis tool is {analysis.tool!r}, expected {tool!r}"
+        )
+    if analysis.tool_version != CODEQL_CLI_VERSION:
+        failures.append(
+            f"{language}: analysis used CLI {analysis.tool_version}, "
+            f"expected reviewed {CODEQL_CLI_VERSION}"
+        )
+    if analysis.results_count != 0:
+        failures.append(
+            f"{language}: analysis reports {analysis.results_count} "
+            "result(s), expected zero"
+        )
+    if analysis.rules_count is None or analysis.rules_count <= 0:
+        failures.append(
+            f"{language}: analysis reports no rules, expected a non-empty "
+            "rule inventory"
+        )
+    if analysis.error:
+        failures.append(f"{language}: analysis failed: {analysis.error!r}")
+    return failures
+
+
+def release_analysis_failures(
     analyses: list[Analysis],
     identity: RunIdentity,
     *,
@@ -1127,33 +1182,7 @@ def release_analysis_failures(  # noqa: C901 - explicit evidence fields
                 f"{identity.ref} commit {identity.sha}, expected exactly one"
             )
             continue
-        analysis = matching[0]
-        if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
-            failures.append(
-                f"{language}: analysis key is {analysis.analysis_key!r}, "
-                f"expected {EXPECTED_ANALYSIS_KEY!r}"
-            )
-        if analysis.tool != tool:
-            failures.append(
-                f"{language}: analysis tool is {analysis.tool!r}, expected {tool!r}"
-            )
-        if analysis.tool_version != CODEQL_CLI_VERSION:
-            failures.append(
-                f"{language}: analysis used CLI {analysis.tool_version}, "
-                f"expected reviewed {CODEQL_CLI_VERSION}"
-            )
-        if analysis.results_count != 0:
-            failures.append(
-                f"{language}: analysis reports {analysis.results_count} "
-                "result(s), expected zero"
-            )
-        if analysis.rules_count is None or analysis.rules_count <= 0:
-            failures.append(
-                f"{language}: analysis reports no rules, expected a non-empty "
-                "rule inventory"
-            )
-        if analysis.error:
-            failures.append(f"{language}: analysis failed: {analysis.error!r}")
+        failures.extend(_release_language_failures(language, matching, tool))
     return failures
 
 
@@ -1906,10 +1935,8 @@ def _expect_analysis_failure(
         failures.append(f"{label}: expected a {needle!r} failure, got {gaps}")
 
 
-def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
-    failures: list[str],
-) -> None:
-    """Exercise provenance, SARIF status, analysis identity, and API failures."""
+def _selftest_provenance(failures: list[str]) -> None:
+    """Exercise the provenance document set and its rejection paths."""
     clean = _provenance_documents()
     if provenance_failures(clean, _SELFTEST_IDENTITY):
         failures.append("a clean provenance set was rejected")
@@ -1920,6 +1947,82 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         for language in EXPECTED_CATEGORIES
         if expected_category(language) != _SELFTEST_ACTION_SARIF_CATEGORIES[language]
     )
+    _expect_provenance_failure(
+        failures,
+        "missing language",
+        [document for document in clean if document.language != "csharp"],
+        "no provenance document",
+    )
+    _expect_provenance_failure(
+        failures,
+        "duplicate language",
+        [*clean, _provenance("csharp")],
+        "duplicate provenance",
+    )
+    _expect_provenance_failure(
+        failures,
+        "extra language",
+        [*clean, _provenance("go")],
+        "unexpected provenance language",
+    )
+    replacements = {
+        "wrong run id": (
+            _provenance("csharp", ProvenanceFixture(run_id=_SELFTEST_RUN_ID + 1)),
+            "from run",
+        ),
+        "wrong attempt": (
+            _provenance(
+                "csharp", ProvenanceFixture(run_attempt=_SELFTEST_RUN_ATTEMPT + 1)
+            ),
+            "from attempt",
+        ),
+        "wrong ref": (
+            _provenance("csharp", ProvenanceFixture(ref="refs/heads/other")),
+            "is for ref",
+        ),
+        "wrong commit": (
+            _provenance("csharp", ProvenanceFixture(sha=_SELFTEST_OTHER_SHA)),
+            "is for commit",
+        ),
+        "wrong key": (
+            _provenance(
+                "csharp",
+                ProvenanceFixture(analysis_key=".github/workflows/other.yml:analyze"),
+            ),
+            "names analysis key",
+        ),
+        "wrong category": (
+            _provenance("csharp", ProvenanceFixture(category="/language:python")),
+            "names category",
+        ),
+        "wrong workflow": (
+            _provenance(
+                "csharp",
+                ProvenanceFixture(workflow=".github/workflows/other.yml"),
+            ),
+            "names workflow",
+        ),
+    }
+    for label, (replacement, needle) in replacements.items():
+        _expect_provenance_failure(
+            failures,
+            label,
+            [
+                replacement if document.language == "csharp" else document
+                for document in clean
+            ],
+            needle,
+        )
+    for label, text in _SELFTEST_MALFORMED_PROVENANCE.items():
+        try:
+            parse_provenance(text, label)
+        except AlertQueryError:
+            continue
+        failures.append(f"{label} did not fail closed")
+
+
+def _selftest_analysis_evidence(failures: list[str]) -> None:
+    """Exercise analysis identity, clean evidence, and count rejection."""
     for language in EXPECTED_CATEGORIES:
         parsed = parse_analysis(_analysis_fixture(language))
         if analysis_evidence_failures(
@@ -1933,9 +2036,122 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
             ),
         ):
             failures.append(f"clean {language} analysis evidence was rejected")
+    analysis_cases = {
+        "wrong analysis category": (
+            _analysis_fixture("csharp", AnalysisFixture(category="/language:python")),
+            "analysis category",
+        ),
+        "wrong analysis key": (
+            _analysis_fixture(
+                "csharp",
+                AnalysisFixture(analysis_key=".github/workflows/other.yml:analyze"),
+            ),
+            "analysis key",
+        ),
+        "wrong analysis ref": (
+            _analysis_fixture("csharp", AnalysisFixture(ref="refs/heads/other")),
+            "analysis ref",
+        ),
+        "wrong analysis commit": (
+            _analysis_fixture("csharp", AnalysisFixture(sha=_SELFTEST_OTHER_SHA)),
+            "analysis commit",
+        ),
+        "wrong analysis tool": (
+            _analysis_fixture("csharp", AnalysisFixture(tool="OtherTool")),
+            "analysis tool",
+        ),
+        "CLI version drift": (
+            _analysis_fixture("csharp", AnalysisFixture(tool_version="2.27.3")),
+            "used CLI 2.27.3",
+        ),
+        "nonzero result count": (
+            _analysis_fixture("csharp", AnalysisFixture(results=2)),
+            "reports 2 result",
+        ),
+        "empty rule inventory": (
+            _analysis_fixture("csharp", AnalysisFixture(rules=0)),
+            "reports no rules",
+        ),
+        "analysis error": (
+            _analysis_fixture("csharp", AnalysisFixture(error="analysis failed")),
+            "analysis failed",
+        ),
+        "whitespace analysis error": (
+            _analysis_fixture("csharp", AnalysisFixture(error=" ")),
+            "analysis failed",
+        ),
+        "wrong SARIF identity": (
+            _analysis_fixture("csharp", AnalysisFixture(sarif="other-sarif")),
+            "no CodeQL analysis record",
+        ),
+    }
+    for label, (analysis, needle) in analysis_cases.items():
+        _expect_analysis_failure(failures, label, [analysis], needle)
+    _expect_analysis_failure(
+        failures, "missing analysis", [], "no CodeQL analysis record"
+    )
+    _expect_analysis_failure(
+        failures,
+        "duplicate analysis",
+        [_analysis_fixture("csharp"), _analysis_fixture("csharp")],
+        "expected exactly one",
+    )
+
+
+def _selftest_sarif_status(failures: list[str]) -> None:
+    """Exercise SARIF processing status and its malformed inputs."""
     complete = parse_sarif_status(_SELFTEST_COMPLETE_SARIF)
     if sarif_status_failures(complete, _sarif_id("csharp")):
         failures.append("a complete SARIF upload was rejected")
+    for label, text, needle in (
+        (
+            "pending SARIF",
+            json.dumps({"processing_status": "pending", "errors": []}),
+            "status is 'pending'",
+        ),
+        (
+            "failed SARIF",
+            json.dumps({"processing_status": "failed", "errors": []}),
+            "status is 'failed'",
+        ),
+        (
+            "SARIF errors",
+            json.dumps(
+                {"processing_status": "complete", "errors": [{"message": "bad"}]}
+            ),
+            "reports errors",
+        ),
+    ):
+        gaps = sarif_status_failures(parse_sarif_status(text), _sarif_id("csharp"))
+        if not any(needle in gap for gap in gaps):
+            failures.append(f"{label}: expected {needle!r}, got {gaps}")
+
+    # GitHub omits `errors` when a SARIF upload has none.  A missing or null
+    # field is the empty list; a present non-list value is malformed.
+    accepted_statuses: dict[str, dict[str, object]] = {
+        "missing errors": {"processing_status": "complete"},
+        "null errors": {"processing_status": "complete", "errors": None},
+        "empty errors": {"processing_status": "complete", "errors": []},
+    }
+    for label, sarif_status in accepted_statuses.items():
+        gaps = sarif_status_failures(
+            parse_sarif_status(json.dumps(sarif_status)), _sarif_id("csharp")
+        )
+        if gaps:
+            failures.append(f"{label}: expected a complete upload, got {gaps}")
+    for label, bad_status in {
+        "string errors": {"processing_status": "complete", "errors": "bad"},
+        "object errors": {"processing_status": "complete", "errors": {}},
+    }.items():
+        try:
+            parse_sarif_status(json.dumps(bad_status))
+        except AlertQueryError:
+            continue
+        failures.append(f"{label} did not fail closed")
+
+
+def _selftest_record_provenance(failures: list[str]) -> None:
+    """Exercise valid and rejected provenance recording."""
 
     def recording_analyses(_repo: str, sarif_id_value: str) -> str:
         """Return the clean analysis for the language in the SARIF id."""
@@ -2006,186 +2222,9 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         if status != 1 or rejected_path.exists():
             failures.append("pending SARIF upload was recorded as provenance")
 
-    _expect_provenance_failure(
-        failures,
-        "missing language",
-        [document for document in clean if document.language != "csharp"],
-        "no provenance document",
-    )
-    _expect_provenance_failure(
-        failures,
-        "duplicate language",
-        [*clean, _provenance("csharp")],
-        "duplicate provenance",
-    )
-    _expect_provenance_failure(
-        failures,
-        "extra language",
-        [*clean, _provenance("go")],
-        "unexpected provenance language",
-    )
-    replacements = {
-        "wrong run id": (
-            _provenance("csharp", ProvenanceFixture(run_id=_SELFTEST_RUN_ID + 1)),
-            "from run",
-        ),
-        "wrong attempt": (
-            _provenance(
-                "csharp", ProvenanceFixture(run_attempt=_SELFTEST_RUN_ATTEMPT + 1)
-            ),
-            "from attempt",
-        ),
-        "wrong ref": (
-            _provenance("csharp", ProvenanceFixture(ref="refs/heads/other")),
-            "is for ref",
-        ),
-        "wrong commit": (
-            _provenance("csharp", ProvenanceFixture(sha=_SELFTEST_OTHER_SHA)),
-            "is for commit",
-        ),
-        "wrong key": (
-            _provenance(
-                "csharp",
-                ProvenanceFixture(analysis_key=".github/workflows/other.yml:analyze"),
-            ),
-            "names analysis key",
-        ),
-        "wrong category": (
-            _provenance("csharp", ProvenanceFixture(category="/language:python")),
-            "names category",
-        ),
-        "wrong workflow": (
-            _provenance(
-                "csharp",
-                ProvenanceFixture(workflow=".github/workflows/other.yml"),
-            ),
-            "names workflow",
-        ),
-    }
-    for label, (replacement, needle) in replacements.items():
-        _expect_provenance_failure(
-            failures,
-            label,
-            [
-                replacement if document.language == "csharp" else document
-                for document in clean
-            ],
-            needle,
-        )
 
-    analysis_cases = {
-        "wrong analysis category": (
-            _analysis_fixture("csharp", AnalysisFixture(category="/language:python")),
-            "analysis category",
-        ),
-        "wrong analysis key": (
-            _analysis_fixture(
-                "csharp",
-                AnalysisFixture(analysis_key=".github/workflows/other.yml:analyze"),
-            ),
-            "analysis key",
-        ),
-        "wrong analysis ref": (
-            _analysis_fixture("csharp", AnalysisFixture(ref="refs/heads/other")),
-            "analysis ref",
-        ),
-        "wrong analysis commit": (
-            _analysis_fixture("csharp", AnalysisFixture(sha=_SELFTEST_OTHER_SHA)),
-            "analysis commit",
-        ),
-        "wrong analysis tool": (
-            _analysis_fixture("csharp", AnalysisFixture(tool="OtherTool")),
-            "analysis tool",
-        ),
-        "CLI version drift": (
-            _analysis_fixture("csharp", AnalysisFixture(tool_version="2.27.3")),
-            "used CLI 2.27.3",
-        ),
-        "nonzero result count": (
-            _analysis_fixture("csharp", AnalysisFixture(results=2)),
-            "reports 2 result",
-        ),
-        "empty rule inventory": (
-            _analysis_fixture("csharp", AnalysisFixture(rules=0)),
-            "reports no rules",
-        ),
-        "analysis error": (
-            _analysis_fixture("csharp", AnalysisFixture(error="analysis failed")),
-            "analysis failed",
-        ),
-        "whitespace analysis error": (
-            _analysis_fixture("csharp", AnalysisFixture(error=" ")),
-            "analysis failed",
-        ),
-        "wrong SARIF identity": (
-            _analysis_fixture("csharp", AnalysisFixture(sarif="other-sarif")),
-            "no CodeQL analysis record",
-        ),
-    }
-    for label, (analysis, needle) in analysis_cases.items():
-        _expect_analysis_failure(failures, label, [analysis], needle)
-    _expect_analysis_failure(
-        failures, "missing analysis", [], "no CodeQL analysis record"
-    )
-    _expect_analysis_failure(
-        failures,
-        "duplicate analysis",
-        [_analysis_fixture("csharp"), _analysis_fixture("csharp")],
-        "expected exactly one",
-    )
-
-    for label, text, needle in (
-        (
-            "pending SARIF",
-            json.dumps({"processing_status": "pending", "errors": []}),
-            "status is 'pending'",
-        ),
-        (
-            "failed SARIF",
-            json.dumps({"processing_status": "failed", "errors": []}),
-            "status is 'failed'",
-        ),
-        (
-            "SARIF errors",
-            json.dumps(
-                {"processing_status": "complete", "errors": [{"message": "bad"}]}
-            ),
-            "reports errors",
-        ),
-    ):
-        gaps = sarif_status_failures(parse_sarif_status(text), _sarif_id("csharp"))
-        if not any(needle in gap for gap in gaps):
-            failures.append(f"{label}: expected {needle!r}, got {gaps}")
-
-    # GitHub omits `errors` when a SARIF upload has none.  A missing or null
-    # field is the empty list; a present non-list value is malformed.
-    accepted_statuses: dict[str, dict[str, object]] = {
-        "missing errors": {"processing_status": "complete"},
-        "null errors": {"processing_status": "complete", "errors": None},
-        "empty errors": {"processing_status": "complete", "errors": []},
-    }
-    for label, sarif_status in accepted_statuses.items():
-        gaps = sarif_status_failures(
-            parse_sarif_status(json.dumps(sarif_status)), _sarif_id("csharp")
-        )
-        if gaps:
-            failures.append(f"{label}: expected a complete upload, got {gaps}")
-    for label, bad_status in {
-        "string errors": {"processing_status": "complete", "errors": "bad"},
-        "object errors": {"processing_status": "complete", "errors": {}},
-    }.items():
-        try:
-            parse_sarif_status(json.dumps(bad_status))
-        except AlertQueryError:
-            continue
-        failures.append(f"{label} did not fail closed")
-
-    for label, text in _SELFTEST_MALFORMED_PROVENANCE.items():
-        try:
-            parse_provenance(text, label)
-        except AlertQueryError:
-            continue
-        failures.append(f"{label} did not fail closed")
+def _clean_fetchers() -> Fetchers:
+    """Return API readers that accept every clean fixture."""
 
     def clean_status(_repo: str, _sarif_id_value: str) -> str:
         """Return a complete upload status."""
@@ -2200,41 +2239,47 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         """Return a dismissed alert."""
         return _SELFTEST_CLEAN_ALERTS
 
-    clean_fetchers = Fetchers(
+    return Fetchers(
         sarif=clean_status,
         analyses=clean_analyses,
         alerts=clean_alerts,
     )
 
-    def run_case(
-        label: str,
-        documents: list[Provenance],
-        expected_status: int,
-        fetchers: Fetchers = clean_fetchers,
-    ) -> None:
-        """Run one gate scenario against a temporary provenance directory."""
-        with tempfile.TemporaryDirectory(prefix="codeql-selftest-") as temp:
-            directory = Path(temp)
-            _write_provenances(directory, documents)
-            with (
-                contextlib.redirect_stdout(io.StringIO()),
-                contextlib.redirect_stderr(io.StringIO()),
-            ):
-                status = run_gate(
-                    GateSpec(
-                        repo="owner/repo",
-                        identity=_SELFTEST_IDENTITY,
-                        tool=DEFAULT_TOOL,
-                        provenance_dir=directory,
-                    ),
-                    fetchers,
-                )
-        if status != expected_status:
-            failures.append(
-                f"{label}: expected gate exit {expected_status}, got {status}"
-            )
 
-    run_case("clean gate", clean, 0)
+def _run_gate_case(
+    failures: list[str],
+    label: str,
+    documents: list[Provenance],
+    expected_status: int,
+    fetchers: Fetchers,
+) -> None:
+    """Run one gate scenario against a temporary provenance directory."""
+    with tempfile.TemporaryDirectory(prefix="codeql-selftest-") as temp:
+        directory = Path(temp)
+        _write_provenances(directory, documents)
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            status = run_gate(
+                GateSpec(
+                    repo="owner/repo",
+                    identity=_SELFTEST_IDENTITY,
+                    tool=DEFAULT_TOOL,
+                    provenance_dir=directory,
+                ),
+                fetchers,
+            )
+    if status != expected_status:
+        failures.append(f"{label}: expected gate exit {expected_status}, got {status}")
+
+
+def _selftest_gate_rejections(
+    failures: list[str],
+    clean: list[Provenance],
+    clean_fetchers: Fetchers,
+) -> None:
+    """Exercise every gate rejection path against clean provenance."""
 
     def pending_status(_repo: str, sarif_id_value: str) -> str:
         """Return pending for c-cpp and complete otherwise."""
@@ -2271,51 +2316,83 @@ def _evidence_selftest(  # noqa: C901, PLR0912, PLR0915 - scenario coverage
         """Return an open alert whose latest instance moved to another commit."""
         return _SELFTEST_DISPLACED_ALERTS
 
-    run_case("missing provenance at gate", clean[:-1], 1)
-    run_case("duplicate provenance at gate", [*clean, _provenance("csharp")], 1)
-    run_case(
+    _run_gate_case(
+        failures, "missing provenance at gate", clean[:-1], 1, clean_fetchers
+    )
+    _run_gate_case(
+        failures,
+        "duplicate provenance at gate",
+        [*clean, _provenance("csharp")],
+        1,
+        clean_fetchers,
+    )
+    _run_gate_case(
+        failures,
         "pending SARIF at gate",
         clean,
         1,
         Fetchers(sarif=pending_status),
     )
-    run_case(
+    _run_gate_case(
+        failures,
         "bad analysis at gate",
         clean,
         1,
         Fetchers(analyses=bad_analyses),
     )
-    run_case(
+    _run_gate_case(
+        failures,
         "SARIF API failure",
         clean,
         1,
         Fetchers(sarif=failing_status),
     )
-    run_case(
+    _run_gate_case(
+        failures,
         "analyses API failure",
         clean,
         1,
         Fetchers(analyses=failing_analyses),
     )
-    run_case(
+    _run_gate_case(
+        failures,
         "alerts API failure",
         clean,
         1,
         Fetchers(alerts=failing_alerts),
     )
-    run_case(
+    _run_gate_case(
+        failures,
         "matching alert",
         clean,
         1,
         Fetchers(alerts=matching_alerts),
     )
-    run_case(
+    _run_gate_case(
+        failures,
         "displaced alert",
         clean,
         1,
         Fetchers(alerts=displaced_alerts),
     )
-    run_case("dismissed alert", clean, 0)
+    _run_gate_case(failures, "dismissed alert", clean, 0, clean_fetchers)
+
+
+def _selftest_gate(failures: list[str]) -> None:
+    """Exercise the provenance gate's clean and rejection paths."""
+    clean = _provenance_documents()
+    clean_fetchers = _clean_fetchers()
+    _run_gate_case(failures, "clean gate", clean, 0, clean_fetchers)
+    _selftest_gate_rejections(failures, clean, clean_fetchers)
+
+
+def _evidence_selftest(failures: list[str]) -> None:
+    """Exercise provenance, SARIF status, analysis identity, and API failures."""
+    _selftest_provenance(failures)
+    _selftest_analysis_evidence(failures)
+    _selftest_sarif_status(failures)
+    _selftest_record_provenance(failures)
+    _selftest_gate(failures)
 
 
 def _inventory_selftest(failures: list[str]) -> None:
@@ -2447,6 +2524,18 @@ def _execution_log_selftest(failures: list[str]) -> None:
             failures.append("malformed execution log was accepted")
 
 
+@dataclass(frozen=True)
+class ReleaseScenario:
+    """One release-gate rejection fixture and the error text it must produce."""
+
+    label: str
+    expected_text: str
+    evidence: dict[str, Any] | None = None
+    jobs: list[dict[str, Any]] | None = None
+    analyses: list[dict[str, Any]] | None = None
+    alerts: str = "[]"
+
+
 def _release_selftest(failures: list[str]) -> None:
     """Exercise the API-authoritative release gate and its rejection paths."""
     run_evidence = {
@@ -2497,24 +2586,20 @@ def _release_selftest(failures: list[str]) -> None:
             status = run_release(spec, fetchers)
         return status, stderr.getvalue()
 
-    def expect_rejected(  # noqa: PLR0913 - explicit fixture inputs
-        label: str,
-        expected_text: str,
-        *,
-        evidence: dict[str, Any] | None = None,
-        jobs: list[dict[str, Any]] | None = None,
-        analyses: list[dict[str, Any]] | None = None,
-        alerts: str = "[]",
-    ) -> None:
+    def expect_rejected(scenario: ReleaseScenario) -> None:
         """Require one release-gate scenario to fail with the expected text."""
         status, error = release_error(
-            evidence=evidence, jobs=jobs, analyses=analyses, alerts=alerts
+            evidence=scenario.evidence,
+            jobs=scenario.jobs,
+            analyses=scenario.analyses,
+            alerts=scenario.alerts,
         )
         if status == 0:
-            failures.append(f"release gate accepted {label}")
-        elif expected_text not in error:
+            failures.append(f"release gate accepted {scenario.label}")
+        elif scenario.expected_text not in error:
             failures.append(
-                f"release gate rejected {label} without {expected_text!r}: {error}"
+                f"release gate rejected {scenario.label} without "
+                f"{scenario.expected_text!r}: {error}"
             )
 
     if release_error()[0] != 0:
@@ -2544,160 +2629,198 @@ def _release_selftest(failures: list[str]) -> None:
             failures.append(f"release gate rejected {label}: {error}")
 
     expect_rejected(
-        "a duplicate analysis for one language",
-        "expected exactly one",
-        analyses=[
-            *clean_analyses,
-            _analysis_fixture("csharp", AnalysisFixture(id=2)),
-        ],
+        ReleaseScenario(
+            "a duplicate analysis for one language",
+            "expected exactly one",
+            analyses=[
+                *clean_analyses,
+                _analysis_fixture("csharp", AnalysisFixture(id=2)),
+            ],
+        )
     )
     expect_rejected(
-        "an analysis predating the run attempt",
-        "no CodeQL analysis for 'csharp'",
-        analyses=[
-            _analysis_fixture(
-                "csharp", AnalysisFixture(created_at="2025-12-31T00:00:00Z")
-            )
-            if fixture["category"] == "/language:csharp"
-            else fixture
-            for fixture in clean_analyses
-        ],
+        ReleaseScenario(
+            "an analysis predating the run attempt",
+            "no CodeQL analysis for 'csharp'",
+            analyses=[
+                _analysis_fixture(
+                    "csharp", AnalysisFixture(created_at="2025-12-31T00:00:00Z")
+                )
+                if fixture["category"] == "/language:csharp"
+                else fixture
+                for fixture in clean_analyses
+            ],
+        )
     )
     expect_rejected(
-        "an unexpected analysis category",
-        "unexpected CodeQL analysis",
-        analyses=[
-            *clean_analyses,
-            _analysis_fixture("csharp", AnalysisFixture(category="/language:ruby")),
-        ],
+        ReleaseScenario(
+            "an unexpected analysis category",
+            "unexpected CodeQL analysis",
+            analyses=[
+                *clean_analyses,
+                _analysis_fixture("csharp", AnalysisFixture(category="/language:ruby")),
+            ],
+        )
     )
     expect_rejected(
-        "a missing analyze job",
-        "has no 'Analyze csharp' job",
-        jobs=[job for job in clean_jobs if job["name"] != "Analyze csharp"],
+        ReleaseScenario(
+            "a missing analyze job",
+            "has no 'Analyze csharp' job",
+            jobs=[job for job in clean_jobs if job["name"] != "Analyze csharp"],
+        )
     )
     expect_rejected(
-        "a failed analyze job",
-        "job conclusion is 'failure'",
-        jobs=[
-            _job_fixture("csharp", conclusion="failure")
-            if job["name"] == "Analyze csharp"
-            else job
-            for job in clean_jobs
-        ],
+        ReleaseScenario(
+            "a failed analyze job",
+            "job conclusion is 'failure'",
+            jobs=[
+                _job_fixture("csharp", conclusion="failure")
+                if job["name"] == "Analyze csharp"
+                else job
+                for job in clean_jobs
+            ],
+        )
     )
     expect_rejected(
-        "a duplicate analyze job",
-        "expected exactly one",
-        jobs=[*clean_jobs, _job_fixture("csharp")],
+        ReleaseScenario(
+            "a duplicate analyze job",
+            "expected exactly one",
+            jobs=[*clean_jobs, _job_fixture("csharp")],
+        )
     )
     expect_rejected(
-        "an unexpected analyze job",
-        "unexpected analyze jobs: 'Analyze ruby'",
-        jobs=[*clean_jobs, _job_fixture("ruby")],
-    )
-
-    expect_rejected(
-        "an unclean analysis",
-        "analysis failed",
-        analyses=[
-            _analysis_fixture(
-                "csharp",
-                AnalysisFixture(
-                    id=9,
-                    created_at="2026-01-02T00:00:00Z",
-                    error="failed",
-                ),
-            )
-            if fixture["category"] == "/language:csharp"
-            else fixture
-            for fixture in clean_analyses
-        ],
+        ReleaseScenario(
+            "an unexpected analyze job",
+            "unexpected analyze jobs: 'Analyze ruby'",
+            jobs=[*clean_jobs, _job_fixture("ruby")],
+        )
     )
 
     expect_rejected(
-        "a wrong run branch",
-        "workflow run branch",
-        evidence={**run_evidence, "head_branch": "dev"},
+        ReleaseScenario(
+            "an unclean analysis",
+            "analysis failed",
+            analyses=[
+                _analysis_fixture(
+                    "csharp",
+                    AnalysisFixture(
+                        id=9,
+                        created_at="2026-01-02T00:00:00Z",
+                        error="failed",
+                    ),
+                )
+                if fixture["category"] == "/language:csharp"
+                else fixture
+                for fixture in clean_analyses
+            ],
+        )
+    )
+
+    expect_rejected(
+        ReleaseScenario(
+            "a wrong run branch",
+            "workflow run branch",
+            evidence={**run_evidence, "head_branch": "dev"},
+        )
     )
     expect_rejected(
-        "a missing run branch",
-        "workflow run attempt.head_branch",
-        evidence={
-            key: value for key, value in run_evidence.items() if key != "head_branch"
-        },
+        ReleaseScenario(
+            "a missing run branch",
+            "workflow run attempt.head_branch",
+            evidence={
+                key: value
+                for key, value in run_evidence.items()
+                if key != "head_branch"
+            },
+        )
     )
     expect_rejected(
-        "a wrong run commit",
-        "workflow run commit",
-        evidence={**run_evidence, "head_sha": _SELFTEST_OTHER_SHA},
+        ReleaseScenario(
+            "a wrong run commit",
+            "workflow run commit",
+            evidence={**run_evidence, "head_sha": _SELFTEST_OTHER_SHA},
+        )
     )
     expect_rejected(
-        "a wrong run attempt",
-        "workflow attempt",
-        evidence={**run_evidence, "run_attempt": _SELFTEST_RUN_ATTEMPT + 1},
+        ReleaseScenario(
+            "a wrong run attempt",
+            "workflow attempt",
+            evidence={**run_evidence, "run_attempt": _SELFTEST_RUN_ATTEMPT + 1},
+        )
     )
     expect_rejected(
-        "a failed run",
-        "conclusion",
-        evidence={**run_evidence, "conclusion": "failure"},
+        ReleaseScenario(
+            "a failed run",
+            "conclusion",
+            evidence={**run_evidence, "conclusion": "failure"},
+        )
     )
     expect_rejected(
-        "a missing language",
-        "no CodeQL analysis for 'csharp'",
-        analyses=[
-            fixture
-            for fixture in clean_analyses
-            if fixture["category"] != "/language:csharp"
-        ],
+        ReleaseScenario(
+            "a missing language",
+            "no CodeQL analysis for 'csharp'",
+            analyses=[
+                fixture
+                for fixture in clean_analyses
+                if fixture["category"] != "/language:csharp"
+            ],
+        )
     )
     expect_rejected(
-        "a wrong category",
-        "no CodeQL analysis for 'c-cpp'",
-        analyses=[
-            {
-                **fixture,
-                "category": (
-                    "/language:python"
-                    if fixture["category"] == "/language:c-cpp"
-                    else fixture["category"]
-                ),
-            }
-            for fixture in clean_analyses
-        ],
+        ReleaseScenario(
+            "a wrong category",
+            "no CodeQL analysis for 'c-cpp'",
+            analyses=[
+                {
+                    **fixture,
+                    "category": (
+                        "/language:python"
+                        if fixture["category"] == "/language:c-cpp"
+                        else fixture["category"]
+                    ),
+                }
+                for fixture in clean_analyses
+            ],
+        )
     )
     expect_rejected(
-        "a wrong analysis ref",
-        "no CodeQL analysis for 'python'",
-        analyses=[
-            {
-                **fixture,
-                "ref": (
-                    "refs/heads/dev"
+        ReleaseScenario(
+            "a wrong analysis ref",
+            "no CodeQL analysis for 'python'",
+            analyses=[
+                {
+                    **fixture,
+                    "ref": (
+                        "refs/heads/dev"
+                        if fixture["category"] == "/language:python"
+                        else fixture["ref"]
+                    ),
+                }
+                for fixture in clean_analyses
+            ],
+        )
+    )
+    expect_rejected(
+        ReleaseScenario(
+            "an analysis error",
+            "analysis failed",
+            analyses=[
+                {
+                    **fixture,
+                    "error": "database finalization failed"
                     if fixture["category"] == "/language:python"
-                    else fixture["ref"]
-                ),
-            }
-            for fixture in clean_analyses
-        ],
+                    else fixture["error"],
+                }
+                for fixture in clean_analyses
+            ],
+        )
     )
     expect_rejected(
-        "an analysis error",
-        "analysis failed",
-        analyses=[
-            {
-                **fixture,
-                "error": "database finalization failed"
-                if fixture["category"] == "/language:python"
-                else fixture["error"],
-            }
-            for fixture in clean_analyses
-        ],
-    )
-    expect_rejected(
-        "open alerts",
-        "open CodeQL alert",
-        alerts=_SELFTEST_PAGES,
+        ReleaseScenario(
+            "open alerts",
+            "open CodeQL alert",
+            alerts=_SELFTEST_PAGES,
+        )
     )
 
 
