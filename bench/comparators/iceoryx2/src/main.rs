@@ -108,14 +108,22 @@ fn parse_options() -> Result<Options, Box<dyn Error>> {
     Ok(opts)
 }
 
-/// Exact conversion for benchmark counts; the harness never exceeds `u32`.
+/// Converts a benchmark count for reporting.
+///
+/// The cast is lossy above 2^53, but benchmark reporting must not panic after
+/// a completed run and harness counts stay far below that bound.
+#[allow(clippy::cast_precision_loss)]
 fn count_to_f64(value: u64) -> f64 {
-    f64::from(u32::try_from(value).expect("benchmark count fits u32"))
+    value as f64
 }
 
-/// Exact conversion for benchmark buffer sizes; the harness never exceeds `u32`.
+/// Converts a benchmark buffer size for reporting.
+///
+/// The cast is lossy above 2^53, but benchmark reporting must not panic after
+/// a completed run and harness sizes stay far below that bound.
+#[allow(clippy::cast_precision_loss)]
 fn size_to_f64(value: usize) -> f64 {
-    f64::from(u32::try_from(value).expect("benchmark size fits u32"))
+    value as f64
 }
 
 fn pattern_for(len: usize) -> Vec<u8> {

@@ -416,7 +416,10 @@ impl Drop for Control {
     }
 }
 
-#[inline]
+// Benchmark codegen: the timed loop was measured with this forced inlining,
+// and a heuristic hint changes the generated code under test.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn spin_pause() {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: `yield` has no operands, reads and writes no memory, and is
@@ -744,7 +747,10 @@ fn hash_byte(mut hash: u64, data: &[u8]) -> u64 {
     hash
 }
 
-#[inline]
+// Benchmark codegen: the document path was measured with this forced
+// inlining, and a heuristic hint changes the generated code under test.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES]) {
     let string_len = 32 + record.wrapping_rem(193);
     let map_count = 8 + record.wrapping_rem(25);

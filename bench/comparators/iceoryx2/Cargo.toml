@@ -22,8 +22,8 @@ all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 cargo = { level = "deny", priority = -1 }
 
-# iceoryx2 0.10.1's pinned build graph contains duplicate major versions of
-# libc, shlex, and other build-dependencies.  They are entirely below the
-# comparator library, which must stay at the published version; this crate
-# cannot deduplicate them.
+# iceoryx2 0.10.1's pinned build graph contains duplicate versions of
+# embedded-io, shlex, syn, and winnow.  They are entirely below the comparator
+# library, which must stay at the published version; this crate cannot
+# deduplicate them.
 multiple_crate_versions = "allow"

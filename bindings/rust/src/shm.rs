@@ -131,7 +131,9 @@ pub fn atomic_backend() -> AtomicBackend {
 /// Build it with [`Config::new`] and state the trust contract with
 /// [`Config::trust_peers`].  A configuration without that declaration is
 /// rejected by [`Channel::connect`] with
-/// [`ConnectError::TrustNotDeclared`].
+/// [`ConnectError::TrustNotDeclared`].  `Config` is `Clone` but not `Copy`;
+/// [`Channel::connect`] takes it by value, so clone it to reuse the same
+/// configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
     slots: u64,

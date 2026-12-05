@@ -178,7 +178,8 @@ network transport, and a name is not a filesystem path.
 `[2, 2^24]`, slot size in `[1, 1 GiB]`, and a mapping within the 64 GiB default
 and `i64::MAX`. `trust_peers(Peers::SameUid)` declares the required contract;
 `SameUid` is the only v1 mode. An undeclared config fails with
-`TrustNotDeclared`.
+`TrustNotDeclared`. `Config` is `Clone` but not `Copy`; `Channel::connect`
+takes it by value, so clone it when one configuration is reused.
 
 The contract: every process that can attach is protocol-conforming. It uses this
 API, never writes a published payload or live reservation, never forges a token,
