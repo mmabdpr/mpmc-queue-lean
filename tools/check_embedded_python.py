@@ -4,11 +4,15 @@
 """Parse-check and lint Python embedded in tracked shell and workflow files.
 
 Ruff and mypy only inspect ``tools/*.py``, so a syntax error or a name error in
-a shell heredoc or a workflow ``python3 -c`` argument would otherwise reach the
-quality gate unnoticed.  This tool extracts every ``PY`` heredoc and every
-single-line ``python3 -c`` argument from the tracked shell inputs and from the
-``run:`` blocks of the tracked GitHub workflows, parses each body with the
-CPython 3.11 grammar, and lints it with the repository's own Ruff configuration
+a shell heredoc, a workflow ``python3 -c`` argument, or a composite action
+``run:`` step would otherwise reach the quality gate unnoticed.  This tool
+extracts every ``PY`` heredoc and every single-line ``python3 -c`` argument from
+the tracked shell inputs, from the ``run:`` blocks of the tracked GitHub
+workflows, and from the ``run:`` steps of tracked composite actions
+(``.github/actions/**/action.yml`` and ``action.yaml``).  It understands the
+inline ``- run:`` list-item spelling and both ``shell: bash`` command snippets
+and direct ``shell: python`` bodies.  Each body is parsed with the CPython 3.11
+grammar and linted with the repository's own Ruff configuration
 (``select = ["ALL"]``, Python 3.11, line length 88).  Only rules that describe a
 standalone module rather than a host-owned fragment are ignored, by exact rule
 code; every other rule applies as it does to a tracked ``.py`` file.  It never
@@ -57,6 +61,9 @@ SHELL_SUFFIXES = (".sh", ".bash")
 SHELL_DIRECTIVE = "# shellcheck shell="
 WORKFLOW_PREFIX = ".github/workflows/"
 WORKFLOW_SUFFIXES = (".yml", ".yaml")
+ACTION_PREFIX = ".github/actions/"
+ACTION_BASENAMES = ("action.yml", "action.yaml")
+PYTHON_SHELLS = frozenset({"python", "python3"})
 DIGEST_LENGTH = 16
 RUFF_VIOLATIONS = 1
 MIN_QUOTED_LENGTH = 2
@@ -70,11 +77,12 @@ JOB_KEY = re.compile(
     r"^  (?P<quote>['\"]?)(?P<name>[A-Za-z0-9_-]+)(?P=quote):\s*(?:#.*)?$"
 )
 RUN_KEY = re.compile(
-    r"^(?P<indent>[ \t]*)run:[ \t]*(?P<value>[|>])[-+]?[ \t]*(?:#.*)?$"
+    r"^(?P<indent>[ \t]*)(?:- +)?run:[ \t]*(?P<value>[|>])[-+]?[ \t]*(?:#.*)?$"
 )
-RUN_INLINE = re.compile(r"^(?P<indent>[ \t]*)run:[ \t]*(?P<value>[^|>].*)$")
+RUN_INLINE = re.compile(r"^(?P<indent>[ \t]*)(?:- +)?run:[ \t]*(?P<value>[^|>].*)$")
 STEP_ITEM = re.compile(r"^(?P<indent>[ \t]*)- (?P<rest>.*)$")
 STEP_NAME = re.compile(r"^[ \t]*name:[ \t]*(?P<name>.+?)[ \t]*$")
+SHELL_KEY = re.compile(r"^(?P<indent>[ \t]*)shell:[ \t]*(?P<value>.+?)[ \t]*$")
 RUFF_MESSAGE = re.compile(
     r"^embedded_snippet\.py:(?P<line>\d+):(?P<column>\d+): (?P<text>.+)$"
 )
@@ -179,6 +187,16 @@ def tracked_workflow_names(names: list[str]) -> list[str]:
         name
         for name in names
         if name.startswith(WORKFLOW_PREFIX) and name.endswith(WORKFLOW_SUFFIXES)
+    ]
+
+
+def tracked_action_names(names: list[str]) -> list[str]:
+    """Select every tracked composite-action definition."""
+    return [
+        name
+        for name in names
+        if name.startswith(ACTION_PREFIX)
+        and name.rsplit("/", 1)[-1] in ACTION_BASENAMES
     ]
 
 
@@ -427,6 +445,7 @@ class WorkflowCursor:
     job: str = "<no job>"
     step: str = "<no step>"
     step_indent: int = -1
+    shell: str = ""
     in_jobs: bool = False
 
     def reset_job(self, job: str) -> None:
@@ -434,11 +453,13 @@ class WorkflowCursor:
         self.job = job
         self.step = "<no step>"
         self.step_indent = -1
+        self.shell = ""
 
     def start_step(self, indent: int, rest: str) -> None:
         """Start a new step context from the list item remainder."""
         self.step_indent = indent
         self.step = "<unnamed step>"
+        self.shell = ""
         match = STEP_NAME.match(rest)
         if match:
             self.step = _strip_yaml_scalar(match.group("name"))
@@ -459,12 +480,51 @@ def _step_line(cursor: WorkflowCursor, raw: str) -> None:
     match = STEP_NAME.match(raw)
     if match and cursor.step_indent != -1 and indent == cursor.step_indent + 2:
         cursor.step = _strip_yaml_scalar(match.group("name"))
+    shell = SHELL_KEY.match(raw)
+    if shell and cursor.step_indent != -1 and indent == cursor.step_indent + 2:
+        cursor.shell = _strip_yaml_scalar(shell.group("value")).lower()
+
+
+def _effective_shell(lines: list[str], index: int, cursor: WorkflowCursor) -> str:
+    """Return the step shell, including a ``shell:`` key written after ``run:``."""
+    if cursor.shell:
+        return cursor.shell
+    if cursor.step_indent < 0:
+        return ""
+    for raw in lines[index + 1 :]:
+        line = raw.rstrip("\n")
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= cursor.step_indent:
+            break
+        shell = SHELL_KEY.match(line)
+        if shell and indent == cursor.step_indent + 2:
+            return _strip_yaml_scalar(shell.group("value")).lower()
+    return ""
 
 
 def _inline_run_snippets(
-    cursor: WorkflowCursor, path: str, line_number: int, value: str
+    cursor: WorkflowCursor,
+    path: str,
+    line_number: int,
+    value: str,
+    shell: str,
 ) -> list[Snippet]:
     """Return the Python snippets embedded in one inline ``run:`` value."""
+    if shell in PYTHON_SHELLS:
+        source = _strip_yaml_scalar(value)
+        if not source:
+            return []
+        return [
+            Snippet(
+                path=path,
+                start_line=line_number,
+                source=source,
+                context=cursor.context,
+                kind="python",
+            )
+        ]
     return [
         Snippet(
             path=path,
@@ -477,12 +537,13 @@ def _inline_run_snippets(
     ]
 
 
-def _block_run_snippets(
+def _block_run_snippets(  # noqa: PLR0913, PLR0917 - explicit scanner inputs
     lines: list[str],
     path: str,
     index: int,
     block: re.Match[str],
     cursor: WorkflowCursor,
+    shell: str,
 ) -> tuple[list[Snippet], int]:
     """Extract snippets from one YAML block scalar and return the next index."""
     run_indent = len(block.group("indent"))
@@ -490,14 +551,29 @@ def _block_run_snippets(
     end = _block_end(lines, body_start, run_indent)
     body = lines[body_start:end]
     if block.group("value") == ">":
-        if any("python" in line or "<<" in line for line in body):
+        if shell in PYTHON_SHELLS or any(
+            "python" in line or "<<" in line for line in body
+        ):
             msg = (
                 f"{path}:{index + 1}: folded run block contains Python; "
-                "use a literal | block so line numbers stay exact"
+                "use a literal | block so line numbers stay exact, or move the "
+                "code to a tracked .py helper"
             )
             raise SnippetError(msg)
         return [], end
     text = _dedent_block(body)
+    if shell in PYTHON_SHELLS:
+        if not text.strip():
+            return [], end
+        return [
+            Snippet(
+                path=path,
+                start_line=body_start + 1,
+                source=text,
+                context=cursor.context,
+                kind="python",
+            )
+        ], end
     return extract_snippets(
         text,
         path,
@@ -534,6 +610,7 @@ def workflow_snippets(path: str, text: str) -> list[Snippet]:
             index += 1
             continue
         _step_line(cursor, raw)
+        shell = _effective_shell(lines, index, cursor)
         block = RUN_KEY.match(raw)
         if block:
             block_snippets, index = _block_run_snippets(
@@ -542,13 +619,64 @@ def workflow_snippets(path: str, text: str) -> list[Snippet]:
                 index,
                 block,
                 cursor,
+                shell,
             )
             snippets.extend(block_snippets)
             continue
         inline = RUN_INLINE.match(raw)
         if inline:
             snippets.extend(
-                _inline_run_snippets(cursor, path, index + 1, inline.group("value"))
+                _inline_run_snippets(
+                    cursor, path, index + 1, inline.group("value"), shell
+                )
+            )
+        index += 1
+    return snippets
+
+
+def action_snippets(path: str, text: str) -> list[Snippet]:
+    """Extract Python snippets from a composite action's ``steps:`` list."""
+    lines = text.splitlines(keepends=True)
+    cursor = WorkflowCursor()
+    snippets: list[Snippet] = []
+    in_steps = False
+    steps_indent = -1
+    index = 0
+    while index < len(lines):
+        raw = lines[index].rstrip("\n")
+        stripped = raw.strip()
+        indent = len(raw) - len(raw.lstrip(" "))
+        if not in_steps:
+            if stripped == "steps:":
+                in_steps = True
+                steps_indent = indent
+                cursor.reset_job("composite action")
+            index += 1
+            continue
+        if stripped and not stripped.startswith("#") and indent <= steps_indent:
+            in_steps = False
+            index += 1
+            continue
+        _step_line(cursor, raw)
+        shell = _effective_shell(lines, index, cursor)
+        block = RUN_KEY.match(raw)
+        if block:
+            block_snippets, index = _block_run_snippets(
+                lines,
+                path,
+                index,
+                block,
+                cursor,
+                shell,
+            )
+            snippets.extend(block_snippets)
+            continue
+        inline = RUN_INLINE.match(raw)
+        if inline:
+            snippets.extend(
+                _inline_run_snippets(
+                    cursor, path, index + 1, inline.group("value"), shell
+                )
             )
         index += 1
     return snippets
@@ -686,8 +814,9 @@ def _read_text(path: Path) -> str | None:
 def _collect_snippets(
     shell_names: list[str],
     workflow_names: list[str],
+    action_names: list[str],
 ) -> tuple[list[Snippet], list[str]]:
-    """Extract snippets from every tracked shell input and workflow."""
+    """Extract snippets from every tracked shell, workflow, and action input."""
     snippets: list[Snippet] = []
     errors: list[str] = []
     for name in shell_names:
@@ -706,6 +835,15 @@ def _collect_snippets(
             continue
         try:
             snippets.extend(workflow_snippets(name, text))
+        except SnippetError as error:
+            errors.append(str(error))
+    for name in action_names:
+        text = _read_text(ROOT / name)
+        if text is None:
+            errors.append(f"{name}: cannot read")
+            continue
+        try:
+            snippets.extend(action_snippets(name, text))
         except SnippetError as error:
             errors.append(str(error))
     return snippets, errors
@@ -745,12 +883,17 @@ def check_tracked_files() -> int:
     names = tracked_names()
     shell_names = tracked_shell_names(names)
     workflow_names = tracked_workflow_names(names)
+    action_names = tracked_action_names(names)
     errors: list[str] = []
     if not shell_names:
         errors.append("embedded-python: no tracked shell inputs found")
     if not workflow_names:
         errors.append("embedded-python: no tracked workflow files found")
-    snippets, extraction_errors = _collect_snippets(shell_names, workflow_names)
+    if not action_names:
+        errors.append("embedded-python: no tracked composite actions found")
+    snippets, extraction_errors = _collect_snippets(
+        shell_names, workflow_names, action_names
+    )
     errors.extend(extraction_errors)
     errors.extend(_snippet_errors(snippets, ruff))
     errors.extend(unused_fragment_ignore_errors(emitted_fragment_codes(snippets, ruff)))
@@ -759,15 +902,16 @@ def check_tracked_files() -> int:
         print("\n".join(errors), file=sys.stderr)
         print(
             f"embedded-python: {len(errors)} error(s) in {len(snippets)} "
-            f"snippet(s) across {len(shell_names)} shell input(s) and "
-            f"{len(workflow_names)} workflow file(s)",
+            f"snippet(s) across {len(shell_names)} shell input(s), "
+            f"{len(workflow_names)} workflow file(s), and "
+            f"{len(action_names)} composite action(s)",
             file=sys.stderr,
         )
         return 1
     print(
         f"embedded-python: parsed and linted {len(snippets)} snippet(s) across "
-        f"{len(shell_names)} shell input(s) and {len(workflow_names)} "
-        "workflow file(s)"
+        f"{len(shell_names)} shell input(s), {len(workflow_names)} "
+        f"workflow file(s), and {len(action_names)} composite action(s)"
     )
     return 0
 
@@ -853,6 +997,7 @@ def _selftest_workflow() -> list[str]:
         "      - uses: actions/checkout@v1\n"
         "      - name: Second step\n"
         "        run: python3 -c 'print(\"inline\")'\n"
+        "      - run: python3 -c 'print(\"dash inline\")'\n"
     )
     snippets = workflow_snippets(".github/workflows/selftest.yml", workflow)
     kinds = [
@@ -862,6 +1007,7 @@ def _selftest_workflow() -> list[str]:
         (9, "heredoc", 'job "sample", step "First step"'),
         (13, "argument", 'job "sample", step "First step"'),
         (16, "argument", 'job "sample", step "Second step"'),
+        (17, "argument", 'job "sample", step "<unnamed step>"'),
     ]
     if kinds != expected:
         failures.append(f"workflow fixture produced {kinds!r}, expected {expected!r}")
@@ -884,6 +1030,21 @@ def _selftest_workflow() -> list[str]:
         pass
     else:
         failures.append("folded run block containing Python was accepted")
+    folded_python = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Folded Python\n"
+        "        shell: python\n"
+        "        run: >\n"
+        "          print(1)\n"
+    )
+    try:
+        workflow_snippets(".github/workflows/folded-python.yml", folded_python)
+    except SnippetError:
+        pass
+    else:
+        failures.append("folded shell: python run block was accepted")
     broken = (
         "jobs:\n"
         "  sample:\n"
@@ -911,6 +1072,64 @@ def _selftest_workflow() -> list[str]:
     return failures
 
 
+def _selftest_action() -> list[str]:
+    """Return every failure of the composite-action scanner's self-test."""
+    failures: list[str] = []
+    action = (
+        "name: Selftest\n"
+        "runs:\n"
+        "  using: composite\n"
+        "  steps:\n"
+        "    - name: Heredoc\n"
+        "      shell: bash\n"
+        "      run: |\n"
+        "        python3 - <<'PY'\n"
+        "        print('action heredoc')\n"
+        "        PY\n"
+        "    - run: python3 -c 'print(\"dash\")'\n"
+        "    - name: Python shell\n"
+        "      shell: python\n"
+        "      run: |\n"
+        "        print('python shell')\n"
+        "    - run: |\n"
+        "        python3 -c 'print(\"dash block\")'\n"
+        "    - run: |\n"
+        "        print('python shell after run')\n"
+        "      shell: python\n"
+    )
+    snippets = action_snippets(".github/actions/selftest/action.yml", action)
+    kinds = [
+        (snippet.start_line, snippet.kind, snippet.context) for snippet in snippets
+    ]
+    expected = [
+        (8, "heredoc", 'job "composite action", step "Heredoc"'),
+        (11, "argument", 'job "composite action", step "<unnamed step>"'),
+        (15, "python", 'job "composite action", step "Python shell"'),
+        (17, "argument", 'job "composite action", step "<unnamed step>"'),
+        (19, "python", 'job "composite action", step "<unnamed step>"'),
+    ]
+    if kinds != expected:
+        failures.append(f"action fixture produced {kinds!r}, expected {expected!r}")
+    failures.extend(
+        f"valid action snippet rejected: {snippet.location}"
+        for snippet in snippets
+        if syntax_error(snippet) is not None
+    )
+    if tracked_action_names(
+        [
+            ".github/actions/selftest/action.yml",
+            ".github/actions/selftest/action.yaml",
+            ".github/actions/selftest/README.md",
+            ".github/workflows/action.yml",
+        ]
+    ) != [
+        ".github/actions/selftest/action.yml",
+        ".github/actions/selftest/action.yaml",
+    ]:
+        failures.append("composite-action file selection is incorrect")
+    return failures
+
+
 def _selftest_exemptions() -> list[str]:
     """Return every failure of the Ruff exemption table's self-test."""
     failures: list[str] = []
@@ -935,7 +1154,12 @@ def _selftest_exemptions() -> list[str]:
 
 def _selftest_failures() -> list[str]:
     """Return every failure of the embedded-Python self-test."""
-    return _selftest_shell() + _selftest_workflow() + _selftest_exemptions()
+    return (
+        _selftest_shell()
+        + _selftest_workflow()
+        + _selftest_action()
+        + _selftest_exemptions()
+    )
 
 
 def selftest() -> int:
@@ -946,8 +1170,9 @@ def selftest() -> int:
             print(f"selftest: {failure}", file=sys.stderr)
         return 1
     print(
-        "embedded-python selftest: ok (shell and workflow heredocs, python3 -c, "
-        "folded blocks, ignored text, 3.11 grammar, and exemption policy)"
+        "embedded-python selftest: ok (shell, workflow, and composite-action "
+        "heredocs, python3 -c, inline - run, shell: python, folded blocks, "
+        "ignored text, 3.11 grammar, and exemption policy)"
     )
     return 0
 
