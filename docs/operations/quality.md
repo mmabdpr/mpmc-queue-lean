@@ -111,12 +111,12 @@ revision, not an ad-hoc suppression.
 | C/C++ format          | clang-format                     | LLVM base, 2-space, 80 columns; every tracked C/C++ source, header, and `.inc` file, including the generated `bindings/c/include/mpmc/detail/kernel.inc`; the generator emits clang-format-canonical 80-column text, so no generated-file formatter exception is needed                                                                                                                                                                                                                                                                                                                 |
 | C/C++ analysis        | clang-tidy                       | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes                                                                                                                                                                                                                                                                                                             |
 | Analyzer set          | `tools/check_analyzer_set.py`    | `tools/quality/analyzer-set.toml` is the canonical closed set: every tracked path maps to exactly one language, every code language has a blocking tool, and every exclusion carries its policy reason; run before the language-specific gates                                                                                                                                                                                                                                                                                                                                          |
-| C#                    | .NET analyzers                   | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors                                                                                                                                                                                                                                                                                                                                                                                                           |
+| C#                    | .NET analyzers                   | `latest-all` with every analyzer diagnostic promoted to a warning and warnings treated as errors, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors                                                                                                                                                                                                                                                                                                                             |
 | Dependency advisories | cargo-audit                      | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | npm advisories        | npm audit                        | The committed `tools/quality/package-lock.json`; `--audit-level=low`, `--package-lock-only`; no install or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Python advisories     | pip-audit                        | 2.10.1 over the complete hash-locked `tools/quality/requirements.txt`; `--require-hashes --disable-pip --strict`; no resolution or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Lean                  | Lake, lean-fmt                   | Warnings as errors, built-in linters, no file-wide linter disables; lean-fmt `v4.36.0-fmt.2` checks every tracked `*.lean` file with `lake exe lean-fmt format --check`                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Rust                  | rustfmt, Clippy                  | All targets, warnings as errors, unsafe docs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Rust                  | rustfmt, Clippy                  | `clippy::all`, `clippy::pedantic`, and `clippy::cargo` on every crate and target, warnings as errors, rustdoc `-D warnings`, unsafe docs                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 The clang-tidy root profile enables `clang-diagnostic`, every check in the
 `clang-analyzer`, `bugprone`, `cert`, `concurrency`, `google`, `hicpp`, `llvm`,
@@ -617,22 +617,21 @@ builds it with the pinned 1.74 toolchain.
 ```sh
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
 cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \
-  -- -D warnings
+  -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
 cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml -- --check
 cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
-  --all-targets --locked -- -D warnings
+  --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
 cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
   --all-targets --locked
 ```
 
-The published Rust library enables `clippy::pedantic` at the crate root, so
-`cargo clippy ... -- -D warnings` enforces it on the FFI wrapper. The build
-script's two `manual_assert` findings were rewritten as `assert!`. The
-integration-test crates are separate, unpublished targets and stay on the
-default Clippy set; a pedantic trial there reports only fixture-style
-cast/assert/match findings, not library behavior. This scoping is deliberate:
-the public API is pedantic-clean, while the test fixtures keep readable
-literal casts.
+Every Rust crate and target enables the complete `clippy::all`,
+`clippy::pedantic`, and `clippy::cargo` groups through its `Cargo.toml`
+`[lints.clippy]` table, and every command below repeats the groups with
+`-D warnings`. The binding crate keeps `clippy::undocumented_unsafe_blocks`
+as an explicit denial in addition to the groups. No crate-level subset or
+blanket allow remains; the only exact allows are on reachable-value
+conversions whose inputs are bounded by construction.
 
 The C# test project documents every public fixture and test method, so
 `GenerateDocumentationFile` keeps IDE0005 active without `NoWarn CS1591`. The

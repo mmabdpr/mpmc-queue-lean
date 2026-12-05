@@ -21,10 +21,11 @@ SPDX-License-Identifier: CPAL-1.0
         needed; the repository-root .editorconfig provides the IDE0005
         severity because this project is outside bindings/csharp. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <!-- Match the binding tree's analyzer profile even though this project is
-        outside bindings/csharp and therefore does not inherit its props. -->
+    <!-- Match the binding tree's complete analyzer profile even though this
+        project is outside bindings/csharp and therefore does not inherit its
+        props. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <AnalysisLevel>11.0-recommended</AnalysisLevel>
+    <AnalysisLevel>latest-all</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
   </PropertyGroup>
   <ItemGroup>

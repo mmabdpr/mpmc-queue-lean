@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using NUnit.Framework;
@@ -8,6 +9,8 @@ using NUnit.Framework;
 namespace Mpmc.Lean.Tests;
 
 /// <summary>Verifies that the managed interop surface matches the native ABI and stays pointer-free.</summary>
+[SuppressMessage("Design", "CA1515:Consider making public types internal",
+    Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class NativeContractTests
 {
     // The interop structs are internal and visible only through the
@@ -18,10 +21,10 @@ public sealed class NativeContractTests
     [Test]
     public void InteropLayoutsMatchTheNativeAbi()
     {
-        Assert.AreEqual(24, Marshal.SizeOf<Mpmc.Lean.Interop.ShmConfig>());
-        Assert.AreEqual(16, Marshal.SizeOf<Mpmc.Lean.Interop.ShmTicket>());
-        Assert.AreEqual(32, Marshal.SizeOf<Mpmc.Lean.Interop.ShmMessage>());
-        Assert.AreEqual(16, Marshal.SizeOf<Mpmc.Lean.Interop.ShmNonce>());
+        Assert.AreEqual(24, Marshal.SizeOf<Interop.ShmConfig>());
+        Assert.AreEqual(16, Marshal.SizeOf<Interop.ShmTicket>());
+        Assert.AreEqual(32, Marshal.SizeOf<Interop.ShmMessage>());
+        Assert.AreEqual(16, Marshal.SizeOf<Interop.ShmNonce>());
     }
 
     /// <summary>Verifies callback span parameters are scoped.</summary>
@@ -142,6 +145,8 @@ public sealed class NativeContractTests
                             break;
                         case EventInfo @event:
                             AssertSafeSurface(@event.EventHandlerType!);
+                            break;
+                        default:
                             break;
                     }
                 }

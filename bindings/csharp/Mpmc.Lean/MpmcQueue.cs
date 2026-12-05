@@ -111,7 +111,7 @@ public sealed class MpmcQueue : IDisposable
     /// <summary>Logically closes the queue and defers native destruction until in-flight leases exit.</summary>
     public void Dispose()
     {
-        Interlocked.Exchange(ref _disposed, 1);
+        _ = Interlocked.Exchange(ref _disposed, 1);
         _handle.Dispose();
         GC.KeepAlive(_handle);
     }

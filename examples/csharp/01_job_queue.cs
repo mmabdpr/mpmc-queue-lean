@@ -11,6 +11,7 @@
 // Usage: bazel test //examples/csharp:01_job_queue
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using Mpmc.Lean;
 
 namespace Examples.JobQueue;
@@ -19,6 +20,8 @@ internal static class Program
 {
     private const int Capacity = 1024;
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Standalone example entry point converts any failure into its documented nonzero exit code.")]
     private static int Main()
     {
         try

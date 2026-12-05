@@ -22,7 +22,7 @@ SPDX-License-Identifier: CPAL-1.0
         executable. The solution build and dotnet format then analyze all of
         them with the same profile as the binding tree. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <AnalysisLevel>11.0-recommended</AnalysisLevel>
+    <AnalysisLevel>latest-all</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <!-- IDE0005 requires a documentation file. All example types are internal,
         so no CS1591 suppression is needed. -->

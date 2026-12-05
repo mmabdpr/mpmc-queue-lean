@@ -15,8 +15,7 @@ namespace Mpmc.Lean.Interop;
 
 internal static class NativeLibraryLoader
 {
-    private static readonly object Sync = new();
-    private static nint _handle;
+    private static readonly Lock Sync = new();
     private static string[]? _searched;
 
     [ModuleInitializer]
@@ -30,18 +29,21 @@ internal static class NativeLibraryLoader
     {
         get
         {
-            if (_handle != 0)
+            nint handle = Volatile.Read(ref field);
+            if (handle != 0)
             {
-                return _handle;
+                return handle;
             }
 
             lock (Sync)
             {
-                if (_handle == 0)
+                handle = Volatile.Read(ref field);
+                if (handle == 0)
                 {
-                    _handle = Load();
+                    handle = Load();
+                    Volatile.Write(ref field, handle);
                 }
-                return _handle;
+                return handle;
             }
         }
     }
@@ -61,12 +63,7 @@ internal static class NativeLibraryLoader
 
     private static nint Resolve(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
     {
-        if (libraryName != NativeMethods.LibraryName)
-        {
-            return 0;
-        }
-
-        return Handle;
+        return libraryName == NativeMethods.LibraryName ? Handle : 0;
     }
 
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
@@ -109,7 +106,7 @@ internal static class NativeLibraryLoader
             candidates.Add(Path.Combine(assemblyDir, fileName));
         }
 
-        _searched = candidates.ToArray();
+        _searched = [.. candidates];
         foreach (string candidate in candidates)
         {
             if (File.Exists(candidate))
@@ -168,12 +165,22 @@ internal static class NativeLibraryLoader
     {
         EnsureSupportedHost();
         string os = OperatingSystem.IsMacOS() ? "osx" : "linux";
-        string arch = RuntimeInformation.ProcessArchitecture switch
+        Architecture architecture = RuntimeInformation.ProcessArchitecture;
+        string arch = architecture switch
         {
             Architecture.Arm64 => "arm64",
             Architecture.X64 => "x64",
+            Architecture.X86
+                or Architecture.Arm
+                or Architecture.Armv6
+                or Architecture.Wasm
+                or Architecture.S390x
+                or Architecture.LoongArch64
+                or Architecture.Ppc64le
+                or Architecture.RiscV64 => throw new PlatformNotSupportedException(
+                    $"Mpmc.Lean does not support {architecture}"),
             _ => throw new PlatformNotSupportedException(
-                $"Mpmc.Lean does not support {RuntimeInformation.ProcessArchitecture}"),
+                $"Mpmc.Lean does not support {architecture}"),
         };
         return $"{os}-{arch}";
     }

@@ -1,33 +1,38 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 /// <summary>Verifies shared-memory send, receive, session, disposal, and allocation contracts.</summary>
+[SuppressMessage("Design", "CA1515:Consider making public types internal",
+    Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class ShmTests
 {
-    private static ShmOptions Options(int slots = 16, int slotSize = 64) =>
-        new(slots, slotSize, ShmPeers.SameUid);
+    private static ShmOptions Options(int slots = 16, int slotSize = 64)
+    {
+        return new(slots, slotSize, ShmPeers.SameUid);
+    }
 
     /// <summary>Verifies copy send and zero-copy receive.</summary>
     [Test]
     public void CopySendAndZeroCopyReceive()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
         Assert.AreEqual(16, channel.Capacity);
         Assert.AreEqual(64, channel.SlotSize);
         Assert.True(channel.Generation.Value != 0);
 
-        var sent = channel.TrySend([1, 2, 3, 4]);
+        ShmSendResult sent = channel.TrySend([1, 2, 3, 4]);
         Assert.True(sent.IsPublished);
 
-        var capture = new Capture();
-        var received = channel.TryReceive(
+        Capture capture = new();
+        ShmReceiveResult received = channel.TryReceive(
             capture,
-            static (Capture c, ReadOnlySpan<byte> bytes) => c.Bytes = bytes.ToArray());
+            static (c, bytes) => c.Bytes = bytes.ToArray());
         Assert.AreEqual(ShmReceiveStatus.Ok, received.Status);
         Assert.True(received.IsDelivered);
         Assert.AreEqual(new byte[] { 1, 2, 3, 4 }, capture.Bytes);
@@ -37,11 +42,11 @@ public sealed class ShmTests
     [Test]
     public void ZeroCopySendEmptyMessageAndTooLarge()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(slotSize: 8));
-        var sent = channel.TrySendWith(
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(slotSize: 8));
+        ShmSendResult sent = channel.TrySendWith(
             0,
-            static (int _, Span<byte> slot) =>
+            static (_, slot) =>
             {
                 slot[0] = 0xAB;
                 slot[1] = 0xCD;
@@ -49,23 +54,23 @@ public sealed class ShmTests
             });
         Assert.True(sent.IsPublished);
 
-        var capture = new Capture();
-        var received = channel.TryReceive(
+        Capture capture = new();
+        ShmReceiveResult received = channel.TryReceive(
             capture,
-            static (Capture c, ReadOnlySpan<byte> bytes) => c.Bytes = bytes.ToArray());
+            static (c, bytes) => c.Bytes = bytes.ToArray());
         Assert.AreEqual(ShmReceiveStatus.Ok, received.Status);
         Assert.AreEqual(new byte[] { 0xAB, 0xCD }, capture.Bytes);
 
-        var empty = channel.TrySend(ReadOnlySpan<byte>.Empty);
+        ShmSendResult empty = channel.TrySend([]);
         Assert.True(empty.IsPublished);
-        var emptyCapture = new Capture();
+        Capture emptyCapture = new();
         Assert.AreEqual(
             ShmReceiveStatus.Ok,
             channel.TryReceive(emptyCapture,
-                static (Capture c, ReadOnlySpan<byte> bytes) => c.Bytes = bytes.ToArray()).Status);
+                static (c, bytes) => c.Bytes = bytes.ToArray()).Status);
         Assert.That(emptyCapture.Bytes, Is.Empty);
 
-        var tooLarge = channel.TrySend(new byte[9]);
+        ShmSendResult tooLarge = channel.TrySend(new byte[9]);
         Assert.AreEqual(ShmSendDisposition.Failed, tooLarge.Disposition);
         Assert.AreEqual(ShmSendStatus.TooLarge, tooLarge.Status);
     }
@@ -74,14 +79,14 @@ public sealed class ShmTests
     [Test]
     public void TrustMustBeDeclaredAndNamesAreStrict()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        var status = ConnectStatus(name, new ShmOptions(4, 8));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        ShmStatus status = ConnectStatus(name, new ShmOptions(4, 8));
         Assert.AreEqual(ShmStatus.TrustNotDeclared, status);
 
         Assert.AreEqual(ShmStatus.InvalidName, ConnectStatus("", Options()));
         Assert.AreEqual(ShmStatus.InvalidName, ConnectStatus("a/b", Options()));
         Assert.AreEqual(ShmStatus.InvalidName, ConnectStatus("..", Options()));
-        string maximal = new string('m', 200);
+        string maximal = new('m', 200);
         Assert.AreEqual(ShmStatus.Ok, ConnectStatus(maximal, Options()));
         Assert.AreEqual(ShmStatus.InvalidName, ConnectStatus(new string('x', 201), Options()));
         Assert.AreEqual(ShmStatus.InvalidName, ConnectStatus("\uD800", Options()));
@@ -93,16 +98,16 @@ public sealed class ShmTests
     [Test]
     public void RemoveRetiresLiveHolderAndGenerationChanges()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
-        var generation = channel.Generation;
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
+        ShmGeneration generation = channel.Generation;
         Assert.AreEqual(ShmStatus.Ok, ShmChannel.Remove(name));
-        var removed = channel.TrySend([1]);
+        ShmSendResult removed = channel.TrySend([1]);
         Assert.AreEqual(ShmSendDisposition.Failed, removed.Disposition);
         Assert.AreEqual(ShmSendStatus.Removed, removed.Status);
 
         channel.Dispose();
-        using var recreated = ShmChannel.Connect(name, Options());
+        using ShmChannel recreated = ShmChannel.Connect(name, Options());
         Assert.AreNotEqual(generation, recreated.Generation);
     }
 
@@ -110,25 +115,25 @@ public sealed class ShmTests
     [Test]
     public void RemoveIfGenerationFencesStaleAndMatchingRemovals()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         ShmGeneration oldGeneration;
-        using (var first = ShmChannel.Connect(name, Options()))
+        using (ShmChannel first = ShmChannel.Connect(name, Options()))
         {
             oldGeneration = first.Generation;
             Assert.AreEqual(ShmStatus.Ok, ShmChannel.RemoveIfGeneration(name, oldGeneration));
-            var removed = first.TrySend([1]);
+            ShmSendResult removed = first.TrySend([1]);
             Assert.AreEqual(ShmSendDisposition.Failed, removed.Disposition);
             Assert.AreEqual(ShmSendStatus.Removed, removed.Status);
         }
 
-        using var replacement = ShmChannel.Connect(name, Options());
+        using ShmChannel replacement = ShmChannel.Connect(name, Options());
         ShmGeneration newGeneration = replacement.Generation;
         Assert.AreNotEqual(oldGeneration, newGeneration);
 
         Assert.AreEqual(ShmStatus.Mismatch, ShmChannel.RemoveIfGeneration(name, oldGeneration));
         Assert.True(replacement.TrySend([2]).IsPublished);
         byte[] destination = new byte[replacement.SlotSize];
-        var received = replacement.TryReceive(destination, out int length);
+        ShmReceiveResult received = replacement.TryReceive(destination, out int length);
         Assert.True(received.IsDelivered);
         Assert.AreEqual(1, length);
         Assert.AreEqual(2, destination[0]);
@@ -144,36 +149,36 @@ public sealed class ShmTests
     [Test]
     public void CopyOutReceiveAndSessions()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
         Assert.True(channel.TrySend([10, 20, 30]).IsPublished);
         byte[] destination = new byte[channel.SlotSize];
-        var received = channel.TryReceive(destination, out int length);
+        ShmReceiveResult received = channel.TryReceive(destination, out int length);
         Assert.AreEqual(ShmReceiveStatus.Ok, received.Status);
         Assert.AreEqual(3, length);
         Assert.AreEqual(new byte[] { 10, 20, 30 }, destination[..length]);
 
-        using var reservation = channel.CreateReservationSession();
+        using ReservationSession reservation = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, reservation.TryReserve());
         Assert.True(reservation.IsReserved);
         reservation.WithBuffer(
             7,
-            static (int value, Span<byte> slot) =>
+            static (value, slot) =>
             {
                 slot[0] = (byte)value;
                 slot[1] = 9;
             });
-        var published = reservation.Publish(2);
+        ShmSendResult published = reservation.Publish(2);
         Assert.True(published.IsPublished);
 
-        using var receiver = channel.CreateReceiveSession();
+        using ReceiveSession receiver = channel.CreateReceiveSession();
         Assert.AreEqual(ShmReceiveStatus.Ok, receiver.TryReceive());
         Assert.True(receiver.HasMessage);
         Assert.AreEqual(2, receiver.PayloadLength);
         receiver.WithPayload(
             0,
-            static (int _, ReadOnlySpan<byte> bytes) => Assert.AreEqual(2, bytes.Length));
-        var released = receiver.Release();
+            static (_, bytes) => Assert.AreEqual(2, bytes.Length));
+        ShmReceiveResult released = receiver.Release();
         Assert.True(released.IsDelivered);
         Assert.AreEqual(ShmCleanupOutcome.Succeeded, released.Cleanup);
     }
@@ -182,22 +187,22 @@ public sealed class ShmTests
     [Test]
     public void SessionCallbackExceptionCleansAndLeavesSessionReusable()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
-        using var reservation = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
+        using ReservationSession reservation = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, reservation.TryReserve());
-        Assert.Throws<InvalidOperationException>(
-            () => reservation.WithBuffer(0, static (int _, Span<byte> _) =>
+        _ = Assert.Throws<InvalidOperationException>(
+            () => reservation.WithBuffer(0, static (_, _) =>
                 throw new InvalidOperationException("writer failed")));
         Assert.False(reservation.IsReserved);
         Assert.AreEqual(ShmSendStatus.Ok, reservation.TryReserve());
         Assert.True(reservation.Cancel().IsCanceled);
 
         Assert.True(channel.TrySend([1, 2]).IsPublished);
-        using var receiver = channel.CreateReceiveSession();
+        using ReceiveSession receiver = channel.CreateReceiveSession();
         Assert.AreEqual(ShmReceiveStatus.Ok, receiver.TryReceive());
-        Assert.Throws<InvalidOperationException>(
-            () => receiver.WithPayload(0, static (int _, ReadOnlySpan<byte> _) =>
+        _ = Assert.Throws<InvalidOperationException>(
+            () => receiver.WithPayload(0, static (_, _) =>
                 throw new InvalidOperationException("reader failed")));
         Assert.False(receiver.HasMessage);
         Assert.AreEqual(ShmReceiveStatus.Empty, receiver.TryReceive());
@@ -207,38 +212,38 @@ public sealed class ShmTests
     [Test]
     public async Task SessionDisposeDuringBlockedCallbackIsDeferred()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
         Assert.True(channel.TrySend([1]).IsPublished);
-        using var receiver = channel.CreateReceiveSession();
+        using ReceiveSession receiver = channel.CreateReceiveSession();
         Assert.AreEqual(ShmReceiveStatus.Ok, receiver.TryReceive());
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var task = Task.Run(() =>
+        using ManualResetEventSlim entered = new();
+        using ManualResetEventSlim release = new();
+        Task task = Task.Run(() =>
         {
             receiver.WithPayload(
                 0,
-                (int _, ReadOnlySpan<byte> _) =>
+                (_, _) =>
                 {
                     entered.Set();
                     release.Wait();
                 });
         });
-        await Task.Run(() => Assert.True(entered.Wait(TimeSpan.FromSeconds(5))));
+        await Task.Run(() => Assert.True(entered.Wait(TimeSpan.FromSeconds(5)))).ConfigureAwait(false);
         receiver.Dispose();
         release.Set();
-        await task.WaitAsync(TimeSpan.FromSeconds(5));
+        await task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         Assert.False(receiver.HasMessage);
-        Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
+        _ = Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
     }
 
     /// <summary>Verifies abandoned reservation does not prevent channel disposal or reuse.</summary>
     [Test]
     public void AbandonedReservationDoesNotPreventChannelDisposalOrReuse()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-abandoned");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
-        using var session = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-abandoned");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using ReservationSession session = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, session.TryReserve());
         Assert.True(session.IsReserved);
 
@@ -247,36 +252,34 @@ public sealed class ShmTests
         channel.Dispose();
         GC.KeepAlive(session);
 
-        Assert.Throws<ObjectDisposedException>(
-            () => session.WithBuffer(0, static (int _, Span<byte> _) => { }));
+        _ = Assert.Throws<ObjectDisposedException>(
+            () => session.WithBuffer(0, static (_, _) => { }));
         session.Dispose();
 
-        using (ShmChannel reopened = ShmChannel.Connect(
+        using ShmChannel reopened = ShmChannel.Connect(
                    name,
-                   new ShmOptions(4, 8, ShmPeers.SameUid)))
-        {
-            Assert.True(reopened.TrySend([1]).IsPublished);
-            Assert.AreEqual(ShmStatus.Ok, ShmChannel.Remove(name));
-        }
+                   new ShmOptions(4, 8, ShmPeers.SameUid));
+        Assert.True(reopened.TrySend([1]).IsPublished);
+        Assert.AreEqual(ShmStatus.Ok, ShmChannel.Remove(name));
     }
 
     /// <summary>Verifies held session cannot touch native memory after channel disposal.</summary>
     [Test]
     public void HeldSessionCannotTouchNativeMemoryAfterChannelDisposal()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-held-close");
-        var channel = ShmChannel.Connect(name, new ShmOptions(8, 8, ShmPeers.SameUid));
-        using var bufferSession = channel.CreateReservationSession();
-        using var publishSession = channel.CreateReservationSession();
-        using var cancelSession = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-held-close");
+        ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(8, 8, ShmPeers.SameUid));
+        using ReservationSession bufferSession = channel.CreateReservationSession();
+        using ReservationSession publishSession = channel.CreateReservationSession();
+        using ReservationSession cancelSession = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, bufferSession.TryReserve());
         Assert.AreEqual(ShmSendStatus.Ok, publishSession.TryReserve());
         Assert.AreEqual(ShmSendStatus.Ok, cancelSession.TryReserve());
 
         Assert.True(channel.TrySend([1, 2]).IsPublished);
         Assert.True(channel.TrySend([3, 4]).IsPublished);
-        using var payloadReceiver = channel.CreateReceiveSession();
-        using var releaseReceiver = channel.CreateReceiveSession();
+        using ReceiveSession payloadReceiver = channel.CreateReceiveSession();
+        using ReceiveSession releaseReceiver = channel.CreateReceiveSession();
         Assert.AreEqual(ShmReceiveStatus.Ok, payloadReceiver.TryReceive());
         Assert.AreEqual(ShmReceiveStatus.Ok, releaseReceiver.TryReceive());
         Assert.AreEqual(2, payloadReceiver.PayloadLength);
@@ -286,13 +289,13 @@ public sealed class ShmTests
 
         // Every operation that would dereference a held slot must fail at
         // the SafeHandle lease before touching the closed mapping.
-        Assert.Throws<ObjectDisposedException>(
-            () => bufferSession.WithBuffer(0, static (int _, Span<byte> slot) => slot[0] = 1));
-        Assert.Throws<ObjectDisposedException>(() => publishSession.Publish(1));
-        Assert.Throws<ObjectDisposedException>(() => cancelSession.Cancel());
-        Assert.Throws<ObjectDisposedException>(
-            () => payloadReceiver.WithPayload(0, static (int _, ReadOnlySpan<byte> _) => { }));
-        Assert.Throws<ObjectDisposedException>(() => releaseReceiver.Release());
+        _ = Assert.Throws<ObjectDisposedException>(
+            () => bufferSession.WithBuffer(0, static (_, slot) => slot[0] = 1));
+        _ = Assert.Throws<ObjectDisposedException>(() => publishSession.Publish(1));
+        _ = Assert.Throws<ObjectDisposedException>(() => cancelSession.Cancel());
+        _ = Assert.Throws<ObjectDisposedException>(
+            () => payloadReceiver.WithPayload(0, static (_, _) => { }));
+        _ = Assert.Throws<ObjectDisposedException>(() => releaseReceiver.Release());
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -312,9 +315,9 @@ public sealed class ShmTests
     [Test]
     public void HeldSessionSurvivesForcedGc()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-gc");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
-        using var session = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-gc");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using ReservationSession session = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, session.TryReserve());
         for (int i = 0; i < 3; i++)
         {
@@ -327,13 +330,15 @@ public sealed class ShmTests
 
     /// <summary>Verifies dispose while reservation is acquiring ends disposed.</summary>
     [Test]
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Background test worker captures the exception so the test can assert the exact failure mode.")]
     public void DisposeWhileReservationIsAcquiringEndsDisposed()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-reserving");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
-        using var session = channel.CreateReservationSession();
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-reserving");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using ReservationSession session = channel.CreateReservationSession();
+        using ManualResetEventSlim entered = new();
+        using ManualResetEventSlim release = new();
         SessionWord.TestStateChanged = word =>
         {
             if (SessionWord.State(word) == SessionWord.Reserving)
@@ -355,8 +360,10 @@ public sealed class ShmTests
                 {
                     failure = error;
                 }
-            });
-            thread.IsBackground = true;
+            })
+            {
+                IsBackground = true
+            };
             thread.Start();
             Assert.True(entered.Wait(TimeSpan.FromSeconds(20)));
             session.Dispose();
@@ -373,14 +380,16 @@ public sealed class ShmTests
 
     /// <summary>Verifies dispose while receive is acquiring ends disposed.</summary>
     [Test]
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Background test worker captures the exception so the test can assert the exact failure mode.")]
     public void DisposeWhileReceiveIsAcquiringEndsDisposed()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-receiving");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-receiving");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
         Assert.True(channel.TrySend([1]).IsPublished);
-        using var session = channel.CreateReceiveSession();
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
+        using ReceiveSession session = channel.CreateReceiveSession();
+        using ManualResetEventSlim entered = new();
+        using ManualResetEventSlim release = new();
         SessionWord.TestStateChanged = word =>
         {
             if (SessionWord.State(word) == SessionWord.Receiving)
@@ -402,8 +411,10 @@ public sealed class ShmTests
                 {
                     failure = error;
                 }
-            });
-            thread.IsBackground = true;
+            })
+            {
+                IsBackground = true
+            };
             thread.Start();
             Assert.True(entered.Wait(TimeSpan.FromSeconds(20)));
             session.Dispose();
@@ -422,11 +433,11 @@ public sealed class ShmTests
     [Test]
     public void DisposeAfterReservationTokenIsAcquiredCleansUp()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-reserved");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-reserved");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
         Assert.True(channel.TrySend([10]).IsPublished);
         Assert.True(channel.TrySend([11]).IsPublished);
-        using var session = channel.CreateReservationSession();
+        using ReservationSession session = channel.CreateReservationSession();
         Exception? failure = RunWithDisposeHook(
             "reservation-acquired",
             () => session.TryReserve(),
@@ -464,11 +475,11 @@ public sealed class ShmTests
     [Test]
     public void DisposeBeforeReservationHeldPublicationCancelsOnce()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-before-held");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-before-held");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
         Assert.True(channel.TrySend([10]).IsPublished);
         Assert.True(channel.TrySend([11]).IsPublished);
-        using var session = channel.CreateReservationSession();
+        using ReservationSession session = channel.CreateReservationSession();
         Exception? failure = RunWithDisposeHook(
             "before-reservation-held",
             () => session.TryReserve(),
@@ -505,11 +516,11 @@ public sealed class ShmTests
     [Test]
     public void DisposeBeforeReceiveHeldPublicationReleasesOnce()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-before-receive-held");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-before-receive-held");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
         Assert.True(channel.TrySend([1]).IsPublished);
         Assert.True(channel.TrySend([6]).IsPublished);
-        using var session = channel.CreateReceiveSession();
+        using ReceiveSession session = channel.CreateReceiveSession();
         Exception? failure = RunWithDisposeHook(
             "before-receive-held",
             () => session.TryReceive(),
@@ -523,7 +534,7 @@ public sealed class ShmTests
         }
         Assert.AreEqual(3, sent);
         byte[] destination = new byte[channel.SlotSize];
-        var received = channel.TryReceive(destination, out int length);
+        ShmReceiveResult received = channel.TryReceive(destination, out int length);
         Assert.True(received.IsDelivered);
         Assert.AreEqual(1, length);
         Assert.AreEqual(6, destination[0]);
@@ -531,15 +542,16 @@ public sealed class ShmTests
 
     /// <summary>Verifies channel dispose before reservation held recycles under the acquisition lease.</summary>
     [Test]
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Background test worker captures the exception so the test can assert the exact failure mode.")]
     public void ChannelDisposeBeforeReservationHeldRecyclesUnderTheAcquisitionLease()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-channel-before-held");
-        using var owner = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
-        using var survivor = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
-        using var session = owner.CreateReservationSession();
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        Thread? worker = null;
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-channel-before-held");
+        using ShmChannel owner = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+        using ShmChannel survivor = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+        using ReservationSession session = owner.CreateReservationSession();
+        using ManualResetEventSlim entered = new();
+        using ManualResetEventSlim release = new();
         int hookTimedOut = 0;
         SessionTestHooks.Hit = phase =>
         {
@@ -552,20 +564,20 @@ public sealed class ShmTests
                 }
             }
         };
+        Exception? failure = null;
+        Thread worker = new(() =>
+        {
+            try
+            {
+                _ = session.TryReserve();
+            }
+            catch (Exception error)
+            {
+                failure = error;
+            }
+        });
         try
         {
-            Exception? failure = null;
-            worker = new Thread(() =>
-            {
-                try
-                {
-                    _ = session.TryReserve();
-                }
-                catch (Exception error)
-                {
-                    failure = error;
-                }
-            });
             worker.Start();
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
             session.Dispose();
@@ -575,8 +587,8 @@ public sealed class ShmTests
             Assert.That(failure, Is.TypeOf<ObjectDisposedException>());
             Assert.AreEqual(0, Volatile.Read(ref hookTimedOut));
 
-            using var first = survivor.CreateReservationSession();
-            using var second = survivor.CreateReservationSession();
+            using ReservationSession first = survivor.CreateReservationSession();
+            using ReservationSession second = survivor.CreateReservationSession();
             Assert.AreEqual(ShmSendStatus.Ok, first.TryReserve());
             Assert.AreEqual(ShmSendStatus.Ok, second.TryReserve());
         }
@@ -584,21 +596,23 @@ public sealed class ShmTests
         {
             release.Set();
             SessionTestHooks.Hit = null;
-            _ = worker?.Join(TimeSpan.FromSeconds(5));
+            _ = worker.Join(TimeSpan.FromSeconds(5));
         }
     }
 
     /// <summary>Verifies channel dispose before receive held recycles under the acquisition lease.</summary>
     [Test]
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Background test worker captures the exception so the test can assert the exact failure mode.")]
     public void ChannelDisposeBeforeReceiveHeldRecyclesUnderTheAcquisitionLease()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-channel-before-receive-held");
-        using var owner = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
-        using var survivor = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-channel-before-receive-held");
+        using ShmChannel owner = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
+        using ShmChannel survivor = ShmChannel.Connect(name, new ShmOptions(2, 8, ShmPeers.SameUid));
         Assert.True(owner.TrySend([1]).IsPublished);
-        using var session = owner.CreateReceiveSession();
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
+        using ReceiveSession session = owner.CreateReceiveSession();
+        using ManualResetEventSlim entered = new();
+        using ManualResetEventSlim release = new();
         Thread? worker = null;
         int hookTimedOut = 0;
         SessionTestHooks.Hit = phase =>
@@ -650,11 +664,11 @@ public sealed class ShmTests
     [Test]
     public void DisposeAfterReceiveTokenIsAcquiredReturnsTheMessage()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-received");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-received");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
         Assert.True(channel.TrySend([7]).IsPublished);
         Assert.True(channel.TrySend([6]).IsPublished);
-        using var session = channel.CreateReceiveSession();
+        using ReceiveSession session = channel.CreateReceiveSession();
         Exception? failure = RunWithDisposeHook(
             "receive-acquired",
             () => session.TryReceive(),
@@ -678,11 +692,11 @@ public sealed class ShmTests
     [Test]
     public void DisposeDuringPublishCompletionKeepsPublishedMessage()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-publishing");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
-        using var session = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-publishing");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using ReservationSession session = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, session.TryReserve());
-        session.WithBuffer(0, static (int _, Span<byte> slot) => slot[0] = 9);
+        session.WithBuffer(0, static (_, slot) => slot[0] = 9);
         ShmSendResult result = default;
         Exception? failure = RunWithDisposeHook(
             "publish-complete",
@@ -693,7 +707,7 @@ public sealed class ShmTests
         Assert.False(session.IsReserved);
 
         byte[] destination = new byte[channel.SlotSize];
-        var received = channel.TryReceive(destination, out int length);
+        ShmReceiveResult received = channel.TryReceive(destination, out int length);
         Assert.True(received.IsDelivered);
         Assert.AreEqual(1, length);
         Assert.AreEqual(9, destination[0]);
@@ -703,9 +717,9 @@ public sealed class ShmTests
     [Test]
     public void DisposeDuringCancelCompletionKeepsCancellationResult()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-cancelling");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
-        using var session = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-cancelling");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using ReservationSession session = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, session.TryReserve());
         ShmSendResult result = default;
         Exception? failure = RunWithDisposeHook(
@@ -718,7 +732,7 @@ public sealed class ShmTests
 
         Assert.True(channel.TrySend([5]).IsPublished);
         byte[] destination = new byte[channel.SlotSize];
-        var received = channel.TryReceive(destination, out int length);
+        ShmReceiveResult received = channel.TryReceive(destination, out int length);
         Assert.True(received.IsDelivered);
         Assert.AreEqual(1, length);
         Assert.AreEqual(5, destination[0]);
@@ -728,10 +742,10 @@ public sealed class ShmTests
     [Test]
     public void DisposeDuringReleaseCompletionKeepsDeliveryResult()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-releasing");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-releasing");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
         Assert.True(channel.TrySend([3]).IsPublished);
-        using var session = channel.CreateReceiveSession();
+        using ReceiveSession session = channel.CreateReceiveSession();
         Assert.AreEqual(ShmReceiveStatus.Ok, session.TryReceive());
         ShmReceiveResult result = default;
         Exception? failure = RunWithDisposeHook(
@@ -749,20 +763,20 @@ public sealed class ShmTests
     [Test]
     public void DisposeDuringCallbackExceptionCleanupPreservesException()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-callback-exception");
-        using var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
-        using var session = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-callback-exception");
+        using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        using ReservationSession session = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, session.TryReserve());
         Exception? failure = RunWithDisposeHook(
             "reservation-callback-exception",
-            () => session.WithBuffer(0, static (int _, Span<byte> _) =>
+            () => session.WithBuffer(0, static (_, _) =>
                 throw new InvalidOperationException("writer failed")),
             session.Dispose);
         Assert.That(failure, Is.TypeOf<InvalidOperationException>());
         Assert.AreEqual("writer failed", failure!.Message);
         Assert.False(session.IsReserved);
 
-        using var next = channel.CreateReservationSession();
+        using ReservationSession next = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, next.TryReserve());
         Assert.True(next.Cancel().IsCanceled);
     }
@@ -776,7 +790,7 @@ public sealed class ShmTests
             string name = TestEnvironment.NewChannelName("cs-finalize");
             try
             {
-                using var survivor = ShmChannel.Connect(
+                using ShmChannel survivor = ShmChannel.Connect(
                     name,
                     new ShmOptions(4, 8, ShmPeers.SameUid));
                 WeakReference session = AbandonSessionAndChannel(name);
@@ -792,7 +806,7 @@ public sealed class ShmTests
                 // from the collected channel.
                 Assert.True(survivor.TrySend([42]).IsPublished);
                 byte[] destination = new byte[survivor.SlotSize];
-                var received = survivor.TryReceive(destination, out int length);
+                ShmReceiveResult received = survivor.TryReceive(destination, out int length);
                 Assert.True(received.IsDelivered);
                 Assert.AreEqual(1, length);
                 Assert.AreEqual(42, destination[0]);
@@ -808,9 +822,9 @@ public sealed class ShmTests
     [Test]
     public void QueueDisposeRacesEntrantsSafely()
     {
-        using var queue = new MpmcQueue(64);
-        using var start = new ManualResetEventSlim();
-        Thread[] threads = Enumerable.Range(0, 16).Select(unused => new Thread(() =>
+        using MpmcQueue queue = new(64);
+        using ManualResetEventSlim start = new();
+        Thread[] threads = [.. Enumerable.Range(0, 16).Select(unused => new Thread(() =>
         {
             start.Wait();
             while (true)
@@ -818,14 +832,14 @@ public sealed class ShmTests
                 try
                 {
                     _ = queue.TryPush(1);
-                    _ = queue.TryPop(out ulong _);
+                    _ = queue.TryPop(out _);
                 }
                 catch (ObjectDisposedException)
                 {
                     return;
                 }
             }
-        })).ToArray();
+        }))];
         foreach (Thread thread in threads)
         {
             thread.IsBackground = true;
@@ -839,19 +853,19 @@ public sealed class ShmTests
         {
             Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
         }
-        Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
+        _ = Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
     }
 
     /// <summary>Verifies channel dispose races entrants safely.</summary>
     [Test]
     public void ChannelDisposeRacesEntrantsSafely()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name, "cs-dispose-race");
-        var channel = ShmChannel.Connect(name, Options());
-        using var start = new ManualResetEventSlim();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name, "cs-dispose-race");
+        ShmChannel channel = ShmChannel.Connect(name, Options());
+        using ManualResetEventSlim start = new();
         byte[] payload = [1];
         byte[] destination = new byte[channel.SlotSize];
-        Thread[] threads = Enumerable.Range(0, 8).Select(unused => new Thread(() =>
+        Thread[] threads = [.. Enumerable.Range(0, 8).Select(unused => new Thread(() =>
         {
             start.Wait();
             while (true)
@@ -866,7 +880,7 @@ public sealed class ShmTests
                     return;
                 }
             }
-        })).ToArray();
+        }))];
         foreach (Thread thread in threads)
         {
             thread.IsBackground = true;
@@ -883,35 +897,35 @@ public sealed class ShmTests
         ObjectDisposedException? sendFailure =
             Assert.Throws<ObjectDisposedException>(() => channel.TrySend(payload));
         Assert.AreEqual("ShmChannel", sendFailure?.ObjectName);
-        Assert.Throws<ObjectDisposedException>(() => channel.TryReceive(destination, out _));
+        _ = Assert.Throws<ObjectDisposedException>(() => channel.TryReceive(destination, out _));
     }
 
     /// <summary>Verifies a session rejects use after channel disposal.</summary>
     [Test]
     public void SessionRejectsUseAfterChannelDisposal()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        var channel = ShmChannel.Connect(name, Options());
-        using var reservation = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        ShmChannel channel = ShmChannel.Connect(name, Options());
+        using ReservationSession reservation = channel.CreateReservationSession();
         channel.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => reservation.TryReserve());
-        using var receiver = channel.CreateReceiveSession();
-        Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
+        _ = Assert.Throws<ObjectDisposedException>(() => reservation.TryReserve());
+        using ReceiveSession receiver = channel.CreateReceiveSession();
+        _ = Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
     }
 
     /// <summary>Verifies disposed sessions report their public type name.</summary>
     [Test]
     public void DisposedSessionsReportTheirPublicTypeName()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
-        using var reservation = channel.CreateReservationSession();
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
+        using ReservationSession reservation = channel.CreateReservationSession();
         reservation.Dispose();
         ObjectDisposedException? reserveFailure =
             Assert.Throws<ObjectDisposedException>(() => reservation.TryReserve());
         Assert.AreEqual("ReservationSession", reserveFailure?.ObjectName);
 
-        using var receiver = channel.CreateReceiveSession();
+        using ReceiveSession receiver = channel.CreateReceiveSession();
         receiver.Dispose();
         ObjectDisposedException? receiveFailure =
             Assert.Throws<ObjectDisposedException>(() => receiver.TryReceive());
@@ -922,17 +936,17 @@ public sealed class ShmTests
     [Test]
     public void ZeroCopyWriterCanCancelOrRejectLength()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(slotSize: 8));
-        var canceled = channel.TrySendWith(
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(slotSize: 8));
+        ShmSendResult canceled = channel.TrySendWith(
             0,
-            static (int _, Span<byte> _) => ShmWriteDecision.Cancel);
+            static (_, _) => ShmWriteDecision.Cancel);
         Assert.AreEqual(ShmSendDisposition.Canceled, canceled.Disposition);
         Assert.False(channel.TryReceive(new byte[8], out _).IsDelivered);
 
-        var tooLarge = channel.TrySendWith(
+        ShmSendResult tooLarge = channel.TrySendWith(
             0,
-            static (int _, Span<byte> _) => ShmWriteDecision.Publish(9));
+            static (_, _) => ShmWriteDecision.Publish(9));
         Assert.AreEqual(ShmSendDisposition.Failed, tooLarge.Disposition);
         Assert.AreEqual(ShmSendStatus.TooLarge, tooLarge.Status);
         Assert.False(channel.TryReceive(new byte[8], out _).IsDelivered);
@@ -948,7 +962,7 @@ public sealed class ShmTests
         string name = TestEnvironment.NewChannelName();
         try
         {
-            using var channel = ShmChannel.Connect(name, Options(slotSize: 32));
+            using ShmChannel channel = ShmChannel.Connect(name, Options(slotSize: 32));
             byte[] destination = new byte[channel.SlotSize];
             byte[] one = [1];
             for (int i = 0; i < 50; i++)
@@ -990,9 +1004,9 @@ public sealed class ShmTests
     [Test]
     public void CopyOutRequiresSlotSizedDestination()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
-        Assert.Throws<ArgumentException>(() => channel.TryReceive(new byte[1], out _));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
+        _ = Assert.Throws<ArgumentException>(() => channel.TryReceive(new byte[1], out _));
         Assert.AreEqual(ShmStatus.NotFound, ShmChannel.Remove(TestEnvironment.NewChannelName()));
         Assert.AreEqual(ShmStatus.NotFound, ShmChannel.Recover(TestEnvironment.NewChannelName()));
     }
@@ -1001,21 +1015,23 @@ public sealed class ShmTests
     [Test]
     public void CallbackCanDisposeChannel()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        var channel = ShmChannel.Connect(name, Options());
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        ShmChannel channel = ShmChannel.Connect(name, Options());
         Assert.True(channel.TrySend([1]).IsPublished);
-        var result = channel.TryReceive(
+        ShmReceiveResult result = channel.TryReceive(
             channel,
-            static (ShmChannel c, ReadOnlySpan<byte> _) =>
+            static (c, _) =>
             {
                 c.Dispose();
                 // The outer receive still holds a lease, so physical
                 // release is deferred; logical admission must still
                 // reject this new operation.
-                Assert.Throws<ObjectDisposedException>(() => c.TrySend([9]));
+                Assert.That(
+                    () => c.TrySend([9]),
+                    Throws.TypeOf<ObjectDisposedException>());
             });
         Assert.True(result.IsDelivered);
-        Assert.Throws<ObjectDisposedException>(() => channel.TrySend([2]));
+        _ = Assert.Throws<ObjectDisposedException>(() => channel.TrySend([2]));
         channel.Dispose();
     }
 
@@ -1024,18 +1040,18 @@ public sealed class ShmTests
     public async Task DisposalWhileCallbackBlockedKeepsPayloadMapped()
     {
         string name = TestEnvironment.NewChannelName();
-        using var release = new ManualResetEventSlim();
+        using ManualResetEventSlim release = new();
         try
         {
-            using var channel = ShmChannel.Connect(name, Options());
+            using ShmChannel channel = ShmChannel.Connect(name, Options());
             Assert.True(channel.TrySend([5, 6, 7]).IsPublished);
-            using var entered = new ManualResetEventSlim();
+            using ManualResetEventSlim entered = new();
             int observed = 0;
-            var task = Task.Run(() =>
+            Task task = Task.Run(() =>
             {
-                var result = channel.TryReceive(
+                ShmReceiveResult result = channel.TryReceive(
                     0,
-                    (int _, ReadOnlySpan<byte> bytes) =>
+                    (_, bytes) =>
                     {
                         entered.Set();
                         release.Wait();
@@ -1046,12 +1062,12 @@ public sealed class ShmTests
                 Assert.True(result.IsDelivered);
             });
 
-            await Task.Run(() => Assert.True(entered.Wait(TimeSpan.FromSeconds(5))));
+            await Task.Run(() => Assert.True(entered.Wait(TimeSpan.FromSeconds(5)))).ConfigureAwait(false);
             channel.Dispose();
             release.Set();
-            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            await task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             Assert.AreEqual(5 + 6 + 7, observed);
-            Assert.Throws<ObjectDisposedException>(() => channel.TrySend([8]));
+            _ = Assert.Throws<ObjectDisposedException>(() => channel.TrySend([8]));
         }
         finally
         {
@@ -1070,11 +1086,20 @@ public sealed class ShmTests
         string name = TestEnvironment.NewChannelName();
         try
         {
-            using var channel = ShmChannel.Connect(name, Options(slotSize: 32));
-            using var reservation = channel.CreateReservationSession();
-            using var receiver = channel.CreateReceiveSession();
-            ShmBufferWriter<int> writer = static (_, slot) => slot[0] = 1;
-            ShmMessageReader<int> reader = static (_, _) => { };
+            using ShmChannel channel = ShmChannel.Connect(name, Options(slotSize: 32));
+            using ReservationSession reservation = channel.CreateReservationSession();
+            using ReceiveSession receiver = channel.CreateReceiveSession();
+            static void Writer(int _, Span<byte> slot)
+            {
+                slot[0] = 1;
+            }
+            static void Reader(int state, ReadOnlySpan<byte> payload)
+            {
+                _ = state;
+                _ = payload.Length;
+            }
+            ShmBufferWriter<int> writer = Writer;
+            ShmMessageReader<int> reader = Reader;
             for (int i = 0; i < 200; i++)
             {
                 _ = reservation.TryReserve();
@@ -1117,19 +1142,21 @@ public sealed class ShmTests
         string name = TestEnvironment.NewChannelName();
         try
         {
-            using var channel = ShmChannel.Connect(name, Options());
-            static ShmReceiveResult Receive(ShmChannel ch) =>
-                ch.TryReceive(
+            using ShmChannel channel = ShmChannel.Connect(name, Options());
+            static ShmReceiveResult Receive(ShmChannel ch)
+            {
+                return ch.TryReceive(0, static (_, _) => { });
+            }
+            static ShmSendResult SendWith(ShmChannel ch)
+            {
+                return ch.TrySendWith(
                     0,
-                    static (int _, ReadOnlySpan<byte> _) => { });
-            static ShmSendResult SendWith(ShmChannel ch) =>
-                ch.TrySendWith(
-                    0,
-                    static (int _, Span<byte> slot) =>
+                    static (_, slot) =>
                     {
                         slot[0] = 1;
                         return ShmWriteDecision.Publish(1);
                     });
+            }
 
             for (int i = 0; i < 50; i++)
             {
@@ -1156,19 +1183,21 @@ public sealed class ShmTests
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static WeakReference AbandonSessionAndChannel(string name)
     {
-        var channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
-        var session = channel.CreateReservationSession();
+        ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(4, 8, ShmPeers.SameUid));
+        ReservationSession session = channel.CreateReservationSession();
         Assert.AreEqual(ShmSendStatus.Ok, session.TryReserve());
         return new WeakReference(session);
     }
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Background test worker captures the exception so the test can assert the exact failure mode.")]
     private static Exception? RunWithDisposeHook(
         string phase,
         Action operation,
         Action dispose)
     {
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
+        using ManualResetEventSlim entered = new();
+        using ManualResetEventSlim release = new();
         SessionTestHooks.Hit = reached =>
         {
             if (reached == phase)
@@ -1190,8 +1219,10 @@ public sealed class ShmTests
                 {
                     failure = error;
                 }
-            });
-            thread.IsBackground = true;
+            })
+            {
+                IsBackground = true
+            };
             thread.Start();
             Assert.True(entered.Wait(TimeSpan.FromSeconds(20)));
             dispose();

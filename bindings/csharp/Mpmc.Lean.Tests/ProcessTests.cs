@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
 using System.Globalization;
 using NUnit.Framework;
@@ -8,6 +9,8 @@ using NUnit.Framework;
 namespace Mpmc.Lean.Tests;
 
 /// <summary>Verifies cross-process delivery, crash recovery, and reservation lifetime.</summary>
+[SuppressMessage("Design", "CA1515:Consider making public types internal",
+    Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class ProcessTests
 {
     /// <summary>Verifies managed consumer receives from parent exactly once.</summary>
@@ -18,7 +21,7 @@ public sealed class ProcessTests
         const int count = 500;
         try
         {
-            using var channel = ShmChannel.Connect(name, Options());
+            using ShmChannel channel = ShmChannel.Connect(name, Options());
             using Process consumer = StartHarness(
                 "consumer", name, count.ToString(CultureInfo.InvariantCulture));
             Task<string> stdout = consumer.StandardOutput.ReadToEndAsync();
@@ -28,20 +31,21 @@ public sealed class ProcessTests
                 for (int i = 0; i < count; i++)
                 {
                     byte[] payload = new byte[8];
-                    BitConverter.TryWriteBytes(payload, 0);
-                    BitConverter.TryWriteBytes(payload.AsSpan(4), i);
-                    var sent = channel.TrySend(payload);
+                    _ = BitConverter.TryWriteBytes(payload, 0);
+                    _ = BitConverter.TryWriteBytes(payload.AsSpan(4), i);
+                    ShmSendResult sent = channel.TrySend(payload);
                     Assert.That(sent.IsPublished, Is.True, sent.ToString());
                 }
 
                 try
                 {
-                    await consumer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+                    await consumer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
                 }
                 catch
                 {
                     KillIfRunning(consumer);
-                    Console.Error.WriteLine("child stderr: " + await stderr);
+                    await Console.Error.WriteLineAsync(
+                        "child stderr: " + await stderr.ConfigureAwait(false)).ConfigureAwait(false);
                     throw;
                 }
             }
@@ -49,8 +53,8 @@ public sealed class ProcessTests
             {
                 KillIfRunning(consumer);
             }
-            string output = await stdout;
-            string errors = await stderr;
+            string output = await stdout.ConfigureAwait(false);
+            string errors = await stderr.ConfigureAwait(false);
             Assert.That(consumer.ExitCode, Is.EqualTo(0), errors);
             Assert.True(string.IsNullOrWhiteSpace(errors), errors);
 
@@ -59,8 +63,8 @@ public sealed class ProcessTests
             {
                 string[] parts = line.Split(',');
                 Assert.AreEqual(2, parts.Length);
-                int id = int.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture);
-                int sequence = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
+                int id = int.Parse(parts[0], CultureInfo.InvariantCulture);
+                int sequence = int.Parse(parts[1], CultureInfo.InvariantCulture);
                 Assert.AreEqual(0, id);
                 Assert.That(sequence, Is.InRange(0, count - 1));
                 seen[sequence]++;
@@ -82,7 +86,7 @@ public sealed class ProcessTests
         const int perProducer = 500;
         try
         {
-            using var channel = ShmChannel.Connect(name, Options());
+            using ShmChannel channel = ShmChannel.Connect(name, Options());
             using Process first = StartHarness(
                 "producer", name, perProducer.ToString(CultureInfo.InvariantCulture), "0");
             using Process second = StartHarness(
@@ -92,16 +96,16 @@ public sealed class ProcessTests
                 int total = producers * perProducer;
                 int[] seen = new int[total];
                 int received = 0;
-                var deadline = DateTime.UtcNow.AddSeconds(20);
+                DateTime deadline = DateTime.UtcNow.AddSeconds(20);
                 while (received < total)
                 {
                     if (DateTime.UtcNow >= deadline)
                     {
                         throw new TimeoutException($"received {received}/{total} producer messages");
                     }
-                    var result = channel.TryReceive(
+                    ShmReceiveResult result = channel.TryReceive(
                         0,
-                        (int _, ReadOnlySpan<byte> payload) =>
+                        (_, payload) =>
                         {
                             int producer = BitConverter.ToInt32(payload);
                             int sequence = BitConverter.ToInt32(payload[4..]);
@@ -122,8 +126,8 @@ public sealed class ProcessTests
                     Assert.AreEqual(ShmReceiveStatus.Ok, result.Status);
                 }
 
-                await first.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-                await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+                await first.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+                await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
                 Assert.AreEqual(0, first.ExitCode);
                 Assert.AreEqual(0, second.ExitCode);
                 foreach (int n in seen) { Assert.That(n, Is.EqualTo(1)); }
@@ -147,7 +151,7 @@ public sealed class ProcessTests
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
-                process.WaitForExit(5000);
+                _ = process.WaitForExit(5000);
             }
         }
         catch (InvalidOperationException)
@@ -167,7 +171,7 @@ public sealed class ProcessTests
         const int total = consumers * perConsumer;
         try
         {
-            using var channel = ShmChannel.Connect(name, Options());
+            using ShmChannel channel = ShmChannel.Connect(name, Options());
             using Process first = StartHarness(
                 "consumer", name, perConsumer.ToString(CultureInfo.InvariantCulture));
             using Process second = StartHarness(
@@ -179,9 +183,9 @@ public sealed class ProcessTests
                 for (int sequence = 0; sequence < total; sequence++)
                 {
                     byte[] payload = new byte[8];
-                    BitConverter.TryWriteBytes(payload, 0);
-                    BitConverter.TryWriteBytes(payload.AsSpan(4), sequence);
-                    var sent = channel.TrySend(payload);
+                    _ = BitConverter.TryWriteBytes(payload, 0);
+                    _ = BitConverter.TryWriteBytes(payload.AsSpan(4), sequence);
+                    ShmSendResult sent = channel.TrySend(payload);
                     if (!sent.IsPublished)
                     {
                         throw new InvalidOperationException($"send failed: {sent}");
@@ -189,7 +193,7 @@ public sealed class ProcessTests
                 }
 
                 await Task.WhenAll(first.WaitForExitAsync(), second.WaitForExitAsync())
-                    .WaitAsync(TimeSpan.FromSeconds(20));
+                    .WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             }
             finally
             {
@@ -198,14 +202,14 @@ public sealed class ProcessTests
             }
 
             int[] seen = new int[total];
-            foreach (string output in new[] { await firstOut, await secondOut })
+            foreach (string output in new[] { await firstOut.ConfigureAwait(false), await secondOut.ConfigureAwait(false) })
             {
                 foreach (string line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                 {
                     string[] parts = line.Split(',');
                     Assert.AreEqual(2, parts.Length);
-                    Assert.AreEqual(0, int.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture));
-                    int sequence = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
+                    Assert.AreEqual(0, int.Parse(parts[0], CultureInfo.InvariantCulture));
+                    int sequence = int.Parse(parts[1], CultureInfo.InvariantCulture);
                     Assert.That(sequence, Is.InRange(0, total - 1));
                     seen[sequence]++;
                 }
@@ -227,10 +231,10 @@ public sealed class ProcessTests
         {
             // 2 = MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN; 100 is the harness base.
             using Process child = StartHarness("crash-create", name, "2");
-            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             Assert.AreEqual(102, child.ExitCode);
             Assert.AreEqual(ShmStatus.Ok, ShmChannel.Recover(name));
-            using var channel = ShmChannel.Connect(name, Options());
+            using ShmChannel channel = ShmChannel.Connect(name, Options());
             Assert.True(channel.TrySend([1]).IsPublished);
         }
         finally
@@ -248,7 +252,7 @@ public sealed class ProcessTests
         {
             // 5 = MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT.
             using Process child = StartHarness("crash-create", name, "5");
-            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             Assert.AreEqual(105, child.ExitCode);
             Assert.AreEqual(ShmStatus.Corrupt, ShmChannel.Recover(name));
             Assert.AreEqual(ShmStatus.Ok, ShmChannel.Remove(name));
@@ -266,10 +270,10 @@ public sealed class ProcessTests
         string name = TestEnvironment.NewChannelName("cs-death");
         try
         {
-            using var channel = ShmChannel.Connect(name, Options());
+            using ShmChannel channel = ShmChannel.Connect(name, Options());
             using Process child = StartHarness("reserve-hold", name, "30000");
             Task<string> line = child.StandardOutput.ReadLineAsync()!;
-            string? ready = await line.WaitAsync(TimeSpan.FromSeconds(20));
+            string? ready = await line.WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             Assert.AreEqual("RESERVED", ready);
 
             int sent = 0;
@@ -281,7 +285,7 @@ public sealed class ProcessTests
             Assert.AreEqual(channel.Capacity - 1, sent);
 
             KillIfRunning(child);
-            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             Assert.False(channel.TrySend([2]).IsPublished);
         }
         finally
@@ -290,7 +294,10 @@ public sealed class ProcessTests
         }
     }
 
-    private static ShmOptions Options() => new(1024, 16, ShmPeers.SameUid);
+    private static ShmOptions Options()
+    {
+        return new(1024, 16, ShmPeers.SameUid);
+    }
 
     private static Process StartHarness(params string[] arguments)
     {
@@ -349,8 +356,8 @@ public sealed class ProcessTests
             "child");
         string childHome = Path.Combine(childRoot, "home");
         string childTmp = Path.Combine(childRoot, "tmp");
-        Directory.CreateDirectory(childHome);
-        Directory.CreateDirectory(childTmp);
+        _ = Directory.CreateDirectory(childHome);
+        _ = Directory.CreateDirectory(childTmp);
         start.Environment["HOME"] = childHome;
         start.Environment["DOTNET_CLI_HOME"] = childHome;
         start.Environment["TMPDIR"] = childTmp;

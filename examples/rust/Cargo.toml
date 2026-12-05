@@ -38,3 +38,9 @@ path = "05_backpressure.rs"
 [[bin]]
 name = "06_large_object"
 path = "06_large_object.rs"
+
+# Same closed Clippy gate as the binding crate: all, pedantic, and cargo.
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }

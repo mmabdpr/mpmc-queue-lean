@@ -11,6 +11,14 @@ SPDX-License-Identifier: CPAL-1.0
         the fixture must exercise the same using directives as a consumer. -->
     <ImplicitUsings>disable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <!-- This project is a synthetic compiler-error input, not shipped code.
+        The negative-case script builds it once per case and requires the
+        exact CS diagnostic produced by the region under test. The binding
+        tree's closed analyzer profile would fail the build first (and its
+        style fixes would move the fixed source regions the script asserts
+        on), so analyzers stay off for this fixture alone. -->
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Mpmc.Lean/Mpmc.Lean.csproj" />

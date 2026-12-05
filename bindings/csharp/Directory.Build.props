@@ -12,10 +12,12 @@ SPDX-License-Identifier: CPAL-1.0
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
-    <!-- Pin the built-in analyzer profile and run IDE code-style rules so the
-        C# tree (library, tests, harnesses, and package consumers) is gated by
-        the same analysis independent of the installed SDK default. -->
-    <AnalysisLevel>11.0-recommended</AnalysisLevel>
+    <!-- Pin the complete built-in analyzer profile and run IDE code-style
+        rules so the C# tree (library, tests, harnesses, examples, benchmarks,
+        and package consumers) is gated by every rule the pinned SDK exposes.
+        The repository-root .editorconfig promotes the resulting diagnostics to
+        warnings, which TreatWarningsAsErrors makes blocking. -->
+    <AnalysisLevel>latest-all</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <!-- Audit every direct and transitive package from the explicit audit
         source in NuGet.config, and make every NuGet audit diagnostic a hard

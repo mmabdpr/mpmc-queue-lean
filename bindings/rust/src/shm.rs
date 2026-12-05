@@ -114,16 +114,14 @@ pub enum AtomicBackend {
 /// The answer is fixed for the loaded native library.  An unknown value from
 /// a future native build is reported as [`AtomicBackend::Unavailable`].
 #[must_use]
-#[allow(clippy::match_same_arms)] // The explicit native value is part of the documented mapping.
 pub fn atomic_backend() -> AtomicBackend {
     // SAFETY: the function has no arguments, returns an enum as an `int`, and
     // touches no caller-owned memory.
     match unsafe { ffi::mpmc_shm_atomic_backend_class() } {
-        ffi::atomic_backend::UNAVAILABLE => AtomicBackend::Unavailable,
         ffi::atomic_backend::X86_64_CMPXCHG16B => AtomicBackend::X86_64Cmpxchg16b,
         ffi::atomic_backend::ARM64_LSE => AtomicBackend::Arm64Lse,
         ffi::atomic_backend::ARM64_LLSC_EXPERIMENTAL => AtomicBackend::Arm64LlscExperimental,
-        // An unknown future value.
+        // `UNAVAILABLE` and any unknown future value.
         _ => AtomicBackend::Unavailable,
     }
 }
@@ -134,7 +132,7 @@ pub fn atomic_backend() -> AtomicBackend {
 /// [`Config::trust_peers`].  A configuration without that declaration is
 /// rejected by [`Channel::connect`] with
 /// [`ConnectError::TrustNotDeclared`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Config {
     slots: u64,
     slot_size: u64,
@@ -474,11 +472,16 @@ impl fmt::Display for RemoveError {
 
 impl std::error::Error for RemoveError {}
 
-fn connect_impl(name: &str, config: &Config) -> Result<Channel, ConnectError> {
+fn connect_impl(
+    name: &str,
+    slots: u64,
+    slot_size: u64,
+    trusted: bool,
+) -> Result<Channel, ConnectError> {
     if !valid_name(name) {
         return Err(ConnectError::InvalidName);
     }
-    if !config.trusted {
+    if !trusted {
         return Err(ConnectError::TrustNotDeclared);
     }
     let c_name = CString::new(name).map_err(|_| ConnectError::InvalidName)?;
@@ -486,8 +489,8 @@ fn connect_impl(name: &str, config: &Config) -> Result<Channel, ConnectError> {
         size: u32::try_from(std::mem::size_of::<ffi::mpmc_shm_config>())
             .expect("the FFI config size fits u32"),
         peers: ffi::PEERS_SAME_UID,
-        slots: config.slots,
-        slot_size: config.slot_size,
+        slots,
+        slot_size,
     };
     let mut status: c_int = ffi::status::OK;
     // SAFETY: `c_name` is a NUL-terminated owned string and `raw_config`
@@ -547,8 +550,17 @@ impl Channel {
     ///
     /// [`ConnectError::InvalidName`], [`ConnectError::TrustNotDeclared`], and
     /// the other variants of [`ConnectError`].
+    // The public contract hands the validated `Config` to the channel by value.
+    // Taking a reference or restoring `Copy` would change that move semantics,
+    // so this exact lint is the false positive relative to the API contract.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn connect(name: &str, config: Config) -> Result<Self, ConnectError> {
-        connect_impl(name, &config)
+        let Config {
+            slots,
+            slot_size,
+            trusted,
+        } = config;
+        connect_impl(name, slots, slot_size, trusted)
     }
 
     /// Marks a channel for retirement.
@@ -1901,7 +1913,6 @@ fn name_op(
     }
 }
 
-#[allow(clippy::match_same_arms)] // Explicit native values are part of the documented mapping.
 fn connect_error(status: c_int) -> ConnectError {
     match status {
         ffi::status::INVALID_NAME => ConnectError::InvalidName,
@@ -1914,17 +1925,14 @@ fn connect_error(status: c_int) -> ConnectError {
         ffi::status::PERMISSION => ConnectError::Permission,
         ffi::status::UNSUPPORTED => ConnectError::Unsupported,
         ffi::status::NO_SPACE => ConnectError::NoSpace,
-        ffi::status::CORRUPT => ConnectError::Corrupt,
+        ffi::status::CORRUPT | ffi::status::INVALID => ConnectError::Corrupt,
         ffi::status::NAME_COLLISION => ConnectError::NameCollision,
-        ffi::status::IO => ConnectError::Io,
-        ffi::status::INVALID => ConnectError::Corrupt,
-        // `NOT_FOUND`, an unexpected status, or a null handle with `OK`:
-        // report an I/O failure rather than exposing a raw code.
+        // `IO`, `NOT_FOUND`, an unexpected status, or a null handle with
+        // `OK`: report an I/O failure rather than exposing a raw code.
         _ => ConnectError::Io,
     }
 }
 
-#[allow(clippy::match_same_arms)] // Explicit native values are part of the documented mapping.
 fn remove_error(status: c_int) -> RemoveError {
     match status {
         ffi::status::INVALID_NAME => RemoveError::InvalidName,
@@ -1937,14 +1945,12 @@ fn remove_error(status: c_int) -> RemoveError {
         ffi::status::NO_SPACE => RemoveError::NoSpace,
         ffi::status::CORRUPT => RemoveError::Corrupt,
         ffi::status::NAME_COLLISION => RemoveError::NameCollision,
-        ffi::status::IO => RemoveError::Io,
-        // `NOT_FOUND` (handled as success before this) or an unexpected
-        // status.
+        // `IO`, `NOT_FOUND` (handled as success before this), or an
+        // unexpected status.
         _ => RemoveError::Io,
     }
 }
 
-#[allow(clippy::match_same_arms)] // Explicit native values are part of the documented mapping.
 fn send_error(status: c_int) -> TrySendError {
     match status {
         ffi::status::NO_BUFFER => TrySendError::NoBuffer,
@@ -1952,9 +1958,8 @@ fn send_error(status: c_int) -> TrySendError {
         ffi::status::EXHAUSTED => TrySendError::Exhausted,
         ffi::status::REMOVED => TrySendError::Removed,
         ffi::status::FORKED => TrySendError::Forked,
-        ffi::status::INVALID => TrySendError::Corrupt,
-        // `CORRUPT` or an unexpected status: the safe wrapper cannot recover
-        // a meaningful message from it.
+        // `CORRUPT`, `INVALID`, or an unexpected status: the safe wrapper
+        // cannot recover a meaningful message from it.
         _ => TrySendError::Corrupt,
     }
 }

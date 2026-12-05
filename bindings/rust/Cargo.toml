@@ -49,3 +49,11 @@ cc = "1.2"
 [lints.rust]
 missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "deny"
+
+# The closed Rust gate: every lint in the stable all, pedantic, and cargo
+# groups is an error on every target.  A future Clippy release that adds a
+# lint to one of these groups is picked up by the pinned-toolchain review.
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }

@@ -31,6 +31,7 @@ type DataSubscriber = Subscriber<Ipc, [u8], ()>;
 type DataSample = Sample<Ipc, [u8], ()>;
 
 const HEADER_BYTES: usize = 64;
+const HEADER_BYTES_U32: u32 = 64;
 const MAGIC: u64 = 0x4d50_4d43_4c41_5247;
 const VERSION: u32 = 1;
 const KIND_ARRAY: u16 = 1;
@@ -42,6 +43,7 @@ const HASH_PRIME: u64 = 0x100_0000_01b3;
 const VALUE_PRIME: u64 = 0x9e37_79b9_7f4a_7c15;
 const BYTE_HASH_OFFSET: u64 = 0x8422_2325_cbf2_9ce4;
 const DOC_BYTES: usize = 4096;
+const DOC_BYTES_U32: u32 = 4096;
 const DOC_MAGIC: u64 = 0x3143_4f44_434d_504d;
 const MAX_CHUNK: u64 = 1 << 30;
 const MAX_CHUNKS: u64 = 1 << 24;
@@ -124,6 +126,22 @@ fn read_config(path: &str) -> Result<Config, String> {
     })
 }
 
+/// Narrow a validated size or count; panic instead of silently truncating if
+/// an internal invariant is ever violated.
+fn as_usize(value: u64) -> usize {
+    usize::try_from(value).expect("value fits usize")
+}
+
+/// Narrow a validated count to the 32-bit frame field.
+fn as_u32(value: u64) -> u32 {
+    u32::try_from(value).expect("value fits u32")
+}
+
+/// Narrow a validated byte value.
+fn as_u8(value: u64) -> u8 {
+    u8::try_from(value).expect("value fits u8")
+}
+
 /* ----------------------------- control ---------------------------- */
 
 const CTL_MAGIC: usize = 0;
@@ -196,7 +214,8 @@ impl Control {
             unsafe { libc::close(fd) };
             return Err(format!("fstat: {error}"));
         }
-        if stat.st_size < 0 || (stat.st_size as u64) < bytes {
+        let file_bytes = u64::try_from(stat.st_size).unwrap_or(0);
+        if file_bytes < bytes {
             // SAFETY: `fd` has not been closed on this path.
             unsafe { libc::close(fd) };
             return Err("control region is too small".into());
@@ -208,7 +227,7 @@ impl Control {
         let mapped = unsafe {
             libc::mmap(
                 ptr::null_mut(),
-                bytes as usize,
+                as_usize(bytes),
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED,
                 fd,
@@ -222,8 +241,8 @@ impl Control {
             return Err(format!("mmap: {}", IoError::last_os_error()));
         }
         let control = Self {
-            base: mapped as *mut u64,
-            bytes: bytes as usize,
+            base: mapped.cast::<u64>(),
+            bytes: as_usize(bytes),
             chunk_count,
             window,
         };
@@ -259,7 +278,7 @@ impl Control {
 
     fn published_slot(&self, index: u64) -> &AtomicU64 {
         let base = CTL_FIXED as u64 + bitmap_words(self.chunk_count);
-        self.atom((base + index % self.window) as usize)
+        self.atom(as_usize(base + index % self.window))
     }
 
     fn store_published(&self, index: u64, value: u64) {
@@ -358,7 +377,7 @@ impl Control {
         // range stays inside the mapping.  Each endpoint has exactly one
         // writer, so the mutable slice does not alias another live reference.
         let text = unsafe {
-            std::slice::from_raw_parts_mut(self.base.add(text_base) as *mut u8, ERROR_TEXT_BYTES)
+            std::slice::from_raw_parts_mut(self.base.add(text_base).cast::<u8>(), ERROR_TEXT_BYTES)
         };
         text.fill(0);
         let bytes = message.as_bytes();
@@ -391,13 +410,13 @@ impl Drop for Control {
             // SAFETY: `base` is the non-null pointer returned by `mmap` for
             // exactly `bytes` bytes, and `Drop` runs once, so the mapping is
             // still live and is unmapped at most once.
-            unsafe { libc::munmap(self.base as *mut libc::c_void, self.bytes) };
+            unsafe { libc::munmap(self.base.cast::<libc::c_void>(), self.bytes) };
             self.base = ptr::null_mut();
         }
     }
 }
 
-#[inline(always)]
+#[inline]
 fn spin_pause() {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: `yield` has no operands, reads and writes no memory, and is
@@ -424,7 +443,8 @@ fn now_ns() -> u64 {
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
         return 0;
     }
-    (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+    u64::try_from(ts.tv_sec).expect("monotonic seconds are non-negative") * 1_000_000_000
+        + u64::try_from(ts.tv_nsec).expect("monotonic nanoseconds are non-negative")
 }
 
 /*
@@ -456,7 +476,7 @@ fn worker_alive(
     }
     let expected = control.supervisor_pid();
     // SAFETY: `getppid` takes no arguments and cannot violate memory safety.
-    let parent = unsafe { libc::getppid() } as u64;
+    let parent = u64::try_from(unsafe { libc::getppid() }).expect("parent pid is non-negative");
     if (expected != 0 && parent != expected) || (expected == 0 && parent == 1) {
         return Err("supervisor exited".into());
     }
@@ -507,7 +527,7 @@ impl Histogram {
         self.rng ^= self.rng << 17;
         let index = self.rng % self.observed;
         if index < self.max_samples as u64 {
-            self.samples[index as usize] = value;
+            self.samples[as_usize(index)] = value;
         }
     }
 
@@ -515,6 +535,13 @@ impl Histogram {
         self.maximum
     }
 
+    // `samples` is capped at 4,000,000 and `fraction` is in [0, 1], so both
+    // conversions are exact for every reachable value.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
     fn percentile(&self, fraction: f64) -> u64 {
         if self.samples.is_empty() {
             return 0;
@@ -589,7 +616,7 @@ impl Stats {
         let mut out = String::new();
         let role = if producer { "producer" } else { "consumer" };
         writeln!(out, "role={role}").unwrap();
-        writeln!(out, "measured={}", if self.measured { 1 } else { 0 }).unwrap();
+        writeln!(out, "measured={}", i32::from(self.measured)).unwrap();
         writeln!(out, "start_ns={}", self.start_ns).unwrap();
         writeln!(out, "done_ns={}", self.done_ns).unwrap();
         writeln!(out, "sent={}", self.sent).unwrap();
@@ -666,13 +693,15 @@ fn usage() -> (u64, u64) {
         return (0, 0);
     }
     let time = |value: libc::timeval| {
-        (value.tv_sec as u64) * 1_000_000_000 + (value.tv_usec as u64) * 1000
+        u64::try_from(value.tv_sec).expect("cpu seconds are non-negative") * 1_000_000_000
+            + u64::try_from(value.tv_usec).expect("cpu microseconds are non-negative") * 1000
     };
     let cpu = time(info.ru_utime) + time(info.ru_stime);
+    let max_rss = u64::try_from(info.ru_maxrss).expect("max rss is non-negative");
     let rss = if cfg!(target_os = "macos") {
-        info.ru_maxrss as u64
+        max_rss
     } else {
-        (info.ru_maxrss as u64) * 1024
+        max_rss * 1024
     };
     (cpu, rss)
 }
@@ -715,28 +744,28 @@ fn hash_byte(mut hash: u64, data: &[u8]) -> u64 {
     hash
 }
 
-#[inline(always)]
+#[inline]
 fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES]) {
     let string_len = 32 + record.wrapping_rem(193);
     let map_count = 8 + record.wrapping_rem(25);
-    let tree_nodes = 8u64 << (record.wrapping_rem(3) as u32);
+    let tree_nodes = 8u64 << as_u32(record.wrapping_rem(3));
     let graph_edges = 16 + record.wrapping_rem(49);
 
     /* Zero only the unused tails; every other byte is a field write below. */
-    out[64 + string_len as usize..320].fill(0);
-    out[320 + (map_count * 16) as usize..832].fill(0);
-    out[832 + (tree_nodes * 24) as usize..1600].fill(0);
-    out[1600 + (graph_edges * 24) as usize..3136].fill(0);
+    out[64 + as_usize(string_len)..320].fill(0);
+    out[320 + as_usize(map_count * 16)..832].fill(0);
+    out[832 + as_usize(tree_nodes * 24)..1600].fill(0);
+    out[1600 + as_usize(graph_edges * 24)..3136].fill(0);
 
     put_u64(out, 0, DOC_MAGIC);
     put_u64(out, 8, record);
     put_u64(out, 16, stream_id);
-    put_u32(out, 24, DOC_BYTES as u32);
+    put_u32(out, 24, DOC_BYTES_U32);
     put_u32(out, 28, 0x1f);
-    put_u32(out, 32, string_len as u32);
-    put_u32(out, 36, map_count as u32);
-    put_u32(out, 40, tree_nodes as u32);
-    put_u32(out, 44, graph_edges as u32);
+    put_u32(out, 32, as_u32(string_len));
+    put_u32(out, 36, as_u32(map_count));
+    put_u32(out, 40, as_u32(tree_nodes));
+    put_u32(out, 44, as_u32(graph_edges));
     put_u32(out, 48, 1);
     put_u32(out, 52, 0);
     put_u64(out, 56, 0);
@@ -747,13 +776,13 @@ fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES]) {
             .wrapping_add(j.wrapping_mul(11))
             .wrapping_add(byte)
             % 95;
-        out[64 + j as usize] = (0x20 + value) as u8;
+        out[64 + as_usize(j)] = as_u8(0x20 + value);
     }
     for k in 0..map_count {
         let key = record.wrapping_mul(VALUE_PRIME) ^ k.wrapping_mul(HASH_PRIME);
         let value = key ^ stream_id.wrapping_add(k);
-        put_u64(out, 320 + (k * 16) as usize, key);
-        put_u64(out, 320 + (k * 16) as usize + 8, value);
+        put_u64(out, 320 + as_usize(k * 16), key);
+        put_u64(out, 320 + as_usize(k * 16) + 8, value);
     }
     for n in 0..tree_nodes {
         let parent = if n == 0 { u64::MAX } else { (n - 1) / 2 };
@@ -765,23 +794,25 @@ fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES]) {
         if 2 * n + 2 < tree_nodes {
             child_mask |= 2;
         }
-        put_u64(out, 832 + (n * 24) as usize, parent);
-        put_u64(out, 832 + (n * 24) as usize + 8, value);
-        put_u64(out, 832 + (n * 24) as usize + 16, child_mask);
+        put_u64(out, 832 + as_usize(n * 24), parent);
+        put_u64(out, 832 + as_usize(n * 24) + 8, value);
+        put_u64(out, 832 + as_usize(n * 24) + 16, child_mask);
     }
     let mask = tree_nodes - 1;
     for e in 0..graph_edges {
         let source = record.wrapping_add(e.wrapping_mul(7)) & mask;
         let target = record.wrapping_add(e.wrapping_mul(13)).wrapping_add(1) & mask;
         let weight = stream_id ^ record.wrapping_mul(VALUE_PRIME) ^ e;
-        put_u64(out, 1600 + (e * 24) as usize, source);
-        put_u64(out, 1600 + (e * 24) as usize + 8, target);
-        put_u64(out, 1600 + (e * 24) as usize + 16, weight);
+        put_u64(out, 1600 + as_usize(e * 24), source);
+        put_u64(out, 1600 + as_usize(e * 24) + 8, target);
+        put_u64(out, 1600 + as_usize(e * 24) + 16, weight);
     }
     for i in 0..960u64 {
-        out[3136 + i as usize] = (0x5au64
-            .wrapping_add(record.wrapping_mul(31))
-            .wrapping_add(i.wrapping_mul(17))) as u8;
+        out[3136 + as_usize(i)] = as_u8(
+            0x5au64
+                .wrapping_add(record.wrapping_mul(31))
+                .wrapping_add(i.wrapping_mul(17)),
+        );
     }
 }
 
@@ -791,7 +822,7 @@ fn document_fill_range(stream_id: u64, offset: u64, out: &mut [u8]) {
     while done < out.len() {
         let global = offset + done as u64;
         let record = global / DOC_BYTES as u64;
-        let within = (global % DOC_BYTES as u64) as usize;
+        let within = as_usize(global % DOC_BYTES as u64);
         let take = (out.len() - done).min(DOC_BYTES - within);
         if within == 0 && take == DOC_BYTES {
             let full: &mut [u8; DOC_BYTES] = (&mut out[done..done + DOC_BYTES]).try_into().unwrap();
@@ -810,7 +841,7 @@ fn document_check_range(stream_id: u64, offset: u64, data: &[u8]) -> bool {
     while done < data.len() {
         let global = offset + done as u64;
         let record = global / DOC_BYTES as u64;
-        let within = (global % DOC_BYTES as u64) as usize;
+        let within = as_usize(global % DOC_BYTES as u64);
         let take = (data.len() - done).min(DOC_BYTES - within);
         document_fill(stream_id, record, &mut scratch);
         if within == 0 && take == DOC_BYTES {
@@ -982,15 +1013,15 @@ fn write_header(
     buf[..HEADER_BYTES].fill(0);
     put_u64(buf, 0, MAGIC);
     put_u32(buf, 8, VERSION);
-    put_u32(buf, 12, HEADER_BYTES as u32);
+    put_u32(buf, 12, HEADER_BYTES_U32);
     put_u64(buf, 16, stream_id);
     put_u64(buf, 24, total);
     put_u64(buf, 32, header.offset);
-    put_u32(buf, 40, header.payload as u32);
+    put_u32(buf, 40, as_u32(header.payload));
     put_u32(buf, 44, header.index);
-    put_u32(buf, 48, count as u32);
-    buf[52] = kind as u8;
-    buf[54] = if last { FLAG_LAST as u8 } else { 0 };
+    put_u32(buf, 48, as_u32(count));
+    buf[52] = as_u8(u64::from(kind));
+    buf[54] = if last { as_u8(u64::from(FLAG_LAST)) } else { 0 };
     put_u64(buf, 56, header.checksum);
 }
 
@@ -998,27 +1029,27 @@ fn decode_header(buf: &[u8], stream_id: u64, geo: &Geometry) -> Option<Header> {
     if buf.len() < HEADER_BYTES
         || get_u64(buf, 0) != MAGIC
         || get_u32(buf, 8) != VERSION
-        || get_u32(buf, 12) != HEADER_BYTES as u32
+        || get_u32(buf, 12) != HEADER_BYTES_U32
         || get_u64(buf, 16) != stream_id
         || get_u64(buf, 24) != geo.total
-        || get_u32(buf, 48) as u64 != geo.count
-        || buf[52] as u16 != geo.kind
+        || u64::from(get_u32(buf, 48)) != geo.count
+        || u16::from(buf[52]) != geo.kind
         || buf[53] != 0
         || buf[55] != 0
-        || buf[54] & !(FLAG_LAST as u8) != 0
+        || buf[54] & !as_u8(u64::from(FLAG_LAST)) != 0
     {
         return None;
     }
     let offset = get_u64(buf, 32);
     let payload = u64::from(get_u32(buf, 40));
     let index = get_u32(buf, 44);
-    let last = buf[54] & FLAG_LAST as u8 != 0;
+    let last = buf[54] & as_u8(u64::from(FLAG_LAST)) != 0;
     let checksum = get_u64(buf, 56);
-    if index as u64 >= geo.count
+    if u64::from(index) >= geo.count
         || offset != u64::from(index) * geo.chunk
         || offset >= geo.total
-        || payload != chunk_payload(geo, index as u64)
-        || last != (index as u64 + 1 == geo.count)
+        || payload != chunk_payload(geo, u64::from(index))
+        || last != (u64::from(index) + 1 == geo.count)
     {
         return None;
     }
@@ -1047,8 +1078,8 @@ fn create_service(node: &Node<Ipc>, name: &str, buffer: usize) -> Result<DataSer
 
 struct Iceoryx {
     _node: Node<Ipc>,
-    _data: DataService,
-    _ack: DataService,
+    data: DataService,
+    ack: DataService,
     publisher: Option<DataPublisher>,
     subscriber: Option<DataSubscriber>,
     ack_publisher: Option<DataPublisher>,
@@ -1089,10 +1120,10 @@ impl Iceoryx {
         let node = NodeBuilder::new()
             .create::<Ipc>()
             .map_err(|error| format!("node: {error}"))?;
-        let data = create_service(&node, &config.data_name, config.window as usize)?;
-        let ack = create_service(&node, &config.ack_name, config.window.max(16) as usize)?;
-        let loan_capacity = (config.window + 1) as usize;
-        let initial_slice_bytes = (config.chunk + HEADER_BYTES as u64) as usize;
+        let data = create_service(&node, &config.data_name, as_usize(config.window))?;
+        let ack = create_service(&node, &config.ack_name, as_usize(config.window.max(16)))?;
+        let loan_capacity = as_usize(config.window + 1);
+        let initial_slice_bytes = as_usize(config.chunk + HEADER_BYTES as u64);
         let static_config = data.static_config();
         let subscriber_slots = static_config.subscriber_max_buffer_size();
         let pool_slots = static_config.max_subscribers()
@@ -1102,8 +1133,8 @@ impl Iceoryx {
             + loan_capacity;
         let mut transport = Self {
             _node: node,
-            _data: data,
-            _ack: ack,
+            data,
+            ack,
             publisher: None,
             subscriber: None,
             ack_publisher: None,
@@ -1117,30 +1148,30 @@ impl Iceoryx {
         };
         if config.producer {
             let publisher = transport
-                ._data
+                .data
                 .publisher_builder()
-                .initial_max_slice_len((config.chunk + HEADER_BYTES as u64) as usize)
-                .max_loaned_samples((config.window + 1) as usize)
+                .initial_max_slice_len(as_usize(config.chunk + HEADER_BYTES as u64))
+                .max_loaned_samples(as_usize(config.window + 1))
                 .backpressure_strategy(BackpressureStrategy::RetryUntilDelivered)
                 .create()
                 .map_err(|error| format!("data publisher: {error}"))?;
             let subscriber = transport
-                ._ack
+                .ack
                 .subscriber_builder()
-                .buffer_size(config.window.max(16) as usize)
+                .buffer_size(as_usize(config.window.max(16)))
                 .create()
                 .map_err(|error| format!("ack subscriber: {error}"))?;
             transport.publisher = Some(publisher);
             transport.ack_subscriber = Some(subscriber);
         } else {
             let subscriber = transport
-                ._data
+                .data
                 .subscriber_builder()
-                .buffer_size(config.window as usize)
+                .buffer_size(as_usize(config.window))
                 .create()
                 .map_err(|error| format!("data subscriber: {error}"))?;
             let publisher = transport
-                ._ack
+                .ack
                 .publisher_builder()
                 .initial_max_slice_len(8)
                 .max_loaned_samples(64)
@@ -1185,7 +1216,7 @@ impl Iceoryx {
             .as_ref()
             .ok_or_else(|| "publisher is not open".to_string())?;
         let payload = chunk_payload(geo, index);
-        let framed = HEADER_BYTES + payload as usize;
+        let framed = HEADER_BYTES + as_usize(payload);
         let offset = index * geo.chunk;
         loop {
             worker_alive(control, deadline_ns, "producer send", checks)?;
@@ -1198,7 +1229,7 @@ impl Iceoryx {
                 }
                 Err(error) => return Err(format!("data loan: {error}")),
             };
-            let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
+            let dst = sample.payload_mut().as_mut_ptr().cast::<u8>();
             /* The loan is uninitialized. Initialize every byte before forming
              * a u8 slice; otherwise from_raw_parts_mut over uninitialized
              * memory is undefined behavior. */
@@ -1231,7 +1262,7 @@ impl Iceoryx {
                 Header {
                     offset,
                     payload,
-                    index: index as u32,
+                    index: as_u32(index),
                     checksum,
                 },
             );
@@ -1297,7 +1328,7 @@ impl Iceoryx {
                 }
                 Err(error) => return Err(format!("ack loan: {error}")),
             };
-            let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
+            let dst = sample.payload_mut().as_mut_ptr().cast::<u8>();
             // SAFETY: `dst` points to the loan's uninitialized eight-byte
             // payload and the source is an eight-byte array, so the copy
             // initializes the whole loan without overlap.
@@ -1308,15 +1339,11 @@ impl Iceoryx {
             let sample = unsafe { sample.assume_init() };
             match sample.send() {
                 Ok(1) => return Ok(()),
-                Ok(0) => {
+                Ok(0)
+                | Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
                     wait_spin(control, deadline_ns, "consumer ack", checks)?;
-                    continue;
                 }
                 Ok(other) => return Err(format!("ack reached {other} subscribers")),
-                Err(SendError::LoanError(LoanError::OutOfMemory | LoanError::ExceedsMaxLoans)) => {
-                    wait_spin(control, deadline_ns, "consumer ack", checks)?;
-                    continue;
-                }
                 Err(error) => return Err(format!("ack publish: {error}")),
             }
         }
@@ -1364,35 +1391,31 @@ fn poll_acks(transport: &Iceoryx, control: &Control, state: AckState<'_>) -> Res
         checks,
     } = state;
     loop {
-        match transport.poll_ack()? {
-            Some(count) => {
-                if count == 0 {
-                    return Err("zero ack".into());
-                }
-                if count <= *acked {
-                    worker_alive(control, *deadline_ns, "producer ack", checks)?;
-                    continue;
-                }
-                if count > sent {
-                    return Err("ack received for an unsent chunk".into());
-                }
-                if count != *acked + 1 {
-                    return Err("ack gap".into());
-                }
-                *acked = count;
-                *deadline_ns = now_ns() + timeout_ms * 1_000_000;
-                if !blocking {
-                    continue;
-                }
-                return Ok(());
+        if let Some(count) = transport.poll_ack()? {
+            if count == 0 {
+                return Err("zero ack".into());
             }
-            None => {
-                if !blocking {
-                    return Ok(());
-                }
-                wait_spin(control, *deadline_ns, "producer credit wait", checks)?;
+            if count <= *acked {
+                worker_alive(control, *deadline_ns, "producer ack", checks)?;
+                continue;
             }
+            if count > sent {
+                return Err("ack received for an unsent chunk".into());
+            }
+            if count != *acked + 1 {
+                return Err("ack gap".into());
+            }
+            *acked = count;
+            *deadline_ns = now_ns() + timeout_ms * 1_000_000;
+            if !blocking {
+                continue;
+            }
+            return Ok(());
         }
+        if !blocking {
+            return Ok(());
+        }
+        wait_spin(control, *deadline_ns, "producer credit wait", checks)?;
     }
 }
 
@@ -1498,22 +1521,19 @@ fn run_consumer(
     let mut deadline = now_ns() + config.deadline_ms * 1_000_000;
     while received < geo.count {
         let receive_start = now_ns();
-        let sample = match transport.receive_chunk()? {
-            Some(sample) => sample,
-            None => {
-                wait_spin(control, deadline, "consumer receive", &mut checks)?;
-                continue;
-            }
+        let Some(sample) = transport.receive_chunk()? else {
+            wait_spin(control, deadline, "consumer receive", &mut checks)?;
+            continue;
         };
         let receive_ns = now_ns() - receive_start;
         let received_at = now_ns();
         let payload = sample.payload();
         let header = decode_header(payload, stream_id, geo)
             .ok_or_else(|| "invalid chunk header".to_string())?;
-        if payload.len() != HEADER_BYTES + header.payload as usize {
+        if payload.len() != HEADER_BYTES + as_usize(header.payload) {
             return Err("framed chunk size mismatch".into());
         }
-        if header.index as u64 != received {
+        if u64::from(header.index) != received {
             return Err("chunk is out of order".into());
         }
         if config.track == "transport" && header.checksum != 0 {
@@ -1526,7 +1546,7 @@ fn run_consumer(
             let hash_start = now_ns();
             hash = hash_update(
                 hash,
-                &payload[HEADER_BYTES..HEADER_BYTES + header.payload as usize],
+                &payload[HEADER_BYTES..HEADER_BYTES + as_usize(header.payload)],
             );
             hash_ns = now_ns() - hash_start;
             if hash != header.checksum {
@@ -1537,7 +1557,7 @@ fn run_consumer(
                 geo.kind,
                 stream_id,
                 header.offset,
-                &payload[HEADER_BYTES..HEADER_BYTES + header.payload as usize],
+                &payload[HEADER_BYTES..HEADER_BYTES + as_usize(header.payload)],
             );
             payload_check_ns = now_ns() - check_start;
             if !valid {
@@ -1545,7 +1565,7 @@ fn run_consumer(
             }
         } else {
             let check_start = now_ns();
-            touch ^= touch_payload(&payload[HEADER_BYTES..HEADER_BYTES + header.payload as usize]);
+            touch ^= touch_payload(&payload[HEADER_BYTES..HEADER_BYTES + as_usize(header.payload)]);
             payload_check_ns = now_ns() - check_start;
         }
         let validate_end = now_ns();
@@ -1583,19 +1603,20 @@ fn run_consumer(
 
 /* ----------------------------- worker ----------------------------- */
 
+fn open_transport(config: &Config, control: &Control) -> Result<Iceoryx, String> {
+    Iceoryx::open(config).map_err(|error| {
+        control.set_error(config.producer, &error);
+        error
+    })
+}
+
 fn run_worker(config: &Config) -> Result<(), String> {
     let geo = make_geometry(config.bytes, config.chunk, config.kind)?;
     if config.window == 0 || config.window > 64 {
         return Err("invalid credit window".into());
     }
     let control = Control::open(&config.control_name, geo.count, config.window)?;
-    let transport = match Iceoryx::open(config) {
-        Ok(transport) => transport,
-        Err(error) => {
-            control.set_error(config.producer, &error);
-            return Err(error);
-        }
-    };
+    let transport = open_transport(config, &control)?;
     let mut stats = Stats::new();
     stats.transport_config = transport.config_json(config);
     let deadline = now_ns() + config.deadline_ms * 1_000_000;
@@ -1676,7 +1697,7 @@ fn run_worker(config: &Config) -> Result<(), String> {
     stats.rss_bytes = rss;
 
     if let Err(error) = result {
-        stats.error = error.clone();
+        stats.error.clone_from(&error);
         control.set_error(config.producer, &error);
         let _ = stats.write(&config.stats_path, config.producer);
         return Err(error);
@@ -1768,12 +1789,9 @@ fn main() {
             std::process::exit(2);
         }
     }
-    let path = match path {
-        Some(path) => path,
-        None => {
-            eprintln!("large_compare_iceoryx2: --config is required");
-            std::process::exit(2);
-        }
+    let Some(path) = path else {
+        eprintln!("large_compare_iceoryx2: --config is required");
+        std::process::exit(2);
     };
     let config = match read_config(&path) {
         Ok(config) => config,

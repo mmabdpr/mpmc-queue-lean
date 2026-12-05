@@ -22,10 +22,6 @@ internal sealed class QueueHandle : SafeHandleZeroOrMinusOneIsInvalid
 
     internal nint Raw => handle;
 
-    [SuppressMessage(
-        "Design",
-        "CA1513:Use ObjectDisposedException throw helper",
-        Justification = "The internal lease contract keeps the historical 'mpmc handle' payload instead of the handle type name.")]
     internal void AddRef()
     {
         // Throws ObjectDisposedException once Dispose has started; on success
@@ -34,11 +30,22 @@ internal sealed class QueueHandle : SafeHandleZeroOrMinusOneIsInvalid
         DangerousAddRef(ref success);
         if (!success)
         {
-            throw new ObjectDisposedException("mpmc handle");
+            ThrowDisposed();
         }
     }
 
-    internal void ReleaseRef() => DangerousRelease();
+    [DoesNotReturn]
+    private static void ThrowDisposed()
+    {
+        // The internal lease contract keeps the historical 'mpmc handle'
+        // payload instead of the handle type name.
+        throw new ObjectDisposedException("mpmc handle");
+    }
+
+    internal void ReleaseRef()
+    {
+        DangerousRelease();
+    }
 
     protected override bool ReleaseHandle()
     {
@@ -57,10 +64,6 @@ internal sealed class ShmHandle : SafeHandleZeroOrMinusOneIsInvalid
 
     internal nint Raw => handle;
 
-    [SuppressMessage(
-        "Design",
-        "CA1513:Use ObjectDisposedException throw helper",
-        Justification = "The internal lease contract keeps the historical 'mpmc handle' payload instead of the handle type name.")]
     internal void AddRef()
     {
         // Throws ObjectDisposedException once Dispose has started; on success
@@ -69,11 +72,22 @@ internal sealed class ShmHandle : SafeHandleZeroOrMinusOneIsInvalid
         DangerousAddRef(ref success);
         if (!success)
         {
-            throw new ObjectDisposedException("mpmc handle");
+            ThrowDisposed();
         }
     }
 
-    internal void ReleaseRef() => DangerousRelease();
+    [DoesNotReturn]
+    private static void ThrowDisposed()
+    {
+        // The internal lease contract keeps the historical 'mpmc handle'
+        // payload instead of the handle type name.
+        throw new ObjectDisposedException("mpmc handle");
+    }
+
+    internal void ReleaseRef()
+    {
+        DangerousRelease();
+    }
 
     protected override bool ReleaseHandle()
     {

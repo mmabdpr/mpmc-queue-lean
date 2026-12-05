@@ -1,18 +1,23 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
 /// <summary>Verifies the fluent shared-memory receive, filter, disposition, and timeout contract.</summary>
+[SuppressMessage("Design", "CA1515:Consider making public types internal",
+    Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class ShmFluentTests
 {
     private static readonly string[] ExpectedSingleMatch = ["3"];
 
-    private static ShmOptions Options(int slots = 8, int slotSize = 64) =>
-        new(slots, slotSize, ShmPeers.SameUid);
+    private static ShmOptions Options(int slots = 8, int slotSize = 64)
+    {
+        return new(slots, slotSize, ShmPeers.SameUid);
+    }
 
     private static uint Crc32(ReadOnlySpan<byte> bytes)
     {
@@ -44,15 +49,15 @@ public sealed class ShmFluentTests
     [Test]
     public void FiltersTakeAndEmptyPayloads()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options());
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options());
         Assert.True(channel.TrySend("a"u8).IsPublished);
-        Assert.True(channel.TrySend(ReadOnlySpan<byte>.Empty).IsPublished);
+        Assert.True(channel.TrySend([]).IsPublished);
         Assert.True(channel.TrySend("abc"u8).IsPublished);
         Assert.True(channel.TrySend("abcd"u8).IsPublished);
 
-        var seen = new List<string>();
-        var result = channel.Consume()
+        List<string> seen = [];
+        ShmDrainResult result = channel.Consume()
             .KeepIf(static payload => !payload.IsEmpty)
             .KeepIf(static payload => payload.Size >= 3)
             .Take(1)
@@ -68,9 +73,9 @@ public sealed class ShmFluentTests
         Assert.AreEqual(3, result.Releases);
         CollectionAssert.AreEqual(ExpectedSingleMatch, seen);
 
-        Assert.True(channel.TrySend(ReadOnlySpan<byte>.Empty).IsPublished);
+        Assert.True(channel.TrySend([]).IsPublished);
         bool sawEmpty = false;
-        var empty = channel.Consume()
+        ShmDrainResult empty = channel.Consume()
             .KeepIf(static payload => payload.IsEmpty)
             .Take(1)
             .TryForEach(payload =>
@@ -86,12 +91,12 @@ public sealed class ShmFluentTests
     [Test]
     public void TakeZeroAndBudgetZeroReceiveNothing()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("x"u8).IsPublished);
 
         bool called = false;
-        var takeZero = channel.Consume().Take(0).TryForEach(_ =>
+        ShmDrainResult takeZero = channel.Consume().Take(0).TryForEach(_ =>
         {
             called = true;
             return ShmFlow.Continue;
@@ -100,12 +105,12 @@ public sealed class ShmFluentTests
         Assert.AreEqual(0, takeZero.Attempts);
         Assert.False(called);
 
-        var budgetZero = channel.Consume().AttemptBudget(0).TryForEach(
+        ShmDrainResult budgetZero = channel.Consume().AttemptBudget(0).TryForEach(
             static _ => ShmFlow.Continue);
         Assert.AreEqual(ShmDrainStatus.AttemptBudget, budgetZero.Status);
         Assert.AreEqual(0, budgetZero.Attempts);
 
-        var remaining = channel.Consume().Take(1).TryForEach(
+        ShmDrainResult remaining = channel.Consume().Take(1).TryForEach(
             static _ => ShmFlow.Continue);
         Assert.AreEqual(ShmDrainStatus.Completed, remaining.Status);
     }
@@ -114,12 +119,12 @@ public sealed class ShmFluentTests
     [Test]
     public void RejectedMessagesAreReleased()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
         Assert.True(channel.TrySend("drop"u8).IsPublished);
         Assert.True(channel.TrySend("keep"u8).IsPublished);
 
-        var result = channel.Consume()
+        ShmDrainResult result = channel.Consume()
             .KeepIf(static payload => payload.Size == 4 && payload.At(0) == (byte)'k')
             .Take(1)
             .TryForEach(static _ => ShmFlow.Continue);
@@ -134,19 +139,19 @@ public sealed class ShmFluentTests
     [Test]
     public void BorrowBuiltinsAndBounds()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 32));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 32));
         byte[] payloadBytes = [0x01, 0x00, 0x00, 0x00, 0x41, 0x42];
         Assert.True(channel.TrySend(payloadBytes).IsPublished);
 
         bool checkedValues = false;
-        var result = channel.Consume().Take(1).TryForEach(payload =>
+        ShmDrainResult result = channel.Consume().Take(1).TryForEach(payload =>
         {
             Assert.AreEqual(payloadBytes.Length, payload.Size);
             Assert.False(payload.IsEmpty);
             Assert.AreEqual((byte)0x01, payload.At(0));
             Assert.AreEqual(1u, payload.LoadUInt32(0, littleEndian: true));
-            payload.At(0);
+            _ = payload.At(0);
             Assert.AreEqual(0x01000000u, payload.LoadUInt32(0, littleEndian: false));
             Assert.AreEqual(4, payload.Find(0x41));
             Assert.AreEqual(-1, payload.Find(0x7f));
@@ -159,7 +164,7 @@ public sealed class ShmFluentTests
             bool threw = false;
             try
             {
-                payload.At(payload.Size);
+                _ = payload.At(payload.Size);
             }
             catch (ArgumentOutOfRangeException)
             {
@@ -172,13 +177,13 @@ public sealed class ShmFluentTests
         Assert.AreEqual(ShmDrainStatus.Completed, result.Status);
         Assert.True(checkedValues);
 
-        var empty = default(ShmBorrow);
+        ShmBorrow empty = default;
         Assert.AreEqual(0, empty.Size);
         Assert.True(empty.IsEmpty);
         bool defaultThrew = false;
         try
         {
-            empty.At(0);
+            _ = empty.At(0);
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -191,12 +196,12 @@ public sealed class ShmFluentTests
     [Test]
     public void ActionStopAndRemoved()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("a"u8).IsPublished);
         Assert.True(channel.TrySend("b"u8).IsPublished);
 
-        var stopped = channel.Consume().Take(10).TryForEach(
+        ShmDrainResult stopped = channel.Consume().Take(10).TryForEach(
             static _ => ShmFlow.Stop);
         Assert.AreEqual(ShmDrainStatus.Stopped, stopped.Status);
         Assert.AreEqual(1, stopped.Matches);
@@ -204,7 +209,7 @@ public sealed class ShmFluentTests
 
         Assert.True(channel.TrySend("kept"u8).IsPublished);
         Assert.AreEqual(ShmStatus.Ok, ShmChannel.Remove(name));
-        var removed = channel.Consume().TryForEach(static _ => ShmFlow.Continue);
+        ShmDrainResult removed = channel.Consume().TryForEach(static _ => ShmFlow.Continue);
         Assert.AreEqual(ShmDrainStatus.Removed, removed.Status);
         Assert.True(removed.IsOk);
     }
@@ -213,16 +218,16 @@ public sealed class ShmFluentTests
     [Test]
     public void BlockingTerminalWakesOnCancellation()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
-        using var cancellation = new CancellationTokenSource();
-        var task = Task.Run(() => channel.Consume()
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
+        using CancellationTokenSource cancellation = new();
+        Task<ShmDrainResult> task = Task.Run(() => channel.Consume()
             .WithCancellation(cancellation.Token)
             .Take(10)
             .ForEach(static _ => ShmFlow.Continue));
         Thread.Sleep(20);
         cancellation.Cancel();
-        var result = task.GetAwaiter().GetResult();
+        ShmDrainResult result = task.GetAwaiter().GetResult();
         Assert.AreEqual(ShmDrainStatus.Canceled, result.Status);
         Assert.AreEqual(0, result.Receives);
         Assert.True(result.IsOk);
@@ -231,16 +236,16 @@ public sealed class ShmFluentTests
     [Test]
     public void ImmutableBuildersDoNotAliasAndTakeCanBeExtended()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("a"u8).IsPublished);
         Assert.True(channel.TrySend("b"u8).IsPublished);
 
-        var baseRecipe = channel.Consume();
-        var rejectAll = baseRecipe.KeepIf(static _ => false);
-        var acceptAll = baseRecipe.KeepIf(static _ => true);
+        ShmConsume baseRecipe = channel.Consume();
+        ShmConsume rejectAll = baseRecipe.KeepIf(static _ => false);
+        ShmConsume acceptAll = baseRecipe.KeepIf(static _ => true);
         bool rejectCalled = false;
-        var rejected = rejectAll.Take(1).TryForEach(_ =>
+        ShmDrainResult rejected = rejectAll.Take(1).TryForEach(_ =>
         {
             rejectCalled = true;
             return ShmFlow.Continue;
@@ -250,7 +255,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(2, rejected.Releases);
 
         Assert.True(channel.TrySend("c"u8).IsPublished);
-        var accepted = acceptAll.Take(1).KeepIf(static payload => payload.Size == 1)
+        ShmDrainResult accepted = acceptAll.Take(1).KeepIf(static payload => payload.Size == 1)
             .TryForEach(static _ => ShmFlow.Continue);
         Assert.AreEqual(ShmDrainStatus.Completed, accepted.Status);
         Assert.AreEqual(1, accepted.Matches);
@@ -258,7 +263,7 @@ public sealed class ShmFluentTests
         bool defaultThrew = false;
         try
         {
-            var invalid = default(ShmConsume);
+            ShmConsume invalid = default;
             _ = invalid.TryForEach(static _ => ShmFlow.Continue);
         }
         catch (InvalidOperationException)
@@ -272,14 +277,14 @@ public sealed class ShmFluentTests
     [Test]
     public void CancellationBeforeReceiveDoesNotConsume()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
         Assert.True(channel.TrySend("kept"u8).IsPublished);
 
-        using var canceled = new CancellationTokenSource();
+        using CancellationTokenSource canceled = new();
         canceled.Cancel();
         bool called = false;
-        var result = channel.Consume()
+        ShmDrainResult result = channel.Consume()
             .WithCancellation(canceled.Token)
             .TryForEach(_ =>
             {
@@ -290,7 +295,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(0, result.Attempts);
         Assert.False(called);
 
-        var remaining = channel.Consume().Take(1).TryForEach(
+        ShmDrainResult remaining = channel.Consume().Take(1).TryForEach(
             static _ => ShmFlow.Continue);
         Assert.AreEqual(ShmDrainStatus.Completed, remaining.Status);
     }
@@ -299,8 +304,8 @@ public sealed class ShmFluentTests
     [Test]
     public void ThrowingPredicateReleasesTheSlot()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
         Assert.True(channel.TrySend("one"u8).IsPublished);
 
         bool caught = false;
@@ -319,7 +324,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(0, channel.RecycleFailures);
 
         Assert.True(channel.TrySend("two"u8).IsPublished);
-        var result = channel.Consume().Take(1).TryForEach(
+        ShmDrainResult result = channel.Consume().Take(1).TryForEach(
             static _ => ShmFlow.Continue);
         Assert.AreEqual(ShmDrainStatus.Completed, result.Status);
         Assert.AreEqual(0, channel.RecycleFailures);
@@ -329,8 +334,8 @@ public sealed class ShmFluentTests
     [Test]
     public void ThrowingActionReleasesTheSlot()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
         Assert.True(channel.TrySend("one"u8).IsPublished);
         Assert.True(channel.TrySend("two"u8).IsPublished);
 
@@ -353,12 +358,12 @@ public sealed class ShmFluentTests
     [Test]
     public void DrainResultKeepsItsPositionalShape()
     {
-        var result = new ShmDrainResult(
+        ShmDrainResult result = new(
             ShmDrainStatus.Requeued, 1, 2, 3, 4, TakeSatisfied: true)
         {
             Requeues = 5,
         };
-        var (status, attempts, receives, matches, releases, takeSatisfied) = result;
+        (ShmDrainStatus status, long attempts, long receives, long matches, long releases, bool takeSatisfied) = result;
         Assert.AreEqual(ShmDrainStatus.Requeued, status);
         Assert.AreEqual(1, attempts);
         Assert.AreEqual(2, receives);
@@ -372,15 +377,15 @@ public sealed class ShmFluentTests
     [Test]
     public void DispositionAckStopAndRequeue()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(8, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(8, 16));
         Assert.True(channel.TrySend("a"u8).IsPublished);
         Assert.True(channel.TrySend("b"u8).IsPublished);
 
         int ackedSize = 0;
-        var acked = channel.Consume().Take(1).TryForEachDisposition(
+        ShmDrainResult acked = channel.Consume().Take(1).TryForEachDisposition(
             0,
-            (int _, scoped ShmBorrow payload) =>
+            (_, scoped payload) =>
             {
                 ackedSize = payload.Size;
                 return ShmDisposition.Ack;
@@ -394,8 +399,8 @@ public sealed class ShmFluentTests
         Assert.AreEqual(1, ackedSize);
 
         Assert.True(channel.TrySend("c"u8).IsPublished);
-        var stopped = channel.Consume().Take(2).ForEachDisposition(
-            0, static (int _, scoped ShmBorrow _) => ShmDisposition.AckAndStop);
+        ShmDrainResult stopped = channel.Consume().Take(2).ForEachDisposition(
+            0, static (_, scoped _) => ShmDisposition.AckAndStop);
         Assert.AreEqual(ShmDrainStatus.Stopped, stopped.Status);
         Assert.AreEqual(1, stopped.Receives);
         Assert.AreEqual(1, stopped.Matches);
@@ -403,8 +408,8 @@ public sealed class ShmFluentTests
         Assert.AreEqual(0, stopped.Requeues);
 
         Assert.True(channel.TrySend("r"u8).IsPublished);
-        var requeued = channel.Consume().Take(2).TryForEachDisposition(
-            0, static (int _, scoped ShmBorrow _) => ShmDisposition.Requeue);
+        ShmDrainResult requeued = channel.Consume().Take(2).TryForEachDisposition(
+            0, static (_, scoped _) => ShmDisposition.Requeue);
         Assert.AreEqual(ShmDrainStatus.Requeued, requeued.Status);
         Assert.AreEqual(1, requeued.Attempts);
         Assert.AreEqual(1, requeued.Receives);
@@ -419,14 +424,14 @@ public sealed class ShmFluentTests
     [Test]
     public void RequeueMovesMessageToTheTail()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("A"u8).IsPublished);
         Assert.True(channel.TrySend("B"u8).IsPublished);
 
-        var requeued = channel.Consume().Take(1).TryForEachDisposition(
+        ShmDrainResult requeued = channel.Consume().Take(1).TryForEachDisposition(
             0,
-            static (int _, ShmBorrow payload) =>
+            static (_, payload) =>
             {
                 Assert.AreEqual(1, payload.Size);
                 Assert.AreEqual((byte)'A', payload.At(0));
@@ -452,14 +457,14 @@ public sealed class ShmFluentTests
     [Test]
     public void RequeuePreservesEmptyPayload()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
-        Assert.True(channel.TrySend(ReadOnlySpan<byte>.Empty).IsPublished);
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
+        Assert.True(channel.TrySend([]).IsPublished);
         Assert.True(channel.TrySend("x"u8).IsPublished);
 
-        var requeued = channel.Consume().Take(1).TryForEachDisposition(
+        ShmDrainResult requeued = channel.Consume().Take(1).TryForEachDisposition(
             0,
-            static (int _, scoped ShmBorrow payload) =>
+            static (_, scoped payload) =>
             {
                 Assert.True(payload.IsEmpty);
                 return ShmDisposition.Requeue;
@@ -480,37 +485,37 @@ public sealed class ShmFluentTests
     [Test]
     public void TimeoutPrecedenceAndValidation()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
         Assert.True(channel.TrySend("kept"u8).IsPublished);
 
-        var completed = channel.Consume()
+        ShmDrainResult completed = channel.Consume()
             .WithTimeout(TimeSpan.Zero)
             .Take(0)
             .TryForEachDisposition(
-                0, static (int _, scoped ShmBorrow _) => ShmDisposition.Ack);
+                0, static (_, scoped _) => ShmDisposition.Ack);
         Assert.AreEqual(ShmDrainStatus.Completed, completed.Status);
 
-        using var canceled = new CancellationTokenSource();
+        using CancellationTokenSource canceled = new();
         canceled.Cancel();
         bool called = false;
-        var canceledResult = channel.Consume()
+        ShmDrainResult canceledResult = channel.Consume()
             .WithTimeout(TimeSpan.Zero)
             .WithCancellation(canceled.Token)
             .TryForEachDisposition(
                 0,
-                (int _, scoped ShmBorrow _) =>
+                (_, scoped _) =>
                 {
                     called = true;
                     return ShmDisposition.Ack;
                 });
         Assert.AreEqual(ShmDrainStatus.Canceled, canceledResult.Status);
 
-        var timedOut = channel.Consume()
+        ShmDrainResult timedOut = channel.Consume()
             .WithTimeout(TimeSpan.Zero)
             .AttemptBudget(0)
             .TryForEachDisposition(
-                0, static (int _, scoped ShmBorrow _) => ShmDisposition.Ack);
+                0, static (_, scoped _) => ShmDisposition.Ack);
         Assert.AreEqual(ShmDrainStatus.TimedOut, timedOut.Status);
         Assert.AreEqual(0, timedOut.Attempts);
         Assert.AreEqual(0, timedOut.Receives);
@@ -520,10 +525,10 @@ public sealed class ShmFluentTests
         ArgumentOutOfRangeException? timeoutFailure = Assert.Throws<ArgumentOutOfRangeException>(
             () => channel.Consume().WithTimeout(TimeSpan.FromMilliseconds(-1)));
         Assert.IsNull(timeoutFailure?.ActualValue);
-        Assert.Throws<ArgumentOutOfRangeException>(
+        _ = Assert.Throws<ArgumentOutOfRangeException>(
             () => channel.Consume().Take(1).WithTimeout(TimeSpan.FromTicks(-1)));
 
-        var remaining = channel.Consume().Take(1).TryForEach(
+        ShmDrainResult remaining = channel.Consume().Take(1).TryForEach(
             static _ => ShmFlow.Continue);
         Assert.AreEqual(ShmDrainStatus.Completed, remaining.Status);
     }
@@ -532,16 +537,16 @@ public sealed class ShmFluentTests
     [Test]
     public void TimeoutAfterWorkIsObservedAtTheNextBoundary()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
         Assert.True(channel.TrySend("one"u8).IsPublished);
 
-        var result = channel.Consume()
+        ShmDrainResult result = channel.Consume()
             .WithTimeout(TimeSpan.FromMilliseconds(100))
             .Take(4)
             .TryForEachDisposition(
                 0,
-                static (int _, scoped ShmBorrow _) =>
+                static (_, scoped _) =>
                 {
                     Thread.Sleep(200);
                     return ShmDisposition.Ack;
@@ -558,14 +563,14 @@ public sealed class ShmFluentTests
     [Test]
     public void BlockingTimeoutStopsEmptyWait()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(2, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(2, 16));
 
-        var result = channel.Consume()
+        ShmDrainResult result = channel.Consume()
             .WithTimeout(TimeSpan.FromMilliseconds(100))
             .Take(1)
             .ForEachDisposition(
-                0, static (int _, scoped ShmBorrow _) => ShmDisposition.Ack);
+                0, static (_, scoped _) => ShmDisposition.Ack);
         Assert.AreEqual(ShmDrainStatus.TimedOut, result.Status);
         Assert.Greater(result.Attempts, 0);
         Assert.AreEqual(0, result.Receives);
@@ -576,8 +581,8 @@ public sealed class ShmFluentTests
     [Test]
     public void InvalidDispositionReleasesOnceAndThrows()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("bad"u8).IsPublished);
         Assert.True(channel.TrySend("good"u8).IsPublished);
 
@@ -586,7 +591,7 @@ public sealed class ShmFluentTests
         {
             _ = channel.Consume().Take(1).TryForEachDisposition(
                 0,
-                static (int _, scoped ShmBorrow _) => (ShmDisposition)99);
+                static (_, scoped _) => (ShmDisposition)99);
         }
         catch (InvalidOperationException)
         {
@@ -606,8 +611,8 @@ public sealed class ShmFluentTests
     [Test]
     public void RequeueFailurePreservesSnapshotAndDoesNotRelease()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("first"u8).IsPublished);
         Assert.True(channel.TrySend("second"u8).IsPublished);
 
@@ -615,7 +620,7 @@ public sealed class ShmFluentTests
         ShmException failure = Assert.Throws<ShmException>(
             () => channel.Consume().Take(4).TryForEachDisposition(
                 channel,
-                static (ShmChannel owner, scoped ShmBorrow _) =>
+                static (owner, scoped _) =>
                 {
                     owner.TestExhaustDataQueue();
                     return ShmDisposition.Requeue;
@@ -648,8 +653,8 @@ public sealed class ShmFluentTests
     [Test]
     public void FilterCleanupFailureDoesNotReportAnActionDisposition()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("filtered"u8).IsPublished);
 
         ShmChannel.TestResetReleaseAttempts();
@@ -662,7 +667,7 @@ public sealed class ShmFluentTests
                 })
                 .Take(1)
                 .TryForEachDisposition(
-                    static (ShmBorrow _) => ShmDisposition.Ack))!;
+                    static _ => ShmDisposition.Ack))!;
 
         /* The failure is fully materialized; restore the production horizon
          * before assertions so a failed assert cannot leave the shared queue
@@ -686,15 +691,15 @@ public sealed class ShmFluentTests
     [Test]
     public void DispositionCallbackExceptionReleasesOnce()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var channel = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel channel = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(channel.TrySend("one"u8).IsPublished);
         Assert.True(channel.TrySend("two"u8).IsPublished);
 
-        Assert.Throws<InvalidOperationException>(
+        _ = Assert.Throws<InvalidOperationException>(
             () => channel.Consume().Take(1).TryForEachDisposition(
                 0,
-                static (int _, scoped ShmBorrow _) =>
+                static (_, scoped _) =>
                     throw new InvalidOperationException("callback")));
         Assert.AreEqual(0, channel.RecycleFailures);
 
@@ -709,14 +714,14 @@ public sealed class ShmFluentTests
     [Test]
     public void CallbackCanDisposeItsChannelAndRequeue()
     {
-        using var scope = TestEnvironment.NewChannelScope(out string name);
-        using var owner = ShmChannel.Connect(name, Options(4, 16));
-        using var survivor = ShmChannel.Connect(name, Options(4, 16));
+        using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
+        using ShmChannel owner = ShmChannel.Connect(name, Options(4, 16));
+        using ShmChannel survivor = ShmChannel.Connect(name, Options(4, 16));
         Assert.True(owner.TrySend("held"u8).IsPublished);
 
-        var result = owner.Consume().Take(1).TryForEachDisposition(
+        ShmDrainResult result = owner.Consume().Take(1).TryForEachDisposition(
             owner,
-            static (ShmChannel channel, scoped ShmBorrow payload) =>
+            static (channel, scoped payload) =>
             {
                 Assert.AreEqual(4, payload.Size);
                 channel.Dispose();
@@ -727,7 +732,7 @@ public sealed class ShmFluentTests
         Assert.AreEqual(1, result.Matches);
         Assert.AreEqual(0, result.Releases);
         Assert.AreEqual(1, result.Requeues);
-        Assert.Throws<ObjectDisposedException>(() => owner.TrySend("x"u8));
+        _ = Assert.Throws<ObjectDisposedException>(() => owner.TrySend("x"u8));
 
         byte[] buffer = new byte[survivor.SlotSize];
         Assert.True(survivor.TryReceive(buffer, out int length).IsDelivered);

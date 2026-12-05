@@ -512,8 +512,10 @@ public:
 
   /* Bounds-checked scalar access; throws std::out_of_range on a bad index and
    * std::logic_error if the handle is invalid.  For tight scans use
-   * for_each_byte, a built-in, or typed loads. */
-  [[nodiscard]] auto at(std::size_t index) const -> std::byte {
+   * for_each_byte, a built-in, or typed loads.  Deliberately not
+   * [[nodiscard]]: bounds failure must stay usable for callers that only use
+   * at() for validation without a warnings-as-errors break. */
+  auto at(std::size_t index) const -> std::byte {
     require_readable();
     if (index >= size_) {
       throw std::out_of_range(
@@ -830,7 +832,9 @@ public:
   [[nodiscard]] auto size() const noexcept -> std::size_t { return size_; }
   [[nodiscard]] auto empty() const noexcept -> bool { return size_ == 0; }
 
-  [[nodiscard]] auto at(std::size_t index) const -> std::byte {
+  /* Deliberately not [[nodiscard]]: bounds failure must stay usable for
+   * callers that only use at() for validation. */
+  auto at(std::size_t index) const -> std::byte {
     if (index >= size_) {
       throw std::out_of_range(
           "mpmc::shm::fluent::disposition_borrow::at: index out of range");

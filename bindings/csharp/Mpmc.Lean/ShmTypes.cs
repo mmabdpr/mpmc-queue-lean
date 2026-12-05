@@ -12,6 +12,10 @@ using System.Diagnostics.CodeAnalysis;
 namespace Mpmc.Lean;
 
 /// <summary>Declares which other processes may attach to a channel.</summary>
+[SuppressMessage(
+    "Design",
+    "CA1028:Enum Storage should be Int32",
+    Justification = "The underlying type mirrors the native uint32_t peers field in the fixed C ABI; changing it would alter the public enum contract.")]
 public enum ShmPeers : uint
 {
     /// <summary>No trust is declared; <c>Connect</c> fails closed.</summary>
@@ -247,17 +251,15 @@ public enum ShmAtomicBackend
 }
 
 /// <summary>A shared-memory channel operation failed before it could proceed.</summary>
-public sealed class ShmException : Exception
+[SuppressMessage(
+    "Design",
+    "CA1032:Implement standard exception constructors",
+    Justification = "ShmException requires a native ShmStatus; parameterless and message-only constructors would fabricate an Ok status, and the sealed type is never serialized.")]
+public sealed class ShmException(ShmStatus status)
+    : Exception(ShmNative.StatusText(status))
 {
-    /// <summary>Creates an exception with the native status text.</summary>
-    public ShmException(ShmStatus status)
-        : base(ShmNative.StatusText(status))
-    {
-        Status = status;
-    }
-
     /// <summary>Native status that caused the failure.</summary>
-    public ShmStatus Status { get; }
+    public ShmStatus Status { get; } = status;
 
     /// <summary>The same status as its native integer value.</summary>
     public int NativeStatusCode => (int)Status;

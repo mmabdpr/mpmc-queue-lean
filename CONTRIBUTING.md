@@ -35,7 +35,7 @@ grep -q 'chunked-wire: 0x327cc9a6152af18d' "${TMPDIR:-/tmp}/mpmc-document.txt"
 cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
 git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
 cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets \
-  -- -D warnings -D clippy::undocumented_unsafe_blocks
+  -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::all -D clippy::pedantic -D clippy::cargo
 RUSTDOCFLAGS=-D warnings cargo doc --manifest-path bindings/rust/Cargo.toml \
   --no-deps --locked
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
@@ -43,13 +43,13 @@ cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo
 cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
 cargo clippy --release --all-targets --locked \
   --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
-  -- -D warnings -D clippy::undocumented_unsafe_blocks
+  -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::all -D clippy::pedantic -D clippy::cargo
 cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
 cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \
-  -- -D warnings
+  -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
 cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml -- --check
 cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
-  --all-targets --locked -- -D warnings
+  --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
 cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
   --all-targets --locked
 tools/package_rust.sh

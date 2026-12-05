@@ -39,9 +39,20 @@ indent_size = unset
 
 [*.cs]
 indent_size = unset
-# Promote the unnecessary-using rule from its suggestion default so that
-# EnforceCodeStyleInBuild and dotnet format surface it for every C# project,
-# including the ones outside bindings/csharp.
+# The repository uses file-scoped namespaces (IDE0160).
+csharp_style_namespace_declarations = file_scoped:warning
+# Prefer explicit types over var (IDE0008).
+csharp_style_var_for_built_in_types = false:warning
+csharp_style_var_when_type_is_apparent = false:warning
+csharp_style_var_elsewhere = false:warning
+
+# The closed analyzer set runs every built-in .NET SDK diagnostic (CA and IDE)
+# with AnalysisLevel=latest-all.  Promote all of them from their per-rule
+# defaults to warnings so TreatWarningsAsErrors makes each finding blocking,
+# including for the benchmark and example projects outside bindings/csharp.
+dotnet_analyzer_diagnostic.severity = warning
+# Keep the unnecessary-using rule explicit so EnforceCodeStyleInBuild and
+# dotnet format still surface it wherever a documentation file is generated.
 dotnet_diagnostic.IDE0005.severity = warning
 
 [*.py]

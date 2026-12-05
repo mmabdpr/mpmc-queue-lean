@@ -110,7 +110,10 @@ public readonly ref struct ShmBorrow
     private static readonly uint[] CrcTable = BuildCrcTable();
     private readonly ReadOnlySpan<byte> _payload;
 
-    internal ShmBorrow(ReadOnlySpan<byte> payload) => _payload = payload;
+    internal ShmBorrow(ReadOnlySpan<byte> payload)
+    {
+        _payload = payload;
+    }
 
     /// <summary>Payload length in bytes.</summary>
     public int Size => _payload.Length;
@@ -121,11 +124,7 @@ public readonly ref struct ShmBorrow
     /// <summary>Returns a byte by value; throws when the index is out of range.</summary>
     public byte At(int index)
     {
-        if ((uint)index >= (uint)_payload.Length)
-        {
-            throw new ArgumentOutOfRangeException(nameof(index));
-        }
-        return _payload[index];
+        return (uint)index >= (uint)_payload.Length ? throw new ArgumentOutOfRangeException(nameof(index)) : _payload[index];
     }
 
     /// <summary>FNV-1a 64-bit hash; the empty payload hashes to the offset basis.</summary>
@@ -141,13 +140,22 @@ public readonly ref struct ShmBorrow
     }
 
     /// <summary>Lexicographic byte comparison.</summary>
-    public int Compare(in ShmBorrow other) => _payload.SequenceCompareTo(other._payload);
+    public int Compare(in ShmBorrow other)
+    {
+        return _payload.SequenceCompareTo(other._payload);
+    }
 
     /// <summary>Index of the first matching byte, or -1.</summary>
-    public int Find(byte value) => _payload.IndexOf(value);
+    public int Find(byte value)
+    {
+        return _payload.IndexOf(value);
+    }
 
     /// <summary>True when the payload starts with a caller-owned prefix.</summary>
-    public bool StartsWith(ReadOnlySpan<byte> prefix) => _payload.StartsWith(prefix);
+    public bool StartsWith(ReadOnlySpan<byte> prefix)
+    {
+        return _payload.StartsWith(prefix);
+    }
 
     /// <summary>IEEE CRC-32 (reflected polynomial 0xEDB88320); empty is 0.</summary>
     public uint Crc32()
@@ -189,19 +197,19 @@ public readonly ref struct ShmBorrow
 
     private ReadOnlySpan<byte> Slice(int offset, int width)
     {
-        if (offset < 0 || offset > _payload.Length || width > _payload.Length - offset)
-        {
-            throw new ArgumentOutOfRangeException(nameof(offset));
-        }
-        return _payload.Slice(offset, width);
+        return offset < 0 || offset > _payload.Length || width > _payload.Length - offset
+            ? throw new ArgumentOutOfRangeException(nameof(offset))
+            : _payload.Slice(offset, width);
     }
 
-    internal static void WarmUp() =>
+    internal static void WarmUp()
+    {
         RuntimeHelpers.RunClassConstructor(typeof(ShmBorrow).TypeHandle);
+    }
 
     private static uint[] BuildCrcTable()
     {
-        var table = new uint[256];
+        uint[] table = new uint[256];
         for (uint index = 0; index < 256; index++)
         {
             uint value = index;
@@ -258,30 +266,30 @@ public ref struct ShmConsume
     }
 
     /// <summary>Adds a destructive filter. Rejected messages are released.</summary>
-    public ShmConsume KeepIf(ShmBorrowPredicate predicate)
+    public readonly ShmConsume KeepIf(ShmBorrowPredicate predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
-        var next = this;
+        ShmConsume next = this;
         ShmBorrowPredicate? previous = _predicate;
         next._predicate = previous is null
             ? predicate
-            : (scoped ShmBorrow payload) => previous(payload) && predicate(payload);
+            : (scoped payload) => previous(payload) && predicate(payload);
         return next;
     }
 
     /// <summary>Bounds receive attempts, including rejected and empty scans.</summary>
-    public ShmConsume AttemptBudget(int attempts)
+    public readonly ShmConsume AttemptBudget(int attempts)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(attempts);
-        var next = this;
+        ShmConsume next = this;
         next._attemptBudget = attempts;
         return next;
     }
 
     /// <summary>Adds a cancellation token checked between receive attempts.</summary>
-    public ShmConsume WithCancellation(CancellationToken cancellation)
+    public readonly ShmConsume WithCancellation(CancellationToken cancellation)
     {
-        var next = this;
+        ShmConsume next = this;
         next._cancellation = cancellation;
         return next;
     }
@@ -290,71 +298,85 @@ public ref struct ShmConsume
     /// Adds a cooperative timeout measured from the start of the terminal,
     /// not from recipe construction. Negative values are rejected.
     /// </summary>
-    [SuppressMessage(
-        "Design",
-        "CA1512:Use ArgumentOutOfRangeException throw helper",
-        Justification = "The public API contract requires ActualValue to stay null; ThrowIfLessThan populates it with the rejected timeout.")]
-    public ShmConsume WithTimeout(TimeSpan timeout)
+    public readonly ShmConsume WithTimeout(TimeSpan timeout)
     {
         if (timeout < TimeSpan.Zero)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeout));
+            ThrowTimeoutOutOfRange(nameof(timeout));
         }
-        var next = this;
+        ShmConsume next = this;
         next._timeout = timeout;
         return next;
     }
 
+    [DoesNotReturn]
+    private static void ThrowTimeoutOutOfRange(string paramName)
+    {
+        // The public API contract requires ActualValue to stay null;
+        // ThrowIfLessThan would populate it with the rejected timeout.
+        throw new ArgumentOutOfRangeException(paramName);
+    }
+
     /// <summary>Counts matches; <c>Take(0)</c> receives nothing.</summary>
-    public ShmBoundedConsume Take(int matches)
+    public readonly ShmBoundedConsume Take(int matches)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(matches);
         return new ShmBoundedConsume(this, matches);
     }
 
     /// <summary>Non-blocking terminal.</summary>
-    public ShmDrainResult TryForEach(ShmBorrowAction action) => Run(action, -1, blocking: false);
+    public readonly ShmDrainResult TryForEach(ShmBorrowAction action)
+    {
+        return Run(action, -1, blocking: false);
+    }
 
     /// <summary>Blocking terminal with backoff on an empty queue.</summary>
-    public ShmDrainResult ForEach(ShmBorrowAction action) => Run(action, -1, blocking: true);
+    public readonly ShmDrainResult ForEach(ShmBorrowAction action)
+    {
+        return Run(action, -1, blocking: true);
+    }
 
     /// <summary>Non-blocking terminal that chooses a native disposition per message.</summary>
-    public ShmDrainResult TryForEachDisposition(
+    public readonly ShmDrainResult TryForEachDisposition(
         ShmDispositionAction action)
     {
         ArgumentNullException.ThrowIfNull(action);
         return RunDisposition(
             0,
-            (int _, scoped ShmBorrow payload) => action(payload),
+            (_, scoped payload) => action(payload),
             -1,
             blocking: false);
     }
 
     /// <summary>Non-blocking terminal with caller-owned state.</summary>
-    public ShmDrainResult TryForEachDisposition<TState>(
+    public readonly ShmDrainResult TryForEachDisposition<TState>(
         TState state,
-        ShmDispositionReader<TState> action) =>
-        RunDisposition(state, action, -1, blocking: false);
+        ShmDispositionReader<TState> action)
+    {
+        return RunDisposition(state, action, -1, blocking: false);
+    }
 
     /// <summary>Blocking terminal that chooses a native disposition per message.</summary>
-    public ShmDrainResult ForEachDisposition(
+    public readonly ShmDrainResult ForEachDisposition(
         ShmDispositionAction action)
     {
         ArgumentNullException.ThrowIfNull(action);
         return RunDisposition(
             0,
-            (int _, scoped ShmBorrow payload) => action(payload),
+            (_, scoped payload) => action(payload),
             -1,
             blocking: true);
     }
 
     /// <summary>Blocking terminal with caller-owned state.</summary>
-    public ShmDrainResult ForEachDisposition<TState>(
+    public readonly ShmDrainResult ForEachDisposition<TState>(
         TState state,
-        ShmDispositionReader<TState> action) =>
-        RunDisposition(state, action, -1, blocking: true);
+        ShmDispositionReader<TState> action)
+    {
+        return RunDisposition(state, action, -1, blocking: true);
+    }
 
-    internal ShmDrainResult Run(ShmBorrowAction action, int take, bool blocking)
+    internal readonly ShmDrainResult Run(ShmBorrowAction action, int take, bool blocking)
     {
         if (_channel is null)
         {
@@ -370,7 +392,7 @@ public ref struct ShmConsume
                 ShmDrainStatus.Completed, 0, 0, 0, 0, TakeSatisfied: true);
         }
 
-        var state = new MessageState(_predicate, action);
+        MessageState state = new(_predicate, action);
         bool unlimited = _attemptBudget < 0 && blocking;
         long budget = _attemptBudget >= 0
             ? _attemptBudget
@@ -433,24 +455,27 @@ public ref struct ShmConsume
 
             if (received.Status != ShmReceiveStatus.Ok)
             {
-                if (received.Status == ShmReceiveStatus.Removed)
-                {
-                    return Finish(ShmDrainStatus.Removed, attempts, receives, matches, releases, take);
-                }
-                throw received.Status switch
-                {
-                    ShmReceiveStatus.Corrupt => Fault(
-                        new ShmException(ShmStatus.Corrupt),
-                        received, attempts, receives, matches, releases),
-                    ShmReceiveStatus.Forked => Fault(
-                        new ShmException(ShmStatus.Forked),
-                        received, attempts, receives, matches, releases),
-                    ShmReceiveStatus.Exhausted => Fault(
-                        new ShmException(ShmStatus.Exhausted),
-                        received, attempts, receives, matches, releases),
-                    _ => new InvalidOperationException(
-                        $"unexpected receive status {received.Status}"),
-                };
+                return received.Status == ShmReceiveStatus.Removed
+                    ? Finish(ShmDrainStatus.Removed, attempts, receives, matches, releases, take)
+                    : throw received.Status switch
+                    {
+                        ShmReceiveStatus.Corrupt => Fault(
+                            new ShmException(ShmStatus.Corrupt),
+                            received, attempts, receives, matches, releases),
+                        ShmReceiveStatus.Forked => Fault(
+                            new ShmException(ShmStatus.Forked),
+                            received, attempts, receives, matches, releases),
+                        ShmReceiveStatus.Exhausted => Fault(
+                            new ShmException(ShmStatus.Exhausted),
+                            received, attempts, receives, matches, releases),
+                        ShmReceiveStatus.None
+                            or ShmReceiveStatus.Ok
+                            or ShmReceiveStatus.Empty
+                            or ShmReceiveStatus.Removed => new InvalidOperationException(
+                                $"unexpected receive status {received.Status}"),
+                        _ => new InvalidOperationException(
+                            $"unexpected receive status {received.Status}"),
+                    };
             }
 
             receives++;
@@ -487,7 +512,7 @@ public ref struct ShmConsume
 
     }
 
-    internal ShmDrainResult RunDisposition<TState>(
+    internal readonly ShmDrainResult RunDisposition<TState>(
         TState state,
         ShmDispositionReader<TState> action,
         int take,
@@ -507,7 +532,7 @@ public ref struct ShmConsume
                 ShmDrainStatus.Completed, 0, 0, 0, 0, TakeSatisfied: true);
         }
 
-        var messageState = new DispositionState<TState>(state, _predicate, action);
+        DispositionState<TState> messageState = new(state, _predicate, action);
         bool unlimited = _attemptBudget < 0 && blocking;
         long budget = _attemptBudget >= 0
             ? _attemptBudget
@@ -582,26 +607,29 @@ public ref struct ShmConsume
 
             if (received.Status != ShmReceiveStatus.Ok)
             {
-                if (received.Status == ShmReceiveStatus.Removed)
-                {
-                    return Finish(
+                return received.Status == ShmReceiveStatus.Removed
+                    ? Finish(
                         ShmDrainStatus.Removed,
-                        attempts, receives, matches, releases, take, requeues);
-                }
-                throw received.Status switch
-                {
-                    ShmReceiveStatus.Corrupt => Fault(
-                        new ShmException(ShmStatus.Corrupt),
-                        AsReceiveResult(received), attempts, receives, matches, releases),
-                    ShmReceiveStatus.Forked => Fault(
-                        new ShmException(ShmStatus.Forked),
-                        AsReceiveResult(received), attempts, receives, matches, releases),
-                    ShmReceiveStatus.Exhausted => Fault(
-                        new ShmException(ShmStatus.Exhausted),
-                        AsReceiveResult(received), attempts, receives, matches, releases),
-                    _ => new InvalidOperationException(
-                        $"unexpected receive status {received.Status}"),
-                };
+                        attempts, receives, matches, releases, take, requeues)
+                    : throw received.Status switch
+                    {
+                        ShmReceiveStatus.Corrupt => Fault(
+                            new ShmException(ShmStatus.Corrupt),
+                            AsReceiveResult(received), attempts, receives, matches, releases),
+                        ShmReceiveStatus.Forked => Fault(
+                            new ShmException(ShmStatus.Forked),
+                            AsReceiveResult(received), attempts, receives, matches, releases),
+                        ShmReceiveStatus.Exhausted => Fault(
+                            new ShmException(ShmStatus.Exhausted),
+                            AsReceiveResult(received), attempts, receives, matches, releases),
+                        ShmReceiveStatus.None
+                            or ShmReceiveStatus.Ok
+                            or ShmReceiveStatus.Empty
+                            or ShmReceiveStatus.Removed => new InvalidOperationException(
+                                $"unexpected receive status {received.Status}"),
+                        _ => new InvalidOperationException(
+                            $"unexpected receive status {received.Status}"),
+                    };
             }
 
             receives++;
@@ -652,8 +680,10 @@ public ref struct ShmConsume
         }
     }
 
-    private static ShmReceiveResult AsReceiveResult(ShmDispositionResult received) =>
-        new(received.Status, received.Cleanup, received.CleanupStatus);
+    private static ShmReceiveResult AsReceiveResult(ShmDispositionResult received)
+    {
+        return new(received.Status, received.Cleanup, received.CleanupStatus);
+    }
 
     private static ShmException Fault(
         ShmException failure,
@@ -682,15 +712,19 @@ public ref struct ShmConsume
         long matches,
         long releases,
         int take,
-        long requeues = 0) =>
-        new(status, attempts, receives, matches, releases,
+        long requeues = 0)
+    {
+        return new(status, attempts, receives, matches, releases,
             TakeSatisfied: take >= 0 && matches >= take)
         {
             Requeues = requeues,
         };
+    }
 
-    private static bool HasTimedOut(TimeSpan? timeout, long startTimestamp) =>
-        timeout is TimeSpan limit && Stopwatch.GetElapsedTime(startTimestamp) >= limit;
+    private static bool HasTimedOut(TimeSpan? timeout, long startTimestamp)
+    {
+        return timeout is TimeSpan limit && Stopwatch.GetElapsedTime(startTimestamp) >= limit;
+    }
 
     private static void WaitForNextAttempt(
         TimeSpan? timeout,
@@ -701,7 +735,7 @@ public ref struct ShmConsume
         if (spins < 64)
         {
             spins++;
-            Thread.Yield();
+            _ = Thread.Yield();
             return;
         }
 
@@ -731,9 +765,9 @@ public ref struct ShmConsume
     private sealed class MessageState
     {
         internal static readonly ShmMessageReader<MessageState> Reader =
-            static (MessageState state, scoped ReadOnlySpan<byte> payload) =>
+            static (state, scoped payload) =>
             {
-                var borrow = new ShmBorrow(payload);
+                ShmBorrow borrow = new(payload);
                 if (state.Predicate is not null && !state.Predicate(borrow))
                 {
                     state.Filtered = true;
@@ -761,7 +795,7 @@ public ref struct ShmConsume
     private sealed class DispositionState<TState>
     {
         internal static readonly ShmDispositionReader<DispositionState<TState>> Reader =
-            static (DispositionState<TState> state, scoped ShmBorrow payload) =>
+            static (state, scoped payload) =>
             {
                 if (state.Predicate is not null && !state.Predicate(payload))
                 {
@@ -805,28 +839,40 @@ public readonly ref struct ShmBoundedConsume
     }
 
     /// <summary>Adds a destructive filter before the fixed take count.</summary>
-    public ShmBoundedConsume KeepIf(ShmBorrowPredicate predicate) =>
-        new(_consume.KeepIf(predicate), _take);
+    public ShmBoundedConsume KeepIf(ShmBorrowPredicate predicate)
+    {
+        return new(_consume.KeepIf(predicate), _take);
+    }
 
     /// <summary>Adds an attempt budget before the fixed take count.</summary>
-    public ShmBoundedConsume AttemptBudget(int attempts) =>
-        new(_consume.AttemptBudget(attempts), _take);
+    public ShmBoundedConsume AttemptBudget(int attempts)
+    {
+        return new(_consume.AttemptBudget(attempts), _take);
+    }
 
     /// <summary>Adds cancellation before the fixed take count.</summary>
-    public ShmBoundedConsume WithCancellation(CancellationToken cancellation) =>
-        new(_consume.WithCancellation(cancellation), _take);
+    public ShmBoundedConsume WithCancellation(CancellationToken cancellation)
+    {
+        return new(_consume.WithCancellation(cancellation), _take);
+    }
 
     /// <summary>Adds a cooperative timeout before the fixed take count.</summary>
-    public ShmBoundedConsume WithTimeout(TimeSpan timeout) =>
-        new(_consume.WithTimeout(timeout), _take);
+    public ShmBoundedConsume WithTimeout(TimeSpan timeout)
+    {
+        return new(_consume.WithTimeout(timeout), _take);
+    }
 
     /// <summary>Non-blocking bounded terminal.</summary>
-    public ShmDrainResult TryForEach(ShmBorrowAction action) =>
-        _consume.Run(action, _take, blocking: false);
+    public ShmDrainResult TryForEach(ShmBorrowAction action)
+    {
+        return _consume.Run(action, _take, blocking: false);
+    }
 
     /// <summary>Blocking bounded terminal.</summary>
-    public ShmDrainResult ForEach(ShmBorrowAction action) =>
-        _consume.Run(action, _take, blocking: true);
+    public ShmDrainResult ForEach(ShmBorrowAction action)
+    {
+        return _consume.Run(action, _take, blocking: true);
+    }
 
     /// <summary>Non-blocking bounded terminal with a native disposition.</summary>
     public ShmDrainResult TryForEachDisposition(
@@ -835,7 +881,7 @@ public readonly ref struct ShmBoundedConsume
         ArgumentNullException.ThrowIfNull(action);
         return _consume.RunDisposition(
             0,
-            (int _, scoped ShmBorrow payload) => action(payload),
+            (_, scoped payload) => action(payload),
             _take,
             blocking: false);
     }
@@ -843,8 +889,10 @@ public readonly ref struct ShmBoundedConsume
     /// <summary>Non-blocking bounded terminal with caller-owned state.</summary>
     public ShmDrainResult TryForEachDisposition<TState>(
         TState state,
-        ShmDispositionReader<TState> action) =>
-        _consume.RunDisposition(state, action, _take, blocking: false);
+        ShmDispositionReader<TState> action)
+    {
+        return _consume.RunDisposition(state, action, _take, blocking: false);
+    }
 
     /// <summary>Blocking bounded terminal with a native disposition.</summary>
     public ShmDrainResult ForEachDisposition(
@@ -853,7 +901,7 @@ public readonly ref struct ShmBoundedConsume
         ArgumentNullException.ThrowIfNull(action);
         return _consume.RunDisposition(
             0,
-            (int _, scoped ShmBorrow payload) => action(payload),
+            (_, scoped payload) => action(payload),
             _take,
             blocking: true);
     }
@@ -861,6 +909,8 @@ public readonly ref struct ShmBoundedConsume
     /// <summary>Blocking bounded terminal with caller-owned state.</summary>
     public ShmDrainResult ForEachDisposition<TState>(
         TState state,
-        ShmDispositionReader<TState> action) =>
-        _consume.RunDisposition(state, action, _take, blocking: true);
+        ShmDispositionReader<TState> action)
+    {
+        return _consume.RunDisposition(state, action, _take, blocking: true);
+    }
 }
