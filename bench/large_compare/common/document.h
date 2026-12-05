@@ -16,8 +16,8 @@
 
 #include "common/frame.h"
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <span>

@@ -14,9 +14,9 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <fcntl.h>
 #include <cstdint>
 #include <cstring>
+#include <fcntl.h>
 #include <iterator>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -66,9 +66,9 @@ private:
 };
 
 inline auto set_nonblocking(int descriptor) -> bool {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
   const int flags = ::fcntl(descriptor, F_GETFL, 0);
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
   return flags >= 0 && ::fcntl(descriptor, F_SETFL,
                                static_cast<unsigned>(flags) |
                                    static_cast<unsigned>(O_NONBLOCK)) == 0;

@@ -25,13 +25,14 @@
 
 #include "shm_test_hooks.h"
 #include <stdint.h>
-// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
-#include <sys/types.h>
+
 #include "test_shm_util.h"
 #include "test_util.h"
 
 #include <stdio.h>
 #include <string.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 

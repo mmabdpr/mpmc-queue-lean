@@ -15,13 +15,13 @@
 
 #include "mpmc/shm.hpp"
 
-#include <algorithm>
-#include <atomic>
 #include "example_format.h"
 
+#include <algorithm>
 #include <array>
-#include <chrono>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>

@@ -54,6 +54,11 @@
 #include <exception>
 #include <format>
 #include <functional>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_acle.h>
+#endif
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -86,10 +91,10 @@ constexpr double kMicrosecondsPerSecond = 1e6;
 constexpr u64 kDefaultPerProducer = 2000000;
 
 inline void spin_pause() {
-#if defined(__aarch64__)
-  asm volatile("yield" ::: "memory");
-#elif defined(__x86_64__)
-  asm volatile("pause" ::: "memory");
+#if defined(__x86_64__)
+  _mm_pause();
+#elif defined(__aarch64__)
+  __yield();
 #endif
 }
 
@@ -132,7 +137,9 @@ struct ours {
 };
 
 struct reference {
-  explicit reference(std::size_t) : q(std::make_unique<Q>()) {}
+  explicit reference(std::size_t capacity) : q(std::make_unique<Q>()) {
+    (void)capacity;
+  }
   [[nodiscard]] auto push(u64 value) const -> bool {
     return q->try_push(value);
   }

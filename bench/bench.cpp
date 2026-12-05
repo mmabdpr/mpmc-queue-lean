@@ -18,6 +18,11 @@
 #include <exception>
 #include <format>
 #include <functional>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_acle.h>
+#endif
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -47,10 +52,10 @@ constexpr double kMicrosecondsPerSecond = 1e6;
 constexpr double kNanosecondsPerSecond = 1e9;
 
 inline void spin_pause() {
-#if defined(__aarch64__)
-  asm volatile("yield" ::: "memory");
-#elif defined(__x86_64__)
-  asm volatile("pause" ::: "memory");
+#if defined(__x86_64__)
+  _mm_pause();
+#elif defined(__aarch64__)
+  __yield();
 #endif
 }
 

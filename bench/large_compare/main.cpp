@@ -30,12 +30,12 @@
 #include <format>
 #include <fstream>
 #include <span>
-// NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
 #include <pthread.h>
-// NOLINTNEXTLINE(modernize-deprecated-headers): sigemptyset and the signal constants are POSIX symbols mapped from <signal.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): sigemptyset and the signal constants are POSIX symbols mapped from <signal.h>
 #include <signal.h>
-// NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
 #include <stdlib.h>
 #include <string>
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
@@ -1024,7 +1024,9 @@ auto run_stream_smoke(const std::string &self_path) -> bool {
   return release.succeeded && verified;
 }
 
-auto run_selftest_command(int, char **) -> int {
+auto run_selftest_command(int argc, char **argv) -> int {
+  (void)argc;
+  (void)argv;
   std::string error;
   if (!large_compare::selftest_detail::run_selftest(error)) {
     large_compare::print(stderr, "large_compare selftest: {}\n", error);
@@ -1034,7 +1036,9 @@ auto run_selftest_command(int, char **) -> int {
   return 0;
 }
 
-auto run_barrier_smoke_command(int, char **) -> int {
+auto run_barrier_smoke_command(int argc, char **argv) -> int {
+  (void)argc;
+  (void)argv;
   if (!run_barrier_smoke()) {
     large_compare::print(stderr, "large_compare barrier-smoke: failed\n");
     return 1;
@@ -1043,7 +1047,8 @@ auto run_barrier_smoke_command(int, char **) -> int {
   return 0;
 }
 
-auto run_stream_smoke_command(int, char **argv) -> int {
+auto run_stream_smoke_command(int argc, char **argv) -> int {
+  (void)argc;
   if (!run_stream_smoke(executable_path(*argv))) {
     large_compare::print(stderr, "large_compare stream-smoke: failed\n");
     return 1;

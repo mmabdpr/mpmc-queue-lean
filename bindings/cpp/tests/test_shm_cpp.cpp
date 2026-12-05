@@ -423,9 +423,9 @@ void check_int_exception_callback(mpmc::shm::channel &channel) {
   bool int_caught = false;
   try {
     (void)channel.send_with(
-        // NOLINTNEXTLINE(bugprone-std-exception-baseclass): deliberately non-std exception tests propagation and cleanup
+        // NOLINTNEXTLINE(bugprone-std-exception-baseclass, hicpp-exception-baseclass): deliberately non-std exception tests propagation and cleanup
         [](std::uint8_t *, std::uint64_t) -> std::uint64_t {
-          // NOLINTNEXTLINE(cert-err09-cpp, cert-err61-cpp, misc-throw-by-value-catch-by-reference): deliberately non-std exception tests propagation and cleanup
+          // NOLINTNEXTLINE(cert-err09-cpp, cert-err61-cpp, misc-throw-by-value-catch-by-reference, hicpp-exception-baseclass): deliberately non-std exception tests propagation and cleanup
           throw kExceptionValue;
         });
   } catch (int value) {
@@ -517,7 +517,7 @@ void check_duplicate_recv(mpmc::shm::channel &channel,
 
 void check_move_construct(message_state &state) {
   mpmc::shm::message moved(std::move(state.first));
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!state.first.valid());
   CHECK(state.first.empty());
   CHECK(moved.valid());
@@ -527,7 +527,7 @@ void check_move_construct(message_state &state) {
 
 void check_move_assign(message_state &state) {
   state.fourth = std::move(state.third);
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!state.third.valid());
   CHECK(state.fourth.valid());
   CHECK(std::string(state.fourth.begin(), state.fourth.end()) == "first");
@@ -539,7 +539,7 @@ void check_full_after_receives(mpmc::shm::channel &channel) {
 
 void check_release_second(mpmc::shm::channel &channel, message_state &state) {
   state.second = std::move(state.fourth); /* releases "second", takes "first" */
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!state.fourth.valid());
   CHECK(std::string(state.second.begin(), state.second.end()) == "first");
   CHECK_STATUS(channel.try_send("x", 1), mpmc::shm::status::ok);
@@ -552,7 +552,7 @@ void check_destructor_release(mpmc::shm::channel &channel,
     mpmc::shm::message released;
     released = std::move(state.second); /* released's destructor frees slot */
   }
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!state.second.valid());
   CHECK_STATUS(channel.try_send("y", 1), mpmc::shm::status::ok);
 }
@@ -728,7 +728,7 @@ auto connect_moved_channel(const std::string &name) -> mpmc::shm::channel {
   CHECK_STATUS(channel_a.try_send("a", 1), mpmc::shm::status::ok);
 
   mpmc::shm::channel moved(std::move(channel_a));
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(channel_a.capacity() == 0);
   CHECK(channel_a.slot_size() == 0);
   CHECK(channel_a.generation() == mpmc::shm::nonce{});
@@ -742,7 +742,7 @@ auto assign_moved_channel(const std::string &name,
   auto channel_b =
       mpmc::shm::channel::connect(name, make_config(kTwoSlots, kMinSlotBytes));
   channel_b = std::move(moved);
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(moved.capacity() == 0);
   CHECK(channel_b.capacity() == 4);
   CHECK_STATUS(channel_b.try_send("b", 1), mpmc::shm::status::ok);

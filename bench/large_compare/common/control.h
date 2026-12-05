@@ -21,9 +21,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <iterator>
-#include <ctime>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -145,7 +145,7 @@ public:
     const std::size_t bytes =
         static_cast<std::size_t>(words) * sizeof(std::uint64_t);
     const int descriptor =
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): shm_open is variadic by POSIX
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): shm_open is variadic by POSIX
         ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (descriptor < 0) {
       error =
@@ -210,7 +210,7 @@ public:
     }
     const std::size_t bytes =
         static_cast<std::size_t>(words) * sizeof(std::uint64_t);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): shm_open is variadic by POSIX
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): shm_open is variadic by POSIX
     const int descriptor = ::shm_open(name.c_str(), O_RDWR, 0);
     if (descriptor < 0) {
       error =

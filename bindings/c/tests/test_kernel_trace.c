@@ -24,8 +24,8 @@
 #include "mpmc.h"
 #include "mpmc/detail/impl.h"
 
-#include <stdint.h>
 #include "test_util.h"
+#include <stdint.h>
 
 #include <errno.h>
 #include <inttypes.h>

@@ -77,7 +77,7 @@ void check_move_construct(mpmc::queue &queue) {
   std::uint64_t out = 0;
   CHECK(moved.pop(out));
   CHECK(out == 42);
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!queue.push(1));
   std::uint64_t empty_out = 0;
   CHECK(!queue.pop(empty_out));
@@ -92,7 +92,7 @@ void check_move_assign() {
   std::uint64_t out = 0;
   CHECK(queue_a.pop(out));
   CHECK(out == 22);
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!queue_b.push(33)); // moved-from
   /* Move through an alias so the deliberate self-move is not mistaken for a
    * typo by -Wself-move. */

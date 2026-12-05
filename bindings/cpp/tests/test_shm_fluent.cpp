@@ -21,15 +21,15 @@
 
 #include <array>
 #include <chrono>
+#include <compare>
 #include <cstddef>
-#include <limits>
 #include <cstdint>
 #include <cstdio>
-#include <compare>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <format>
+#include <limits>
 #include <optional>
 #include <ratio>
 #include <span>
@@ -432,7 +432,7 @@ void check_channel_move(const std::string &name, const shm::config &config) {
   CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
                shm::status::ok);
   const fluent::channel moved(std::move(attached));
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!attached.valid());
   CHECK(attached.capacity() == 0);
   CHECK(moved.valid());
@@ -464,7 +464,7 @@ void check_moved_channel_consume(const std::string &name,
   const fluent::channel moved(std::move(attached));
   (void)moved;
   /* Moved-from channels fail closed through consume(). */
-  // NOLINTNEXTLINE(bugprone-use-after-move, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   const auto moved_result = attached.consume().try_for_each_borrowed(
       [](fluent::borrow_ref &) { return fluent::flow::next; });
   CHECK(moved_result.status == fluent::drain_status::invalid);
@@ -2071,7 +2071,7 @@ void test_for_each_byte_visitor_throw() {
 
 void verify_moved_from_borrow(fluent::borrow_ref &borrow) {
   /* After the transfer the borrow is invalid and reads fail. */
-  // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved): documented moved-from state
   CHECK(borrow.empty());
   bool hash_threw = false;
   try {
@@ -2095,7 +2095,7 @@ void verify_borrow_no_second_pin(fluent::borrow_ref &borrow) {
 
   bool threw = false;
   try {
-    // NOLINTNEXTLINE(bugprone-use-after-move): documented moved-from state
+    // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved): documented moved-from state
     (void)borrow.at(0);
   } catch (const std::logic_error &) {
     threw = true;
@@ -2150,7 +2150,7 @@ void move_retained_pin(std::optional<fluent::pinned_borrow> &held,
     return;
   }
   CHECK(moved->valid());
-  // NOLINTNEXTLINE(bugprone-use-after-move, bugprone-unchecked-optional-access, clang-analyzer-cplusplus.Move): documented moved-from state
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, bugprone-unchecked-optional-access, clang-analyzer-cplusplus.Move): documented moved-from state
   CHECK(!held->valid());
   CHECK(channel.outstanding() == 1);
   CHECK_STATUS(held->release(), shm::status::invalid);

@@ -27,25 +27,29 @@
 #include "example_format.h"
 #include "mpmc/shm.hpp"
 
-#include <chrono>
-// NOLINTNEXTLINE(modernize-deprecated-headers): kill is a POSIX symbol that the include model maps from <signal.h>
-#include <signal.h>
-#include <cstddef>
 #include <array>
+#include <chrono>
+#include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <optional>
-#include <csignal>
+
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): kill is a POSIX symbol that the include model maps from <signal.h>
+#include <signal.h>
+
 #include <stdexcept>
 #include <string>
+
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
 #include <sys/types.h>
+
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
-#include <sys/wait.h>
 
 namespace {
 

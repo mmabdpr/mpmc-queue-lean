@@ -18,17 +18,17 @@
  * section.  This is evidence, not a CI performance gate.
  */
 #include "bench_common.h"
-#include <array>
-#include <cstdlib>
-#include <exception>
 #include "mpmc/shm.hpp"
 #include "mpmc/shm_fluent.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <format>
 #include <span>
 #include <string>

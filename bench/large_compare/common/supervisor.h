@@ -490,11 +490,11 @@ public:
        * termination reaches the workers too. The supervisor still kills each
        * child explicitly during normal cleanup. */
       if (spawn_worker_subcommand) {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): execl is variadic by POSIX
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): execl is variadic by POSIX
         ::execl(self_path.c_str(), self_path.c_str(), "worker", "--config",
                 config_paths.at(index).c_str(), static_cast<char *>(nullptr));
       } else {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): execl is variadic by POSIX
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): execl is variadic by POSIX
         ::execl(self_path.c_str(), self_path.c_str(), "--config",
                 config_paths.at(index).c_str(), static_cast<char *>(nullptr));
       }

@@ -85,7 +85,7 @@ ANALYZER_CHECK = "clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHa
 # Families enabled as a whole in the root profile.  A negative check entry for
 # one of these is rejected unless it appears in FAMILY_NARROWING_EXCEPTIONS and
 # its reason is documented in docs/operations/quality.md.
-ENABLED_FAMILIES = ("modernize", "google")
+ENABLED_FAMILIES = ("modernize", "google", "llvm", "hicpp")
 FAMILY_NARROWING_EXCEPTIONS: Mapping[tuple[str, str], str] = {}
 
 
@@ -97,6 +97,7 @@ class FamilyProbe:
     check: str
     source: str
     std: str = "c++17"
+    header: bool = False
 
 
 # One probe per newly enabled family.  The files live in a temporary directory
@@ -124,6 +125,279 @@ FAMILY_PROBES = (
         + "  }\n"
         "  return total;\n"
         "}\n",
+    ),
+)
+# The llvm and hicpp families are enabled through their family globs.  One
+# probe per installed family member proves the glob is active and fails when a
+# toolchain bump silently drops, renames, or stops reporting a check.
+LLVM_PROBES = (
+    FamilyProbe(
+        "llvm",
+        "llvm-else-after-return",
+        "int probe(int value) {\n"
+        "  if (value > 0) {\n"
+        "    return 1;\n"
+        "  } else {\n"
+        "    return 2;\n"
+        "  }\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "llvm",
+        "llvm-header-guard",
+        "int probe_header();\n",
+        header=True,
+    ),
+    FamilyProbe(
+        "llvm",
+        "llvm-include-order",
+        "#include <vector>\n#include <algorithm>\n",
+    ),
+    FamilyProbe(
+        "llvm",
+        "llvm-namespace-comment",
+        "namespace probe_ns {\nint value = 0;\n}\n",
+    ),
+    FamilyProbe(
+        "llvm",
+        "llvm-prefer-isa-or-dyn-cast-in-conditionals",
+        "namespace llvm {\n"
+        "struct Foo {};\n"
+        "template <typename T> bool isa(Foo *) { return true; }\n"
+        "template <typename T> bool isa_and_nonnull(Foo *) { return true; }\n"
+        "}  // namespace llvm\n"
+        "void probe(llvm::Foo *value) {\n"
+        "  if (value && llvm::isa<llvm::Foo>(value)) {\n"
+        "  }\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "llvm",
+        "llvm-prefer-register-over-unsigned",
+        "namespace llvm {\n"
+        "class Register {\n"
+        " public:\n"
+        "  operator unsigned() const;\n"
+        "};\n"
+        "Register get_register();\n"
+        "}  // namespace llvm\n"
+        "void probe() { unsigned value = llvm::get_register(); (void)value; }\n",
+    ),
+    FamilyProbe(
+        "llvm",
+        "llvm-qualified-auto",
+        "int *probe_pointer();\n"
+        "void probe() { auto value = probe_pointer(); (void)value; }\n",
+    ),
+    FamilyProbe(
+        "llvm",
+        "llvm-twine-local",
+        "namespace llvm {\n"
+        "class Twine {\n"
+        " public:\n"
+        "  Twine(int) {}\n"
+        "};\n"
+        "}  // namespace llvm\n"
+        "void probe() { llvm::Twine value = 1; (void)value; }\n",
+    ),
+)
+HICPP_PROBES = (
+    FamilyProbe(
+        "hicpp",
+        "hicpp-avoid-c-arrays",
+        "void probe() { int values[3] = {}; (void)values; }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-avoid-goto",
+        "void probe(int value) {\n"
+        "  if (value > 0) {\n"
+        "    goto done;\n"
+        "  }\n"
+        "done:\n"
+        "  (void)value;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-braces-around-statements",
+        "void probe(int value) { if (value > 0) ++value; }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-deprecated-headers",
+        "#include <stdio.h>\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-exception-baseclass",
+        "struct probe_error {};\nvoid probe() { throw probe_error{}; }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-explicit-conversions",
+        "struct probe_value { probe_value(int) {} };\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-function-size",
+        "void probe() {\n"
+        "  int value = 0;\n"
+        + "".join("  value += 1;\n" for _ in range(810))
+        + "  (void)value;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-ignored-remove-result",
+        "#include <algorithm>\n"
+        "void probe(int *first, int *last) { std::remove(first, last, 1); }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-invalid-access-moved",
+        "#include <string>\n"
+        "#include <utility>\n"
+        "void probe() {\n"
+        '  std::string source = "value";\n'
+        "  std::string target = std::move(source);\n"
+        "  (void)source.size();\n"
+        "  (void)target;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-member-init",
+        "struct probe_member { int value; probe_member() {} };\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-move-const-arg",
+        "#include <string>\n"
+        "#include <utility>\n"
+        "void probe(const std::string &source) {\n"
+        "  std::string target(std::move(source));\n"
+        "  (void)target;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-multiway-paths-covered",
+        "void probe(int value) {\n"
+        "  switch (value) {\n"
+        "    case 1:\n"
+        "      break;\n"
+        "  }\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-named-parameter",
+        "void probe(int) {}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-new-delete-operators",
+        "#include <cstddef>\nvoid *operator new(std::size_t size);\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-no-array-decay",
+        "void take(int *);\nvoid probe() { int values[2] = {}; take(values); }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-no-assembler",
+        'void probe() { __asm__("nop"); }\n',
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-no-malloc",
+        "#include <cstdlib>\n"
+        "void probe() { void *value = std::malloc(4); std::free(value); }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-noexcept-move",
+        "struct probe_move { probe_move(probe_move &&) {} };\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-signed-bitwise",
+        "int probe(int value) { return value & 1; }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-special-member-functions",
+        "struct probe_special { ~probe_special() {} };\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-static-assert",
+        "#include <cassert>\nvoid probe() { assert(true); }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-undelegated-constructor",
+        "struct probe_constructor {\n"
+        "  probe_constructor(int) {}\n"
+        "  probe_constructor() { probe_constructor(0); }\n"
+        "};\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-uppercase-literal-suffix",
+        "void probe() { auto value = 1l; (void)value; }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-use-auto",
+        "#include <vector>\n"
+        "void probe(std::vector<int> &values) {\n"
+        "  std::vector<int>::iterator position = values.begin();\n"
+        "  (void)position;\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-use-emplace",
+        "#include <utility>\n"
+        "#include <vector>\n"
+        "void probe(std::vector<std::pair<int, int>> &values) {\n"
+        "  values.push_back(std::make_pair(1, 2));\n"
+        "}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-use-equals-default",
+        "struct probe_default { probe_default() {} };\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-use-equals-delete",
+        "struct probe_delete {\n private:\n  probe_delete(const probe_delete &);\n};\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-use-noexcept",
+        "void probe() throw() {}\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-use-nullptr",
+        "void probe() { int *value = 0; (void)value; }\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-use-override",
+        "struct probe_base { virtual void run(); };\n"
+        "struct probe_derived : probe_base { void run(); };\n",
+    ),
+    FamilyProbe(
+        "hicpp",
+        "hicpp-vararg",
+        "void probe_variadic(const char *, ...);\n"
+        'void probe() { probe_variadic("value", 1); }\n',
     ),
 )
 # The cppcoreguidelines checks are enabled individually rather than through
@@ -1203,13 +1477,13 @@ class IncludeCleanerBaseline:
 # so a source or toolchain change cannot silently widen the exception.
 DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
     "bench/bench.cpp": (
-        (33, 36, 'no header providing "std::format_string" is directly included'),
+        (38, 36, 'no header providing "std::format_string" is directly included'),
     ),
     "bench/bench_header.c": (
-        (81, 3, 'no header providing "clock_gettime" is directly included'),
-        (81, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
-        (109, 40, 'no header providing "pthread_t" is directly included'),
-        (152, 7, 'no header providing "_Exit" is directly included'),
+        (86, 3, 'no header providing "clock_gettime" is directly included'),
+        (86, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (114, 40, 'no header providing "pthread_t" is directly included'),
+        (157, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bench/comparators/nats_bench.cpp": (
         (44, 1, "included header new is not used directly"),
@@ -1242,7 +1516,7 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (1642, 32, 'no header providing "SIGKILL" is directly included'),
     ),
     "bench/compare.cpp": (
-        (73, 36, 'no header providing "std::format_string" is directly included'),
+        (78, 36, 'no header providing "std::format_string" is directly included'),
     ),
     "bench/large_compare/main.cpp": (
         (42, 1, "included header types.h is not used directly"),
@@ -1251,11 +1525,11 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (222, 35, 'no header providing "pid_t" is directly included'),
         (441, 11, 'no header providing "ssize_t" is directly included'),
         (524, 50, 'no header providing "UINT64_C" is directly included'),
-        (1156, 21, 'no header providing "SIGHUP" is directly included'),
-        (1158, 21, 'no header providing "SIGQUIT" is directly included'),
-        (1199, 3, 'no header providing "sigset_t" is directly included'),
-        (1204, 27, 'no header providing "SIG_SETMASK" is directly included'),
-        (1206, 21, 'no header providing "SIGPIPE" is directly included'),
+        (1161, 21, 'no header providing "SIGHUP" is directly included'),
+        (1163, 21, 'no header providing "SIGQUIT" is directly included'),
+        (1204, 3, 'no header providing "sigset_t" is directly included'),
+        (1209, 27, 'no header providing "SIG_SETMASK" is directly included'),
+        (1211, 21, 'no header providing "SIGPIPE" is directly included'),
     ),
     "bench/shm/fluent_bench.cpp": (
         (172, 28, 'no header providing "UINT64_C" is directly included'),
@@ -1323,31 +1597,31 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (154, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
-        (27, 1, "included header types.h is not used directly"),
-        (172, 3, 'no header providing "pid_t" is directly included'),
-        (202, 39, 'no header providing "O_RDWR" is directly included'),
-        (266, 35, 'no header providing "O_CREAT" is directly included'),
-        (266, 45, 'no header providing "O_EXCL" is directly included'),
-        (357, 10, 'no header providing "ssize_t" is directly included'),
+        (39, 1, "included header types.h is not used directly"),
+        (173, 3, 'no header providing "pid_t" is directly included'),
+        (203, 39, 'no header providing "O_RDWR" is directly included'),
+        (267, 35, 'no header providing "O_CREAT" is directly included'),
+        (267, 45, 'no header providing "O_EXCL" is directly included'),
+        (358, 10, 'no header providing "ssize_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_lifecycle_stress.c": (
-        (36, 1, "included header types.h is not used directly"),
-        (108, 10, 'no header providing "dirent" is directly included'),
-        (212, 5, 'no header providing "pid_t" is directly included'),
-        (286, 46, 'no header providing "O_RDWR" is directly included'),
-        (347, 16, 'no header providing "SIGPIPE" is directly included'),
+        (52, 1, "included header types.h is not used directly"),
+        (109, 10, 'no header providing "dirent" is directly included'),
+        (213, 5, 'no header providing "pid_t" is directly included'),
+        (287, 46, 'no header providing "O_RDWR" is directly included'),
+        (348, 16, 'no header providing "SIGPIPE" is directly included'),
     ),
     "bindings/c/tests/test_shm_process.c": (
-        (29, 1, "included header types.h is not used directly"),
+        (39, 1, "included header types.h is not used directly"),
         (215, 3, 'no header providing "ssize_t" is directly included'),
         (221, 29, 'no header providing "pid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
-        (29, 1, "included header types.h is not used directly"),
-        (288, 40, 'no header providing "pid_t" is directly included'),
+        (35, 1, "included header types.h is not used directly"),
+        (289, 40, 'no header providing "pid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_sizes.c": (
-        (29, 1, "included header types.h is not used directly"),
+        (38, 1, "included header types.h is not used directly"),
         (208, 3, 'no header providing "ssize_t" is directly included'),
         (218, 30, 'no header providing "pid_t" is directly included'),
     ),
@@ -1406,8 +1680,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (875, 3, 'no header providing "pthread_t" is directly included'),
     ),
     "examples/cpp/03_ping_pong.cpp": (
-        (45, 1, "included header types.h is not used directly"),
-        (186, 5, 'no header providing "pid_t" is directly included'),
+        (48, 1, "included header types.h is not used directly"),
+        (190, 5, 'no header providing "pid_t" is directly included'),
     ),
     "examples/cpp/06_large_object.cpp": (
         (43, 34, 'no header providing "UINT64_C" is directly included'),
@@ -1424,8 +1698,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
 # fails.
 LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
     "bench/bench_header.c": (
-        (81, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
-        (109, 40, 'no header providing "pthread_t" is directly included'),
+        (86, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (114, 40, 'no header providing "pthread_t" is directly included'),
     ),
     "bench/comparators/nats_bench.cpp": (
         (41, 1, "included header in.h is not used directly"),
@@ -1459,7 +1733,7 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (75, 20, 'no header providing "PATH_MAX" is directly included'),
         (76, 9, 'no header providing "ssize_t" is directly included'),
         (524, 50, 'no header providing "UINT64_C" is directly included'),
-        (1199, 3, 'no header providing "sigset_t" is directly included'),
+        (1204, 3, 'no header providing "sigset_t" is directly included'),
     ),
     "bench/shm/fluent_bench.cpp": (
         (172, 28, 'no header providing "UINT64_C" is directly included'),
@@ -1487,18 +1761,18 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (108, 60, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
-        (186, 9, 'no header providing "WIFEXITED" is directly included'),
-        (186, 36, 'no header providing "WEXITSTATUS" is directly included'),
+        (187, 9, 'no header providing "WIFEXITED" is directly included'),
+        (187, 36, 'no header providing "WEXITSTATUS" is directly included'),
     ),
     "bindings/c/tests/test_shm_lifecycle_stress.c": (
-        (41, 1, "included header errno.h is not used directly"),
+        (40, 1, "included header errno.h is not used directly"),
     ),
     "bindings/c/tests/test_shm_process.c": (
-        (33, 1, "included header errno.h is not used directly"),
+        (31, 1, "included header errno.h is not used directly"),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
-        (291, 9, 'no header providing "WIFEXITED" is directly included'),
-        (292, 9, 'no header providing "WEXITSTATUS" is directly included'),
+        (292, 9, 'no header providing "WIFEXITED" is directly included'),
+        (293, 9, 'no header providing "WEXITSTATUS" is directly included'),
     ),
     "bindings/c/tests/test_stress.c": (
         (136, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
@@ -1539,10 +1813,10 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (875, 3, 'no header providing "pthread_t" is directly included'),
     ),
     "examples/cpp/03_ping_pong.cpp": (
-        (323, 17, 'no header providing "WIFEXITED" is directly included'),
-        (323, 38, 'no header providing "WEXITSTATUS" is directly included'),
-        (324, 11, 'no header providing "WIFSIGNALED" is directly included'),
-        (327, 37, 'no header providing "WTERMSIG" is directly included'),
+        (327, 17, 'no header providing "WIFEXITED" is directly included'),
+        (327, 38, 'no header providing "WEXITSTATUS" is directly included'),
+        (328, 11, 'no header providing "WIFSIGNALED" is directly included'),
+        (331, 37, 'no header providing "WTERMSIG" is directly included'),
     ),
     "examples/cpp/06_large_object.cpp": (
         (43, 34, 'no header providing "UINT64_C" is directly included'),
@@ -2146,6 +2420,33 @@ def _family_narrowing_violations(
     return violations
 
 
+def _run_family_probe(
+    tidy: str, probe: FamilyProbe, directory: Path
+) -> tuple[str, int]:
+    """Run one temporary family probe and return its output and status."""
+    suffix = "h" if probe.header else "cpp"
+    source = directory / f"{probe.family}-{probe.check}-probe.{suffix}"
+    source.write_text(probe.source, encoding="utf-8")
+    argv = [
+        tidy,
+        f"--config-file={ROOT_CONFIG}",
+        "--quiet",
+        str(source),
+        "--",
+        f"-std={probe.std}",
+    ]
+    if probe.header:
+        argv.extend(("-x", "c++-header"))
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        argv,
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout + result.stderr, result.returncode
+
+
 def run_family_selftest(tidy: str) -> None:
     """Reject undocumented narrowing and prove each enabled family is active."""
     config_text = ROOT_CONFIG.read_text(encoding="utf-8")
@@ -2190,27 +2491,72 @@ def run_family_selftest(tidy: str) -> None:
     with tempfile.TemporaryDirectory(prefix="mpmc-family-selftest-") as tmp:
         directory = Path(tmp)
         for probe in FAMILY_PROBES:
-            source = directory / f"{probe.family}-{probe.check}-probe.cpp"
-            source.write_text(probe.source, encoding="utf-8")
-            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-                [
-                    tidy,
-                    f"--config-file={ROOT_CONFIG}",
-                    "--quiet",
-                    str(source),
-                    "--",
-                    f"-std={probe.std}",
-                ],
-                cwd=ROOT,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            output = result.stdout + result.stderr
-            if probe.check not in output or result.returncode == 0:
+            output, returncode = _run_family_probe(tidy, probe, directory)
+            if probe.check not in output or returncode == 0:
                 msg = (
                     f"clang-tidy: {probe.family} self-test did not report the "
                     f"active {probe.check} check:\n{output}"
+                )
+                raise SystemExit(msg)
+            print(f"clang-tidy: self-test: {probe.check} is active for a probe")
+
+
+def run_glob_family_selftest(
+    tidy: str, family: str, probes: tuple[FamilyProbe, ...]
+) -> None:
+    """Prove a family glob enables every installed check and each probe fires."""
+    config_text = ROOT_CONFIG.read_text(encoding="utf-8")
+    if not re.search(
+        rf'^\s*-\s*"{re.escape(family)}-\*"\s*$', config_text, re.MULTILINE
+    ):
+        msg = f"clang-tidy: {family} self-test requires the family glob in .clang-tidy"
+        raise SystemExit(msg)
+    individual = re.findall(
+        rf'^\s*-\s*"({re.escape(family)}-(?!\*)[^"]+)"\s*$',
+        config_text,
+        re.MULTILINE,
+    )
+    if individual:
+        msg = (
+            f"clang-tidy: {family} self-test rejects individually listed checks "
+            f"in the family glob profile: {sorted(individual)}"
+        )
+        raise SystemExit(msg)
+
+    expected = {probe.check for probe in probes}
+    if any(probe.family != family for probe in probes):
+        msg = f"clang-tidy: {family} self-test has a probe from another family"
+        raise SystemExit(msg)
+
+    listed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [tidy, "--list-checks", f"-checks=-*,{family}-*"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    available = {
+        line.strip()
+        for line in (listed.stdout + listed.stderr).splitlines()
+        if line.strip().startswith(f"{family}-")
+    }
+    if available != expected:
+        missing = sorted(expected - available)
+        extra = sorted(available - expected)
+        msg = (
+            f"clang-tidy: {family} self-test: probes do not match the installed "
+            f"family; missing={missing}, extra={extra}"
+        )
+        raise SystemExit(msg)
+
+    with tempfile.TemporaryDirectory(prefix=f"mpmc-{family}-selftest-") as tmp:
+        directory = Path(tmp)
+        for probe in probes:
+            output, returncode = _run_family_probe(tidy, probe, directory)
+            if probe.check not in output or returncode == 0:
+                msg = (
+                    f"clang-tidy: {family} self-test did not report the active "
+                    f"{probe.check} check:\n{output}"
                 )
                 raise SystemExit(msg)
             print(f"clang-tidy: self-test: {probe.check} is active for a probe")
@@ -2351,6 +2697,8 @@ def main() -> int:
     run_check_specific_selftest(args.tidy)
     print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")
     run_family_selftest(args.tidy)
+    run_glob_family_selftest(args.tidy, "llvm", LLVM_PROBES)
+    run_glob_family_selftest(args.tidy, "hicpp", HICPP_PROBES)
     run_cppcoreguidelines_selftest(args.tidy)
     run_include_cleaner_selftest(args.tidy)
     print("clang-tidy: self-test: include-cleaner annotations are strippable")

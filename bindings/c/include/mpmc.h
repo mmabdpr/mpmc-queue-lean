@@ -50,9 +50,9 @@
 #ifndef __cplusplus
 #include <stdbool.h>
 #endif
-// NOLINTNEXTLINE(modernize-deprecated-headers): <cstddef> cannot parse as C11
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): <cstddef> cannot parse as C11
 #include <stddef.h>
-// NOLINTNEXTLINE(modernize-deprecated-headers): <cstdint> cannot parse as C11
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): <cstdint> cannot parse as C11
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -103,7 +103,7 @@ bool mpmc_pop(mpmc_queue *queue, uint64_t *value);
 static inline mpmc_queue *mpmc_create(uint64_t capacity) {
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY ||
       (capacity & (capacity - 1)) != 0) {
-    // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
+    // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
   return mpmc_new(capacity, (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity);
@@ -126,7 +126,7 @@ static inline bool mpmc_push(mpmc_queue *queue, uint64_t value) {
 /* Pops the oldest value; false when empty or value is NULL. */
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline bool mpmc_pop(mpmc_queue *queue, uint64_t *value) {
-  // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
+  // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
   if (mpmc_valid(queue) == 0 || value == NULL) {
     return false;
   }

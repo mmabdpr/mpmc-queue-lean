@@ -10,8 +10,8 @@
 
 #include "common/format.h"
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -19,6 +19,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#elif defined(__aarch64__) || defined(__arm__)
+#include <arm_acle.h>
+#endif
 #include <string>
 #include <string_view>
 #include <vector>
@@ -84,10 +89,10 @@ inline auto error_text(int error) -> std::string {
 }
 
 inline void spin_pause() {
-#if defined(__aarch64__) || defined(__arm__)
-  asm volatile("yield" ::: "memory");
-#elif defined(__x86_64__) || defined(__i386__)
-  asm volatile("pause" ::: "memory");
+#if defined(__x86_64__) || defined(__i386__)
+  _mm_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+  __yield();
 #else
   std::atomic_signal_fence(std::memory_order_seq_cst);
 #endif

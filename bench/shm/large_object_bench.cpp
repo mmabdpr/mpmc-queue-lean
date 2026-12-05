@@ -14,7 +14,6 @@
  */
 
 #include "bench_common.h"
-#include <exception>
 #include "mpmc/shm.hpp"
 
 #include <algorithm>
@@ -25,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <format>
 #include <fstream>
 #include <memory>
@@ -160,7 +160,7 @@ struct run {
   std::atomic<bool> failed{false};
   std::mutex error_mutex;
   std::string error;
-  // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): unique_ptr<T[]> is the array-ownership specialization, not a C array
+  // NOLINTNEXTLINE(modernize-avoid-c-arrays, hicpp-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): unique_ptr<T[]> is the array-ownership specialization, not a C array
   std::unique_ptr<std::atomic<std::uint64_t>[]> published;
   std::uint64_t ring_size = 0;
   bool latency_enabled = false;
@@ -783,7 +783,7 @@ auto run_once(const options &opts, std::uint64_t sequence) -> result {
   state.latency_enabled =
       chunk_count <= state.ring_size || opts.slots < state.ring_size;
   state.published =
-      // NOLINTNEXTLINE(modernize-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): make_unique<T[]> is the array-ownership specialization, not a C array
+      // NOLINTNEXTLINE(modernize-avoid-c-arrays, hicpp-avoid-c-arrays, cppcoreguidelines-avoid-c-arrays): make_unique<T[]> is the array-ownership specialization, not a C array
       std::make_unique<std::atomic<std::uint64_t>[]>(state.ring_size);
   for (std::uint64_t i = 0; i < state.ring_size; ++i) {
     state.published[i].store(0);

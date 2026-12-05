@@ -37,20 +37,20 @@
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <fcntl.h>
 #include <format>
 #include <iterator>
 #include <limits>
-// NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
-// NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL is a POSIX symbol that the include model maps from <signal.h>
+#include <poll.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): SIGKILL is a POSIX symbol that the include model maps from <signal.h>
 #include <signal.h>
-// NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
-#include <stdlib.h>
 #include <span>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
+#include <stdlib.h>
 #include <string>
 #include <string_view>
-#include <fcntl.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
@@ -1521,13 +1521,13 @@ struct child_handle {
 };
 
 void set_cloexec(int descriptor) {
-  // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD; fcntl is variadic by POSIX
+  // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD; fcntl is variadic by POSIX
   const int flags = fcntl(descriptor, F_GETFD);
   if (flags >= 0) {
-    // NOLINTBEGIN(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC; fcntl is variadic by POSIX
+    // NOLINTBEGIN(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC; fcntl is variadic by POSIX
     fcntl(descriptor, F_SETFD,
           static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
-    // NOLINTEND(misc-include-cleaner, cppcoreguidelines-pro-type-vararg)
+    // NOLINTEND(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg)
   }
 }
 
@@ -1574,9 +1574,9 @@ auto spawn_worker(const std::string &self,
       }
       close(start_pipe[0]);
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
     fcntl(3, F_SETFD, 0);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
     fcntl(4, F_SETFD, 0);
     execv(self.c_str(), argv.data());
     _exit(kChildExecExit);

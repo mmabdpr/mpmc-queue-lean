@@ -60,12 +60,12 @@
 #include <exception>
 #include <format>
 #include <iterator>
-// NOLINTNEXTLINE(modernize-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): PATH_MAX is a POSIX symbol that the include model maps from <limits.h>
 #include <limits.h>
-// NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL and kill are POSIX symbols that the include model maps from <signal.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): SIGKILL and kill are POSIX symbols that the include model maps from <signal.h>
 #include <signal.h>
 #include <span>
-// NOLINTNEXTLINE(modernize-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): realpath is a POSIX symbol that the include model maps from <stdlib.h>
 #include <stdlib.h>
 #include <string>
 #include <string_view>
@@ -1062,13 +1062,13 @@ auto self_path() -> std::string {
 }
 
 void set_cloexec(int descriptor) {
-  // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD; fcntl is variadic by POSIX
+  // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_GETFD; fcntl is variadic by POSIX
   const int flags = fcntl(descriptor, F_GETFD);
   if (flags >= 0) {
-    // NOLINTBEGIN(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC; fcntl is variadic by POSIX
+    // NOLINTBEGIN(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): macOS SDK header model does not map <fcntl.h> to fcntl/F_SETFD/FD_CLOEXEC; fcntl is variadic by POSIX
     fcntl(descriptor, F_SETFD,
           static_cast<unsigned>(flags) | static_cast<unsigned>(FD_CLOEXEC));
-    // NOLINTEND(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): closes the fcntl block
+    // NOLINTEND(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): closes the fcntl block
   }
 }
 
@@ -1120,9 +1120,9 @@ auto spawn_worker(const std::string &self,
       close(start_pipe[0]);
     }
     /* dup2 leaves the close-on-exec flag alone when old and new are equal. */
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
     fcntl(3, F_SETFD, 0);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
     fcntl(4, F_SETFD, 0);
     execv(self.c_str(), argv.data());
     _exit(kChildExecExit);

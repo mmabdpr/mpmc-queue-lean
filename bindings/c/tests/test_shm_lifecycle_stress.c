@@ -32,8 +32,7 @@
 #include "mpmc/shm.h"
 
 #include "shm_test_hooks.h"
-// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
-#include <sys/types.h>
+
 #include "test_shm_util.h"
 #include "test_util.h"
 
@@ -49,6 +48,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t/ssize_t/off_t it cannot map
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 

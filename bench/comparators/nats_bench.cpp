@@ -34,8 +34,8 @@
 #include <cstring>
 #include <ctime>
 #include <exception>
-#include <format>
 #include <fcntl.h>
+#include <format>
 #include <limits>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -43,7 +43,7 @@
 // NOLINTNEXTLINE(misc-include-cleaner): placement new is declared by <new>
 #include <new>
 #include <poll.h>
-// NOLINTNEXTLINE(modernize-deprecated-headers): SIGKILL is a POSIX symbol that the include model maps from <signal.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): SIGKILL is a POSIX symbol that the include model maps from <signal.h>
 #include <signal.h>
 #include <span>
 #include <string>
@@ -1135,9 +1135,9 @@ auto spawn(const options &opts, bool producer, std::uint32_t index,
       dup2(start_pipe[0], 4);
       close(start_pipe[0]);
     }
-    // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg): macOS SDK header model does not map <fcntl.h> to F_SETFD; fcntl is variadic by POSIX
+    // NOLINTNEXTLINE(misc-include-cleaner, cppcoreguidelines-pro-type-vararg, hicpp-vararg): macOS SDK header model does not map <fcntl.h> to F_SETFD; fcntl is variadic by POSIX
     fcntl(3, F_SETFD, 0);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic by POSIX
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
     fcntl(4, F_SETFD, 0);
     options child = opts;
     child.bitmap = bitmap;

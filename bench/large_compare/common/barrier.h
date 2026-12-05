@@ -118,7 +118,7 @@ public:
       error = "external barrier path is empty";
       return false;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open is variadic by POSIX
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): open is variadic by POSIX
     const int descriptor = ::open(path.c_str(), O_RDWR, 0);
     if (descriptor < 0) {
       error = std::string("open external barrier failed: ") + error_text(errno);
@@ -370,7 +370,7 @@ public:
       return false;
     }
     const int descriptor =
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open is variadic by POSIX
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): open is variadic by POSIX
         ::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (descriptor < 0) {
       error =

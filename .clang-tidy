@@ -26,8 +26,10 @@ Checks:
 
   - "concurrency-*"
 
-  # The LLVM 18 name for the bugprone-signed-bitwise check.
-  - "hicpp-signed-bitwise"
+  # The whole hicpp family is enabled.  Several HICPP checks are aliases of
+  # canonical checks; shared headers and consumers keep one line-local NOLINT
+  # that names both spellings, never a family-wide disable.
+  - "hicpp-*"
 
   - "misc-*"
 
@@ -35,9 +37,9 @@ Checks:
 
   - "portability-*"
 
-  # LLVM's header-guard convention.  First-party headers use the same
-  # `#ifndef`/`#define` guard spelling so the convention is uniform.
-  - "llvm-header-guard"
+  # The whole llvm family is enabled; no member is disabled.  The family
+  # self-test in tools/clang_tidy.py runs one active probe per check.
+  - "llvm-*"
 
   # Selected readability checks; the rest of the family stays off.
   - "readability-avoid-nested-conditional-operator"

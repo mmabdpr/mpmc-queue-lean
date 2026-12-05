@@ -8,13 +8,13 @@
 #ifndef LARGE_COMPARE_COMMON_SELFTEST_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_SELFTEST_H
 
+#include "adapters/nats.h"
+#include "adapters/redis.h"
+#include "adapters/socket_io.h"
 #include "common/document.h"
 #include "common/format.h"
 #include "common/frame.h"
 #include "common/payload.h"
-#include "adapters/nats.h"
-#include "adapters/redis.h"
-#include "adapters/socket_io.h"
 
 #include <array>
 #include <cstdint>

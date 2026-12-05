@@ -22,6 +22,11 @@
 #include "mpmc.h"
 
 #include <inttypes.h>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_acle.h>
+#endif
 #include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -41,10 +46,10 @@ typedef struct worker {
 } worker;
 
 static inline void spin_pause(void) {
-#if defined(__aarch64__)
-  __asm__ volatile("yield" ::: "memory");
-#elif defined(__x86_64__)
-  __asm__ volatile("pause" ::: "memory");
+#if defined(__x86_64__)
+  _mm_pause();
+#elif defined(__aarch64__)
+  __yield();
 #endif
 }
 

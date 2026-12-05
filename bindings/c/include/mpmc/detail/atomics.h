@@ -92,7 +92,8 @@
 extern "C" {
 #endif
 // NOLINTNEXTLINE(readability-redundant-declaration, modernize-use-trailing-return-type): declared here so strict C11 consumers need not include <sys/sysctl.h>; the SDK header re-declares it identically and a C11 declaration is required
-extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
+                        void *newp, size_t newlen);
 #ifdef __cplusplus
 }
 #endif
@@ -121,7 +122,7 @@ static inline int mpmc_arm64_lse_available(void) {
 #elif defined(__APPLE__)
   int value = 0;
   size_t len = sizeof(value);
-  // NOLINTNEXTLINE(modernize-use-nullptr): NULL is the C11 spelling
+  // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
   if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &len, NULL, 0) != 0) {
     return 0;
   }

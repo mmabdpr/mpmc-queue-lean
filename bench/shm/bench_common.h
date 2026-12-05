@@ -34,21 +34,26 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#elif defined(__aarch64__) || defined(__arm__)
+#include <arm_acle.h>
+#endif
 #include <format>
 #include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <sys/types.h>
+#include <utility>
 #include <vector>
 
 #include <sched.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
-#include <mach/mach_time.h>
 #include <mach-o/dyld.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <sys/sysctl.h>
 #elif defined(__linux__)
@@ -365,10 +370,10 @@ inline auto read_message_header(const std::uint8_t *source, std::uint64_t len,
 /* sched_setaffinity.  Both return a short human-readable description. */
 
 inline void spin_pause() {
-#if defined(__aarch64__) || defined(__arm__)
-  asm volatile("yield" ::: "memory");
-#elif defined(__x86_64__) || defined(__i386__)
-  asm volatile("pause" ::: "memory");
+#if defined(__x86_64__) || defined(__i386__)
+  _mm_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+  __yield();
 #else
   std::atomic_signal_fence(std::memory_order_seq_cst);
 #endif

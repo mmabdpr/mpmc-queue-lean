@@ -1,0 +1,255 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# The closed analyzer set.  tools/check_analyzer_set.py requires every tracked
+# file to map to exactly one language class through an exact path, a basename,
+# or a suffix (in that order of precedence).  A new tool, check family, or rule
+# group is a separately reviewed policy revision, not a finding that can appear
+# mid-review.
+#
+# Every class names its blocking tools.  typos, editorconfig-checker, and REUSE
+# apply to every tracked file, so every class lists them.  Specific gates are
+# listed on every class whose files they inspect; for example, actionlint and
+# zizmor appear only on the workflow class while yamllint covers all YAML.
+
+schema_version = 1
+
+[[language]]
+name = "c-cpp"
+kind = "code"
+extensions = [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc"]
+tools = [
+  "clang-tidy",
+  "clang-format",
+  "gcc-strict",
+  "clang-strict",
+  "cbmc",
+  "asan",
+  "ubsan",
+  "tsan",
+  "codeql-c-cpp",
+  "codegen-drift",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "rust"
+kind = "code"
+extensions = [".rs"]
+names = ["Cargo.toml", "Cargo.lock", "clippy.toml"]
+tools = [
+  "rustfmt",
+  "clippy",
+  "rustdoc",
+  "cargo-audit",
+  "taplo",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "csharp"
+kind = "code"
+extensions = [".cs", ".csproj", ".props", ".slnx", ".config"]
+names = ["global.json"]
+tools = [
+  "dotnet-analyzers",
+  "dotnet-format",
+  "nuget-audit",
+  "codeql-csharp",
+  "check-config",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "python"
+kind = "code"
+extensions = [".py"]
+names = ["pyproject.toml", "requirements.in", "requirements.txt"]
+tools = [
+  "ruff",
+  "mypy",
+  "pip-audit",
+  "codeql-python",
+  "taplo",
+  "check-config",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "lean"
+kind = "code"
+extensions = [".lean"]
+names = ["lakefile.toml", "lake-manifest.json", "lean-toolchain"]
+tools = [
+  "lake-build",
+  "lake-lint",
+  "check-axioms",
+  "lean-fmt",
+  "codegen-drift",
+  "taplo",
+  "check-config",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "shell"
+kind = "code"
+extensions = [".sh", ".bash"]
+names = ["toolchains.env"]
+tools = [
+  "shellcheck",
+  "shfmt",
+  "check-embedded-python",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "starlark"
+kind = "code"
+extensions = [".bzl", ".bazel"]
+tools = ["buildifier", "typos", "editorconfig-checker", "reuse"]
+
+[[language]]
+name = "yaml"
+kind = "config"
+extensions = [".yml", ".yaml"]
+names = [".yamllint", ".clang-format", ".clang-tidy", ".gersemirc"]
+tools = ["yamllint", "typos", "editorconfig-checker", "reuse"]
+
+[[language]]
+name = "workflows"
+kind = "config"
+paths = [
+  ".github/actions/install-bazelisk/action.yml",
+  ".github/workflows/ci.yml",
+  ".github/workflows/codeql.yml",
+  ".github/workflows/macos.yml",
+  ".github/workflows/quality.yml",
+  ".github/workflows/release.yml",
+]
+tools = [
+  "actionlint",
+  "zizmor",
+  "yamllint",
+  "check-embedded-python",
+  "codeql-actions",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "markdown"
+kind = "docs"
+extensions = [".md"]
+tools = [
+  "markdownlint-cli2",
+  "prettier",
+  "lychee",
+  "check-docs",
+  "typos",
+  "editorconfig-checker",
+  "reuse",
+]
+
+[[language]]
+name = "json"
+kind = "config"
+extensions = [".json", ".jsonc"]
+names = ["MODULE.bazel.lock", "package.json", "package-lock.json"]
+tools = ["check-config", "npm-audit", "typos", "editorconfig-checker", "reuse"]
+
+[[language]]
+name = "toml"
+kind = "config"
+extensions = [".toml"]
+tools = ["taplo", "check-config", "typos", "editorconfig-checker", "reuse"]
+
+[[language]]
+name = "cmake"
+kind = "config"
+extensions = [".cmake", ".cmake.in"]
+names = ["CMakeLists.txt", "CMakeLists.txt.in"]
+tools = ["gersemi", "typos", "editorconfig-checker", "reuse"]
+
+[[language]]
+name = "text"
+kind = "text"
+extensions = [".txt", ".license"]
+names = ["LICENSE", "NOTICE"]
+tools = ["typos", "editorconfig-checker", "reuse"]
+
+[[language]]
+name = "repository-config"
+kind = "config"
+names = [
+  ".bazelignore",
+  ".bazelrc",
+  ".bazelversion",
+  ".editorconfig",
+  ".gitignore",
+  "CODEOWNERS",
+]
+tools = ["typos", "editorconfig-checker", "reuse"]
+
+# Explicit exclusions from analyzer-set.md.  Each entry is a deliberate policy
+# decision, not a missing gate; a new exclusion needs a reviewed reason here.
+[[exclusion]]
+name = "clippy::restriction"
+reason = "A menu of mutually contradictory style choices, not a quality target."
+
+[[exclusion]]
+name = "clippy::nursery"
+reason = "Unstable lint set that changes with compiler versions."
+
+[[exclusion]]
+name = "cppcheck"
+reason = "Overlaps the pinned clang-analyzer/cert/clang-tidy stack and has no pinned, reproducible install in this toolchain."
+
+[[exclusion]]
+name = "pyright"
+reason = "mypy strict is the canonical type gate; a second type checker with different semantics is a separate policy decision."
+
+[[exclusion]]
+name = "third-party-roslyn-analyzers"
+reason = "Not part of the .NET SDK; adding them is a dependency and policy decision."
+
+[[exclusion]]
+name = "miri"
+reason = "Cannot execute this crate's FFI and inline-assembly paths."
+
+[[exclusion]]
+name = "online-external-link-checking"
+reason = "Network state is unbounded and transient; offline local links are blocking."
+
+[[exclusion]]
+name = "fuzzing"
+reason = "Separate continuous gate, not per-change lint."
+
+[[exclusion]]
+name = "coverage"
+reason = "Separate continuous gate, not per-change lint."
+
+[[exclusion]]
+name = "performance-regression"
+reason = "Separate benchmark gate, not per-change lint."
+
+[[exclusion]]
+name = "compiler-warning-expansion"
+reason = "The named strict warning set is the policy; expanding Clang -Wconversion/-Wsign-conversion or any GCC -W flag is a policy revision."
+
+[[exclusion]]
+name = "codeql-rust"
+reason = "CodeQL has no Rust analyzer; tool limitation, not a waiver for any other Rust gate."

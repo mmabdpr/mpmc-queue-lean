@@ -170,6 +170,10 @@ if ((${#shell_files[@]} == 0 || ${#markdown_files[@]} == 0 ||
   exit 1
 fi
 
+printf '== analyzer set\n'
+python3 tools/check_analyzer_set.py --selftest
+python3 tools/check_analyzer_set.py
+
 printf '== dependency advisories\n'
 # Every audit reads a committed lockfile.  cargo-audit 0.23.0 reads the
 # lockfile instead of resolving it and has no `--locked` option, so pin each

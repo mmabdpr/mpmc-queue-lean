@@ -15,6 +15,7 @@ their existing language jobs.
 ```sh
 tools/quality/install_tools.sh
 tools/quality.sh
+python3 tools/check_analyzer_set.py --selftest
 python3 tools/check_embedded_python.py --selftest
 python3 tools/check_config.py --selftest
 python3 tools/check_codeql_alerts.py --selftest
@@ -36,7 +37,9 @@ their transitive dependencies are hash-locked in
 `tools/quality/requirements.txt` and installed with `--require-hashes`.
 `quality.sh` enumerates every tracked path once and fails if `git ls-files`
 fails or returns nothing; the Python checks run over exactly the tracked `*.py`
-paths from that inventory. `tools/clang_format.sh` uses the same fail-closed
+paths from that inventory, and the closed analyzer manifest is validated
+against the same inventory before any language-specific gate.
+`tools/clang_format.sh` uses the same fail-closed
 pattern: it writes the tracked C/C++ and `.inc` inventory to a temporary file,
 fails on a Git error, rejects an empty inventory, and only then invokes
 clang-format. The inventory includes the generated
@@ -72,6 +75,21 @@ separate. A local run analyzes the host architecture; the native Linux arm64
 lane exists only in CI, so exercise architecture-specific changes through that
 lane or a matching host.
 
+## Analyzer set
+
+`tools/quality/analyzer-set.toml` is the canonical closed analyzer set. It
+records one language entry per tracked source, configuration, documentation,
+and text class, the blocking tools for each class, and every deliberate
+exclusion with its policy reason. `tools/check_analyzer_set.py` enumerates
+`git ls-files` fail-closed and requires every tracked path to map to exactly
+one manifest language; it rejects a code language without a blocking tool, an
+unknown tool, a duplicate language, a duplicate or empty selector claim, and an
+unreasoned or duplicate exclusion. `tools/quality.sh` runs the checker's
+self-test and the live coverage check before the language-specific gates, so a
+new tracked file class or a hand-edited manifest cannot silently narrow the
+set. A new analyzer, check family, or rule group requires a reviewed manifest
+revision, not an ad-hoc suppression.
+
 ## Profiles
 
 | Scope                 | Tool                             | Profile                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -92,6 +110,7 @@ lane or a matching host.
 | JSON/XML              | `tools/check_config.py`          | Strict JSON (including `MODULE.bazel.lock`), JSONC with comments and trailing commas blanked before strict parsing, TOML, and MSBuild XML parsing; targeted checks require the Markdownlint `default: true` and a valid MD060 style, the exact `11.0.100`/`disable` SDK pin in every `global.json`, the Markdownlint and Prettier pins shared by `tools/quality/package.json` and its lockfile, and the `Project` or `Solution` root element of each tracked MSBuild file and the `configuration` root of each tracked `NuGet.config`; no general JSON, TOML, or XML schema is enforced |
 | C/C++ format          | clang-format                     | LLVM base, 2-space, 80 columns; every tracked C/C++ source, header, and `.inc` file, including the generated `bindings/c/include/mpmc/detail/kernel.inc`; the generator emits clang-format-canonical 80-column text, so no generated-file formatter exception is needed                                                                                                                                                                                                                                                                                                                 |
 | C/C++ analysis        | clang-tidy                       | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes                                                                                                                                                                                                                                                                                                             |
+| Analyzer set          | `tools/check_analyzer_set.py`    | `tools/quality/analyzer-set.toml` is the canonical closed set: every tracked path maps to exactly one language, every code language has a blocking tool, and every exclusion carries its policy reason; run before the language-specific gates                                                                                                                                                                                                                                                                                                                                          |
 | C#                    | .NET analyzers                   | `11.0-recommended`, IDE0005, code style in build; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Dependency advisories | cargo-audit                      | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | npm advisories        | npm audit                        | The committed `tools/quality/package-lock.json`; `--audit-level=low`, `--package-lock-only`; no install or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -100,10 +119,9 @@ lane or a matching host.
 | Rust                  | rustfmt, Clippy                  | All targets, warnings as errors, unsafe docs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 The clang-tidy root profile enables `clang-diagnostic`, every check in the
-`clang-analyzer`, `bugprone`, `cert`, `concurrency`, `google`, `misc`,
-`performance`, and `portability` families, and `hicpp-signed-bitwise` (the LLVM
-18 name of the signed-bitwise check). It also enables a selected `readability`
-subset:
+`clang-analyzer`, `bugprone`, `cert`, `concurrency`, `google`, `hicpp`, `llvm`,
+`misc`, `modernize`, `performance`, and `portability` families, and a selected
+`readability` subset:
 `readability-avoid-nested-conditional-operator`,
 `readability-braces-around-statements`, `readability-const-return-type`,
 `readability-container-size-empty`,
@@ -114,10 +132,9 @@ subset:
 `readability-static-definition-in-anonymous-namespace`, the full
 `readability-redundant-*` family, `readability-simplify-boolean-expr`,
 `readability-static-accessed-through-instance`,
-`readability-uppercase-literal-suffix`, and `readability-use-anyofallof`; the
-standalone `llvm-header-guard` check is enabled as well. `WarningsAsErrors` is
-`*`, and the
-header filter covers first-party headers. POSIX and Darwin feature-test macros
+`readability-uppercase-literal-suffix`, and `readability-use-anyofallof`.
+`WarningsAsErrors` is `*`, and the header filter covers first-party headers.
+POSIX and Darwin feature-test macros
 (`_GNU_SOURCE`, `_DEFAULT_SOURCE`, `_DARWIN_C_SOURCE`, `_POSIX_C_SOURCE`) are
 allowed by name in `bugprone-reserved-identifier`, `cert-dcl37-c`, and
 `cert-dcl51-cpp` instead of disabling those checks.
@@ -483,13 +500,26 @@ Public ABI enums (`mpmc_kernel_status`,
 carry line-local `performance-enum-size` NOLINTs because their widths are part
 of the compiled ABI. The two cache-line-isolated atomics in
 `mpmc::shm::fluent::detail::state` carry a line-local
-`clang-analyzer-optin.performance.Padding` NOLINT. LLVM 18 clang-tidy does
-register `hicpp-no-assembler` (`--list-checks` contains it; there is no
-`portability-no-assembler` check). The root profile enables only
-`hicpp-signed-bitwise` from the `hicpp` family, so the assembler check is not
-enabled and no site annotation is needed; the audited inline asm remains
-confined to `mpmc/detail/atomics.h` and the benchmark spin pause. If a future
-profile enables the `hicpp` family, those sites will need review.
+`clang-analyzer-optin.performance.Padding` NOLINT.
+
+The `hicpp` and `llvm` families are enabled in full. The complete-family
+measurement produced alias diagnostics for checks that were already enabled
+individually (`hicpp-use-nullptr`, `hicpp-vararg`, `hicpp-no-malloc`,
+`hicpp-avoid-c-arrays`, `hicpp-deprecated-headers`, `hicpp-use-auto`,
+`hicpp-invalid-access-moved`, and `hicpp-exception-baseclass`) plus
+`hicpp-named-parameter` findings, fixed by naming the affected parameters. Each
+alias is suppressed only at the same exact line as its canonical check, with
+both names in one `NOLINT`; there is no family-wide or file-wide disable. The
+`llvm` family added only `llvm-include-order` findings, fixed by sorting the
+first-party include blocks. Benchmark spin pauses use `_mm_pause()`/`__yield()`
+intrinsics with an `atomic_signal_fence` fallback, so they contain no inline
+assembly. The only remaining `hicpp-no-assembler` findings are the intentional
+inline-assembly atomics in `bindings/c/include/mpmc/detail/atomics.h`
+(fixed-slot ABI and unavailable compiler builtins on the x86-64, arm64 LSE, and
+arm64 baseline backends). That check is not suppressed: its disposition is an
+open reviewed policy decision, and no line-local or family-wide exception has
+been added. `tools/clang_tidy.py` runs an active probe for every check in both
+families (39 checks, 37 newly enabled).
 
 `hicpp-signed-bitwise` is enabled, and its findings were fixed rather than
 excluded: shift counts and masks are explicitly unsigned at the reporting site,
@@ -630,8 +660,16 @@ shfmt -d -i 2 -ci "${shell_files[@]}"
 yamllint -f parsable "${yaml_files[@]}"
 gersemi --check --diff --safe "${cmake_files[@]}"
 python3 tools/check_embedded_python.py
+python3 tools/check_analyzer_set.py --selftest
+python3 tools/check_analyzer_set.py
 python3 tools/check_config.py
 ```
+
+`tools/quality/analyzer-set.toml` is the closed analyzer manifest described
+above; `tools/check_analyzer_set.py` validates it and then maps every tracked
+path from the same fail-closed `git ls-files` inventory to exactly one
+manifest language. A path with no language, a duplicate selector, an empty
+tool list, an unknown tool, or an unreasoned exclusion fails the gate.
 
 `shell_files` contains every tracked `*.sh`/`*.bash` file and every non-`.sh`
 tracked file whose first line is `# shellcheck shell=`. `yaml_files` contains
