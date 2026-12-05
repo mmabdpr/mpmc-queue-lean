@@ -155,18 +155,18 @@ struct producer_state {
   std::uint64_t deadline = 0;
   producer_fill_context fill_context;
 
-  producer_state(transport &channel, control_region &control,
-                 const worker_config &config, const geometry &geo,
-                 std::uint64_t stream_id, bool measured, worker_result &result,
-                 std::string &error)
-      : channel(&channel), control(&control), config(&config), geo(&geo),
-        stream_id(stream_id), measured(measured), result(&result),
-        error(&error),
-        deadline(now_ns() + config.deadline_ms * UINT64_C(1000000)) {
-    fill_context.config = &config;
-    fill_context.control = &control;
-    fill_context.geo = &geo;
-    fill_context.stream_id = stream_id;
+  producer_state(transport &channel_arg, control_region &control_arg,
+                 const worker_config &config_arg, const geometry &geo_arg,
+                 std::uint64_t stream_id_arg, bool measured_arg,
+                 worker_result &result_arg, std::string &error_arg)
+      : channel(&channel_arg), control(&control_arg), config(&config_arg),
+        geo(&geo_arg), stream_id(stream_id_arg), measured(measured_arg),
+        result(&result_arg), error(&error_arg),
+        deadline(now_ns() + config_arg.deadline_ms * UINT64_C(1000000)) {
+    fill_context.config = &config_arg;
+    fill_context.control = &control_arg;
+    fill_context.geo = &geo_arg;
+    fill_context.stream_id = stream_id_arg;
   }
 };
 
@@ -371,14 +371,14 @@ struct consumer_state {
   std::uint64_t checks = 0;
   std::uint64_t deadline = 0;
 
-  consumer_state(transport &channel, control_region &control,
-                 const worker_config &config, const geometry &geo,
-                 std::uint64_t stream_id, bool measured, worker_result &result,
-                 std::string &error)
-      : channel(&channel), control(&control), config(&config), geo(&geo),
-        stream_id(stream_id), measured(measured), result(&result),
-        error(&error),
-        deadline(now_ns() + config.deadline_ms * UINT64_C(1000000)) {}
+  consumer_state(transport &channel_arg, control_region &control_arg,
+                 const worker_config &config_arg, const geometry &geo_arg,
+                 std::uint64_t stream_id_arg, bool measured_arg,
+                 worker_result &result_arg, std::string &error_arg)
+      : channel(&channel_arg), control(&control_arg), config(&config_arg),
+        geo(&geo_arg), stream_id(stream_id_arg), measured(measured_arg),
+        result(&result_arg), error(&error_arg),
+        deadline(now_ns() + config_arg.deadline_ms * UINT64_C(1000000)) {}
 };
 
 struct received_chunk {

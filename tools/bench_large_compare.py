@@ -798,6 +798,8 @@ def base_row(identity: RowIdentity, label: str, error: str) -> JsonObject:
         "chunks": chunks,
         "window": window,
         "slots": slots_for(window),
+        "stream_count": 1,
+        "stream_index": 0,
         "stream_id": seed_hex(identity.seed),
         "rep": identity.rep,
         "warmup": False,

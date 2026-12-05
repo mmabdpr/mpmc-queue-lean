@@ -92,9 +92,6 @@ jobs:
             os: ubuntu-24.04
           - arch: arm64
             os: ubuntu-24.04-arm
-    env:
-      CC: clang-18
-      CXX: clang++-18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,7 +111,7 @@ jobs:
           sudo apt-get install -y gcc g++ python3-venv xz-utils
           case "$(uname -m)" in
             x86_64 | amd64)
-              llvm_asset="clang+llvm-${CLANG_VERSION}-x86_64-linux-gnu-ubuntu-18.04.tar.xz"
+              llvm_asset="clang+llvm-${QUALITY_LLVM_VERSION}-x86_64-linux-gnu-ubuntu-18.04.tar.xz"
               llvm_sha=54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36
               # The official x86_64 archive is built against Ubuntu 18.04's
               # ncurses5 ABI.  Ubuntu 24.04 ships only libtinfo.so.6, so install
@@ -122,12 +119,14 @@ jobs:
               # libtinfo.so.5 (versioned NCURSES_TINFO_5.0.19991023 symbols).
               libtinfo_deb=libtinfo5_6.3-2ubuntu0.3_amd64.deb
               libtinfo_sha=4df4288404108f1a156d014e8764a064e977e34e6d44931ab60451694c03c90d
+              libtinfo_url="https://snapshot.ubuntu.com/ubuntu/20260902T000000Z/pool/universe/n/ncurses/$libtinfo_deb"
               ;;
             aarch64 | arm64)
-              llvm_asset="clang+llvm-${CLANG_VERSION}-aarch64-linux-gnu.tar.xz"
+              llvm_asset="clang+llvm-${QUALITY_LLVM_VERSION}-aarch64-linux-gnu.tar.xz"
               llvm_sha=dcaa1bebbfbb86953fdfbdc7f938800229f75ad26c5c9375ef242edad737d999
               libtinfo_deb=
               libtinfo_sha=
+              libtinfo_url=
               ;;
             *)
               echo "unsupported LLVM host architecture: $(uname -m)" >&2
@@ -135,17 +134,23 @@ jobs:
               ;;
           esac
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$llvm_asset" \
-            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANG_VERSION}/$llvm_asset"
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${QUALITY_LLVM_VERSION}/$llvm_asset"
           printf '%s  %s\n' "$llvm_sha" "$RUNNER_TEMP/$llvm_asset" | sha256sum -c -
-          sudo mkdir -p /opt/llvm-18.1.8
-          sudo tar -xJf "$RUNNER_TEMP/$llvm_asset" -C /opt/llvm-18.1.8 \
-            --strip-components=1
+          sudo mkdir -p "/opt/llvm-${QUALITY_LLVM_VERSION}"
+          sudo tar -xJf "$RUNNER_TEMP/$llvm_asset" \
+            -C "/opt/llvm-${QUALITY_LLVM_VERSION}" --strip-components=1
           for tool in clang clang++ clang-tidy; do
-            sudo ln -sfn "/opt/llvm-18.1.8/bin/$tool" "/usr/local/bin/${tool}-18"
+            sudo ln -sfn "/opt/llvm-${QUALITY_LLVM_VERSION}/bin/$tool" \
+              "/usr/local/bin/${tool}-18"
           done
+          # The archive discovers its resource-dir headers relative to the
+          # executable path, so a /usr/local/bin symlink cannot find stddef.h.
+          # Point the compiler lanes at the real archive binaries.
+          echo "CC=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang++" >> "$GITHUB_ENV"
           if [[ -n "$libtinfo_deb" ]]; then
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/$libtinfo_deb" \
-              "https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/$libtinfo_deb"
+              "$libtinfo_url"
             printf '%s  %s\n' "$libtinfo_sha" "$RUNNER_TEMP/$libtinfo_deb" | sha256sum -c -
             sudo dpkg -i "$RUNNER_TEMP/$libtinfo_deb"
           fi
@@ -154,8 +159,8 @@ jobs:
         run: |
           source tools/quality/toolchains.env
           require_version python3 "$PYTHON_VERSION" "$(python3 --version 2>&1)"
-          require_version "$CC" "$CLANG_VERSION" "$("$CC" --version)"
-          require_version "$CXX" "$CLANG_VERSION" "$("$CXX" --version)"
+          require_version "$CC" "$QUALITY_LLVM_VERSION" "$("$CC" --version)"
+          require_version "$CXX" "$QUALITY_LLVM_VERSION" "$("$CXX" --version)"
           require_version gcc "$GCC_VERSION" "$(gcc --version)"
           require_version g++ "$GCC_VERSION" "$(g++ --version)"
           require_version clang-tidy "$CLANG_TIDY_VERSION" \

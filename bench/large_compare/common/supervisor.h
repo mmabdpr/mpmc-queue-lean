@@ -539,7 +539,9 @@ public:
      * (for historical union-wait compatibility), which would otherwise drop
      * this member function's const qualification.  Test a mutable copy. */
     const int raw = status.at(index);
-    return reaped.at(index) && WIFEXITED(raw) && WEXITSTATUS(raw) == 0;
+    int mutable_status = raw;
+    return reaped.at(index) && WIFEXITED(mutable_status) &&
+           WEXITSTATUS(mutable_status) == 0;
   }
 
   [[nodiscard]] auto all_reaped() const -> bool {

@@ -6,8 +6,8 @@
 The Rust package smoke copies the crate into a temporary stage; Cargo cannot
 include files outside the crate root, so the stage replaces the include list
 with one that names the copied ``native/`` tree.  This helper owns that rewrite
-so the file processing is a tracked, linted module with explicit encodings and
-an atomic write, and the shell keeps control of staging and Cargo.
+so the file processing is a tracked, linted module with explicit encodings,
+and the shell keeps control of staging and Cargo.
 """
 
 from __future__ import annotations

@@ -960,7 +960,7 @@ def release_analysis_failures(
     tool: str,
     expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
 ) -> list[str]:
-    """Require one clean analysis per language at the exact ref and commit."""
+    """Require the newest clean analysis per language at the exact commit."""
     at_commit = [
         analysis
         for analysis in analyses
@@ -976,13 +976,9 @@ def release_analysis_failures(
                 f"{identity.sha}"
             )
             continue
-        if len(matching) != 1:
-            failures.append(
-                f"{len(matching)} {tool} analyses for {language!r} at "
-                f"{identity.ref} commit {identity.sha}, expected exactly one"
-            )
-            continue
-        analysis = matching[0]
+        # Reruns and schedules leave superseded analyses at the same commit.
+        # The newest record by creation time, then id, is the current one.
+        analysis = max(matching, key=lambda item: (item.created_at, item.id))
         if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
             failures.append(
                 f"{language}: analysis key is {analysis.analysis_key!r}, "
@@ -1519,6 +1515,8 @@ class AnalysisFixture:
     sarif: str | None = None
     tool: str = DEFAULT_TOOL
     tool_version: str = CODEQL_CLI_VERSION
+    id: int = 1
+    created_at: str = _SELFTEST_CREATED
 
 
 @dataclass(frozen=True)
@@ -1543,7 +1541,7 @@ def _analysis_fixture(
     """Return one analysis API object for the self-test target commit."""
     values = fixture or AnalysisFixture()
     return {
-        "id": 1,
+        "id": values.id,
         "category": (
             values.category
             if values.category is not None
@@ -1557,7 +1555,7 @@ def _analysis_fixture(
         "results_count": values.results,
         "rules_count": values.rules,
         "sarif_id": (values.sarif if values.sarif is not None else _sarif_id(language)),
-        "created_at": _SELFTEST_CREATED,
+        "created_at": values.created_at,
         "tool": {"name": values.tool, "version": values.tool_version},
         "error": values.error,
     }
@@ -2336,6 +2334,58 @@ def _release_selftest(failures: list[str]) -> None:
     if release_error()[0] != 0:
         failures.append("release gate rejected a clean API response")
 
+    # A rerun or schedule leaves superseded analyses at the same commit; only
+    # the newest per category is authoritative.
+    for label, extra in {
+        "a superseded failed analysis": _analysis_fixture(
+            "rust",
+            AnalysisFixture(
+                id=7, created_at="2025-12-31T00:00:00Z", error="superseded failure"
+            ),
+        ),
+        "a newer analysis at another commit": _analysis_fixture(
+            "rust",
+            AnalysisFixture(
+                id=9,
+                sha=_SELFTEST_OTHER_SHA,
+                created_at="2026-02-01T00:00:00Z",
+                error="other commit failure",
+            ),
+        ),
+    }.items():
+        status, error = release_error(analyses=[*clean_analyses, extra])
+        if status != 0:
+            failures.append(f"release gate rejected {label}: {error}")
+
+    same_instant = [
+        _analysis_fixture(
+            "rust",
+            AnalysisFixture(id=1, created_at=_SELFTEST_CREATED, error="old failure"),
+        ),
+        _analysis_fixture("rust", AnalysisFixture(id=2, created_at=_SELFTEST_CREATED)),
+    ]
+    status, error = release_error(analyses=[*clean_analyses, *same_instant])
+    if status != 0:
+        failures.append(
+            f"release gate did not use id to break a created_at tie: {error}"
+        )
+
+    expect_rejected(
+        "an unclean newest analysis",
+        "analysis failed",
+        analyses=[
+            *clean_analyses,
+            _analysis_fixture(
+                "rust",
+                AnalysisFixture(
+                    id=9,
+                    created_at="2026-01-02T00:00:00Z",
+                    error="newest failed",
+                ),
+            ),
+        ],
+    )
+
     expect_rejected(
         "a wrong run ref",
         "workflow run ref",
@@ -2358,14 +2408,6 @@ def _release_selftest(failures: list[str]) -> None:
             fixture
             for fixture in clean_analyses
             if fixture["category"] != "/language:rust"
-        ],
-    )
-    expect_rejected(
-        "a duplicate language",
-        "expected exactly one",
-        analyses=[
-            *clean_analyses,
-            _analysis_fixture("rust", AnalysisFixture(sarif="duplicate")),
         ],
     )
     expect_rejected(

@@ -137,9 +137,11 @@ fn as_u32(value: u64) -> u32 {
     u32::try_from(value).expect("value fits u32")
 }
 
-/// Narrow a validated byte value.
+/// Narrow a document byte; the byte is defined modulo 256, so wrapping is
+/// intentional.
+#[allow(clippy::cast_possible_truncation)]
 fn as_u8(value: u64) -> u8 {
-    u8::try_from(value).expect("value fits u8")
+    value as u8
 }
 
 /* ----------------------------- control ---------------------------- */

@@ -38,10 +38,10 @@ The release workflow cannot enable this setting.
 
 If any required push workflow must be rerun, use **Re-run all jobs**, not
 **Re-run failed jobs**. The release gate records the run's current attempt and
-downloads all five CodeQL provenance artifacts named with that attempt. A
-partial rerun leaves the jobs that already succeeded -- and their attempt-named
-artifacts -- in the earlier attempt, so the evidence set for the current
-attempt is incomplete even when the run as a whole is green.
+verifies that exact attempt through the Actions API. A partial rerun leaves the
+jobs that already succeeded in the earlier attempt, so the recorded attempt
+cannot contain the complete analyze matrix even when the run as a whole is
+green.
 
 ## Tag and publish
 
@@ -58,13 +58,13 @@ git push origin "v$version"
 The tag starts the release workflow. It checks the tag is annotated and
 reachable from `origin/main`, that all version sources agree, and that exactly
 one completed successful push run exists for each of `CI`, `macOS CI`,
-`Quality`, and `CodeQL` on `main` at the tagged commit. It records that CodeQL
-run id and attempt, downloads only the `codeql-provenance-<attempt>-<language>`
-artifacts from it, and requires the same exact SARIF provenance and zero open
-alerts as the CodeQL workflow. It never selects an older successful run or a
-newer same-commit upload. It then builds and verifies the archives, runs the
-source archive's Bazel suite and install/consumer checks, stages and tests the
-Rust crate, creates a draft, verifies the draft bytes, and publishes.
+`Quality`, and `CodeQL` on `main` at the tagged commit. It verifies that
+CodeQL run id and attempt through the Actions API and requires one clean
+analysis per expected language at the tagged commit and zero open alerts at the
+ref, without downloading artifacts. It never selects an older successful run
+or an analysis from another commit. It then builds and verifies the archives,
+runs the source archive's Bazel suite and install/consumer checks, stages and
+tests the Rust crate, creates a draft, verifies the draft bytes, and publishes.
 
 ## Runner tool versions
 
@@ -75,10 +75,12 @@ exactly:
   Bazelisk module to be `v1.31.0`, and `git cat-file -t refs/tags/vX.Y.Z` to
   return `tag` for an annotated tag whose peeled commit is the checkout.
 - The `CI` compiler lanes source `tools/quality/toolchains.env` and require
-  `gcc-13` to report `13.3.0` and `clang-18`/`clang++-18` to report `18.1.8`.
-  The .NET jobs require SDK `11.0.100`; the Rust lanes require `rustc` and
-  `cargo` to equal the matrix toolchain (`1.74.0` or `1.89.0`); the CodeQL
-  workflow requires `CodeQL` `2.27.4`, .NET `11.0.100`, and `clang-18`.
+  `gcc-13` to report `13.3.0` and `clang-18`/`clang++-18` to report `18.1.3`.
+  The `Quality` Linux lane downloads its own pinned LLVM archive and requires
+  `clang`/`clang++`/`clang-tidy` `18.1.8`. The .NET jobs require SDK `11.0.100`;
+  the Rust lanes require `rustc` and `cargo` to equal the matrix toolchain
+  (`1.74.0` or `1.89.0`); the CodeQL workflow requires `CodeQL` `2.27.4`, .NET
+  `11.0.100`, and `clang-18` `18.1.3`.
 
 The following are deliberate exceptions, not missing assertions:
 
@@ -118,46 +120,45 @@ missing SPDX header, or a NuGet advisory. See
 
 The release check first identifies the single completed successful push run of
 `codeql.yml` for the tagged commit on `main`, records its run id and attempt,
-and downloads the five provenance artifacts whose names carry that attempt. It
-then runs `tools/check_codeql_alerts.py` with
-`--ref refs/heads/main --sha <tagged commit> --provenance-dir <artifacts>
---run-id <id> --run-attempt <attempt>`, the same checker and category list as
-`codeql.yml`.
+and verifies that attempt through the Actions API. It then runs
+`tools/check_codeql_alerts.py` with
+`--release --ref refs/heads/main --sha <tagged commit> --run-id <id>
+--run-attempt <attempt>`, the same checker and category list as `codeql.yml`.
 
-For each expected language (`c-cpp`, `csharp`, `python`, `actions`, and `rust`)
-the checker requires exactly one provenance record from that run and attempt,
-with the independently expected analysis key `.github/workflows/codeql.yml:analyze`
-and category `<key>/language:<language>`. It re-queries the recorded SARIF
-upload, requires `processing_status: complete` with no errors, and requires
-exactly one filtered analysis for the tagged commit with the reviewed CodeQL
-CLI version, zero results, a positive rule count, and no error. Missing,
-duplicate, extra, stale, failed, or unprepared records fail. It then fails on
+The checker requires the run attempt to name `refs/heads/main`, the tagged
+commit, the push event, and `.github/workflows/codeql.yml`. For each expected
+language (`c-cpp`, `csharp`, `python`, `actions`, and `rust`) it queries the
+analyses at the ref, keeps those at the exact tagged commit, and selects the
+newest analysis for the independently expected category by `created_at` and
+then `id`. The selected analysis must carry analysis key
+`.github/workflows/codeql.yml:analyze`, category `<key>/language:<language>`,
+the reviewed CodeQL CLI version, zero results, a positive rule count, and no
+error. Missing, stale, failed, or unclean analyses fail. It then fails on
 every open CodeQL alert at the ref, including an alert whose most recent
 instance has moved to a later commit. A missing or failed run, a failed API
 call, or unusable JSON also fails, so a zero-alert result is accepted only after
-the exact run and attempt's evidence exists. CodeQL analyzes `c-cpp` (manual
+the exact run attempt's evidence exists. CodeQL analyzes `c-cpp` (manual
 Bazel build of the bindings, C/C++ examples, consumers, and bench targets),
 `csharp` (manual build of the .NET solution including the packaging project,
 then a separate build of the negative fixture's positive-control branch),
 `python` (no build), `actions` (no build), and `rust` (no build).
 
-Each provenance artifact is uploaded with seven-day retention. The release
-check downloads the artifacts from the exact push run, so the seven-day window
-is the period during which that run's gate evidence can be collected; after it
-expires, the tag must be replaced by a new patch release rather than reusing
-the old one.
+The `codeql.yml` aggregate job separately downloads the attempt-named
+provenance artifacts uploaded by its own analyze jobs, requires one provenance
+document per expected language from that run and attempt, and re-queries each
+recorded SARIF upload before querying open alerts.
 
 ### Re-dispatching an older tag
 
-The gate is bound to the tagged commit's exact successful push runs and their
-provenance artifacts; it never substitutes the newest analysis for another
+The gate is bound to the tagged commit's exact successful push runs and the
+analyses for that commit; it never substitutes a run or an analysis for another
 commit. Re-dispatching an older tag after `main` has advanced is therefore not
-a snapshot release. The four original push runs and the CodeQL provenance
-artifacts must still be retained, and the final open-alert query is against the
-current `refs/heads/main`. A later `main` analysis that introduces an open
-alert, or artifact expiry, blocks the older tag even though its own analysis
-was clean. If the old tag cannot pass, tag a new patch release from current
-`main`; never move or reuse the tag.
+a snapshot release. The four original push runs must still be available, and
+the final open-alert query is against the current `refs/heads/main`. A later
+`main` analysis that introduces an open alert, or a missing analysis for the
+tagged commit, blocks the older tag even though its own analysis was clean. If
+the old tag cannot pass, tag a new patch release from current `main`; never move
+or reuse the tag.
 
 ## Assets
 
@@ -187,11 +188,11 @@ Do not publish a crate version that differs from the tagged C/Lean version.
 If verification fails before publication, check for a draft or published
 release. A draft may be replaced by re-running the workflow with the same tag.
 If a required push run must be repeated, use **Re-run all jobs** so every
-attempt-named provenance artifact is regenerated. If the source needs a change,
-update `main`, wait for `CI`, `macOS CI`,
-`Quality`, and `CodeQL`, confirm each workflow has one completed successful push
-run for the exact `main` commit and that the CodeQL provenance artifacts for
-that run and attempt are clean, then delete and recreate the unpublished tag.
+analyze job records evidence for a single complete attempt. If the source needs
+a change, update `main`, wait for `CI`, `macOS CI`, `Quality`, and `CodeQL`,
+confirm each workflow has one completed successful push run for the exact
+`main` commit and that the CodeQL run attempt has one clean analysis per
+language, then delete and recreate the unpublished tag.
 
 A failed `publish` job does not prove the release is unpublished; check
 `gh release view` first. Once published, do not move or reuse the tag; publish a
