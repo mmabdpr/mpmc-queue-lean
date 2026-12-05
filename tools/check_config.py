@@ -754,18 +754,35 @@ def validate_directory_build_props(root: ET.Element, label: str) -> None:
         "LangVersion": DOTNET_LANG_VERSION,
         "Nullable": "enable",
         "TreatWarningsAsErrors": "true",
+        "AnalysisLevel": "latest-all",
+        "EnforceCodeStyleInBuild": "true",
         "NuGetAudit": "true",
         "NuGetAuditMode": "all",
+        "NuGetAuditLevel": "low",
     }
     for key, expected in required.items():
-        if expected not in values.get(key, []):
+        declarations = values.get(key, [])
+        if expected not in declarations:
             msg = f"{label} <{key}> must be {expected}"
             raise ConfigError(msg)
-    warnings = " ".join(values.get("WarningsAsErrors", []))
-    missing = [code for code in NUGET_AUDIT_CODES if code not in warnings]
-    if missing:
-        msg = f"{label} WarningsAsErrors must include {', '.join(missing)}"
+        if any(value != expected for value in declarations):
+            msg = (
+                f"{label} <{key}> must be {expected} for every declaration; "
+                f"got {', '.join(repr(value) for value in declarations)}"
+            )
+            raise ConfigError(msg)
+    warnings = values.get("WarningsAsErrors", [])
+    if not warnings:
+        msg = f"{label} WarningsAsErrors must include {', '.join(NUGET_AUDIT_CODES)}"
         raise ConfigError(msg)
+    for declaration in warnings:
+        missing = [code for code in NUGET_AUDIT_CODES if code not in declaration]
+        if missing:
+            msg = (
+                f"{label} WarningsAsErrors must include {', '.join(missing)} "
+                "in every declaration"
+            )
+            raise ConfigError(msg)
 
 
 def validate_props(root: ET.Element, label: str) -> None:
@@ -1240,8 +1257,11 @@ def _xml_fixture_validators() -> dict[str, tuple[ET.Element, str]]:
                 "<TargetFramework>net11.0</TargetFramework>"
                 "<LangVersion>15.0</LangVersion><Nullable>enable</Nullable>"
                 "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+                "<AnalysisLevel>latest-all</AnalysisLevel>"
+                "<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>"
                 "<NuGetAudit>true</NuGetAudit>"
                 "<NuGetAuditMode>all</NuGetAuditMode>"
+                "<NuGetAuditLevel>low</NuGetAuditLevel>"
                 "<WarningsAsErrors>NU1900;NU1901;NU1902;NU1903;NU1904;NU1905"
                 "</WarningsAsErrors>"
                 "</PropertyGroup></Project>"
@@ -1336,6 +1356,25 @@ def _selftest_xml_shapes() -> list[str]:
                 "<TargetFramework>net11.0</TargetFramework>"
                 "<LangVersion>15.0</LangVersion><Nullable>enable</Nullable>"
                 "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+                "</PropertyGroup></Project>"
+            ),
+        ),
+        "directory props with contradictory override": (
+            validate_directory_build_props,
+            (
+                "<Project><PropertyGroup>"
+                "<TargetFramework>net11.0</TargetFramework>"
+                "<LangVersion>15.0</LangVersion><Nullable>enable</Nullable>"
+                "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+                "<AnalysisLevel>latest-all</AnalysisLevel>"
+                "<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>"
+                "<NuGetAudit>true</NuGetAudit>"
+                "<NuGetAuditMode>all</NuGetAuditMode>"
+                "<NuGetAuditLevel>low</NuGetAuditLevel>"
+                "<WarningsAsErrors>NU1900;NU1901;NU1902;NU1903;NU1904;NU1905"
+                "</WarningsAsErrors>"
+                "</PropertyGroup><PropertyGroup>"
+                "<AnalysisLevel>latest</AnalysisLevel>"
                 "</PropertyGroup></Project>"
             ),
         ),
@@ -1487,6 +1526,20 @@ def _validate_tracked_files() -> tuple[list[str], dict[str, int]]:
     return errors, counts
 
 
+def _validate_directory_props_file(path: Path) -> int:
+    """Validate one Directory.Build.props-shaped file and print the result."""
+    try:
+        root = ET.parse(path).getroot()  # noqa: S314 - authored input
+        name = path.name
+        validate_xml_root(root, name, _suffix_for(name))
+        validate_directory_build_props(root, name)
+    except (OSError, ET.ParseError, ValueError, ConfigError) as error:
+        print(f"config: {path}: {error}", file=sys.stderr)
+        return 1
+    print(f"config: {path} has the reviewed .NET build policy")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Validate every tracked configuration file and print per-type counts.
 
@@ -1499,7 +1552,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="run the offline configuration self-test",
     )
+    parser.add_argument(
+        "--directory-props",
+        type=Path,
+        metavar="FILE",
+        help="validate one Directory.Build.props-shaped file and exit",
+    )
     args = parser.parse_args(argv)
+    if args.directory_props is not None:
+        return _validate_directory_props_file(args.directory_props)
     if args.selftest:
         return selftest()
     failures = _selftest_failures()
