@@ -121,11 +121,9 @@ enum { MPMC_SHM_VERSION = 1U, MPMC_SHM_ABI = 1U };
  *   (mpmc_shm_kernel_abi(), mpmc_shm_atomic_abi())
  *
  * defined below: the 32-bit versioned truncation of a 64-bit FNV-1a hash over
- * the reviewed kernel compatibility digest plus the exact
- * queue/descriptor/layout constants, and this build's atomic-backend
- * compatibility bitset.  The rendered generated-text digest in kernel.inc is
- * an integrity input only and is not part of this fingerprint.  The
- * canonical hash inputs are listed at `mpmc_shm_kernel_abi64()`.
+ * the reviewed kernel compatibility digest plus the exact queue/descriptor/
+ * layout constants and atomic-backend bitset; the rendered-text digest is not
+ * an ABI input.  Canonical inputs: `mpmc_shm_kernel_abi64()`.
  */
 #define MPMC_SHM_ATOMIC_ABI MPMC_ATOMIC_BACKEND_BITSET
 
@@ -589,9 +587,7 @@ static mpmc_shm_hash mpmc_shm_fnv_u32(mpmc_shm_hash hash, uint32_t value) {
  * little-endian:
  *
  *   1. ASCII "mpmc-shm-kernel-abi-v1" (no terminator)
- *   2. u64 MPMC_GENERATED_KERNEL_ABI_DIGEST (reviewed compatibility digest
- *      from kernel.inc; the rendered-text MPMC_GENERATED_KERNEL_DIGEST is
- *      generated-file integrity only and is deliberately not hashed here)
+ *   2. u64 MPMC_GENERATED_KERNEL_ABI_DIGEST (compatibility digest)
  *   3. u32 MPMC_VERSION, u32 MPMC_ABI_TAG
  *   4. u64 MPMC_HEADER_BYTES, MPMC_SLOT_BYTES, sizeof(mpmc_cell),
  *      alignof(mpmc_cell), sizeof(mpmc_slot), alignof(mpmc_slot)
