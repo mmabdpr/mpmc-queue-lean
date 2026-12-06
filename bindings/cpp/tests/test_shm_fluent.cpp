@@ -2918,9 +2918,9 @@ void test_typed_loads() {
 /* ------------------------------------------------------------------------- */
 
 /* The public checks accept an action or visitor by lvalue, so a temporary
- * must be invoked as an lvalue.  An `operator() &`-only functor has to
- * compile, and a dual-overload functor must select the `&` overload on every
- * visit. */
+ * must be invoked as an lvalue.  A functor whose `&&` overload is deleted has
+ * to compile, and a dual-overload functor must select the `&` overload on
+ * every visit. */
 struct lvalue_only_byte_visitor {
   std::uint64_t *visits = nullptr;
 
@@ -2928,6 +2928,7 @@ struct lvalue_only_byte_visitor {
     (void)value;
     ++*visits;
   }
+  void operator()(std::byte value) const && = delete;
 };
 
 struct lvalue_only_borrow_action {
@@ -2938,6 +2939,7 @@ struct lvalue_only_borrow_action {
     ++*visits;
     return fluent::flow::next;
   }
+  auto operator()(fluent::borrow_ref &borrow) const && -> fluent::flow = delete;
 };
 
 struct lvalue_only_disposition_action {
@@ -2950,6 +2952,8 @@ struct lvalue_only_disposition_action {
     ++*visits;
     return fluent::disposition::ack;
   }
+  auto operator()(fluent::disposition_borrow &borrow)
+      const && -> fluent::disposition = delete;
 };
 
 struct ref_qualified_byte_visitor {
@@ -2992,7 +2996,29 @@ struct lvalue_only_send_callback {
     ++*calls;
     return 0;
   }
+  auto operator()(const std::uint8_t *buffer,
+                  std::uint64_t capacity) const && -> std::uint64_t = delete;
 };
+
+/* The `&`-qualified overload is the only non-deleted call operator: the
+ * deleted `&&` overload makes the functor unambiguously lvalue-only.  The
+ * public entry points must name their temporary argument and invoke it as an
+ * lvalue; these assertions fail the build if a callback is ever called as an
+ * rvalue. */
+static_assert(std::is_invocable_v<lvalue_only_byte_visitor &, std::byte>);
+static_assert(!std::is_invocable_v<lvalue_only_byte_visitor &&, std::byte>);
+static_assert(
+    std::is_invocable_v<lvalue_only_borrow_action &, fluent::borrow_ref &>);
+static_assert(
+    !std::is_invocable_v<lvalue_only_borrow_action &&, fluent::borrow_ref &>);
+static_assert(std::is_invocable_v<lvalue_only_disposition_action &,
+                                  fluent::disposition_borrow &>);
+static_assert(!std::is_invocable_v<lvalue_only_disposition_action &&,
+                                   fluent::disposition_borrow &>);
+static_assert(std::is_invocable_r_v<std::uint64_t, lvalue_only_send_callback &,
+                                    const std::uint8_t *, std::uint64_t>);
+static_assert(!std::is_invocable_v<lvalue_only_send_callback &&,
+                                   const std::uint8_t *, std::uint64_t>);
 
 void check_lvalue_only_callbacks(const fluent::channel &channel,
                                  shm::channel &producer) {

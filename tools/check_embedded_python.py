@@ -11,16 +11,18 @@ the tracked shell inputs, from the ``run:`` blocks of the tracked GitHub
 workflows, and from the ``run:`` steps of tracked composite actions
 (``.github/actions/**/action.yml`` and ``action.yaml``).  It scans the heredoc
 opener line for ``python3 -c`` as well as the heredoc body, understands inline
-``- run:`` list items, indentless ``steps:`` lists, both ``shell: bash`` command
-snippets and direct ``shell: python`` bodies, and accepts block scalar
+``- run:`` list items, indentless or quoted ``steps:``/``jobs:`` keys, decoded
+quoted ``run:`` scalars, both ``shell: bash`` command snippets and direct
+``shell: python`` bodies, and accepts block scalar
 indentation indicators such as ``|2`` or ``>-2`` instead of silently skipping
 an unrecognized header.  Each body is parsed with the CPython 3.11 grammar and
 linted with the repository's own Ruff configuration (``select = ["ALL"]``,
 Python 3.11, line length 88).  Every rule applies as it does to a tracked
 ``.py`` file.  A fragment that cannot satisfy a rule because the host owns the
 module shape carries an exact first-line ``# noqa`` comment for only the codes
-it emits, with a concrete reason.  A bare ``# noqa``, a ``# ruff: noqa``
-file-wide directive, ``ALL``, the self-suppressing ``RUF100`` meta code,
+it emits, with a concrete reason.  A bare ``# noqa``, a ``# ruff: noqa`` or
+``# flake8: noqa`` file-wide directive, ``ALL``, the self-suppressing
+``RUF100`` meta code,
 unknown or extra codes, a code Ruff does not emit for that fragment, and a
 missing or empty reason are rejected; synthetic-module codes are accepted only
 in that first-line form and are still compared with the unsuppressed
@@ -67,8 +69,8 @@ PYTHON_C = re.compile(r"\bpython3(?:\.\d+)?[ \t]+-c(?=[ \t]|$)")
 JOB_KEY = re.compile(
     r"^  (?P<quote>['\"]?)(?P<name>[A-Za-z0-9_-]+)(?P=quote):\s*(?:#.*)?$"
 )
-JOBS_KEY = re.compile(r"^jobs:[ \t]*(?:#.*)?$")
-STEPS_KEY = re.compile(r"^steps:[ \t]*(?:#.*)?$")
+JOBS_KEY = re.compile(r"^(?P<quote>['\"]?)jobs(?P=quote):[ \t]*(?:#.*)?$")
+STEPS_KEY = re.compile(r"^(?P<quote>['\"]?)steps(?P=quote):[ \t]*(?:#.*)?$")
 RUN_KEY = re.compile(
     r"^(?P<indent>[ \t]*)(?:- +)?(?P<quote>['\"]?)run(?P=quote):[ \t]*"
     r"(?P<value>[|>])(?P<header>[-+0-9]*)[ \t]*(?:#.*)?$"
@@ -95,7 +97,7 @@ RUFF_MESSAGE = re.compile(
     r"^embedded_snippet\.py:(?P<line>\d+):(?P<column>\d+): (?P<text>.+)$"
 )
 NOQA_DIRECTIVE = re.compile(
-    r"^#[ \t]*(?:(?P<prefix>ruff)[ \t]*:[ \t]*)?noqa\b(?P<rest>.*)$",
+    r"^#[ \t]*(?:(?P<prefix>ruff|flake8)[ \t]*:[ \t]*)?noqa\b(?P<rest>.*)$",
     re.IGNORECASE,
 )
 NOQA_BODY = re.compile(
@@ -551,8 +553,12 @@ def _inline_run_snippets(
     shell: str,
 ) -> list[Snippet]:
     """Return the Python snippets embedded in one inline ``run:`` value."""
+    # A quoted YAML scalar carries the shell text without its surrounding
+    # quotes.  Decoding it here keeps a quoted ``run:`` body from being
+    # mistaken for an already-quoted shell argument and silently skipped.
+    value = _strip_yaml_scalar(_strip_yaml_comment(value))
     if shell in PYTHON_SHELLS:
-        source = _strip_yaml_scalar(value)
+        source = value
         if not source:
             return []
         return [
@@ -1014,9 +1020,10 @@ def _noqa_errors(snippet: Snippet, ruff: str | None = None) -> list[str]:
             f"{snippet.path}:{_host_line(snippet, token.start[0])} ({snippet.context})"
         )
         if directive.group("prefix"):
+            spelling = directive.group("prefix").lower()
             errors.append(
-                f"{location}: '# ruff: noqa' is a file-wide suppression; a "
-                "first-line '# noqa: <codes> - <reason>' is the only exemption"
+                f"{location}: '# {spelling}: noqa' is a file-wide suppression; "
+                "a first-line '# noqa: <codes> - <reason>' is the only exemption"
             )
             continue
         codes, body_error = _noqa_codes(location, directive.group("rest"))
@@ -1557,6 +1564,51 @@ def _selftest_action() -> list[str]:
     return failures
 
 
+def _selftest_quoted_yaml_forms() -> list[str]:
+    """Exercise quoted jobs/steps keys and quoted inline run scalars."""
+    failures: list[str] = []
+    workflow = (
+        "'jobs':\n"
+        "  sample:\n"
+        "    'steps':\n"
+        "      - name: Quoted steps\n"
+        "        'run': 'python3 -c \"print(1)\"'\n"
+    )
+    workflow_found = workflow_snippets(".github/workflows/quoted.yml", workflow)
+    workflow_kinds = [(snippet.start_line, snippet.kind) for snippet in workflow_found]
+    if workflow_kinds != [(5, "argument")]:
+        failures.append(
+            f"quoted workflow keys and scalar produced {workflow_kinds!r}, "
+            "expected [(5, 'argument')]"
+        )
+    elif (message := syntax_error(workflow_found[0])) is not None:
+        failures.append(f"quoted workflow scalar is not valid Python: {message}")
+    action = (
+        "name: Quoted action\n"
+        "runs:\n"
+        "  using: composite\n"
+        '  "steps":\n'
+        "    - name: Quoted steps\n"
+        "      run: 'python3 -c \"print(2)\"'\n"
+        "    - name: Quoted python shell\n"
+        "      shell: 'python'\n"
+        "      run: 'print(\"quoted python\")'\n"
+    )
+    action_found = action_snippets(".github/actions/quoted/action.yml", action)
+    action_kinds = [(snippet.start_line, snippet.kind) for snippet in action_found]
+    if action_kinds != [(6, "argument"), (9, "python")]:
+        failures.append(
+            f"quoted composite-action keys and scalars produced {action_kinds!r}, "
+            "expected [(6, 'argument'), (9, 'python')]"
+        )
+    failures.extend(
+        f"quoted YAML snippet rejected: {snippet.location}"
+        for snippet in action_found
+        if syntax_error(snippet) is not None
+    )
+    return failures
+
+
 def _selftest_line_mapping() -> list[str]:
     """Return every failure of the host-line mapping self-test."""
     failures: list[str] = []
@@ -1739,6 +1791,7 @@ def _selftest_noqa_rejections(ruff: str) -> list[str]:
     rejected = (
         ("bare noqa", "# noqa\nX = 1\n", "must be"),
         ("ruff file-wide noqa", "# ruff: noqa\nX = 1\n", "file-wide"),
+        ("flake8 file-wide noqa", "# flake8: noqa\nX = 1\n", "file-wide"),
         ("ALL code", "# noqa: ALL - reason\nX = 1\n", "unsupported code"),
         ("unknown code", "# noqa: XYZZY - reason\nX = 1\n", "unsupported code"),
         (
@@ -1774,6 +1827,31 @@ def _selftest_noqa_rejections(ruff: str) -> list[str]:
         if not any(needle in error for error in errors):
             failures.append(
                 f"{name} produced {errors!r}, expected an error containing {needle!r}"
+            )
+    flake8_source = "# flake8: noqa\nX = 1\n"
+    messages, failure = _raw_ruff_messages(
+        Snippet(
+            path="selftest-noqa.py",
+            start_line=1,
+            source=flake8_source,
+            context="selftest",
+            kind="heredoc",
+        ),
+        ruff,
+    )
+    if failure is not None:
+        failures.append(f"pinned Ruff could not evaluate '# flake8: noqa': {failure}")
+    else:
+        codes = {
+            match.group("text").split(" ", 1)[0]
+            for message in messages
+            if (match := RUFF_MESSAGE.match(message)) is not None
+        }
+        leaked = sorted(codes & SYNTHETIC_NOQA_CODES)
+        if leaked:
+            failures.append(
+                "pinned Ruff did not treat '# flake8: noqa' as a file-wide "
+                f"suppression: {sorted(codes)}"
             )
     return failures
 
@@ -1850,6 +1928,7 @@ def _selftest_failures() -> list[str]:
         _selftest_shell()
         + _selftest_workflow()
         + _selftest_action()
+        + _selftest_quoted_yaml_forms()
         + _selftest_shell_first()
         + _selftest_line_mapping()
         + _selftest_noqa_policy()
@@ -1866,12 +1945,13 @@ def selftest() -> int:
     print(  # noqa: T201 - CLI output
         "embedded-python selftest: ok (shell, workflow, and composite-action "
         "heredocs, opener-line python3 -c, inline - run, indentless steps, "
-        "shell: python, shell-first steps, quoted shell keys, folded and "
-        "explicit-indicator blocks, commented jobs/steps, quoted run keys, "
-        "commented shell values, ignored text, 3.11 grammar, host line "
-        "mapping, exact first-line synthetic noqa policy verified against "
-        "Ruff diagnostics, and rejected bare, file-wide, ALL, self-suppressing, "
-        "unknown, unused, extra, and unreasoned noqa directives)"
+        "quoted jobs/steps keys and inline scalars, shell: python, shell-first "
+        "steps, quoted shell keys, folded and explicit-indicator blocks, "
+        "commented jobs/steps, quoted run keys, commented shell values, ignored "
+        "text, 3.11 grammar, host line mapping, exact first-line synthetic noqa "
+        "policy verified against Ruff diagnostics, and rejected bare, ruff and "
+        "flake8 file-wide, ALL, self-suppressing, unknown, unused, extra, and "
+        "unreasoned noqa directives)"
     )
     return 0
 

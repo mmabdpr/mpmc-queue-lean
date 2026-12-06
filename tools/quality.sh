@@ -81,6 +81,21 @@ is_bazel_file() {
   return 1
 }
 
+# YAML inputs are every `.yml`/`.yaml` file plus the extensionless YAML
+# configuration basenames the analyzer manifest owns.  The basename match keeps
+# a nested `.clang-format` or `.yamllint` scanned here, so the manifest does not
+# claim coverage that this lane never runs.  `cmake/.gersemirc` stays an exact
+# path because `.gersemirc` is only YAML in that location.
+is_yaml_file() {
+  case "$1" in
+    *.yml | *.yaml | cmake/.gersemirc) return 0 ;;
+  esac
+  case "${1##*/}" in
+    .yamllint | .clang-format | .clang-tidy) return 0 ;;
+  esac
+  return 1
+}
+
 # Representative-path self-test: any .bazel file (not only the two conventional
 # BUILD.bazel/WORKSPACE.bazel names) is a Starlark input, while other suffixes
 # stay out.
@@ -93,6 +108,24 @@ done
 for non_bazel_fixture in custom.txt BUILD.lock notes.bazel.txt; do
   if is_bazel_file "$non_bazel_fixture"; then
     echo "quality: Bazel selector accepted $non_bazel_fixture" >&2
+    exit 1
+  fi
+done
+
+# Representative-path self-test: extensionless YAML configuration basenames
+# are selected at any depth, while lookalike names stay out.
+for yaml_fixture in .yamllint .clang-format .clang-tidy \
+  nested/.yamllint nested/.clang-format nested/.clang-tidy \
+  cmake/.gersemirc config.yml; do
+  if ! is_yaml_file "$yaml_fixture"; then
+    echo "quality: YAML selector rejected $yaml_fixture" >&2
+    exit 1
+  fi
+done
+for non_yaml_fixture in .clang-format.bak nested/.clang-tidy-extra notes.txt \
+  tools/quality.sh; do
+  if is_yaml_file "$non_yaml_fixture"; then
+    echo "quality: YAML selector accepted $non_yaml_fixture" >&2
     exit 1
   fi
 done
@@ -112,9 +145,6 @@ for file in "${tracked_files[@]}"; do
     *.md)
       markdown_files+=("$file")
       ;;
-    *.yml | *.yaml | .yamllint | .clang-format | .clang-tidy | cmake/.gersemirc)
-      yaml_files+=("$file")
-      ;;
     *.toml)
       toml_files+=("$file")
       ;;
@@ -122,6 +152,9 @@ for file in "${tracked_files[@]}"; do
       cargo_lockfiles+=("$file")
       ;;
   esac
+  if is_yaml_file "$file"; then
+    yaml_files+=("$file")
+  fi
   base="${file##*/}"
   case "$base" in
     CMakeLists.txt | CMakeLists.txt.in | *.cmake | *.cmake.in)
@@ -263,7 +296,7 @@ printf '== actions\n'
 actionlint -no-color -shellcheck "$(command -v shellcheck)"
 zizmor --offline --strict-collection --format plain .github
 # The extensionless .yamllint, .clang-format, and .clang-tidy files are YAML
-# configuration as well; yamllint parses them with the same strict rules.
+# configuration at any depth; yamllint parses them with the same strict rules.
 yamllint -f parsable "${yaml_files[@]}"
 
 printf '== starlark\n'
