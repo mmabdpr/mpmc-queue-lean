@@ -548,12 +548,11 @@ intrinsics with an `atomic_signal_fence` fallback, so they contain no inline
 assembly. The `hicpp-no-assembler` findings at the intentional inline-assembly
 atomics in `bindings/c/include/mpmc/detail/atomics.h` use 17 exact, reasoned
 `NOLINTNEXTLINE(hicpp-no-assembler)` exceptions, one per site on the x86-64,
-arm64 LSE, and arm64 baseline backends. Each reason names the operation at its
-site: the fixed-slot 16-byte cell operations require the reviewed
-`cmpxchg16b`/`CASPAL`/`LDXP`/`STXP` sequences, and the scalar 64-bit load,
-fence, and CAS hooks are the same backend's fixed instruction sequences rather
-than compiler-selected lowering. The check remains enabled for all other code;
-there is no family-wide or file-wide exception. `tools/clang_tidy.py` runs an
+arm64 LSE, and arm64 baseline backends. The fixed-slot 16-byte cell operations
+require the reviewed `cmpxchg16b`/`CASPAL`/`LDXP`/`STXP` sequences; the x86-64
+64-bit load and its seq_cst fence are the audited 64-bit scalar instructions,
+not the 16-byte cell ABI. The check remains enabled for all other code; there
+is no family-wide or file-wide exception. `tools/clang_tidy.py` runs an
 active probe for every check in both families (39 checks, 37 newly enabled).
 
 `hicpp-signed-bitwise` is enabled, and its findings were fixed rather than
