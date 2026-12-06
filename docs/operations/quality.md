@@ -343,11 +343,11 @@ internal linkage. No finding remains.
 on `mpmc_cas_u64` in `detail/atomics.h` and `control_store` in
 `bench/large_compare/common/control.h`. The atomic-builtin sites pass the
 address to `__atomic_compare_exchange_n` or `__atomic_store_n`, whose address
-argument must be non-const, so adding `const` does not compile. The two arm64
-`mpmc_cas_u64` sites use inline asm that writes through the pointer, which the
-check cannot see, and the public C ABI keeps the parameter non-const. Each site
-carries a line-local `readability-non-const-parameter` NOLINT naming that
-requirement; the rest of the check remains active.
+argument must be non-const, so adding `const` does not compile. The inline-asm
+`mpmc_cas_u64` sites on x86-64, arm64 LSE, and arm64 baseline write through the
+pointer, which the check cannot see, and the public C ABI keeps the parameter
+non-const. Each site carries a line-local `readability-non-const-parameter`
+NOLINT naming that requirement; the rest of the check remains active.
 
 `readability-implicit-bool-conversion` is enabled. Its findings were fixed
 with explicit comparisons (`== 0` for integer status helpers) and `? 1 : 0`
@@ -491,8 +491,9 @@ drove explicit deleted moves, defaulted destructors, zero-initialized locals,
 and member-initializer lists. `avoid-const-or-ref-data-members`,
 `missing-std-forward`, and `rvalue-reference-param-not-moved` drove worker and
 channel state to pointer members. The callback-boundary forwarding references
-are invoked as lvalues to match the public lvalue-invocability checks, so those
-five sites carry line-local reasons.
+are intentionally passed through and invoked as lvalues to match the public
+lvalue-invocability checks (and keep `send_with` stable), so the affected sites
+carry line-local reasons.
 `pro-bounds-constant-array-index` uses `.at()` where the bounds are dynamic;
 the two CRC table indexes are provably masked and keep `operator[]` with a
 line-local reason because `.at()` would make a `noexcept` function potentially
@@ -558,9 +559,9 @@ its seq_cst `mfence`, the `lock cmpxchgq` CAS, the arm64 LSE `ldar` load and its
 seq_cst `dmb ish`, the `casal` CAS and its seq_cst `dmb ish`, and the arm64
 baseline `ldar` load, `ldaxr`/`stlxr` CAS loop, and seq_cst `dmb ish` fences.
 Each uses an audited fixed instruction sequence, not the 16-byte cell ABI. The
-two arm64 `mpmc_cas_u64` parameter annotations additionally carry
-`readability-non-const-parameter` because the inline asm writes through the
-pointer; the public C ABI keeps that parameter non-const. The check remains
+`mpmc_cas_u64` parameter annotations on x86-64 and both arm64 backends
+additionally carry `readability-non-const-parameter` because the inline asm
+writes through the pointer; the public C ABI keeps that parameter non-const. The check remains
 enabled for all other code; there is no family-wide or file-wide exception.
 `tools/clang_tidy.py` runs an active probe for every check in both families
 (39 checks, 37 newly enabled).

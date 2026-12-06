@@ -1882,6 +1882,7 @@ public:
   /* Blocking terminal: backs off on empty until take/stop/fault. */
   template <typename Action>
   [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
   for_each_borrowed(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "for_each_borrowed action must take fluent::borrow_ref&");
@@ -1889,10 +1890,11 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "for_each_borrowed action must return fluent::flow");
     detail::plan execution = plan_;
-    return execution.run(std::forward<Action>(action), true);
+    return execution.run(action, true);
   }
 
   template <typename Action>
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
   [[nodiscard]] auto for_each_borrowed(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "for_each_borrowed action must take fluent::borrow_ref&");
@@ -1900,7 +1902,7 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "for_each_borrowed action must return fluent::flow");
     detail::plan execution = std::move(plan_);
-    return execution.run(std::forward<Action>(action), true);
+    return execution.run(action, true);
   }
 
   /*
@@ -1910,6 +1912,7 @@ public:
    */
   template <typename Action>
   [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
   try_for_each_borrowed(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "try_for_each_borrowed action must take "
@@ -1918,10 +1921,11 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "try_for_each_borrowed action must return fluent::flow");
     detail::plan execution = plan_;
-    return execution.run(std::forward<Action>(action), false);
+    return execution.run(action, false);
   }
 
   template <typename Action>
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
   [[nodiscard]] auto try_for_each_borrowed(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "try_for_each_borrowed action must take "
@@ -1930,7 +1934,7 @@ public:
         std::is_same_v<std::invoke_result_t<Action &, borrow_ref &>, flow>,
         "try_for_each_borrowed action must return fluent::flow");
     detail::plan execution = std::move(plan_);
-    return execution.run(std::forward<Action>(action), false);
+    return execution.run(action, false);
   }
 
   /*
@@ -1943,6 +1947,7 @@ public:
    */
   template <typename Action>
   [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
   for_each_disposition(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "for_each_disposition action must take "
@@ -1952,10 +1957,11 @@ public:
                        disposition>,
         "for_each_disposition action must return fluent::disposition");
     detail::plan execution = plan_;
-    return execution.run_disposition(std::forward<Action>(action), true);
+    return execution.run_disposition(action, true);
   }
 
   template <typename Action>
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
   [[nodiscard]] auto for_each_disposition(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "for_each_disposition action must take "
@@ -1965,11 +1971,12 @@ public:
                        disposition>,
         "for_each_disposition action must return fluent::disposition");
     detail::plan execution = std::move(plan_);
-    return execution.run_disposition(std::forward<Action>(action), true);
+    return execution.run_disposition(action, true);
   }
 
   template <typename Action>
   [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
   try_for_each_disposition(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "try_for_each_disposition action must take "
@@ -1980,11 +1987,12 @@ public:
         "try_for_each_disposition action must return "
         "fluent::disposition");
     detail::plan execution = plan_;
-    return execution.run_disposition(std::forward<Action>(action), false);
+    return execution.run_disposition(action, false);
   }
 
   template <typename Action>
   [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
   try_for_each_disposition(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "try_for_each_disposition action must take "
@@ -1995,7 +2003,7 @@ public:
         "try_for_each_disposition action must return "
         "fluent::disposition");
     detail::plan execution = std::move(plan_);
-    return execution.run_disposition(std::forward<Action>(action), false);
+    return execution.run_disposition(action, false);
   }
 
   [[nodiscard]] auto valid() const noexcept -> bool {
