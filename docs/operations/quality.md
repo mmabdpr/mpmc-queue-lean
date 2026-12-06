@@ -350,11 +350,12 @@ requirement; the rest of the check remains active.
 
 `readability-implicit-bool-conversion` is enabled. Its findings were fixed
 with explicit comparisons (`== 0` for integer status helpers) and `? 1 : 0`
-returns in the shared C headers. The one remaining site is the constant weak
-argument of `__atomic_compare_exchange`/`__atomic_compare_exchange_n` in
-`detail/atomics.h`: C11 has no `bool` literal and `_Bool` cannot be named in
-both C11 and C++, so the line carries a check-specific NOLINT naming both
-constraints. `readability-make-member-function-const` is enabled; the seven
+returns in the shared C headers. The constant weak arguments of
+`__atomic_compare_exchange`/`__atomic_compare_exchange_n` in
+`detail/atomics.h` are spelled `false`: the shared header includes
+`<stdbool.h>` only for the C11 parse (C++ has the `bool` keyword), so both
+`modernize-use-bool-literals` and the implicit-conversion check are clean
+there and the lines carry no suppression. `readability-make-member-function-const` is enabled; the seven
 methods it reported are now `const`.
 `readability-convert-member-functions-to-static` is enabled; the three adapter
 helpers that used no object state are now `static`. `readability-avoid-nested-conditional-operator` is enabled; the
@@ -394,8 +395,8 @@ The remaining exceptions are proved false positives, not style choices:
 
 - The shared C headers (`mpmc.h`, `mpmc/shm.h`, `detail/impl.h`, and
   `detail/atomics.h`) carry line-local NOLINTs for the C++-only rewrites
-  (`using`, trailing return types, `nullptr`, `auto`, C++ bool literals,
-  `(void)` parameter lists, C-style casts, and the `<stddef.h>`/`<stdint.h>`
+  (`using`, trailing return types, `nullptr`, `auto`, `(void)` parameter
+  lists, C-style casts, and the `<stddef.h>`/`<stdint.h>`
   spellings required by C11) and for public constants that downstream C code
   may use in `#if`. There is no header-wide
   `NOLINTBEGIN`/`NOLINTEND` region: each annotated site names the exact check
@@ -547,9 +548,11 @@ intrinsics with an `atomic_signal_fence` fallback, so they contain no inline
 assembly. The `hicpp-no-assembler` findings at the intentional inline-assembly
 atomics in `bindings/c/include/mpmc/detail/atomics.h` use 17 exact, reasoned
 `NOLINTNEXTLINE(hicpp-no-assembler)` exceptions, one per site on the x86-64,
-arm64 LSE, and arm64 baseline backends. The fixed-slot 16-byte ABI requires the
-reviewed `cmpxchg16b`/`CASPAL`/`LDXP`/`STXP` and fence/load sequences, and no
-compiler builtin expresses them. The check remains enabled for all other code;
+arm64 LSE, and arm64 baseline backends. Each reason names the operation at its
+site: the fixed-slot 16-byte cell operations require the reviewed
+`cmpxchg16b`/`CASPAL`/`LDXP`/`STXP` sequences, and the scalar 64-bit load,
+fence, and CAS hooks are the same backend's fixed instruction sequences rather
+than compiler-selected lowering. The check remains enabled for all other code;
 there is no family-wide or file-wide exception. `tools/clang_tidy.py` runs an
 active probe for every check in both families (39 checks, 37 newly enabled).
 

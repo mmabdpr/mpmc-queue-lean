@@ -13,9 +13,13 @@
 
 /* These hooks are shared C/C++ header-only code: the same tokens must remain
  * a valid C11 translation unit for the C consumer and the shared-memory
- * implementation.  The modernize rewrites below are C++-only spellings or
- * would require <stdbool.h> here, so they are false positives in this file;
- * each site carries a line-local NOLINT naming the rewrite. */
+ * implementation.  The modernize rewrites below are C++-only spellings, so
+ * they are false positives in this file; each site carries a line-local
+ * NOLINT naming the rewrite.  C11 gets `false` from <stdbool.h>, included
+ * only for the C parse as in the public header; C++ has the bool keyword. */
+#ifndef __cplusplus
+#include <stdbool.h>
+#endif
 
 /*
  * The four hand-written atomic hooks called by the generated kernel:
@@ -278,9 +282,8 @@ static inline uint64_t mpmc_cas_cell(
     uint64_t desired_payload, int success_order, int fail) {
   mpmc_cell expected = {expected_marker, expected_payload};
   mpmc_cell desired = {desired_marker, desired_payload};
-  // NOLINTNEXTLINE(modernize-use-bool-literals, readability-implicit-bool-conversion): C11 has no bool literal and _Bool cannot be named in shared C/C++ code
-  return __atomic_compare_exchange(cell, &expected, &desired, 0, success_order,
-                                   fail)
+  return __atomic_compare_exchange(cell, &expected, &desired, false,
+                                   success_order, fail)
              ? 1
              : 0;
 }
@@ -288,8 +291,7 @@ static inline uint64_t mpmc_cas_cell(
 // NOLINTNEXTLINE(modernize-use-trailing-return-type, readability-non-const-parameter): C11 declaration; the atomic builtin requires a non-const address
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
-  // NOLINTNEXTLINE(modernize-use-bool-literals, readability-implicit-bool-conversion): C11 has no bool literal and _Bool cannot be named in shared C/C++ code
-  return __atomic_compare_exchange_n(pointer, &expected, desired, 0, order,
+  return __atomic_compare_exchange_n(pointer, &expected, desired, false, order,
                                      __ATOMIC_RELAXED)
              ? 1
              : 0;
@@ -304,10 +306,10 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
 static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   uint64_t value = 0;
   if (order == __ATOMIC_SEQ_CST) {
-    // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+    // NOLINTNEXTLINE(hicpp-no-assembler): seq_cst fence for the 64-bit scalar load; the shared-memory backend uses audited fixed instruction sequences
     __asm__ __volatile__("mfence" ::: "memory");
   }
-  // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+  // NOLINTNEXTLINE(hicpp-no-assembler): 64-bit scalar movq load; the shared-memory backend uses audited fixed instruction sequences
   __asm__ __volatile__("movq %1, %0" : "=r"(value) : "m"(*pointer) : "memory");
   return value;
 }
