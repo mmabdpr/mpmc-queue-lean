@@ -14,11 +14,50 @@ if ! command -v "$clang_format" >/dev/null 2>&1; then
 fi
 
 listing=$(mktemp "${TMPDIR:-/tmp}/mpmc-clang-format.XXXXXX")
-trap 'rm -f "$listing"' EXIT
+selftest_dir=$(mktemp -d "${TMPDIR:-/tmp}/mpmc-clang-format-selftest.XXXXXX")
+trap 'rm -rf "$listing" "$selftest_dir"' EXIT
+
+# One selector list drives both the self-test and the real inventory, so a
+# dropped extension cannot leave the self-test checking a different set.
+source_globs=(
+  '*.c'
+  '*.h'
+  '*.cc'
+  '*.cpp'
+  '*.cxx'
+  '*.hh'
+  '*.hpp'
+  '*.hxx'
+  '*.inc'
+)
+
+# Representative-path self-test: a fresh repository proves that .hh and .hxx
+# headers are selected and an unrelated .txt file is not.
+if ! git -C "$selftest_dir" init -q; then
+  echo "clang_format: cannot initialize the selector self-test repository" >&2
+  exit 1
+fi
+touch "$selftest_dir/sample.c" "$selftest_dir/sample.hh" \
+  "$selftest_dir/sample.hxx" "$selftest_dir/sample.txt"
+if ! git -C "$selftest_dir" add sample.c sample.hh sample.hxx sample.txt ||
+  ! git -C "$selftest_dir" ls-files -z -- "${source_globs[@]}" \
+    >"$selftest_dir/listing"; then
+  echo "clang_format: selector self-test could not enumerate its fixture" >&2
+  exit 1
+fi
+selected=()
+while IFS= read -r -d '' file; do
+  selected+=("$file")
+done <"$selftest_dir/listing"
+expected_selection=(sample.c sample.hh sample.hxx)
+if [[ "${selected[*]}" != "${expected_selection[*]}" ]]; then
+  echo "clang_format: selector self-test selected ${selected[*]}, expected ${expected_selection[*]}" >&2
+  exit 1
+fi
 
 # Fail closed: process substitution would hide a Git failure, and an empty
 # inventory would make the formatter check vacuously pass.
-if ! git ls-files -z -- '*.c' '*.h' '*.cc' '*.cpp' '*.cxx' '*.hpp' '*.inc' \
+if ! git ls-files -z -- "${source_globs[@]}" \
   >"$listing"; then
   echo "clang_format: git ls-files failed; refusing a partial check" >&2
   exit 1

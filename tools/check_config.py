@@ -580,9 +580,11 @@ def _validate_language_entry(entry: object, lang_label: str) -> str:
     if kind not in ANALYZER_KINDS:
         msg = f"{lang_label} kind must be one of {sorted(ANALYZER_KINDS)}; got {kind!r}"
         raise ConfigError(msg)
-    selectors = [key for key in ("extensions", "names", "paths") if key in lang]
+    selectors = [
+        key for key in ("extensions", "names", "paths", "prefixes") if key in lang
+    ]
     if not selectors:
-        msg = f"{lang_label} must define extensions, names, or paths"
+        msg = f"{lang_label} must define extensions, names, paths, or prefixes"
         raise ConfigError(msg)
     for key in selectors:
         _string_list(lang[key], f"{lang_label} {key}")
@@ -1186,11 +1188,24 @@ def _selftest_toml_schemas() -> list[str]:
         except (ValueError, ConfigError):
             continue
         failures.append(f"invalid clippy.toml accepted: {label}")
+    _selftest_analyzer_schema(failures)
+    return failures
+
+
+def _selftest_analyzer_schema(failures: list[str]) -> None:
+    """Exercise the analyzer manifest schema and the prefix selector form."""
     analyzer: dict[str, Any] = _analyzer_set_fixture()
     try:
         validate_analyzer_set(analyzer, ANALYZER_SET)
     except (ValueError, ConfigError) as error:
         failures.append(f"valid analyzer-set.toml rejected: {error}")
+    prefixed = json.loads(json.dumps(analyzer))
+    prefixed["language"][0].pop("extensions")
+    prefixed["language"][0]["prefixes"] = [".github/workflows/"]
+    try:
+        validate_analyzer_set(prefixed, ANALYZER_SET)
+    except (ValueError, ConfigError) as error:
+        failures.append(f"a directory-prefix selector was rejected: {error}")
     analyzer_cases: dict[str, Callable[[dict[str, Any]], None]] = {
         "wrong schema version": lambda data: data.update({"schema_version": 2}),
         "unknown kind": lambda data: data["language"][0].update({"kind": "other"}),
@@ -1213,7 +1228,6 @@ def _selftest_toml_schemas() -> list[str]:
         except (ValueError, ConfigError):
             continue
         failures.append(f"invalid analyzer-set.toml accepted: {label}")
-    return failures
 
 
 def _analyzer_set_fixture() -> dict[str, Any]:

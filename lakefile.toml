@@ -18,6 +18,14 @@ rev = "v4.36.0-fmt.2"
 [[lean_lib]]
 name = "Mpmc"
 
+# The axiom-inspection script is also a lint target, so the built-in lint
+# policy covers every Lean source in the repository.  Axiom inspection itself
+# stays a separate `lake env lean scripts/CheckAxioms.lean` command.
+[[lean_lib]]
+name = "CheckAxioms"
+srcDir = "scripts"
+globs = ["CheckAxioms"]
+
 [[lean_exe]]
 name = "mpmc-codegen"
 root = "Mpmc.Codegen"

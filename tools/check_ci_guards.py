@@ -15,11 +15,15 @@ is a skip for a local developer but a failure on a supported required CI
 runner, so it is reported as an error here.
 
 ``kernel-diagnostics`` audits the generated kernel's clang-tidy exceptions.
-It runs clang-tidy on the real include tree and requires a clean result: the
-C11 translation unit is the public C source, and the C++ audit compiles a
-generated consumer that includes the public C++ header rather than forcing the
-C source through the C++ frontend.  It then runs both audits on a temporary copy
-with every ``NOLINT`` comment in ``kernel.inc`` removed and requires exactly the
+It first requires exactly the four reviewed generator-owned ``NOLINT``
+directive sites in ``kernel.inc``, comparing each line, complete check set, and
+reason with an independent allowlist; a bare, widened, moved, missing, or extra
+directive fails before anything is stripped.  It then runs clang-tidy on the
+real include tree and requires a clean result: the C11 translation unit is the
+public C source, and the C++ audit compiles a generated consumer that includes
+the public C++ header rather than forcing the C source through the C++
+frontend.  Next it runs both audits on a temporary copy with every ``NOLINT``
+comment, including a bare ``// NOLINT``, removed and requires exactly the
 reviewed generated diagnostics, including every name in a grouped
 ``[check1,check2]`` diagnostic.  A new diagnostic, a moved site, a diagnostic
 outside ``kernel.inc``, or a suppression that hides more than the reviewed
@@ -91,7 +95,46 @@ KERNEL_EXPECTED_DIAGNOSTICS_CXX = (
 )
 CLANG_TIDY_TIMEOUT_SECONDS = 300
 X86_64_MACHINES = frozenset({"x86_64", "amd64"})
-NOLINT_COMMENT = re.compile(r"[ \t]*// NOLINT(?:NEXTLINE|BEGIN|END)?\([^)]*\)[^\n]*")
+# The generator owns exactly four suppression directives in ``kernel.inc``.
+# The audit verifies this allowlist, including each directive's complete
+# check set and reason, before it strips anything, so widening a directive at
+# an existing site is an unreviewed suppression change.
+GENERATOR_NOLINT_SITES = (
+    (
+        19,
+        (
+            "// NOLINTNEXTLINE(misc-use-anonymous-namespace, "
+            "modernize-use-trailing-return-type): C++-only rewrites cannot apply "
+            "to the shared C11 header"
+        ),
+    ),
+    (
+        22,
+        (
+            "// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed "
+            "shared-memory ABI parameter order"
+        ),
+    ),
+    (
+        111,
+        (
+            "// NOLINTNEXTLINE(misc-use-anonymous-namespace, "
+            "modernize-use-trailing-return-type): C++-only rewrites cannot apply "
+            "to the shared C11 header"
+        ),
+    ),
+    (
+        114,
+        (
+            "// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed "
+            "shared-memory ABI parameter order"
+        ),
+    ),
+)
+NOLINT_COMMENT = re.compile(
+    r"[ \t]*//[ \t]*NOLINT(?:NEXTLINE|BEGIN|END)?(?:\([^)]*\))?[^\n]*"
+)
+NOLINT_DIRECTIVE = re.compile(r"(?P<directive>//[ \t]*NOLINT[^\n]*)$")
 DIAGNOSTIC_LINE = re.compile(
     r"^(?P<path>.+?):(?P<line>\d+):\d+: (?:error|warning): "
     r".* \[(?P<checks>[^\]]+)\]$"
@@ -202,6 +245,39 @@ def atomics_failures(returncode: int, stderr: str) -> list[str]:
             f"exit {returncode}: {detail}"
         )
     ]
+
+
+def kernel_suppression_errors(text: str) -> list[str]:
+    """Require exactly the reviewed generator-owned NOLINT directive sites."""
+    found: list[tuple[int, str]] = []
+    errors: list[str] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if "NOLINT" not in line:
+            continue
+        match = NOLINT_DIRECTIVE.search(line)
+        if match is None:
+            errors.append(
+                f"generated kernel line {number} has a malformed NOLINT directive"
+            )
+            continue
+        found.append((number, match.group("directive").strip()))
+    expected = set(GENERATOR_NOLINT_SITES)
+    actual = set(found)
+    missing = sorted(expected - actual)
+    unreviewed = sorted(actual - expected)
+    if missing:
+        errors.append(
+            "generated kernel is missing reviewed NOLINT site(s): "
+            + ", ".join(f"line {line}" for line, _ in missing)
+        )
+    if unreviewed:
+        errors.append(
+            "generated kernel has unreviewed NOLINT directive(s): "
+            + ", ".join(f"line {line}: {text}" for line, text in unreviewed)
+        )
+    if not missing and not unreviewed and len(found) != len(GENERATOR_NOLINT_SITES):
+        errors.append("generated kernel repeats a reviewed NOLINT directive")
+    return errors
 
 
 def strip_kernel_suppressions(text: str) -> str:
@@ -334,6 +410,19 @@ def _run_kernel_tidy(
 def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
     """Audit that only the reviewed generated lines need suppressions."""
     root = Path(root_text).resolve()
+    try:
+        kernel_text = (root / KERNEL_INCLUDE / "mpmc/detail/kernel.inc").read_text(
+            encoding="utf-8"
+        )
+    except (OSError, UnicodeDecodeError) as error:
+        print(  # noqa: T201 - CLI output
+            f"ci-guards: cannot read {KERNEL_INC}: {error}", file=sys.stderr
+        )
+        return 1
+    suppression_errors = kernel_suppression_errors(kernel_text)
+    if suppression_errors:
+        print("\n".join(suppression_errors), file=sys.stderr)  # noqa: T201 - CLI output
+        return 1
     extra_flags = shlex.split(cflags)
     if platform.machine() in X86_64_MACHINES:
         extra_flags.append("-mcx16")
@@ -368,7 +457,7 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
         shutil.copytree(root / KERNEL_INCLUDE, include)
         kernel = include / "mpmc/detail/kernel.inc"
         kernel.write_text(
-            strip_kernel_suppressions(kernel.read_text(encoding="utf-8")),
+            strip_kernel_suppressions(kernel_text),
             encoding="utf-8",
         )
         stripped_c = _run_kernel_tidy(clang_tidy, KERNEL_SOURCE, root, include, c_flags)
@@ -474,9 +563,12 @@ def _selftest_strip_and_parse(failures: list[str]) -> None:
         "// NOLINTBEGIN(gamma, delta)\n"
         "int d;\n"
         "// NOLINTEND(gamma, delta)\n"
+        "int e; // NOLINT\n"
+        "// NOLINTNEXTLINE\n"
+        "int f;\n"
     )
     stripped = strip_kernel_suppressions(source)
-    if stripped != "int a;\nint b;\n\nint c;\n\nint d;\n\n":
+    if stripped != "int a;\nint b;\n\nint c;\n\nint d;\n\nint e;\n\nint f;\n":
         failures.append(f"kernel suppression stripping produced {stripped!r}")
     try:
         parsed = parse_diagnostics(
@@ -501,6 +593,49 @@ def _selftest_strip_and_parse(failures: list[str]) -> None:
     grouped_checks = {diagnostic.check for diagnostic in grouped}
     if grouped_checks != {"alpha", "beta", "gamma"}:
         failures.append(f"grouped diagnostic parsing returned {sorted(grouped_checks)}")
+
+
+def _selftest_kernel_sites(failures: list[str]) -> None:
+    """Exercise the exact four-site generator suppression allowlist."""
+
+    def site_text(sites: Sequence[tuple[int, str]]) -> str:
+        lines = ["int reviewed;" for _ in range(max(line for line, _ in sites))]
+        for line, text in sites:
+            lines[line - 1] = text
+        return "\n".join(lines) + "\n"
+
+    entry_line = GENERATOR_NOLINT_SITES[0][0]
+    member_line = GENERATOR_NOLINT_SITES[2][0]
+    if kernel_suppression_errors(site_text(GENERATOR_NOLINT_SITES)):
+        failures.append("the reviewed four-site NOLINT allowlist was rejected")
+    widened = list(GENERATOR_NOLINT_SITES)
+    line, text = widened[0]
+    widened[0] = (
+        line,
+        text.replace(
+            "modernize-use-trailing-return-type)",
+            "modernize-use-trailing-return-type, performance-no-int-to-ptr)",
+        ),
+    )
+    errors = kernel_suppression_errors(site_text(widened))
+    if not any("unreviewed NOLINT directive" in error for error in errors):
+        failures.append(f"a widened NOLINT directive was accepted: {errors}")
+    bare = list(GENERATOR_NOLINT_SITES)
+    bare[0] = (line, "// NOLINT")
+    errors = kernel_suppression_errors(site_text(bare))
+    if not any("unreviewed NOLINT directive" in error for error in errors):
+        failures.append(f"a bare NOLINT directive was accepted: {errors}")
+    missing = [site for site in GENERATOR_NOLINT_SITES if site[0] != member_line]
+    errors = kernel_suppression_errors(site_text(missing))
+    if not any("missing reviewed NOLINT site" in error for error in errors):
+        failures.append(f"a missing NOLINT site was accepted: {errors}")
+    moved = [
+        (line + 1 if line == entry_line else line, text)
+        for line, text in GENERATOR_NOLINT_SITES
+    ]
+    errors = kernel_suppression_errors(site_text(moved))
+    if not any("missing reviewed NOLINT site" in error for error in errors):
+        failures.append(f"a moved NOLINT site was accepted: {errors}")
 
 
 def _selftest_kernel_audit(failures: list[str]) -> None:
@@ -600,8 +735,9 @@ def _selftest_kernel_audit(failures: list[str]) -> None:
 
 
 def _selftest_kernel(failures: list[str]) -> None:
-    """Exercise suppression stripping, diagnostic parsing, and the audit."""
+    """Exercise suppression stripping, allowlisting, parsing, and the audit."""
     _selftest_strip_and_parse(failures)
+    _selftest_kernel_sites(failures)
     _selftest_kernel_audit(failures)
 
 
@@ -694,8 +830,9 @@ def selftest() -> int:
     print(  # noqa: T201 - CLI output
         "ci-guards selftest: ok (exact generated set, separate Git status, "
         "dirty/missing/extra fixtures, atomic sequence and probe/search "
-        "failures distinguished, required-runner skip, kernel suppression "
-        "stripping, exact generated diagnostics)"
+        "failures distinguished, required-runner skip, every NOLINT form "
+        "stripped, exact four-site generator allowlist including bare, widened, "
+        "missing, and moved directives, exact generated diagnostics)"
     )
     return 0
 

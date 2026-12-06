@@ -66,13 +66,35 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Build
-        run: lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace
+        run: lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace CheckAxioms
 
       - name: Check Lean formatting
         run: lake exe lean-fmt format --check
 
       - name: Lint proofs
-        run: lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
+        run: |
+          lake --wfail lint --builtin-lint \
+            Mpmc Mpmc.Codegen Mpmc.KernelTest CheckAxioms
+
+      - name: Prove the Lean lint control fails on a violation
+        run: |
+          control_copy="$RUNNER_TEMP/CheckAxioms.lean"
+          cp scripts/CheckAxioms.lean "$control_copy"
+          trap 'cp "$control_copy" scripts/CheckAxioms.lean' EXIT
+          printf '\ndef lintControl (unused : Nat) : Nat := 0\n' \
+            >> scripts/CheckAxioms.lean
+          if lake --wfail lint --builtin-lint CheckAxioms \
+            > "$RUNNER_TEMP/lean-lint-control.log" 2>&1; then
+            cat "$RUNNER_TEMP/lean-lint-control.log" >&2
+            echo "Lean lint control unexpectedly accepted an unused variable" >&2
+            exit 1
+          fi
+          if ! grep -q 'not explicitly referenced' \
+            "$RUNNER_TEMP/lean-lint-control.log"; then
+            cat "$RUNNER_TEMP/lean-lint-control.log" >&2
+            echo "Lean lint control failed without the unused-variable diagnostic" >&2
+            exit 1
+          fi
 
       - name: Audit proof sources
         run: |
@@ -261,6 +283,8 @@ jobs:
             --test_env=CC="$CC" --test_env=CXX="$CXX" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //bench:bench_smoke \
+            //bench:bench_header_smoke \
             //bench:large_object_bench_smoke \
             //bench:large_object_bench_copy_smoke \
             //bench:shm_latency_selftest \
@@ -269,6 +293,17 @@ jobs:
             //bench/comparators/... \
             //bench/large_compare/... \
             --test_output=errors
+
+      - name: Build benchmark binaries (strict)
+        run: |
+          bazel build -c opt ${{ matrix.config }} \
+            --define=mpmc_strict_warnings=1 \
+            //bench:mpmc_bench \
+            //bench:mpmc_bench_header \
+            //bench:shm_bench \
+            //bench:kernel_bench \
+            //bench:shm_fluent_bench \
+            //bench:compare
 
       - name: Comparative runner four-stream smoke
         if: matrix.os == 'ubuntu-24.04' && matrix.cc == 'gcc-13'

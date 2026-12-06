@@ -16,10 +16,14 @@ grammar and linted with the repository's own Ruff configuration
 (``select = ["ALL"]``, Python 3.11, line length 88).  Every rule applies as it
 does to a tracked ``.py`` file.  A fragment that cannot satisfy a rule because
 the host owns the module shape carries an exact first-line ``# noqa`` comment
-for only the codes it emits, with a concrete reason.  There is no path, line,
-or digest suppression table; a new fragment or code without that comment fails
-closed.  The tool never executes a snippet, never requires its runtime
-arguments, and never writes to the repository.
+for only the codes it emits, with a concrete reason.  A bare ``# noqa``, a
+``# ruff: noqa`` file-wide directive, ``ALL``, unknown or extra codes, and a
+missing or empty reason are rejected; synthetic-module codes are accepted only
+in that first-line form.  There is no path, line, or digest suppression table; a
+new fragment or code without that comment fails closed.  The step ``shell`` key
+is resolved from the full step mapping, including the ``- shell: python``
+list-item spelling.  The tool never executes a snippet, never requires its
+runtime arguments, and never writes to the repository.
 
 Workflow diagnostics name the file, job, step, and line.
 """
@@ -28,10 +32,12 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import re
 import shutil
 import subprocess
 import sys
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,6 +81,18 @@ SHELL_KEY = re.compile(
 RUFF_MESSAGE = re.compile(
     r"^embedded_snippet\.py:(?P<line>\d+):(?P<column>\d+): (?P<text>.+)$"
 )
+NOQA_DIRECTIVE = re.compile(
+    r"^#[ \t]*(?:(?P<prefix>ruff)[ \t]*:[ \t]*)?noqa\b(?P<rest>.*)$",
+    re.IGNORECASE,
+)
+NOQA_BODY = re.compile(
+    r"^[ \t]*:[ \t]*(?P<codes>[A-Za-z0-9_, \t]+?)[ \t]*-[ \t]*"
+    r"(?P<reason>\S.*?)[ \t]*$"
+)
+NOQA_CODE = re.compile(r"^[A-Z]+[0-9]{3,4}$")
+# The synthetic-module diagnostics a fragment cannot avoid because the YAML or
+# shell host owns the SPDX header, module docstring, and package placement.
+SYNTHETIC_NOQA_CODES = frozenset({"CPY001", "D100", "INP001"})
 YAML_QUOTES = "\"'"
 
 
@@ -455,6 +473,9 @@ class WorkflowCursor:
         match = STEP_NAME.match(rest)
         if match:
             self.step = _strip_yaml_scalar(match.group("name"))
+        shell = SHELL_KEY.match(rest)
+        if shell:
+            self.shell = _shell_scalar(shell.group("value"))
 
     @property
     def context(self) -> str:
@@ -810,13 +831,108 @@ def _collect_snippets(
     return snippets, errors
 
 
+def _noqa_codes(location: str, rest: str) -> tuple[list[str], str | None]:
+    """Return parsed codes or the exact policy error for one noqa body."""
+    body = NOQA_BODY.match(rest)
+    if body is None:
+        return [], f"{location}: noqa must be '# noqa: <codes> - <non-empty reason>'"
+    if not body.group("reason").strip():
+        return [], f"{location}: noqa has an empty reason"
+    codes = [code.strip() for code in body.group("codes").split(",")]
+    if not codes or any(not code for code in codes):
+        return [], f"{location}: noqa has an empty code"
+    if any(not NOQA_CODE.match(code) for code in codes):
+        return [], (
+            f"{location}: noqa has an invalid or unsupported code "
+            f"({body.group('codes').strip()!r}); 'ALL' is not allowed"
+        )
+    if len(set(codes)) != len(codes):
+        return [], f"{location}: noqa repeats a code"
+    return codes, None
+
+
+def _noqa_placement_error(
+    location: str,
+    codes: list[str],
+    token_line: int,
+    directive: str,
+    snippet: Snippet,
+) -> str | None:
+    """Return the policy error for a directive's placement, if any."""
+    source_lines = snippet.source.splitlines()
+    synthetic_line = 2 if source_lines and source_lines[0].startswith("#!") else 1
+    if (
+        source_lines[token_line - 1].strip() == directive
+        and token_line == synthetic_line
+    ):
+        unexpected = sorted(set(codes) - SYNTHETIC_NOQA_CODES)
+        if unexpected:
+            return (
+                f"{location}: first-line noqa may suppress only the "
+                f"synthetic-fragment codes {sorted(SYNTHETIC_NOQA_CODES)}, "
+                f"not {unexpected}"
+            )
+        return None
+    synthetic = sorted(set(codes) & SYNTHETIC_NOQA_CODES)
+    if synthetic:
+        return (
+            f"{location}: synthetic-fragment codes {synthetic} may be "
+            "suppressed only on the first source line"
+        )
+    return None
+
+
+def _noqa_errors(snippet: Snippet) -> list[str]:
+    """Return every noqa directive that violates the documented exemption form."""
+    errors: list[str] = []
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(snippet.source).readline)
+        comments = [
+            token
+            for token in tokens
+            if token.type == tokenize.COMMENT and "noqa" in token.string.lower()
+        ]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        # A fragment that does not tokenize is already reported as a syntax
+        # error; the noqa policy cannot say anything reliable about it.
+        return []
+    for token in comments:
+        directive = NOQA_DIRECTIVE.match(token.string.strip())
+        if directive is None:
+            continue
+        location = (
+            f"{snippet.path}:{_host_line(snippet, token.start[0])} ({snippet.context})"
+        )
+        if directive.group("prefix"):
+            errors.append(
+                f"{location}: '# ruff: noqa' is a file-wide suppression; a "
+                "first-line '# noqa: <codes> - <reason>' is the only exemption"
+            )
+            continue
+        codes, body_error = _noqa_codes(location, directive.group("rest"))
+        if body_error is not None:
+            errors.append(body_error)
+            continue
+        placement_error = _noqa_placement_error(
+            location,
+            codes,
+            token.start[0],
+            token.string.strip(),
+            snippet,
+        )
+        if placement_error is not None:
+            errors.append(placement_error)
+    return errors
+
+
 def _snippet_errors(snippets: list[Snippet], ruff: str) -> list[str]:
-    """Return syntax and Ruff errors for every extracted fragment."""
+    """Return syntax, noqa-policy, and Ruff errors for every extracted fragment."""
     errors: list[str] = []
     for snippet in snippets:
         message = syntax_error(snippet)
         if message is not None:
             errors.append(message)
+        errors.extend(_noqa_errors(snippet))
         messages, failure = _raw_ruff_messages(snippet, ruff)
         if failure is not None:
             errors.append(failure)
@@ -1216,11 +1332,155 @@ def _selftest_line_mapping() -> list[str]:
     return failures
 
 
-def _selftest_noqa_policy() -> list[str]:
-    """Return every failure of the exact line-local noqa self-test."""
+def _f821_host_line(
+    snippet: Snippet, ruff: str, expected_line: int, label: str
+) -> str | None:
+    """Return a failure unless a snippet yields F821 at the expected host line."""
+    messages, failure = _raw_ruff_messages(snippet, ruff)
+    if failure is not None:
+        return failure
+    f821 = [
+        message
+        for message in messages
+        if (match := RUFF_MESSAGE.match(message)) is not None
+        and match.group("text").startswith("F821")
+    ]
+    if not f821:
+        return f"{label} produced no F821 diagnostic: {messages}"
+    formatted = _ruff_diagnostic(snippet, f821[0])
+    if f":{expected_line}:" not in formatted:
+        return (
+            f"{label} F821 mapped to {formatted!r}, expected host line {expected_line}"
+        )
+    return None
+
+
+def _selftest_shell_first() -> list[str]:
+    """Return every failure of the shell-first workflow and action fixtures."""
     ruff = shutil.which("ruff")
     if ruff is None:
-        return ["Ruff is required for the line-local noqa self-test"]
+        return ["Ruff is required for the shell-first step self-test"]
+    failures: list[str] = []
+    workflow = (
+        "name: shell-first\n"
+        "on: push\n"
+        "jobs:\n"
+        "  probe:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - shell: python\n"
+        "        run: |\n"
+        "          first = 1\n"
+        "          print(undefined_name)\n"
+        "\n"
+        "      - shell: bash\n"
+        "        run: |\n"
+        "          python3 - <<'PY'\n"
+        "          print('heredoc')\n"
+        "          PY\n"
+    )
+    snippets = workflow_snippets("selftest-shell-first.yml", workflow)
+    python = [snippet for snippet in snippets if snippet.kind == "python"]
+    heredocs = [snippet for snippet in snippets if snippet.kind == "heredoc"]
+    if len(python) != 1:
+        failures.append(
+            f"shell-first workflow extracted {len(python)} python snippets, expected 1"
+        )
+    else:
+        failure = _f821_host_line(python[0], ruff, 10, "shell-first workflow")
+        if failure is not None:
+            failures.append(failure)
+    if len(heredocs) != 1 or "print('heredoc')" not in heredocs[0].source:
+        failures.append(
+            f"shell-first bash heredoc extracted {heredocs!r}, expected one "
+            "heredoc with the fixture body"
+        )
+    action = (
+        "name: shell-first-action\n"
+        "description: selftest\n"
+        "runs:\n"
+        "  using: composite\n"
+        "  steps:\n"
+        "    - shell: python\n"
+        "      run: |\n"
+        "        first = 1\n"
+        "        print(undefined_name)\n"
+    )
+    action_python = action_snippets("selftest-shell-first-action.yml", action)
+    if len(action_python) != 1:
+        failures.append(
+            f"shell-first action extracted {len(action_python)} snippets, expected 1"
+        )
+    else:
+        failure = _f821_host_line(action_python[0], ruff, 9, "shell-first action")
+        if failure is not None:
+            failures.append(failure)
+    return failures
+
+
+def _noqa_violations(source: str) -> list[str]:
+    """Return the noqa-policy errors for one synthetic fragment."""
+    return _noqa_errors(
+        Snippet(
+            path="selftest-noqa.py",
+            start_line=1,
+            source=source,
+            context="selftest",
+            kind="heredoc",
+        )
+    )
+
+
+def _selftest_noqa_rejections() -> list[str]:
+    """Return failures for every noqa form the policy must reject."""
+    failures: list[str] = []
+    rejected = (
+        ("bare noqa", "# noqa\nX = 1\n", "must be"),
+        ("ruff file-wide noqa", "# ruff: noqa\nX = 1\n", "file-wide"),
+        ("ALL code", "# noqa: ALL - reason\nX = 1\n", "unsupported code"),
+        ("unknown code", "# noqa: XYZZY - reason\nX = 1\n", "unsupported code"),
+        (
+            "extra first-line code",
+            "# noqa: CPY001, T201 - reason\nX = 1\n",
+            "first-line noqa may suppress only",
+        ),
+        ("missing reason", "# noqa: CPY001, D100, INP001\nX = 1\n", "must be"),
+        ("empty reason", "# noqa: CPY001 - \nX = 1\n", "must be"),
+        (
+            "synthetic code below the first line",
+            "X = 1\n# noqa: CPY001 - reason\n",
+            "only on the first source line",
+        ),
+    )
+    for name, source, needle in rejected:
+        errors = _noqa_violations(source)
+        if not any(needle in error for error in errors):
+            failures.append(
+                f"{name} produced {errors!r}, expected an error containing {needle!r}"
+            )
+    return failures
+
+
+def _selftest_noqa_acceptance() -> list[str]:
+    """Return failures for every noqa form the policy must accept."""
+    failures: list[str] = []
+    accepted = (
+        ("line-local code", "print(1)  # noqa: T201 - reports to stdout\n"),
+        ("shebang first line", "#!/usr/bin/env python3\n# noqa: D100 - reason\n"),
+        ("first-line subset", "# noqa: CPY001, D100, INP001 - reason\nX = 1\n"),
+    )
+    for name, source in accepted:
+        errors = _noqa_violations(source)
+        if errors:
+            failures.append(f"{name} was rejected: {errors}")
+    return failures
+
+
+def _selftest_noqa_policy() -> list[str]:
+    """Return every failure of the exact noqa-policy self-test."""
+    ruff = shutil.which("ruff")
+    if ruff is None:
+        return ["Ruff is required for the noqa-policy self-test"]
     failures: list[str] = []
     bare = Snippet(
         path="selftest-fragment.py",
@@ -1262,6 +1522,8 @@ def _selftest_noqa_policy() -> list[str]:
             "an exact first-line noqa did not suppress the synthetic-module "
             f"diagnostics: {messages}"
         )
+    failures.extend(_selftest_noqa_rejections())
+    failures.extend(_selftest_noqa_acceptance())
     return failures
 
 
@@ -1271,6 +1533,7 @@ def _selftest_failures() -> list[str]:
         _selftest_shell()
         + _selftest_workflow()
         + _selftest_action()
+        + _selftest_shell_first()
         + _selftest_line_mapping()
         + _selftest_noqa_policy()
     )
@@ -1285,10 +1548,11 @@ def selftest() -> int:
         return 1
     print(  # noqa: T201 - CLI output
         "embedded-python selftest: ok (shell, workflow, and composite-action "
-        "heredocs, python3 -c, inline - run, shell: python, quoted shell keys, "
-        "folded blocks, commented jobs/steps, quoted run keys, commented shell "
-        "values, ignored text, 3.11 grammar, host line mapping, and exact "
-        "line-local noqa policy)"
+        "heredocs, python3 -c, inline - run, shell: python, shell-first steps, "
+        "quoted shell keys, folded blocks, commented jobs/steps, quoted run "
+        "keys, commented shell values, ignored text, 3.11 grammar, host line "
+        "mapping, exact first-line synthetic noqa policy, and rejected bare, "
+        "file-wide, ALL, unknown, extra, and unreasoned noqa directives)"
     )
     return 0
 

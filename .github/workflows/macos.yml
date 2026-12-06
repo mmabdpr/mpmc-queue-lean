@@ -60,11 +60,24 @@ jobs:
             --test_env=CC="$CC" --test_env=CXX="$CXX" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //bench:bench_smoke \
+            //bench:bench_header_smoke \
             //bench:shm_latency_selftest \
             //bench:shm_latency_smoke \
             //bench:reference_link_fail \
             //bench/large_compare/... \
             --test_output=errors
+
+      - name: Build benchmark binaries (strict)
+        run: |
+          bazel build -c opt \
+            --define=mpmc_strict_warnings=1 \
+            //bench:mpmc_bench \
+            //bench:mpmc_bench_header \
+            //bench:shm_bench \
+            //bench:kernel_bench \
+            //bench:shm_fluent_bench \
+            //bench:compare
 
       - name: Public header warnings
         run: |

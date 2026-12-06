@@ -74,6 +74,29 @@ if ((${#tracked_files[@]} == 0)); then
   exit 1
 fi
 
+is_bazel_file() {
+  case "${1##*/}" in
+    BUILD | MODULE.bazel | WORKSPACE | *.bazel | *.bzl) return 0 ;;
+  esac
+  return 1
+}
+
+# Representative-path self-test: any .bazel file (not only the two conventional
+# BUILD.bazel/WORKSPACE.bazel names) is a Starlark input, while other suffixes
+# stay out.
+for bazel_fixture in BUILD WORKSPACE MODULE.bazel BUILD.bazel custom.bazel tools/defs.bzl; do
+  if ! is_bazel_file "$bazel_fixture"; then
+    echo "quality: Bazel selector rejected $bazel_fixture" >&2
+    exit 1
+  fi
+done
+for non_bazel_fixture in custom.txt BUILD.lock notes.bazel.txt; do
+  if is_bazel_file "$non_bazel_fixture"; then
+    echo "quality: Bazel selector accepted $non_bazel_fixture" >&2
+    exit 1
+  fi
+done
+
 shell_files=()
 markdown_files=()
 yaml_files=()
@@ -105,11 +128,9 @@ for file in "${tracked_files[@]}"; do
       cmake_files+=("$file")
       ;;
   esac
-  case "$base" in
-    BUILD | BUILD.bazel | MODULE.bazel | WORKSPACE | WORKSPACE.bazel | *.bzl)
-      bazel_files+=("$file")
-      ;;
-  esac
+  if is_bazel_file "$base"; then
+    bazel_files+=("$file")
+  fi
 done
 
 # Sourced shell inputs carry no `.sh` suffix.  Recognise the ShellCheck

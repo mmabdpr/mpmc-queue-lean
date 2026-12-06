@@ -31,7 +31,13 @@ indent_size = unset
 [*.cxx]
 indent_size = unset
 
+[*.hh]
+indent_size = unset
+
 [*.hpp]
+indent_size = unset
+
+[*.hxx]
 indent_size = unset
 
 [*.inc]

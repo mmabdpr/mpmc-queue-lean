@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: CPAL-1.0
 #
 # The closed analyzer set.  tools/check_analyzer_set.py requires every tracked
-# file to map to exactly one language class through an exact path, a basename,
-# or a suffix (in that order of precedence).  A new tool, check family, or rule
-# group is a separately reviewed policy revision, not a finding that can appear
-# mid-review.
+# file to map to exactly one language class through an exact path, a directory
+# prefix, a basename, or a suffix (in that order of precedence).  A new tool,
+# check family, or rule group is a separately reviewed policy revision, not a
+# finding that can appear mid-review.
 #
 # Every class names its blocking tools.  typos, editorconfig-checker, and REUSE
 # apply to every tracked file, so every class lists them.  Specific gates are
@@ -131,14 +131,7 @@ tools = ["yamllint", "typos", "editorconfig-checker", "reuse"]
 [[language]]
 name = "workflows"
 kind = "config"
-paths = [
-  ".github/actions/install-bazelisk/action.yml",
-  ".github/workflows/ci.yml",
-  ".github/workflows/codeql.yml",
-  ".github/workflows/macos.yml",
-  ".github/workflows/quality.yml",
-  ".github/workflows/release.yml",
-]
+prefixes = [".github/workflows/", ".github/actions/"]
 tools = [
   "actionlint",
   "zizmor",

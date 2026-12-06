@@ -13,8 +13,8 @@ may be distributed under those terms. See `LICENSE` and `NOTICE`.
 ```sh
 bazel test -c opt --define=mpmc_strict_warnings=1 //...
 bazel test -c opt --define=mpmc_strict_warnings=1 //bench/large_compare/...
-lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace
-lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest
+lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace CheckAxioms
+lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest CheckAxioms
 lake env lean -DwarningAsError=true scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
