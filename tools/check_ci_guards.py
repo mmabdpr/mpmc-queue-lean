@@ -83,15 +83,15 @@ KERNEL_INCLUDE = "bindings/c/include"
 # rewrites the generated directive names.
 KERNEL_EXPECTED_DIAGNOSTICS_C = (
     (23, "bugprone-easily-swappable-parameters"),
-    (115, "bugprone-easily-swappable-parameters"),
+    (129, "bugprone-easily-swappable-parameters"),
 )
 KERNEL_EXPECTED_DIAGNOSTICS_CXX = (
     (20, "misc-use-anonymous-namespace"),
     (20, "modernize-use-trailing-return-type"),
     (23, "bugprone-easily-swappable-parameters"),
-    (112, "misc-use-anonymous-namespace"),
-    (112, "modernize-use-trailing-return-type"),
-    (115, "bugprone-easily-swappable-parameters"),
+    (126, "misc-use-anonymous-namespace"),
+    (126, "modernize-use-trailing-return-type"),
+    (129, "bugprone-easily-swappable-parameters"),
 )
 CLANG_TIDY_TIMEOUT_SECONDS = 300
 X86_64_MACHINES = frozenset({"x86_64", "amd64"})
@@ -116,7 +116,7 @@ GENERATOR_NOLINT_SITES = (
         ),
     ),
     (
-        111,
+        125,
         (
             "// NOLINTNEXTLINE(misc-use-anonymous-namespace, "
             "modernize-use-trailing-return-type): C++-only rewrites cannot apply "
@@ -124,7 +124,7 @@ GENERATOR_NOLINT_SITES = (
         ),
     ),
     (
-        114,
+        128,
         (
             "// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): fixed "
             "shared-memory ABI parameter order"

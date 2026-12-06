@@ -267,20 +267,33 @@ static inline size_t mpmc_queue_bytes(uint64_t capacity) {
 }
 
 /*
+ * Validated geometry for an in-place queue.  The fields are named so the
+ * capacity and limit cannot be transposed at a call site; `mask` must equal
+ * `capacity - 1` and is validated together with the other fields.
+ */
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
+typedef struct mpmc_init_geometry {
+  uint64_t capacity;
+  uint64_t mask;
+  uint64_t limit;
+} mpmc_init_geometry;
+
+/*
  * Initialise a queue in caller-provided storage.
  *
- * The caller must provide at least mpmc_queue_bytes(capacity) bytes, aligned
- * to MPMC_SLOT_BYTES.  This is used for a queue embedded in a shared-memory
- * mapping; the header is zeroed and every cell is reset, but `magic` is
- * deliberately left zero.  Publish the queue with mpmc_publish_in_place()
- * after any external state (for example a free-list seed) has been written.
+ * The caller must provide at least mpmc_queue_bytes(geometry.capacity) bytes,
+ * aligned to MPMC_SLOT_BYTES.  This is used for a queue embedded in a
+ * shared-memory mapping; the header is zeroed and every cell is reset, but
+ * `magic` is deliberately left zero.  Publish the queue with
+ * mpmc_publish_in_place() after any external state (for example a free-list
+ * seed) has been written.
  *
  * Returns 1 on success and 0 for an invalid geometry or a platform without
  * lock-free 16-byte atomics, matching mpmc_new()'s validation.
  */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, modernize-use-trailing-return-type): public in-place initialization ABI parameter order and C11 declaration
-static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
-                                     uint64_t limit) {
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+static inline int mpmc_init_in_place(mpmc_queue *queue,
+                                     mpmc_init_geometry geometry) {
   // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
   if (queue == NULL) {
     return 0;
@@ -289,14 +302,17 @@ static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
   if (((uintptr_t)queue & (MPMC_SLOT_BYTES - 1)) != 0) {
     return 0;
   }
-  if (capacity < 2 || capacity > MPMC_MAX_CAPACITY) {
+  if (geometry.capacity < 2 || geometry.capacity > MPMC_MAX_CAPACITY) {
     return 0;
   }
-  if ((capacity & (capacity - 1)) != 0) {
+  if ((geometry.capacity & (geometry.capacity - 1)) != 0) {
     return 0;
   }
-  const uint64_t max_limit = (UINT64_C(1) << 63U) - capacity;
-  if (limit == 0 || limit > max_limit) {
+  if (geometry.mask != geometry.capacity - 1) {
+    return 0;
+  }
+  const uint64_t max_limit = (UINT64_C(1) << 63U) - geometry.capacity;
+  if (geometry.limit == 0 || geometry.limit > max_limit) {
     return 0;
   }
   if (mpmc_cell_lock_free() == 0) {
@@ -308,9 +324,9 @@ static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
   queue->version = MPMC_VERSION;
   // NOLINTNEXTLINE(google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has no static_cast
   queue->cell_bytes = (uint32_t)sizeof(mpmc_cell);
-  queue->capacity = capacity;
-  queue->mask = capacity - 1;
-  queue->limit = limit;
+  queue->capacity = geometry.capacity;
+  queue->mask = geometry.mask;
+  queue->limit = geometry.limit;
   queue->slot_bytes = MPMC_SLOT_BYTES;
   queue->header_bytes = MPMC_HEADER_BYTES;
   queue->abi_tag = MPMC_ABI_TAG;
@@ -322,7 +338,7 @@ static inline int mpmc_init_in_place(mpmc_queue *queue, uint64_t capacity,
 #else
   mpmc_slot *slots = mpmc_slots(queue);
 #endif
-  for (uint64_t j = 0; j < capacity; ++j) {
+  for (uint64_t j = 0; j < geometry.capacity; ++j) {
     /* Initialization runs before `magic` is published, so there is no
      * concurrent observer.  Plain 64-bit stores avoid a 16-byte
      * `__atomic_store` that could be outlined to libatomic; every runtime
@@ -349,7 +365,7 @@ static inline void mpmc_publish_in_place(mpmc_queue *queue) {
  * geometry, a platform without lock-free 16-byte atomics, or allocation
  * failure.
  */
-// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, modernize-use-trailing-return-type): public `mpmc_new` API order; callers derive the limit from the capacity and both values are validated
 static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY) {
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
@@ -383,7 +399,11 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
 
   // NOLINTNEXTLINE(modernize-use-auto, hicpp-use-auto, google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has neither
   mpmc_queue *queue = (mpmc_queue *)memory;
-  if (mpmc_init_in_place(queue, capacity, limit) == 0) {
+  mpmc_init_geometry geometry = {0, 0, 0};
+  geometry.capacity = capacity;
+  geometry.mask = capacity - 1;
+  geometry.limit = limit;
+  if (mpmc_init_in_place(queue, geometry) == 0) {
     // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc, cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
     MPMC_FREE(memory);
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling

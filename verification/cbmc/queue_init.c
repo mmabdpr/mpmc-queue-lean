@@ -40,7 +40,12 @@ int main(void) {
   __CPROVER_assume(((uintptr_t)queue & 127U) == 0);
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(queue, INIT_FILL_BYTE, bytes);
-  int initialized = mpmc_init_in_place(queue, CAPACITY, LIMIT);
+  const mpmc_init_geometry geometry = {
+      .capacity = CAPACITY,
+      .mask = CAPACITY - 1,
+      .limit = LIMIT,
+  };
+  int initialized = mpmc_init_in_place(queue, geometry);
   assert(initialized);
   assert(queue->magic == 0);
   assert(queue->version == MPMC_VERSION);

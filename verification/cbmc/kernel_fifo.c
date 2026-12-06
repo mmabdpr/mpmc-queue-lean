@@ -48,7 +48,12 @@ int main(void) {
       storage[MPMC_HEADER_BYTES + CAPACITY * MPMC_SLOT_BYTES];
   mpmc_queue *queue = (mpmc_queue *)storage;
 
-  int initialized = mpmc_init_in_place(queue, CAPACITY, LIMIT);
+  const mpmc_init_geometry geometry = {
+      .capacity = CAPACITY,
+      .mask = CAPACITY - 1,
+      .limit = LIMIT,
+  };
+  int initialized = mpmc_init_in_place(queue, geometry);
   assert(initialized);
   mpmc_publish_in_place(queue);
 

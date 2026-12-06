@@ -72,18 +72,6 @@ def exprRegs : Expr → List Nat
   | .ult a b => exprRegs a ++ exprRegs b
   | .ule a b => exprRegs a ++ exprRegs b
 
-def casHintStr (deadResult : Bool) (r : Nat) (which : Hint) (expected desired : Expr)
-    (ord : MemOrd) : String :=
-  (if deadResult then "(void)" else "reg" ++ toString r ++ " = ") ++ "mpmc_cas_u64(&queue->" ++
-    hintStr which ++
-    ", " ++
-    exprStr expected ++
-    ", " ++
-    exprStr desired ++
-    ", " ++
-    ordStr ord ++
-    ");"
-
 /-- Greedily pack a call's arguments into 80-column lines, indenting
     continuations under the first argument.  This mirrors clang-format's LLVM
     style for the fixed generated call and signature shapes.  `indent` is the
@@ -102,6 +90,15 @@ def formatCall (indent : Nat) (head : String) (args : List String) (tail : Strin
       else go rest candidate acc
   go args head []
 
+def casHintLines (deadResult : Bool) (r : Nat) (which : Hint) (expected desired : Expr)
+    (ord : MemOrd) : List String :=
+  let result := if deadResult then "(void)" else "reg" ++ toString r ++ " = "
+  let head := "  " ++ result ++ "mpmc_cas_u64("
+  ["{", "  const mpmc_cas_u64_expected _expected = {" ++ exprStr expected ++ "};",
+      "  const mpmc_cas_u64_desired _desired = {" ++ exprStr desired ++ "};"] ++
+    formatCall 8 head ["&queue->" ++ hintStr which, "_expected", "_desired", ordStr ord] ");" ++
+    ["}"]
+
 /-- Render one operation as the exact statement text consumed by clang-format.
     The `loadCell` temporary is `const`, and a `casHint` whose result no later
     instruction reads is discarded with a `void` cast instead of being assigned
@@ -116,15 +113,19 @@ def opLines (readsAfter : List Nat) (op : Op) : List String :=
       "  reg" ++ toString m ++ " = _cell.marker;", "  reg" ++ toString p ++ " = _cell.payload;",
       "}"]
   | .casCell r slot em ep dm dp okOrd failOrd =>
-    formatCall 6 ("reg" ++ toString r ++ " = mpmc_cas_cell(")
-      ["&mpmc_slots(queue)[" ++ exprStr slot ++ "].value", exprStr em, exprStr ep, exprStr dm,
-        exprStr dp, ordStr okOrd, ordStr failOrd]
-      ");"
+    ["{",
+        "  const mpmc_cas_cell_expected _expected = {" ++ exprStr em ++ ", " ++ exprStr ep ++ "};",
+        "  const mpmc_cas_cell_desired _desired = {" ++ exprStr dm ++ ", " ++ exprStr dp ++ "};"] ++
+      formatCall 8 ("  reg" ++ toString r ++ " = mpmc_cas_cell(")
+        ["&mpmc_slots(queue)[" ++ exprStr slot ++ "].value", "_expected", "_desired", ordStr okOrd,
+          ordStr failOrd]
+        ");" ++
+      ["}"]
   | .loadHint r which ord =>
     ["reg" ++ toString r ++ " = mpmc_load_u64(&queue->" ++ hintStr which ++ ", " ++ ordStr ord ++
         ");"]
   | .casHint r which expected desired ord =>
-    [casHintStr (!readsAfter.contains r) r which expected desired ord]
+    casHintLines (!readsAfter.contains r) r which expected desired ord
   | .storeOut which e => ["*out" ++ toString which ++ " = " ++ exprStr e ++ ";"]
 
 /-- Registers read by an operation. -/
@@ -326,6 +327,16 @@ def deadCasProgram : Program :=
 #guard ((programStr deadCasProgram).splitOn "(void)mpmc_cas_u64").length == 2
 
 #guard ((programStr deadCasProgram).splitOn "reg0 = mpmc_cas_u64").length == 1
+
+-- The expected and desired operands are distinct typed wrappers, including in
+-- the dead-result path, so the generated call cannot transpose two scalars.
+#guard ((programStr crossBlockReadProgram).splitOn "mpmc_cas_u64_expected _expected").length == 2
+
+#guard ((programStr crossBlockReadProgram).splitOn "mpmc_cas_u64_desired _desired").length == 2
+
+#guard ((programStr deadCasProgram).splitOn "mpmc_cas_u64_expected _expected").length == 2
+
+#guard ((programStr deadCasProgram).splitOn "mpmc_cas_u64_desired _desired").length == 2
 
 /-- The generated kernel entry points keep the fixed shared-memory ABI
     parameter order, so C's swappable-parameter warning is expected on the

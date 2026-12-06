@@ -2068,8 +2068,13 @@ mpmc_shm_initialize_object(uint8_t *base, const mpmc_shm_layout *layout,
   mpmc_queue *freeq = (mpmc_queue *)(base + layout->freeq_off);
   const uint64_t limit =
       (UINT64_C(1) << (unsigned)MPMC_SHM_U64_HIGH_BIT) - layout->slots;
-  if (!mpmc_init_in_place(dataq, layout->slots, limit) ||
-      !mpmc_init_in_place(freeq, layout->slots, limit)) {
+  const mpmc_init_geometry geometry = {
+      .capacity = layout->slots,
+      .mask = layout->slots - 1,
+      .limit = limit,
+  };
+  if (!mpmc_init_in_place(dataq, geometry) ||
+      !mpmc_init_in_place(freeq, geometry)) {
     return MPMC_SHM_UNSUPPORTED;
   }
   for (uint64_t i = 0; i < layout->slots; ++i) {

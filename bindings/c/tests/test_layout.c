@@ -91,6 +91,11 @@ int main(void) {
    */
   {
     const uint64_t capacity = 4;
+    const mpmc_init_geometry geometry = {
+        .capacity = capacity,
+        .mask = capacity - 1,
+        .limit = (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity,
+    };
     const size_t bytes = mpmc_queue_bytes(capacity);
     if (bytes !=
         (size_t)LAYOUT_QUEUE_BYTES + capacity * (size_t)LAYOUT_SLOT_BYTES) {
@@ -105,8 +110,7 @@ int main(void) {
       return 1;
     }
     mpmc_queue *in_place = (mpmc_queue *)memory;
-    if (mpmc_init_in_place(in_place, capacity,
-                           (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity) != 1) {
+    if (mpmc_init_in_place(in_place, geometry) != 1) {
       MPMC_FREE(memory);
       return 1;
     }
@@ -130,8 +134,7 @@ int main(void) {
         return 1;
       }
     }
-    if (mpmc_init_in_place((mpmc_queue *)((char *)memory + 1), capacity,
-                           (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity) != 0) {
+    if (mpmc_init_in_place((mpmc_queue *)((char *)memory + 1), geometry) != 0) {
       MPMC_FREE(memory);
       return 1;
     }

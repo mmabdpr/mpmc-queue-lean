@@ -233,16 +233,28 @@ unrelated findings, so the profile keeps the default options. Every non-ABI
 site was refactored instead of annotated: benchmark, example, test, and
 internal helpers now pass parameter structs or named option objects where two
 adjacent arguments were role-specific, and the fnv and hash helpers use a
-distinct accumulator type. The `mpmc_cas_cell` (16-byte cell) and
-`mpmc_cas_u64` (64-bit word) helpers in
-`bindings/c/include/mpmc/detail/atomics.h` and `mpmc_init_in_place` in
-`impl.h` carry exact line-local `NOLINTNEXTLINE` annotations because their
-parameter order is the fixed generated-kernel call contract: these are
-internal `static inline` hooks, not exported entry points.
-`Mpmc/Codegen.lean` renders every `casHint` as
-`mpmc_cas_u64(pointer, expected, desired, order)` inside the generated
-`kernel.inc`, and the 16-byte cell hook is called positionally from the same
-generated body. The generator puts a line-local
+distinct accumulator type. The CAS hooks in
+`bindings/c/include/mpmc/detail/atomics.h` take distinct typed operands:
+`mpmc_cas_u64` receives `mpmc_cas_u64_expected` and `mpmc_cas_u64_desired`,
+and `mpmc_cas_cell` receives `mpmc_cas_cell_expected` and
+`mpmc_cas_cell_desired`. Transposing expected and desired values is therefore
+a compile error, not a same-type argument-order mistake. No CAS expected/desired
+suppression remains. Each `mpmc_cas_cell` still carries one line-local
+suppression for its `int success_order` and `int fail` memory-order pair, which
+necessarily shares an ABI type; its reason names that constraint.
+`mpmc_init_in_place` in `impl.h` takes an `mpmc_init_geometry` value whose named
+`capacity`, `mask`, and `limit` fields make a capacity/limit transposition
+impossible, so it carries no suppression. The public `mpmc_new` constructor
+keeps its reviewed `(capacity, limit)` API order and carries one line-local
+suppression: callers derive the limit from the capacity, and both values are
+validated before use. The CAS hooks are internal `static inline` helpers, not
+exported entry points.
+`Mpmc/Codegen.lean` constructs the typed operands as `const` locals
+`_expected` and `_desired`, then renders every `casHint` call as
+`mpmc_cas_u64(pointer, _expected, _desired, order)`; the 16-byte cell hook is
+called with the same typed pair. Building the wrappers does not change the
+atomic instruction, the memory order, or the fixed-slot call sequence. The
+generator still puts a line-local
 `// NOLINTNEXTLINE(misc-use-anonymous-namespace,
 modernize-use-trailing-return-type)` annotation immediately before each kernel
 entry-point signature and a line-local
@@ -277,8 +289,8 @@ role-bearing names (`queue`, `descriptor`, `channel`, `succeeded`,
 `wait_time`, `consumer_index`, and so on) rather than deleted or filtered.
 The generated kernel and the public C/C++ headers are included: the generator
 emits `queue` and `regN`, `impl.h`/`mpmc.h` use `queue`, the atomics helpers
-use `pointer`, `cell`, `expected_marker`, `expected_payload`,
-`desired_marker`, `desired_payload`, and `success_order`, and the C++ façade
+use `pointer`, `cell`, `expected`, `desired`, `success_order`, and the operand
+wrapper fields `value`, `marker`, and `payload`, and the C++ façade
 uses `left`/`right`, `generation`, `shm_config`, and `callback`. The check's
 options keep the default three-character minimum and the default
 `^[ijk_]$` loop-counter exception; no namespace or macro filter is relaxed.
@@ -431,7 +443,7 @@ The remaining exceptions are proved false positives, not style choices:
   annotation before each entry-point signature and a line-local
   `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotation before the
   packed parameter line because the generated tokens must stay valid C11.
-  These are exactly four directive sites (lines 19, 22, 111, and 114); the
+  These are exactly four directive sites (lines 19, 22, 125, and 128); the
   kernel-diagnostics audit verifies each line, complete check set, and reason
   against its independent allowlist before stripping anything.
   The generated `loadCell` locals are `const` and dead `casHint`
@@ -569,8 +581,8 @@ its seq_cst `mfence`, the `lock cmpxchgq` CAS, the arm64 LSE `ldar` load and its
 seq_cst `dmb ish`, the `casal` CAS and its seq_cst `dmb ish`, and the arm64
 baseline `ldar` load, `ldaxr`/`stlxr` CAS loop, and seq_cst `dmb ish` fences.
 Each uses an audited fixed instruction sequence, not the 16-byte cell ABI. The
-`mpmc_cas_u64` parameter annotations on x86-64 and both arm64 backends
-additionally carry `readability-non-const-parameter` because the inline asm
+`mpmc_cas_u64` definitions on x86-64 and both arm64 backends carry a separate
+line-local `readability-non-const-parameter` annotation because the inline asm
 writes through the pointer, so the parameter cannot be `const`. The check remains
 enabled for all other code; there is no family-wide or file-wide exception.
 `tools/clang_tidy.py` runs an active probe for every check in both families
@@ -608,17 +620,20 @@ are handled at the reporting line:
   `NOLINTNEXTLINE(misc-use-anonymous-namespace, modernize-use-trailing-return-type)`
   annotations before the two entry-point signatures and line-local
   `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotations before
-  their packed parameter lines. The generated body uses `queue`,
-  `reg0`..`reg8`, one register declaration per line, and a `switch`-based state
-  dispatch loop with no `goto`, satisfying the identifier-length,
-  isolate-declaration, and avoid-goto checks and reducing cognitive complexity
-  without changing slot order or memory orders. The four generated `casHint`
-  stores
+  their packed parameter lines. The generated CAS operations construct
+  `const` typed operand locals (`_expected`, `_desired`) for the distinct
+  expected/desired wrapper types, so the hook call has no positional scalar
+  pair to transpose and no CAS suppression is needed. The generated body uses
+  `queue`, `reg0`..`reg8`, one register declaration per line, and a
+  `switch`-based state dispatch loop with no `goto`, satisfying the
+  identifier-length, isolate-declaration, and avoid-goto checks and reducing
+  cognitive complexity without changing slot order, atomic instructions, or
+  memory orders. The four generated `casHint` stores
   whose result register is never read discard the result with an explicit
   `(void)` cast, and the two generated `loadCell` locals are `const`; neither
   needs a suppression. The annotations are outside the digested formatted body.
   `check_ci_guards.py kernel-diagnostics` first verifies the exact four
-  generator-owned directive sites (line 19, 22, 111, and 114), including each
+  generator-owned directive sites (lines 19, 22, 125, and 128), including each
   complete check set and reason, against an independent allowlist, so a bare,
   widened, moved, missing, or extra `NOLINT` fails before stripping. It then
   strips every `NOLINT` form from a temporary copy of `kernel.inc`, runs the
@@ -1041,7 +1056,8 @@ and again as a C++17 header; `shm.hpp` is parsed as C++17 and `shm_fluent.hpp`
 as C++20. The header-only profiles and the installed consumers that include
 them pass `-mcx16` on x86-64 and omit it on arm64. The script covers Bazel
 compile actions plus explicit profiles for the installed consumers, the
-standalone comparison benchmarks, the architecture-gated C test, the five CBMC
+standalone comparison benchmarks, the arm64-only C test parsed through its
+explicit C11 profile, the five CBMC
 harnesses, the historical comparison, and those public headers. The CBMC
 harnesses use CBMC's nondeterministic input model, so their
 uninitialized-input reads carry line-local NOLINTs and
@@ -1060,7 +1076,9 @@ CodeQL runs on every branch push, on pull requests targeting `main`, weekly on
 a schedule, and on manual dispatch. Its language matrix covers `c-cpp` (manual
 Bazel extraction), `csharp` (manual solution build), `python` (no build), and
 `actions` (no build). CodeQL has no Rust analyzer; Rust is gated by rustfmt,
-Clippy, rustdoc, and cargo-audit instead.
+Clippy, rustdoc, and cargo-audit instead. The analyze matrix runs on
+`ubuntu-24.04-arm` with the pinned CodeQL 2.27.4 native linux-arm64 bundle, so
+the C/C++ extraction sees the arm64-only targets natively.
 
 The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
 `//examples/c/...`, `//examples/cpp/...`, `//tests/consumer/...`, and
@@ -1081,11 +1099,14 @@ rejects cached and failed actions, reads the compiler depfile for each action,
 and resolves Bazel virtual-include symlinks to the workspace source they
 represent. A target-only `deps()` count and a declared `aquery` input are not
 extraction evidence; the `aquery` input path remains only as the local fallback
-when no execution log is supplied. The exclusions are the five CBMC harnesses,
-which are CBMC proof inputs rather than Bazel compile actions, and the arm64-only
-`bindings/c/tests/test_lse_gate.c`: its `//bindings/c/tests:lse_gate` target is
-rechecked as `target_compatible_with @platforms//cpu:arm64`, the x86_64 CodeQL
-cell cannot compile it, and the arm64 CI cells build and run that target. C#
+when no execution log is supplied. The only exclusions are the five CBMC
+harnesses, which are CBMC proof inputs rather than Bazel compile actions. On the
+native arm64 runner, `//bindings/c/...` compiles the arm64-only
+`//bindings/c/tests:lse_gate` target, so the execution log contains the
+`bindings/c/tests/test_lse_gate.c` compile action and the inventory requires it
+like every other tracked source. The checker's self-test removes that compile
+action from a synthetic execution log and requires the inventory to fail, so
+the source cannot silently drop out of extraction again. C#
 extraction builds `bindings/csharp/Mpmc.Lean.slnx` with .NET 11 and
 `UseSharedCompilation=false`; the solution includes `Mpmc.Lean.Package`, while
 `Mpmc.Lean.NegativeFixture` has a positive-control `#else` branch that must
@@ -1328,10 +1349,12 @@ channel, ABI, or proof.
   `NOLINTNEXTLINE(misc-use-anonymous-namespace, modernize-use-trailing-return-type)`
   annotations before each generated kernel entry-point signature and line-local
   `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotations before
-  their packed parameter lines. The generated identifiers, one
-  declaration per line, and the `switch`-based state dispatch loop with no
-  `goto` satisfy the readability and avoid-goto checks without changing the
-  fixed-slot sequence or memory orders. Dead
+  their packed parameter lines. The generated CAS calls construct distinct
+  typed `_expected` and `_desired` wrapper operands, so no CAS expected/desired
+  suppression remains in the generated body or the atomics hooks. The generated
+  identifiers, one declaration per line, and the `switch`-based state dispatch
+  loop with no `goto` satisfy the readability and avoid-goto checks without
+  changing the fixed-slot sequence or memory orders. Dead
   `casHint` results use an explicit `(void)` discard and generated
   `loadCell` locals are `const`, so no dead-store or const-correctness
   suppression remains. The annotations are outside the digested formatted body,

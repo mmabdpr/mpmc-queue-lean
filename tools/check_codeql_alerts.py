@@ -41,7 +41,6 @@ import argparse
 import contextlib
 import io
 import json
-import platform
 import re
 import subprocess
 import sys
@@ -112,22 +111,6 @@ INVENTORY_EXCLUSIONS: dict[str, str] = {
         "semantic gate and tools/clang_tidy.py parses it explicitly."
     ),
 }
-# Sources whose only Bazel target is restricted to a platform that the CodeQL
-# extraction cell does not run on.  The target is still queried below and must
-# remain platform-restricted, and on its native platform the source must appear
-# in an actual compile action.
-INVENTORY_ARCH_EXCLUSIONS: dict[str, tuple[str, str, str]] = {
-    "bindings/c/tests/test_lse_gate.c": (
-        "//bindings/c/tests:lse_gate",
-        "@platforms//cpu:arm64",
-        (
-            "the lse_gate target is arm64-only and is built and run by the "
-            "arm64 CI cells; the CodeQL C/C++ extraction runs on x86_64 and "
-            "cannot compile it"
-        ),
-    ),
-}
-ARM64_MACHINES = frozenset({"arm64", "aarch64"})
 
 
 class AlertQueryError(Exception):
@@ -1601,56 +1584,19 @@ def execution_log_coverage(
     return covered, problems
 
 
-def _arch_gated_target_failures(bazel: str) -> list[str]:
-    """Verify every platform-restricted exclusion still names a gated target."""
-    failures: list[str] = []
-    for path, (label, target_platform, reason) in sorted(
-        INVENTORY_ARCH_EXCLUSIONS.items()
-    ):
-        if not reason.strip():
-            failures.append(f"architecture exclusion has no reason: {path}")
-            continue
-        try:
-            matches = _run_bazel(
-                bazel,
-                [
-                    "query",
-                    "--output=label",
-                    f'attr(target_compatible_with, "{target_platform}", {label})',
-                ],
-            )
-        except AlertQueryError as error:
-            failures.append(f"cannot verify architecture exclusion {path}: {error}")
-            continue
-        if label not in matches.split():
-            failures.append(
-                f"architecture exclusion {path} no longer names a target "
-                f"restricted to {target_platform}: {label}"
-            )
-    return failures
-
-
 def inventory_failures(
     tracked: list[str],
     covered: set[str],
     exclusions: dict[str, str],
-    *,
-    host_arch: str,
 ) -> list[str]:
     """Return uncovered files, stale exclusions, and reasonless exclusions."""
     tracked_set = set(tracked)
     excluded = set(exclusions)
-    arch_excluded = set(INVENTORY_ARCH_EXCLUSIONS)
-    required = tracked_set - excluded - arch_excluded
+    required = tracked_set - excluded
     failures = [
         f"not covered by a CodeQL-built target or exclusion: {path}"
         for path in sorted(required - covered)
     ]
-    if host_arch in ARM64_MACHINES:
-        failures.extend(
-            f"not covered by an actual compile action on arm64: {path}"
-            for path in sorted(arch_excluded - covered)
-        )
     for path, reason in sorted(exclusions.items()):
         if not reason.strip():
             failures.append(f"exclusion has no reason: {path}")
@@ -1658,13 +1604,6 @@ def inventory_failures(
             failures.append(f"exclusion is not a tracked C/C++ file: {path}")
         elif path in covered:
             failures.append(f"exclusion is already covered by a build target: {path}")
-    for path, (_label, _platform, reason) in sorted(INVENTORY_ARCH_EXCLUSIONS.items()):
-        if not reason.strip():
-            failures.append(f"architecture exclusion has no reason: {path}")
-        if path not in tracked_set:
-            failures.append(
-                f"architecture exclusion is not a tracked C/C++ file: {path}"
-            )
     return failures
 
 
@@ -1688,7 +1627,6 @@ def run_inventory(
         return 1
     try:
         tracked = tracked_cpp_files()
-        arch_failures = _arch_gated_target_failures(bazel)
         if execution_log is not None:
             covered, execution_failures = execution_log_coverage(
                 execution_log, cast("Path", execution_root), tracked
@@ -1699,15 +1637,10 @@ def run_inventory(
     except AlertQueryError as error:
         print(f"codeql-inventory: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
-    failures = (
-        execution_failures
-        + arch_failures
-        + inventory_failures(
-            tracked,
-            covered,
-            INVENTORY_EXCLUSIONS,
-            host_arch=platform.machine(),
-        )
+    failures = execution_failures + inventory_failures(
+        tracked,
+        covered,
+        INVENTORY_EXCLUSIONS,
     )
     if failures:
         print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
@@ -1716,8 +1649,7 @@ def run_inventory(
     mode = "executed compile actions" if execution_log else "declared compile actions"
     print(  # noqa: T201 - CLI output
         f"codeql-inventory: {compiled} tracked C/C++ file(s) in {mode} "
-        f"({len(INVENTORY_EXCLUSIONS)} reasoned exclusions, "
-        f"{len(INVENTORY_ARCH_EXCLUSIONS)} architecture-gated)"
+        f"({len(INVENTORY_EXCLUSIONS)} reasoned exclusions)"
     )
     return 0
 
@@ -2583,18 +2515,25 @@ def _inventory_selftest(failures: list[str]) -> None:
         "verification/cbmc/queue_init.c",
         "bindings/c/tests/test_lse_gate.c",
     ]
-    covered = {"bindings/c/src/mpmc.c", "tests/consumer/main.c"}
+    covered = {
+        "bindings/c/src/mpmc.c",
+        "tests/consumer/main.c",
+        "bindings/c/tests/test_lse_gate.c",
+    }
     exclusions = {"verification/cbmc/queue_init.c": "CBMC proof harness"}
-    if inventory_failures(tracked, covered, exclusions, host_arch="x86_64"):
-        failures.append("clean x86_64 inventory reported a gap")
-    arm_missing = inventory_failures(tracked, covered, exclusions, host_arch="arm64")
-    if not any("on arm64" in failure for failure in arm_missing):
-        failures.append("uncovered architecture source was accepted on arm64")
+    if inventory_failures(tracked, covered, exclusions):
+        failures.append("clean inventory reported a gap")
+    missing_lse = inventory_failures(
+        tracked,
+        covered - {"bindings/c/tests/test_lse_gate.c"},
+        exclusions,
+    )
+    if not any("test_lse_gate.c" in failure for failure in missing_lse):
+        failures.append("missing test_lse_gate.c compile action was accepted")
     missing = inventory_failures(
         [*tracked, "bindings/c/src/uncovered.c"],
         covered,
         exclusions,
-        host_arch="x86_64",
     )
     if not any("uncovered.c" in failure for failure in missing):
         failures.append("uncovered source was not reported")
@@ -2602,7 +2541,6 @@ def _inventory_selftest(failures: list[str]) -> None:
         tracked,
         covered | {"verification/cbmc/queue_init.c"},
         exclusions,
-        host_arch="x86_64",
     )
     if not any("already covered" in failure for failure in stale):
         failures.append("stale exclusion was not reported")
@@ -2610,7 +2548,6 @@ def _inventory_selftest(failures: list[str]) -> None:
         tracked,
         covered,
         {"verification/cbmc/missing.c": "reason"},
-        host_arch="x86_64",
     )
     if not any("not a tracked" in failure for failure in unknown):
         failures.append("untracked exclusion was not reported")
@@ -2618,7 +2555,6 @@ def _inventory_selftest(failures: list[str]) -> None:
         tracked,
         covered,
         {"verification/cbmc/queue_init.c": " "},
-        host_arch="x86_64",
     )
     if not any("no reason" in failure for failure in unreasoned):
         failures.append("reasonless exclusion was not reported")
@@ -2642,6 +2578,10 @@ def _execution_log_selftest(failures: list[str]) -> None:
             "bazel-out/bin/_virtual_includes/pkg/mpmc.h\n",
             encoding="utf-8",
         )
+        lse_depfile = root / "bazel-out/lse.d"
+        lse_depfile.write_text(
+            "lse.o: bindings/c/tests/test_lse_gate.c\n", encoding="utf-8"
+        )
         entry = {
             "mnemonic": "CppCompile",
             "targetLabel": "//bindings/c:mpmc",
@@ -2653,12 +2593,23 @@ def _execution_log_selftest(failures: list[str]) -> None:
             ],
             "listedOutputs": ["bazel-out/x.d", "bazel-out/x.o"],
         }
+        lse_entry = {
+            "mnemonic": "CppCompile",
+            "targetLabel": "//bindings/c/tests:lse_gate",
+            "exitCode": 0,
+            "cacheHit": False,
+            "inputs": [{"path": "bindings/c/tests/test_lse_gate.c"}],
+            "listedOutputs": ["bazel-out/lse.d", "bazel-out/lse.o"],
+        }
         log = root / "execution.json"
-        log.write_text(json.dumps(entry), encoding="utf-8")
+        log.write_text(
+            json.dumps(entry) + "\n" + json.dumps(lse_entry), encoding="utf-8"
+        )
         actual_tracked = [
             "bindings/c/src/mpmc.c",
             "bindings/c/include/mpmc.h",
             "src/include/mpmc.h",
+            "bindings/c/tests/test_lse_gate.c",
         ]
         covered_actual, actual_problems = execution_log_coverage(
             log, root, actual_tracked, repo_root=root
@@ -2668,6 +2619,22 @@ def _execution_log_selftest(failures: list[str]) -> None:
                 "execution-log coverage did not use depfile inclusions or "
                 "virtual-include sources: "
                 f"{sorted(covered_actual)} {actual_problems}"
+            )
+        log.write_text(json.dumps(entry), encoding="utf-8")
+        covered_without_lse, without_lse_problems = execution_log_coverage(
+            log, root, actual_tracked, repo_root=root
+        )
+        if without_lse_problems:
+            failures.append(
+                "removing the lse_gate compile action produced parsing failures: "
+                f"{without_lse_problems}"
+            )
+        if not any(
+            "test_lse_gate.c" in failure
+            for failure in inventory_failures(actual_tracked, covered_without_lse, {})
+        ):
+            failures.append(
+                "removing the lse_gate compile action was accepted as coverage"
             )
         cached = dict(entry, cacheHit=True)
         log.write_text(json.dumps(cached), encoding="utf-8")

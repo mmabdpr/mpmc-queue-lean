@@ -33,7 +33,13 @@ concurrency:
 jobs:
   analyze:
     name: Analyze ${{ matrix.language }}
-    runs-on: ubuntu-24.04
+    # The C/C++ extraction must see //bindings/c/tests:lse_gate, whose
+    # test_lse_gate.c is arm64-only.  CodeQL 2.27.4 ships a native
+    # linux-arm64 bundle, and GitHub hosts ubuntu-24.04-arm, so the traced
+    # build runs on the native architecture and the inventory requires that
+    # compile action instead of an architecture-specific exclusion.  The
+    # other matrix languages use the same runner and native toolchain.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     permissions:
       contents: read
