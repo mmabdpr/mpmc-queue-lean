@@ -18,10 +18,12 @@ the API schema is a failure rather than an empty result.
 The release gate verifies the recorded push run attempt through the Actions
 API, requires one completed successful ``Analyze <language>`` job per expected
 language and no other analyze job, and requires exactly one provenance document
-per expected language from that attempt.  Each provenance document must name
-the selected run id and attempt, the exact ref and commit, the expected
-language, analysis key, category, tool, CLI version, and a non-empty SARIF
-upload id.  The gate re-queries each recorded upload and requires exactly one
+per expected language from that attempt.  Each provenance document must sit in
+its own `codeql-provenance-<attempt>-<language>` artifact directory matching
+its recorded language, so a swapped c-cpp/csharp payload fails.  Each document
+must name the selected run id and attempt, the exact ref and commit, the
+expected language, analysis key, category, tool, CLI version, and a non-empty
+SARIF upload id.  The gate re-queries each recorded upload and requires exactly one
 clean analysis carrying that SARIF id.  Any attempt-window analysis for the
 same category with a different or missing SARIF id is rejected, so a lookalike
 parse at the same ref, commit, and time cannot substitute for the recorded
@@ -44,7 +46,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -279,6 +281,7 @@ class Provenance:
     workflow: str
     tool: str
     tool_version: str
+    artifact_dir: str = ""
 
     def as_json(self) -> dict[str, object]:
         """Return the JSON object written to the provenance artifact."""
@@ -935,7 +938,15 @@ def load_provenances(directory: Path) -> list[Provenance]:
         except OSError as error:
             msg = f"could not read provenance document {path}: {error}"
             raise AlertQueryError(msg) from error
-        provenances.append(parse_provenance(text, f"provenance {path.name}"))
+        relative = path.relative_to(directory)
+        parent = relative.parent
+        artifact_dir = "" if parent == Path() else parent.as_posix()
+        provenances.append(
+            replace(
+                parse_provenance(text, f"provenance {path.name}"),
+                artifact_dir=artifact_dir,
+            )
+        )
     return provenances
 
 
@@ -1208,6 +1219,16 @@ def release_provenance_failures(
         tool=tool,
         expected_languages=expected_languages,
     )
+    for document in provenances:
+        expected_dir = (
+            f"{PROVENANCE_ARTIFACT_PREFIX}-{identity.run_attempt}-{document.language}"
+        )
+        if document.artifact_dir != expected_dir:
+            failures.append(
+                f"provenance for {document.language!r} is in artifact "
+                f"directory {document.artifact_dir!r}, expected "
+                f"{expected_dir!r}"
+            )
     present = {document.language for document in provenances}
     failures.extend(
         f"run {identity.run_id} attempt {identity.run_attempt}: no provenance "
@@ -1928,10 +1949,15 @@ def _provenance_documents() -> list[Provenance]:
 
 
 def _write_provenances(directory: Path, documents: list[Provenance]) -> None:
-    """Write provenance documents as artifact files."""
+    """Write provenance documents into their attempt- and language-named artifacts."""
     directory.mkdir(parents=True, exist_ok=True)
     for index, document in enumerate(documents):
-        (directory / f"{index}-{document.language}.json").write_text(
+        artifact_dir = document.artifact_dir or (
+            f"{PROVENANCE_ARTIFACT_PREFIX}-{document.run_attempt}-{document.language}"
+        )
+        target = directory / artifact_dir
+        target.mkdir(parents=True, exist_ok=True)
+        (target / f"{index}-{document.language}.json").write_text(
             json.dumps(document.as_json()), encoding="utf-8"
         )
 
@@ -3120,6 +3146,30 @@ def _release_provenance_rejections(
             "an extra provenance document",
             "unexpected provenance language",
             provenances=[*clean_provenances, _provenance("go")],
+        )
+    )
+    swapped_dirs = {
+        provenance.language: (
+            f"{PROVENANCE_ARTIFACT_PREFIX}-{_SELFTEST_RUN_ATTEMPT}-"
+            f"{'csharp' if provenance.language == 'c-cpp' else 'c-cpp'}"
+        )
+        for provenance in clean_provenances
+    }
+    expect(
+        ReleaseScenario(
+            "a swapped c-cpp and csharp payload",
+            "artifact directory",
+            provenances=[
+                (
+                    replace(
+                        provenance,
+                        artifact_dir=swapped_dirs[provenance.language],
+                    )
+                    if provenance.language in {"c-cpp", "csharp"}
+                    else provenance
+                )
+                for provenance in clean_provenances
+            ],
         )
     )
     for label, fixture, needle in (

@@ -79,10 +79,18 @@ jobs:
             //bench:shm_fluent_bench \
             //bench:compare
 
+      - name: Build consumer binaries (strict)
+        run: |
+          bazel build -c opt \
+            --define=mpmc_strict_warnings=1 \
+            //tests/consumer/...
+
       - name: Public header warnings
         run: |
           "$CC" -std=c11 -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -c tests/consumer/main.c -o /dev/null
+          "$CC" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+            -I bindings/c/include -c tests/consumer/main_ffi.c -o /dev/null
           "$CXX" -std=c++17 -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -c tests/consumer/main.cpp -o /dev/null

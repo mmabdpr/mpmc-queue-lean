@@ -119,13 +119,15 @@ tools = [
 name = "starlark"
 kind = "code"
 extensions = [".bzl", ".bazel"]
+names = ["BUILD", "WORKSPACE"]
 tools = ["buildifier", "typos", "editorconfig-checker", "reuse"]
 
 [[language]]
 name = "yaml"
 kind = "config"
 extensions = [".yml", ".yaml"]
-names = [".yamllint", ".clang-format", ".clang-tidy", ".gersemirc"]
+names = [".yamllint", ".clang-format", ".clang-tidy"]
+paths = ["cmake/.gersemirc"]
 tools = ["yamllint", "typos", "editorconfig-checker", "reuse"]
 
 [[language]]

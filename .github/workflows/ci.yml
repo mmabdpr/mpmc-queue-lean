@@ -305,6 +305,12 @@ jobs:
             //bench:shm_fluent_bench \
             //bench:compare
 
+      - name: Build consumer binaries (strict)
+        run: |
+          bazel build -c opt ${{ matrix.config }} \
+            --define=mpmc_strict_warnings=1 \
+            //tests/consumer/...
+
       - name: Comparative runner four-stream smoke
         if: matrix.os == 'ubuntu-24.04' && matrix.cc == 'gcc-13'
         run: |
@@ -411,6 +417,8 @@ jobs:
           esac
           "$CC" -std=c11 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -c tests/consumer/main.c -o /dev/null
+          "$CC" -std=c11 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
+            -I bindings/c/include -c tests/consumer/main_ffi.c -o /dev/null
           "$CXX" -std=c++17 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -I bindings/cpp/include \
             -c tests/consumer/main.cpp -o /dev/null

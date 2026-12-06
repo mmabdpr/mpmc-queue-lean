@@ -143,6 +143,12 @@ attempt are never used as a fallback. It then runs
 `--release --provenance-dir <downloaded artifacts> --repo <owner/repo>
 --ref refs/heads/main --sha <tagged commit> --run-id <id>
 --run-attempt <attempt>`, the same checker and category list as `codeql.yml`.
+The verified ref is the `refs/heads/main` branch ref at the tagged commit, not
+the tag ref (`refs/tags/<tag>`); the release workflow passes `--ref
+refs/heads/main` explicitly. Each downloaded provenance document must also sit
+in its own `codeql-provenance-<attempt>-<language>` artifact directory, and the
+document's `language` must match that directory, so a c-cpp and csharp payload
+cannot be swapped.
 
 The checker requires the run attempt's `head_branch` to be `main`, its
 `head_sha` to be the tagged commit, and its event to be `push`, status

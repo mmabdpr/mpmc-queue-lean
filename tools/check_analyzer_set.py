@@ -15,25 +15,30 @@ prefix, then by its basename, then by a suffix.  The precedence lets a shared
 name such as ``Cargo.toml`` or ``CMakeLists.txt`` belong to its ecosystem class
 without claiming every ``.toml`` or ``.txt`` file, and it lets a new workflow or
 composite action inherit the workflow lanes without enumerating its path.
-Duplicate class names and duplicate selectors are rejected, so a file can never
+Duplicate class names and duplicate selectors are rejected, and same-priority
+prefix or extension selectors that overlap are rejected, so a file cannot
 match two classes at the same precedence level.
 
-The configured gates are part of the contract.  The CodeQL matrix in
-``.github/workflows/codeql.yml`` must name exactly the approved language and
-build-mode pairs.  The executable tool lanes are read from ``tools/quality.sh``
-and compared in both directions with a fixed registry that is independent of
-the script's own ``required`` block: the block cannot drop a lane by deleting
-it from both places, an extra lane cannot widen the set, and an unrecognized
-executable command fails closed.  The Python checker scripts that the script
-invokes are parsed separately.  Every configured lane must have a matching
-blocking tool in the manifest; a required script lane that is missing or
-unmapped fails closed.
+The configured gates are part of the contract.  The full CodeQL matrix in
+``.github/workflows/codeql.yml`` must contain exactly one ``include:`` list and
+the approved language and build-mode pairs; any other matrix key is rejected.
+The executable tool lanes are read from ``tools/quality.sh`` after excluding
+the malformed-input probe region, and the real npm and pip audit commands are
+required with their lockfile-specific arguments, so a probe cannot substitute
+for a deleted production lane.  The lanes are compared in both directions with
+a fixed registry that is independent of the script's own ``required`` block:
+the block cannot drop a lane by deleting it from both places, an extra lane
+cannot widen the set, and an unrecognized executable command fails closed.  The
+Python checker scripts that the script invokes are parsed separately.  Every
+configured lane must have a matching blocking tool in the manifest; a required
+script lane that is missing or unmapped fails closed.
 
 ``--selftest`` exercises the validator with in-memory fixtures for unmapped
 files, duplicate languages, empty tool lists, unknown tools, unreasoned
 exclusions, omitted and unknown gate bindings, coordinated lane removal,
-CodeQL build-mode mutation, and directory-prefix path mapping.  It does not
-read the real manifest or the working tree.
+CodeQL build-mode and matrix-key mutation, probe-aware audit parsing, selector
+collisions, and directory-prefix path mapping.  It does not read the real
+manifest or the working tree.
 """
 
 from __future__ import annotations
@@ -261,7 +266,6 @@ CODEQL_JOBS = re.compile(r"^(?P<indent>[ \t]*)jobs:[ \t]*(?:#.*)?$")
 CODEQL_ANALYZE = re.compile(r"^(?P<indent>[ \t]*)analyze:[ \t]*(?:#.*)?$")
 CODEQL_STRATEGY = re.compile(r"^(?P<indent>[ \t]*)strategy:[ \t]*(?:#.*)?$")
 CODEQL_MATRIX = re.compile(r"^(?P<indent>[ \t]*)matrix:[ \t]*(?:#.*)?$")
-CODEQL_INCLUDE = re.compile(r"^(?P<indent>[ \t]*)include:[ \t]*(?:#.*)?$")
 CODEQL_ITEM = re.compile(r"^(?P<indent>[ \t]*)-[ \t]*(?P<rest>.*)$")
 CODEQL_CELL_KEY = re.compile(
     r"^(?P<key>[A-Za-z-]+):[ \t]*(?P<value>[^\s#]+)[ \t]*(?:#.*)?$"
@@ -279,6 +283,27 @@ QUALITY_TWO_WORD_COMMANDS = frozenset({"cargo-audit", "npm", "reuse", "ruff", "t
 QUALITY_REQUIRED_BLOCK = re.compile(
     r"^required=\(\n(?P<body>.*?)^\)[ \t]*$",
     re.MULTILINE | re.DOTALL,
+)
+# ``tools/quality.sh`` runs malformed-input probes that deliberately invoke
+# the audit commands with bad lockfiles.  The probe region is not a production
+# lane: exclude it contextually so a probe can never stand in for a deleted
+# real audit.
+QUALITY_PROBE_START = re.compile(r"^(?:audit_selftest=|# Fail-closed probes)")
+QUALITY_PROBE_END = re.compile(r"^printf[ \t]+['\"]== ")
+QUALITY_PROBE_TOKENS = ("audit_selftest", "audit-selftest", "malformed-requirements")
+QUALITY_NPM_AUDIT = re.compile(r"^npm[ \t]+audit(?=[ \t]|$)")
+QUALITY_PIP_AUDIT = re.compile(r"^pip-audit(?=[ \t]|$)")
+QUALITY_NPM_AUDIT_TOKENS = (
+    "--audit-level=low",
+    "--package-lock-only",
+    "--ignore-scripts",
+    "--no-fund",
+)
+QUALITY_PIP_AUDIT_TOKENS = (
+    "--require-hashes",
+    "--disable-pip",
+    "--strict",
+    "-r tools/quality/requirements.txt",
 )
 
 
@@ -421,6 +446,38 @@ def _parse_language(
     return Language(name, kind, extensions, names, paths, prefixes, tools)
 
 
+def _selector_overlap_errors(languages: list[Language]) -> list[str]:
+    """Reject same-priority selectors that can match one path twice."""
+    errors: list[str] = []
+    for index, left in enumerate(languages):
+        for right in languages[index + 1 :]:
+            errors.extend(
+                f"prefix selector '{left_prefix}' in language '{left.name}' "
+                f"overlaps prefix selector '{right_prefix}' in language "
+                f"'{right.name}'"
+                for left_prefix in left.prefixes
+                for right_prefix in right.prefixes
+                if left_prefix != right_prefix
+                and (
+                    left_prefix.startswith(right_prefix)
+                    or right_prefix.startswith(left_prefix)
+                )
+            )
+            errors.extend(
+                f"extension selector '{left_extension}' in language '{left.name}' "
+                f"overlaps extension selector '{right_extension}' in language "
+                f"'{right.name}'"
+                for left_extension in left.extensions
+                for right_extension in right.extensions
+                if left_extension != right_extension
+                and (
+                    left_extension.endswith(right_extension)
+                    or right_extension.endswith(left_extension)
+                )
+            )
+    return errors
+
+
 def _parse_languages(raw: object, errors: list[str]) -> list[Language]:
     """Parse and validate the language table entries."""
     if not isinstance(raw, list):
@@ -433,6 +490,7 @@ def _parse_languages(raw: object, errors: list[str]) -> list[Language]:
         language = _parse_language(entry, index, seen_names, seen_selectors, errors)
         if language is not None:
             languages.append(language)
+    errors.extend(_selector_overlap_errors(languages))
     if not languages and not errors:
         errors.append("manifest has no language entries")
     return languages
@@ -530,6 +588,40 @@ def _matrix_item_cells(
     return cells
 
 
+def _matrix_include(lines: list[str], start: int, end: int) -> tuple[int, int] | None:
+    """Return the matrix include line and child indent, rejecting other keys."""
+    child_indent: int | None = None
+    include_index: int | None = None
+    for index in range(start, end):
+        raw = lines[index]
+        content = raw.split("#", 1)[0].strip()
+        if not content:
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        if child_indent is None:
+            child_indent = indent
+        if indent != child_indent:
+            continue
+        if content.startswith("-"):
+            msg = "the CodeQL matrix must be a mapping with one include list"
+            raise ManifestError(msg)
+        key, separator, _ = content.partition(":")
+        key = key.strip()
+        if not separator or not key:
+            msg = f"malformed CodeQL matrix entry: {content!r}"
+            raise ManifestError(msg)
+        if key != "include":
+            msg = f"unsupported CodeQL matrix key '{key}'"
+            raise ManifestError(msg)
+        if include_index is not None:
+            msg = "the CodeQL matrix repeats the include key"
+            raise ManifestError(msg)
+        include_index = index
+    if include_index is None or child_indent is None:
+        return None
+    return include_index, child_indent
+
+
 def _parse_codeql_cells(text: str) -> tuple[CodeQLCell, ...]:
     """Return the ``jobs.analyze.strategy.matrix`` language/build-mode pairs."""
     lines = text.splitlines()
@@ -553,7 +645,7 @@ def _parse_codeql_cells(text: str) -> tuple[CodeQLCell, ...]:
         return ()
     matrix_index, matrix_indent = matrix
     block_end = _find_dedented_line(lines, matrix_index + 1, matrix_indent)
-    include = _find_regex_line(lines, matrix_index + 1, block_end, CODEQL_INCLUDE)
+    include = _matrix_include(lines, matrix_index + 1, block_end)
     if include is None:
         return ()
     include_index, include_indent = include
@@ -588,17 +680,59 @@ def _shell_lane(content: str) -> str | None:
     return command
 
 
-def _parse_quality_invocations(text: str) -> tuple[str, ...]:
-    """Return every shell command candidate in ``tools/quality.sh``."""
+def _quality_filtered_lines(text: str) -> list[str]:
+    """Drop comments, blanks, and the malformed-input probe region."""
+    lines: list[str] = []
+    in_probe = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if in_probe:
+            if QUALITY_PROBE_END.match(stripped):
+                in_probe = False
+            continue
+        if QUALITY_PROBE_START.match(stripped):
+            in_probe = True
+            continue
+        content = raw.split("#", 1)[0].strip()
+        if content:
+            lines.append(content)
+    if in_probe:
+        msg = "tools/quality.sh malformed-input probe region has no end marker"
+        raise ManifestError(msg)
+    return lines
+
+
+def _quality_effective_lines(text: str) -> tuple[str, ...]:
+    """Return executable lines with continuations folded, excluding probes."""
     block = QUALITY_REQUIRED_BLOCK.search(text)
     if block is not None:
         text = text[: block.start()] + text[block.end() :]
+    lines: list[str] = []
+    pending = ""
+    for content in _quality_filtered_lines(text):
+        if any(token in content for token in QUALITY_PROBE_TOKENS):
+            msg = (
+                "tools/quality.sh has a malformed-input probe command outside "
+                f"its excluded region: {content!r}"
+            )
+            raise ManifestError(msg)
+        if content.endswith("\\"):
+            pending += content[:-1].rstrip() + " "
+            continue
+        joined = f"{pending}{content}".strip()
+        pending = ""
+        if joined:
+            lines.append(joined)
+    if pending.strip():
+        lines.append(pending.strip())
+    return tuple(lines)
+
+
+def _parse_quality_invocations(text: str) -> tuple[str, ...]:
+    """Return every production shell command candidate in ``tools/quality.sh``."""
     lanes: list[str] = []
     in_array = False
-    for line in text.splitlines():
-        content = line.split("#", 1)[0].strip()
-        if not content:
-            continue
+    for content in _quality_effective_lines(text):
         if in_array:
             in_array = content != ")"
             continue
@@ -611,6 +745,44 @@ def _parse_quality_invocations(text: str) -> tuple[str, ...]:
         if lane is not None:
             lanes.append(lane)
     return tuple(dict.fromkeys(lanes))
+
+
+def _quality_audit_lane_errors(text: str) -> list[str]:
+    """Require the real lockfile audit commands, not just any matching lane."""
+    lines = _quality_effective_lines(text)
+    npm = [index for index, line in enumerate(lines) if QUALITY_NPM_AUDIT.match(line)]
+    pip = [index for index, line in enumerate(lines) if QUALITY_PIP_AUDIT.match(line)]
+    errors: list[str] = []
+    if len(npm) != 1:
+        errors.append(
+            "tools/quality.sh must run exactly one production npm audit lane, "
+            f"found {len(npm)}"
+        )
+    else:
+        index = npm[0]
+        if index == 0 or lines[index - 1] != "cd tools/quality":
+            errors.append(
+                "tools/quality.sh npm audit lane does not run from "
+                "tools/quality against the committed package-lock.json"
+            )
+        errors.extend(
+            f"tools/quality.sh npm audit lane is missing {token!r}"
+            for token in QUALITY_NPM_AUDIT_TOKENS
+            if token not in lines[index]
+        )
+    if len(pip) != 1:
+        errors.append(
+            "tools/quality.sh must run exactly one production pip-audit lane, "
+            f"found {len(pip)}"
+        )
+    else:
+        index = pip[0]
+        errors.extend(
+            f"tools/quality.sh pip-audit lane is missing {token!r}"
+            for token in QUALITY_PIP_AUDIT_TOKENS
+            if token not in lines[index]
+        )
+    return errors
 
 
 def configured_gates(
@@ -640,6 +812,9 @@ def configured_gates(
     if not scripts:
         msg = "tools/quality.sh runs no Python checker lanes"
         raise ManifestError(msg)
+    audit_errors = _quality_audit_lane_errors(quality_text)
+    if audit_errors:
+        raise ManifestError("; ".join(audit_errors))
     invocations = _parse_quality_invocations(quality_text)
     return ConfiguredGates(cells, tuple(tools), scripts, invocations)
 
@@ -1228,8 +1403,8 @@ def _selftest_gate_guards(
     )
 
 
-def _selftest_parsers(failures: list[str]) -> None:
-    """Exercise the CodeQL-cell, checker-script, and executable-lane parsers."""
+def _selftest_codeql_parsers(failures: list[str]) -> None:
+    """Exercise the CodeQL-cell parser and full-matrix key rejection."""
     matrix_cells = _parse_codeql_cells(
         "name: CodeQL\n"
         "jobs:\n"
@@ -1269,6 +1444,47 @@ def _selftest_parsers(failures: list[str]) -> None:
         failures.append(
             f"a matrix outside jobs.analyze was accepted: {foreign_cells!r}"
         )
+    for label, workflow_text, needle in (
+        (
+            "an unsupported matrix key before include",
+            (
+                "jobs:\n"
+                "  analyze:\n"
+                "    strategy:\n"
+                "      matrix:\n"
+                "        fail-fast: false\n"
+                "        include:\n"
+                "          - language: python\n"
+                "            build-mode: none\n"
+            ),
+            "unsupported CodeQL matrix key 'fail-fast'",
+        ),
+        (
+            "a matrix-level language key",
+            (
+                "jobs:\n"
+                "  analyze:\n"
+                "    strategy:\n"
+                "      matrix:\n"
+                "        language: python\n"
+                "        include:\n"
+                "          - language: python\n"
+                "            build-mode: none\n"
+            ),
+            "unsupported CodeQL matrix key 'language'",
+        ),
+    ):
+        try:
+            _parse_codeql_cells(workflow_text)
+        except ManifestError as error:
+            if needle not in str(error):
+                failures.append(f"{label} produced {error!s}, expected {needle!r}")
+        else:
+            failures.append(f"{label} was accepted")
+
+
+def _selftest_quality_parsers(failures: list[str]) -> None:
+    """Exercise comment, probe, audit, and invocation lane parsing."""
     parsed_scripts = _parse_quality_scripts(
         "# python3 tools/commented.py\npython3 tools/check_docs.py\n"
         "  python3 tools/check_docs.py --selftest\n"
@@ -1316,6 +1532,93 @@ def _selftest_parsers(failures: list[str]) -> None:
             f"quality invocation parsing returned {analyzer_invocations!r}, "
             f"expected {expected_invocations!r}"
         )
+    npm_lane = (
+        "  cd tools/quality\n"
+        "  npm audit --audit-level=low --package-lock-only --ignore-scripts "
+        "--no-fund\n"
+    )
+    pip_lane = (
+        "pip-audit --require-hashes --disable-pip --strict "
+        "--progress-spinner off \\\n"
+        "  -r tools/quality/requirements.txt\n"
+    )
+    probe = (
+        'audit_selftest="$workdir/audit-selftest"\n'
+        "if (\n"
+        '  cd "$audit_selftest/npm"\n'
+        "  npm audit --audit-level=low --package-lock-only --ignore-scripts "
+        "--no-fund\n"
+        "); then\n"
+        "  exit 1\n"
+        "fi\n"
+        "if pip-audit --require-hashes --disable-pip --strict "
+        "--progress-spinner off \\\n"
+        '  -r "$audit_selftest/malformed-requirements.txt" >/dev/null 2>&1; '
+        "then\n"
+        "  exit 1\n"
+        "fi\n"
+    )
+    audit_script = (
+        "required=(\n  npm\n  pip-audit\n)\n"
+        "(\n"
+        f"{npm_lane}"
+        ")\n"
+        f"{pip_lane}"
+        f"{probe}"
+        "printf '== shell\\n'\n"
+        "shellcheck -x tests/run.sh\n"
+    )
+    audit_errors = _quality_audit_lane_errors(audit_script)
+    if audit_errors:
+        failures.append(f"valid audit fixture was rejected: {audit_errors}")
+    audit_invocations = tuple(
+        lane
+        for lane in _parse_quality_invocations(audit_script)
+        if lane not in QUALITY_PLUMBING_COMMANDS
+    )
+    expected_audit_invocations = ("npm audit", "pip-audit", "shellcheck")
+    if audit_invocations != expected_audit_invocations:
+        failures.append(
+            f"probe-aware invocation parsing returned {audit_invocations!r}, "
+            f"expected {expected_audit_invocations!r}"
+        )
+    mutations = (
+        (
+            "removed real npm audit lane",
+            audit_script.replace(npm_lane, ""),
+            "npm audit",
+        ),
+        (
+            "removed real pip-audit lane",
+            audit_script.replace(pip_lane, ""),
+            "pip-audit",
+        ),
+        (
+            "removed both real audit lanes",
+            audit_script.replace(npm_lane, "").replace(pip_lane, ""),
+            "exactly one production npm audit lane",
+        ),
+    )
+    for label, mutated, needle in mutations:
+        errors = _quality_audit_lane_errors(mutated)
+        if not any(needle in error for error in errors):
+            failures.append(
+                f"{label} produced {errors!r}, expected an error containing {needle!r}"
+            )
+    try:
+        _quality_effective_lines("audit_selftest=x\nnpm audit\n")
+    except ManifestError as error:
+        if "end marker" not in str(error):
+            failures.append(
+                f"unterminated probe region produced {error!s}, expected an "
+                "end-marker error"
+            )
+    else:
+        failures.append("unterminated probe region was accepted")
+
+
+def _selftest_selector_parsers(failures: list[str]) -> None:
+    """Exercise prefix, representative-path, and selector-collision parsing."""
     languages = _parse_languages(
         [
             {
@@ -1363,6 +1666,110 @@ def _selftest_parsers(failures: list[str]) -> None:
             f"malformed prefix fixture produced {prefix_errors!r}, expected a "
             "directory-prefix error"
         )
+    selector_errors: list[str] = []
+    selectors = _parse_languages(
+        [
+            {
+                "name": "starlark",
+                "kind": "code",
+                "extensions": [".bzl", ".bazel"],
+                "names": ["BUILD", "WORKSPACE"],
+                "tools": ["buildifier"],
+            },
+            {
+                "name": "yaml",
+                "kind": "config",
+                "extensions": [".yml", ".yaml"],
+                "names": [".yamllint", ".clang-format", ".clang-tidy"],
+                "paths": ["cmake/.gersemirc"],
+                "tools": ["yamllint"],
+            },
+            {
+                "name": "cargo",
+                "kind": "config",
+                "names": ["Cargo.toml"],
+                "tools": ["typos"],
+            },
+            {
+                "name": "toml",
+                "kind": "config",
+                "extensions": [".toml"],
+                "tools": ["typos"],
+            },
+        ],
+        selector_errors,
+    )
+    if selector_errors:
+        failures.append(f"selector fixture was rejected: {selector_errors!r}")
+    for path, expected in {
+        "BUILD": "starlark",
+        "WORKSPACE": "starlark",
+        "pkg/WORKSPACE": "starlark",
+        "pkg/custom.bazel": "starlark",
+        "cmake/.gersemirc": "yaml",
+        ".clang-format": "yaml",
+        "config.yml": "yaml",
+        "Cargo.toml": "cargo",
+        "pyproject.toml": "toml",
+    }.items():
+        selected = _selected_language(path, selectors)
+        if selected != expected:
+            failures.append(
+                f"selector mapping returned {selected!r} for {path!r}, "
+                f"expected {expected!r}"
+            )
+    for label, fixture, needle in (
+        (
+            "overlapping same-priority prefixes",
+            [
+                {
+                    "name": "narrow",
+                    "kind": "config",
+                    "prefixes": [".github/workflows/"],
+                    "tools": ["typos"],
+                },
+                {
+                    "name": "wide",
+                    "kind": "config",
+                    "prefixes": [".github/"],
+                    "tools": ["typos"],
+                },
+            ],
+            "overlaps prefix selector",
+        ),
+        (
+            "overlapping same-priority extensions",
+            [
+                {
+                    "name": "archive",
+                    "kind": "text",
+                    "extensions": [".tar.gz"],
+                    "tools": ["typos"],
+                },
+                {
+                    "name": "gzip",
+                    "kind": "text",
+                    "extensions": [".gz"],
+                    "tools": ["typos"],
+                },
+            ],
+            "overlaps extension selector",
+        ),
+    ):
+        overlap_errors: list[str] = []
+        _parse_languages(fixture, overlap_errors)
+        if not any(needle in error for error in overlap_errors):
+            failures.append(
+                f"{label} produced {overlap_errors!r}, expected an error "
+                f"containing {needle!r}"
+            )
+
+
+def _selftest_parsers(failures: list[str]) -> None:
+    """Exercise every configured-source and selector parser fixture."""
+    _selftest_codeql_parsers(failures)
+    _selftest_quality_parsers(failures)
+    _selftest_selector_parsers(failures)
 
 
 def selftest() -> int:
@@ -1568,9 +1975,10 @@ def selftest() -> int:
     print(  # noqa: T201 - CLI output
         "analyzer-set selftest: ok (mapping, duplicate languages and selectors, "
         "empty and unknown tools, unreasoned exclusions, omitted and excluded "
-        "gate bindings, exact CodeQL language/build-mode cells, fixed quality "
-        "lane registry both directions, unknown command rejection, coordinated "
-        "lane removal, script lanes, directory-prefix mapping)"
+        "gate bindings, exact CodeQL language/build-mode cells and matrix keys, "
+        "fixed quality lane registry both directions, probe-excluded audit "
+        "lanes, unknown command rejection, coordinated lane removal, script "
+        "lanes, selector collisions, directory-prefix mapping)"
     )
     return 0
 

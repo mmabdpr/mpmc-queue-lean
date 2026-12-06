@@ -9,19 +9,24 @@ a shell heredoc, a workflow ``python3 -c`` argument, or a composite action
 extracts every ``PY`` heredoc and every single-line ``python3 -c`` argument from
 the tracked shell inputs, from the ``run:`` blocks of the tracked GitHub
 workflows, and from the ``run:`` steps of tracked composite actions
-(``.github/actions/**/action.yml`` and ``action.yaml``).  It understands the
-inline ``- run:`` list-item spelling and both ``shell: bash`` command snippets
-and direct ``shell: python`` bodies.  Each body is parsed with the CPython 3.11
-grammar and linted with the repository's own Ruff configuration
-(``select = ["ALL"]``, Python 3.11, line length 88).  Every rule applies as it
-does to a tracked ``.py`` file.  A fragment that cannot satisfy a rule because
-the host owns the module shape carries an exact first-line ``# noqa`` comment
-for only the codes it emits, with a concrete reason.  A bare ``# noqa``, a
-``# ruff: noqa`` file-wide directive, ``ALL``, unknown or extra codes, and a
+(``.github/actions/**/action.yml`` and ``action.yaml``).  It scans the heredoc
+opener line for ``python3 -c`` as well as the heredoc body, understands inline
+``- run:`` list items, indentless ``steps:`` lists, both ``shell: bash`` command
+snippets and direct ``shell: python`` bodies, and accepts block scalar
+indentation indicators such as ``|2`` or ``>-2`` instead of silently skipping
+an unrecognized header.  Each body is parsed with the CPython 3.11 grammar and
+linted with the repository's own Ruff configuration (``select = ["ALL"]``,
+Python 3.11, line length 88).  Every rule applies as it does to a tracked
+``.py`` file.  A fragment that cannot satisfy a rule because the host owns the
+module shape carries an exact first-line ``# noqa`` comment for only the codes
+it emits, with a concrete reason.  A bare ``# noqa``, a ``# ruff: noqa``
+file-wide directive, ``ALL``, the self-suppressing ``RUF100`` meta code,
+unknown or extra codes, a code Ruff does not emit for that fragment, and a
 missing or empty reason are rejected; synthetic-module codes are accepted only
-in that first-line form.  There is no path, line, or digest suppression table; a
-new fragment or code without that comment fails closed.  The step ``shell`` key
-is resolved from the full step mapping, including the ``- shell: python``
+in that first-line form and are still compared with the unsuppressed
+diagnostics.  There is no path, line, or digest suppression table; a new
+fragment or code without that comment fails closed.  The step ``shell`` key is
+resolved from the full step mapping, including the ``- shell: python``
 list-item spelling.  The tool never executes a snippet, never requires its
 runtime arguments, and never writes to the repository.
 
@@ -38,7 +43,7 @@ import shutil
 import subprocess
 import sys
 import tokenize
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +71,15 @@ JOBS_KEY = re.compile(r"^jobs:[ \t]*(?:#.*)?$")
 STEPS_KEY = re.compile(r"^steps:[ \t]*(?:#.*)?$")
 RUN_KEY = re.compile(
     r"^(?P<indent>[ \t]*)(?:- +)?(?P<quote>['\"]?)run(?P=quote):[ \t]*"
-    r"(?P<value>[|>])[-+]?[ \t]*(?:#.*)?$"
+    r"(?P<value>[|>])(?P<header>[-+0-9]*)[ \t]*(?:#.*)?$"
+)
+RUN_UNSUPPORTED = re.compile(
+    r"^(?P<indent>[ \t]*)(?:- +)?(?P<quote>['\"]?)run(?P=quote):[ \t]*"
+    r"(?P<value>[|>].*)$"
+)
+RUN_HEADER = re.compile(
+    r"^(?:(?P<chomp>[-+])(?P<indicator>[1-9])?"
+    r"|(?P<indicator_after>[1-9])(?P<chomp_after>[-+])?)?$"
 )
 RUN_INLINE = re.compile(
     r"^(?P<indent>[ \t]*)(?:- +)?(?P<quote>['\"]?)run(?P=quote):[ \t]*"
@@ -93,6 +106,9 @@ NOQA_CODE = re.compile(r"^[A-Z]+[0-9]{3,4}$")
 # The synthetic-module diagnostics a fragment cannot avoid because the YAML or
 # shell host owns the SPDX header, module docstring, and package placement.
 SYNTHETIC_NOQA_CODES = frozenset({"CPY001", "D100", "INP001"})
+# RUF100 reports an unused noqa directive; naming it inside a directive makes
+# the directive suppress the diagnostic that would expose it.
+SELF_SUPPRESSING_NOQA_CODES = frozenset({"RUF100"})
 YAML_QUOTES = "\"'"
 
 
@@ -325,6 +341,16 @@ def extract_snippets(
     index = 0
     while index < len(lines):
         line = lines[index]
+        snippets.extend(
+            Snippet(
+                path=path,
+                start_line=line_offset + index + 1,
+                source=source,
+                context=context,
+                kind="argument",
+            )
+            for source in _python_c_sources(line)
+        )
         starts = [
             match for match in HEREDOC.finditer(line) if _is_active(line, match.start())
         ]
@@ -360,16 +386,6 @@ def extract_snippets(
                 body_start = end + 1
             index = body_start
             continue
-        snippets.extend(
-            Snippet(
-                path=path,
-                start_line=line_offset + index + 1,
-                source=source,
-                context=context,
-                kind="argument",
-            )
-            for source in _python_c_sources(line)
-        )
         index += 1
     return snippets
 
@@ -413,13 +429,23 @@ def _shell_scalar(value: str) -> str:
     return _strip_yaml_scalar(_strip_yaml_comment(value)).lower()
 
 
-def _dedent_block(body: list[str]) -> str:
+def _block_indicator(header: str, location: str) -> int | None:
+    """Return a block scalar's explicit indentation indicator, if any."""
+    match = RUN_HEADER.match(header)
+    if match is None:
+        msg = f"{location}: unsupported run block header {header!r}"
+        raise SnippetError(msg)
+    indicator = match.group("indicator") or match.group("indicator_after")
+    return int(indicator) if indicator is not None else None
+
+
+def _dedent_block(body: list[str], content_indent: int | None = None) -> str:
     """Remove a YAML block scalar's content indentation, preserving line count."""
-    content_indent: int | None = None
-    for line in body:
-        if line.strip():
-            content_indent = len(line) - len(line.lstrip(" "))
-            break
+    if content_indent is None:
+        for line in body:
+            if line.strip():
+                content_indent = len(line) - len(line.lstrip(" "))
+                break
     if content_indent is None:
         return "".join(body)
     dedented: list[str] = []
@@ -435,14 +461,14 @@ def _dedent_block(body: list[str]) -> str:
     return "".join(dedented)
 
 
-def _block_end(lines: list[str], start: int, run_indent: int) -> int:
+def _block_end(lines: list[str], start: int, key_indent: int) -> int:
     """Return the first line index after one YAML block scalar."""
     end = start
     while end < len(lines):
         line = lines[end].rstrip("\n")
         stripped = line.strip()
         indent = len(line) - len(line.lstrip(" "))
-        if stripped and indent <= run_indent:
+        if stripped and indent <= key_indent:
             break
         end += 1
     return end
@@ -564,10 +590,26 @@ class BlockRequest:
 
 def _block_run_snippets(request: BlockRequest) -> tuple[list[Snippet], int]:
     """Extract snippets from one YAML block scalar and return the next index."""
-    run_indent = len(request.block.group("indent"))
+    key_indent = request.block.start("quote")
+    indicator = _block_indicator(
+        request.block.group("header"), f"{request.path}:{request.index + 1}"
+    )
     body_start = request.index + 1
-    end = _block_end(request.lines, body_start, run_indent)
+    end = _block_end(request.lines, body_start, key_indent)
     body = request.lines[body_start:end]
+    content_indent = key_indent + indicator if indicator is not None else None
+    if content_indent is not None:
+        for offset, body_line in enumerate(body):
+            if not body_line.strip():
+                continue
+            indent = len(body_line) - len(body_line.lstrip(" "))
+            if indent < content_indent:
+                msg = (
+                    f"{request.path}:{body_start + offset + 1}: run block "
+                    f"content is indented {indent} spaces, less than its "
+                    f"{indicator}-space indentation indicator"
+                )
+                raise SnippetError(msg)
     if request.block.group("value") == ">":
         if request.shell in PYTHON_SHELLS or any(
             "python" in line or "<<" in line for line in body
@@ -579,7 +621,7 @@ def _block_run_snippets(request: BlockRequest) -> tuple[list[Snippet], int]:
             )
             raise SnippetError(msg)
         return [], end
-    text = _dedent_block(body)
+    text = _dedent_block(body, content_indent)
     if request.shell in PYTHON_SHELLS:
         if not text.strip():
             return [], end
@@ -630,6 +672,14 @@ def workflow_snippets(path: str, text: str) -> list[Snippet]:
         _step_line(cursor, raw)
         shell = _effective_shell(lines, index, cursor)
         block = RUN_KEY.match(raw)
+        if block is None:
+            unsupported = RUN_UNSUPPORTED.match(raw)
+            if unsupported is not None:
+                msg = (
+                    f"{path}:{index + 1}: unsupported run block header "
+                    f"{unsupported.group('value')!r}"
+                )
+                raise SnippetError(msg)
         if block:
             block_snippets, index = _block_run_snippets(
                 BlockRequest(
@@ -674,12 +724,22 @@ def action_snippets(path: str, text: str) -> list[Snippet]:
             index += 1
             continue
         if stripped and not stripped.startswith("#") and indent <= steps_indent:
-            in_steps = False
-            index += 1
-            continue
+            indentless_step = indent == steps_indent and STEP_ITEM.match(raw)
+            if indentless_step is None:
+                in_steps = False
+                index += 1
+                continue
         _step_line(cursor, raw)
         shell = _effective_shell(lines, index, cursor)
         block = RUN_KEY.match(raw)
+        if block is None:
+            unsupported = RUN_UNSUPPORTED.match(raw)
+            if unsupported is not None:
+                msg = (
+                    f"{path}:{index + 1}: unsupported run block header "
+                    f"{unsupported.group('value')!r}"
+                )
+                raise SnippetError(msg)
         if block:
             block_snippets, index = _block_run_snippets(
                 BlockRequest(
@@ -831,24 +891,42 @@ def _collect_snippets(
     return snippets, errors
 
 
-def _noqa_codes(location: str, rest: str) -> tuple[list[str], str | None]:
-    """Return parsed codes or the exact policy error for one noqa body."""
-    body = NOQA_BODY.match(rest)
-    if body is None:
-        return [], f"{location}: noqa must be '# noqa: <codes> - <non-empty reason>'"
-    if not body.group("reason").strip():
+def _validated_noqa_codes(
+    location: str,
+    raw_codes: str,
+    reason: str,
+    codes: list[str],
+) -> tuple[list[str], str | None]:
+    """Return codes or the policy error for a parsed noqa body."""
+    if not reason.strip():
         return [], f"{location}: noqa has an empty reason"
-    codes = [code.strip() for code in body.group("codes").split(",")]
     if not codes or any(not code for code in codes):
         return [], f"{location}: noqa has an empty code"
     if any(not NOQA_CODE.match(code) for code in codes):
         return [], (
             f"{location}: noqa has an invalid or unsupported code "
-            f"({body.group('codes').strip()!r}); 'ALL' is not allowed"
+            f"({raw_codes.strip()!r}); 'ALL' is not allowed"
         )
     if len(set(codes)) != len(codes):
         return [], f"{location}: noqa repeats a code"
+    self_suppressing = sorted(set(codes) & SELF_SUPPRESSING_NOQA_CODES)
+    if self_suppressing:
+        return [], (
+            f"{location}: noqa names the self-suppressing meta code "
+            f"{self_suppressing}; it cannot validate its own suppression"
+        )
     return codes, None
+
+
+def _noqa_codes(location: str, rest: str) -> tuple[list[str], str | None]:
+    """Return parsed codes or the exact policy error for one noqa body."""
+    body = NOQA_BODY.match(rest)
+    if body is None:
+        return [], f"{location}: noqa must be '# noqa: <codes> - <non-empty reason>'"
+    codes = [code.strip() for code in body.group("codes").split(",")]
+    return _validated_noqa_codes(
+        location, body.group("codes"), body.group("reason"), codes
+    )
 
 
 def _noqa_placement_error(
@@ -882,7 +960,39 @@ def _noqa_placement_error(
     return None
 
 
-def _noqa_errors(snippet: Snippet) -> list[str]:
+def _unsuppressed_ruff_codes(
+    snippet: Snippet, ruff: str
+) -> tuple[set[str], str | None]:
+    """Return the diagnostic codes Ruff emits after all noqa comments are blanked."""
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(snippet.source).readline)
+        comments = [
+            token
+            for token in tokens
+            if token.type == tokenize.COMMENT and "noqa" in token.string.lower()
+        ]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return set(), None
+    lines = snippet.source.splitlines(keepends=True)
+    for token in comments:
+        row, column = token.start[0], token.start[1]
+        line = lines[row - 1]
+        newline = "\n" if line.endswith("\n") else ""
+        content = line[:-1] if newline else line
+        lines[row - 1] = content[:column] + " " * (len(content) - column) + newline
+    stripped = replace(snippet, source="".join(lines))
+    messages, failure = _raw_ruff_messages(stripped, ruff)
+    if failure is not None:
+        return set(), failure
+    codes = {
+        match.group("text").split(" ", 1)[0]
+        for message in messages
+        if (match := RUFF_MESSAGE.match(message)) is not None
+    }
+    return codes, None
+
+
+def _noqa_errors(snippet: Snippet, ruff: str | None = None) -> list[str]:
     """Return every noqa directive that violates the documented exemption form."""
     errors: list[str] = []
     try:
@@ -922,6 +1032,20 @@ def _noqa_errors(snippet: Snippet) -> list[str]:
         )
         if placement_error is not None:
             errors.append(placement_error)
+        if ruff is not None:
+            emitted, failure = _unsuppressed_ruff_codes(snippet, ruff)
+            if failure is not None:
+                errors.append(
+                    f"{location}: cannot verify noqa codes against Ruff: {failure}"
+                )
+                continue
+            unexpected = [code for code in codes if code not in emitted]
+            if unexpected:
+                errors.append(
+                    f"{location}: noqa code(s) {unexpected} are not emitted by "
+                    f"Ruff for this fragment (unsuppressed diagnostics: "
+                    f"{sorted(emitted)})"
+                )
     return errors
 
 
@@ -932,7 +1056,7 @@ def _snippet_errors(snippets: list[Snippet], ruff: str) -> list[str]:
         message = syntax_error(snippet)
         if message is not None:
             errors.append(message)
-        errors.extend(_noqa_errors(snippet))
+        errors.extend(_noqa_errors(snippet, ruff))
         messages, failure = _raw_ruff_messages(snippet, ruff)
         if failure is not None:
             errors.append(failure)
@@ -985,6 +1109,24 @@ def check_tracked_files() -> int:
     return 0
 
 
+def _selftest_shell_mixed(failures: list[str]) -> None:
+    """Require an opener line with both a heredoc and python3 -c to be scanned."""
+    mixed = "python3 -c 'print(\"mixed\")' <<'EOF'\nnot_python = 1\nEOF\n"
+    snippets = extract_snippets(mixed, "selftest-mixed.sh", "shell")
+    if [snippet.kind for snippet in snippets] != ["argument"]:
+        failures.append(
+            f"heredoc opener python3 -c produced {snippets!r}, expected one "
+            "argument snippet"
+        )
+    body_only = "cat <<'EOF'\npython3 -c 'print(\"body\")'\nEOF\n"
+    body_snippets = extract_snippets(body_only, "selftest-body.sh", "shell")
+    if body_snippets:
+        failures.append(
+            f"a non-Python heredoc body produced {body_snippets!r}, expected "
+            "no shell argument snippets"
+        )
+
+
 def _selftest_shell() -> list[str]:
     """Return every failure of the shell extractor's self-test."""
     failures: list[str] = []
@@ -1014,6 +1156,7 @@ def _selftest_shell() -> list[str]:
         message = syntax_error(snippet)
         if message is not None:
             failures.append(f"good snippet rejected: {message}")
+    _selftest_shell_mixed(failures)
     ignored_shell = (
         'grep -q needle <<<"$haystack"\n'
         "cat <<'PYTHON'\n"
@@ -1061,6 +1204,143 @@ def _selftest_shell_scalars() -> list[str]:
                 f"expected {expected_shell!r}"
             )
     return failures
+
+
+def _selftest_workflow_folded(failures: list[str]) -> None:
+    """Reject folded run blocks that would hide Python snippets."""
+    folded = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Folded\n"
+        "        run: >\n"
+        "          python3 -c 'print(1)'\n"
+    )
+    try:
+        workflow_snippets(".github/workflows/folded.yml", folded)
+    except SnippetError:
+        pass
+    else:
+        failures.append("folded run block containing Python was accepted")
+    folded_python = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Folded Python\n"
+        "        shell: python\n"
+        "        run: >\n"
+        "          print(1)\n"
+    )
+    try:
+        workflow_snippets(".github/workflows/folded-python.yml", folded_python)
+    except SnippetError:
+        pass
+    else:
+        failures.append("folded shell: python run block was accepted")
+
+
+def _selftest_workflow_indicators(failures: list[str]) -> None:
+    """Exercise accepted explicit-indicator run headers."""
+    explicit = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Explicit indicator\n"
+        "        run: |2\n"
+        "          python3 -c 'print(\"explicit\")'\n"
+    )
+    explicit_snippets = workflow_snippets(
+        ".github/workflows/explicit-indicator.yml", explicit
+    )
+    parsed_explicit = [
+        (snippet.start_line, snippet.kind) for snippet in explicit_snippets
+    ]
+    if parsed_explicit != [(6, "argument")]:
+        failures.append(
+            f"explicit |2 block produced {parsed_explicit!r}, "
+            "expected [(6, 'argument')]"
+        )
+    elif (message := syntax_error(explicit_snippets[0])) is not None:
+        failures.append(f"explicit |2 block is not valid Python: {message}")
+    inline_indicator = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - run: |2\n"
+        "          python3 -c 'print(\"inline explicit\")'\n"
+    )
+    inline_indicator_snippets = workflow_snippets(
+        ".github/workflows/inline-explicit-indicator.yml", inline_indicator
+    )
+    parsed_inline_indicator = [
+        (snippet.start_line, snippet.kind) for snippet in inline_indicator_snippets
+    ]
+    if parsed_inline_indicator != [(5, "argument")]:
+        failures.append(
+            f"inline - run: |2 block produced {parsed_inline_indicator!r}, "
+            "expected [(5, 'argument')]"
+        )
+    elif (message := syntax_error(inline_indicator_snippets[0])) is not None:
+        failures.append(f"inline - run: |2 block is not valid Python: {message}")
+    explicit_chomp = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Chomp before indicator\n"
+        "        run: |-2\n"
+        "          python3 -c 'print(\"chomp\")'\n"
+    )
+    chomp_snippets = workflow_snippets(
+        ".github/workflows/explicit-chomp.yml", explicit_chomp
+    )
+    if [snippet.kind for snippet in chomp_snippets] != ["argument"]:
+        failures.append("explicit |-2 chomp-and-indicator block was not parsed")
+
+
+def _selftest_workflow_blocks(failures: list[str]) -> None:
+    """Exercise folded and malformed run headers."""
+    folded_indicator = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Folded indicator\n"
+        "        run: >-2\n"
+        "          python3 -c 'print(1)'\n"
+    )
+    try:
+        workflow_snippets(".github/workflows/folded-indicator.yml", folded_indicator)
+    except SnippetError:
+        pass
+    else:
+        failures.append("folded >-2 run block containing Python was accepted")
+    unsupported = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Unsupported indicator\n"
+        "        run: |0\n"
+        "          python3 -c 'print(1)'\n"
+    )
+    try:
+        workflow_snippets(".github/workflows/unsupported-indicator.yml", unsupported)
+    except SnippetError:
+        pass
+    else:
+        failures.append("unsupported run block header was silently ignored")
+    shallow = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Shallow indicator\n"
+        "        run: |2\n"
+        "         python3 -c 'print(1)'\n"
+    )
+    try:
+        workflow_snippets(".github/workflows/shallow-indicator.yml", shallow)
+    except SnippetError:
+        pass
+    else:
+        failures.append("block content shallower than its indicator was accepted")
 
 
 def _selftest_workflow() -> list[str]:
@@ -1130,35 +1410,9 @@ def _selftest_workflow() -> list[str]:
         if syntax_error(snippet) is not None
     )
     failures.extend(_selftest_shell_scalars())
-    folded = (
-        "jobs:\n"
-        "  sample:\n"
-        "    steps:\n"
-        "      - name: Folded\n"
-        "        run: >\n"
-        "          python3 -c 'print(1)'\n"
-    )
-    try:
-        workflow_snippets(".github/workflows/folded.yml", folded)
-    except SnippetError:
-        pass
-    else:
-        failures.append("folded run block containing Python was accepted")
-    folded_python = (
-        "jobs:\n"
-        "  sample:\n"
-        "    steps:\n"
-        "      - name: Folded Python\n"
-        "        shell: python\n"
-        "        run: >\n"
-        "          print(1)\n"
-    )
-    try:
-        workflow_snippets(".github/workflows/folded-python.yml", folded_python)
-    except SnippetError:
-        pass
-    else:
-        failures.append("folded shell: python run block was accepted")
+    _selftest_workflow_folded(failures)
+    _selftest_workflow_indicators(failures)
+    _selftest_workflow_blocks(failures)
     broken = (
         "jobs:\n"
         "  sample:\n"
@@ -1241,6 +1495,53 @@ def _selftest_action() -> list[str]:
         for snippet in snippets
         if syntax_error(snippet) is not None
     )
+    indentless = (
+        "name: Selftest\n"
+        "runs:\n"
+        "  using: composite\n"
+        "  steps:\n"
+        "  - run: python3 -c 'print(\"indentless\")'\n"
+        "  - name: Second\n"
+        "    run: |\n"
+        "      python3 -c 'print(\"indentless block\")'\n"
+    )
+    indentless_snippets = action_snippets(
+        ".github/actions/selftest-indentless/action.yml", indentless
+    )
+    indentless_kinds = [
+        (snippet.start_line, snippet.kind, snippet.context)
+        for snippet in indentless_snippets
+    ]
+    expected_indentless = [
+        (5, "argument", 'job "composite action", step "<unnamed step>"'),
+        (8, "argument", 'job "composite action", step "Second"'),
+    ]
+    if indentless_kinds != expected_indentless:
+        failures.append(
+            f"indentless steps produced {indentless_kinds!r}, expected "
+            f"{expected_indentless!r}"
+        )
+    sibling = (
+        "name: Selftest\n"
+        "runs:\n"
+        "  using: composite\n"
+        "  steps:\n"
+        "  - run: python3 -c 'print(\"indentless\")'\n"
+        "  outputs:\n"
+        "    run: |\n"
+        "      python3 -c 'print(\"not a step\")'\n"
+    )
+    sibling_kinds = [
+        (snippet.start_line, snippet.kind)
+        for snippet in action_snippets(
+            ".github/actions/selftest-sibling/action.yml", sibling
+        )
+    ]
+    if sibling_kinds != [(5, "argument")]:
+        failures.append(
+            f"indentless steps sibling key produced {sibling_kinds!r}, "
+            "expected [(5, 'argument')]"
+        )
     if tracked_action_names(
         [
             ".github/actions/selftest/action.yml",
@@ -1418,7 +1719,7 @@ def _selftest_shell_first() -> list[str]:
     return failures
 
 
-def _noqa_violations(source: str) -> list[str]:
+def _noqa_violations(source: str, ruff: str | None = None) -> list[str]:
     """Return the noqa-policy errors for one synthetic fragment."""
     return _noqa_errors(
         Snippet(
@@ -1427,11 +1728,12 @@ def _noqa_violations(source: str) -> list[str]:
             source=source,
             context="selftest",
             kind="heredoc",
-        )
+        ),
+        ruff,
     )
 
 
-def _selftest_noqa_rejections() -> list[str]:
+def _selftest_noqa_rejections(ruff: str) -> list[str]:
     """Return failures for every noqa form the policy must reject."""
     failures: list[str] = []
     rejected = (
@@ -1439,6 +1741,21 @@ def _selftest_noqa_rejections() -> list[str]:
         ("ruff file-wide noqa", "# ruff: noqa\nX = 1\n", "file-wide"),
         ("ALL code", "# noqa: ALL - reason\nX = 1\n", "unsupported code"),
         ("unknown code", "# noqa: XYZZY - reason\nX = 1\n", "unsupported code"),
+        (
+            "well-formed unknown code",
+            "X = 1  # noqa: XYZ123 - reason\n",
+            "not emitted by Ruff",
+        ),
+        (
+            "unused allowed synthetic code",
+            '# noqa: D100 - reason\n"""module docstring"""\nX = 1\n',
+            "not emitted by Ruff",
+        ),
+        (
+            "self-suppressing meta code",
+            "# noqa: RUF100 - reason\nX = 1\n",
+            "self-suppressing meta code",
+        ),
         (
             "extra first-line code",
             "# noqa: CPY001, T201 - reason\nX = 1\n",
@@ -1453,7 +1770,7 @@ def _selftest_noqa_rejections() -> list[str]:
         ),
     )
     for name, source, needle in rejected:
-        errors = _noqa_violations(source)
+        errors = _noqa_violations(source, ruff)
         if not any(needle in error for error in errors):
             failures.append(
                 f"{name} produced {errors!r}, expected an error containing {needle!r}"
@@ -1461,7 +1778,7 @@ def _selftest_noqa_rejections() -> list[str]:
     return failures
 
 
-def _selftest_noqa_acceptance() -> list[str]:
+def _selftest_noqa_acceptance(ruff: str) -> list[str]:
     """Return failures for every noqa form the policy must accept."""
     failures: list[str] = []
     accepted = (
@@ -1470,7 +1787,7 @@ def _selftest_noqa_acceptance() -> list[str]:
         ("first-line subset", "# noqa: CPY001, D100, INP001 - reason\nX = 1\n"),
     )
     for name, source in accepted:
-        errors = _noqa_violations(source)
+        errors = _noqa_violations(source, ruff)
         if errors:
             failures.append(f"{name} was rejected: {errors}")
     return failures
@@ -1522,8 +1839,8 @@ def _selftest_noqa_policy() -> list[str]:
             "an exact first-line noqa did not suppress the synthetic-module "
             f"diagnostics: {messages}"
         )
-    failures.extend(_selftest_noqa_rejections())
-    failures.extend(_selftest_noqa_acceptance())
+    failures.extend(_selftest_noqa_rejections(ruff))
+    failures.extend(_selftest_noqa_acceptance(ruff))
     return failures
 
 
@@ -1548,11 +1865,13 @@ def selftest() -> int:
         return 1
     print(  # noqa: T201 - CLI output
         "embedded-python selftest: ok (shell, workflow, and composite-action "
-        "heredocs, python3 -c, inline - run, shell: python, shell-first steps, "
-        "quoted shell keys, folded blocks, commented jobs/steps, quoted run "
-        "keys, commented shell values, ignored text, 3.11 grammar, host line "
-        "mapping, exact first-line synthetic noqa policy, and rejected bare, "
-        "file-wide, ALL, unknown, extra, and unreasoned noqa directives)"
+        "heredocs, opener-line python3 -c, inline - run, indentless steps, "
+        "shell: python, shell-first steps, quoted shell keys, folded and "
+        "explicit-indicator blocks, commented jobs/steps, quoted run keys, "
+        "commented shell values, ignored text, 3.11 grammar, host line "
+        "mapping, exact first-line synthetic noqa policy verified against "
+        "Ruff diagnostics, and rejected bare, file-wide, ALL, self-suppressing, "
+        "unknown, unused, extra, and unreasoned noqa directives)"
     )
     return 0
 
