@@ -17,11 +17,16 @@ the API schema is a failure rather than an empty result.
 
 The release gate verifies the recorded push run attempt through the Actions
 API, requires one completed successful ``Analyze <language>`` job per expected
-language and no other analyze job, then requires exactly one clean analysis per
-expected language at the exact ref and commit created at or after that attempt
-started.  A duplicate analysis fails closed; the code-scanning API does not
-expose a run id or attempt, so the job set and start time are the attribution
-boundary.
+language and no other analyze job, and requires exactly one provenance document
+per expected language from that attempt.  Each provenance document must name
+the selected run id and attempt, the exact ref and commit, the expected
+language, analysis key, category, tool, CLI version, and a non-empty SARIF
+upload id.  The gate re-queries each recorded upload and requires exactly one
+clean analysis carrying that SARIF id.  Any attempt-window analysis for the
+same category with a different or missing SARIF id is rejected, so a lookalike
+parse at the same ref, commit, and time cannot substitute for the recorded
+upload.  There is no API-only release fallback: if the selected attempt's
+provenance documents cannot be read, the release fails closed.
 
 ``--inventory`` checks the other direction: every tracked first-party C/C++
 file must be referenced by a target in the C/C++ extraction build or listed in
@@ -58,7 +63,8 @@ EXPECTED_WORKFLOW = ".github/workflows/codeql.yml"
 # that literal value in the SARIF run and GitHub records it as the analysis
 # category; it does not prefix the workflow/analyze key.
 EXPECTED_CATEGORY_PREFIX = "/language:"
-PROVENANCE_SCHEMA = 1
+PROVENANCE_SCHEMA = 2
+PROVENANCE_ARTIFACT_PREFIX = "codeql-provenance"
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY_GLOBS = (
     "*.c",
@@ -271,6 +277,8 @@ class Provenance:
     ref: str
     sha: str
     workflow: str
+    tool: str
+    tool_version: str
 
     def as_json(self) -> dict[str, object]:
         """Return the JSON object written to the provenance artifact."""
@@ -285,16 +293,19 @@ class Provenance:
             "ref": self.ref,
             "sha": self.sha,
             "workflow": self.workflow,
+            "tool": self.tool,
+            "tool_version": self.tool_version,
         }
 
 
 @dataclass(frozen=True)
 class ReleaseSpec:
-    """The exact API evidence a release gate must validate."""
+    """The exact attempt evidence a release gate must validate."""
 
     repo: str
     identity: RunIdentity
     tool: str
+    provenance_dir: Path
     expected_categories: tuple[str, ...] = EXPECTED_CATEGORIES
 
 
@@ -548,6 +559,8 @@ def parse_provenance(text: str, label: str) -> Provenance:
         ref=_string(raw, "ref", label),
         sha=_string(raw, "sha", label),
         workflow=_string(raw, "workflow", label),
+        tool=_string(raw, "tool", label),
+        tool_version=_string(raw, "tool_version", label),
     )
 
 
@@ -699,11 +712,13 @@ DEFAULT_FETCHERS = Fetchers()
 
 @dataclass(frozen=True)
 class ReleaseFetchers:
-    """Injectable API readers used by the API-authoritative release gate."""
+    """Injectable API readers used by the provenance-bound release gate."""
 
     run: Callable[[str, int, int], str] = fetch_run_attempt_json
     jobs: Callable[[str, int, int], str] = fetch_run_jobs_json
     analyses: Callable[[str, str], str] = fetch_ref_analyses_json
+    sarif: Callable[[str, str], str] = fetch_sarif_json
+    sarif_analyses: Callable[[str, str], str] = fetch_sarif_analysis_json
     alerts: Callable[[str, str], str] = fetch_alert_json
 
 
@@ -816,6 +831,7 @@ def analysis_evidence_failures(
 def _provenance_entry_failures(
     provenance: Provenance,
     identity: RunIdentity,
+    tool: str,
 ) -> list[str]:
     """Return the identity failures for one provenance document."""
     language = provenance.language
@@ -830,6 +846,16 @@ def _provenance_entry_failures(
             f"provenance for {language!r} names category "
             f"{provenance.category!r}, expected "
             f"{expected_category(language)!r}"
+        )
+    if provenance.tool != tool:
+        failures.append(
+            f"provenance for {language!r} names tool {provenance.tool!r}, "
+            f"expected {tool!r}"
+        )
+    if provenance.tool_version != CODEQL_CLI_VERSION:
+        failures.append(
+            f"provenance for {language!r} records CodeQL CLI "
+            f"{provenance.tool_version!r}, expected reviewed {CODEQL_CLI_VERSION!r}"
         )
     if provenance.run_id != identity.run_id:
         failures.append(
@@ -862,6 +888,8 @@ def _provenance_entry_failures(
 def provenance_failures(
     provenances: list[Provenance],
     identity: RunIdentity,
+    *,
+    tool: str = DEFAULT_TOOL,
     expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
 ) -> list[str]:
     """Validate the exact per-language provenance document set."""
@@ -876,7 +904,7 @@ def provenance_failures(
             failures.append(f"duplicate provenance for language {language!r}")
         else:
             by_language[language] = provenance
-        failures.extend(_provenance_entry_failures(provenance, identity))
+        failures.extend(_provenance_entry_failures(provenance, identity, tool))
     failures.extend(
         f"no provenance document for expected language {language!r}"
         for language in expected_languages
@@ -938,6 +966,8 @@ def record_provenance(
         ref=request.identity.ref,
         sha=request.identity.sha,
         workflow=EXPECTED_WORKFLOW,
+        tool=request.tool,
+        tool_version=CODEQL_CLI_VERSION,
     )
     request.path.parent.mkdir(parents=True, exist_ok=True)
     request.path.write_text(
@@ -965,6 +995,7 @@ def run_gate(
     failures = provenance_failures(
         provenances,
         spec.identity,
+        tool=spec.tool,
         expected_languages=spec.expected_categories,
     )
     if failures:
@@ -1106,52 +1137,22 @@ def job_evidence_failures(
     return failures
 
 
-def _release_language_failures(
-    language: str,
-    matching: list[Analysis],
-    tool: str,
-) -> list[str]:
-    """Return the field failures for one language's unique analysis."""
-    analysis = matching[0]
-    failures: list[str] = []
-    if analysis.analysis_key != EXPECTED_ANALYSIS_KEY:
-        failures.append(
-            f"{language}: analysis key is {analysis.analysis_key!r}, "
-            f"expected {EXPECTED_ANALYSIS_KEY!r}"
-        )
-    if analysis.tool != tool:
-        failures.append(
-            f"{language}: analysis tool is {analysis.tool!r}, expected {tool!r}"
-        )
-    if analysis.tool_version != CODEQL_CLI_VERSION:
-        failures.append(
-            f"{language}: analysis used CLI {analysis.tool_version}, "
-            f"expected reviewed {CODEQL_CLI_VERSION}"
-        )
-    if analysis.results_count != 0:
-        failures.append(
-            f"{language}: analysis reports {analysis.results_count} "
-            "result(s), expected zero"
-        )
-    if analysis.rules_count is None or analysis.rules_count <= 0:
-        failures.append(
-            f"{language}: analysis reports no rules, expected a non-empty "
-            "rule inventory"
-        )
-    if analysis.error:
-        failures.append(f"{language}: analysis failed: {analysis.error!r}")
-    return failures
-
-
-def release_analysis_failures(
+def release_attempt_failures(
     analyses: list[Analysis],
+    provenances: list[Provenance],
     identity: RunIdentity,
     *,
-    tool: str,
     window: tuple[str, str],
     expected_languages: tuple[str, ...] = EXPECTED_CATEGORIES,
 ) -> list[str]:
-    """Require exactly one clean analysis per language attributable to the attempt."""
+    """Reject attempt-window analyses whose SARIF id is not the recorded one.
+
+    A same-ref, same-commit, same-category analysis created inside the
+    attempt's completion window is only acceptable when it references the
+    exact SARIF upload recorded by that attempt's analyze job.  A substitute
+    with a different or missing SARIF id is rejected even when it is the only
+    analysis for its category in that window.
+    """
     started_at, completed_at = window
     failures: list[str] = []
     attributable = [
@@ -1168,24 +1169,107 @@ def release_analysis_failures(
             "recorded run attempt produced unexpected CodeQL analysis "
             f"categories: {', '.join(unexpected)}"
         )
+    by_language: dict[str, Provenance] = {}
+    for entry in provenances:
+        by_language.setdefault(entry.language, entry)
     for language in expected_languages:
+        document = by_language.get(language)
+        if document is None:
+            continue
         category = expected_category(language)
-        matching = [
-            analysis for analysis in attributable if analysis.category == category
+        recorded = document.sarif_id
+        for analysis in attributable:
+            if analysis.category != category or analysis.sarif_id == recorded:
+                continue
+            if analysis.sarif_id:
+                failures.append(
+                    f"{language}: run attempt analysis references SARIF upload "
+                    f"{analysis.sarif_id!r}, not the recorded upload {recorded!r}"
+                )
+            else:
+                failures.append(
+                    f"{language}: run attempt analysis has no SARIF upload id, "
+                    f"expected the recorded upload {recorded!r}"
+                )
+    return failures
+
+
+def release_provenance_failures(
+    provenances: list[Provenance],
+    identity: RunIdentity,
+    *,
+    tool: str,
+    expected_languages: tuple[str, ...],
+) -> list[str]:
+    """Validate the attempt's provenance set and name missing artifacts."""
+    failures = provenance_failures(
+        provenances,
+        identity,
+        tool=tool,
+        expected_languages=expected_languages,
+    )
+    present = {document.language for document in provenances}
+    failures.extend(
+        f"run {identity.run_id} attempt {identity.run_attempt}: no provenance "
+        f"artifact {PROVENANCE_ARTIFACT_PREFIX}-{identity.run_attempt}-{language} "
+        f"for expected language {language!r}"
+        for language in expected_languages
+        if language not in present
+    )
+    return failures
+
+
+def release_sarif_failures(
+    provenances: list[Provenance],
+    spec: ReleaseSpec,
+    *,
+    window: tuple[str, str],
+    fetchers: ReleaseFetchers,
+) -> list[str]:
+    """Re-query every recorded upload and require its exact analysis."""
+    identity = spec.identity
+    by_language: dict[str, Provenance] = {}
+    for entry in provenances:
+        by_language.setdefault(entry.language, entry)
+    failures: list[str] = []
+    for language in spec.expected_categories:
+        document = by_language.get(language)
+        if document is None:
+            continue
+        sarif_id = document.sarif_id
+        try:
+            status = parse_sarif_status(fetchers.sarif(spec.repo, sarif_id))
+            sarif_analyses = parse_analyses(
+                fetchers.sarif_analyses(spec.repo, sarif_id)
+            )
+        except AlertQueryError as error:
+            failures.append(f"{language}: {error}")
+            continue
+        evidence_failures = sarif_status_failures(status, sarif_id)
+        evidence_failures.extend(
+            analysis_evidence_failures(
+                sarif_analyses,
+                AnalysisExpectation(
+                    language=language,
+                    sarif_id=sarif_id,
+                    ref=identity.ref,
+                    sha=identity.sha,
+                    tool=spec.tool,
+                ),
+            )
+        )
+        created = [
+            analysis.created_at
+            for analysis in sarif_analyses
+            if analysis.sarif_id == sarif_id
         ]
-        if not matching:
-            failures.append(
-                f"no {tool} analysis for {language!r} from run attempt at "
-                f"{identity.ref} commit {identity.sha}"
+        if len(created) == 1 and not window[0] <= created[0] <= window[1]:
+            evidence_failures.append(
+                f"analysis for the recorded SARIF upload {sarif_id!r} was "
+                f"created at {created[0]}, outside the run attempt window "
+                f"{window[0]}..{window[1]}"
             )
-            continue
-        if len(matching) != 1:
-            failures.append(
-                f"{language!r} has {len(matching)} analyses from run attempt at "
-                f"{identity.ref} commit {identity.sha}, expected exactly one"
-            )
-            continue
-        failures.extend(_release_language_failures(language, matching, tool))
+        failures.extend(f"{language}: {failure}" for failure in evidence_failures)
     return failures
 
 
@@ -1193,21 +1277,42 @@ def run_release(
     spec: ReleaseSpec,
     fetchers: ReleaseFetchers = DEFAULT_RELEASE_FETCHERS,
 ) -> int:
-    """Verify the exact run attempt and analyses, then reject open alerts."""
+    """Verify the selected attempt's provenance, analyses, and open alerts."""
+    identity = spec.identity
+    try:
+        provenances = load_provenances(spec.provenance_dir)
+    except AlertQueryError as error:
+        print(  # noqa: T201 - CLI output
+            f"codeql-alerts: run {identity.run_id} attempt "
+            f"{identity.run_attempt} provenance artifacts "
+            f"{spec.provenance_dir}: {error}",
+            file=sys.stderr,
+        )
+        return 1
+    failures = release_provenance_failures(
+        provenances,
+        identity,
+        tool=spec.tool,
+        expected_languages=spec.expected_categories,
+    )
     try:
         evidence = parse_run_evidence(
-            fetchers.run(spec.repo, spec.identity.run_id, spec.identity.run_attempt)
+            fetchers.run(spec.repo, identity.run_id, identity.run_attempt)
         )
     except AlertQueryError as error:
-        print(f"codeql-alerts: {error}", file=sys.stderr)  # noqa: T201 - CLI output
+        print(  # noqa: T201 - CLI output
+            f"codeql-alerts: run {identity.run_id} attempt "
+            f"{identity.run_attempt}: {error}",
+            file=sys.stderr,
+        )
         return 1
-    failures = run_evidence_failures(evidence, spec.identity)
+    failures.extend(run_evidence_failures(evidence, identity))
     try:
         jobs = parse_jobs(
             fetchers.jobs(
                 spec.repo,
-                spec.identity.run_id,
-                spec.identity.run_attempt,
+                identity.run_id,
+                identity.run_attempt,
             )
         )
     except AlertQueryError as error:
@@ -1215,24 +1320,33 @@ def run_release(
     else:
         failures.extend(job_evidence_failures(jobs, spec.expected_categories))
     try:
-        analyses = parse_analyses(fetchers.analyses(spec.repo, spec.identity.ref))
+        analyses = parse_analyses(fetchers.analyses(spec.repo, identity.ref))
     except AlertQueryError as error:
         failures.append(f"analyses: {error}")
         analyses = []
+    window = (evidence.started_at, evidence.updated_at)
     failures.extend(
-        release_analysis_failures(
+        release_attempt_failures(
             analyses,
-            spec.identity,
-            tool=spec.tool,
-            window=(evidence.started_at, evidence.updated_at),
+            provenances,
+            identity,
+            window=window,
             expected_languages=spec.expected_categories,
+        )
+    )
+    failures.extend(
+        release_sarif_failures(
+            provenances,
+            spec,
+            window=window,
+            fetchers=fetchers,
         )
     )
     if failures:
         print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     try:
-        alerts = parse_alerts(fetchers.alerts(spec.repo, spec.identity.ref))
+        alerts = parse_alerts(fetchers.alerts(spec.repo, identity.ref))
     except AlertQueryError as error:
         print(f"codeql-alerts: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
@@ -1242,15 +1356,15 @@ def run_release(
     if matches:
         print(  # noqa: T201 - CLI output
             f"codeql-alerts: {len(matches)} open {spec.tool} alert(s) at "
-            f"{spec.identity.ref}",
+            f"{identity.ref}",
             file=sys.stderr,
         )
         return 1
     print(  # noqa: T201 - CLI output
-        f"codeql-alerts: release gate verified run {spec.identity.run_id} "
-        f"attempt {spec.identity.run_attempt} for {spec.identity.ref} commit "
-        f"{spec.identity.sha}, one clean analysis per language, and no open "
-        f"{spec.tool} alerts"
+        f"codeql-alerts: release gate verified run {identity.run_id} "
+        f"attempt {identity.run_attempt} for {identity.ref} commit "
+        f"{identity.sha}, its recorded SARIF provenance, one clean analysis "
+        f"per language, and no open {spec.tool} alerts"
     )
     return 0
 
@@ -1725,6 +1839,8 @@ class ProvenanceFixture:
     ref: str = _SELFTEST_REF
     sha: str = _SELFTEST_SHA
     workflow: str = EXPECTED_WORKFLOW
+    tool: str = DEFAULT_TOOL
+    tool_version: str = CODEQL_CLI_VERSION
 
 
 def _job_fixture(
@@ -1792,6 +1908,8 @@ def _provenance_fixture(
         "ref": values.ref,
         "sha": values.sha,
         "workflow": values.workflow,
+        "tool": values.tool,
+        "tool_version": values.tool_version,
     }
 
 
@@ -1860,6 +1978,13 @@ _SELFTEST_MALFORMED_PROVENANCE = {
     "missing workflow": json.dumps(
         {k: v for k, v in _provenance_fixture("csharp").items() if k != "workflow"}
     ),
+    "missing tool": json.dumps(
+        {k: v for k, v in _provenance_fixture("csharp").items() if k != "tool"}
+    ),
+    "empty CLI version": json.dumps(
+        {**_provenance_fixture("csharp"), "tool_version": ""}
+    ),
+    "empty SARIF id": json.dumps({**_provenance_fixture("csharp"), "sarif_id": ""}),
 }
 _SELFTEST_CLEAN_ANALYSIS = json.dumps([_analysis_fixture("csharp")])
 _SELFTEST_OTHER_ANALYSIS_SHA = "b" * 40
@@ -2004,6 +2129,14 @@ def _selftest_provenance(failures: list[str]) -> None:
                 ProvenanceFixture(workflow=".github/workflows/other.yml"),
             ),
             "names workflow",
+        ),
+        "wrong tool": (
+            _provenance("csharp", ProvenanceFixture(tool="OtherTool")),
+            "names tool",
+        ),
+        "CLI version drift": (
+            _provenance("csharp", ProvenanceFixture(tool_version="2.27.3")),
+            "records CodeQL CLI",
         ),
     }
     for label, (replacement, needle) in replacements.items():
@@ -2195,6 +2328,8 @@ def _selftest_record_provenance(failures: list[str]) -> None:
                 recorded.language != "csharp"
                 or recorded.sarif_id != _sarif_id("csharp")
                 or recorded.run_attempt != _SELFTEST_RUN_ATTEMPT
+                or recorded.tool != DEFAULT_TOOL
+                or recorded.tool_version != CODEQL_CLI_VERSION
             ):
                 failures.append(f"recorded provenance has wrong fields: {recorded}")
 
@@ -2529,112 +2664,179 @@ def _execution_log_selftest(failures: list[str]) -> None:
 
 @dataclass(frozen=True)
 class ReleaseScenario:
-    """One release-gate rejection fixture and the error text it must produce."""
+    """One release-gate fixture and the error text it must produce."""
 
-    label: str
-    expected_text: str
+    label: str = ""
+    expected_text: str = ""
     evidence: dict[str, Any] | None = None
     jobs: list[dict[str, Any]] | None = None
     analyses: list[dict[str, Any]] | None = None
+    provenances: list[Provenance] | None = None
     alerts: str = "[]"
+    provenance_missing: bool = False
+    sarif_status: str | None = None
+    api_failure: str = ""
 
 
-def _release_selftest(failures: list[str]) -> None:
-    """Exercise the API-authoritative release gate and its rejection paths."""
-    run_evidence = {
-        "id": _SELFTEST_RUN_ID,
-        "run_attempt": _SELFTEST_RUN_ATTEMPT,
-        "head_branch": "main",
-        "head_sha": _SELFTEST_SHA,
-        "event": "push",
-        "status": "completed",
-        "conclusion": "success",
-        "path": EXPECTED_WORKFLOW,
-        "run_started_at": _SELFTEST_CREATED,
-        "updated_at": "2026-01-01T00:20:00Z",
-    }
-    clean_analyses = [_analysis_fixture(language) for language in EXPECTED_CATEGORIES]
-    clean_jobs = [_job_fixture(language) for language in EXPECTED_CATEGORIES]
-    spec = ReleaseSpec(
-        repo="owner/repo",
-        identity=_SELFTEST_IDENTITY,
-        tool=DEFAULT_TOOL,
-    )
+@dataclass(frozen=True)
+class ReleaseHarness:
+    """Synthetic release evidence and the API readers that serve it."""
 
-    def release_error(
-        *,
-        evidence: dict[str, Any] | None = None,
-        jobs: list[dict[str, Any]] | None = None,
-        analyses: list[dict[str, Any]] | None = None,
-        alerts: str = "[]",
-    ) -> tuple[int, str]:
-        """Run the release gate with synthetic API responses."""
-        fetchers = ReleaseFetchers(
-            run=lambda _repo, _id, _attempt: json.dumps(evidence or run_evidence),
-            jobs=lambda _repo, _id, _attempt: json.dumps(
-                {
-                    "total_count": len(clean_jobs if jobs is None else jobs),
-                    "jobs": clean_jobs if jobs is None else jobs,
-                }
-            ),
-            analyses=lambda _repo, _ref: json.dumps(
-                clean_analyses if analyses is None else analyses
-            ),
-            alerts=lambda _repo, _ref: alerts,
-        )
-        stderr = io.StringIO()
-        with (
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(stderr),
-        ):
-            status = run_release(spec, fetchers)
+    run_evidence: dict[str, Any]
+    clean_analyses: list[dict[str, Any]]
+    clean_jobs: list[dict[str, Any]]
+    clean_provenances: list[Provenance]
+
+    def run(self, scenario: ReleaseScenario | None = None) -> tuple[int, str]:
+        """Run the release gate with one scenario's synthetic responses."""
+        case = scenario or ReleaseScenario()
+        documents, fetchers = self.responses(case)
+        with tempfile.TemporaryDirectory(prefix="codeql-release-") as temp:
+            directory = Path(temp) / "provenance"
+            if not case.provenance_missing:
+                _write_provenances(directory, documents)
+            stderr = io.StringIO()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                status = run_release(
+                    ReleaseSpec(
+                        repo="owner/repo",
+                        identity=_SELFTEST_IDENTITY,
+                        tool=DEFAULT_TOOL,
+                        provenance_dir=directory,
+                    ),
+                    fetchers,
+                )
         return status, stderr.getvalue()
 
-    def expect_rejected(scenario: ReleaseScenario) -> None:
-        """Require one release-gate scenario to fail with the expected text."""
-        status, error = release_error(
-            evidence=scenario.evidence,
-            jobs=scenario.jobs,
-            analyses=scenario.analyses,
-            alerts=scenario.alerts,
+    def responses(
+        self, case: ReleaseScenario
+    ) -> tuple[list[Provenance], ReleaseFetchers]:
+        """Return the scenario's provenance documents and API readers."""
+        documents = (
+            self.clean_provenances if case.provenances is None else case.provenances
         )
-        if status == 0:
-            failures.append(f"release gate accepted {scenario.label}")
-        elif scenario.expected_text not in error:
-            failures.append(
-                f"release gate rejected {scenario.label} without "
-                f"{scenario.expected_text!r}: {error}"
+        ref_analyses = self.clean_analyses if case.analyses is None else case.analyses
+        status_text = (
+            _SELFTEST_COMPLETE_SARIF if case.sarif_status is None else case.sarif_status
+        )
+        run_text = json.dumps(case.evidence or self.run_evidence)
+        jobs = self.clean_jobs if case.jobs is None else case.jobs
+        job_text = json.dumps({"total_count": len(jobs), "jobs": jobs})
+        analysis_text = json.dumps(ref_analyses)
+
+        def run_reader(_repo: str, _id: int, _attempt: int) -> str:
+            """Return the selected run attempt fixture."""
+            return run_text
+
+        def jobs_reader(_repo: str, _id: int, _attempt: int) -> str:
+            """Return the selected run attempt's job set."""
+            return job_text
+
+        def analyses_reader(_repo: str, _ref: str) -> str:
+            """Return the ref-scoped analyses used for substitute detection."""
+            return analysis_text
+
+        def sarif_reader(_repo: str, _sarif_id: str) -> str:
+            """Return the recorded upload's processing status."""
+            return status_text
+
+        def sarif_analyses_reader(_repo: str, sarif_id_value: str) -> str:
+            """Return the analyses attributed to the queried SARIF upload."""
+            return json.dumps(
+                [
+                    fixture
+                    for fixture in ref_analyses
+                    if fixture["sarif_id"] == sarif_id_value
+                ]
             )
 
-    if release_error()[0] != 0:
-        failures.append("release gate rejected a clean API response")
+        def alerts_reader(_repo: str, _ref: str) -> str:
+            """Return the alert fixture."""
+            return case.alerts
 
-    # An older rerun analysis at the same commit predates this attempt and is
-    # not attributable to it; it is ignored rather than selected.
-    for label, extra in {
-        "a superseded failed analysis": _analysis_fixture(
-            "csharp",
-            AnalysisFixture(
-                id=7, created_at="2025-12-31T00:00:00Z", error="superseded failure"
-            ),
-        ),
-        "a newer analysis at another commit": _analysis_fixture(
-            "csharp",
-            AnalysisFixture(
-                id=9,
-                sha=_SELFTEST_OTHER_SHA,
-                created_at="2026-02-01T00:00:00Z",
-                error="other commit failure",
-            ),
-        ),
-    }.items():
-        status, error = release_error(analyses=[*clean_analyses, extra])
-        if status != 0:
-            failures.append(f"release gate rejected {label}: {error}")
+        def failing(name: str) -> Callable[..., str]:
+            """Return a reader that raises one simulated API failure."""
 
-    expect_rejected(
+            def call(*_args: object) -> str:
+                msg = f"simulated {name} API failure"
+                raise AlertQueryError(msg)
+
+            return call
+
+        readers: dict[str, Callable[..., str]] = {
+            "run": run_reader,
+            "jobs": jobs_reader,
+            "analyses": analyses_reader,
+            "sarif": sarif_reader,
+            "sarif_analyses": sarif_analyses_reader,
+            "alerts": alerts_reader,
+        }
+        if case.api_failure:
+            readers[case.api_failure] = failing(case.api_failure)
+        fetchers = ReleaseFetchers(
+            run=readers["run"],
+            jobs=readers["jobs"],
+            analyses=readers["analyses"],
+            sarif=readers["sarif"],
+            sarif_analyses=readers["sarif_analyses"],
+            alerts=readers["alerts"],
+        )
+        return documents, fetchers
+
+
+def _release_harness() -> ReleaseHarness:
+    """Return the clean attempt fixture and its concurrency neighbours."""
+    return ReleaseHarness(
+        run_evidence={
+            "id": _SELFTEST_RUN_ID,
+            "run_attempt": _SELFTEST_RUN_ATTEMPT,
+            "head_branch": "main",
+            "head_sha": _SELFTEST_SHA,
+            "event": "push",
+            "status": "completed",
+            "conclusion": "success",
+            "path": EXPECTED_WORKFLOW,
+            "run_started_at": _SELFTEST_CREATED,
+            "updated_at": "2026-01-01T00:20:00Z",
+        },
+        clean_analyses=[
+            _analysis_fixture(language) for language in EXPECTED_CATEGORIES
+        ],
+        clean_jobs=[_job_fixture(language) for language in EXPECTED_CATEGORIES],
+        clean_provenances=_provenance_documents(),
+    )
+
+
+def _expect_release_rejected(
+    failures: list[str],
+    harness: ReleaseHarness,
+    scenario: ReleaseScenario,
+) -> None:
+    """Require one release-gate scenario to fail with the expected text."""
+    status, error = harness.run(scenario)
+    if status == 0:
+        failures.append(f"release gate accepted {scenario.label}")
+    elif scenario.expected_text not in error:
+        failures.append(
+            f"release gate rejected {scenario.label} without "
+            f"{scenario.expected_text!r}: {error}"
+        )
+
+
+def _release_analysis_rejections(failures: list[str], harness: ReleaseHarness) -> None:
+    """Exercise analysis identity, substitution, and window rejections."""
+    clean_analyses = harness.clean_analyses
+
+    def expect(scenario: ReleaseScenario) -> None:
+        """Require one analysis scenario to be rejected."""
+        _expect_release_rejected(failures, harness, scenario)
+
+    expect(
         ReleaseScenario(
-            "a duplicate analysis for one language",
+            "a duplicate analysis for one recorded SARIF upload",
             "expected exactly one",
             analyses=[
                 *clean_analyses,
@@ -2642,10 +2844,32 @@ def _release_selftest(failures: list[str]) -> None:
             ],
         )
     )
-    expect_rejected(
+    expect(
+        ReleaseScenario(
+            "a different SARIF id inside the attempt window",
+            "not the recorded upload",
+            analyses=[
+                *clean_analyses,
+                _analysis_fixture(
+                    "csharp", AnalysisFixture(id=8, sarif="sarif-csharp-substitute")
+                ),
+            ],
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a missing SARIF id inside the attempt window",
+            "has no SARIF upload id",
+            analyses=[
+                *clean_analyses,
+                _analysis_fixture("csharp", AnalysisFixture(id=8, sarif="")),
+            ],
+        )
+    )
+    expect(
         ReleaseScenario(
             "an analysis predating the run attempt",
-            "no CodeQL analysis for 'csharp'",
+            "outside the run attempt window",
             analyses=[
                 _analysis_fixture(
                     "csharp", AnalysisFixture(created_at="2025-12-31T00:00:00Z")
@@ -2656,51 +2880,82 @@ def _release_selftest(failures: list[str]) -> None:
             ],
         )
     )
-    expect_rejected(
+    expect(
         ReleaseScenario(
             "an unexpected analysis category",
             "unexpected CodeQL analysis",
             analyses=[
                 *clean_analyses,
-                _analysis_fixture("csharp", AnalysisFixture(category="/language:ruby")),
+                _analysis_fixture(
+                    "csharp",
+                    AnalysisFixture(category="/language:ruby", sarif="sarif-ruby"),
+                ),
             ],
         )
     )
-    expect_rejected(
+    expect(
         ReleaseScenario(
-            "a missing analyze job",
-            "has no 'Analyze csharp' job",
-            jobs=[job for job in clean_jobs if job["name"] != "Analyze csharp"],
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a failed analyze job",
-            "job conclusion is 'failure'",
-            jobs=[
-                _job_fixture("csharp", conclusion="failure")
-                if job["name"] == "Analyze csharp"
-                else job
-                for job in clean_jobs
+            "a missing language analysis",
+            "no CodeQL analysis record",
+            analyses=[
+                fixture
+                for fixture in clean_analyses
+                if fixture["category"] != "/language:csharp"
             ],
         )
     )
-    expect_rejected(
+    expect(
         ReleaseScenario(
-            "a duplicate analyze job",
-            "expected exactly one",
-            jobs=[*clean_jobs, _job_fixture("csharp")],
+            "a later same-commit analysis outside the attempt",
+            "outside the run attempt window",
+            analyses=[
+                *[
+                    fixture
+                    for fixture in clean_analyses
+                    if fixture["category"] != "/language:csharp"
+                ],
+                _analysis_fixture(
+                    "csharp",
+                    AnalysisFixture(id=11, created_at="2026-01-01T00:30:00Z"),
+                ),
+            ],
         )
     )
-    expect_rejected(
+    expect(
         ReleaseScenario(
-            "an unexpected analyze job",
-            "unexpected analyze jobs: 'Analyze ruby'",
-            jobs=[*clean_jobs, _job_fixture("ruby")],
+            "a wrong category",
+            "analysis category",
+            analyses=[
+                {
+                    **fixture,
+                    "category": (
+                        "/language:python"
+                        if fixture["category"] == "/language:c-cpp"
+                        else fixture["category"]
+                    ),
+                }
+                for fixture in clean_analyses
+            ],
         )
     )
-
-    expect_rejected(
+    expect(
+        ReleaseScenario(
+            "a wrong analysis ref",
+            "analysis ref",
+            analyses=[
+                {
+                    **fixture,
+                    "ref": (
+                        "refs/heads/dev"
+                        if fixture["category"] == "/language:python"
+                        else fixture["ref"]
+                    ),
+                }
+                for fixture in clean_analyses
+            ],
+        )
+    )
+    expect(
         ReleaseScenario(
             "an unclean analysis",
             "analysis failed",
@@ -2719,109 +2974,7 @@ def _release_selftest(failures: list[str]) -> None:
             ],
         )
     )
-
-    expect_rejected(
-        ReleaseScenario(
-            "a wrong run branch",
-            "workflow run branch",
-            evidence={**run_evidence, "head_branch": "dev"},
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a missing run branch",
-            "workflow run attempt.head_branch",
-            evidence={
-                key: value
-                for key, value in run_evidence.items()
-                if key != "head_branch"
-            },
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a wrong run commit",
-            "workflow run commit",
-            evidence={**run_evidence, "head_sha": _SELFTEST_OTHER_SHA},
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a wrong run attempt",
-            "workflow attempt",
-            evidence={**run_evidence, "run_attempt": _SELFTEST_RUN_ATTEMPT + 1},
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a failed run",
-            "conclusion",
-            evidence={**run_evidence, "conclusion": "failure"},
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a missing language",
-            "no CodeQL analysis for 'csharp'",
-            analyses=[
-                fixture
-                for fixture in clean_analyses
-                if fixture["category"] != "/language:csharp"
-            ],
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a later same-commit analysis outside the attempt",
-            "no CodeQL analysis for 'csharp'",
-            analyses=[
-                *[
-                    fixture
-                    for fixture in clean_analyses
-                    if fixture["category"] != "/language:csharp"
-                ],
-                _analysis_fixture(
-                    "csharp",
-                    AnalysisFixture(id=11, created_at="2026-01-01T00:30:00Z"),
-                ),
-            ],
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a wrong category",
-            "no CodeQL analysis for 'c-cpp'",
-            analyses=[
-                {
-                    **fixture,
-                    "category": (
-                        "/language:python"
-                        if fixture["category"] == "/language:c-cpp"
-                        else fixture["category"]
-                    ),
-                }
-                for fixture in clean_analyses
-            ],
-        )
-    )
-    expect_rejected(
-        ReleaseScenario(
-            "a wrong analysis ref",
-            "no CodeQL analysis for 'python'",
-            analyses=[
-                {
-                    **fixture,
-                    "ref": (
-                        "refs/heads/dev"
-                        if fixture["category"] == "/language:python"
-                        else fixture["ref"]
-                    ),
-                }
-                for fixture in clean_analyses
-            ],
-        )
-    )
-    expect_rejected(
+    expect(
         ReleaseScenario(
             "an analysis error",
             "analysis failed",
@@ -2836,13 +2989,243 @@ def _release_selftest(failures: list[str]) -> None:
             ],
         )
     )
-    expect_rejected(
+
+
+def _release_run_rejections(failures: list[str], harness: ReleaseHarness) -> None:
+    """Exercise run-attempt and analyze-job rejections."""
+    run_evidence = harness.run_evidence
+    clean_jobs = harness.clean_jobs
+
+    def expect(scenario: ReleaseScenario) -> None:
+        """Require one run or job scenario to be rejected."""
+        _expect_release_rejected(failures, harness, scenario)
+
+    expect(
+        ReleaseScenario(
+            "a wrong run branch",
+            "workflow run branch",
+            evidence={**run_evidence, "head_branch": "dev"},
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a missing run branch",
+            "workflow run attempt.head_branch",
+            evidence={
+                key: value
+                for key, value in run_evidence.items()
+                if key != "head_branch"
+            },
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a wrong run commit",
+            "workflow run commit",
+            evidence={**run_evidence, "head_sha": _SELFTEST_OTHER_SHA},
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a wrong run attempt",
+            "workflow attempt",
+            evidence={**run_evidence, "run_attempt": _SELFTEST_RUN_ATTEMPT + 1},
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a failed run",
+            "conclusion",
+            evidence={**run_evidence, "conclusion": "failure"},
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a missing analyze job",
+            "has no 'Analyze csharp' job",
+            jobs=[job for job in clean_jobs if job["name"] != "Analyze csharp"],
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a failed analyze job",
+            "job conclusion is 'failure'",
+            jobs=[
+                _job_fixture("csharp", conclusion="failure")
+                if job["name"] == "Analyze csharp"
+                else job
+                for job in clean_jobs
+            ],
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a duplicate analyze job",
+            "expected exactly one",
+            jobs=[*clean_jobs, _job_fixture("csharp")],
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "an unexpected analyze job",
+            "unexpected analyze jobs: 'Analyze ruby'",
+            jobs=[*clean_jobs, _job_fixture("ruby")],
+        )
+    )
+
+
+def _release_provenance_rejections(
+    failures: list[str], harness: ReleaseHarness
+) -> None:
+    """Exercise provenance document set and identity rejections."""
+    clean_provenances = harness.clean_provenances
+
+    def expect(scenario: ReleaseScenario) -> None:
+        """Require one provenance scenario to be rejected."""
+        _expect_release_rejected(failures, harness, scenario)
+
+    def without_language(language: str) -> list[Provenance]:
+        """Return the clean provenance set without one language."""
+        return [
+            provenance
+            for provenance in clean_provenances
+            if provenance.language != language
+        ]
+
+    def replaced(language: str, fixture: ProvenanceFixture) -> list[Provenance]:
+        """Return the clean provenance set with one language replaced."""
+        return [
+            _provenance(language, fixture)
+            if provenance.language == language
+            else provenance
+            for provenance in clean_provenances
+        ]
+
+    expect(
+        ReleaseScenario(
+            "a missing provenance document",
+            f"{PROVENANCE_ARTIFACT_PREFIX}-{_SELFTEST_RUN_ATTEMPT}-csharp",
+            provenances=without_language("csharp"),
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "a duplicate provenance document",
+            "duplicate provenance",
+            provenances=[*clean_provenances, _provenance("csharp")],
+        )
+    )
+    expect(
+        ReleaseScenario(
+            "an extra provenance document",
+            "unexpected provenance language",
+            provenances=[*clean_provenances, _provenance("go")],
+        )
+    )
+    for label, fixture, needle in (
+        (
+            "a provenance from another run",
+            ProvenanceFixture(run_id=_SELFTEST_RUN_ID + 1),
+            "from run",
+        ),
+        (
+            "a provenance from another attempt",
+            ProvenanceFixture(run_attempt=_SELFTEST_RUN_ATTEMPT + 1),
+            "from attempt",
+        ),
+        (
+            "a provenance naming another tool",
+            ProvenanceFixture(tool="OtherTool"),
+            "names tool",
+        ),
+        (
+            "a provenance with CLI drift",
+            ProvenanceFixture(tool_version="2.27.3"),
+            "records CodeQL CLI",
+        ),
+    ):
+        expect(ReleaseScenario(label, needle, provenances=replaced("csharp", fixture)))
+    expect(
+        ReleaseScenario(
+            "missing provenance artifacts",
+            "provenance directory does not exist",
+            provenance_missing=True,
+        )
+    )
+
+
+def _release_api_rejections(failures: list[str], harness: ReleaseHarness) -> None:
+    """Exercise SARIF status, API failure, and open-alert rejections."""
+    _expect_release_rejected(
+        failures,
+        harness,
+        ReleaseScenario(
+            "a pending SARIF upload",
+            "status is 'pending'",
+            sarif_status=json.dumps({"processing_status": "pending", "errors": []}),
+        ),
+    )
+    for api in ("run", "jobs", "analyses", "sarif", "sarif_analyses", "alerts"):
+        _expect_release_rejected(
+            failures,
+            harness,
+            ReleaseScenario(
+                f"a {api} API failure",
+                f"simulated {api} API failure",
+                api_failure=api,
+            ),
+        )
+    _expect_release_rejected(
+        failures,
+        harness,
         ReleaseScenario(
             "open alerts",
             "open CodeQL alert",
             alerts=_SELFTEST_PAGES,
-        )
+        ),
     )
+
+
+def _release_selftest(failures: list[str]) -> None:
+    """Exercise the provenance-bound release gate and its rejection paths."""
+    harness = _release_harness()
+    if harness.run()[0] != 0:
+        failures.append("release gate rejected a clean attempt provenance set")
+
+    # An older rerun analysis at the same commit predates this attempt and is
+    # not attributable to it; it is ignored rather than selected.  Its SARIF
+    # upload is not the one this attempt recorded.
+    for label, extra in {
+        "a superseded failed analysis": _analysis_fixture(
+            "csharp",
+            AnalysisFixture(
+                id=7,
+                sarif="sarif-csharp-superseded",
+                created_at="2025-12-31T00:00:00Z",
+                error="superseded failure",
+            ),
+        ),
+        "a newer analysis at another commit": _analysis_fixture(
+            "csharp",
+            AnalysisFixture(
+                id=9,
+                sarif="sarif-csharp-later",
+                sha=_SELFTEST_OTHER_SHA,
+                created_at="2026-02-01T00:00:00Z",
+                error="other commit failure",
+            ),
+        ),
+    }.items():
+        status, error = harness.run(
+            ReleaseScenario(analyses=[*harness.clean_analyses, extra])
+        )
+        if status != 0:
+            failures.append(f"release gate rejected {label}: {error}")
+
+    _release_analysis_rejections(failures, harness)
+    _release_run_rejections(failures, harness)
+    _release_provenance_rejections(failures, harness)
+    _release_api_rejections(failures, harness)
 
 
 def selftest() -> int:
@@ -2893,8 +3276,8 @@ def selftest() -> int:
         "codeql selftest: ok (pagination, exact SARIF provenance, processing "
         "status, filtered analyses, rules/results counts, independent analysis "
         "keys, CLI version, run/attempt/branch/commit identity, displaced alert "
-        "instances, API failures, API-authoritative release jobs, unique "
-        "attempt analyses with a completion upper bound, and run identity, "
+        "instances, API failures, provenance-bound release jobs, recorded SARIF "
+        "ids with attempt-window substitute rejection, and run identity, "
         "compile-action inventory, fail-closed JSON)"
     )
     return 0
@@ -2925,14 +3308,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--provenance-dir",
         metavar="DIR",
-        help="gate on the provenance artifacts downloaded below DIR",
+        help=(
+            "gate on the provenance artifacts downloaded below DIR; with "
+            "--release, the selected attempt's artifacts"
+        ),
     )
     parser.add_argument(
         "--release",
         action="store_true",
         help=(
-            "verify the exact successful codeql.yml push run attempt and its "
-            "analyses through the API instead of downloading artifacts"
+            "verify the exact successful codeql.yml push run attempt against "
+            "its downloaded provenance directory"
         ),
     )
     parser.add_argument(
@@ -3002,12 +3388,8 @@ def validated_target(
     """Validate and return the repo, ref, sha, and tool arguments."""
     if args.record_provenance is not None and args.provenance_dir is not None:
         parser.error("--record-provenance and --provenance-dir are exclusive")
-    if args.release and (
-        args.record_provenance is not None or args.provenance_dir is not None
-    ):
-        parser.error(
-            "--release is exclusive with --record-provenance and --provenance-dir"
-        )
+    if args.release and args.record_provenance is not None:
+        parser.error("--release is exclusive with --record-provenance")
     if args.repo is None or args.ref is None or args.sha is None:
         parser.error("--repo, --ref, and --sha are required unless --selftest is used")
     repo = args.repo
@@ -3046,6 +3428,17 @@ def dispatch(
                 tool=target.tool,
             )
         )
+    if args.release:
+        if args.provenance_dir is None:
+            parser.error("--provenance-dir is required with --release")
+        return run_release(
+            ReleaseSpec(
+                repo=target.repo,
+                identity=run_identity(parser, args, target.ref, target.sha),
+                tool=target.tool,
+                provenance_dir=Path(args.provenance_dir),
+            )
+        )
     if args.provenance_dir is not None:
         return run_gate(
             GateSpec(
@@ -3053,14 +3446,6 @@ def dispatch(
                 identity=run_identity(parser, args, target.ref, target.sha),
                 tool=target.tool,
                 provenance_dir=Path(args.provenance_dir),
-            )
-        )
-    if args.release:
-        return run_release(
-            ReleaseSpec(
-                repo=target.repo,
-                identity=run_identity(parser, args, target.ref, target.sha),
-                tool=target.tool,
             )
         )
     parser.error(

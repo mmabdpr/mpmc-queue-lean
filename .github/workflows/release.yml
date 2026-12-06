@@ -176,7 +176,71 @@ jobs:
             done
           done
 
-      - name: Require exact CodeQL analyses and zero open alerts
+      - name: Download selected CodeQL attempt's SARIF provenance
+        shell: bash
+        env:
+          CODEQL_RUN_ID: ${{ steps.green_ci.outputs.codeql_run_id }}
+          CODEQL_RUN_ATTEMPT: ${{ steps.green_ci.outputs.codeql_run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$CODEQL_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Missing or invalid CodeQL run id '$CODEQL_RUN_ID'." >&2
+            exit 1
+          fi
+          if [[ ! "$CODEQL_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Missing or invalid CodeQL attempt '$CODEQL_RUN_ATTEMPT'." >&2
+            exit 1
+          fi
+          # The Actions artifact API lists artifacts per workflow run, not per
+          # attempt.  The analyze jobs therefore name each artifact with the
+          # attempt and language, and this step accepts only the exact four
+          # names for the selected attempt.  A missing, duplicate, or expired
+          # artifact fails closed; artifacts from another attempt are never
+          # used as a fallback.
+          prefix="codeql-provenance-$CODEQL_RUN_ATTEMPT-"
+          artifacts_json="$RUNNER_TEMP/codeql-artifacts.json"
+          gh api -H "Accept: application/vnd.github+json" \
+            "repos/$GH_REPO/actions/runs/$CODEQL_RUN_ID/artifacts?per_page=100" \
+            > "$artifacts_json"
+          if [[ "$(jq -r '.total_count == (.artifacts | length)' "$artifacts_json")" != true ]]; then
+            echo "::error::Artifact listing for run $CODEQL_RUN_ID is truncated or inconsistent." >&2
+            exit 1
+          fi
+          selection="$(jq -r --arg prefix "$prefix" '
+            .artifacts[] | select(.name | startswith($prefix)) |
+            [.id, .name, (.expired | tostring)] | @tsv
+          ' "$artifacts_json")"
+          expected="$(printf '%s\n' \
+            "${prefix}c-cpp" "${prefix}csharp" "${prefix}python" \
+            "${prefix}actions" | LC_ALL=C sort)"
+          actual="$(printf '%s\n' "$selection" | cut -f2 | LC_ALL=C sort)"
+          if [[ -z "$selection" || "$actual" != "$expected" ]]; then
+            echo "::error::Run $CODEQL_RUN_ID attempt $CODEQL_RUN_ATTEMPT does" \
+              "not have exactly the expected provenance artifacts." >&2
+            printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2
+            exit 1
+          fi
+          dest="$RUNNER_TEMP/codeql-provenance"
+          zips="$RUNNER_TEMP/codeql-provenance-zips"
+          rm -rf "$dest" "$zips"
+          mkdir -p "$dest" "$zips"
+          while IFS=$'\t' read -r artifact_id artifact_name expired; do
+            if [[ ! "$artifact_id" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Artifact $artifact_name has invalid id '$artifact_id'." >&2
+              exit 1
+            fi
+            if [[ "$expired" != false ]]; then
+              echo "::error::Artifact $artifact_name has expired." >&2
+              exit 1
+            fi
+            gh api -H "Accept: application/vnd.github+json" \
+              "repos/$GH_REPO/actions/artifacts/$artifact_id/zip" \
+              > "$zips/$artifact_name.zip"
+            unzip -q "$zips/$artifact_name.zip" -d "$dest/$artifact_name"
+          done <<<"$selection"
+          find "$dest" -type f -name '*.json' -print | LC_ALL=C sort
+
+      - name: Require the selected attempt's SARIF provenance and zero open alerts
         shell: bash
         env:
           COMMIT: ${{ steps.metadata.outputs.commit }}
@@ -192,12 +256,9 @@ jobs:
             echo "::error::Missing or invalid CodeQL attempt '$CODEQL_RUN_ATTEMPT'." >&2
             exit 1
           fi
-          # API-authoritative: verify the exact successful push run attempt,
-          # its complete analyze-job set, and exactly one analysis per
-          # language attributable to that attempt at the exact ref/commit.  No
-          # workflow artifact is downloaded or executed.
           python3 tools/check_codeql_alerts.py \
             --release \
+            --provenance-dir "$RUNNER_TEMP/codeql-provenance" \
             --repo "$GH_REPO" --ref refs/heads/main --sha "$COMMIT" \
             --run-id "$CODEQL_RUN_ID" --run-attempt "$CODEQL_RUN_ATTEMPT"
 

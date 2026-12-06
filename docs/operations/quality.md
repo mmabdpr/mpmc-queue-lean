@@ -1083,58 +1083,71 @@ the action's `sarif-id` output, requires the upload's
 analysis filtered by that SARIF id. The record must match the independently
 expected analysis key `.github/workflows/codeql.yml:analyze`, category
 `/language:<language>`, the exact ref and commit, tool `CodeQL`, CLI `2.27.4`,
-zero results, and a positive rule count. The artifact name includes
-the workflow attempt and language, and the aggregate job downloads only the
+zero results, and a positive rule count, and it stores that tool and CLI version
+alongside a non-empty SARIF upload id. The artifact name includes the workflow
+attempt and language, and the aggregate job downloads only the
 `codeql-provenance-<attempt>-*` artifacts for its own run.
 
 The aggregate gate requires exactly one provenance document per expected
 language (`c-cpp`, `csharp`, `python`, and `actions`) and rejects missing,
 duplicate, extra, or stale documents. It validates every document's run id,
-attempt, ref, commit, workflow, key, and category against the gate's own
-workflow identity, then re-queries each recorded SARIF upload and its filtered
-analysis before querying open alerts. There is no newest-record selection: an
-older upload for the same commit or a newer upload for another commit cannot
-satisfy the gate. Every open CodeQL alert at the ref fails, including one whose
-most recent instance has moved to a later commit. A missing, failed, displaced,
-or unprepared upload, a malformed or unusable API response, or any open alert
-fails the gate. The ref is `refs/pull/<number>/merge` and the merge commit for a
-pull request, the branch ref and head commit for a push or dispatch, and the
-default branch for the scheduled run.
+attempt, ref, commit, workflow, key, category, tool, CLI version, and non-empty
+SARIF id against the gate's own workflow identity, then re-queries each recorded
+SARIF upload and its filtered analysis before querying open alerts. There is no
+newest-record selection: an older upload for the same commit or a newer upload
+for another commit cannot satisfy the gate. Every open CodeQL alert at the ref
+fails, including one whose most recent instance has moved to a later commit. A
+missing, failed, displaced, or unprepared upload, a malformed or unusable API
+response, or any open alert fails the gate. The ref is
+`refs/pull/<number>/merge` and the merge commit for a pull request, the branch
+ref and head commit for a push or dispatch, and the default branch for the
+scheduled run.
 
-The provenance artifact is a same-run handoff only. Its name includes the
-workflow attempt and language, the aggregate job downloads only
-`codeql-provenance-<attempt>-*` from its own run, and no later run, release
-gate, or external consumer reads it. The seven-day retention is therefore
-chosen for delayed diagnosis and a same-run rerun, not as durable evidence: the
-release gate independently re-reads the Actions and code-scanning APIs.
+The provenance artifact is the durable record the release workflow reads. Its
+name includes the workflow attempt and language; the aggregate job downloads
+only `codeql-provenance-<attempt>-*` from its own run, and the release workflow
+downloads only the artifacts named for the selected run's attempt. The
+artifacts use 30-day retention. If they are missing, expired, duplicated, or
+unreadable, the release fails closed and never falls back to API-only
+attribution or another attempt.
 
 The release gate requires exactly one completed successful push run for each of
 the four workflows on `main` for the tagged commit and records the CodeQL run id
-and attempt. It never downloads or executes workflow artifacts. Instead,
-`tools/check_codeql_alerts.py --release` verifies the recorded run attempt
-through the Actions API (`head_branch` `main`, exact `head_sha`, event `push`,
-workflow `codeql.yml`, status completed, conclusion success), then fetches
-every job in that
-attempt and requires exactly one completed successful `Analyze <language>` job
-for each expected language, rejecting any other `Analyze` job. It reads the
-code-scanning API for exactly one
-analysis per expected language with the expected category and analysis key, the
-exact ref and commit, creation between the attempt's `run_started_at` and its
-completion `updated_at` upper bound, no analysis error, zero results, and a
-positive rule count, and finally requires zero open alerts at
-`refs/heads/main`. The code-scanning API does not expose a
-workflow run id or attempt on an analysis record, so the boundary is explicit:
-the complete job set, the attempt start time, and the attempt's own completion
-time attribute analyses to that attempt. A later same-commit analysis created
-after the selected attempt completed can neither fill a missing language nor
-satisfy a language whose attempt analysis is absent. The exact ref/commit and a
-unique category per language reject older or concurrent records. A duplicate
-analysis for one language fails
-closed. Re-dispatching an older tag is still not a snapshot release: the
-original runs must remain retained, and the open-alert query is against the
-current `refs/heads/main`, so a later alert on `main` can block a tag whose own
-analysis was clean. Release a new patch from current `main` instead of moving
-the tag.
+and attempt. It downloads the provenance artifacts named
+`codeql-provenance-<attempt>-<language>` for that exact run and requires exactly
+one unexpired artifact per expected language. The Actions artifact API lists
+artifacts per workflow run and has no attempt-scoped listing endpoint, so the
+attempt-scoped names and the exact four-name set bind the download to the
+selected attempt; a missing, duplicate, expired, or unexpected name fails and
+there is no fallback to another attempt.
+
+`tools/check_codeql_alerts.py --release --provenance-dir ...` then verifies the
+recorded run attempt through the Actions API (`head_branch` `main`, exact
+`head_sha`, event `push`, workflow `codeql.yml`, status completed, conclusion
+success), and requires exactly one completed successful
+`Analyze <language>` job per expected language, rejecting any other `Analyze`
+job. It requires exactly one provenance document per expected language and
+rejects missing, duplicate, extra, or stale documents. Every document must name
+the selected run id and attempt, the exact ref and commit, workflow
+`codeql.yml`, key `.github/workflows/codeql.yml:analyze`, category
+`/language:<language>`, tool `CodeQL`, CLI `2.27.4`, and a non-empty SARIF upload
+id. For each document the checker re-queries that exact SARIF upload: processing
+must be complete with no errors, exactly one analysis must carry the recorded
+SARIF id, and that analysis must have the expected category, key, ref, commit,
+tool, CLI version, zero results, a positive rule count, no error, and a creation
+time inside the attempt's `run_started_at`..`updated_at` window. It also
+examines the ref's analyses inside that window and rejects a same-category
+analysis whose SARIF id is missing or differs from the recorded document, so a
+lookalike analysis at the same ref, commit, category, and time cannot substitute
+for the attempt's upload. A duplicate analysis for the recorded SARIF upload
+fails closed. Finally it requires zero open alerts at `refs/heads/main`. A
+missing or failed run, a failed API call, unusable JSON, a missing or expired
+provenance artifact, or a substitute SARIF id fails closed. Re-dispatching an
+older tag is still not a snapshot release: the original runs and the selected
+attempt's unexpired provenance artifacts must remain retained, and the
+open-alert query is against the current `refs/heads/main`, so a later alert on
+`main` can block a tag whose own analysis was clean. Release a new patch from
+current `main` instead of moving the tag.
 
 ## Pinning and compatibility lanes
 

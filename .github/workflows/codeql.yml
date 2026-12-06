@@ -184,14 +184,18 @@ jobs:
       - name: Upload SARIF provenance
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          # The release workflow downloads this exact attempt's artifacts to
+          # bind release evidence to the recorded SARIF ids, so the name must
+          # stay attempt-scoped and the retention must cover delayed releases.
           name: codeql-provenance-${{ github.run_attempt }}-${{ matrix.language }}
           path: ${{ runner.temp }}/codeql-provenance.json
           if-no-files-found: error
           # The aggregate job runs in this same workflow attempt and downloads
-          # the artifact immediately.  Seven days covers delayed diagnosis and
-          # same-run reruns; the release gate reads the Actions and
-          # code-scanning APIs and never depends on this artifact.
-          retention-days: 7
+          # the artifact immediately; the release workflow downloads the
+          # selected attempt's artifacts from the Actions API.  Thirty days
+          # covers delayed tagging; an expired artifact fails closed and
+          # requires re-running all CodeQL jobs.
+          retention-days: 30
 
   alerts:
     name: CodeQL open alerts
