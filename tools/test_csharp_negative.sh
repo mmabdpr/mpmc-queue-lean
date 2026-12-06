@@ -237,10 +237,14 @@ selftest_parser
 
 # Positive control: without a negative define the fixture must compile under
 # the default analyzer and warnings-as-errors profile.  This also proves the
-# reference project and the extra compiler flags are healthy.  The
+# reference project and the extra compiler flags are healthy.  The analyzer
+# settings are passed explicitly so disabling them in the project or an
+# inherited property fails this control instead of silently weakening it.  The
 # negative-only MpmcNegativeFixture property is deliberately not passed here.
 positive_log="${tmp}/positive.log"
-if ! build_fixture positive >"$positive_log" 2>&1; then
+if ! build_fixture positive \
+  -p:EnableNETAnalyzers=true \
+  -p:EnforceCodeStyleInBuild=true >"$positive_log" 2>&1; then
   echo "negative fixture did not compile without a negative define (positive control)" >&2
   tail -60 "$positive_log" >&2
   exit 1

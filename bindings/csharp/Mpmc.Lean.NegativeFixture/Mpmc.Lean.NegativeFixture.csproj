@@ -12,7 +12,7 @@ SPDX-License-Identifier: CPAL-1.0
     <ImplicitUsings>disable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <!-- This project is a synthetic compiler-error input, not shipped code.
-        The positive control, the static probes, the solution build, and the
+        The positive control, the Debug and Release static probes, and the
         CodeQL positive-control extraction leave the negative-only
         MpmcNegativeFixture property undefined, so analyzers and code style
         stay enabled.  Only the three intentionally uncompilable negative cases

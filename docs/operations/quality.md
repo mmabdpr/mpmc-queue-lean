@@ -117,7 +117,7 @@ ad-hoc suppression.
 | C/C++ format          | clang-format                     | LLVM base, 2-space, 80 columns; every tracked C/C++ source (`.c`, `.cc`, `.cpp`, `.cxx`), header (`.h`, `.hh`, `.hpp`, `.hxx`), and `.inc` file, including the generated `bindings/c/include/mpmc/detail/kernel.inc`; the selector inventory is self-tested with representative `.hh`/`.hxx` paths; the generator emits clang-format-canonical 80-column text, so no generated-file formatter exception is needed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | C/C++ analysis        | clang-tidy                       | Bazel `-c opt`/NDEBUG actions plus explicit profiles (public headers, consumers, CBMC harnesses, comparison stub); test/benchmark/example/consumer child profile inherits the root profile; on arm64 Linux a second `--config=arm64-lse` aquery pass; Linux and macOS lanes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Analyzer set          | `tools/check_analyzer_set.py`    | `tools/quality/analyzer-set.toml` is the canonical closed set: every tracked path maps to exactly one language by exact path, directory prefix, basename, or suffix; every code language has a blocking tool; the configured CodeQL matrix must equal the exact `c-cpp: manual`, `csharp: manual`, `python: none`, `actions: none` pairs, with duplicate, extra, missing, and build-mode-mutated cells rejected; the fixed executable lane registry is compared with the `tools/quality.sh` required block and its real invocations in both directions (including both `ruff` and `taplo` subcommand lanes and every checker-script invocation), an unknown command fails, and every exclusion carries its policy reason; run before the language-specific gates                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| C#                    | .NET analyzers                   | `latest-all` with every analyzer diagnostic promoted to a warning and warnings treated as errors, IDE0005, code style in build; the negative fixture conditionally disables analyzers only for its intentionally uncompilable negative builds; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| C#                    | .NET analyzers                   | all rules enabled by the SDK's `latest-all` analysis level plus IDE0005; code style in build and warnings as errors; the static checks probe analyzer, code-style, and audit properties in Debug and Release and build a seeded control that fails unless CA1031 and IDE0005 are enforced; the negative fixture conditionally disables analyzers only for its intentionally uncompilable negative builds; restore-time NuGet audit over all direct and transitive packages, with `NU1900`, `NU1901`--`NU1904`, and `NU1905` as errors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Dependency advisories | cargo-audit                      | 0.23.0 over every tracked `Cargo.lock`; RustSec vulnerabilities and warnings fail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | npm advisories        | npm audit                        | The committed `tools/quality/package-lock.json`; `--audit-level=low`, `--package-lock-only`; no install or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Python advisories     | pip-audit                        | 2.10.1 over the complete hash-locked `tools/quality/requirements.txt`; `--require-hashes --disable-pip --strict`; no resolution or lock rewrite                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -696,33 +696,42 @@ inline_always allowances keep the measured codegen stable.
 
 The C# test project documents every public fixture and test method, so
 `GenerateDocumentationFile` keeps IDE0005 active; no `NoWarn` suppression is
-used. The
-negative fixture is restored and checked separately with
+used. The C# examples sit at the project root and use the project root
+namespace `Mpmc.Lean.Examples` with distinct entry-point type names, so IDE0130
+holds without a directory-wide folder-matching override. The negative fixture
+is restored and checked separately with
 `dotnet format whitespace ... --verify-no-changes --no-restore` before the
 negative cases build it, so its negative-case code is still formatted.
 
 The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
 `bench/csharp/Mpmc.Lean.Benchmarks.csproj`,
-`../../examples/csharp/Mpmc.Lean.Examples.csproj`, and the
-`Mpmc.Lean.Package` packaging project, so the existing C# build and
-`dotnet format` commands cover the benchmark project, the C# examples, and the
-packaging project. The negative fixture project is the deliberate exception:
-its positive-control `#else` branch is required to compile without a negative
-define, while its negative `#if` cases are expected to fail. It is excluded
-from the solution; `tools/test_csharp_negative.sh` first builds the positive
-control and then builds once per negative case.
+`examples/csharp/Mpmc.Lean.Examples.csproj`, and the `Mpmc.Lean.Package`
+packaging project, so the existing C# build and `dotnet format` commands cover
+the benchmark project, the C# examples, and the packaging project. The negative
+fixture project is the deliberate exception: its positive-control `#else`
+branch is required to compile without a negative define, while its negative
+`#if` cases are expected to fail. It is excluded from the solution;
+`tools/test_csharp_negative.sh` first builds the positive control with
+analyzers enabled and then builds once per negative case.
 
 The fixture keeps `EnableNETAnalyzers` and `EnforceCodeStyleInBuild` at their
-inherited enabled defaults. The positive-control build, the solution build, the
-static probes, and the CodeQL positive-control extraction therefore all use the
-same `latest-all` warnings-as-errors profile. Only the three intentionally
-uncompilable negative builds pass `-p:MpmcNegativeFixture=true`, and the
-project conditions both settings to false for that invocation alone; the
-expected CS diagnostic is otherwise masked by the binding tree's closed
-analyzer profile, and style fixes would move the fixed source regions the
-script asserts on. `tools/test_csharp_static.sh` probes the effective values
-with and without that property and rejects a positive-control path that sets
-it. The exception covers only those intentionally uncompilable cases.
+inherited enabled defaults. The positive-control build, the solution build, and
+the CodeQL positive-control extraction therefore all use the same `latest-all`
+warnings-as-errors profile. Only the three intentionally uncompilable negative
+builds pass `-p:MpmcNegativeFixture=true`, and the project conditions both
+settings to false for that invocation alone; the expected CS diagnostic is
+otherwise masked by the binding tree's analyzer profile, and style fixes would
+move the fixed source regions the script asserts on.
+`tools/test_csharp_static.sh` probes the effective values in Debug and Release,
+with and without that property, and rejects a positive-control path that sets
+it. The same script loads the solution's `dotnet format` workspace at
+diagnostic verbosity with `MpmcCSharpTesting=true` so the test project's
+project reference resolves to the single loaded project; it fails on any
+workspace-load warning and asserts that all seven solution projects and 53
+documents were analyzed. A seeded temporary project that imports the real
+policy must fail with CA1031 and IDE0005, proving that analyzer and IDE
+enforcement are on. The exception covers only those intentionally uncompilable
+cases.
 
 ### Structured and embedded inputs
 
@@ -1238,9 +1247,10 @@ channel, ABI, or proof.
 - `Mpmc.Lean.NegativeFixture` is the only project that conditionally disables
   analyzers. `EnableNETAnalyzers` and `EnforceCodeStyleInBuild` are false only
   when the negative-only `MpmcNegativeFixture=true` property is set. The
-  positive control, solution build, static probes, and CodeQL extraction leave
-  the property undefined and build with analyzers and warnings as errors. The
-  exception covers only the three intentionally uncompilable negative cases.
+  positive control, solution build, static probes in Debug and Release, and
+  CodeQL extraction leave the property undefined and build with analyzers and
+  warnings as errors. The exception covers only the three intentionally
+  uncompilable negative cases.
 - `.yamllint` requires `document-start` and a 120-column line-length policy.
   Every tracked YAML document, including the extensionless config files, starts
   with `---`; `truthy` keys are checked as strings because GitHub's `on:` is a

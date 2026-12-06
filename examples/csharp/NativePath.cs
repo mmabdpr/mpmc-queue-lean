@@ -5,6 +5,8 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 
+namespace Mpmc.Lean.Examples;
+
 // Bazel passes MPMC_LIBRARY_PATH as a runfiles-relative path. The production
 // loader requires an absolute path, so resolve it before the first P/Invoke.
 internal static class NativePath

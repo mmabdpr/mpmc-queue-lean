@@ -19,8 +19,11 @@ SPDX-License-Identifier: CPAL-1.0
     <IsPackable>false</IsPackable>
     <!-- Every example is a standalone program, so this project builds them as
         one library: several files define Main, which is only an error for an
-        executable. The solution build and dotnet format then analyze all of
-        them with the same profile as the binding tree. -->
+        executable.  All example files live at the project root and use the
+        project root namespace with distinct entry-point type names, so IDE0130
+        holds without a folder-matching override.  The solution build and
+        dotnet format then analyze all of them with the same profile as the
+        binding tree. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest-all</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>

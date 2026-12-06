@@ -18,11 +18,10 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Mpmc.Lean;
 
-namespace Examples.LargeObject;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class LargeObjectExample
 {
     private const int HeaderBytes = 64;
     private const ulong Magic = 0x4d504d434c415247;

@@ -16,11 +16,10 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Mpmc.Lean;
 
-namespace Examples.WorkerPool;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class WorkerPoolExample
 {
     private const int ProducerCount = 2;
     private const int ConsumerCount = 3;

@@ -113,16 +113,23 @@ bazel-bin/bench/large_compare/large_compare run \
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
   The macOS job adds the two-process iceoryx2 odd-tail smoke above.
-- The C# check builds `bindings/csharp/Mpmc.Lean.slnx`, which includes
+- The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
   `bench/csharp/Mpmc.Lean.Benchmarks.csproj`,
-  `../../examples/csharp/Mpmc.Lean.Examples.csproj`, and the
-  `Mpmc.Lean.Package` packaging project, with the SDK's recommended analyzers
-  and IDE0005. It runs the NUnit suite, `dotnet format`, and the scoped-span
-  negative fixture. The fixture keeps analyzers and code style enabled by
-  default, including for its positive-control branch and the CodeQL extraction;
-  only its three intentionally uncompilable negative builds set
-  `-p:MpmcNegativeFixture=true`. `tools/package_smoke.sh` checks the production
-  package separately.
+  `examples/csharp/Mpmc.Lean.Examples.csproj`, and the `Mpmc.Lean.Package`
+  packaging project. The solution build enables every rule enabled by the
+  SDK's `latest-all` analysis level plus IDE0005, with code style in build and
+  warnings as errors. `tools/test_csharp_static.sh` restores and builds that
+  solution in Release, verifies `dotnet format` over the solution at diagnostic
+  verbosity, and probes the effective analyzer, code-style, audit, and
+  warnings-as-errors properties in Debug and Release. `tools/test_csharp.sh`
+  runs the NUnit suite through Bazel and repeats the formatting and
+  negative-fixture checks when static checks are enabled. The negative fixture
+  is excluded from the solution: `tools/test_csharp_negative.sh` builds its
+  positive control with analyzers and `-warnaserror`, then builds each of the
+  three intentionally uncompilable cases once with
+  `-p:MpmcNegativeFixture=true`; the static script probes the fixture's
+  effective properties in Debug and Release, with and without that property.
+  `tools/package_smoke.sh` checks the production package separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C
   translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
 - Lean sources must contain no `sorry` or `admit`, and no new `axiom`

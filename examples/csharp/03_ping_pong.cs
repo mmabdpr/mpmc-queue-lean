@@ -23,11 +23,10 @@ using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Mpmc.Lean;
 
-namespace Examples.PingPong;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class PingPongExample
 {
     private const int Rounds = 32;
     private const int TimeoutSeconds = 20;

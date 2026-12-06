@@ -14,11 +14,10 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
-using Mpmc.Lean;
 
-namespace Examples.Backpressure;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class BackpressureExample
 {
     private const int Capacity = 4;
 

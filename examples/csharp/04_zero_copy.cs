@@ -18,11 +18,10 @@ using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
-using Mpmc.Lean;
 
-namespace Examples.ZeroCopy;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class ZeroCopyExample
 {
     private const int FrameCount = 3;
     private const int SlotSize = 128;

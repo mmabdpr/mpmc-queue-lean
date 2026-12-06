@@ -12,11 +12,12 @@ SPDX-License-Identifier: CPAL-1.0
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
-    <!-- Pin the complete built-in analyzer profile and run IDE code-style
-        rules so the C# tree (library, tests, harnesses, examples, benchmarks,
-        and package consumers) is gated by every rule the pinned SDK exposes.
-        The repository-root .editorconfig promotes the resulting diagnostics to
-        warnings, which TreatWarningsAsErrors makes blocking. -->
+    <!-- Enable every rule that the pinned SDK's `latest-all` analysis level
+        enables, plus IDE0005, and run the IDE code-style rules during build.
+        `latest-all` is the exact profile: legacy and opt-in CA rules such as
+        CA1014 and CA1502 stay disabled.  The repository .editorconfig sets the
+        analyzer severity and names IDE0005; TreatWarningsAsErrors makes every
+        reported diagnostic blocking. -->
     <AnalysisLevel>latest-all</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <!-- Audit every direct and transitive package from the explicit audit

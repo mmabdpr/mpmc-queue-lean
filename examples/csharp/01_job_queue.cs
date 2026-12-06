@@ -12,11 +12,10 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
-using Mpmc.Lean;
 
-namespace Examples.JobQueue;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class JobQueueExample
 {
     private const int Capacity = 1024;
 
