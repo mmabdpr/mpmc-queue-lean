@@ -366,7 +366,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   unsigned char success = 0;
   uint64_t previous = expected;
-  // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+  // NOLINTNEXTLINE(hicpp-no-assembler): 64-bit scalar lock cmpxchgq CAS; the shared-memory backend uses an audited fixed instruction sequence
   __asm__ __volatile__("lock cmpxchgq %3, %1\n\t"
                        "sete %0"
                        : "=q"(success), "+m"(*pointer), "+a"(previous)
@@ -385,10 +385,10 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
 static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   uint64_t value = 0;
   if (order == __ATOMIC_SEQ_CST) {
-    // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+    // NOLINTNEXTLINE(hicpp-no-assembler): seq_cst dmb ish fence for the 64-bit scalar load; the shared-memory backend uses an audited fixed instruction sequence
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
-  // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+  // NOLINTNEXTLINE(hicpp-no-assembler): 64-bit scalar ldar load; the shared-memory backend uses an audited fixed instruction sequence
   __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(pointer) : "memory");
   return value;
 }
@@ -449,20 +449,20 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
   return success;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired); the atomic builtin requires a non-const address
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired); the inline asm writes through the pointer, and the public C ABI keeps it non-const
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   /* LSE has a single-instruction 64-bit compare-and-swap.  Using it instead
    * of an LDXR/STXR loop keeps the hint CAS out of the exclusive-reservation
    * granule interference that affects the baseline path. */
   uint64_t observed = expected;
-  // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+  // NOLINTNEXTLINE(hicpp-no-assembler): 64-bit scalar casal CAS; the shared-memory backend uses an audited fixed instruction sequence
   __asm__ __volatile__("casal %[observed], %[desired], [%[ptr]]"
                        : [observed] "+r"(observed)
                        : [ptr] "r"(pointer), [desired] "r"(desired)
                        : "cc", "memory");
   if (order == __ATOMIC_SEQ_CST) {
-    // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+    // NOLINTNEXTLINE(hicpp-no-assembler): seq_cst dmb ish fence after the 64-bit scalar CAS; the shared-memory backend uses an audited fixed instruction sequence
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
   return observed == expected ? 1 : 0;
@@ -477,10 +477,10 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
 static inline uint64_t mpmc_load_u64(const uint64_t *pointer, int order) {
   uint64_t value = 0;
   if (order == __ATOMIC_SEQ_CST) {
-    // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+    // NOLINTNEXTLINE(hicpp-no-assembler): seq_cst dmb ish fence for the 64-bit scalar load; the shared-memory backend uses an audited fixed instruction sequence
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
-  // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+  // NOLINTNEXTLINE(hicpp-no-assembler): 64-bit scalar ldar load; the shared-memory backend uses an audited fixed instruction sequence
   __asm__ __volatile__("ldar %0, [%1]" : "=r"(value) : "r"(pointer) : "memory");
   return value;
 }
@@ -554,7 +554,7 @@ static inline uint64_t mpmc_cas_cell(mpmc_cell *cell, uint64_t expected_marker,
   return success;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired); the atomic builtin requires a non-const address
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, readability-non-const-parameter): fixed public-C-ABI 64-bit CAS parameter order (pointer, expected, desired); the inline asm writes through the pointer, and the public C ABI keeps it non-const
 static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
                                     uint64_t desired, int order) {
   /* ARMv8.0 has no LSE CAS.  Use an acquire/release LL/SC loop; a failed
@@ -562,7 +562,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
    * the successful store (or the failed clear), matching the hook contract. */
   uint64_t observed = 0;
   uint32_t success = 0;
-  // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+  // NOLINTNEXTLINE(hicpp-no-assembler): 64-bit scalar ldaxr/stlxr CAS loop; the shared-memory backend uses an audited fixed instruction sequence
   __asm__ __volatile__(
       "1:\n\t"
       "ldaxr %[observed], [%[ptr]]\n\t"
@@ -580,7 +580,7 @@ static inline uint64_t mpmc_cas_u64(uint64_t *pointer, uint64_t expected,
       : [ptr] "r"(pointer), [expected] "r"(expected), [desired] "r"(desired)
       : "x3", "cc", "memory");
   if (order == __ATOMIC_SEQ_CST) {
-    // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
+    // NOLINTNEXTLINE(hicpp-no-assembler): seq_cst dmb ish fence after the 64-bit scalar CAS; the shared-memory backend uses an audited fixed instruction sequence
     __asm__ __volatile__("dmb ish" ::: "memory");
   }
   return success;

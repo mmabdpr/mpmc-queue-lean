@@ -466,6 +466,7 @@ public:
    * is cancelled and std::length_error is thrown.  A reserve failure is
    * returned as a status without calling fn.
    */
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the callback is intentionally invoked as an lvalue, matching the documented call contract
   template <typename F> auto send_with(F &&callback) -> status {
     /* Capture the stable C handle.  The callback must not close, move,
      * move-assign, or destroy the channel.  publish/cancel still target the
@@ -486,8 +487,8 @@ public:
 
     std::uint64_t len = 0;
     try {
-      len = static_cast<std::uint64_t>(std::forward<F>(callback)(
-          static_cast<std::uint8_t *>(buffer), capacity));
+      len = static_cast<std::uint64_t>(
+          callback(static_cast<std::uint8_t *>(buffer), capacity));
     } catch (...) {
       (void)mpmc_shm_cancel(handle, &ticket);
       throw;

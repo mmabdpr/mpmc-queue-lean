@@ -52,10 +52,12 @@ csharp_style_var_for_built_in_types = false:warning
 csharp_style_var_when_type_is_apparent = false:warning
 csharp_style_var_elsewhere = false:warning
 
-# The closed analyzer set runs every built-in .NET SDK diagnostic (CA and IDE)
-# with AnalysisLevel=latest-all.  Promote all of them from their per-rule
-# defaults to warnings so TreatWarningsAsErrors makes each finding blocking,
-# including for the benchmark and example projects outside bindings/csharp.
+# The closed analyzer set enables every rule that the pinned SDK's
+# AnalysisLevel=latest-all enables, plus IDE0005; CA1014 and CA1502 are not
+# part of that profile and stay disabled.  Promote every reported diagnostic
+# from its per-rule default to a warning so TreatWarningsAsErrors makes each
+# finding blocking, including for the benchmark and example projects outside
+# bindings/csharp.
 dotnet_analyzer_diagnostic.severity = warning
 # Keep the unnecessary-using rule explicit so EnforceCodeStyleInBuild and
 # dotnet format still surface it wherever a documentation file is generated.

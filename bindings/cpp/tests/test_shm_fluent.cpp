@@ -2913,6 +2913,169 @@ void test_typed_loads() {
   cleanup(name);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Callback lvalue contract                                                  */
+/* ------------------------------------------------------------------------- */
+
+/* The public checks accept an action or visitor by lvalue, so a temporary
+ * must be invoked as an lvalue.  An `operator() &`-only functor has to
+ * compile, and a dual-overload functor must select the `&` overload on every
+ * visit. */
+struct lvalue_only_byte_visitor {
+  std::uint64_t *visits = nullptr;
+
+  void operator()(std::byte value) const & {
+    (void)value;
+    ++*visits;
+  }
+};
+
+struct lvalue_only_borrow_action {
+  std::uint64_t *visits = nullptr;
+
+  auto operator()(fluent::borrow_ref &borrow) const & -> fluent::flow {
+    (void)borrow;
+    ++*visits;
+    return fluent::flow::next;
+  }
+};
+
+struct lvalue_only_disposition_action {
+  std::uint64_t *visits = nullptr;
+  std::uint64_t *bytes = nullptr;
+
+  auto operator()(
+      fluent::disposition_borrow &borrow) const & -> fluent::disposition {
+    borrow.for_each_byte(lvalue_only_byte_visitor{bytes});
+    ++*visits;
+    return fluent::disposition::ack;
+  }
+};
+
+struct ref_qualified_byte_visitor {
+  std::uint64_t *lvalue_visits = nullptr;
+  std::uint64_t *rvalue_visits = nullptr;
+
+  void operator()(std::byte value) const & {
+    (void)value;
+    ++*lvalue_visits;
+  }
+  void operator()(std::byte value) const && {
+    (void)value;
+    ++*rvalue_visits;
+  }
+};
+
+struct ref_qualified_borrow_action {
+  std::uint64_t *lvalue_visits = nullptr;
+  std::uint64_t *rvalue_visits = nullptr;
+
+  auto operator()(fluent::borrow_ref &borrow) const & -> fluent::flow {
+    (void)borrow;
+    ++*lvalue_visits;
+    return fluent::flow::stop;
+  }
+  auto operator()(fluent::borrow_ref &borrow) const && -> fluent::flow {
+    (void)borrow;
+    ++*rvalue_visits;
+    return fluent::flow::next;
+  }
+};
+
+struct lvalue_only_send_callback {
+  std::uint64_t *calls = nullptr;
+
+  auto operator()(const std::uint8_t *buffer,
+                  std::uint64_t capacity) const & -> std::uint64_t {
+    (void)buffer;
+    (void)capacity;
+    ++*calls;
+    return 0;
+  }
+};
+
+void check_lvalue_only_callbacks(const fluent::channel &channel,
+                                 shm::channel &producer) {
+  std::uint64_t visits = 0;
+  send_text(producer, "ab");
+  const fluent::drain_result visit_result =
+      channel.consume().take(1).try_for_each_borrowed(
+          [&](fluent::borrow_ref &borrow) {
+            borrow.for_each_byte(lvalue_only_byte_visitor{&visits});
+            return fluent::flow::next;
+          });
+  CHECK(visit_result.status == fluent::drain_status::completed);
+  CHECK(visits == 2);
+
+  std::uint64_t borrow_visits = 0;
+  send_text(producer, "e");
+  const fluent::drain_result borrow_result =
+      channel.consume().take(1).try_for_each_borrowed(
+          lvalue_only_borrow_action{&borrow_visits});
+  CHECK(borrow_result.status == fluent::drain_status::completed);
+  CHECK(borrow_visits == 1);
+
+  std::uint64_t disposition_visits = 0;
+  std::uint64_t disposition_bytes = 0;
+  send_text(producer, "f");
+  const fluent::drain_result disposition_result =
+      channel.consume().take(1).try_for_each_disposition(
+          lvalue_only_disposition_action{&disposition_visits,
+                                         &disposition_bytes});
+  CHECK(disposition_result.status == fluent::drain_status::completed);
+  CHECK(disposition_visits == 1);
+  CHECK(disposition_bytes == 1);
+}
+
+void check_ref_qualified_callbacks(const fluent::channel &channel,
+                                   shm::channel &producer) {
+  std::uint64_t byte_lvalue_visits = 0;
+  std::uint64_t byte_rvalue_visits = 0;
+  send_text(producer, "cd");
+  const fluent::drain_result qualified_visit =
+      channel.consume().take(1).try_for_each_borrowed(
+          [&](fluent::borrow_ref &borrow) {
+            borrow.for_each_byte(ref_qualified_byte_visitor{
+                &byte_lvalue_visits, &byte_rvalue_visits});
+            return fluent::flow::next;
+          });
+  CHECK(qualified_visit.status == fluent::drain_status::completed);
+  CHECK(byte_lvalue_visits == 2);
+  CHECK(byte_rvalue_visits == 0);
+
+  std::uint64_t action_lvalue_visits = 0;
+  std::uint64_t action_rvalue_visits = 0;
+  send_text(producer, "g");
+  send_text(producer, "h");
+  const fluent::drain_result qualified_action =
+      channel.consume().take(2).try_for_each_borrowed(
+          ref_qualified_borrow_action{&action_lvalue_visits,
+                                      &action_rvalue_visits});
+  CHECK(qualified_action.status == fluent::drain_status::stopped);
+  CHECK(qualified_action.matches == 1);
+  CHECK(action_lvalue_visits == 1);
+  CHECK(action_rvalue_visits == 0);
+
+  std::uint64_t send_calls = 0;
+  CHECK_STATUS(producer.send_with(lvalue_only_send_callback{&send_calls}),
+               shm::status::ok);
+  CHECK(send_calls == 1);
+}
+
+void test_callback_lvalue_contract() {
+  const std::string name = make_name("lvalue-callback");
+  {
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kDefaultSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kDefaultSlotBytes));
+
+    check_lvalue_only_callbacks(channel, producer);
+    check_ref_qualified_callbacks(channel, producer);
+  }
+  cleanup(name);
+}
+
 } // namespace
 
 /* ------------------------------------------------------------------------- */
@@ -2961,6 +3124,7 @@ auto main() -> int {
   run_test("stop_token_wakes_blocking_terminal",
            test_stop_token_wakes_blocking_terminal);
   run_test("typed_loads", test_typed_loads);
+  run_test("callback_lvalue_contract", test_callback_lvalue_contract);
   run_test("pinned_outlives_channel", test_pinned_outlives_channel);
   run_test("recipe_outlives_channel", test_recipe_outlives_channel);
   run_test("compare", test_compare);

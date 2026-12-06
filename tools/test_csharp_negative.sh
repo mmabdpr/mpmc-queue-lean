@@ -237,10 +237,12 @@ selftest_parser
 
 # Positive control: without a negative define the fixture must compile under
 # the default analyzer and warnings-as-errors profile.  This also proves the
-# reference project and the extra compiler flags are healthy.  The analyzer
-# settings are passed explicitly so disabling them in the project or an
-# inherited property fails this control instead of silently weakening it.  The
-# negative-only MpmcNegativeFixture property is deliberately not passed here.
+# reference project and the extra compiler flags are healthy.  The explicit
+# analyzer properties are MSBuild global properties, so they force the approved
+# analyzers on here; they cannot detect a project-level or inherited disable.
+# tools/test_csharp_static.sh probes the effective defaults, Debug, and Release
+# policy separately.  The negative-only MpmcNegativeFixture property is
+# deliberately not passed here.
 positive_log="${tmp}/positive.log"
 if ! build_fixture positive \
   -p:EnableNETAnalyzers=true \

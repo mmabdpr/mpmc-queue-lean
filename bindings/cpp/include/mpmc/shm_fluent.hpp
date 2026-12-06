@@ -742,6 +742,7 @@ public:
    * pin() is refused for the dynamic extent of the visit, so a visitor cannot
    * dispose and recycle the slot under the loop.  A visitor parameter declared
    * as const std::byte& binds to a temporary; do not retain its address. */
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the visitor is intentionally invoked as an lvalue, matching the is_invocable_v<F &, std::byte> contract
   template <typename F> void for_each_byte(F &&visitor) const {
     static_assert(std::is_invocable_v<F &, std::byte>,
                   "for_each_byte visitor must accept std::byte by value");
@@ -752,7 +753,7 @@ public:
     const std::size_t length = bytes.size();
     try {
       for (std::size_t i = 0; i < length; ++i) {
-        std::invoke(std::forward<F>(visitor),
+        std::invoke(visitor,
                     std::byte{std::to_integer<unsigned char>(bytes[i])});
       }
     } catch (...) {
@@ -900,13 +901,13 @@ public:
     return value;
   }
 
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the visitor is intentionally invoked as an lvalue, matching the is_invocable_v<F &, std::byte> contract
   template <typename F> void for_each_byte(F &&visitor) const {
     static_assert(std::is_invocable_v<F &, std::byte>,
                   "for_each_byte visitor must accept std::byte by value");
     const std::span<const std::byte> bytes(data_, size_);
     for (std::size_t i = 0; i < size_; ++i) {
-      std::invoke(std::forward<F>(visitor),
-                  std::byte{std::to_integer<unsigned char>(bytes[i])});
+      std::invoke(visitor, std::byte{std::to_integer<unsigned char>(bytes[i])});
     }
   }
 
@@ -1391,6 +1392,7 @@ struct plan {
   }
 
   template <typename Action>
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally invoked as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
   auto handle_message(Action &&action, mpmc_shm_message &raw,
                       drain_result &result, status received, mpmc_shm *handle,
                       std::uint64_t capacity, std::uint64_t slot_size,
@@ -1433,7 +1435,7 @@ struct plan {
     borrow_ref borrow(*channel_state, channel_state, &raw, data, size);
     flow action_flow = flow::next;
     try {
-      action_flow = std::invoke(std::forward<Action>(action), borrow);
+      action_flow = std::invoke(action, borrow);
     } catch (...) {
       if (!borrow.transferred()) {
         /* The callback failed; release best-effort and propagate.  A
@@ -1472,6 +1474,7 @@ struct plan {
   }
 
   template <typename Action>
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally invoked as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
   auto handle_disposition(Action &&action, mpmc_shm_message &raw,
                           drain_result &result, status received,
                           mpmc_shm *handle, std::uint64_t capacity,
@@ -1515,7 +1518,7 @@ struct plan {
         /* The façade's lifetime ends here, before the native disposition.
          * It deliberately has no token, state owner, or pinnable borrow. */
         disposition_borrow facade(data, size);
-        chosen = std::invoke(std::forward<Action>(action), facade);
+        chosen = std::invoke(action, facade);
       }
     } catch (...) {
       /* The callback failed; release best-effort and propagate.  There is

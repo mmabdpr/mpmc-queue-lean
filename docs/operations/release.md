@@ -63,9 +63,10 @@ one completed successful push run exists for each of `CI`, `macOS CI`,
 run id and attempt through the Actions API, downloads the provenance artifacts
 named `codeql-provenance-<attempt>-<language>` for that exact run and attempt,
 and passes them to the checker. The checker requires one provenance record per
-expected language naming the selected run id and attempt, the exact tagged ref
-and commit, the expected language, category, analysis key, tool, CLI version,
-and a non-empty SARIF upload id. It then re-queries each recorded SARIF upload
+expected language naming the selected run id and attempt, the exact
+`refs/heads/main` ref at the tagged commit, the expected language, category,
+analysis key, tool, CLI version, and a non-empty SARIF upload id. It then
+re-queries each recorded SARIF upload
 and requires exactly one clean analysis at the tagged commit and zero open
 alerts at the ref. It never selects an older successful run, an analysis from
 another commit, or an analysis whose SARIF id the selected attempt did not
@@ -151,9 +152,10 @@ successful `Analyze <language>` job for each expected language, rejecting any
 other `Analyze` job. It requires exactly one provenance document per expected
 language (`c-cpp`, `csharp`, `python`, and `actions`) and rejects missing,
 duplicate, or extra documents. Every document must carry the selected run id
-and attempt, the exact tagged ref and commit, workflow `codeql.yml`, analysis
-key `.github/workflows/codeql.yml:analyze`, category `/language:<language>`,
-tool `CodeQL`, CLI `2.27.4`, and a non-empty SARIF upload id. For each language
+and attempt, the exact `refs/heads/main` ref at the tagged commit, workflow
+`codeql.yml`, analysis key `.github/workflows/codeql.yml:analyze`, category
+`/language:<language>`, tool `CodeQL`, CLI `2.27.4`, and a non-empty SARIF
+upload id. For each language
 the checker re-queries that exact SARIF upload: processing must be `complete`
 with no errors, and exactly one analysis must reference the recorded SARIF id.
 That analysis must carry the expected category, key, ref, commit, tool, CLI

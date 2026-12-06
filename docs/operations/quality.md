@@ -339,13 +339,14 @@ findings were redundant `static` specifiers in the anonymous namespaces of
 were removed because the anonymous namespace already gives the entities
 internal linkage. No finding remains.
 
-`readability-non-const-parameter` is enabled. Its three findings are false
-positives on `mpmc_cas_u64` in `detail/atomics.h` (both the 16-byte CAS path
-and the arm64 LSE path) and `control_store` in
-`bench/large_compare/common/control.h`: each parameter is passed to
-`__atomic_compare_exchange_n` or `__atomic_store_n`, whose address argument
-must be non-const, so adding `const` does not compile. Each site carries a
-line-local `readability-non-const-parameter` NOLINT naming the builtin
+`readability-non-const-parameter` is enabled. Its findings are false positives
+on `mpmc_cas_u64` in `detail/atomics.h` and `control_store` in
+`bench/large_compare/common/control.h`. The atomic-builtin sites pass the
+address to `__atomic_compare_exchange_n` or `__atomic_store_n`, whose address
+argument must be non-const, so adding `const` does not compile. The two arm64
+`mpmc_cas_u64` sites use inline asm that writes through the pointer, which the
+check cannot see, and the public C ABI keeps the parameter non-const. Each site
+carries a line-local `readability-non-const-parameter` NOLINT naming that
 requirement; the rest of the check remains active.
 
 `readability-implicit-bool-conversion` is enabled. Its findings were fixed
@@ -489,7 +490,9 @@ two supervisor retry loops to `for (;;)` with an explicit `EINTR` break.
 drove explicit deleted moves, defaulted destructors, zero-initialized locals,
 and member-initializer lists. `avoid-const-or-ref-data-members`,
 `missing-std-forward`, and `rvalue-reference-param-not-moved` drove worker and
-channel state to pointer members and forwarding at the callback boundary.
+channel state to pointer members. The callback-boundary forwarding references
+are invoked as lvalues to match the public lvalue-invocability checks, so those
+five sites carry line-local reasons.
 `pro-bounds-constant-array-index` uses `.at()` where the bounds are dynamic;
 the two CRC table indexes are provably masked and keep `operator[]` with a
 line-local reason because `.at()` would make a `noexcept` function potentially
@@ -548,12 +551,19 @@ intrinsics with an `atomic_signal_fence` fallback, so they contain no inline
 assembly. The `hicpp-no-assembler` findings at the intentional inline-assembly
 atomics in `bindings/c/include/mpmc/detail/atomics.h` use 17 exact, reasoned
 `NOLINTNEXTLINE(hicpp-no-assembler)` exceptions, one per site on the x86-64,
-arm64 LSE, and arm64 baseline backends. The fixed-slot 16-byte cell operations
-require the reviewed `cmpxchg16b`/`CASPAL`/`LDXP`/`STXP` sequences; the x86-64
-64-bit load and its seq_cst fence are the audited 64-bit scalar instructions,
-not the 16-byte cell ABI. The check remains enabled for all other code; there
-is no family-wide or file-wide exception. `tools/clang_tidy.py` runs an
-active probe for every check in both families (39 checks, 37 newly enabled).
+arm64 LSE, and arm64 baseline backends. The six fixed-slot 16-byte cell
+operations require the reviewed `cmpxchg16b`/`CASPAL`/`LDXP`/`STXP` sequences.
+The remaining eleven 64-bit scalar annotations cover the x86-64 `movq` load and
+its seq_cst `mfence`, the `lock cmpxchgq` CAS, the arm64 LSE `ldar` load and its
+seq_cst `dmb ish`, the `casal` CAS and its seq_cst `dmb ish`, and the arm64
+baseline `ldar` load, `ldaxr`/`stlxr` CAS loop, and seq_cst `dmb ish` fences.
+Each uses an audited fixed instruction sequence, not the 16-byte cell ABI. The
+two arm64 `mpmc_cas_u64` parameter annotations additionally carry
+`readability-non-const-parameter` because the inline asm writes through the
+pointer; the public C ABI keeps that parameter non-const. The check remains
+enabled for all other code; there is no family-wide or file-wide exception.
+`tools/clang_tidy.py` runs an active probe for every check in both families
+(39 checks, 37 newly enabled).
 
 `hicpp-signed-bitwise` is enabled, and its findings were fixed rather than
 excluded: shift counts and masks are explicitly unsigned at the reporting site,
