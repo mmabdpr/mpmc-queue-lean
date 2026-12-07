@@ -13,12 +13,12 @@ extend-exclude = [".bench", ".lake", "bazel-*", "build-*", "stage*", "target"]
 # their output channel, so each one carries an exact line-local T201
 # suppression instead of a family-wide ignore.
 select = ["ALL"]
-ignore = [
-  # The formatter owns trailing-comma placement and single-line string
-  # joining; these rules conflict with its output.
-  "COM812",
-  "ISC001",
-]
+# These are the two explicitly approved tool-level exceptions documented in
+# docs/operations/quality.md "Documented exceptions": the formatter owns
+# trailing-comma placement and single-line string joining, so a line-local
+# `# noqa` cannot survive formatted output.  tools/check_config.py accepts
+# exactly this pair and rejects any third ignore.
+ignore = ["COM812", "ISC001"]
 
 [tool.ruff.format]
 quote-style = "double"

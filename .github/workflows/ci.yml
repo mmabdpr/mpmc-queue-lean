@@ -59,11 +59,11 @@ jobs:
           gh release download v4.4.0 --repo leanprover/elan \
             --pattern elan-x86_64-unknown-linux-gnu.tar.gz \
             --output "$RUNNER_TEMP/elan.tar.gz" --clobber
-          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  $RUNNER_TEMP/elan.tar.gz" \
-            | sha256sum -c -
+          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  $RUNNER_TEMP/elan.tar.gz" |
+            sha256sum -c -
           tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/elan-init" -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.elan/bin" >>"$GITHUB_PATH"
 
       - name: Build
         run: lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace CheckAxioms
@@ -82,9 +82,9 @@ jobs:
           cp scripts/CheckAxioms.lean "$control_copy"
           trap 'cp "$control_copy" scripts/CheckAxioms.lean' EXIT
           printf '\ndef lintControl (unused : Nat) : Nat := 0\n' \
-            >> scripts/CheckAxioms.lean
+            >>scripts/CheckAxioms.lean
           if lake --wfail lint --builtin-lint CheckAxioms \
-            > "$RUNNER_TEMP/lean-lint-control.log" 2>&1; then
+            >"$RUNNER_TEMP/lean-lint-control.log" 2>&1; then
             cat "$RUNNER_TEMP/lean-lint-control.log" >&2
             echo "Lean lint control unexpectedly accepted an unused variable" >&2
             exit 1
@@ -114,7 +114,7 @@ jobs:
             fi
           }
           status=0
-          grep_matches="$(grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean)" || \
+          grep_matches="$(grep -rnE '\b(sorry|admit)\b' Mpmc Mpmc.lean)" ||
             status=$?
           if [ "$status" -gt 1 ]; then
             echo "grep failed while scanning proof sources for sorry/admit" >&2
@@ -126,7 +126,7 @@ jobs:
             exit 1
           fi
           status=0
-          grep_matches="$(grep -rnE '\baxiom\b' Mpmc Mpmc.lean)" || \
+          grep_matches="$(grep -rnE '\baxiom\b' Mpmc Mpmc.lean)" ||
             status=$?
           if [ "$status" -gt 1 ]; then
             echo "grep failed while scanning proof sources for axioms" >&2
@@ -138,7 +138,7 @@ jobs:
             exit 1
           fi
           lake env lean -DwarningAsError=true scripts/CheckAxioms.lean \
-            > "$RUNNER_TEMP/axioms.log"
+            >"$RUNNER_TEMP/axioms.log"
           grep_status=0
           checked="$(grep -cE 'depends on axioms|does not depend on any axioms' \
             "$RUNNER_TEMP/axioms.log")" || grep_status=$?
@@ -188,7 +188,7 @@ jobs:
 
       - name: Document golden reference
         run: |
-          python3 tools/document_reference.py > "$RUNNER_TEMP/document.txt"
+          python3 tools/document_reference.py >"$RUNNER_TEMP/document.txt"
           grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' \
             "$RUNNER_TEMP/document.txt"
           grep -q 'chunked-wire: 0x327cc9a6152af18d' "$RUNNER_TEMP/document.txt"
@@ -212,8 +212,8 @@ jobs:
           gh release download cbmc-6.11.0 --repo diffblue/cbmc \
             --pattern ubuntu-24.04-cbmc-6.11.0-Linux.deb \
             --output "$RUNNER_TEMP/cbmc.deb" --clobber
-          echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" \
-            | sha256sum -c -
+          echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  $RUNNER_TEMP/cbmc.deb" |
+            sha256sum -c -
           sudo apt-get install -y "$RUNNER_TEMP/cbmc.deb"
 
       - name: Check shipped C against source-level obligations
@@ -325,7 +325,7 @@ jobs:
       - name: Runner rejects malformed rows and cancellation
         run: |
           fake="$RUNNER_TEMP/fake-invalid.py"
-          cat > "$fake" <<'PY'
+          cat >"$fake" <<'PY'
           #!/usr/bin/env python3
           # noqa: CPY001, D100 - synthetic fragment: the host owns the SPDX header, docstring, and package placement
           import json
@@ -360,7 +360,7 @@ jobs:
           test "${#results[@]}" -eq 1
           result="${results[0]}"
           test "$(grep -c '"status": "fail"' "$result")" -eq 1
-          test "$(wc -l < "$result")" -eq 1
+          test "$(wc -l <"$result")" -eq 1
           if grep -q '"status": "pass"' "$result"; then
             echo "rejected row was reported as a pass" >&2
             exit 1
@@ -370,7 +370,7 @@ jobs:
           grep -q '{bad-json' "${rejected_files[0]}"
 
           sleep_harness="$RUNNER_TEMP/fake-sleep.py"
-          cat > "$sleep_harness" <<'PY'
+          cat >"$sleep_harness" <<'PY'
           #!/usr/bin/env python3
           # noqa: CPY001, D100 - synthetic fragment: the host owns the SPDX header, docstring, and package placement
           import time
@@ -399,7 +399,7 @@ jobs:
           kill -INT "$runner"
           wait "$runner"
           cancel_rc=$?
-          cancel_elapsed=$(( $(date +%s) - cancel_start ))
+          cancel_elapsed=$(($(date +%s) - cancel_start))
           set -e
           test "$cancel_rc" -eq 130
           test "$cancel_elapsed" -lt 5
@@ -411,9 +411,9 @@ jobs:
       - name: Public header warnings
         run: |
           extra=()
-          read -r -a extra <<< '${{ matrix.arch_flags }}'
+          read -r -a extra <<<'${{ matrix.arch_flags }}'
           case "$(uname -m)" in
-            x86_64|amd64) extra+=(-mcx16) ;;
+            x86_64 | amd64) extra+=(-mcx16) ;;
           esac
           "$CC" -std=c11 "${extra[@]}" -Wall -Wextra -Wpedantic -Werror \
             -I bindings/c/include -c tests/consumer/main.c -o /dev/null
@@ -450,8 +450,8 @@ jobs:
           ./build-consumer/mpmc_consumer_fluent
           export PKG_CONFIG_PATH="$PWD/stage/lib/pkgconfig"
           pkg-config --cflags --libs mpmc
-          read -r -a pkg_cflags <<< "$(pkg-config --cflags mpmc)"
-          read -r -a pkg_libs <<< "$(pkg-config --libs mpmc)"
+          read -r -a pkg_cflags <<<"$(pkg-config --cflags mpmc)"
+          read -r -a pkg_libs <<<"$(pkg-config --libs mpmc)"
           "$CC" -std=c11 ${{ matrix.arch_flags }} \
             "${pkg_cflags[@]}" tests/consumer/main.c \
             "${pkg_libs[@]}" -o pkg-consumer
@@ -569,7 +569,7 @@ jobs:
         run: |
           cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
           status=0
-          git ls-files -z '*.rs' > "$RUNNER_TEMP/rust-sources" || status=$?
+          git ls-files -z '*.rs' >"$RUNNER_TEMP/rust-sources" || status=$?
           if [ "$status" -ne 0 ]; then
             echo "git ls-files failed while enumerating Rust sources" >&2
             exit 1
@@ -578,7 +578,7 @@ jobs:
             echo "git ls-files reported no Rust sources" >&2
             exit 1
           fi
-          xargs -0 rustfmt --edition 2021 --check < "$RUNNER_TEMP/rust-sources"
+          xargs -0 rustfmt --edition 2021 --check <"$RUNNER_TEMP/rust-sources"
           cargo clippy --manifest-path bindings/rust/Cargo.toml \
             --all-targets -- -D warnings -D clippy::all -D clippy::pedantic \
             -D clippy::cargo
@@ -763,8 +763,8 @@ jobs:
           redis-server --version
           curl -fsSL -o "$RUNNER_TEMP/nats.tar.gz" \
             https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz
-          echo "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797  $RUNNER_TEMP/nats.tar.gz" \
-            | sha256sum -c -
+          echo "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797  $RUNNER_TEMP/nats.tar.gz" |
+            sha256sum -c -
           mkdir -p "$RUNNER_TEMP/nats"
           tar -xzf "$RUNNER_TEMP/nats.tar.gz" -C "$RUNNER_TEMP/nats" --strip-components=1
           "$RUNNER_TEMP/nats/nats-server" --version
@@ -775,7 +775,7 @@ jobs:
       - name: Start brokers
         run: |
           mkdir -p "$RUNNER_TEMP/lc-brokers"
-          cat > "$RUNNER_TEMP/lc-brokers/redis.conf" <<'EOF'
+          cat >"$RUNNER_TEMP/lc-brokers/redis.conf" <<'EOF'
           port 0
           unixsocket redis.sock
           unixsocketperm 600
@@ -785,9 +785,9 @@ jobs:
           maxmemory 268435456
           maxmemory-policy noeviction
           EOF
-          cd "$RUNNER_TEMP/lc-brokers"
-          redis-server redis.conf > redis.log 2>&1 &
-          echo $! > redis.pid
+          cd "$RUNNER_TEMP/lc-brokers" || exit
+          redis-server redis.conf >redis.log 2>&1 &
+          echo $! >redis.pid
           for _ in $(seq 1 100); do
             test -S "$RUNNER_TEMP/lc-brokers/redis.sock" && break
             if ! kill -0 "$(cat "$RUNNER_TEMP/lc-brokers/redis.pid")" 2>/dev/null; then
@@ -802,7 +802,7 @@ jobs:
             cat "$RUNNER_TEMP/lc-brokers/redis.log" >&2
             exit 1
           fi
-          cat > "$RUNNER_TEMP/lc-brokers/nats.conf" <<'EOF'
+          cat >"$RUNNER_TEMP/lc-brokers/nats.conf" <<'EOF'
           port: 4622
           http: 8222
           max_payload: 8388608
@@ -810,8 +810,8 @@ jobs:
           EOF
           "$RUNNER_TEMP/nats/nats-server" \
             -c "$RUNNER_TEMP/lc-brokers/nats.conf" \
-            > "$RUNNER_TEMP/lc-brokers/nats.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/lc-brokers/nats.pid"
+            >"$RUNNER_TEMP/lc-brokers/nats.log" 2>&1 &
+          echo $! >"$RUNNER_TEMP/lc-brokers/nats.pid"
           python3 - <<'PY'
           # noqa: CPY001, D100, INP001 - synthetic fragment: host owns the SPDX header, docstring, and package placement
           import socket
@@ -857,7 +857,7 @@ jobs:
             --streams=1 --deadline-ms=10000 \
             --nats-host=127.0.0.1 --nats-port=4622 \
             --nats-pid="$(cat "$RUNNER_TEMP/lc-brokers/nats.pid")" \
-            > "$RUNNER_TEMP/lc-brokers/disconnect.log" 2>&1 &
+            >"$RUNNER_TEMP/lc-brokers/disconnect.log" 2>&1 &
           runner=$!
           for _ in $(seq 1 100); do
             if pgrep -f 'large_compare[ ]worker --config' >/dev/null; then
@@ -867,7 +867,7 @@ jobs:
           done
           for _ in $(seq 1 100); do
             if current_json=$(curl -fsS http://127.0.0.1:8222/varz) &&
-              current=$(printf '%s' "$current_json" | \
+              current=$(printf '%s' "$current_json" |
                 python3 tools/parse_nats_varz.py) &&
               [ "$current" -gt "$measured_threshold" ]; then
               break
@@ -879,7 +879,7 @@ jobs:
             kill "$runner" 2>/dev/null || true
             exit 1
           fi
-          if ! current=$(printf '%s' "$current_json" | \
+          if ! current=$(printf '%s' "$current_json" |
             python3 tools/parse_nats_varz.py); then
             echo "could not parse NATS /varz after starting the transfer" >&2
             kill "$runner" 2>/dev/null || true
@@ -903,7 +903,7 @@ jobs:
           wait "$runner"
           rc=$?
           set -e
-          disconnect_elapsed=$(( $(date +%s) - disconnect_start ))
+          disconnect_elapsed=$(($(date +%s) - disconnect_start))
           if [ "$rc" -eq 0 ]; then
             echo "NATS disconnect was silently accepted" >&2
             exit 1

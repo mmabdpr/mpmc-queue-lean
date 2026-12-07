@@ -94,10 +94,9 @@ trim_trailing_whitespace = false
 # Prettier owns list and continuation indentation.
 indent_size = unset
 
-[*.txt]
-trim_trailing_whitespace = false
-
-# The license texts are reproduced verbatim.
+# The license texts are reproduced verbatim; only their indentation is
+# formatter-owned.  Trailing whitespace remains checked for every other text
+# file, including the license texts themselves.
 [LICENSE]
 indent_size = unset
 

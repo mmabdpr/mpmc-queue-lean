@@ -110,20 +110,22 @@ fn parse_options() -> Result<Options, Box<dyn Error>> {
 
 /// Converts a benchmark count for reporting.
 ///
-/// The cast is lossy above 2^53, but benchmark reporting must not panic after
-/// a completed run and harness counts stay far below that bound.
-#[allow(clippy::cast_precision_loss)]
-fn count_to_f64(value: u64) -> f64 {
-    value as f64
+/// Every `u32` converts to `f64` exactly, so reject a count above that range
+/// instead of rounding a completed run or suppressing the lossy cast lint.
+fn count_to_f64(value: u64) -> Result<f64, Box<dyn Error>> {
+    let exact = u32::try_from(value)
+        .map_err(|_| format!("benchmark count {value} exceeds the exact f64 reporting range"))?;
+    Ok(f64::from(exact))
 }
 
 /// Converts a benchmark buffer size for reporting.
 ///
-/// The cast is lossy above 2^53, but benchmark reporting must not panic after
-/// a completed run and harness sizes stay far below that bound.
-#[allow(clippy::cast_precision_loss)]
-fn size_to_f64(value: usize) -> f64 {
-    value as f64
+/// Every `u32` converts to `f64` exactly; a larger payload is rejected rather
+/// than silently rounded.
+fn size_to_f64(value: usize) -> Result<f64, Box<dyn Error>> {
+    let exact = u32::try_from(value)
+        .map_err(|_| format!("benchmark payload {value} exceeds the exact f64 reporting range"))?;
+    Ok(f64::from(exact))
 }
 
 fn pattern_for(len: usize) -> Vec<u8> {
@@ -388,7 +390,8 @@ fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
     let elapsed = measured_start
         .map(|start| start.elapsed())
         .unwrap_or_default();
-    let half_rtt_ns = elapsed.as_secs_f64() * 1e9 / (2.0 * count_to_f64(opts.batch * opts.batches));
+    let half_rtt_ns =
+        elapsed.as_secs_f64() * 1e9 / (2.0 * count_to_f64(opts.batch * opts.batches)?);
     println!(
         "RESULT {:.3} {:.9} {} {}",
         half_rtt_ns,
@@ -577,12 +580,12 @@ fn run_throughput_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
     let seconds =
         Duration::from_nanos(u64::try_from(elapsed_ns).expect("elapsed fits u64")).as_secs_f64();
     // elapsed spans count-1 delivery intervals (first to last sample)
-    let rate = count_to_f64(count.saturating_sub(1)) / seconds;
+    let rate = count_to_f64(count.saturating_sub(1))? / seconds;
     println!(
         "summary iceoryx2 1P/1C payload {} B: {:.6} M msg/s, {:.6} GiB/s, {:.6} ns/msg",
         opts.payload,
         rate / 1e6,
-        rate * size_to_f64(opts.payload) / 1_073_741_824.0,
+        rate * size_to_f64(opts.payload)? / 1_073_741_824.0,
         1e9 / rate
     );
     Ok(())
