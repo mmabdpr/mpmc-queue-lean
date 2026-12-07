@@ -636,7 +636,7 @@ inline auto socket_timeout_selftest(std::string &error) -> bool {
       reader.read_line(line, {64, now_ns() + UINT64_C(20000000)}, error);
   std::uint8_t byte = 0;
   const int exact_result =
-      reader.read_exact(&byte, 1, now_ns() + UINT64_C(20000000), error);
+      reader.read_exact(&byte, {1, now_ns() + UINT64_C(20000000)}, error);
   const std::uint64_t elapsed = now_ns() - started;
   return expect(line_result == 0 && exact_result == 0,
                 "blocking readers did not report a deadline", error) &&
@@ -707,8 +707,9 @@ inline auto nats_ack_selftest(std::string &error) -> bool {
       return false;
     }
     std::array<std::uint8_t, kPongBytes> pong{};
-    if (!expect(peer.read_exact(pong.data(), pong.size(),
-                                now_ns() + UINT64_C(2000000000), local) == 1,
+    if (!expect(peer.read_exact(pong.data(),
+                                {pong.size(), now_ns() + UINT64_C(2000000000)},
+                                local) == 1,
                 "NATS PONG was not written", error) ||
         !expect(std::memcmp(pong.data(), "PONG\r\n", pong.size()) == 0,
                 "NATS PONG mismatch", error)) {
@@ -996,7 +997,7 @@ inline auto socket_selftest(std::string &error) -> bool {
     return false;
   }
   std::array<std::uint8_t, kWordBytes> body{};
-  if (reader.read_exact(body.data(), body.size(), deadline, error) != 1 ||
+  if (reader.read_exact(body.data(), {body.size(), deadline}, error) != 1 ||
       std::memcmp(body.data(), "abcdefgh", body.size()) != 0) {
     error = "socket_reader bulk body mismatch";
     ::close(fds[0]);
@@ -1004,7 +1005,7 @@ inline auto socket_selftest(std::string &error) -> bool {
     return false;
   }
   std::array<std::uint8_t, 2> crlf{};
-  if (reader.read_exact(crlf.data(), crlf.size(), deadline, error) != 1 ||
+  if (reader.read_exact(crlf.data(), {crlf.size(), deadline}, error) != 1 ||
       crlf[0] != '\r' || crlf[1] != '\n') {
     error = "socket_reader bulk CRLF mismatch";
     ::close(fds[0]);
@@ -1018,9 +1019,9 @@ inline auto socket_selftest(std::string &error) -> bool {
     ::close(fds[1]);
     return false;
   }
-  if (reader.read_exact(body.data(), body.size(), deadline, error) != 1 ||
+  if (reader.read_exact(body.data(), {body.size(), deadline}, error) != 1 ||
       std::memcmp(body.data(), "ABCDEFGH", body.size()) != 0 ||
-      reader.read_exact(crlf.data(), crlf.size(), deadline, error) != 1) {
+      reader.read_exact(crlf.data(), {crlf.size(), deadline}, error) != 1) {
     error = "socket_reader NATS body mismatch";
     ::close(fds[0]);
     ::close(fds[1]);

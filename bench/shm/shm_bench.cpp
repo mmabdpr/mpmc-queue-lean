@@ -433,24 +433,27 @@ auto latency_work(const options &opts, latency_geometry *work) -> bool {
   return true;
 }
 
+struct bitmap_sizes {
+  u64 total_bits;
+  std::size_t bytes;
+};
+
 /* Verification bitmap size for the producer identity space.  The padded bit
  * count and its byte rounding are both checked; `total_bits` is the exact
  * producer product even when no bitmap is allocated for a control-plane run. */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two named out-parameters carry distinct results and every caller passes distinct locals
-auto bitmap_work(const options &opts, u64 *total_bits,
-                 std::size_t *bytes) -> bool {
+auto bitmap_work(const options &opts, bitmap_sizes *sizes) -> bool {
   const u64 per_producer =
       opts.per_producer != 0 ? opts.per_producer : opts.messages_per_producer;
   u64 bits = 0;
   if (!mpmc_bench::checked_mul_u64(opts.producers, per_producer, &bits)) {
     return false;
   }
-  *total_bits = bits;
+  sizes->total_bits = bits;
   if (opts.payload == 0) {
-    *bytes = 0;
+    sizes->bytes = 0;
     return true;
   }
-  return mpmc_bench::bitmap_bytes_for(bits, bytes);
+  return mpmc_bench::bitmap_bytes_for(bits, &sizes->bytes);
 }
 
 auto ensure_dir(const std::string &path) -> bool {
@@ -801,15 +804,13 @@ auto worker_consumer(const options &opts) -> int {
   mpmc_bench::print(stderr, "worker consumer {}: {}\n", opts.index, placement);
   (void)mpmc_bench::pattern_for(opts.payload);
 
-  std::size_t bitmap_bytes = 0;
-  u64 total_bits = 0;
-  if (!bitmap_work(opts, &total_bits, &bitmap_bytes)) {
+  bitmap_sizes sizes{};
+  if (!bitmap_work(opts, &sizes)) {
     mpmc_bench::print(stderr, "shm_bench: bitmap size overflows\n");
     mpmc_shm_close(channel);
     return 2;
   }
-  (void)total_bits;
-  std::vector<std::uint8_t> bitmap(bitmap_bytes, 0);
+  std::vector<std::uint8_t> bitmap(sizes.bytes, 0);
   std::vector<u64> counts(opts.producers, 0);
   u64 received = 0;
   message_counts tally;
@@ -1364,14 +1365,13 @@ auto check_bitmap_coverage(const options &opts, u64 total_bits,
 auto read_bitmaps(const options &opts, std::uint32_t rep) -> bitmap_aggregate {
   bitmap_aggregate aggregate;
   aggregate.ok = true;
-  std::size_t bitmap_bytes = 0;
-  u64 total_bits = 0;
-  if (!bitmap_work(opts, &total_bits, &bitmap_bytes)) {
+  bitmap_sizes sizes{};
+  if (!bitmap_work(opts, &sizes)) {
     aggregate.ok = false;
     aggregate.error = "consumer bitmap size overflows";
     return aggregate;
   }
-  std::vector<std::uint8_t> combined(bitmap_bytes, 0);
+  std::vector<std::uint8_t> combined(sizes.bytes, 0);
   std::vector<u64> totals(opts.producers, 0);
 
   for (std::uint32_t consumer_index = 0; consumer_index < opts.consumers;
@@ -1394,13 +1394,14 @@ auto read_bitmaps(const options &opts, std::uint32_t rep) -> bitmap_aggregate {
   if (!aggregate.ok) {
     return aggregate;
   }
-  std::string error = check_bitmap_totals(opts, total_bits, aggregate, totals);
+  std::string error =
+      check_bitmap_totals(opts, sizes.total_bits, aggregate, totals);
   if (!error.empty()) {
     aggregate.ok = false;
     aggregate.error = error;
     return aggregate;
   }
-  error = check_bitmap_coverage(opts, total_bits, combined);
+  error = check_bitmap_coverage(opts, sizes.total_bits, combined);
   if (!error.empty()) {
     aggregate.ok = false;
     aggregate.error = error;

@@ -407,11 +407,10 @@ public:
   [[nodiscard]] auto buffered() const -> bool { return begin_ < end_; }
 
   /* 1 = filled, 0 = deadline, -1 = fatal. */
-  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): buffer-length pair follows the POSIX read convention
-  auto read_exact(void *out, std::size_t length, std::uint64_t deadline_ns,
+  auto read_exact(void *out, const read_budget &budget,
                   std::string &error) -> int {
     const std::span<std::uint8_t> destination(static_cast<std::uint8_t *>(out),
-                                              length);
+                                              budget.max_length);
     std::size_t done = 0;
     while (done < destination.size()) {
       if (begin_ < end_) {
@@ -426,9 +425,9 @@ public:
         continue;
       }
       ssize_t got = 0;
-      const int result =
-          read_some(destination.subspan(done).data(),
-                    {destination.size() - done, deadline_ns}, got, error);
+      const int result = read_some(
+          destination.subspan(done).data(),
+          {destination.size() - done, budget.deadline_ns}, got, error);
       if (result != 1) {
         return result;
       }

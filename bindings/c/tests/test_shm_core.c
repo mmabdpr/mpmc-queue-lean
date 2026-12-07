@@ -76,18 +76,32 @@ static void check_mapping_bases(const mpmc_shm *ch1, const mpmc_shm *ch2) {
   CHECK(base1 != base2);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): call sites name both endpoints explicitly
-static void check_cross_send(mpmc_shm *producer, mpmc_shm *consumer,
-                             const char *text, uint64_t base, uint64_t bytes) {
-  CHECK(mpmc_shm_send(producer, text, 8) == MPMC_SHM_OK);
+/* The producer and consumer are distinct channel roles, and the received
+ * message must point into the consumer's mapping range.  Grouping each pair
+ * into a named struct makes a transposition a compile error rather than a
+ * comment. */
+struct channel_pair {
+  mpmc_shm *producer;
+  mpmc_shm *consumer;
+};
+
+struct mapping_range {
+  uint64_t base;
+  uint64_t bytes;
+};
+
+static void check_cross_send(struct channel_pair channels, const char *text,
+                             struct mapping_range range) {
+  CHECK(mpmc_shm_send(channels.producer, text, 8) == MPMC_SHM_OK);
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK(mpmc_shm_try_recv(consumer, &msg) == MPMC_SHM_OK);
+  CHECK(mpmc_shm_try_recv(channels.consumer, &msg) == MPMC_SHM_OK);
   uintptr_t data = (uintptr_t)msg.data;
-  CHECK(data >= (uintptr_t)base && data < (uintptr_t)(base + bytes));
+  CHECK(data >= (uintptr_t)range.base &&
+        data < (uintptr_t)(range.base + range.bytes));
   CHECK(msg.len == 8 && memcmp(msg.data, text, 8) == 0);
-  CHECK(mpmc_shm_release(consumer, &msg) == MPMC_SHM_OK);
+  CHECK(mpmc_shm_release(channels.consumer, &msg) == MPMC_SHM_OK);
 }
 
 static void test_two_mappings(void) {
@@ -110,10 +124,12 @@ static void test_two_mappings(void) {
     return;
   }
   check_mapping_bases(ch1, ch2);
-  check_cross_send(ch1, ch2, "from-one", mpmc_shm_test_mapping_base(ch2),
-                   mpmc_shm_test_mapping_bytes(ch2));
-  check_cross_send(ch2, ch1, "from-two", mpmc_shm_test_mapping_base(ch1),
-                   mpmc_shm_test_mapping_bytes(ch1));
+  const struct mapping_range ch2_range = {mpmc_shm_test_mapping_base(ch2),
+                                          mpmc_shm_test_mapping_bytes(ch2)};
+  check_cross_send((struct channel_pair){ch1, ch2}, "from-one", ch2_range);
+  const struct mapping_range ch1_range = {mpmc_shm_test_mapping_base(ch1),
+                                          mpmc_shm_test_mapping_bytes(ch1)};
+  check_cross_send((struct channel_pair){ch2, ch1}, "from-two", ch1_range);
 
   mpmc_shm_close(ch2);
   mpmc_shm_close(ch1);
@@ -437,20 +453,28 @@ static void test_crash_reclaim_and_remove(void) {
   check_crash_removed(remove_name);
 }
 
-static void check_live_record_mismatch(
-    const char *name, const mpmc_shm_config *cfg,
-    const char *internal, // NOLINT(bugprone-easily-swappable-parameters)
-    const char *live_path, mpmc_shm *channel) {
+/* The public name, the internal shm object name, and the .live sidecar path
+ * identify one generation.  Grouping the adjacent strings makes a
+ * transposition a compile error instead of a silent check on the wrong file. */
+struct generation_names {
+  const char *name;
+  const char *internal;
+  const char *live_path;
+};
+
+static void check_live_record_mismatch(struct generation_names names,
+                                       const mpmc_shm_config *cfg,
+                                       mpmc_shm *channel) {
   mpmc_shm_status err = MPMC_SHM_OK;
-  CHECK(truncate(live_path, 0) == 0);
+  CHECK(truncate(names.live_path, 0) == 0);
 
   /* Last close cannot authenticate the .live record, so it must leave the
    * object for manual recovery rather than unlinking it. */
   mpmc_shm_close(channel);
-  CHECK(mpmc_shm_connect(name, cfg, &err) == NULL);
+  CHECK(mpmc_shm_connect(names.name, cfg, &err) == NULL);
   CHECK(err == MPMC_SHM_MISMATCH);
-  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_MISMATCH);
-  CHECK(shm_unlink(internal) == 0);
+  CHECK(mpmc_shm_remove(names.name, &err) == MPMC_SHM_MISMATCH);
+  CHECK(shm_unlink(names.internal) == 0);
 }
 
 static void test_live_record_replacement(void) {
@@ -473,7 +497,8 @@ static void test_live_record_replacement(void) {
   char internal[TEST_INTERNAL_BYTES];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
-  check_live_record_mismatch(name, &cfg, internal, live_path, channel);
+  const struct generation_names names = {name, internal, live_path};
+  check_live_record_mismatch(names, &cfg, channel);
 
   channel = mpmc_shm_connect(name, &cfg, &err);
   CHECK(channel != NULL);
@@ -734,55 +759,70 @@ static void test_creator_crash_points(void) {
  * names and creates generation 2 (a new shm object and a new .live inode).
  * remove() and the old holder's last close must never unlink generation 2.
  */
-static void replacement_child(
-    const char *name, const mpmc_shm_config *cfg,
-    const char *internal, // NOLINT(bugprone-easily-swappable-parameters)
-    const char *live_path, int ready_fd, int done_fd) {
-  close(ready_fd - 1); /* ready_pipe[0] */
-  close(done_fd + 1);  /* done_pipe[1] */
+
+/* Both ends of the ready and done pipes.  The child receives the whole pair
+ * so it closes the inherited descriptors by name instead of deriving the
+ * opposite end's number, and a ready/done transposition cannot compile. */
+struct child_pipes {
+  int ready_read;
+  int ready_write;
+  int done_read;
+  int done_write;
+};
+
+/* The parent's handle on the replacement child. */
+struct child_control {
+  pid_t pid;
+  int done_fd;
+};
+
+static void replacement_child(struct generation_names names,
+                              const mpmc_shm_config *cfg,
+                              struct child_pipes pipes) {
+  close(pipes.ready_read);
+  close(pipes.done_write);
   /* Replace the .live directory entry and remove the old shm name.  The
    * parent keeps the old inode mapped and its .live fd open. */
-  if (unlink(live_path) != 0 && errno != ENOENT) {
+  if (unlink(names.live_path) != 0 && errno != ENOENT) {
     _exit(TEST_EXIT_MAPPING);
   }
-  if (shm_unlink(internal) != 0 && errno != ENOENT) {
+  if (shm_unlink(names.internal) != 0 && errno != ENOENT) {
     _exit(TEST_EXIT_PREFIX);
   }
   mpmc_shm_status child_err = MPMC_SHM_OK;
-  mpmc_shm *ch2 = mpmc_shm_connect(name, cfg, &child_err);
+  mpmc_shm *ch2 = mpmc_shm_connect(names.name, cfg, &child_err);
   if (ch2 == NULL) {
     _exit(TEST_EXIT_HEADER);
   }
   mpmc_shm_nonce gen2 = mpmc_shm_generation(ch2);
-  if (write(ready_fd, &gen2, sizeof(gen2)) != (ssize_t)sizeof(gen2)) {
+  if (write(pipes.ready_write, &gen2, sizeof(gen2)) != (ssize_t)sizeof(gen2)) {
     _exit(TEST_EXIT_REMOVED);
   }
-  close(ready_fd);
+  close(pipes.ready_write);
   char release = 0;
-  if (read(done_fd, &release, 1) != 1) {
+  if (read(pipes.done_read, &release, 1) != 1) {
     _exit(TEST_EXIT_LIVE);
   }
-  close(done_fd);
+  close(pipes.done_read);
   mpmc_shm_close(ch2);
   _exit(0);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): call sites name both arguments explicitly
-static void check_marked_removal(const char *name, const char *internal) {
+static void check_marked_removal(struct generation_names names) {
   /* The new generation has a live holder: remove marks it but must not
    * unlink. */
   mpmc_shm_status err = MPMC_SHM_OK;
-  CHECK(mpmc_shm_remove(name, &err) == MPMC_SHM_OK);
+  CHECK(mpmc_shm_remove(names.name, &err) == MPMC_SHM_OK);
   CHECK(err == MPMC_SHM_OK);
-  CHECK(object_exists(internal));
+  CHECK(object_exists(names.internal));
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): call sites name both descriptors explicitly
-static void finish_replacement(int pid, int done_fd, const char *internal) {
-  CHECK(write(done_fd, "x", 1) == 1);
-  close(done_fd);
+static void finish_replacement(struct child_control control,
+                               const char *internal) {
+  CHECK(write(control.done_fd, "x", 1) == 1);
+  close(control.done_fd);
   int child_status = 0;
-  CHECK(waitpid(pid, &child_status, 0) == pid);
+  CHECK(waitpid(control.pid, &child_status, 0) == control.pid);
   CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
 
   /* The new holder's last close finishes the removal. */
@@ -823,28 +863,31 @@ static void test_live_replaced_new_generation(void) {
                     live_path, sizeof(live_path));
   mpmc_shm_nonce gen1 = mpmc_shm_generation(ch1);
 
+  const struct generation_names names = {name, internal, live_path};
   int ready_pipe[2];
   int done_pipe[2];
   CHECK(pipe(ready_pipe) == 0);
   CHECK(pipe(done_pipe) == 0);
+  const struct child_pipes pipes = {ready_pipe[0], ready_pipe[1], done_pipe[0],
+                                    done_pipe[1]};
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
-    replacement_child(name, &cfg, internal, live_path, ready_pipe[1],
-                      done_pipe[0]);
+    replacement_child(names, &cfg, pipes);
   }
 
   close(ready_pipe[1]);
   close(done_pipe[0]);
   read_child_generation(ready_pipe[0], &gen1);
 
-  check_marked_removal(name, internal);
+  check_marked_removal(names);
 
   /* Closing the old generation must not unlink the new object either. */
   mpmc_shm_close(ch1);
   CHECK(object_exists(internal));
 
-  finish_replacement(pid, done_pipe[1], internal);
+  const struct child_control control = {pid, done_pipe[1]};
+  finish_replacement(control, internal);
   (void)shm_unlink(internal);
   (void)unlink(live_path);
   (void)unlink(lock_path);

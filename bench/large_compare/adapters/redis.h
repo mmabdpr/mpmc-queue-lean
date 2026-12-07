@@ -96,14 +96,14 @@ inline auto read_bulk_body(socket_reader &reader, std::uint8_t *out,
     error = "Redis bulk reply has an invalid length";
     return -1;
   }
-  const int body = reader.read_exact(out, static_cast<std::size_t>(length),
-                                     deadline_ns, error);
+  const int body = reader.read_exact(
+      out, {static_cast<std::size_t>(length), deadline_ns}, error);
   if (body != 1) {
     return body;
   }
   std::array<std::uint8_t, 2> crlf{};
   const int tail =
-      reader.read_exact(crlf.data(), crlf.size(), deadline_ns, error);
+      reader.read_exact(crlf.data(), {crlf.size(), deadline_ns}, error);
   if (tail != 1) {
     return tail;
   }

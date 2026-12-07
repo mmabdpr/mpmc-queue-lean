@@ -698,7 +698,7 @@ private:
       return -1;
     }
     const int body = data_reader_.read_exact(
-        frame_.data(), static_cast<std::size_t>(length), deadline_ns, error);
+        frame_.data(), {static_cast<std::size_t>(length), deadline_ns}, error);
     if (body == 0) {
       error = "NATS message body timed out";
       set_terminal(error);
@@ -1027,7 +1027,7 @@ private:
                            std::string &error) -> bool {
     std::array<std::uint8_t, 2> crlf{};
     const int result =
-        reader.read_exact(crlf.data(), crlf.size(), deadline_ns, error);
+        reader.read_exact(crlf.data(), {crlf.size(), deadline_ns}, error);
     if (result != 1) {
       return false;
     }
