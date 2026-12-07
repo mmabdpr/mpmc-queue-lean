@@ -1314,6 +1314,51 @@ def _selftest_shell() -> list[str]:
     return failures
 
 
+def _selftest_empty_python_c_body() -> list[str]:
+    """Require an empty ``python3 -c`` body to be rejected, never skipped."""
+    failures: list[str] = []
+    control = extract_snippets(
+        'python3 -c "print(1)"\n', "selftest-empty-body.sh", "shell"
+    )
+    if [snippet.source for snippet in control] != ["print(1)"]:
+        failures.append(
+            f"non-empty python3 -c control produced {control!r}, expected print(1)"
+        )
+    for line in ('python3 -c ""\n', "python3 -c ''\n"):
+        try:
+            extract_snippets(line, "selftest-empty-body.sh", "shell")
+        except SnippetError as error:
+            if "empty Python body" not in str(error):
+                failures.append(
+                    f"empty python3 -c {line!r} raised {error!r}, expected an "
+                    "empty Python body error"
+                )
+        else:
+            failures.append(
+                f"empty python3 -c {line!r} was accepted instead of rejected"
+            )
+    workflow = (
+        "jobs:\n"
+        "  sample:\n"
+        "    steps:\n"
+        "      - name: Empty body\n"
+        '        run: "python3 -c \\"\\""\n'
+    )
+    try:
+        workflow_snippets(".github/workflows/empty-body.yml", workflow)
+    except SnippetError as error:
+        if "empty Python body" not in str(error):
+            failures.append(
+                "quoted YAML empty python3 -c raised "
+                f"{error!r}, expected an empty Python body error"
+            )
+    else:
+        failures.append(
+            'quoted YAML run: "python3 -c \\"\\"" was accepted instead of rejected'
+        )
+    return failures
+
+
 def _selftest_shell_scalars() -> list[str]:
     """Return every failure of the commented-shell-value self-test."""
     failures: list[str] = []
@@ -2109,6 +2154,7 @@ def _selftest_failures() -> list[str]:
     """Return every failure of the embedded-Python self-test."""
     return (
         _selftest_shell()
+        + _selftest_empty_python_c_body()
         + _selftest_workflow()
         + _selftest_action()
         + _selftest_quoted_yaml_forms()
@@ -2127,7 +2173,8 @@ def selftest() -> int:
         return 1
     print(  # noqa: T201 - CLI output
         "embedded-python selftest: ok (shell, workflow, and composite-action "
-        "heredocs, opener-line python3 -c, inline - run, indentless steps, "
+        "heredocs, opener-line python3 -c, rejected empty python3 -c bodies, "
+        "inline - run, indentless steps, "
         "quoted jobs/steps keys, quoted inline scalars with doubled single "
         "quotes and double-quote escapes, rejected malformed and adjacent "
         "quoting, shell: python, shell-first "
