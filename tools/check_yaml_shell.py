@@ -19,7 +19,9 @@ string, an unsupported step ``shell`` (only bash is accepted), or a missing
 ShellCheck/shfmt executable.  Non-composite action definitions have no inline
 shell and are ignored.  ``--selftest`` exercises extraction, expression
 masking, and the shell policy with in-memory fixtures and does not invoke
-either tool.
+either tool.  PyYAML is part of the hash-locked quality environment through the
+pinned yamllint and reuse dependencies, so the gate does not add an unhashed
+runtime dependency.
 """
 
 from __future__ import annotations
