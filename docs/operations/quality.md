@@ -623,7 +623,8 @@ are handled at the reporting line:
   their packed parameter lines. The generated CAS operations construct
   `const` typed operand locals (`_expected`, `_desired`) for the distinct
   expected/desired wrapper types, so the hook call has no positional scalar
-  pair to transpose and no CAS suppression is needed. The generated body uses
+  pair to transpose and no CAS expected/desired suppression is needed. The
+  generated body uses
   `queue`, `reg0`..`reg8`, one register declaration per line, and a
   `switch`-based state dispatch loop with no `goto`, satisfying the
   identifier-length, isolate-declaration, and avoid-goto checks and reducing
