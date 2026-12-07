@@ -11,9 +11,10 @@ the tracked shell inputs, from the ``run:`` blocks of the tracked GitHub
 workflows, and from the ``run:`` steps of tracked composite actions
 (``.github/actions/**/action.yml`` and ``action.yaml``).  It scans the heredoc
 opener line for ``python3 -c`` as well as the heredoc body, understands inline
-``- run:`` list items, indentless or quoted ``steps:``/``jobs:`` keys, decoded
-quoted ``run:`` scalars, both ``shell: bash`` command snippets and direct
-``shell: python`` bodies, and accepts block scalar
+``- run:`` list items, indentless or quoted ``steps:``/``jobs:`` keys, quoted
+``run:`` scalars decoded with YAML's doubling and escape rules (malformed or
+ambiguous quoting fails closed), both ``shell: bash`` command snippets and
+direct ``shell: python`` bodies, and accepts block scalar
 indentation indicators such as ``|2`` or ``>-2`` instead of silently skipping
 an unrecognized header.  Each body is parsed with the CPython 3.11 grammar and
 linted with the repository's own Ruff configuration (``select = ["ALL"]``,
@@ -59,7 +60,6 @@ ACTION_PREFIX = ".github/actions/"
 ACTION_BASENAMES = ("action.yml", "action.yaml")
 PYTHON_SHELLS = frozenset({"python", "python3"})
 RUFF_VIOLATIONS = 1
-MIN_QUOTED_LENGTH = 2
 SELFTEST_SNIPPET_FORMS = {"shell": 5, "workflow": 9, "action": 7}
 HEREDOC = re.compile(
     r"(?<!<)<<(?P<strip>-?)(?![<])[ \t]*"
@@ -112,6 +112,29 @@ SYNTHETIC_NOQA_CODES = frozenset({"CPY001", "D100", "INP001"})
 # the directive suppress the diagnostic that would expose it.
 SELF_SUPPRESSING_NOQA_CODES = frozenset({"RUF100"})
 YAML_QUOTES = "\"'"
+# YAML 1.2 double-quoted escape set.  Escapes the workflow syntax does not
+# define are rejected instead of being passed through as shell text.
+YAML_DOUBLE_ESCAPES = {
+    "0": "\0",
+    "a": "\a",
+    "b": "\b",
+    "t": "\t",
+    "\t": "\t",
+    "n": "\n",
+    "v": "\v",
+    "f": "\f",
+    "r": "\r",
+    "e": "\x1b",
+    " ": " ",
+    '"': '"',
+    "/": "/",
+    "\\": "\\",
+    "N": "\x85",
+    "_": "\xa0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
 
 
 class SnippetError(ValueError):
@@ -321,6 +344,12 @@ def _python_c_sources(line: str) -> list[str]:
             msg = f"{line!r}: python3 -c argument does not close on one line"
             raise SnippetError(msg)
         source, _ = parsed
+        if not source:
+            # A quoted YAML scalar that decodes through a doubled quote can
+            # leave an empty shell literal.  That would parse clean and skip
+            # the real Python body, so an empty argument is never accepted.
+            msg = f"{line!r}: python3 -c argument has an empty Python body"
+            raise SnippetError(msg)
         sources.append(source)
     return sources
 
@@ -392,20 +421,8 @@ def extract_snippets(
     return snippets
 
 
-def _strip_yaml_scalar(value: str) -> str:
-    """Remove one matching pair of YAML quotes from a scalar value."""
-    scalar = value.strip()
-    if (
-        len(scalar) >= MIN_QUOTED_LENGTH
-        and scalar[0] == scalar[-1]
-        and scalar[0] in YAML_QUOTES
-    ):
-        return scalar[1:-1]
-    return scalar
-
-
-def _strip_yaml_comment(value: str) -> str:
-    """Remove a trailing YAML comment, keeping ``#`` inside quoted scalars."""
+def _yaml_uncommented(value: str) -> str:
+    """Remove a YAML comment, which starts only at a separation ``#``."""
     quote = ""
     escaped = False
     for index, char in enumerate(value):
@@ -416,19 +433,114 @@ def _strip_yaml_comment(value: str) -> str:
                 escaped = True
             elif char == '"':
                 quote = ""
-        elif quote == "'":
+            continue
+        if quote == "'":
             if char == "'":
                 quote = ""
-        elif char in YAML_QUOTES:
+            continue
+        if char in YAML_QUOTES:
             quote = char
         elif char == "#" and (index == 0 or value[index - 1] in " \t"):
-            return value[:index].rstrip()
-    return value.rstrip()
+            return value[:index]
+    return value
+
+
+def _yaml_trailer(text: str, location: str, original: str) -> None:
+    """Require only separation and an optional comment after a closing quote."""
+    if text and text[0] not in " \t":
+        msg = f"{location}: unsupported YAML quoting in {original!r}"
+        raise SnippetError(msg)
+    trailer = text.strip()
+    if trailer and not trailer.startswith("#"):
+        msg = f"{location}: unsupported YAML scalar {original!r}"
+        raise SnippetError(msg)
+
+
+def _yaml_single_quoted(text: str, location: str, original: str) -> str:
+    """Decode one YAML single-quoted scalar with its doubled-quote escape."""
+    value: list[str] = []
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char != "'":
+            value.append(char)
+            index += 1
+            continue
+        if text.startswith("''", index):
+            value.append("'")
+            index += 2
+            continue
+        _yaml_trailer(text[index + 1 :], location, original)
+        return "".join(value)
+    msg = f"{location}: unterminated single-quoted YAML scalar {original!r}"
+    raise SnippetError(msg)
+
+
+def _yaml_hex_escape(text: str, index: int, width: int, location: str) -> str:
+    r"""Decode one YAML ``\\x``, ``\\u``, or ``\\U`` escape."""
+    digits = text[index + 2 : index + 2 + width]
+    if len(digits) != width or any(
+        digit not in "0123456789abcdefABCDEF" for digit in digits
+    ):
+        msg = f"{location}: malformed YAML escape in {text!r}"
+        raise SnippetError(msg)
+    return chr(int(digits, 16))
+
+
+def _yaml_double_quoted(text: str, location: str, original: str) -> str:
+    """Decode one YAML double-quoted scalar with its language escapes."""
+    value: list[str] = []
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            _yaml_trailer(text[index + 1 :], location, original)
+            return "".join(value)
+        if char == "\\":
+            if index + 1 >= len(text):
+                break
+            escaped = text[index + 1]
+            if escaped in YAML_DOUBLE_ESCAPES:
+                value.append(YAML_DOUBLE_ESCAPES[escaped])
+                index += 2
+                continue
+            width = YAML_HEX_ESCAPES.get(escaped)
+            if width is None:
+                msg = f"{location}: unsupported YAML escape \\{escaped} in {text!r}"
+                raise SnippetError(msg)
+            value.append(_yaml_hex_escape(text, index, width, location))
+            index += 2 + width
+            continue
+        value.append(char)
+        index += 1
+    msg = f"{location}: unterminated double-quoted YAML scalar {original!r}"
+    raise SnippetError(msg)
+
+
+def _decode_yaml_scalar(value: str, location: str) -> str:
+    """Decode one single-line YAML scalar, rejecting unsupported forms."""
+    text = _yaml_uncommented(value).strip()
+    if not text:
+        return ""
+    if text[0] == "'":
+        return _yaml_single_quoted(text, location, value.strip())
+    if text[0] == '"':
+        return _yaml_double_quoted(text, location, value.strip())
+    return text
+
+
+def _strip_yaml_scalar(value: str) -> str:
+    """Decode a YAML scalar used as a key value or step name."""
+    return _decode_yaml_scalar(value, "YAML scalar")
 
 
 def _shell_scalar(value: str) -> str:
     """Return the normalized shell name from a YAML scalar and its comment."""
-    return _strip_yaml_scalar(_strip_yaml_comment(value)).lower()
+    scalar = _decode_yaml_scalar(value, "YAML shell value")
+    if "\n" in scalar or "\r" in scalar:
+        msg = f"YAML shell value {value!r} decodes to a line break"
+        raise SnippetError(msg)
+    return scalar.lower()
 
 
 def _block_indicator(header: str, location: str) -> int | None:
@@ -556,16 +668,21 @@ def _inline_run_snippets(
     # A quoted YAML scalar carries the shell text without its surrounding
     # quotes.  Decoding it here keeps a quoted ``run:`` body from being
     # mistaken for an already-quoted shell argument and silently skipped.
-    value = _strip_yaml_scalar(_strip_yaml_comment(value))
+    value = _decode_yaml_scalar(value, f"{path}:{line_number}")
+    if "\n" in value or "\r" in value:
+        msg = (
+            f"{path}:{line_number}: inline run scalar decodes to a line break; "
+            "use a block scalar so diagnostics keep exact line numbers"
+        )
+        raise SnippetError(msg)
     if shell in PYTHON_SHELLS:
-        source = value
-        if not source:
+        if not value.strip():
             return []
         return [
             Snippet(
                 path=path,
                 start_line=line_number,
-                source=source,
+                source=value,
                 context=cursor.context,
                 kind="python",
             )
@@ -1565,7 +1682,7 @@ def _selftest_action() -> list[str]:
 
 
 def _selftest_quoted_yaml_forms() -> list[str]:
-    """Exercise quoted jobs/steps keys and quoted inline run scalars."""
+    """Exercise quoted keys, quoted scalars, and fail-closed YAML quoting."""
     failures: list[str] = []
     workflow = (
         "'jobs':\n"
@@ -1573,16 +1690,54 @@ def _selftest_quoted_yaml_forms() -> list[str]:
         "    'steps':\n"
         "      - name: Quoted steps\n"
         "        'run': 'python3 -c \"print(1)\"'\n"
+        "      - name: Escaped double quote\n"
+        '        run: "python3 -c \\"print(2)\\""\n'
+        "      - name: Doubled single quote\n"
+        "        run: 'python3 -c ''print(3)'''\n"
+        "      - name: Quoted shell\n"
+        '        shell: "python3"\n'
+        "        run: \"print('escaped shell')\"\n"
     )
     workflow_found = workflow_snippets(".github/workflows/quoted.yml", workflow)
     workflow_kinds = [(snippet.start_line, snippet.kind) for snippet in workflow_found]
-    if workflow_kinds != [(5, "argument")]:
+    expected_workflow = [
+        (5, "argument"),
+        (7, "argument"),
+        (9, "argument"),
+        (12, "python"),
+    ]
+    if workflow_kinds != expected_workflow:
         failures.append(
-            f"quoted workflow keys and scalar produced {workflow_kinds!r}, "
-            "expected [(5, 'argument')]"
+            f"quoted workflow keys and scalars produced {workflow_kinds!r}, "
+            f"expected {expected_workflow!r}"
         )
-    elif (message := syntax_error(workflow_found[0])) is not None:
-        failures.append(f"quoted workflow scalar is not valid Python: {message}")
+    workflow_sources = [snippet.source for snippet in workflow_found]
+    expected_sources = ["print(1)", "print(2)", "print(3)", "print('escaped shell')"]
+    if workflow_sources != expected_sources:
+        failures.append(
+            f"quoted workflow scalars decoded to {workflow_sources!r}, "
+            f"expected {expected_sources!r}"
+        )
+    failures.extend(
+        f"quoted workflow snippet rejected: {snippet.location}"
+        for snippet in workflow_found
+        if syntax_error(snippet) is not None
+    )
+    bad_prefix = "jobs:\n  sample:\n    steps:\n      - name: Bad quoting\n"
+    for label, body in (
+        ("unterminated double quote", '        run: "print(1)\n'),
+        ("adjacent quoting", "        run: 'python3 -c 'print(1)''\n"),
+        ("scalar text after the closing quote", '        run: "print(1)" extra\n'),
+        (
+            "escaped line break in an inline scalar",
+            '        run: "print(1)\\nprint(2)"\n',
+        ),
+    ):
+        try:
+            workflow_snippets(".github/workflows/bad-quoting.yml", bad_prefix + body)
+        except SnippetError:
+            continue
+        failures.append(f"{label} was accepted instead of failing closed")
     action = (
         "name: Quoted action\n"
         "runs:\n"
@@ -1590,22 +1745,50 @@ def _selftest_quoted_yaml_forms() -> list[str]:
         '  "steps":\n'
         "    - name: Quoted steps\n"
         "      run: 'python3 -c \"print(2)\"'\n"
+        "    - name: Escaped double quote\n"
+        '      run: "python3 -c \\"print(4)\\""\n'
+        "    - name: Doubled single quote\n"
+        "      run: 'python3 -c ''print(5)'''\n"
         "    - name: Quoted python shell\n"
         "      shell: 'python'\n"
         "      run: 'print(\"quoted python\")'\n"
+        "    - name: Double-quoted python shell\n"
+        '      shell: "python3"\n'
+        "      run: \"print('double shell')\"\n"
     )
     action_found = action_snippets(".github/actions/quoted/action.yml", action)
     action_kinds = [(snippet.start_line, snippet.kind) for snippet in action_found]
-    if action_kinds != [(6, "argument"), (9, "python")]:
+    expected_action = [
+        (6, "argument"),
+        (8, "argument"),
+        (10, "argument"),
+        (13, "python"),
+        (16, "python"),
+    ]
+    if action_kinds != expected_action:
         failures.append(
             f"quoted composite-action keys and scalars produced {action_kinds!r}, "
-            "expected [(6, 'argument'), (9, 'python')]"
+            f"expected {expected_action!r}"
         )
     failures.extend(
         f"quoted YAML snippet rejected: {snippet.location}"
         for snippet in action_found
         if syntax_error(snippet) is not None
     )
+    bad_action = (
+        "name: Bad action\n"
+        "runs:\n"
+        "  using: composite\n"
+        "  steps:\n"
+        "    - name: Bad quoting\n"
+        "      run: 'python3 -c 'print(1)''\n"
+    )
+    try:
+        action_snippets(".github/actions/bad-quoting/action.yml", bad_action)
+    except SnippetError:
+        pass
+    else:
+        failures.append("adjacent quoting in a composite action was accepted")
     return failures
 
 
@@ -1945,7 +2128,9 @@ def selftest() -> int:
     print(  # noqa: T201 - CLI output
         "embedded-python selftest: ok (shell, workflow, and composite-action "
         "heredocs, opener-line python3 -c, inline - run, indentless steps, "
-        "quoted jobs/steps keys and inline scalars, shell: python, shell-first "
+        "quoted jobs/steps keys, quoted inline scalars with doubled single "
+        "quotes and double-quote escapes, rejected malformed and adjacent "
+        "quoting, shell: python, shell-first "
         "steps, quoted shell keys, folded and explicit-indicator blocks, "
         "commented jobs/steps, quoted run keys, commented shell values, ignored "
         "text, 3.11 grammar, host line mapping, exact first-line synthetic noqa "

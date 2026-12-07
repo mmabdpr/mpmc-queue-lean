@@ -105,9 +105,10 @@ bazel-bin/bench/large_compare/large_compare run \
   build and runs `python3 tools/check_codeql_alerts.py --inventory
 --execution-log ... --execution-root ...`; every tracked first-party C/C++
   file must appear as a source or an actually included header in an executed
-  `CppCompile` action, or be a reasoned exclusion (the five CBMC harnesses and
-  the arm64-only `lse_gate` source, whose gated target is rechecked). Cached or
-  failed actions
+  `CppCompile` action, or be a reasoned exclusion (the five CBMC harnesses).
+  The arm64-only `bindings/c/tests/test_lse_gate.c` compiles natively on the
+  arm64 CodeQL runner, so its compile action is required in the inventory.
+  Cached or failed actions
   and declared-only inputs are not accepted.
 - `//bench/large_compare/...` covers the golden selftest, the barrier and
   synchronized four-stream smokes, and the mpmc

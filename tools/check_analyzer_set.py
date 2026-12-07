@@ -23,11 +23,17 @@ The configured gates are part of the contract.  The full CodeQL matrix in
 ``.github/workflows/codeql.yml`` must contain exactly one ``include:`` list and
 the approved language and build-mode pairs; each include item must contain
 exactly ``language`` and ``build-mode`` once each, and any other matrix key or
-include-item field is rejected.  The executable tool lanes are read from
+include-item field is rejected.  Matrix scalars are decoded with YAML's
+comment, quote, and doubling rules, so a ``#`` that is part of a scalar (for
+example ``python#not-a-comment``) is not treated as a comment and cannot be
+certified as the approved value.  The executable tool lanes are read from
 ``tools/quality.sh`` after excluding the malformed-input probe region, and the
 real npm and pip audit commands must be the exact tokenized production forms
-with the committed lockfile and requirements path, so a probe, a trailing
-shell operator, a mask, a non-blocking wrapper, or a different requirements
+with the committed lockfile and requirements path, in a blocking context:
+errexit enabled, the npm subshell a plain ``( ... )`` that closes with a bare
+``)``, the pip-audit lane at top level, and no shell function or alias
+shadowing either command.  A probe, a trailing shell operator, a mask, a
+non-blocking wrapper, or a different requirements
 file cannot substitute for a deleted production lane.  The lanes are compared
 in both directions with a fixed registry that is independent of the script's
 own ``required`` block: the block cannot drop a lane by deleting it from both
@@ -39,8 +45,10 @@ the manifest; a required script lane that is missing or unmapped fails closed.
 ``--selftest`` exercises the validator with in-memory fixtures for unmapped
 files, duplicate languages, empty tool lists, unknown tools, unreasoned
 exclusions, omitted and unknown gate bindings, coordinated lane removal,
-CodeQL build-mode and matrix-key mutation, extra and repeated include-item
-keys, masked and renamed audit commands, probe-aware audit parsing, selector
+CodeQL build-mode and matrix-key mutation, adjacent-``#`` and quoted matrix
+scalars, extra and repeated include-item
+keys, masked and renamed audit commands, disabled errexit, wrapped and
+shadowed audit lanes, probe-aware audit parsing, selector
 collisions, and directory-prefix path mapping.  It does not read the real
 manifest or the working tree.
 """
@@ -267,17 +275,16 @@ QUALITY_SCRIPT_TOOLS = {
     "check_embedded_python": "check-embedded-python",
 }
 QUALITY_SCRIPT_VALIDATORS = frozenset({"check_analyzer_set"})
-CODEQL_JOBS = re.compile(r"^(?P<indent>[ \t]*)jobs:[ \t]*(?:#.*)?$")
-CODEQL_ANALYZE = re.compile(r"^(?P<indent>[ \t]*)analyze:[ \t]*(?:#.*)?$")
-CODEQL_STRATEGY = re.compile(r"^(?P<indent>[ \t]*)strategy:[ \t]*(?:#.*)?$")
-CODEQL_MATRIX = re.compile(r"^(?P<indent>[ \t]*)matrix:[ \t]*(?:#.*)?$")
+CODEQL_JOBS = re.compile(r"^(?P<indent>[ \t]*)jobs:(?:[ \t]+#.*)?[ \t]*$")
+CODEQL_ANALYZE = re.compile(r"^(?P<indent>[ \t]*)analyze:(?:[ \t]+#.*)?[ \t]*$")
+CODEQL_STRATEGY = re.compile(r"^(?P<indent>[ \t]*)strategy:(?:[ \t]+#.*)?[ \t]*$")
+CODEQL_MATRIX = re.compile(r"^(?P<indent>[ \t]*)matrix:(?:[ \t]+#.*)?[ \t]*$")
 CODEQL_ITEM = re.compile(r"^(?P<indent>[ \t]*)-[ \t]*(?P<rest>.*)$")
-CODEQL_CELL_KEY = re.compile(
-    r"^(?P<key>[A-Za-z-]+):[ \t]*(?P<value>[^\s#]+)[ \t]*(?:#.*)?$"
-)
+CODEQL_CELL_KEY = re.compile(r"^(?P<key>[A-Za-z-]+):(?:[ \t]+(?P<value>.*))?$")
 # Each matrix include item is exactly one CodeQL cell: language and build-mode,
 # once each.  Any other key (or a repeated key) is an unapproved cell shape.
 CODEQL_CELL_KEYS = frozenset({"language", "build-mode"})
+YAML_QUOTES = "\"'"
 QUALITY_PYTHON_SCRIPT = re.compile(
     r"^[ \t]*python3[ \t]+tools/(?P<name>[A-Za-z0-9_]+)\.py(?=[ \t]|$)"
 )
@@ -301,6 +308,20 @@ QUALITY_PROBE_END = re.compile(r"^printf[ \t]+['\"]== ")
 QUALITY_PROBE_TOKENS = ("audit_selftest", "audit-selftest", "malformed-requirements")
 QUALITY_NPM_AUDIT = re.compile(r"^npm[ \t]+audit(?=[ \t]|$)")
 QUALITY_PIP_AUDIT = re.compile(r"^pip-audit(?=[ \t]|$)")
+# The audit lanes are only blocking when their enclosing shell context keeps
+# errexit effective.  A plain subshell propagates its status; an if/while/until
+# condition, a negation, or a `|| true` close does not.
+QUALITY_SET_OPTIONS = re.compile(
+    r"^set[ \t]+(?P<sign>[-+])(?P<options>[A-Za-z]+)(?:[ \t]|$)"
+)
+QUALITY_BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "case"})
+QUALITY_BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+QUALITY_FUNCTION_DEFINITION = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*[ \t]*\(\)[ \t]*\{")
+QUALITY_ARRAY_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\($")
+QUALITY_AUDIT_SHADOW = re.compile(
+    r"^(?:alias[ \t]+|function[ \t]+)?(?:npm|pip-audit)[ \t]*(?:\(\)|=)"
+)
+QUALITY_EARLY_EXIT = re.compile(r"^(?:exit|return)(?:[ \t]|$)")
 # The production lanes must be these exact tokenized commands.  A trailing
 # shell operator, redirect, mask, non-blocking wrapper, reordered flag, or a
 # different requirements file changes the token list and fails the gate.
@@ -574,6 +595,99 @@ def _find_regex_line(
     return None
 
 
+def _yaml_uncommented(value: str) -> str:
+    """Remove a YAML comment, which starts only at a separation ``#``."""
+    quote = ""
+    escaped = False
+    for index, char in enumerate(value):
+        if quote == '"':
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quote = ""
+            continue
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            continue
+        if char in YAML_QUOTES:
+            quote = char
+        elif char == "#" and (index == 0 or value[index - 1] in " \t"):
+            return value[:index]
+    return value
+
+
+def _yaml_trailer(text: str, label: str, original: str) -> None:
+    """Require only separation and an optional comment after a closing quote."""
+    if text and text[0] not in " \t":
+        msg = f"{label} has unsupported YAML quoting {original!r}"
+        raise ManifestError(msg)
+    trailer = text.strip()
+    if trailer and not trailer.startswith("#"):
+        msg = f"{label} has unsupported YAML scalar {original!r}"
+        raise ManifestError(msg)
+
+
+def _yaml_single_quoted(text: str, label: str, original: str) -> str:
+    """Decode one YAML single-quoted scalar with its doubled-quote escape."""
+    value: list[str] = []
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char != "'":
+            value.append(char)
+            index += 1
+            continue
+        if text.startswith("''", index):
+            value.append("'")
+            index += 2
+            continue
+        _yaml_trailer(text[index + 1 :], label, original)
+        return "".join(value)
+    msg = f"{label} has an unterminated single-quoted YAML scalar {original!r}"
+    raise ManifestError(msg)
+
+
+def _yaml_double_quoted(text: str, label: str, original: str) -> str:
+    """Decode one YAML double-quoted scalar with its quote and slash escapes."""
+    value: list[str] = []
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            _yaml_trailer(text[index + 1 :], label, original)
+            return "".join(value)
+        if char == "\\":
+            if index + 1 >= len(text) or text[index + 1] not in {'"', "\\"}:
+                msg = f"{label} uses an unsupported YAML escape in {original!r}"
+                raise ManifestError(msg)
+            value.append(text[index + 1])
+            index += 2
+            continue
+        value.append(char)
+        index += 1
+    msg = f"{label} has an unterminated double-quoted YAML scalar {original!r}"
+    raise ManifestError(msg)
+
+
+def _yaml_scalar_value(value: str, label: str) -> str:
+    """Return one plain or quoted single-line YAML scalar's value."""
+    text = _yaml_uncommented(value).strip()
+    if not text:
+        msg = f"{label} has no value"
+        raise ManifestError(msg)
+    if text[0] == "'":
+        return _yaml_single_quoted(text, label, value.strip())
+    if text[0] == '"':
+        return _yaml_double_quoted(text, label, value.strip())
+    if text[0] in "[]{}&*!|>":
+        msg = f"{label} uses an unsupported YAML value {value.strip()!r}"
+        raise ManifestError(msg)
+    return text
+
+
 def _store_cell_key(cell: dict[str, str], content: str, item: int) -> None:
     """Store one ``key: value`` entry, rejecting malformed or repeated keys."""
     match = CODEQL_CELL_KEY.match(content)
@@ -584,7 +698,10 @@ def _store_cell_key(cell: dict[str, str], content: str, item: int) -> None:
     if key in cell:
         msg = f"CodeQL matrix include item {item} repeats key '{key}'"
         raise ManifestError(msg)
-    cell[key] = match.group("value")
+    cell[key] = _yaml_scalar_value(
+        match.group("value") or "",
+        f"CodeQL matrix include item {item} key '{key}'",
+    )
 
 
 def _matrix_item_cells(
@@ -600,11 +717,11 @@ def _matrix_item_cells(
             cells.append(current)
             _store_cell_key(
                 current,
-                item.group("rest").split("#", 1)[0].strip(),
+                item.group("rest").strip(),
                 len(cells),
             )
             continue
-        content = line.split("#", 1)[0].strip()
+        content = _yaml_uncommented(line).strip()
         if not content:
             continue
         if len(line) - len(line.lstrip(" \t")) <= include_indent:
@@ -616,13 +733,29 @@ def _matrix_item_cells(
     return cells
 
 
+def _matrix_entry_key(content: str) -> str:
+    """Return a matrix mapping key, rejecting a missing separator or space."""
+    key, separator, remainder = content.partition(":")
+    key = key.strip()
+    if not separator or not key:
+        msg = f"malformed CodeQL matrix entry: {content!r}"
+        raise ManifestError(msg)
+    if remainder and remainder[0] not in " \t":
+        msg = (
+            f"malformed CodeQL matrix entry {content!r}: a mapping value needs "
+            "a space after the key separator"
+        )
+        raise ManifestError(msg)
+    return key
+
+
 def _matrix_include(lines: list[str], start: int, end: int) -> tuple[int, int] | None:
     """Return the matrix include line and child indent, rejecting other keys."""
     child_indent: int | None = None
     include_index: int | None = None
     for index in range(start, end):
         raw = lines[index]
-        content = raw.split("#", 1)[0].strip()
+        content = _yaml_uncommented(raw).strip()
         if not content:
             continue
         indent = len(raw) - len(raw.lstrip(" \t"))
@@ -633,11 +766,7 @@ def _matrix_include(lines: list[str], start: int, end: int) -> tuple[int, int] |
         if content.startswith("-"):
             msg = "the CodeQL matrix must be a mapping with one include list"
             raise ManifestError(msg)
-        key, separator, _ = content.partition(":")
-        key = key.strip()
-        if not separator or not key:
-            msg = f"malformed CodeQL matrix entry: {content!r}"
-            raise ManifestError(msg)
+        key = _matrix_entry_key(content)
         if key != "include":
             msg = f"unsupported CodeQL matrix key '{key}'"
             raise ManifestError(msg)
@@ -803,6 +932,106 @@ def _exact_audit_tokens(line: str, expected: tuple[str, ...], label: str) -> lis
     ]
 
 
+def _quality_block_depth(lines: tuple[str, ...], stop: int) -> int:
+    """Return the shell block nesting depth before line ``stop``."""
+    depth = 0
+    for line in lines[:stop]:
+        head = line.split()[0]
+        if line in {")", "}"} or head in QUALITY_BLOCK_CLOSERS:
+            depth -= 1
+            if depth < 0:
+                msg = (
+                    f"tools/quality.sh shell nesting cannot be followed before {line!r}"
+                )
+                raise ManifestError(msg)
+            continue
+        if (
+            line in {"(", "{"}
+            or head in QUALITY_BLOCK_OPENERS
+            or QUALITY_FUNCTION_DEFINITION.match(line) is not None
+            or QUALITY_ARRAY_ASSIGNMENT.match(line) is not None
+        ):
+            depth += 1
+    return depth
+
+
+def _quality_errexit_errors(lines: tuple[str, ...], stop: int) -> list[str]:
+    """Require errexit to be enabled and never disabled before an audit lane."""
+    enabled = False
+    errors: list[str] = []
+    for index, line in enumerate(lines[:stop]):
+        match = QUALITY_SET_OPTIONS.match(line)
+        if match is None or "e" not in match.group("options"):
+            continue
+        if match.group("sign") == "+":
+            errors.append("tools/quality.sh disables errexit before the audit lanes")
+        elif _quality_block_depth(lines, index) == 0:
+            enabled = True
+    if not enabled:
+        errors.append(
+            "tools/quality.sh must enable errexit with set -e at top level "
+            "before the audit lanes"
+        )
+    return errors
+
+
+def _quality_audit_context_errors(
+    lines: tuple[str, ...],
+    npm_index: int | None,
+    pip_index: int | None,
+) -> list[str]:
+    """Require each production audit lane's enclosing context to be blocking."""
+    indexes = [index for index in (npm_index, pip_index) if index is not None]
+    if not indexes:
+        return []
+    errors = _quality_errexit_errors(lines, min(indexes))
+    for index, line in enumerate(lines[: min(indexes)]):
+        if (
+            QUALITY_EARLY_EXIT.match(line) is not None
+            and _quality_block_depth(lines, index) == 0
+        ):
+            errors.append("tools/quality.sh exits before the audit lanes")
+            break
+    errors.extend(
+        "tools/quality.sh shadows an audit command with " + repr(line)
+        for line in lines
+        if QUALITY_AUDIT_SHADOW.match(line)
+    )
+    if npm_index is not None:
+        opener = npm_index - 2
+        if opener < 0 or lines[opener] != "(":
+            errors.append(
+                "tools/quality.sh npm audit lane must run in a plain (...) "
+                "subshell, not an if/while condition or another wrapper"
+            )
+        else:
+            closing = npm_index + 1
+            if closing >= len(lines) or lines[closing] != ")":
+                errors.append(
+                    "tools/quality.sh npm audit subshell must close with a bare "
+                    "')' so a nonzero audit status propagates"
+                )
+            if _quality_block_depth(lines, opener) != 0:
+                errors.append(
+                    "tools/quality.sh npm audit subshell must not be nested in "
+                    "a conditional, loop, function, or brace group"
+                )
+            if opener > 0 and (
+                lines[opener - 1] in {"!", "if", "while", "until"}
+                or lines[opener - 1].endswith(("&&", "||"))
+            ):
+                errors.append(
+                    "tools/quality.sh npm audit subshell is used as a masked "
+                    "shell condition"
+                )
+    if pip_index is not None and _quality_block_depth(lines, pip_index) != 0:
+        errors.append(
+            "tools/quality.sh pip-audit lane must run at the top level, not "
+            "inside a conditional, loop, function, or brace group"
+        )
+    return errors
+
+
 def _quality_audit_lane_errors(text: str) -> list[str]:
     """Require the real lockfile audit commands, not just any matching lane."""
     lines = _quality_effective_lines(text)
@@ -841,6 +1070,13 @@ def _quality_audit_lane_errors(text: str) -> list[str]:
                 "tools/quality.sh pip-audit lane",
             )
         )
+    errors.extend(
+        _quality_audit_context_errors(
+            lines,
+            npm[0] if len(npm) == 1 else None,
+            pip[0] if len(pip) == 1 else None,
+        )
+    )
     return errors
 
 
@@ -1490,6 +1726,7 @@ def _selftest_codeql_parsers(failures: list[str]) -> None:
         failures.append(
             f"matrix parsing returned {matrix_cells!r}, expected {expected_cells!r}"
         )
+    _selftest_codeql_scalars(failures)
     foreign_cells = _parse_codeql_cells(
         "jobs:\n"
         "  build:\n"
@@ -1583,6 +1820,67 @@ def _selftest_codeql_parsers(failures: list[str]) -> None:
             failures.append(f"{label} was accepted")
 
 
+def _selftest_codeql_scalars(failures: list[str]) -> None:
+    """Prove matrix scalars follow YAML comment and quote rules."""
+    adjacent_cells = _parse_codeql_cells(
+        "jobs:\n"
+        "  analyze:\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        include:\n"
+        "          - language: python#not-a-comment\n"
+        "            build-mode: none\n"
+    )
+    if adjacent_cells != (CodeQLCell("python#not-a-comment", "none"),):
+        failures.append(
+            f"adjacent-# matrix value parsed as {adjacent_cells!r}, expected "
+            "the literal YAML scalar 'python#not-a-comment'"
+        )
+    adjacent_errors = _codeql_set_errors(
+        replace(_selftest_gates(), codeql_cells=adjacent_cells)
+    )
+    if not any(
+        "unexpected: 'python#not-a-comment'" in error for error in adjacent_errors
+    ):
+        failures.append(
+            f"an adjacent-# language produced {adjacent_errors!r}, expected an "
+            "unexpected-language error"
+        )
+    adjacent_mode_cells = _parse_codeql_cells(
+        "jobs:\n"
+        "  analyze:\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        include:\n"
+        "          - language: python\n"
+        "            build-mode: none#not-a-comment\n"
+    )
+    adjacent_mode_errors = _codeql_set_errors(
+        replace(_selftest_gates(), codeql_cells=adjacent_mode_cells)
+    )
+    if not any(
+        "build-mode 'none#not-a-comment'" in error for error in adjacent_mode_errors
+    ):
+        failures.append(
+            f"an adjacent-# build-mode produced {adjacent_mode_errors!r}, "
+            "expected a build-mode error"
+        )
+    quoted_cells = _parse_codeql_cells(
+        "jobs:\n"
+        "  analyze:\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        include:\n"
+        '          - language: "c-cpp" # trailing note\n'
+        "            build-mode: 'manual'\n"
+    )
+    if quoted_cells != (CodeQLCell("c-cpp", "manual"),):
+        failures.append(
+            f"quoted matrix scalars parsed as {quoted_cells!r}, expected one "
+            "c-cpp/manual cell"
+        )
+
+
 def _selftest_quality_parsers(failures: list[str]) -> None:
     """Exercise comment, probe, audit, and invocation lane parsing."""
     parsed_scripts = _parse_quality_scripts(
@@ -1659,6 +1957,7 @@ def _selftest_quality_parsers(failures: list[str]) -> None:
         "fi\n"
     )
     audit_script = (
+        "set -euo pipefail\n"
         "required=(\n  npm\n  pip-audit\n)\n"
         "(\n"
         f"{npm_lane}"
@@ -1720,6 +2019,50 @@ def _selftest_quality_parsers(failures: list[str]) -> None:
                 ),
             ),
             "must be exactly",
+        ),
+        (
+            "nonzero npm audit masked by a subshell operator",
+            audit_script.replace(
+                f"{npm_lane})\n",
+                f"{npm_lane}) || true\n",
+            ),
+            "must close with a bare ')'",
+        ),
+        (
+            "nonzero pip-audit masked by an if condition",
+            audit_script.replace(
+                pip_lane,
+                f"if true; then\n{pip_lane}fi\n",
+            ),
+            "pip-audit lane must run at the top level",
+        ),
+        (
+            "nonzero audit masked by disabled errexit",
+            audit_script.replace("set -euo pipefail\n", "set -euo pipefail\nset +e\n"),
+            "disables errexit",
+        ),
+        (
+            "npm audit nested in a conditional",
+            audit_script.replace(f"(\n{npm_lane}", f"if\n(\n{npm_lane}"),
+            "must not be nested in",
+        ),
+        (
+            "audit command shadowed by a shell function",
+            audit_script.replace(
+                pip_lane,
+                f"pip-audit() {{ return 0; }}\n{pip_lane}",
+            ),
+            "shadows an audit command",
+        ),
+        (
+            "audit lanes skipped by an early exit",
+            audit_script.replace(f"(\n{npm_lane}", f"exit 0\n(\n{npm_lane}"),
+            "exits before the audit lanes",
+        ),
+        (
+            "audit lanes run without errexit",
+            audit_script.replace("set -euo pipefail\n", ""),
+            "must enable errexit",
         ),
     )
     for label, mutated, needle in mutations:
@@ -2103,9 +2446,11 @@ def selftest() -> int:
         "analyzer-set selftest: ok (mapping, duplicate languages and selectors, "
         "empty and unknown tools, unreasoned exclusions, omitted and excluded "
         "gate bindings, exact CodeQL language/build-mode cells and matrix keys, "
-        "exact include-item key sets, fixed quality lane registry both "
+        "adjacent-# and quoted matrix scalars, exact include-item key sets, fixed "
+        "quality lane registry both "
         "directions, probe-excluded exact audit command forms, masked and "
-        "renamed audit rejection, unknown command rejection, coordinated lane "
+        "renamed audit rejection, disabled errexit, wrapped and shadowed audit "
+        "lanes, unknown command rejection, coordinated lane "
         "removal, script lanes, selector collisions, directory-prefix mapping)"
     )
     return 0
