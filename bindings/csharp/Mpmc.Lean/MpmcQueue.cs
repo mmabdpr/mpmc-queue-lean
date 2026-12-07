@@ -7,6 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
+using System.Diagnostics.CodeAnalysis;
 using Mpmc.Lean.Interop;
 
 namespace Mpmc.Lean;
@@ -18,6 +19,10 @@ namespace Mpmc.Lean;
 /// until the last in-flight lease exits. Operations after disposal throw
 /// <see cref="ObjectDisposedException"/>.
 /// </remarks>
+[SuppressMessage(
+    "Naming",
+    "CA1711:Identifiers should not have incorrect suffix",
+    Justification = "The type is a bounded MPMC queue, so the suffix is accurate; renaming it would break the shipped public API.")]
 public sealed class MpmcQueue : IDisposable
 {
     /// <summary>Smallest supported capacity.</summary>
@@ -106,22 +111,37 @@ public sealed class MpmcQueue : IDisposable
     /// <summary>Logically closes the queue and defers native destruction until in-flight leases exit.</summary>
     public void Dispose()
     {
-        Interlocked.Exchange(ref _disposed, 1);
+        _ = Interlocked.Exchange(ref _disposed, 1);
         _handle.Dispose();
         GC.KeepAlive(_handle);
     }
 
     private void AcquireLease()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(MpmcQueue));
-        }
+        ThrowIfDisposed();
         _handle.AddRef();
-        if (Volatile.Read(ref _disposed) != 0)
+        bool disposed = Volatile.Read(ref _disposed) != 0;
+        if (disposed)
         {
             _handle.ReleaseRef();
-            throw new ObjectDisposedException(nameof(MpmcQueue));
+            ThrowIfDisposed();
         }
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            ThrowDisposed();
+        }
+    }
+
+    [DoesNotReturn]
+    private static void ThrowDisposed()
+    {
+        // The public contract requires ObjectName to be the short type name.
+        // ObjectDisposedException.ThrowIf only reports the full type name, so
+        // an unconditional helper preserves the contract without CA1513.
+        throw new ObjectDisposedException(nameof(MpmcQueue));
     }
 }

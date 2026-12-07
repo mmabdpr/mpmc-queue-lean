@@ -6,7 +6,7 @@ using Mpmc.Lean;
 string name = $"package-smoke-{Environment.ProcessId}-{Guid.NewGuid():N}";
 try
 {
-    using var channel = ShmChannel.Connect(
+    using ShmChannel channel = ShmChannel.Connect(
         name,
         new ShmOptions(8, 32, ShmPeers.SameUid));
     if (!channel.TrySend("package-smoke"u8).IsPublished)
@@ -15,9 +15,9 @@ try
     }
 
     bool saw = false;
-    var received = channel.TryReceive(
+    ShmReceiveResult received = channel.TryReceive(
         0,
-        (int _, ReadOnlySpan<byte> payload) =>
+        (_, payload) =>
         {
             saw = payload.SequenceEqual("package-smoke"u8);
         });

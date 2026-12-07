@@ -9,8 +9,11 @@ package(default_visibility = ["//visibility:public"])
 exports_files(glob(["kernel_trace*.txt"]))
 
 _MPMC = "//bindings/c:mpmc"
+
 _UTIL = "//bindings/c/test_support:util"
+
 _SHM_UTIL = "//bindings/c/test_support:shm_util"
+
 _SHM_TEST_DEPS = [
     "//bindings/c:shm_testing_core",
     "//bindings/c/test_support:hooks",
@@ -21,44 +24,111 @@ cc_test(
     name = "basic",
     srcs = ["test_basic.c"],
     copts = COPTS,
-    deps = [_MPMC, _UTIL],
+    deps = [
+        _MPMC,
+        _UTIL,
+    ],
 )
 
 _STRESS_CASES = {
-    "stress": (["2", "2", "200000", "1024"], []),
-    "stress_1p1c": (["1", "1", "200000", "8"], []),
-    "stress_2cap": (["1", "1", "20000", "2"], []),
-    "stress_2cap_4p4c": (["4", "4", "20000", "2"], []),
-    "stress_4p1c": (["4", "1", "100000", "16"], []),
-    "stress_1p4c": (["1", "4", "100000", "16"], []),
-    "stress_ffi": (["2", "2", "100000", "16"], ["MPMC_TEST_USE_LIBRARY=1"]),
+    "stress": (
+        [
+            "2",
+            "2",
+            "200000",
+            "1024",
+        ],
+        [],
+    ),
+    "stress_1p1c": (
+        [
+            "1",
+            "1",
+            "200000",
+            "8",
+        ],
+        [],
+    ),
+    "stress_2cap": (
+        [
+            "1",
+            "1",
+            "20000",
+            "2",
+        ],
+        [],
+    ),
+    "stress_2cap_4p4c": (
+        [
+            "4",
+            "4",
+            "20000",
+            "2",
+        ],
+        [],
+    ),
+    "stress_4p1c": (
+        [
+            "4",
+            "1",
+            "100000",
+            "16",
+        ],
+        [],
+    ),
+    "stress_1p4c": (
+        [
+            "1",
+            "4",
+            "100000",
+            "16",
+        ],
+        [],
+    ),
+    "stress_ffi": (
+        [
+            "2",
+            "2",
+            "100000",
+            "16",
+        ],
+        ["MPMC_TEST_USE_LIBRARY=1"],
+    ),
 }
 
 [
     cc_test(
         name = name,
+        size = "medium",
         srcs = ["test_stress.c"],
         args = args,
         copts = COPTS,
         defines = defines,
-        size = "medium",
         deps = [_MPMC],
     )
     for name, (args, defines) in _STRESS_CASES.items()
 ]
 
 _MIXED_CASES = {
-    "mixed_2p2c_cap2": ["2", "50000", "2"],
-    "mixed_4p4c_cap8": ["4", "50000", "8"],
+    "mixed_2p2c_cap2": [
+        "2",
+        "50000",
+        "2",
+    ],
+    "mixed_4p4c_cap8": [
+        "4",
+        "50000",
+        "8",
+    ],
 }
 
 [
     cc_test(
         name = name,
+        size = "medium",
         srcs = ["test_mixed.c"],
         args = args,
         copts = COPTS,
-        size = "medium",
         deps = [_MPMC],
     )
     for name, args in _MIXED_CASES.items()
@@ -66,9 +136,9 @@ _MIXED_CASES = {
 
 cc_test(
     name = "exhaustion_concurrent",
+    size = "medium",
     srcs = ["test_exhaustion_concurrent.c"],
     copts = COPTS,
-    size = "medium",
     deps = [_MPMC],
 )
 
@@ -87,7 +157,10 @@ cc_test(
     name = "header_only",
     srcs = ["test_header_only.c"],
     copts = COPTS,
-    deps = ["//bindings/c:mpmc_header_only", _UTIL],
+    deps = [
+        "//bindings/c:mpmc_header_only",
+        _UTIL,
+    ],
 )
 
 cc_test(
@@ -109,7 +182,10 @@ cc_test(
     srcs = ["test_shm_api.c"],
     copts = COPTS,
     tags = ["no-sandbox"],
-    deps = [_MPMC, _SHM_UTIL],
+    deps = [
+        _MPMC,
+        _SHM_UTIL,
+    ],
 )
 
 cc_test(
@@ -117,7 +193,10 @@ cc_test(
     srcs = ["test_shm_process.c"],
     copts = COPTS,
     tags = ["no-sandbox"],
-    deps = [_MPMC, _SHM_UTIL],
+    deps = [
+        _MPMC,
+        _SHM_UTIL,
+    ],
 )
 
 cc_test(
@@ -133,7 +212,10 @@ cc_test(
     srcs = ["test_shm_sizes.c"],
     copts = COPTS,
     tags = ["no-sandbox"],
-    deps = [_MPMC, _SHM_UTIL],
+    deps = [
+        _MPMC,
+        _SHM_UTIL,
+    ],
 )
 
 cc_test(
@@ -145,9 +227,9 @@ cc_test(
 
 cc_test(
     name = "shm_lifecycle_stress",
+    size = "medium",
     srcs = ["test_shm_lifecycle_stress.c"],
     copts = COPTS,
-    size = "medium",
     deps = _SHM_TEST_DEPS,
 )
 
@@ -171,7 +253,10 @@ _KERNEL_TRACES = [
         args = ["$(rootpath :%s.txt)" % name],
         copts = COPTS,
         data = ["%s.txt" % name],
-        deps = [_MPMC, _UTIL],
+        deps = [
+            _MPMC,
+            _UTIL,
+        ],
     )
     for name in _KERNEL_TRACES
 ]

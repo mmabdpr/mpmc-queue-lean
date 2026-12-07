@@ -7,20 +7,22 @@
  * caller so it can check the abort word instead of blocking forever.
  */
 
-#ifndef LARGE_COMPARE_ADAPTERS_SOCKET_IO_H
+#ifndef LARGE_COMPARE_ADAPTERS_SOCKET_IO_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_ADAPTERS_SOCKET_IO_H
 
 #include "common/stats.h"
 
 #include <algorithm>
 #include <cerrno>
-#include <fcntl.h>
 #include <cstdint>
 #include <cstring>
+#include <fcntl.h>
+#include <iterator>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <span>
 #include <string>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -30,15 +32,19 @@
 
 namespace large_compare {
 
+inline constexpr std::size_t kSocketBufferBytes = 512;
+inline constexpr std::uint64_t kSocketBufferMaxBytes = UINT64_C(1) << 20U;
+inline constexpr std::uint64_t kPollMaxWaitMs = 100;
+
 class fd_guard {
 public:
   fd_guard() = default;
-  explicit fd_guard(int fd) : fd_(fd) {}
+  explicit fd_guard(int descriptor) : fd_(descriptor) {}
   ~fd_guard() { reset(); }
   fd_guard(const fd_guard &) = delete;
-  fd_guard &operator=(const fd_guard &) = delete;
+  auto operator=(const fd_guard &) -> fd_guard & = delete;
   fd_guard(fd_guard &&other) noexcept : fd_(other.fd_) { other.fd_ = -1; }
-  fd_guard &operator=(fd_guard &&other) noexcept {
+  auto operator=(fd_guard &&other) noexcept -> fd_guard & {
     if (this != &other) {
       reset();
       fd_ = other.fd_;
@@ -46,22 +52,26 @@ public:
     }
     return *this;
   }
-  int get() const { return fd_; }
-  bool valid() const { return fd_ >= 0; }
-  void reset(int fd = -1) {
+  [[nodiscard]] auto get() const -> int { return fd_; }
+  [[nodiscard]] auto valid() const -> bool { return fd_ >= 0; }
+  void reset(int descriptor = -1) {
     if (fd_ >= 0) {
       ::close(fd_);
     }
-    fd_ = fd;
+    fd_ = descriptor;
   }
 
 private:
   int fd_ = -1;
 };
 
-inline bool set_nonblocking(int fd) {
-  const int flags = ::fcntl(fd, F_GETFL, 0);
-  return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+inline auto set_nonblocking(int descriptor) -> bool {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
+  const int flags = ::fcntl(descriptor, F_GETFL, 0);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): fcntl is variadic by POSIX
+  return flags >= 0 && ::fcntl(descriptor, F_SETFL,
+                               static_cast<unsigned>(flags) |
+                                   static_cast<unsigned>(O_NONBLOCK)) == 0;
 }
 
 /*
@@ -79,47 +89,57 @@ struct socket_tuning {
   std::string error;
 };
 
-inline void tune_socket_buffers(int fd, int sndbuf, int rcvbuf,
+struct socket_buffer_request {
+  int fd;
+  int sndbuf;
+  int rcvbuf;
+};
+
+inline void tune_socket_buffers(const socket_buffer_request &request,
                                 socket_tuning &out) {
-  out.sndbuf_requested = sndbuf;
-  out.rcvbuf_requested = rcvbuf;
-  if (sndbuf > 0 && ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf,
-                                 sizeof(sndbuf)) != 0) {
-    out.error = std::string("SO_SNDBUF: ") + std::strerror(errno);
+  out.sndbuf_requested = request.sndbuf;
+  out.rcvbuf_requested = request.rcvbuf;
+  if (request.sndbuf > 0 &&
+      ::setsockopt(request.fd, SOL_SOCKET, SO_SNDBUF, &request.sndbuf,
+                   sizeof(request.sndbuf)) != 0) {
+    out.error = std::string("SO_SNDBUF: ") + error_text(errno);
   }
-  if (rcvbuf > 0 && ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf,
-                                 sizeof(rcvbuf)) != 0) {
+  if (request.rcvbuf > 0 &&
+      ::setsockopt(request.fd, SOL_SOCKET, SO_RCVBUF, &request.rcvbuf,
+                   sizeof(request.rcvbuf)) != 0) {
     if (!out.error.empty()) {
       out.error += "; ";
     }
-    out.error += std::string("SO_RCVBUF: ") + std::strerror(errno);
+    out.error += std::string("SO_RCVBUF: ") + error_text(errno);
   }
   int value = 0;
   socklen_t length = sizeof(value);
-  if (::getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &value, &length) == 0) {
+  if (::getsockopt(request.fd, SOL_SOCKET, SO_SNDBUF, &value, &length) == 0) {
     out.sndbuf = value;
     out.sndbuf_ok = true;
   }
   value = 0;
   length = sizeof(value);
-  if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &value, &length) == 0) {
+  if (::getsockopt(request.fd, SOL_SOCKET, SO_RCVBUF, &value, &length) == 0) {
     out.rcvbuf = value;
     out.rcvbuf_ok = true;
   }
 }
 
 /* TCP_NODELAY is a correctness/latency requirement for the NATS control path. */
-inline bool enable_tcp_nodelay(int fd, socket_tuning &out,
-                               std::string &error) {
+inline auto enable_tcp_nodelay(int descriptor, socket_tuning &out,
+                               std::string &error) -> bool {
   int one = 1;
-  if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
-    error = std::string("setsockopt TCP_NODELAY: ") + std::strerror(errno);
+  if (::setsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) !=
+      0) {
+    error = std::string("setsockopt TCP_NODELAY: ") + error_text(errno);
     return false;
   }
   int observed = 0;
   socklen_t length = sizeof(observed);
-  if (::getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &observed, &length) != 0) {
-    error = std::string("getsockopt TCP_NODELAY: ") + std::strerror(errno);
+  if (::getsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &observed, &length) !=
+      0) {
+    error = std::string("getsockopt TCP_NODELAY: ") + error_text(errno);
     return false;
   }
   if (observed == 0) {
@@ -130,31 +150,39 @@ inline bool enable_tcp_nodelay(int fd, socket_tuning &out,
   return true;
 }
 
-inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
+struct poll_request {
+  int fd;
+  std::int16_t events;
+  std::uint64_t deadline_ns;
+};
+
+inline auto wait_fd(const poll_request &request) -> int {
   for (;;) {
     const std::uint64_t now = now_ns();
-    if (now >= deadline_ns) {
+    if (now >= request.deadline_ns) {
       return 0;
     }
-    std::uint64_t remaining = (deadline_ns - now) / UINT64_C(1000000);
+    std::uint64_t remaining = (request.deadline_ns - now) / UINT64_C(1000000);
     if (remaining == 0) {
       remaining = 1;
     }
-    if (remaining > 100) {
-      remaining = 100;
+    if (remaining > kPollMaxWaitMs) {
+      remaining = kPollMaxWaitMs;
     }
-    struct pollfd entry;
-    entry.fd = fd;
-    entry.events = events;
+    struct pollfd entry {};
+    entry.fd = request.fd;
+    entry.events = request.events;
     entry.revents = 0;
-    const int rc = ::poll(&entry, 1, static_cast<int>(remaining));
-    if (rc > 0) {
-      if ((entry.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+    const int poll_result = ::poll(&entry, 1, static_cast<int>(remaining));
+    if (poll_result > 0) {
+      if ((static_cast<unsigned>(entry.revents) &
+           (static_cast<unsigned>(POLLERR) | static_cast<unsigned>(POLLHUP) |
+            static_cast<unsigned>(POLLNVAL))) != 0) {
         return -1;
       }
       return 1;
     }
-    if (rc == 0) {
+    if (poll_result == 0) {
       continue;
     }
     if (errno != EINTR) {
@@ -163,12 +191,21 @@ inline int wait_fd(int fd, short events, std::uint64_t deadline_ns) {
   }
 }
 
-inline bool write_all(int fd, const void *data, std::size_t length,
-                      std::uint64_t deadline_ns, std::string &error) {
-  const auto *bytes = static_cast<const std::uint8_t *>(data);
+struct write_request {
+  int fd;
+  const void *data;
+  std::size_t length;
+  std::uint64_t deadline_ns;
+};
+
+inline auto write_all(const write_request &request,
+                      std::string &error) -> bool {
+  const std::span<const std::uint8_t> bytes(
+      static_cast<const std::uint8_t *>(request.data), request.length);
   std::size_t done = 0;
-  while (done < length) {
-    const ssize_t written = ::write(fd, bytes + done, length - done);
+  while (done < bytes.size()) {
+    const ssize_t written =
+        ::write(request.fd, bytes.subspan(done).data(), bytes.size() - done);
     if (written > 0) {
       done += static_cast<std::size_t>(written);
       continue;
@@ -177,34 +214,48 @@ inline bool write_all(int fd, const void *data, std::size_t length,
       continue;
     }
     if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      const int ready = wait_fd(fd, POLLOUT, deadline_ns);
+      const int ready = wait_fd({request.fd, POLLOUT, request.deadline_ns});
       if (ready == 1) {
         continue;
       }
       error = ready == 0 ? "socket write timed out" : "socket write failed";
       return false;
     }
-    error = std::string("socket write: ") + std::strerror(errno);
+    error = std::string("socket write: ") + error_text(errno);
     return false;
   }
   return true;
 }
 
-inline bool writev_all(int fd, struct iovec *vectors, int count,
-                       std::uint64_t deadline_ns, std::string &error) {
+struct writev_request {
+  int fd;
+  struct iovec *vectors;
+  int count;
+  std::uint64_t deadline_ns;
+};
+
+inline auto writev_all(const writev_request &request,
+                       std::string &error) -> bool {
+  const std::span<struct iovec> vectors(
+      request.vectors, static_cast<std::size_t>(request.count));
   int index = 0;
-  while (index < count) {
-    const ssize_t written = ::writev(fd, vectors + index, count - index);
+  while (index < request.count) {
+    const ssize_t written = ::writev(
+        request.fd, vectors.subspan(static_cast<std::size_t>(index)).data(),
+        static_cast<int>(vectors.size()) - index);
     if (written > 0) {
-      std::size_t remaining = static_cast<std::size_t>(written);
-      while (index < count && remaining >= vectors[index].iov_len) {
-        remaining -= vectors[index].iov_len;
+      auto remaining = static_cast<std::size_t>(written);
+      while (index < request.count &&
+             remaining >= vectors[static_cast<std::size_t>(index)].iov_len) {
+        remaining -= vectors[static_cast<std::size_t>(index)].iov_len;
         ++index;
       }
-      if (index < count && remaining > 0) {
-        auto *base = static_cast<std::uint8_t *>(vectors[index].iov_base);
-        vectors[index].iov_base = base + remaining;
-        vectors[index].iov_len -= remaining;
+      if (index < request.count && remaining > 0) {
+        auto *base = static_cast<std::uint8_t *>(
+            vectors[static_cast<std::size_t>(index)].iov_base);
+        vectors[static_cast<std::size_t>(index)].iov_base =
+            std::next(base, static_cast<std::ptrdiff_t>(remaining));
+        vectors[static_cast<std::size_t>(index)].iov_len -= remaining;
       }
       continue;
     }
@@ -212,79 +263,80 @@ inline bool writev_all(int fd, struct iovec *vectors, int count,
       continue;
     }
     if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      const int ready = wait_fd(fd, POLLOUT, deadline_ns);
+      const int ready = wait_fd({request.fd, POLLOUT, request.deadline_ns});
       if (ready == 1) {
         continue;
       }
       error = ready == 0 ? "socket write timed out" : "socket write failed";
       return false;
     }
-    error = std::string("socket writev: ") + std::strerror(errno);
+    error = std::string("socket writev: ") + error_text(errno);
     return false;
   }
   return true;
 }
 
-inline bool finish_connect(int fd, std::uint64_t deadline_ns,
-                           std::string &error) {
-  const int ready = wait_fd(fd, POLLOUT, deadline_ns);
+inline auto finish_connect(int descriptor, std::uint64_t deadline_ns,
+                           std::string &error) -> bool {
+  const int ready = wait_fd({descriptor, POLLOUT, deadline_ns});
   if (ready != 1) {
     error = ready == 0 ? "connect timed out" : "connect failed";
     return false;
   }
   int code = 0;
   socklen_t length = sizeof(code);
-  if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &length) != 0) {
-    error = std::string("getsockopt: ") + std::strerror(errno);
+  if (::getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &code, &length) != 0) {
+    error = std::string("getsockopt: ") + error_text(errno);
     return false;
   }
   if (code != 0) {
-    error = std::string("connect: ") + std::strerror(code);
+    error = std::string("connect: ") + error_text(code);
     return false;
   }
   return true;
 }
 
-inline int connect_unix(const std::string &path, std::string &error) {
-  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-  if (fd < 0) {
-    error = std::string("socket: ") + std::strerror(errno);
+inline auto connect_unix(const std::string &path, std::string &error) -> int {
+  const int descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (descriptor < 0) {
+    error = std::string("socket: ") + error_text(errno);
     return -1;
   }
-  if (!set_nonblocking(fd)) {
+  if (!set_nonblocking(descriptor)) {
     error = "could not set non-blocking mode";
-    ::close(fd);
+    ::close(descriptor);
     return -1;
   }
-  struct sockaddr_un address;
+  struct sockaddr_un address {};
   std::memset(&address, 0, sizeof(address));
   address.sun_family = AF_UNIX;
   if (path.size() >= sizeof(address.sun_path)) {
-    ::close(fd);
+    ::close(descriptor);
     error = "Unix socket path is too long";
     return -1;
   }
-  std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+  std::memcpy(&address.sun_path[0], path.c_str(), path.size() + 1);
   const int result =
-      ::connect(fd, reinterpret_cast<struct sockaddr *>(&address),
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): POSIX socket address representation
+      ::connect(descriptor, reinterpret_cast<struct sockaddr *>(&address),
                 sizeof(address));
   if (result != 0) {
     if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
-      error = "connect " + path + ": " + std::strerror(errno);
-      ::close(fd);
+      error = "connect " + path + ": " + error_text(errno);
+      ::close(descriptor);
       return -1;
     }
-    if (!finish_connect(fd, now_ns() + UINT64_C(5000000000), error)) {
-      ::close(fd);
+    if (!finish_connect(descriptor, now_ns() + UINT64_C(5000000000), error)) {
+      ::close(descriptor);
       return -1;
     }
   }
-  return fd;
+  return descriptor;
 }
 
-inline int connect_tcp(const std::string &host, int port,
-                       std::string &error) {
-  struct addrinfo hints;
+inline auto connect_tcp(const std::string &host, int port,
+                        std::string &error) -> int {
+  struct addrinfo hints {};
   std::memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -296,73 +348,86 @@ inline int connect_tcp(const std::string &host, int port,
     error = std::string("getaddrinfo: ") + gai_strerror(resolved);
     return -1;
   }
-  int fd = -1;
+  int descriptor = -1;
   for (struct addrinfo *entry = result; entry != nullptr;
        entry = entry->ai_next) {
-    fd = ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
-    if (fd < 0) {
+    descriptor =
+        ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
+    if (descriptor < 0) {
       continue;
     }
-    if (!set_nonblocking(fd)) {
-      ::close(fd);
-      fd = -1;
+    if (!set_nonblocking(descriptor)) {
+      ::close(descriptor);
+      descriptor = -1;
       continue;
     }
-    const int status = ::connect(fd, entry->ai_addr, entry->ai_addrlen);
+    const int status = ::connect(descriptor, entry->ai_addr, entry->ai_addrlen);
     if (status == 0) {
       break;
     }
     if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
-      if (finish_connect(fd, now_ns() + UINT64_C(5000000000), error)) {
+      if (finish_connect(descriptor, now_ns() + UINT64_C(5000000000), error)) {
         break;
       }
     }
-    ::close(fd);
-    fd = -1;
+    ::close(descriptor);
+    descriptor = -1;
   }
   ::freeaddrinfo(result);
-  if (fd < 0) {
+  if (descriptor < 0) {
     if (error.empty()) {
       error = "connect " + host + ":" + service + " failed";
     }
     return -1;
   }
-  return fd;
+  return descriptor;
 }
+
+struct read_budget {
+  std::size_t max_length;
+  std::uint64_t deadline_ns;
+};
 
 class socket_reader {
 public:
-  socket_reader() { buffer_.resize(512); }
-  explicit socket_reader(int fd) : fd_(fd) { buffer_.resize(512); }
+  socket_reader() { buffer_.resize(kSocketBufferBytes); }
+  explicit socket_reader(int descriptor) : fd_(descriptor) {
+    buffer_.resize(kSocketBufferBytes);
+  }
 
-  void set_fd(int fd) {
-    fd_ = fd;
+  void set_fd(int descriptor) {
+    fd_ = descriptor;
     begin_ = 0;
     end_ = 0;
     if (buffer_.empty()) {
-      buffer_.resize(512);
+      buffer_.resize(kSocketBufferBytes);
     }
   }
 
-  bool buffered() const { return begin_ < end_; }
+  [[nodiscard]] auto buffered() const -> bool { return begin_ < end_; }
 
   /* 1 = filled, 0 = deadline, -1 = fatal. */
-  int read_exact(void *out, std::size_t length, std::uint64_t deadline_ns,
-                 std::string &error) {
-    auto *destination = static_cast<std::uint8_t *>(out);
+  auto read_exact(void *out, const read_budget &budget,
+                  std::string &error) -> int {
+    const std::span<std::uint8_t> destination(static_cast<std::uint8_t *>(out),
+                                              budget.max_length);
     std::size_t done = 0;
-    while (done < length) {
+    while (done < destination.size()) {
       if (begin_ < end_) {
         const std::size_t take =
-            std::min(length - done, end_ - begin_);
-        std::memcpy(destination + done, buffer_.data() + begin_, take);
+            std::min(destination.size() - done, end_ - begin_);
+        std::memcpy(
+            destination.subspan(done).data(),
+            std::span<const std::uint8_t>(buffer_).subspan(begin_).data(),
+            take);
         begin_ += take;
         done += take;
         continue;
       }
       ssize_t got = 0;
-      const int result = read_some(destination + done, length - done,
-                                   deadline_ns, got, error);
+      const int result = read_some(
+          destination.subspan(done).data(),
+          {destination.size() - done, budget.deadline_ns}, got, error);
       if (result != 1) {
         return result;
       }
@@ -376,14 +441,14 @@ public:
   }
 
   /* 1 = line, 0 = deadline, -1 = fatal. The CRLF is stripped. */
-  int read_line(std::string &line, std::size_t max_length,
-                std::uint64_t deadline_ns, std::string &error) {
+  auto read_line(std::string &line, const read_budget &budget,
+                 std::string &error) -> int {
     for (;;) {
-      const int scanned = scan_line(line, max_length, error);
+      const int scanned = scan_line(line, budget.max_length, error);
       if (scanned != 0) {
         return scanned;
       }
-      const int result = fill(deadline_ns, error);
+      const int result = fill(budget.deadline_ns, error);
       if (result != 1) {
         return result;
       }
@@ -395,8 +460,8 @@ public:
    * must poll again later, never that bytes were discarded. 1 = line,
    * -1 = fatal. This never waits and never sleeps.
    */
-  int read_line_available(std::string &line, std::size_t max_length,
-                          std::string &error) {
+  auto read_line_available(std::string &line, std::size_t max_length,
+                           std::string &error) -> int {
     for (;;) {
       const int scanned = scan_line(line, max_length, error);
       if (scanned != 0) {
@@ -405,7 +470,9 @@ public:
       if (!make_room(error)) {
         return -1;
       }
-      ssize_t got = ::read(fd_, buffer_.data() + end_, buffer_.size() - end_);
+      const ssize_t got =
+          ::read(fd_, std::span<std::uint8_t>(buffer_).subspan(end_).data(),
+                 buffer_.size() - end_);
       if (got > 0) {
         end_ += static_cast<std::size_t>(got);
         continue;
@@ -420,7 +487,7 @@ public:
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
         return 0;
       }
-      error = std::string("socket read: ") + std::strerror(errno);
+      error = std::string("socket read: ") + error_text(errno);
       return -1;
     }
   }
@@ -431,19 +498,24 @@ public:
    * consumed as they are copied into the caller's buffer, so a partial body
    * can be resumed without losing input.
    */
-  int read_exact_available(void *out, std::size_t length, std::size_t &done,
-                           std::string &error) {
-    auto *destination = static_cast<std::uint8_t *>(out);
-    while (done < length && begin_ < end_) {
-      const std::size_t take = std::min(length - done, end_ - begin_);
-      std::memcpy(destination + done, buffer_.data() + begin_, take);
+  auto read_exact_available(void *out, std::size_t length, std::size_t &done,
+                            std::string &error) -> int {
+    const std::span<std::uint8_t> destination(static_cast<std::uint8_t *>(out),
+                                              length);
+    while (done < destination.size() && begin_ < end_) {
+      const std::size_t take =
+          std::min(destination.size() - done, end_ - begin_);
+      std::memcpy(destination.subspan(done).data(),
+                  std::span<const std::uint8_t>(buffer_).subspan(begin_).data(),
+                  take);
       begin_ += take;
       done += take;
     }
-    if (done == length) {
+    if (done == destination.size()) {
       return 1;
     }
-    const ssize_t got = ::read(fd_, destination + done, length - done);
+    const ssize_t got = ::read(fd_, destination.subspan(done).data(),
+                               destination.size() - done);
     if (got > 0) {
       done += static_cast<std::size_t>(got);
       return done == length ? 1 : 0;
@@ -458,13 +530,14 @@ public:
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
       return 0;
     }
-    error = std::string("socket read: ") + std::strerror(errno);
+    error = std::string("socket read: ") + error_text(errno);
     return -1;
   }
 
 private:
   /* 1 = line found, 0 = need more bytes, -1 = fatal. */
-  int scan_line(std::string &line, std::size_t max_length, std::string &error) {
+  auto scan_line(std::string &line, std::size_t max_length,
+                 std::string &error) -> int {
     for (std::size_t i = begin_; i < end_; ++i) {
       if (buffer_[i] != '\n') {
         continue;
@@ -477,8 +550,11 @@ private:
         error = "socket line is too long";
         return -1;
       }
-      line.assign(reinterpret_cast<const char *>(buffer_.data() + begin_),
-                  length);
+      const auto *text =
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): wire bytes are an object representation
+          reinterpret_cast<const char *>(
+              std::span<const std::uint8_t>(buffer_).subspan(begin_).data());
+      line.assign(text, length);
       begin_ = i + 1;
       return 1;
     }
@@ -489,18 +565,21 @@ private:
     return 0;
   }
 
-  bool make_room(std::string &error) {
+  auto make_room(std::string &error) -> bool {
     if (begin_ == end_) {
       begin_ = 0;
       end_ = 0;
     }
     if (end_ == buffer_.size()) {
       if (begin_ > 0) {
-        std::memmove(buffer_.data(), buffer_.data() + begin_, end_ - begin_);
+        std::memmove(
+            buffer_.data(),
+            std::span<const std::uint8_t>(buffer_).subspan(begin_).data(),
+            end_ - begin_);
         end_ -= begin_;
         begin_ = 0;
       } else {
-        if (buffer_.size() >= (UINT64_C(1) << 20)) {
+        if (buffer_.size() >= kSocketBufferMaxBytes) {
           error = "socket line buffer is full";
           return false;
         }
@@ -510,14 +589,14 @@ private:
     return true;
   }
 
-  int fill(std::uint64_t deadline_ns, std::string &error) {
+  auto fill(std::uint64_t deadline_ns, std::string &error) -> int {
     if (!make_room(error)) {
       return -1;
     }
     ssize_t got = 0;
     const int result =
-        read_some(buffer_.data() + end_, buffer_.size() - end_, deadline_ns,
-                  got, error);
+        read_some(std::span<std::uint8_t>(buffer_).subspan(end_).data(),
+                  {buffer_.size() - end_, deadline_ns}, got, error);
     if (result != 1) {
       return result;
     }
@@ -529,10 +608,10 @@ private:
     return 1;
   }
 
-  int read_some(void *out, std::size_t length, std::uint64_t deadline_ns,
-                ssize_t &got, std::string &error) {
+  auto read_some(void *out, const read_budget &budget, ssize_t &got,
+                 std::string &error) -> int {
     for (;;) {
-      const ssize_t result = ::read(fd_, out, length);
+      const ssize_t result = ::read(fd_, out, budget.max_length);
       if (result >= 0) {
         got = result;
         return 1;
@@ -541,7 +620,7 @@ private:
         continue;
       }
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        const int ready = wait_fd(fd_, POLLIN, deadline_ns);
+        const int ready = wait_fd({fd_, POLLIN, budget.deadline_ns});
         if (ready == 1) {
           continue;
         }
@@ -550,7 +629,7 @@ private:
         }
         return ready;
       }
-      error = std::string("socket read: ") + std::strerror(errno);
+      error = std::string("socket read: ") + error_text(errno);
       return -1;
     }
   }
@@ -563,4 +642,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_ADAPTERS_SOCKET_IO_H */
+#endif // LARGE_COMPARE_ADAPTERS_SOCKET_IO_H

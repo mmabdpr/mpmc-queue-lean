@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+set(PACKAGE_VERSION "@MPMC_VERSION@")
+string(REPLACE "." ";" _mpmc_version_parts "${PACKAGE_VERSION}")
+list(GET _mpmc_version_parts 0 _mpmc_version_major)
+list(GET _mpmc_version_parts 1 _mpmc_version_minor)
+if(PACKAGE_FIND_VERSION VERSION_GREATER PACKAGE_VERSION)
+  set(PACKAGE_VERSION_COMPATIBLE FALSE)
+elseif(NOT PACKAGE_FIND_VERSION_MAJOR EQUAL _mpmc_version_major)
+  set(PACKAGE_VERSION_COMPATIBLE FALSE)
+elseif(NOT PACKAGE_FIND_VERSION_MINOR EQUAL _mpmc_version_minor)
+  set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+  set(PACKAGE_VERSION_COMPATIBLE TRUE)
+  if(PACKAGE_FIND_VERSION VERSION_EQUAL PACKAGE_VERSION)
+    set(PACKAGE_VERSION_EXACT TRUE)
+  endif()
+endif()

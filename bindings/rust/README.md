@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # mpmc-lean
 
 Safe Rust wrapper for the bounded MPMC queue and the named shared-memory

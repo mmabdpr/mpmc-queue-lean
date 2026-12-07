@@ -77,6 +77,7 @@ pub mod status {
     pub const MISMATCH: c_int = 14;
     pub const VERSION_MISMATCH: c_int = 15;
     pub const PERMISSION: c_int = 16;
+    #[allow(dead_code)] // ABI mirror; the safe mapping folds it into its wildcard.
     pub const IO: c_int = 17;
     pub const UNSUPPORTED: c_int = 18;
     pub const NO_SPACE: c_int = 19;
@@ -91,6 +92,7 @@ pub const PEERS_SAME_UID: u32 = 1;
 pub mod atomic_backend {
     use std::os::raw::c_int;
 
+    #[allow(dead_code)] // ABI mirror; the safe mapping folds it into its wildcard.
     pub const UNAVAILABLE: c_int = 0;
     pub const X86_64_CMPXCHG16B: c_int = 1;
     pub const ARM64_LSE: c_int = 2;

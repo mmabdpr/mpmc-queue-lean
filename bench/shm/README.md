@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Shared-memory benchmark harness
 
 Multi-process benchmark for `mpmc_shm`, plus an in-process kernel ablation.
@@ -6,13 +11,13 @@ The runner is `tools/bench_shm.sh`; the preregistered protocol is
 
 ## What is measured
 
-| Endpoint | What it does |
-|---|---|
-| Throughput | `P` producers and `C` consumers on one channel. Every message carries `(sequence, producer)`; every body byte is checked. A lost, duplicated, or corrupted message fails the run. |
-| Latency | Closed-loop ping-pong over two unidirectional channels. Serial endpoint uses batch 1; batched endpoint exposes pipelined half-RTT. |
-| Control plane | Payload length 0; only the free/data queue operations run. |
-| Descriptor ablation | Writes only the 16-byte header; never credited with delivered bytes. |
-| Kernel ablation | Same queue kernel in one process with threads; the floor, not a competitor. |
+| Endpoint            | What it does                                                                                                                                                                      |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Throughput          | `P` producers and `C` consumers on one channel. Every message carries `(sequence, producer)`; every body byte is checked. A lost, duplicated, or corrupted message fails the run. |
+| Latency             | Closed-loop ping-pong over two unidirectional channels. Serial endpoint uses batch 1; batched endpoint exposes pipelined half-RTT.                                                |
+| Control plane       | Payload length 0; only the free/data queue operations run.                                                                                                                        |
+| Descriptor ablation | Writes only the 16-byte header; never credited with delivered bytes.                                                                                                              |
+| Kernel ablation     | Same queue kernel in one process with threads; the floor, not a competitor.                                                                                                       |
 
 `clock_gettime(CLOCK_MONOTONIC)` is used throughout. On the macOS pilot
 machine it reports 1000 ns steps, so per-operation differences are quantized;
@@ -105,3 +110,16 @@ A run is valid only when total count equals `P * per_producer`, every
 per-producer count is exact, every sequence bit is set once, and no worker
 reported an error. Timeouts kill the process group and record a failed run.
 Warmup runs are executed and verified but excluded from the summary.
+
+Derived counts are validated before any allocation or worker launch: producer
+count times per-producer work, the padded bitmap size, and latency warmup plus
+measured batches times the batch size must all be representable. The kernel
+ablation rejects a zero message count. The latency ping worker is placed at
+`core-base`; the pong worker is placed at `core-base + 1`, applied exactly once.
+The NATS and RESP clients bound protocol lines, reject unknown or malformed
+frames, and fail a partial frame after a deterministic deadline.
+
+`tools/bench_summary.py` treats an empty `summary` object, a row reporting
+failed runs, a whitespace-only JSONL file, and a declared artifact without at
+least one validated row as evidence failures, and exits nonzero.
+`tools/test_bench_summary.sh` covers those fixtures.

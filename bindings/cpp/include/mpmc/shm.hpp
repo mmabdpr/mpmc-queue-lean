@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -38,20 +39,25 @@
  * See docs/concepts/shared-memory.md.
  */
 
-#include "mpmc/shm.h"
+#include "mpmc/shm.h" // IWYU pragma: export
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace mpmc::shm {
 
 /* Mirrors mpmc_shm_status.  All values are part of the C ABI. */
+// NOLINTNEXTLINE(performance-enum-size): C ABI-mirrored width
 enum class status : int {
   ok = MPMC_SHM_OK,
   empty = MPMC_SHM_EMPTY,
@@ -78,6 +84,7 @@ enum class status : int {
 };
 
 /* The caller must explicitly opt in to the same-UID peer contract. */
+// NOLINTNEXTLINE(performance-enum-size): C ABI-mirrored width
 enum class peers : std::uint32_t {
   none = MPMC_SHM_PEERS_NONE,
   same_uid = MPMC_SHM_PEERS_SAME_UID
@@ -89,6 +96,7 @@ enum class peers : std::uint32_t {
  * lock-freedom, wait-freedom, or liveness.  The ARM64 LL/SC path is functional
  * and experimental.
  */
+// NOLINTNEXTLINE(performance-enum-size): C ABI-mirrored width
 enum class atomic_backend : int {
   unavailable = MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE,
   x86_64_cmpxchg16b = MPMC_SHM_ATOMIC_BACKEND_X86_64_CMPXCHG16B,
@@ -97,32 +105,32 @@ enum class atomic_backend : int {
 };
 
 /* Reports the C library's backend observation; never throws. */
-inline atomic_backend atomic_backend_class() noexcept {
+inline auto atomic_backend_class() noexcept -> atomic_backend {
   return static_cast<atomic_backend>(mpmc_shm_atomic_backend_class());
 }
 
-inline constexpr status to_status(mpmc_shm_status code) noexcept {
+constexpr auto to_status(mpmc_shm_status code) noexcept -> status {
   return static_cast<status>(code);
 }
 
-inline constexpr mpmc_shm_status to_c_status(status code) noexcept {
+constexpr auto to_c_status(status code) noexcept -> mpmc_shm_status {
   return static_cast<mpmc_shm_status>(code);
 }
 
 /* Static text for every status; never returns NULL. */
-inline const char *strerror(status code) noexcept {
+inline auto strerror(status code) noexcept -> const char * {
   return mpmc_shm_strerror(to_c_status(code));
 }
 
 /* Thrown by channel::connect; carries the C status. */
 class error : public std::runtime_error {
- public:
+public:
   explicit error(status code)
       : std::runtime_error(mpmc_shm_strerror(to_c_status(code))), code_(code) {}
 
-  status code() const noexcept { return code_; }
+  [[nodiscard]] auto code() const noexcept -> status { return code_; }
 
- private:
+private:
   status code_;
 };
 
@@ -132,12 +140,12 @@ struct nonce {
   std::uint64_t hi = 0;
 };
 
-inline bool operator==(const nonce &a, const nonce &b) noexcept {
-  return a.lo == b.lo && a.hi == b.hi;
+inline auto operator==(const nonce &left, const nonce &right) noexcept -> bool {
+  return left.lo == right.lo && left.hi == right.hi;
 }
 
-inline bool operator!=(const nonce &a, const nonce &b) noexcept {
-  return !(a == b);
+inline auto operator!=(const nonce &left, const nonce &right) noexcept -> bool {
+  return !(left == right);
 }
 
 /*
@@ -167,9 +175,9 @@ struct live_count {
   std::atomic<std::int64_t> outstanding{0};
 };
 
-inline live_count *live_count_new() { return new live_count(); }
-
-inline void live_count_delete(live_count *count) noexcept { delete count; }
+inline auto live_count_new() -> std::unique_ptr<live_count> {
+  return std::make_unique<live_count>();
+}
 
 inline void live_count_acquire(live_count *count) noexcept {
   if (count != nullptr) {
@@ -186,25 +194,25 @@ inline void live_count_release(live_count *count) noexcept {
 inline void live_count_check_closed(const live_count *count) noexcept {
   if (count != nullptr &&
       count->outstanding.load(std::memory_order_relaxed) != 0) {
-    std::fputs("mpmc::shm: channel closed with a live message\n", stderr);
+    (void)std::fputs("mpmc::shm: channel closed with a live message\n", stderr);
     std::abort();
   }
 }
 
 /* Copy and NUL-terminate a public name.  Rejects empty, oversized, and
  * embedded-NUL views so the C layer never sees a truncated name. */
-inline bool copy_name(std::string_view name, char *out,
-                      std::size_t capacity) noexcept {
+inline auto copy_name(std::string_view name, char *out,
+                      std::size_t capacity) noexcept -> bool {
   if (name.empty() || name.size() >= capacity) {
     return false;
   }
-  for (std::size_t i = 0; i < name.size(); ++i) {
-    if (name[i] == '\0') {
+  for (const char character : name) {
+    if (character == '\0') {
       return false;
     }
   }
   std::memcpy(out, name.data(), name.size());
-  out[name.size()] = '\0';
+  *std::next(out, static_cast<std::ptrdiff_t>(name.size())) = '\0';
   return true;
 }
 
@@ -218,20 +226,20 @@ inline bool copy_name(std::string_view name, char *out,
  * is not usable after fork.
  */
 class message {
- public:
+public:
   message() noexcept = default;
 
   ~message() { reset(); }
 
   message(const message &) = delete;
-  message &operator=(const message &) = delete;
+  auto operator=(const message &) -> message & = delete;
 
   message(message &&other) noexcept : raw_(other.raw_), live_(other.live_) {
     other.raw_ = mpmc_shm_message{};
     other.live_ = nullptr;
   }
 
-  message &operator=(message &&other) noexcept {
+  auto operator=(message &&other) noexcept -> message & {
     if (this != &other) {
       reset();
       raw_ = other.raw_;
@@ -243,23 +251,31 @@ class message {
   }
 
   /* False for a default-constructed or moved-from message. */
-  bool valid() const noexcept { return raw_.owner != nullptr; }
-
-  /* Non-NULL for a valid message, including a zero-length one. */
-  const std::uint8_t *data() const noexcept { return raw_.data; }
-
-  std::uint64_t size() const noexcept { return raw_.len; }
-
-  bool empty() const noexcept { return raw_.len == 0; }
-
-  const std::uint8_t &operator[](std::uint64_t index) const noexcept {
-    return raw_.data[index];
+  [[nodiscard]] auto valid() const noexcept -> bool {
+    return raw_.owner != nullptr;
   }
 
-  const std::uint8_t *begin() const noexcept { return raw_.data; }
+  /* Non-NULL for a valid message, including a zero-length one. */
+  [[nodiscard]] auto data() const noexcept -> const std::uint8_t * {
+    return raw_.data;
+  }
 
-  const std::uint8_t *end() const noexcept {
-    return raw_.data == nullptr ? nullptr : raw_.data + raw_.len;
+  [[nodiscard]] auto size() const noexcept -> std::uint64_t { return raw_.len; }
+
+  [[nodiscard]] auto empty() const noexcept -> bool { return raw_.len == 0; }
+
+  auto operator[](std::uint64_t index) const noexcept -> const std::uint8_t & {
+    return *std::next(raw_.data, static_cast<std::ptrdiff_t>(index));
+  }
+
+  [[nodiscard]] auto begin() const noexcept -> const std::uint8_t * {
+    return raw_.data;
+  }
+
+  [[nodiscard]] auto end() const noexcept -> const std::uint8_t * {
+    return raw_.data == nullptr
+               ? nullptr
+               : std::next(raw_.data, static_cast<std::ptrdiff_t>(raw_.len));
   }
 
   /*
@@ -267,7 +283,7 @@ class message {
    * recycling fails, so the message is reset either way. A failed release
    * leaks the slot for that generation; the caller must fail the run.
    */
-  status release() noexcept {
+  auto release() noexcept -> status {
     if (raw_.owner == nullptr) {
       return status::invalid;
     }
@@ -287,7 +303,7 @@ class message {
    * deduplicated. Returns status::invalid for a default-constructed or
    * moved-from message.
    */
-  status requeue() noexcept {
+  auto requeue() noexcept -> status {
     if (raw_.owner == nullptr) {
       return status::invalid;
     }
@@ -298,7 +314,7 @@ class message {
     return result;
   }
 
- private:
+private:
   friend class channel;
 
   void adopt(const mpmc_shm_message &raw, detail::live_count *live) noexcept {
@@ -323,40 +339,40 @@ class message {
  * status and do not throw.  See the lifetime rules above.
  */
 class channel {
- public:
-  static channel connect(std::string_view name, config cfg) {
-    char c_name[MPMC_SHM_NAME_MAX + 1];
-    if (!detail::copy_name(name, c_name, sizeof(c_name))) {
+public:
+  static auto connect(std::string_view name, config cfg) -> channel {
+    std::array<char, MPMC_SHM_NAME_MAX + 1> c_name{};
+    if (!detail::copy_name(name, c_name.data(), c_name.size())) {
       throw error(status::invalid_name);
     }
 
-    detail::live_count *live = detail::live_count_new();
+    auto live = detail::live_count_new();
 
-    mpmc_shm_config c{};
-    c.size = static_cast<std::uint32_t>(sizeof(c));
-    c.slots = cfg.slots;
-    c.slot_size = cfg.slot_size;
-    c.peers = static_cast<std::uint32_t>(cfg.trust);
+    mpmc_shm_config shm_config{};
+    shm_config.size = static_cast<std::uint32_t>(sizeof(shm_config));
+    shm_config.slots = cfg.slots;
+    shm_config.slot_size = cfg.slot_size;
+    shm_config.peers = static_cast<std::uint32_t>(cfg.trust);
 
     mpmc_shm_status error_status = MPMC_SHM_INVALID;
-    mpmc_shm *handle = mpmc_shm_connect(c_name, &c, &error_status);
+    mpmc_shm *handle =
+        mpmc_shm_connect(c_name.data(), &shm_config, &error_status);
     if (handle == nullptr) {
-      detail::live_count_delete(live);
       throw error(to_status(error_status));
     }
-    return channel(handle, live);
+    return {handle, std::move(live)};
   }
 
   /*
    * Mark a channel for retirement.  Safe to call without a handle.  Returns
    * status::ok when marked, status::not_found when no object exists.
    */
-  static status remove(std::string_view name) noexcept {
-    char c_name[MPMC_SHM_NAME_MAX + 1];
-    if (!detail::copy_name(name, c_name, sizeof(c_name))) {
+  static auto remove(std::string_view name) noexcept -> status {
+    std::array<char, MPMC_SHM_NAME_MAX + 1> c_name{};
+    if (!detail::copy_name(name, c_name.data(), c_name.size())) {
       return status::invalid_name;
     }
-    return to_status(mpmc_shm_remove(c_name, nullptr));
+    return to_status(mpmc_shm_remove(c_name.data(), nullptr));
   }
 
   /*
@@ -365,34 +381,35 @@ class channel {
    * returns status::not_found.  This fences cooperating supervisors; it is not
    * a defense against an external unlink-and-replace race.
    */
-  static status remove_if_generation(std::string_view name,
-                                     nonce expected) noexcept {
-    char c_name[MPMC_SHM_NAME_MAX + 1];
-    if (!detail::copy_name(name, c_name, sizeof(c_name))) {
+  static auto remove_if_generation(std::string_view name,
+                                   nonce expected) noexcept -> status {
+    std::array<char, MPMC_SHM_NAME_MAX + 1> c_name{};
+    if (!detail::copy_name(name, c_name.data(), c_name.size())) {
       return status::invalid_name;
     }
     mpmc_shm_nonce c_nonce{};
     c_nonce.lo = expected.lo;
     c_nonce.hi = expected.hi;
-    return to_status(mpmc_shm_remove_if_generation(c_name, c_nonce, nullptr));
+    return to_status(
+        mpmc_shm_remove_if_generation(c_name.data(), c_nonce, nullptr));
   }
 
   ~channel() { reset(); }
 
   channel(const channel &) = delete;
-  channel &operator=(const channel &) = delete;
+  auto operator=(const channel &) -> channel & = delete;
 
   channel(channel &&other) noexcept
-      : handle_(other.handle_), live_(other.live_) {
+      : handle_(other.handle_), live_(std::move(other.live_)) {
     other.handle_ = nullptr;
     other.live_ = nullptr;
   }
 
-  channel &operator=(channel &&other) noexcept {
+  auto operator=(channel &&other) noexcept -> channel & {
     if (this != &other) {
       reset();
       handle_ = other.handle_;
-      live_ = other.live_;
+      live_ = std::move(other.live_);
       other.handle_ = nullptr;
       other.live_ = nullptr;
     }
@@ -407,34 +424,34 @@ class channel {
    * generation must be removed with remove().  Returns not_found when no
    * object exists.
    */
-  static status recover(std::string_view name) noexcept {
-    char c_name[MPMC_SHM_NAME_MAX + 1];
-    if (!detail::copy_name(name, c_name, sizeof(c_name))) {
+  static auto recover(std::string_view name) noexcept -> status {
+    std::array<char, MPMC_SHM_NAME_MAX + 1> c_name{};
+    if (!detail::copy_name(name, c_name.data(), c_name.size())) {
       return status::invalid_name;
     }
-    return to_status(mpmc_shm_recover(c_name, nullptr));
+    return to_status(mpmc_shm_recover(c_name.data(), nullptr));
   }
 
   /* Informational getters; zero for a moved-from channel. */
-  std::uint64_t capacity() const noexcept {
+  [[nodiscard]] auto capacity() const noexcept -> std::uint64_t {
     return mpmc_shm_capacity(handle_);
   }
 
-  std::uint64_t slot_size() const noexcept {
+  [[nodiscard]] auto slot_size() const noexcept -> std::uint64_t {
     return mpmc_shm_slot_size(handle_);
   }
 
-  nonce generation() const noexcept {
-    mpmc_shm_nonce n = mpmc_shm_generation(handle_);
-    return nonce{n.lo, n.hi};
+  [[nodiscard]] auto generation() const noexcept -> nonce {
+    const mpmc_shm_nonce generation = mpmc_shm_generation(handle_);
+    return nonce{generation.lo, generation.hi};
   }
 
   /* One copy; never throws.  NULL/0 is a valid empty message. */
-  status try_send(const void *data, std::uint64_t len) noexcept {
+  auto try_send(const void *data, std::uint64_t len) noexcept -> status {
     return to_status(mpmc_shm_send(handle_, data, len));
   }
 
-  status try_send(std::string_view data) noexcept {
+  auto try_send(std::string_view data) noexcept -> status {
     return try_send(data.data(), static_cast<std::uint64_t>(data.size()));
   }
 
@@ -449,7 +466,8 @@ class channel {
    * is cancelled and std::length_error is thrown.  A reserve failure is
    * returned as a status without calling fn.
    */
-  template <typename F> status send_with(F &&fn) {
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the callback is intentionally invoked as an lvalue, matching the documented call contract
+  template <typename F> auto send_with(F &&callback) -> status {
     /* Capture the stable C handle.  The callback must not close, move,
      * move-assign, or destroy the channel.  publish/cancel still target the
      * reservation's original handle. */
@@ -461,7 +479,7 @@ class channel {
     void *buffer = nullptr;
     std::uint64_t capacity = 0;
     mpmc_shm_ticket ticket{};
-    status reserved =
+    const status reserved =
         to_status(mpmc_shm_try_reserve(handle, &buffer, &capacity, &ticket));
     if (reserved != status::ok) {
       return reserved;
@@ -470,7 +488,7 @@ class channel {
     std::uint64_t len = 0;
     try {
       len = static_cast<std::uint64_t>(
-          fn(static_cast<std::uint8_t *>(buffer), capacity));
+          callback(static_cast<std::uint8_t *>(buffer), capacity));
     } catch (...) {
       (void)mpmc_shm_cancel(handle, &ticket);
       throw;
@@ -482,7 +500,7 @@ class channel {
           "mpmc::shm::send_with: message exceeds slot capacity");
     }
 
-    mpmc_shm_status published = mpmc_shm_publish(handle, &ticket, len);
+    const mpmc_shm_status published = mpmc_shm_publish(handle, &ticket, len);
     if (published != MPMC_SHM_OK && ticket.owner != nullptr) {
       /* publish consumes the ticket except on an invalid/forked entry; make
        * sure a still-owned reservation is not leaked. */
@@ -496,34 +514,33 @@ class channel {
    * `out` when `out` already owns a message.  On success `out` releases its
    * slot on destruction.
    */
-  status try_recv(message &out) noexcept {
+  auto try_recv(message &out) noexcept -> status {
     if (out.valid() || handle_ == nullptr) {
       return status::invalid;
     }
     mpmc_shm_message raw{};
-    status received = to_status(mpmc_shm_try_recv(handle_, &raw));
+    const status received = to_status(mpmc_shm_try_recv(handle_, &raw));
     if (received == status::ok) {
-      out.adopt(raw, live_);
+      out.adopt(raw, live_.get());
     }
     return received;
   }
 
- private:
-  channel(mpmc_shm *handle, detail::live_count *live) noexcept
-      : handle_(handle), live_(live) {}
+private:
+  channel(mpmc_shm *handle, std::unique_ptr<detail::live_count> live) noexcept
+      : handle_(handle), live_(std::move(live)) {}
 
   void reset() noexcept {
     if (handle_ != nullptr) {
-      detail::live_count_check_closed(live_);
+      detail::live_count_check_closed(live_.get());
       mpmc_shm_close(handle_);
     }
-    detail::live_count_delete(live_);
+    live_.reset();
     handle_ = nullptr;
-    live_ = nullptr;
   }
 
   mpmc_shm *handle_ = nullptr;
-  detail::live_count *live_ = nullptr;
+  std::unique_ptr<detail::live_count> live_;
 };
 
 } // namespace mpmc::shm

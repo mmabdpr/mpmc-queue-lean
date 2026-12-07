@@ -7,6 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
+using System.Diagnostics.CodeAnalysis;
 using Mpmc.Lean.Interop;
 
 namespace Mpmc.Lean;
@@ -31,9 +32,15 @@ internal static class SessionWord
     internal static Action<int>? TestStateChanged;
 #endif
 
-    internal static int State(int word) => word & Mask;
+    internal static int State(int word)
+    {
+        return word & Mask;
+    }
 
-    internal static bool Requested(int word) => (word & Request) != 0;
+    internal static bool Requested(int word)
+    {
+        return (word & Request) != 0;
+    }
 
     internal static bool TryTransition(ref int word, int expected, int next)
     {
@@ -94,7 +101,7 @@ internal static class SessionWord
 
     internal static void RequestDispose(ref int word)
     {
-        Interlocked.Or(ref word, Request);
+        _ = Interlocked.Or(ref word, Request);
     }
 }
 
@@ -104,7 +111,10 @@ internal static class SessionTestHooks
     // Test-only deterministic phase seam. Not compiled into production.
     internal static Action<string>? Hit;
 
-    internal static void Reached(string phase) => Hit?.Invoke(phase);
+    internal static void Reached(string phase)
+    {
+        Hit?.Invoke(phase);
+    }
 }
 #endif
 
@@ -306,11 +316,11 @@ public sealed class ReservationSession : IDisposable
                     ShmStatus.Ok);
             }
 
-            if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
+            if (status is ((int)ShmStatus.Invalid) or ((int)ShmStatus.Forked))
             {
                 FinishDisposed();
                 throw new InvalidOperationException(
-                    $"unexpected native publish status {((ShmStatus)status)}");
+                    $"unexpected native publish status {(ShmStatus)status}");
             }
 
             FinishDisposition(SessionWord.Publishing);
@@ -361,11 +371,11 @@ public sealed class ReservationSession : IDisposable
 #if MPMC_CSHARP_TESTING
             SessionTestHooks.Reached("cancel-complete");
 #endif
-            if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
+            if (status is ((int)ShmStatus.Invalid) or ((int)ShmStatus.Forked))
             {
                 FinishDisposed();
                 throw new InvalidOperationException(
-                    $"unexpected native cancel status {((ShmStatus)status)}");
+                    $"unexpected native cancel status {(ShmStatus)status}");
             }
             FinishDisposition(SessionWord.Cancelling);
             return new ShmSendResult(
@@ -548,7 +558,7 @@ public sealed class ReservationSession : IDisposable
 
     private void FinishDisposed()
     {
-        Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
+        _ = Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
     }
 
     private void ThrowForState()
@@ -556,22 +566,26 @@ public sealed class ReservationSession : IDisposable
         int state = SessionWord.State(Volatile.Read(ref _word));
         if (state == SessionWord.Disposed)
         {
-            throw new ObjectDisposedException(nameof(ReservationSession));
+            ThrowDisposed();
         }
         throw new InvalidOperationException($"reservation session is in state {state}");
     }
 
+    [DoesNotReturn]
+    private static void ThrowDisposed()
+    {
+        // The public API contract requires ObjectName to be the short type
+        // name; ObjectDisposedException.ThrowIf reports the full type name.
+        throw new ObjectDisposedException(nameof(ReservationSession));
+    }
+
     private static ShmSendStatus MapReserveStatus(int status)
     {
-        if (status == (int)ShmStatus.Ok)
-        {
-            return ShmSendStatus.Ok;
-        }
-        if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
-        {
-            throw new InvalidOperationException($"unexpected native reserve status {((ShmStatus)status)}");
-        }
-        return ShmChannel.MapSendStatus(status);
+        return status == (int)ShmStatus.Ok
+            ? ShmSendStatus.Ok
+            : status is ((int)ShmStatus.Invalid) or ((int)ShmStatus.Forked)
+            ? throw new InvalidOperationException($"unexpected native reserve status {(ShmStatus)status}")
+            : ShmChannel.MapSendStatus(status);
     }
 }
 
@@ -763,11 +777,11 @@ public sealed class ReceiveSession : IDisposable
 #if MPMC_CSHARP_TESTING
             SessionTestHooks.Reached("release-complete");
 #endif
-            if (status == (int)ShmStatus.Invalid || status == (int)ShmStatus.Forked)
+            if (status is ((int)ShmStatus.Invalid) or ((int)ShmStatus.Forked))
             {
                 FinishDisposed();
                 throw new InvalidOperationException(
-                    $"unexpected native release status {((ShmStatus)status)}");
+                    $"unexpected native release status {(ShmStatus)status}");
             }
             FinishDisposition();
             return new ShmReceiveResult(
@@ -946,7 +960,7 @@ public sealed class ReceiveSession : IDisposable
 
     private void FinishDisposed()
     {
-        Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
+        _ = Interlocked.Exchange(ref _word, SessionWord.Disposed | SessionWord.Request);
     }
 
     private void ThrowForState()
@@ -954,22 +968,26 @@ public sealed class ReceiveSession : IDisposable
         int state = SessionWord.State(Volatile.Read(ref _word));
         if (state == SessionWord.Disposed)
         {
-            throw new ObjectDisposedException(nameof(ReceiveSession));
+            ThrowDisposed();
         }
         throw new InvalidOperationException($"receive session is in state {state}");
     }
 
+    [DoesNotReturn]
+    private static void ThrowDisposed()
+    {
+        // The public API contract requires ObjectName to be the short type
+        // name; ObjectDisposedException.ThrowIf reports the full type name.
+        throw new ObjectDisposedException(nameof(ReceiveSession));
+    }
+
     private static ShmReceiveStatus MapReceive(int status)
     {
-        if (status == (int)ShmStatus.Ok)
-        {
-            return ShmReceiveStatus.Ok;
-        }
-        if (status == (int)ShmStatus.Invalid)
-        {
-            throw new InvalidOperationException("unexpected native receive status Invalid");
-        }
-        return ShmChannel.MapReceiveStatus(status);
+        return status == (int)ShmStatus.Ok
+            ? ShmReceiveStatus.Ok
+            : status == (int)ShmStatus.Invalid
+            ? throw new InvalidOperationException("unexpected native receive status Invalid")
+            : ShmChannel.MapReceiveStatus(status);
     }
 }
 

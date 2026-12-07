@@ -1,24 +1,33 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using Mpmc.Lean.Interop;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies that the managed interop surface matches the native ABI and stays pointer-free.</summary>
+[SuppressMessage("Design", "CA1515:Consider making public types internal",
+    Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class NativeContractTests
 {
+    // The interop structs are internal and visible only through the
+    // MPMC_CSHARP_TESTING InternalsVisibleTo.  Keep them fully qualified:
+    // dotnet format loads this reference without that property and would flag
+    // the namespace using as unnecessary.
+    /// <summary>Verifies interop layouts match the native ABI.</summary>
     [Test]
     public void InteropLayoutsMatchTheNativeAbi()
     {
-        Assert.AreEqual(24, Marshal.SizeOf<ShmConfig>());
-        Assert.AreEqual(16, Marshal.SizeOf<ShmTicket>());
-        Assert.AreEqual(32, Marshal.SizeOf<ShmMessage>());
-        Assert.AreEqual(16, Marshal.SizeOf<ShmNonce>());
+        Assert.AreEqual(24, Marshal.SizeOf<Interop.ShmConfig>());
+        Assert.AreEqual(16, Marshal.SizeOf<Interop.ShmTicket>());
+        Assert.AreEqual(32, Marshal.SizeOf<Interop.ShmMessage>());
+        Assert.AreEqual(16, Marshal.SizeOf<Interop.ShmNonce>());
     }
 
+    /// <summary>Verifies callback span parameters are scoped.</summary>
     [Test]
     public void CallbackSpanParametersAreScoped()
     {
@@ -42,6 +51,7 @@ public sealed class NativeContractTests
             Is.True);
     }
 
+    /// <summary>Verifies ABI fingerprint is valid and backend is single-bit.</summary>
     [Test]
     public void AbiFingerprintIsValidAndBackendIsSingleBit()
     {
@@ -91,6 +101,7 @@ public sealed class NativeContractTests
         return null;
     }
 
+    /// <summary>Verifies public API has no unsafe pointer or nint surface.</summary>
     [Test]
     public void PublicApiHasNoUnsafePointerOrNintSurface()
     {
@@ -134,6 +145,8 @@ public sealed class NativeContractTests
                             break;
                         case EventInfo @event:
                             AssertSafeSurface(@event.EventHandlerType!);
+                            break;
+                        default:
                             break;
                     }
                 }

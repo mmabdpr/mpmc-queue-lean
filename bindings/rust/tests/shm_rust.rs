@@ -7,7 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
-#![allow(missing_docs)]
+//! Integration tests for the shared-memory Rust API.
 
 use std::env;
 use std::fs;
@@ -51,7 +51,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 fn serial() -> MutexGuard<'static, ()> {
     SERIAL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn unique_name(prefix: &str) -> String {
@@ -603,10 +603,10 @@ fn fill_payload(payload: &mut [u8], producer: u64, sequence: u64) {
 }
 
 fn expected_byte(producer: u64, sequence: u64, index: usize) -> u8 {
-    (producer as u8)
+    producer.to_le_bytes()[0]
         .wrapping_mul(31)
-        .wrapping_add((sequence as u8).wrapping_mul(17))
-        .wrapping_add((index as u8).wrapping_mul(7))
+        .wrapping_add(sequence.to_le_bytes()[0].wrapping_mul(17))
+        .wrapping_add(index.to_le_bytes()[0].wrapping_mul(7))
 }
 
 fn check_payload(payload: &[u8], producer: u64, sequence: u64) -> bool {
@@ -670,7 +670,7 @@ struct ChildSpec<'a> {
     ready: Option<&'a PathBuf>,
 }
 
-fn spawn_child(spec: ChildSpec<'_>) -> Child {
+fn spawn_child(spec: &ChildSpec<'_>) -> Child {
     let exe = env::current_exe().expect("current test executable");
     let mut command = Command::new(exe);
     command
@@ -723,14 +723,13 @@ fn wait_child(child: Child, label: &str) {
         match child.try_wait() {
             Ok(Some(_)) => {
                 let output = child.wait_with_output().expect("collect child output");
-                if !output.status.success() {
-                    panic!(
-                        "{label} failed with {}\nstdout:\n{}\nstderr:\n{}",
-                        output.status,
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
+                assert!(
+                    output.status.success(),
+                    "{label} failed with {}\nstdout:\n{}\nstderr:\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
                 return;
             }
             Ok(None) => {
@@ -803,7 +802,7 @@ fn run_1p1c(slot_size: u64, count: u64) {
     let ready = result_path("1p1c-ready");
     let _ = fs::remove_file(&result);
     let _ = fs::remove_file(&ready);
-    let mut consumer = spawn_child(ChildSpec {
+    let mut consumer = spawn_child(&ChildSpec {
         role: "consumer",
         name: &name,
         slots: 16,
@@ -845,7 +844,7 @@ fn run_2p2c(slot_size: u64, count: u64) {
     let _ = fs::remove_file(&ready0);
     let _ = fs::remove_file(&ready1);
 
-    let mut consumer0 = spawn_child(ChildSpec {
+    let mut consumer0 = spawn_child(&ChildSpec {
         role: "consumer",
         name: &name,
         slots: 32,
@@ -856,7 +855,7 @@ fn run_2p2c(slot_size: u64, count: u64) {
         result: Some(&result0),
         ready: Some(&ready0),
     });
-    let mut consumer1 = spawn_child(ChildSpec {
+    let mut consumer1 = spawn_child(&ChildSpec {
         role: "consumer",
         name: &name,
         slots: 32,
@@ -872,7 +871,7 @@ fn run_2p2c(slot_size: u64, count: u64) {
         &mut [&mut consumer0, &mut consumer1],
         "2P2C consumers",
     );
-    let producer1 = spawn_child(ChildSpec {
+    let producer1 = spawn_child(&ChildSpec {
         role: "producer",
         name: &name,
         slots: 32,
@@ -988,7 +987,8 @@ fn child_produce(channel: &Channel, producer: u64, count: u64, deadline: Instant
 }
 
 fn child_consume(channel: &Channel, producers: u64, count: u64, slot_size: u64, deadline: Instant) {
-    let mut last_sequence: Vec<Option<u64>> = vec![None; producers as usize];
+    let mut last_sequence: Vec<Option<u64>> =
+        vec![None; usize::try_from(producers).expect("producer count fits usize")];
     let mut seen = 0u64;
     let mut checksum = 0u64;
     let mut idle = 0u32;
@@ -1013,13 +1013,16 @@ fn child_consume(channel: &Channel, producers: u64, count: u64, slot_size: u64, 
                     check_payload(&message, producer, sequence),
                     "payload mismatch for producer {producer} sequence {sequence}"
                 );
-                if let Some(previous) = last_sequence[producer as usize] {
+                if let Some(previous) =
+                    last_sequence[usize::try_from(producer).expect("producer index fits usize")]
+                {
                     assert!(
                         sequence > previous,
                         "producer {producer} was reordered: {previous} then {sequence}"
                     );
                 }
-                last_sequence[producer as usize] = Some(sequence);
+                last_sequence[usize::try_from(producer).expect("producer index fits usize")] =
+                    Some(sequence);
                 seen += 1;
                 checksum = checksum.wrapping_add(message_hash(producer, sequence));
             }

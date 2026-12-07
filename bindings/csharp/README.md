@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Mpmc.Lean .NET binding
 
 Source, tests, and packaging for the safe C# 15 / .NET 11 binding. User

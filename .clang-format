@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+---
+BasedOnStyle: LLVM
+IndentWidth: 2
+ColumnLimit: 80
+SortIncludes: Never
+SortUsingDeclarations: Never
+ReflowComments: false
+QualifierAlignment: Leave

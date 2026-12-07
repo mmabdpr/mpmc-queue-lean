@@ -9,8 +9,25 @@ package(default_visibility = ["//visibility:public"])
 # runs its exit code, so no test framework is involved. The shared-memory
 # anchor is outside the Darwin test sandbox, so 03-05 run unsandboxed.
 csharp_example("01_job_queue")
+
 csharp_example("02_worker_pool")
-csharp_example("03_ping_pong", ["no-sandbox"])
-csharp_example("04_zero_copy", ["no-sandbox"])
-csharp_example("05_backpressure", ["no-sandbox"])
-csharp_example("06_large_object", ["no-sandbox"])
+
+csharp_example(
+    "03_ping_pong",
+    ["no-sandbox"],
+)
+
+csharp_example(
+    "04_zero_copy",
+    ["no-sandbox"],
+)
+
+csharp_example(
+    "05_backpressure",
+    ["no-sandbox"],
+)
+
+csharp_example(
+    "06_large_object",
+    ["no-sandbox"],
+)

@@ -59,16 +59,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             for sequence in 0..JOBS_PER_PRODUCER {
                 let job = encode(producer, sequence);
                 loop {
-                    match queue.push(job) {
-                        Ok(()) => break,
-                        Err(_) => {
-                            assert!(
-                                Instant::now() < deadline,
-                                "producer {producer} timed out waiting for queue space"
-                            );
-                            backoff(&mut spins);
-                        }
+                    if queue.push(job).is_ok() {
+                        break;
                     }
+                    assert!(
+                        Instant::now() < deadline,
+                        "producer {producer} timed out waiting for queue space"
+                    );
+                    backoff(&mut spins);
                 }
             }
             JOBS_PER_PRODUCER
@@ -84,30 +82,27 @@ fn main() -> Result<(), Box<dyn Error>> {
             start.wait();
             let mut spins = 0;
             loop {
-                match queue.pop() {
-                    Some(job) => {
-                        let producer = (job >> 32) as usize;
-                        let sequence = (job & 0xffff_ffff) as usize;
-                        assert!(producer < PRODUCERS, "bad producer in {job:#x}");
-                        assert!(sequence < JOBS_PER_PRODUCER, "bad sequence in {job:#x}");
-
-                        let slot = producer * JOBS_PER_PRODUCER + sequence;
-                        let previous = seen[slot].fetch_add(1, Ordering::SeqCst);
-                        assert_eq!(previous, 0, "job {job:#x} was delivered twice");
-
-                        consumed.fetch_add(1, Ordering::SeqCst);
+                let Some(job) = queue.pop() else {
+                    if consumed.load(Ordering::SeqCst) == TOTAL {
+                        return consumer;
                     }
-                    None => {
-                        if consumed.load(Ordering::SeqCst) == TOTAL {
-                            return consumer;
-                        }
-                        assert!(
-                            Instant::now() < deadline,
-                            "consumer {consumer} timed out waiting for work"
-                        );
-                        backoff(&mut spins);
-                    }
-                }
+                    assert!(
+                        Instant::now() < deadline,
+                        "consumer {consumer} timed out waiting for work"
+                    );
+                    backoff(&mut spins);
+                    continue;
+                };
+                let producer = (job >> 32) as usize;
+                let sequence = (job & 0xffff_ffff) as usize;
+                assert!(producer < PRODUCERS, "bad producer in {job:#x}");
+                assert!(sequence < JOBS_PER_PRODUCER, "bad sequence in {job:#x}");
+
+                let slot = producer * JOBS_PER_PRODUCER + sequence;
+                let previous = seen[slot].fetch_add(1, Ordering::SeqCst);
+                assert_eq!(previous, 0, "job {job:#x} was delivered twice");
+
+                consumed.fetch_add(1, Ordering::SeqCst);
             }
         }));
     }

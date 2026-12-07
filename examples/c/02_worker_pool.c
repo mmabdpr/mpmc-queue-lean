@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -40,11 +41,35 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRODUCERS 2u
-#define CONSUMERS 3u
+enum { PRODUCERS = 2U, CONSUMERS = 3U, ERROR_BYTES = 128 };
 #define ITEMS_PER_PRODUCER UINT64_C(10000)
 #define TOTAL_ITEMS (PRODUCERS * ITEMS_PER_PRODUCER)
 #define CAPACITY UINT64_C(256)
+
+/* `strerror` returns a pointer into a process-global buffer, so concurrent
+ * diagnostic paths can overwrite each other's text.  `strerror_r` fills the
+ * caller's buffer; glibc returns char* under _GNU_SOURCE and int otherwise. */
+static const char *error_text(int error, char *buffer, size_t size) {
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+  const char *text = strerror_r(error, buffer, size);
+  if (text != buffer) {
+    int written = snprintf(buffer, size, "%s", text);
+    if (written < 0 || (size_t)written >= size) {
+      return "error text truncated";
+    }
+  }
+  return buffer;
+#else
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <string.h> to strerror_r
+  if (strerror_r(error, buffer, size) != 0) {
+    int written = snprintf(buffer, size, "errno %d", error);
+    if (written < 0 || (size_t)written >= size) {
+      return "error text truncated";
+    }
+  }
+  return buffer;
+#endif
+}
 
 typedef struct shared_state {
   mpmc_queue *queue;
@@ -92,12 +117,12 @@ static void *consumer_main(void *opaque) {
     uint64_t job = 0;
     if (mpmc_pop(shared->queue, &job)) {
       if (job < TOTAL_ITEMS) {
-        shared->seen[job] += 1u;
+        shared->seen[job] += 1U;
       } else {
         atomic_store_explicit(&shared->invalid, true, memory_order_relaxed);
       }
-      shared->consumed[arg->index] += 1u;
-      atomic_fetch_sub_explicit(&shared->remaining, 1u, memory_order_acq_rel);
+      shared->consumed[arg->index] += 1U;
+      atomic_fetch_sub_explicit(&shared->remaining, 1U, memory_order_acq_rel);
       continue;
     }
     if (atomic_load_explicit(&shared->stop, memory_order_relaxed)) {
@@ -110,25 +135,112 @@ static void *consumer_main(void *opaque) {
   }
 }
 
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <pthread.h> to pthread_t
 static void join_all(pthread_t *threads, unsigned count) {
   for (unsigned i = 0; i < count; ++i) {
     (void)pthread_join(threads[i], NULL);
   }
 }
 
+static int start_consumers(shared_state *shared, pthread_t *consumers,
+                           consumer_arg *args, unsigned *started) {
+  for (unsigned i = 0; i < CONSUMERS; ++i) {
+    args[i].shared = shared;
+    args[i].index = i;
+    const int err =
+        pthread_create(&consumers[i], NULL, consumer_main, &args[i]);
+    if (err != 0) {
+      char error[ERROR_BYTES];
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+      (void)fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n",
+                    i, error_text(err, error, sizeof(error)));
+      return 1;
+    }
+    ++*started;
+  }
+  return 0;
+}
+
+static int start_producers(shared_state *shared, pthread_t *producers,
+                           producer_arg *args, unsigned *started) {
+  for (unsigned i = 0; i < PRODUCERS; ++i) {
+    args[i].shared = shared;
+    args[i].first_id = (uint64_t)i * ITEMS_PER_PRODUCER;
+    const int err =
+        pthread_create(&producers[i], NULL, producer_main, &args[i]);
+    if (err != 0) {
+      char error[ERROR_BYTES];
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+      (void)fprintf(stderr, "02_worker_pool: producer %u: pthread_create: %s\n",
+                    i, error_text(err, error, sizeof(error)));
+      return 1;
+    }
+    ++*started;
+  }
+  return 0;
+}
+
+static int verify_delivery(const shared_state *shared) {
+  int result = 0;
+  uint64_t missing = 0;
+  uint64_t duplicated = 0;
+  for (uint64_t id = 0; id < TOTAL_ITEMS; ++id) {
+    if (shared->seen[id] == 0) {
+      ++missing;
+    } else if (shared->seen[id] > 1) {
+      ++duplicated;
+    }
+  }
+  if (missing != 0 || duplicated != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr,
+                  "02_worker_pool: %" PRIu64 " missing, %" PRIu64
+                  " duplicated job ID(s)\n",
+                  missing, duplicated);
+    result = 1;
+  }
+  if (atomic_load_explicit(&shared->invalid, memory_order_relaxed)) {
+    (void)fputs("02_worker_pool: consumer saw an out-of-range job ID\n",
+                stderr);
+    result = 1;
+  }
+  if (atomic_load_explicit(&shared->remaining, memory_order_relaxed) != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(
+        stderr, "02_worker_pool: %u job(s) never claimed\n",
+        atomic_load_explicit(&shared->remaining, memory_order_relaxed));
+    result = 1;
+  }
+  uint64_t delivered = 0;
+  for (unsigned i = 0; i < CONSUMERS; ++i) {
+    delivered += shared->consumed[i];
+  }
+  if (delivered != TOTAL_ITEMS) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr,
+                  "02_worker_pool: consumers recorded %" PRIu64
+                  " jobs, expected %" PRIu64 "\n",
+                  delivered, (uint64_t)TOTAL_ITEMS);
+    result = 1;
+  }
+  return result;
+}
+
 int main(void) {
   shared_state shared;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&shared, 0, sizeof(shared));
 
   shared.queue = mpmc_create(CAPACITY);
   if (shared.queue == NULL) {
-    fprintf(stderr, "02_worker_pool: mpmc_create(%" PRIu64 ") failed\n",
-            CAPACITY);
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "02_worker_pool: mpmc_create(%" PRIu64 ") failed\n",
+                  CAPACITY);
     return 1;
   }
   shared.seen = calloc((size_t)TOTAL_ITEMS, sizeof(*shared.seen));
   if (shared.seen == NULL) {
-    fprintf(stderr, "02_worker_pool: out of memory for the seen table\n");
+    (void)fputs("02_worker_pool: out of memory for the seen table\n", stderr);
     mpmc_destroy(shared.queue);
     return 1;
   }
@@ -142,39 +254,16 @@ int main(void) {
   consumer_arg consumer_args[CONSUMERS];
   unsigned producers_started = 0;
   unsigned consumers_started = 0;
-  int rc = 0;
+  int result = 0;
 
   /* Start consumers first so producers find a drain immediately. */
-  for (unsigned i = 0; i < CONSUMERS; ++i) {
-    consumer_args[i].shared = &shared;
-    consumer_args[i].index = i;
-    int err =
-        pthread_create(&consumers[i], NULL, consumer_main, &consumer_args[i]);
-    if (err != 0) {
-      fprintf(stderr, "02_worker_pool: consumer %u: pthread_create: %s\n", i,
-              strerror(err));
-      rc = 1;
-      break;
-    }
-    ++consumers_started;
+  result =
+      start_consumers(&shared, consumers, consumer_args, &consumers_started);
+  if (result == 0) {
+    result =
+        start_producers(&shared, producers, producer_args, &producers_started);
   }
-  if (rc == 0) {
-    for (unsigned i = 0; i < PRODUCERS; ++i) {
-      producer_args[i].shared = &shared;
-      producer_args[i].first_id = (uint64_t)i * ITEMS_PER_PRODUCER;
-      int err =
-          pthread_create(&producers[i], NULL, producer_main, &producer_args[i]);
-      if (err != 0) {
-        fprintf(stderr, "02_worker_pool: producer %u: pthread_create: %s\n", i,
-                strerror(err));
-        rc = 1;
-        break;
-      }
-      ++producers_started;
-    }
-  }
-
-  if (rc != 0) {
+  if (result != 0) {
     /* Let the threads that do exist leave instead of waiting forever. */
     atomic_store_explicit(&shared.stop, true, memory_order_relaxed);
   }
@@ -182,51 +271,17 @@ int main(void) {
   join_all(producers, producers_started);
   join_all(consumers, consumers_started);
 
-  if (rc == 0) {
-    uint64_t missing = 0;
-    uint64_t duplicated = 0;
-    for (uint64_t id = 0; id < TOTAL_ITEMS; ++id) {
-      if (shared.seen[id] == 0) {
-        ++missing;
-      } else if (shared.seen[id] > 1) {
-        ++duplicated;
-      }
-    }
-    if (missing != 0 || duplicated != 0) {
-      fprintf(stderr,
-              "02_worker_pool: %" PRIu64 " missing, %" PRIu64
-              " duplicated job ID(s)\n",
-              missing, duplicated);
-      rc = 1;
-    }
-    if (atomic_load_explicit(&shared.invalid, memory_order_relaxed)) {
-      fprintf(stderr, "02_worker_pool: consumer saw an out-of-range job ID\n");
-      rc = 1;
-    }
-    if (atomic_load_explicit(&shared.remaining, memory_order_relaxed) != 0) {
-      fprintf(stderr, "02_worker_pool: %u job(s) never claimed\n",
-              atomic_load_explicit(&shared.remaining, memory_order_relaxed));
-      rc = 1;
-    }
-    uint64_t delivered = 0;
-    for (unsigned i = 0; i < CONSUMERS; ++i) {
-      delivered += shared.consumed[i];
-    }
-    if (delivered != TOTAL_ITEMS) {
-      fprintf(stderr, "02_worker_pool: consumers recorded %" PRIu64
-                      " jobs, expected %" PRIu64 "\n",
-              delivered, (uint64_t)TOTAL_ITEMS);
-      rc = 1;
-    }
+  if (result == 0) {
+    result = verify_delivery(&shared);
   }
 
   free(shared.seen);
   mpmc_destroy(shared.queue);
 
-  if (rc == 0) {
+  if (result == 0) {
     printf("02_worker_pool: ok (%u producers, %u consumers, %" PRIu64
            " jobs, exactly-once delivery)\n",
            PRODUCERS, CONSUMERS, (uint64_t)TOTAL_ITEMS);
   }
-  return rc;
+  return result;
 }

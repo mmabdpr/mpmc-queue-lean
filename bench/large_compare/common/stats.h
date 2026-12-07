@@ -5,10 +5,13 @@
  * Timing, histogram, CPU/RSS, and JSON helpers for the comparison harness.
  */
 
-#ifndef LARGE_COMPARE_COMMON_STATS_H
+#ifndef LARGE_COMPARE_COMMON_STATS_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_STATS_H
 
+#include "common/format.h"
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -16,7 +19,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#elif defined(__aarch64__) || defined(__arm__)
+#include <arm_acle.h>
+#endif
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <sys/resource.h>
@@ -34,18 +43,61 @@
 
 namespace large_compare {
 
-inline std::uint64_t now_ns() {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<std::uint64_t>(ts.tv_sec) * UINT64_C(1000000000) +
-         static_cast<std::uint64_t>(ts.tv_nsec);
+inline constexpr std::size_t kErrorBufferBytes = 256;
+inline constexpr std::uint64_t kNsPerUs = 1000;
+inline constexpr std::uint64_t kRngShiftA = 13;
+inline constexpr std::uint64_t kRngShiftB = 7;
+inline constexpr std::uint64_t kRngShiftC = 17;
+inline constexpr std::uint64_t kP99MinSamples = 1000;
+inline constexpr double kP99Quantile = 0.99;
+inline constexpr std::size_t kJsonEscapeSlackBytes = 8;
+inline constexpr std::size_t kUnicodeEscapeBytes = 8;
+inline constexpr int kDefaultPrecision = 6;
+inline constexpr double kNsPerSecond = 1e9;
+inline constexpr double kBytesPerGiB = 1073741824.0;
+inline constexpr unsigned kDecimalBase = 10;
+inline constexpr unsigned kHexBase = 16;
+inline constexpr unsigned kKibShift = 10;
+inline constexpr std::uint64_t kKibBytes = UINT64_C(1) << kKibShift;
+inline constexpr std::size_t kProcPathBytes = 64;
+inline constexpr int kProcStatFields = 15;
+inline constexpr int kProcStatUtimeIndex = 11;
+inline constexpr int kProcStatStimeIndex = 12;
+inline constexpr unsigned kMibShift = 20;
+inline constexpr unsigned kGibShift = 30;
+inline constexpr std::uint64_t kHistogramMaxSamples = 4000000;
+
+inline auto now_ns() -> std::uint64_t {
+  struct timespec wait_time {};
+  clock_gettime(CLOCK_MONOTONIC, &wait_time);
+  return static_cast<std::uint64_t>(wait_time.tv_sec) * UINT64_C(1000000000) +
+         static_cast<std::uint64_t>(wait_time.tv_nsec);
+}
+
+/*
+ * `std::strerror` returns a pointer into a process-global buffer, so
+ * concurrent error paths can overwrite each other's text.  `strerror_r`
+ * fills a caller-owned buffer instead; the GNU and XSI variants have
+ * different signatures, so both are handled explicitly.
+ */
+inline auto error_text(int error) -> std::string {
+  std::array<char, kErrorBufferBytes> buffer{};
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+  const char *text = strerror_r(error, buffer.data(), buffer.size());
+  return {text};
+#else
+  if (strerror_r(error, buffer.data(), buffer.size()) != 0) {
+    copy_text(std::format("error {}", error), buffer.data(), buffer.size());
+  }
+  return {buffer.data()};
+#endif
 }
 
 inline void spin_pause() {
-#if defined(__aarch64__) || defined(__arm__)
-  asm volatile("yield" ::: "memory");
-#elif defined(__x86_64__) || defined(__i386__)
-  asm volatile("pause" ::: "memory");
+#if defined(__x86_64__) || defined(__i386__)
+  _mm_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+  __yield();
 #else
   std::atomic_signal_fence(std::memory_order_seq_cst);
 #endif
@@ -57,14 +109,14 @@ struct usage {
   bool valid = false;
 };
 
-inline std::uint64_t timeval_ns(const struct timeval &value) {
+inline auto timeval_ns(const struct timeval &value) -> std::uint64_t {
   return static_cast<std::uint64_t>(value.tv_sec) * UINT64_C(1000000000) +
-         static_cast<std::uint64_t>(value.tv_usec) * 1000;
+         static_cast<std::uint64_t>(value.tv_usec) * kNsPerUs;
 }
 
-inline usage self_usage() {
+inline auto self_usage() -> usage {
   usage out;
-  struct rusage info;
+  struct rusage info {};
   if (getrusage(RUSAGE_SELF, &info) != 0) {
     return out;
   }
@@ -72,17 +124,19 @@ inline usage self_usage() {
 #if defined(__APPLE__)
   out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss);
 #else
-  out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss) * 1024;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access): glibc exposes ru_maxrss through an anonymous union
+  out.rss_bytes = static_cast<std::uint64_t>(info.ru_maxrss) * kKibBytes;
 #endif
   out.valid = true;
   return out;
 }
 
 #if defined(__linux__)
-inline bool read_linux_pid_usage(pid_t pid, usage &out) {
-  char path[64];
-  std::snprintf(path, sizeof(path), "/proc/%ld/stat", static_cast<long>(pid));
-  std::ifstream stat(path);
+inline auto read_linux_pid_usage(pid_t pid, usage &out) -> bool {
+  std::array<char, kProcPathBytes> path{};
+  copy_text(std::format("/proc/{}/stat", static_cast<std::int64_t>(pid)),
+            path.data(), path.size());
+  std::ifstream stat(path.data());
   if (!stat) {
     return false;
   }
@@ -96,31 +150,31 @@ inline bool read_linux_pid_usage(pid_t pid, usage &out) {
   std::string value;
   std::uint64_t utime = 0;
   std::uint64_t stime = 0;
-  for (int index = 0; index < 15 && fields >> value; ++index) {
+  for (int index = 0; index < kProcStatFields && fields >> value; ++index) {
     /* After the comm field, field 1 is state. utime/stime are fields 14/15
      * in procfs numbering, so they are the 12th/13th values here. */
-    if (index == 11) {
-      utime = std::strtoull(value.c_str(), nullptr, 10);
-    } else if (index == 12) {
-      stime = std::strtoull(value.c_str(), nullptr, 10);
+    if (index == kProcStatUtimeIndex) {
+      utime = std::strtoull(value.c_str(), nullptr, kDecimalBase);
+    } else if (index == kProcStatStimeIndex) {
+      stime = std::strtoull(value.c_str(), nullptr, kDecimalBase);
     }
   }
-  const long ticks = sysconf(_SC_CLK_TCK);
+  const std::int64_t ticks = sysconf(_SC_CLK_TCK);
   if (ticks <= 0) {
     return false;
   }
   out.cpu_ns = (utime + stime) * UINT64_C(1000000000) /
                static_cast<std::uint64_t>(ticks);
-  char status_path[64];
-  std::snprintf(status_path, sizeof(status_path), "/proc/%ld/status",
-                static_cast<long>(pid));
-  std::ifstream status(status_path);
+  std::array<char, kProcPathBytes> status_path{};
+  copy_text(std::format("/proc/{}/status", static_cast<std::int64_t>(pid)),
+            status_path.data(), status_path.size());
+  std::ifstream status(status_path.data());
   std::string key;
   while (status >> key) {
     if (key == "VmRSS:") {
       std::uint64_t kib = 0;
       status >> kib;
-      out.rss_bytes = kib * 1024;
+      out.rss_bytes = kib * kKibBytes;
       break;
     }
     std::string rest;
@@ -132,7 +186,7 @@ inline bool read_linux_pid_usage(pid_t pid, usage &out) {
 #endif
 
 #if defined(__APPLE__)
-inline std::uint64_t mach_ticks_to_ns(std::uint64_t ticks) {
+inline auto mach_ticks_to_ns(std::uint64_t ticks) -> std::uint64_t {
   static mach_timebase_info_data_t info = {0, 0};
   if (info.denom == 0) {
     (void)mach_timebase_info(&info);
@@ -144,15 +198,17 @@ inline std::uint64_t mach_ticks_to_ns(std::uint64_t ticks) {
 }
 #endif
 
-inline usage pid_usage(pid_t pid) {
+inline auto pid_usage(pid_t pid) -> usage {
   usage out;
 #if defined(__linux__)
   (void)read_linux_pid_usage(pid, out);
 #elif defined(__APPLE__)
-  struct rusage_info_v4 info;
+  struct rusage_info_v4 info {};
   std::memset(&info, 0, sizeof(info));
-  if (proc_pid_rusage(pid, RUSAGE_INFO_V4,
-                      reinterpret_cast<rusage_info_t *>(&info)) == 0) {
+  if (proc_pid_rusage(
+          pid, RUSAGE_INFO_V4,
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sysctl rusage_info_t is a void** ABI parameter
+          reinterpret_cast<rusage_info_t *>(&info)) == 0) {
     /* These fields are Mach absolute-time ticks, not nanoseconds. */
     out.cpu_ns = mach_ticks_to_ns(info.ri_user_time + info.ri_system_time);
     out.rss_bytes = info.ri_phys_footprint;
@@ -166,7 +222,7 @@ inline usage pid_usage(pid_t pid) {
 
 struct histogram {
   std::vector<std::uint64_t> samples;
-  std::uint64_t max_samples = 4000000;
+  std::uint64_t max_samples = kHistogramMaxSamples;
   std::uint64_t observed = 0;
   std::uint64_t maximum = 0;
   std::uint64_t rng = UINT64_C(0x9e3779b97f4a7c15);
@@ -181,9 +237,9 @@ struct histogram {
       return;
     }
     /* Deterministic reservoir sample so a capped histogram stays unbiased. */
-    rng ^= rng << 13;
-    rng ^= rng >> 7;
-    rng ^= rng << 17;
+    rng ^= rng << kRngShiftA;
+    rng ^= rng >> kRngShiftB;
+    rng ^= rng << kRngShiftC;
     const std::uint64_t index = rng % observed;
     if (index < max_samples) {
       samples[static_cast<std::size_t>(index)] = value;
@@ -196,41 +252,43 @@ struct histogram {
     maximum = 0;
   }
 
-  bool empty() const { return observed == 0; }
-  std::size_t count() const { return static_cast<std::size_t>(observed); }
-  std::size_t retained() const { return samples.size(); }
+  [[nodiscard]] auto empty() const -> bool { return observed == 0; }
+  [[nodiscard]] auto count() const -> std::size_t {
+    return static_cast<std::size_t>(observed);
+  }
+  [[nodiscard]] auto retained() const -> std::size_t { return samples.size(); }
 
-  std::uint64_t max() const { return maximum; }
+  [[nodiscard]] auto max() const -> std::uint64_t { return maximum; }
 
-  std::uint64_t percentile(double p) const {
+  [[nodiscard]] auto percentile(double quantile) const -> std::uint64_t {
     if (samples.empty()) {
       return 0;
     }
     std::vector<std::uint64_t> sorted = samples;
     std::sort(sorted.begin(), sorted.end());
-    double clamped = p;
+    double clamped = quantile;
     if (clamped < 0.0) {
       clamped = 0.0;
     }
     if (clamped > 1.0) {
       clamped = 1.0;
     }
-    const std::size_t index = static_cast<std::size_t>(
+    const auto index = static_cast<std::size_t>(
         clamped * static_cast<double>(sorted.size() - 1));
     return sorted[index];
   }
 
   /* p99 is only meaningful with at least 1,000 observations; otherwise max. */
-  std::uint64_t reported_p99() const {
-    return observed >= 1000 ? percentile(0.99) : max();
+  [[nodiscard]] auto reported_p99() const -> std::uint64_t {
+    return observed >= kP99MinSamples ? percentile(kP99Quantile) : max();
   }
 };
 
-inline std::string json_escape(const std::string &value) {
+inline auto json_escape(const std::string &value) -> std::string {
   std::string out;
-  out.reserve(value.size() + 8);
-  for (char c : value) {
-    switch (c) {
+  out.reserve(value.size() + kJsonEscapeSlackBytes);
+  for (const char character : value) {
+    switch (character) {
     case '"':
       out += "\\\"";
       break;
@@ -247,26 +305,28 @@ inline std::string json_escape(const std::string &value) {
       out += "\\t";
       break;
     default:
-      if (static_cast<unsigned char>(c) < 0x20) {
-        char buffer[8];
-        std::snprintf(buffer, sizeof(buffer), "\\u%04x",
-                      static_cast<unsigned>(static_cast<unsigned char>(c)));
-        out += buffer;
+      if (static_cast<unsigned char>(character) <
+          static_cast<unsigned char>(' ')) {
+        std::array<char, kUnicodeEscapeBytes> buffer{};
+        copy_text(std::format("\\u{:04x}",
+                              static_cast<unsigned>(
+                                  static_cast<unsigned char>(character))),
+                  buffer.data(), buffer.size());
+        out += buffer.data();
       } else {
-        out += c;
+        out += character;
       }
     }
   }
   return out;
 }
 
-inline std::string format_double(double value, int precision = 6) {
-  char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "%.*f", precision, value);
-  return std::string(buffer);
+inline auto format_double(double value,
+                          int precision = kDefaultPrecision) -> std::string {
+  return std::format("{:.{}f}", value, precision);
 }
 
-inline std::uint64_t median_time_ns(std::vector<std::uint64_t> times) {
+inline auto median_time_ns(std::vector<std::uint64_t> times) -> std::uint64_t {
   if (times.empty()) {
     return 0;
   }
@@ -278,26 +338,27 @@ inline std::uint64_t median_time_ns(std::vector<std::uint64_t> times) {
   return (times[middle - 1] + times[middle]) / 2;
 }
 
-inline double gib_per_second(std::uint64_t bytes, std::uint64_t elapsed_ns) {
+inline auto gib_per_second(std::uint64_t bytes,
+                           std::uint64_t elapsed_ns) -> double {
   if (elapsed_ns == 0) {
     return 0.0;
   }
   return static_cast<double>(bytes) /
-         (static_cast<double>(elapsed_ns) * 1e-9 * 1073741824.0);
+         (static_cast<double>(elapsed_ns) / kNsPerSecond * kBytesPerGiB);
 }
 
-inline std::uint64_t parse_u64_arg(const char *text, bool &ok) {
-  ok = false;
-  if (text == nullptr || text[0] == '\0') {
+inline auto parse_u64_arg(const char *text, bool &succeeded) -> std::uint64_t {
+  succeeded = false;
+  if (text == nullptr || *text == '\0') {
     return 0;
   }
   char *end = nullptr;
   errno = 0;
-  const unsigned long long value = std::strtoull(text, &end, 0);
+  const std::uint64_t value = std::strtoull(text, &end, 0);
   if (errno != 0 || end == text || *end != '\0') {
     return 0;
   }
-  ok = true;
+  succeeded = true;
   return static_cast<std::uint64_t>(value);
 }
 
@@ -306,30 +367,36 @@ inline std::uint64_t parse_u64_arg(const char *text, bool &ok) {
  * strtoull would also accept octal, which is too easy to misread in a runner
  * argument, so the digits are checked explicitly here.
  */
-inline std::uint64_t parse_stream_id_arg(const char *text, bool &ok) {
-  ok = false;
-  if (text == nullptr || text[0] == '\0') {
+inline auto parse_stream_id_arg(const char *text,
+                                bool &succeeded) -> std::uint64_t {
+  succeeded = false;
+  if (text == nullptr || *text == '\0') {
     return 0;
   }
-  const char *cursor = text;
+  const std::string_view digits(text);
+  std::size_t position = 0;
   bool hexadecimal = false;
-  if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+  if (digits.size() >= 2 && digits[0] == '0' &&
+      (digits[1] == 'x' || digits[1] == 'X')) {
     hexadecimal = true;
-    cursor += 2;
+    position = 2;
   }
-  if (*cursor == '\0') {
+  if (position == digits.size()) {
     return 0;
   }
-  const std::uint64_t base = hexadecimal ? 16 : 10;
+  const std::uint64_t base = hexadecimal ? kHexBase : kDecimalBase;
   std::uint64_t value = 0;
-  for (; *cursor != '\0'; ++cursor) {
+  for (; position < digits.size(); ++position) {
+    const char digit_character = digits[position];
     unsigned digit = 0;
-    if (*cursor >= '0' && *cursor <= '9') {
-      digit = static_cast<unsigned>(*cursor - '0');
-    } else if (hexadecimal && *cursor >= 'a' && *cursor <= 'f') {
-      digit = static_cast<unsigned>(*cursor - 'a') + 10;
-    } else if (hexadecimal && *cursor >= 'A' && *cursor <= 'F') {
-      digit = static_cast<unsigned>(*cursor - 'A') + 10;
+    if (digit_character >= '0' && digit_character <= '9') {
+      digit = static_cast<unsigned>(digit_character - '0');
+    } else if (hexadecimal && digit_character >= 'a' &&
+               digit_character <= 'f') {
+      digit = static_cast<unsigned>(digit_character - 'a') + kDecimalBase;
+    } else if (hexadecimal && digit_character >= 'A' &&
+               digit_character <= 'F') {
+      digit = static_cast<unsigned>(digit_character - 'A') + kDecimalBase;
     } else {
       return 0;
     }
@@ -341,43 +408,52 @@ inline std::uint64_t parse_stream_id_arg(const char *text, bool &ok) {
   if (value == 0) {
     return 0;
   }
-  ok = true;
+  succeeded = true;
   return value;
 }
 
-inline std::uint64_t parse_size_arg(const char *text, bool &ok) {
-  ok = false;
-  if (text == nullptr || text[0] < '0' || text[0] > '9') {
+inline auto parse_size_arg(const char *text, bool &succeeded) -> std::uint64_t {
+  succeeded = false;
+  if (text == nullptr || *text < '0' || *text > '9') {
     return 0;
   }
   char *end = nullptr;
   errno = 0;
-  unsigned long long value = std::strtoull(text, &end, 10);
+  const std::uint64_t value = std::strtoull(text, &end, 10);
   if (errno != 0 || end == text || value == 0) {
     return 0;
   }
+  const std::string_view suffix(end);
+  std::size_t position = 0;
   std::uint64_t multiplier = 1;
-  if (*end == 'k' || *end == 'K' || *end == 'm' || *end == 'M' ||
-      *end == 'g' || *end == 'G') {
-    multiplier = *end == 'g' || *end == 'G'
-                     ? UINT64_C(1) << 30
-                     : (*end == 'm' || *end == 'M' ? UINT64_C(1) << 20
-                                                   : UINT64_C(1) << 10);
-    ++end;
+  if (position < suffix.size() &&
+      (suffix[position] == 'k' || suffix[position] == 'K' ||
+       suffix[position] == 'm' || suffix[position] == 'M' ||
+       suffix[position] == 'g' || suffix[position] == 'G')) {
+    if (suffix[position] == 'g' || suffix[position] == 'G') {
+      multiplier = UINT64_C(1) << kGibShift;
+    } else if (suffix[position] == 'm' || suffix[position] == 'M') {
+      multiplier = UINT64_C(1) << kMibShift;
+    } else {
+      multiplier = UINT64_C(1) << kKibShift;
+    }
+    ++position;
   }
-  if (*end == 'i' || *end == 'I') {
-    ++end;
+  if (position < suffix.size() &&
+      (suffix[position] == 'i' || suffix[position] == 'I')) {
+    ++position;
   }
-  if (*end == 'b' || *end == 'B') {
-    ++end;
+  if (position < suffix.size() &&
+      (suffix[position] == 'b' || suffix[position] == 'B')) {
+    ++position;
   }
-  if (*end != '\0' || value > UINT64_MAX / multiplier) {
+  if (position != suffix.size() || value > UINT64_MAX / multiplier) {
     return 0;
   }
-  ok = true;
+  succeeded = true;
   return value * multiplier;
 }
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_STATS_H */
+#endif // LARGE_COMPARE_COMMON_STATS_H

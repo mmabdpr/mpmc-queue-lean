@@ -1,4 +1,5 @@
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 # The contents of this file are subject to the Common Public Attribution
 # License Version 1.0 (the "License"); you may not use this file except in
 # compliance with the License. You may obtain a copy of the License at
@@ -9,8 +10,21 @@ name = "mpmc"
 version = "0.3.0"
 defaultTargets = ["Mpmc"]
 
+[[require]]
+name = "lean-fmt"
+git = "https://github.com/jcreinhold/lean-fmt.git"
+rev = "v4.36.0-fmt.2"
+
 [[lean_lib]]
 name = "Mpmc"
+
+# The axiom-inspection script is also a lint target, so the built-in lint
+# policy covers every Lean source in the repository.  Axiom inspection itself
+# stays a separate `lake env lean scripts/CheckAxioms.lean` command.
+[[lean_lib]]
+name = "CheckAxioms"
+srcDir = "scripts"
+globs = ["CheckAxioms"]
 
 [[lean_exe]]
 name = "mpmc-codegen"

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Large-object comparison benchmark
 
 Design and implementation notes for comparing a streamed large object across
@@ -48,26 +53,26 @@ pinned-Linux publication.
 
 Object track, GiB/s (median completion time; full payload validation):
 
-| Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
-|---|---:|---:|---:|---:|---:|
-| 64 MiB | 1 MiB | 4.14 | 4.17 | 0.057 | 2.48 |
-| 64 MiB | 4 MiB | 3.80 | 3.81 | 0.054 | 2.44 |
-| 256 MiB | 1 MiB | 4.01 | 4.01 | 0.058 | 2.43 |
-| 256 MiB | 4 MiB | 3.95 | 3.94 | 0.055 | 2.67 |
-| 1 GiB | 1 MiB | 4.04 | 4.04 | 0.058 | 2.46 |
-| 1 GiB | 4 MiB | 4.00 | 4.01 | 0.055 | 2.67 |
+| Object  | Chunk | mpmc | iceoryx2 | Redis | NATS |
+| ------- | ----: | ---: | -------: | ----: | ---: |
+| 64 MiB  | 1 MiB | 4.14 |     4.17 | 0.057 | 2.48 |
+| 64 MiB  | 4 MiB | 3.80 |     3.81 | 0.054 | 2.44 |
+| 256 MiB | 1 MiB | 4.01 |     4.01 | 0.058 | 2.43 |
+| 256 MiB | 4 MiB | 3.95 |     3.94 | 0.055 | 2.67 |
+| 1 GiB   | 1 MiB | 4.04 |     4.04 | 0.058 | 2.46 |
+| 1 GiB   | 4 MiB | 4.00 |     4.01 | 0.055 | 2.67 |
 
 Transport track, GiB/s (header/geometry plus payload write and touch; not a
 queue-only measurement):
 
-| Object | Chunk | mpmc | iceoryx2 | Redis | NATS |
-|---|---:|---:|---:|---:|---:|
-| 64 MiB | 1 MiB | 12.38 | 12.45 | 0.057 | 3.35 |
-| 64 MiB | 4 MiB | 12.23 | 12.40 | 0.055 | 3.16 |
-| 256 MiB | 1 MiB | 12.27 | 12.49 | 0.058 | 3.41 |
-| 256 MiB | 4 MiB | 12.32 | 12.52 | 0.055 | 3.51 |
-| 1 GiB | 1 MiB | 12.32 | 12.49 | 0.058 | 3.31 |
-| 1 GiB | 4 MiB | 12.30 | 12.49 | 0.055 | 3.54 |
+| Object  | Chunk |  mpmc | iceoryx2 | Redis | NATS |
+| ------- | ----: | ----: | -------: | ----: | ---: |
+| 64 MiB  | 1 MiB | 12.38 |    12.45 | 0.057 | 3.35 |
+| 64 MiB  | 4 MiB | 12.23 |    12.40 | 0.055 | 3.16 |
+| 256 MiB | 1 MiB | 12.27 |    12.49 | 0.058 | 3.41 |
+| 256 MiB | 4 MiB | 12.32 |    12.52 | 0.055 | 3.51 |
+| 1 GiB   | 1 MiB | 12.32 |    12.49 | 0.058 | 3.31 |
+| 1 GiB   | 4 MiB | 12.30 |    12.49 | 0.055 | 3.54 |
 
 The Redis column in these tables is limited by this adapter/server interaction
 (about 0.05-0.06 GiB/s) and is not a general Redis baseline or capability
@@ -81,20 +86,20 @@ bootstrap of those paired percentages. Under the stated 2% materiality rule,
 one of the twelve object/transport cells is material: 1 GiB/4 MiB Transport,
 where mpmc finished 2.47% sooner; the other eleven are not material.
 
-| Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
-|---|---|---:|---:|---:|---:|---:|---|
-| Object | 64 MiB | 1 MiB | 3.885 | 3.866 | +0.01 | [-0.99, 0.73] | no |
-| Object | 64 MiB | 4 MiB | 3.683 | 3.716 | +0.94 | [0.24, 2.94] | no (below 2%) |
-| Object | 256 MiB | 1 MiB | 3.934 | 3.877 | -0.63 | [-2.02, -0.46] | no (below 2%) |
-| Object | 256 MiB | 4 MiB | 3.862 | 3.836 | -0.67 | [-1.34, 0.26] | no |
-| Object | 1 GiB | 1 MiB | 3.923 | 3.950 | +0.99 | [-0.02, 1.71] | no |
-| Object | 1 GiB | 4 MiB | 3.889 | 3.895 | -0.10 | [-0.59, 0.71] | no |
-| Transport | 64 MiB | 1 MiB | 12.084 | 11.848 | -2.10 | [-8.32, 2.90] | no |
-| Transport | 64 MiB | 4 MiB | 11.784 | 11.950 | +0.35 | [-2.44, 3.58] | no |
-| Transport | 256 MiB | 1 MiB | 11.725 | 11.757 | -0.38 | [-1.70, 1.87] | no |
-| Transport | 256 MiB | 4 MiB | 12.009 | 11.756 | -1.53 | [-5.44, 1.68] | no |
-| Transport | 1 GiB | 1 MiB | 11.619 | 11.829 | +0.32 | [-1.35, 3.49] | no |
-| Transport | 1 GiB | 4 MiB | 12.097 | 11.756 | -2.47 | [-4.40, -1.61] | yes |
+| Track     | Object  | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material      |
+| --------- | ------- | ----: | ---------: | -------------: | ------: | -------------: | ------------- |
+| Object    | 64 MiB  | 1 MiB |      3.885 |          3.866 |   +0.01 |  [-0.99, 0.73] | no            |
+| Object    | 64 MiB  | 4 MiB |      3.683 |          3.716 |   +0.94 |   [0.24, 2.94] | no (below 2%) |
+| Object    | 256 MiB | 1 MiB |      3.934 |          3.877 |   -0.63 | [-2.02, -0.46] | no (below 2%) |
+| Object    | 256 MiB | 4 MiB |      3.862 |          3.836 |   -0.67 |  [-1.34, 0.26] | no            |
+| Object    | 1 GiB   | 1 MiB |      3.923 |          3.950 |   +0.99 |  [-0.02, 1.71] | no            |
+| Object    | 1 GiB   | 4 MiB |      3.889 |          3.895 |   -0.10 |  [-0.59, 0.71] | no            |
+| Transport | 64 MiB  | 1 MiB |     12.084 |         11.848 |   -2.10 |  [-8.32, 2.90] | no            |
+| Transport | 64 MiB  | 4 MiB |     11.784 |         11.950 |   +0.35 |  [-2.44, 3.58] | no            |
+| Transport | 256 MiB | 1 MiB |     11.725 |         11.757 |   -0.38 |  [-1.70, 1.87] | no            |
+| Transport | 256 MiB | 4 MiB |     12.009 |         11.756 |   -1.53 |  [-5.44, 1.68] | no            |
+| Transport | 1 GiB   | 1 MiB |     11.619 |         11.829 |   +0.32 |  [-1.35, 3.49] | no            |
+| Transport | 1 GiB   | 4 MiB |     12.097 |         11.756 |   -2.47 | [-4.40, -1.61] | yes           |
 
 Run-to-run variation is visible: the 256 MiB/1 MiB iceoryx2 Transport median
 was 12.49 GiB/s in the 5-rep core table and 11.76 GiB/s in the 11-rep paired
@@ -119,20 +124,20 @@ Transport rows favor mpmc materially under the stated 2% rule; the 64 MiB/1 MiB
 Object row is also material, and the other five Object rows are not. A negative
 delta means mpmc finished sooner.
 
-| Track | Object | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % | 95% interval % | material |
-|---|---|---:|---:|---:|---:|---:|---|
-| Object | 64 MiB | 1 MiB | 3.865 | 3.820 | -2.30 | [-2.94, -1.19] | yes |
-| Object | 64 MiB | 4 MiB | 3.704 | 3.716 | +0.77 | [-1.13, 3.28] | no |
-| Object | 256 MiB | 1 MiB | 3.911 | 3.903 | -0.60 | [-1.18, 0.25] | no |
-| Object | 256 MiB | 4 MiB | 3.857 | 3.802 | -1.63 | [-2.06, -0.24] | no (below 2%) |
-| Object | 1 GiB | 1 MiB | 3.915 | 3.940 | +0.43 | [-0.23, 1.33] | no |
-| Object | 1 GiB | 4 MiB | 3.868 | 3.874 | -0.25 | [-0.45, 0.49] | no |
-| Transport | 64 MiB | 1 MiB | 13.021 | 12.171 | -6.77 | [-12.39, -4.70] | yes |
-| Transport | 64 MiB | 4 MiB | 12.662 | 11.996 | -5.09 | [-10.49, -4.08] | yes |
-| Transport | 256 MiB | 1 MiB | 12.366 | 11.588 | -6.29 | [-9.74, -4.67] | yes |
-| Transport | 256 MiB | 4 MiB | 12.506 | 11.792 | -6.25 | [-8.84, -2.36] | yes |
-| Transport | 1 GiB | 1 MiB | 12.330 | 11.725 | -3.54 | [-6.73, -1.50] | yes |
-| Transport | 1 GiB | 4 MiB | 12.448 | 11.649 | -7.30 | [-9.09, -5.49] | yes |
+| Track     | Object  | Chunk | mpmc GiB/s | iceoryx2 GiB/s | delta % |  95% interval % | material      |
+| --------- | ------- | ----: | ---------: | -------------: | ------: | --------------: | ------------- |
+| Object    | 64 MiB  | 1 MiB |      3.865 |          3.820 |   -2.30 |  [-2.94, -1.19] | yes           |
+| Object    | 64 MiB  | 4 MiB |      3.704 |          3.716 |   +0.77 |   [-1.13, 3.28] | no            |
+| Object    | 256 MiB | 1 MiB |      3.911 |          3.903 |   -0.60 |   [-1.18, 0.25] | no            |
+| Object    | 256 MiB | 4 MiB |      3.857 |          3.802 |   -1.63 |  [-2.06, -0.24] | no (below 2%) |
+| Object    | 1 GiB   | 1 MiB |      3.915 |          3.940 |   +0.43 |   [-0.23, 1.33] | no            |
+| Object    | 1 GiB   | 4 MiB |      3.868 |          3.874 |   -0.25 |   [-0.45, 0.49] | no            |
+| Transport | 64 MiB  | 1 MiB |     13.021 |         12.171 |   -6.77 | [-12.39, -4.70] | yes           |
+| Transport | 64 MiB  | 4 MiB |     12.662 |         11.996 |   -5.09 | [-10.49, -4.08] | yes           |
+| Transport | 256 MiB | 1 MiB |     12.366 |         11.588 |   -6.29 |  [-9.74, -4.67] | yes           |
+| Transport | 256 MiB | 4 MiB |     12.506 |         11.792 |   -6.25 |  [-8.84, -2.36] | yes           |
+| Transport | 1 GiB   | 1 MiB |     12.330 |         11.725 |   -3.54 |  [-6.73, -1.50] | yes           |
+| Transport | 1 GiB   | 4 MiB |     12.448 |         11.649 |   -7.30 |  [-9.09, -5.49] | yes           |
 
 As written, mpmc is materially ahead on all six Transport rows by 3.5-7.3%,
 and on the 64 MiB/1 MiB Object row by 2.30%; the other Object rows are not
@@ -150,14 +155,14 @@ medians of three runs, not paired intervals; they are descriptive and are not a
 ranking. The largest observed start skew in this run was 1.342 ms across the
 C++ `started_ns` values; the streams never started at exactly one instant.
 
-| Object | Chunk | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
-|---|---:|---:|---:|---:|---:|
-| 64 MiB | 1 MiB | 15.31 / 43.30 | 15.25 / 36.00 | 0.26 / 0.26 | 2.59 / 2.49 |
-| 64 MiB | 4 MiB | 14.63 / 41.76 | 14.70 / 42.07 | 0.27 / 0.28 | 2.71 / 2.40 |
-| 256 MiB | 1 MiB | 15.50 / 39.98 | 15.52 / 37.18 | 0.26 / 0.27 | 2.59 / 2.49 |
-| 256 MiB | 4 MiB | 15.37 / 44.61 | 15.29 / 42.74 | 0.27 / 0.28 | 2.97 / 2.48 |
-| 1 GiB | 1 MiB | 15.63 / 44.66 | 15.66 / 41.95 | 0.26 / 0.27 | 2.63 / 2.53 |
-| 1 GiB | 4 MiB | 15.49 / 44.95 | 15.53 / 40.36 | 0.27 / 0.28 | 3.00 / 2.38 |
+| Object  | Chunk | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
+| ------- | ----: | ------------: | ----------------: | -------------: | ------------: |
+| 64 MiB  | 1 MiB | 15.31 / 43.30 |     15.25 / 36.00 |    0.26 / 0.26 |   2.59 / 2.49 |
+| 64 MiB  | 4 MiB | 14.63 / 41.76 |     14.70 / 42.07 |    0.27 / 0.28 |   2.71 / 2.40 |
+| 256 MiB | 1 MiB | 15.50 / 39.98 |     15.52 / 37.18 |    0.26 / 0.27 |   2.59 / 2.49 |
+| 256 MiB | 4 MiB | 15.37 / 44.61 |     15.29 / 42.74 |    0.27 / 0.28 |   2.97 / 2.48 |
+| 1 GiB   | 1 MiB | 15.63 / 44.66 |     15.66 / 41.95 |    0.26 / 0.27 |   2.63 / 2.53 |
+| 1 GiB   | 4 MiB | 15.49 / 44.95 |     15.53 / 40.36 |    0.27 / 0.28 |   3.00 / 2.38 |
 
 The Redis aggregate column is adapter/server-limited here, not a Redis scaling
 claim.
@@ -171,16 +176,16 @@ and NATS are broker baselines: Redis is about 0.26-0.28 GiB/s and NATS about
 2.4-3.0 GiB/s. Four independent streams exercise aggregate scaling, not
 competing consumers; the 4P4C pilot remains separate and is not implemented.
 
-### 4 GiB and 8 GiB
+### 4 GiB and 8 GiB results
 
 Manual stress rows, 4 MiB chunks, 1P1C, `--prezero`, 3 measured repetitions and
 no warmup. Both tracks tested all four adapters. The whole object is never
 allocated.
 
-| Object | mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
-|---|---:|---:|---:|---:|
-| 4 GiB | 4.001 / 12.320 | 4.001 / 12.532 | 0.054 / 0.055 | 2.699 / 3.463 |
-| 8 GiB | 4.008 / 12.282 | 4.016 / 12.520 | 0.054 / 0.055 | 2.696 / 3.522 |
+| Object |  mpmc obj / tr | iceoryx2 obj / tr | Redis obj / tr | NATS obj / tr |
+| ------ | -------------: | ----------------: | -------------: | ------------: |
+| 4 GiB  | 4.001 / 12.320 |    4.001 / 12.532 |  0.054 / 0.055 | 2.699 / 3.463 |
+| 8 GiB  | 4.008 / 12.282 |    4.016 / 12.520 |  0.054 / 0.055 | 2.696 / 3.522 |
 
 GiB/s from median completion time. Object rows are close within 0.4%; transport
 is within about 1.7-1.9%, with iceoryx2 ahead in both rows, and no interval at
@@ -197,15 +202,16 @@ with end RSS 48-61 MiB. These are completion-time results, not a ranking.
 
 256 MiB object, 1P1C, 3 repetitions, `--prezero`; object / transport GiB/s:
 
-| Chunk | mpmc | iceoryx2 | Redis | NATS |
-|---:|---:|---:|---:|---:|
-| 8 MiB | 3.792 / 12.007 | 3.830 / 11.683 | 0.052 / 0.052 | 2.292 / 2.760 |
+|  Chunk |           mpmc |       iceoryx2 |         Redis |          NATS |
+| -----: | -------------: | -------------: | ------------: | ------------: |
+|  8 MiB | 3.792 / 12.007 | 3.830 / 11.683 | 0.052 / 0.052 | 2.292 / 2.760 |
 | 16 MiB | 3.701 / 11.583 | 3.737 / 12.132 | 0.052 / 0.052 | 2.203 / 2.508 |
 
 The 8 MiB NATS row used the 16 MiB `max_payload` server; the 16 MiB row used
 the separately started 32 MiB server, so it is a labeled tuned configuration,
 not stock NATS. Redis is about 0.052 GiB/s at these chunk sizes; that is a
-property of this adapter/server configuration, not a general Redis limit. Three repetitions give no confidence interval; the rows are correctness
+property of this adapter/server configuration, not a general Redis limit. Three repetitions give no confidence
+interval; the rows are correctness
 and sensitivity evidence, not a ranking.
 
 ### Run provenance
@@ -222,16 +228,16 @@ hashed. A new run records a failed query as `git_dirty: null`, never as a clean
 tree. The digest is the first 16 hex digits
 of SHA-256 over `summary.md`.
 
-| Run | `git_head` | dirty | summary digest |
-|---|---|---|---|
-| `core-final` | `106f15d62a` | false | `57f0c13eaec32022` |
-| `paired-final` | `c0271e1ed8` | false | `a9bb6c4b218b4508` |
-| `as-written-final` | `c0271e1ed8` | false | `3f608ec5b93de5d6` |
+| Run                 | `git_head`   | dirty | summary digest     |
+| ------------------- | ------------ | ----- | ------------------ |
+| `core-final`        | `106f15d62a` | false | `57f0c13eaec32022` |
+| `paired-final`      | `c0271e1ed8` | false | `a9bb6c4b218b4508` |
+| `as-written-final`  | `c0271e1ed8` | false | `3f608ec5b93de5d6` |
 | `four-stream-final` | `0b5e499386` | false | `82efda1e71b786e7` |
-| `chunk-8m-final` | `241c8a8707` | false | `9dcf799f13e834e6` |
-| `chunk-16m-final` | `241c8a8707` | false | `20c8c4cedfe3af7f` |
-| `large-4g8g-final` | `241c8a8707` | false | `aabe224e7ddcb43f` |
-| `tail-final` | `241c8a8707` | false | `ac402dd1d98925a0` |
+| `chunk-8m-final`    | `241c8a8707` | false | `9dcf799f13e834e6` |
+| `chunk-16m-final`   | `241c8a8707` | false | `20c8c4cedfe3af7f` |
+| `large-4g8g-final`  | `241c8a8707` | false | `aabe224e7ddcb43f` |
+| `tail-final`        | `241c8a8707` | false | `ac402dd1d98925a0` |
 
 `core-final` used the `106f15d` harness with the current plan schema and is the
 only row set rerun after the final hardening. The paired and as-written rows
@@ -258,10 +264,10 @@ materialized.
 
 Two tracks use the same chunk envelope and admission window:
 
-| Track | Payload validation | Purpose |
-|---|---|---|
+| Track     | Payload validation                               | Purpose                                            |
+| --------- | ------------------------------------------------ | -------------------------------------------------- |
 | Transport | Header and chunk geometry only; checksum omitted | Transport plus payload write/touch; not queue-only |
-| Object | Full payload check plus cumulative checksum | Headline end-to-end result |
+| Object    | Full payload check plus cumulative checksum      | Headline end-to-end result                         |
 
 The C channel ABI is unchanged. The C++ header adds a consuming
 `mpmc::shm::message::release()` method covered by its own test; that C++ surface
@@ -297,11 +303,11 @@ It is not part of the `mpmc_shm` ABI.
 
 ### Headline: one object, one producer, one consumer
 
-| Object | Chunk sizes | Implementations |
-|---|---:|---|
-| 64 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
+| Object  |  Chunk sizes | Implementations             |
+| ------- | -----------: | --------------------------- |
+| 64 MiB  | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
 | 256 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
-| 1 GiB | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
+| 1 GiB   | 1 MiB, 4 MiB | mpmc, iceoryx2, Redis, NATS |
 
 The default publication table is 1P1C. Every row uses the same logical object
 size, chunk size, in-flight budget, and validation mode. The headline body is
@@ -316,10 +322,10 @@ rate.
 
 ### Chunk-size sensitivity
 
-| Object | Chunk | Scope |
-|---|---:|---|
-| 256 MiB | 8 MiB | mpmc, iceoryx2, Redis; NATS with `max_payload >= 8 MiB + 64`, labeled tuned |
-| 256 MiB | 16 MiB | mpmc, iceoryx2, Redis; NATS only with a raised, labeled limit |
+| Object  |  Chunk | Scope                                                                       |
+| ------- | -----: | --------------------------------------------------------------------------- |
+| 256 MiB |  8 MiB | mpmc, iceoryx2, Redis; NATS with `max_payload >= 8 MiB + 64`, labeled tuned |
+| 256 MiB | 16 MiB | mpmc, iceoryx2, Redis; NATS only with a raised, labeled limit               |
 
 NATS' stock `max_payload` is 1 MiB, so every NATS row uses a raised limit. The
 pilot used 16 MiB for 1/4/8 MiB chunks and 32 MiB for the 16 MiB chunk. A
@@ -328,11 +334,11 @@ row with its limit; do not present it as stock NATS.
 
 ### Four independent streams
 
-| Object per stream | Chunk | Implementations |
-|---|---:|---|
-| 64 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
-| 256 MiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
-| 1 GiB | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
+| Object per stream |        Chunk | Implementations                           |
+| ----------------- | -----------: | ----------------------------------------- |
+| 64 MiB            | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
+| 256 MiB           | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
+| 1 GiB             | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
 
 This is four independent 1P1C streams, one per pair, aggregating four objects.
 It measures scaling of dedicated channels/services/queues, not competing
@@ -356,10 +362,10 @@ with iceoryx2.
 
 ### 4 GiB and 8 GiB
 
-| Object | Chunk | Topology | Scope |
-|---|---:|---|---|
-| 4 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
-| 8 GiB | 4 MiB | 1P1C | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
+| Object | Chunk | Topology | Scope                                                                                                            |
+| ------ | ----: | -------- | ---------------------------------------------------------------------------------------------------------------- |
+| 4 GiB  | 4 MiB | 1P1C     | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
+| 8 GiB  | 4 MiB | 1P1C     | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
 
 These are manual stress rows, not a different algorithmic matrix. One ordered
 stream per pair streams into a validation-only consumer or a preallocated,
@@ -523,7 +529,7 @@ accounting, and result schema.
 
 - Loan/write/send and receive/validate/release.
 - Set `initial_max_slice_len = chunk + 64`, publisher outstanding loans
-  >= W + 1, `subscriber_max_buffer_size` >= W, and at least one borrowed
+  \>= W + 1, `subscriber_max_buffer_size` >= W, and at least one borrowed
   sample; history 0 and safe overflow off. Treat any drop/overflow as a
   failed run. Preflight a frame through the service and require exactly one
   recipient on each data send.
@@ -613,7 +619,8 @@ fewer than 1,000 observations, the p99 field is the maximum; use the explicit
 `*_max_ns` fields.
 Measured repetitions: 11 for the corrected pilot, 5 by default, 3 for
 4/8 GiB. The matrix runner interleaves adapters per repetition, alternating
-the adapter order; each repetition is a separate harness invocation. Report the median, min, and max of per-run wall time, then
+the adapter order; each repetition is a separate harness invocation. Report the median, min, and max of per-run wall
+time, then
 derive GiB/s from those times. Do not average per-run GiB/s. A bootstrap 95%
 interval of the median may be reported only with at least 11 measured runs;
 otherwise label the result provisional.
@@ -729,19 +736,19 @@ above supersedes them. They are not a published claim.
 Both adapters pay one full-chunk initialization before fill. Object track
 GiB/s (full payload validation; compute-bound):
 
-| Object | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
-|---|---:|---:|
-| 64 MiB | 4.20 / 4.17 | 4.02 / 4.03 |
-| 256 MiB | 4.25 / 4.24 | 4.16 / 4.16 |
-| 1 GiB | 4.26 / 4.26 | 4.13 / 4.16 |
+| Object  | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
+| ------- | --------------------------: | --------------------------: |
+| 64 MiB  |                 4.20 / 4.17 |                 4.02 / 4.03 |
+| 256 MiB |                 4.25 / 4.24 |                 4.16 / 4.16 |
+| 1 GiB   |                 4.26 / 4.26 |                 4.13 / 4.16 |
 
 Transport track GiB/s (geometry only):
 
-| Object | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
-|---|---:|---:|
-| 64 MiB | 12.64 / 13.17 | 12.74 / 13.08 |
-| 256 MiB | 12.81 / 13.21 | 12.48 / 12.61 |
-| 1 GiB | 12.33 / 12.52 | 12.29 / 12.49 |
+| Object  | 1 MiB chunk mpmc / iceoryx2 | 4 MiB chunk mpmc / iceoryx2 |
+| ------- | --------------------------: | --------------------------: |
+| 64 MiB  |               12.64 / 13.17 |               12.74 / 13.08 |
+| 256 MiB |               12.81 / 13.21 |               12.48 / 12.61 |
+| 1 GiB   |               12.33 / 12.52 |               12.29 / 12.49 |
 
 In the six headline document 1P1C Transport rows, the iceoryx2 median is ahead
 in every row by roughly 1-4%. That is descriptive only: the track includes two

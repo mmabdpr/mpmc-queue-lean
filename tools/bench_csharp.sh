@@ -28,7 +28,7 @@ bazel build -c opt ${bazel_args[@]+"${bazel_args[@]}"} //bindings/c:mpmc_shared
 native=""
 while IFS= read -r file; do
   case "$file" in
-    */libmpmc_shared.so|*/libmpmc_shared.dylib) native="$root/$file" ;;
+    */libmpmc_shared.so | */libmpmc_shared.dylib) native="$root/$file" ;;
   esac
 done < <(bazel cquery -c opt ${bazel_args[@]+"${bazel_args[@]}"} --output=files //bindings/c:mpmc_shared)
 if [[ -z "$native" || ! -f "$native" ]]; then

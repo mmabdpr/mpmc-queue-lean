@@ -1,14 +1,19 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Rust binding
 
 The safe Rust binding for the same C queue and shared-memory channel. It
 compiles the production C sources; it is not a second implementation.
 
-| | |
-|---|---|
-| Queue | `mpmc_lean::Queue`, a bounded MPMC FIFO of `u64`. |
-| Channel | `mpmc_lean::shm::Channel`, a named same-machine channel of fixed-size slots. |
-| Install | Cargo package `mpmc-lean`; Bazel target `//bindings/rust:mpmc_lean`. |
-| Proof | Lean checks the SC kernel core; CBMC checks selected C. The Rust wrapper is audited, not proved. |
+|         |                                                                                                  |
+| ------- | ------------------------------------------------------------------------------------------------ |
+| Queue   | `mpmc_lean::Queue`, a bounded MPMC FIFO of `u64`.                                                |
+| Channel | `mpmc_lean::shm::Channel`, a named same-machine channel of fixed-size slots.                     |
+| Install | Cargo package `mpmc-lean`; Bazel target `//bindings/rust:mpmc_lean`.                             |
+| Proof   | Lean checks the SC kernel core; CBMC checks selected C. The Rust wrapper is audited, not proved. |
 
 ## Overview
 
@@ -29,12 +34,12 @@ path. Both compile the local C sources.
 Rust 1.74 or newer (MSRV, edition 2021), a GCC or Clang C11 compiler, and
 pthreads. The target must provide lock-free 16-byte compare-exchange.
 
-| Target | Toolchain |
-|---|---|
-| Linux x86-64 | GCC or Clang with CX16; CI covers both. |
-| Linux arm64 | Clang only. Baseline non-LSE shared memory is supported with no lock-freedom claim. |
-| macOS arm64 | Apple Clang; arm64 is CI-covered. macOS x86-64 is accepted but not CI-covered. |
-| Other | Windows/MSVC and non-x86-64/aarch64 targets are rejected. |
+| Target       | Toolchain                                                                           |
+| ------------ | ----------------------------------------------------------------------------------- |
+| Linux x86-64 | GCC or Clang with CX16; CI covers both.                                             |
+| Linux arm64  | Clang only. Baseline non-LSE shared memory is supported with no lock-freedom claim. |
+| macOS arm64  | Apple Clang; arm64 is CI-covered. macOS x86-64 is accepted but not CI-covered.      |
+| Other        | Windows/MSVC and non-x86-64/aarch64 targets are rejected.                           |
 
 From the repository root:
 
@@ -146,12 +151,12 @@ disposition](../design/disposition.md).
 
 ## Queue API
 
-| Item | Behavior |
-|---|---|
-| `Queue::new(capacity)` | Power-of-two capacity in `[2, 2^24]`. |
-| `capacity()` | Fixed slot count. |
-| `push(value)` | `Err(PushError::Full)` if not published. |
-| `pop()` | `Some(value)` or `None`. |
+| Item                   | Behavior                                 |
+| ---------------------- | ---------------------------------------- |
+| `Queue::new(capacity)` | Power-of-two capacity in `[2, 2^24]`.    |
+| `capacity()`           | Fixed slot count.                        |
+| `push(value)`          | `Err(PushError::Full)` if not published. |
+| `pop()`                | `Some(value)` or `None`.                 |
 
 `Queue::new` returns `InvalidCapacity` before calling C. `Unavailable` means
 allocation failed or lock-free 16-byte atomics are unavailable. The queue
@@ -173,7 +178,8 @@ network transport, and a name is not a filesystem path.
 `[2, 2^24]`, slot size in `[1, 1 GiB]`, and a mapping within the 64 GiB default
 and `i64::MAX`. `trust_peers(Peers::SameUid)` declares the required contract;
 `SameUid` is the only v1 mode. An undeclared config fails with
-`TrustNotDeclared`.
+`TrustNotDeclared`. `Config` is `Clone` but not `Copy`; `Channel::connect`
+takes it by value, so clone it when one configuration is reused.
 
 The contract: every process that can attach is protocol-conforming. It uses this
 API, never writes a published payload or live reservation, never forges a token,
@@ -209,14 +215,14 @@ fails closed.
 
 ### Send and receive
 
-| Call | Behavior |
-|---|---|
-| `try_send(&[u8])` | Copy once. Empty is valid; over `slot_size` is `TooLarge`; no slot is `NoBuffer`. |
-| `send_with(f)` | `f(&mut [u8]) -> (usize, T)` writes into the slot and returns the prefix length and a result. |
-| `try_recv()` | `Ok(None)` when empty, or `Ok(Some(Message))`. |
-| `Message::requeue()` | Consume the token and append the same descriptor as a new tail event; no payload copy. |
-| `capacity()`, `slot_size()` | Geometry. |
-| `generation()` | 128-bit nonce; informational. |
+| Call                        | Behavior                                                                                      |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| `try_send(&[u8])`           | Copy once. Empty is valid; over `slot_size` is `TooLarge`; no slot is `NoBuffer`.             |
+| `send_with(f)`              | `f(&mut [u8]) -> (usize, T)` writes into the slot and returns the prefix length and a result. |
+| `try_recv()`                | `Ok(None)` when empty, or `Ok(Some(Message))`.                                                |
+| `Message::requeue()`        | Consume the token and append the same descriptor as a new tail event; no payload copy.        |
+| `capacity()`, `slot_size()` | Geometry.                                                                                     |
+| `generation()`              | 128-bit nonce; informational.                                                                 |
 
 `send_with` gets the whole slot, may read stale initialized bytes, and returns
 the prefix length. The higher-ranked borrow prevents escape. A length over
@@ -258,15 +264,15 @@ slot.
 All error types are `#[non_exhaustive]`, implement `Display` and `Error`, and
 derive `Debug`, `Clone`, `Copy`, `PartialEq`, and `Eq`.
 
-| Type | Variants |
-|---|---|
-| `CreateError` | `InvalidCapacity(usize)`, `Unavailable` |
-| `PushError` | `Full` |
-| `ConfigError` | `InvalidSlots(u64)`, `InvalidSlotSize(u64)`, `MappingTooLarge` |
+| Type           | Variants                                                                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CreateError`  | `InvalidCapacity(usize)`, `Unavailable`                                                                                                                                        |
+| `PushError`    | `Full`                                                                                                                                                                         |
+| `ConfigError`  | `InvalidSlots(u64)`, `InvalidSlotSize(u64)`, `MappingTooLarge`                                                                                                                 |
 | `ConnectError` | `InvalidName`, `InvalidConfig`, `TrustNotDeclared`, `Timeout`, `Busy`, `Mismatch`, `VersionMismatch`, `Permission`, `Io`, `Unsupported`, `NoSpace`, `Corrupt`, `NameCollision` |
-| `TrySendError` | `NoBuffer`, `TooLarge`, `Exhausted`, `Removed`, `Corrupt`, `Forked` |
-| `TryRecvError` | `Exhausted`, `Removed`, `Corrupt`, `Forked` |
-| `RemoveError` | `InvalidName`, `Timeout`, `Busy`, `Mismatch`, `VersionMismatch`, `Permission`, `Io`, `Unsupported`, `NoSpace`, `Corrupt`, `NameCollision` |
+| `TrySendError` | `NoBuffer`, `TooLarge`, `Exhausted`, `Removed`, `Corrupt`, `Forked`                                                                                                            |
+| `TryRecvError` | `Exhausted`, `Removed`, `Corrupt`, `Forked`                                                                                                                                    |
+| `RemoveError`  | `InvalidName`, `Timeout`, `Busy`, `Mismatch`, `VersionMismatch`, `Permission`, `Io`, `Unsupported`, `NoSpace`, `Corrupt`, `NameCollision`                                      |
 
 C statuses are mapped: `EMPTY` becomes `Ok(None)`; `NOT_FOUND` is success for
 `remove`/`recover`; unexpected statuses fold into `Corrupt` or `Io`.

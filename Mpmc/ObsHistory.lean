@@ -1,5 +1,6 @@
 /-
   Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+  SPDX-License-Identifier: CPAL-1.0
   The contents of this file are subject to the Common Public Attribution
   License Version 1.0 (the "License"); you may not use this file except in
   compliance with the License. You may obtain a copy of the License at
@@ -37,7 +38,6 @@ import Mpmc.KernelLinearize
 namespace Mpmc
 
 open Mpmc.Kernel
-
 variable {n : Nat}
 
 /-! ## Identifiers, outcomes, and timed operations -/
@@ -158,23 +158,20 @@ def ObsHistory.canonicalResults (h : ObsHistory n) : List (Result UInt64) :=
 /-- A history is linearizable when its queue-level events replay against the
 hint-free queue scan from `s₀` to `s'`.  Failed operations are legal
 guard-preserving stutters at their linearization positions. -/
-def ObsHistory.Linearizes (h : ObsHistory n) (C limit : Nat)
-    (s₀ s' : AbsState UInt64) : Prop :=
+def ObsHistory.Linearizes (h : ObsHistory n) (C limit : Nat) (s₀ s' : AbsState UInt64) : Prop :=
   ClientScan C limit s₀ h.clientEvents s'
 
 /-- A linearized history yields an abstract `Steps` trace with the
 canonical helps inserted. -/
-theorem ObsHistory.Linearizes.steps {h : ObsHistory n} {C limit : Nat}
-    {s₀ s' : AbsState UInt64} (hl : h.Linearizes C limit s₀ s') :
+theorem ObsHistory.Linearizes.steps {h : ObsHistory n} {C limit : Nat} {s₀ s' : AbsState UInt64}
+    (hl : h.Linearizes C limit s₀ s') :
     Steps C limit s₀ h.canonicalActions s' h.canonicalResults := by
-  simpa [ObsHistory.Linearizes, ObsHistory.canonicalActions,
-    ObsHistory.canonicalResults, ObsHistory.clientEvents]
-    using ClientScan.steps hl
+  simpa [ObsHistory.Linearizes, ObsHistory.canonicalActions, ObsHistory.canonicalResults,
+    ObsHistory.clientEvents] using ClientScan.steps hl
 
 /-- Linearization preserves the abstract invariant. -/
-theorem ObsHistory.Linearizes.inv {h : ObsHistory n} {C limit : Nat}
-    {s₀ s' : AbsState UInt64} (hl : h.Linearizes C limit s₀ s')
-    (hi : Inv C limit s₀) : Inv C limit s' :=
+theorem ObsHistory.Linearizes.inv {h : ObsHistory n} {C limit : Nat} {s₀ s' : AbsState UInt64}
+    (hl : h.Linearizes C limit s₀ s') (hi : Inv C limit s₀) : Inv C limit s' :=
   Steps.inv hi (ObsHistory.Linearizes.steps hl)
 
 /-! ## The data-level scan
@@ -191,7 +188,8 @@ schedule `ms.zip tags`:
 -/
 
 /-- The number of the next generation of each thread. -/
-abbrev Gens (n : Nat) := Fin n → Nat
+abbrev Gens (n : Nat) :=
+  Fin n → Nat
 
 /-- An invoked operation that has not selected its linearization point. -/
 structure PendingOp (n : Nat) where
@@ -239,17 +237,15 @@ def BuildState.init (n : Nat) : BuildState n where
   linOps := []
 
 /-- Point update of a finite function. -/
-def setFun {α : Type} {n : Nat} (f : Fin n → α) (i : Fin n) (a : α) :
-    Fin n → α :=
-  fun j => if j = i then a else f j
+def setFun {α : Type} {n : Nat} (f : Fin n → α) (i : Fin n) (a : α) : Fin n → α := fun j =>
+  if j = i then a else f j
 
-@[simp] theorem setFun_same {α : Type} {n : Nat} (f : Fin n → α) (i : Fin n)
-    (a : α) : setFun f i a i = a := by
-  simp [setFun]
+@[simp]
+theorem setFun_same {α : Type} {n : Nat} (f : Fin n → α) (i : Fin n) (a : α) :
+    setFun f i a i = a := by simp [setFun]
 
-theorem setFun_of_ne {α : Type} {n : Nat} (f : Fin n → α) {i j : Fin n}
-    (a : α) (h : j ≠ i) : setFun f i a j = f j := by
-  simp [setFun, h]
+theorem setFun_of_ne {α : Type} {n : Nat} (f : Fin n → α) {i j : Fin n} (a : α) (h : j ≠ i) :
+    setFun f i a j = f j := by simp [setFun, h]
 
 /-- Consume one move without changing any operation record. -/
 def BuildState.advance (st : BuildState n) : BuildState n :=
@@ -257,18 +253,16 @@ def BuildState.advance (st : BuildState n) : BuildState n :=
 
 /-- Open a fresh invocation of thread `i`.  Generation `st.gens i` is used
 and then incremented. -/
-def BuildState.openInvoke (st : BuildState n) (i : Fin n) (v : UInt64) :
-    BuildState n :=
+def BuildState.openInvoke (st : BuildState n) (i : Fin n) (v : UInt64) : BuildState n :=
   { st with
     pos := st.pos + 1
     gens := setFun st.gens i (st.gens i + 1)
-    phase := setFun st.phase i
-      (.invoked { id := ⟨i, st.gens i⟩, input := v, inv := st.pos }) }
+    phase := setFun st.phase i (.invoked { id := ⟨i, st.gens i⟩, input := v, inv := st.pos }) }
 
 /-- The `LinOp` produced when linearizing the pending operation `p` at the
 current position. -/
-def BuildState.mkLinOp (st : BuildState n) (p : PendingOp n)
-    (outcome : OpOutcome) (hinv : p.inv < st.pos) : LinOp n :=
+def BuildState.mkLinOp (st : BuildState n) (p : PendingOp n) (outcome : OpOutcome)
+    (hinv : p.inv < st.pos) : LinOp n :=
   { id := p.id
     input := p.input
     inv := p.inv
@@ -279,8 +273,8 @@ def BuildState.mkLinOp (st : BuildState n) (p : PendingOp n)
 
 /-- Linearize the pending operation `p` of thread `i` at the current
 position.  `hinv` records that the invocation came earlier in the scan. -/
-def BuildState.linearize (st : BuildState n) (i : Fin n) (p : PendingOp n)
-    (outcome : OpOutcome) (hinv : p.inv < st.pos) : BuildState n :=
+def BuildState.linearize (st : BuildState n) (i : Fin n) (p : PendingOp n) (outcome : OpOutcome)
+    (hinv : p.inv < st.pos) : BuildState n :=
   { st with
     pos := st.pos + 1
     phase := setFun st.phase i (.linearized (st.mkLinOp p outcome hinv))
@@ -291,20 +285,19 @@ are untouched, so the linearization order is preserved. -/
 def closeLin (id : OpId n) (ret : Nat) : List (LinOp n) → List (LinOp n)
   | [] => []
   | o :: os =>
-      (if o.id = id ∧ o.ret = none then { o with ret := some ret } else o) :: closeLin id ret os
+    (if o.id = id ∧ o.ret = none then { o with ret := some ret } else o) :: closeLin id ret os
 
 theorem closeLin_length (id : OpId n) (ret : Nat) (l : List (LinOp n)) :
     (closeLin id ret l).length = l.length := by
   induction l with
   | nil => rfl
   | cons a as ih =>
-      simp only [closeLin]
-      by_cases hid : a.id = id <;> simp [hid, ih]
+    simp only [closeLin]
+    by_cases hid : a.id = id <;> simp [hid, ih]
 
 /-- Close the linearized operation `o` of thread `i` at the current
 position. -/
-def BuildState.close (st : BuildState n) (i : Fin n) (o : LinOp n) :
-    BuildState n :=
+def BuildState.close (st : BuildState n) (i : Fin n) (o : LinOp n) : BuildState n :=
   { st with
     pos := st.pos + 1
     phase := setFun st.phase i .idle
@@ -319,87 +312,122 @@ def BuildState.dropPending (st : BuildState n) (i : Fin n) : BuildState n :=
 
 /-! ### Projection lemmas for the scan-state operations -/
 
-@[simp] theorem BuildState.advance_pos (st : BuildState n) :
-    st.advance.pos = st.pos + 1 := rfl
-
-@[simp] theorem BuildState.advance_gens (st : BuildState n) :
-    st.advance.gens = st.gens := rfl
-
-@[simp] theorem BuildState.advance_phase (st : BuildState n) :
-    st.advance.phase = st.phase := rfl
-
-@[simp] theorem BuildState.advance_linOps (st : BuildState n) :
-    st.advance.linOps = st.linOps := rfl
-
-@[simp] theorem BuildState.openInvoke_pos (st : BuildState n) (i : Fin n)
-    (v : UInt64) : (st.openInvoke i v).pos = st.pos + 1 := rfl
-
-@[simp] theorem BuildState.openInvoke_gens (st : BuildState n) (i : Fin n)
-    (v : UInt64) : (st.openInvoke i v).gens = setFun st.gens i (st.gens i + 1) :=
+@[simp]
+theorem BuildState.advance_pos (st : BuildState n) : st.advance.pos = st.pos + 1 :=
   rfl
 
-@[simp] theorem BuildState.openInvoke_phase (st : BuildState n) (i : Fin n)
-    (v : UInt64) :
+@[simp]
+theorem BuildState.advance_gens (st : BuildState n) : st.advance.gens = st.gens :=
+  rfl
+
+@[simp]
+theorem BuildState.advance_phase (st : BuildState n) : st.advance.phase = st.phase :=
+  rfl
+
+@[simp]
+theorem BuildState.advance_linOps (st : BuildState n) : st.advance.linOps = st.linOps :=
+  rfl
+
+@[simp]
+theorem BuildState.openInvoke_pos (st : BuildState n) (i : Fin n) (v : UInt64) :
+    (st.openInvoke i v).pos = st.pos + 1 :=
+  rfl
+
+@[simp]
+theorem BuildState.openInvoke_gens (st : BuildState n) (i : Fin n) (v : UInt64) :
+    (st.openInvoke i v).gens = setFun st.gens i (st.gens i + 1) :=
+  rfl
+
+@[simp]
+theorem BuildState.openInvoke_phase (st : BuildState n) (i : Fin n) (v : UInt64) :
     (st.openInvoke i v).phase =
-      setFun st.phase i
-        (.invoked { id := ⟨i, st.gens i⟩, input := v, inv := st.pos }) := rfl
+      setFun st.phase i (.invoked { id := ⟨i, st.gens i⟩, input := v, inv := st.pos }) :=
+  rfl
 
-@[simp] theorem BuildState.openInvoke_linOps (st : BuildState n) (i : Fin n)
-    (v : UInt64) : (st.openInvoke i v).linOps = st.linOps := rfl
+@[simp]
+theorem BuildState.openInvoke_linOps (st : BuildState n) (i : Fin n) (v : UInt64) :
+    (st.openInvoke i v).linOps = st.linOps :=
+  rfl
 
-@[simp] theorem BuildState.linearize_pos (st : BuildState n) (i : Fin n)
-    (p : PendingOp n) (outcome : OpOutcome) (hinv : p.inv < st.pos) :
-    (st.linearize i p outcome hinv).pos = st.pos + 1 := rfl
+@[simp]
+theorem BuildState.linearize_pos (st : BuildState n) (i : Fin n) (p : PendingOp n)
+    (outcome : OpOutcome) (hinv : p.inv < st.pos) :
+    (st.linearize i p outcome hinv).pos = st.pos + 1 :=
+  rfl
 
-@[simp] theorem BuildState.linearize_gens (st : BuildState n) (i : Fin n)
-    (p : PendingOp n) (outcome : OpOutcome) (hinv : p.inv < st.pos) :
-    (st.linearize i p outcome hinv).gens = st.gens := rfl
+@[simp]
+theorem BuildState.linearize_gens (st : BuildState n) (i : Fin n) (p : PendingOp n)
+    (outcome : OpOutcome) (hinv : p.inv < st.pos) :
+    (st.linearize i p outcome hinv).gens = st.gens :=
+  rfl
 
-@[simp] theorem BuildState.linearize_phase (st : BuildState n) (i : Fin n)
-    (p : PendingOp n) (outcome : OpOutcome) (hinv : p.inv < st.pos) :
+@[simp]
+theorem BuildState.linearize_phase (st : BuildState n) (i : Fin n) (p : PendingOp n)
+    (outcome : OpOutcome) (hinv : p.inv < st.pos) :
     (st.linearize i p outcome hinv).phase =
-      setFun st.phase i (.linearized (st.mkLinOp p outcome hinv)) := rfl
+      setFun st.phase i (.linearized (st.mkLinOp p outcome hinv)) :=
+  rfl
 
-@[simp] theorem BuildState.linearize_linOps (st : BuildState n) (i : Fin n)
-    (p : PendingOp n) (outcome : OpOutcome) (hinv : p.inv < st.pos) :
-    (st.linearize i p outcome hinv).linOps =
-      st.linOps ++ [st.mkLinOp p outcome hinv] := rfl
-
-@[simp] theorem BuildState.mkLinOp_lin (st : BuildState n) (p : PendingOp n)
+@[simp]
+theorem BuildState.linearize_linOps (st : BuildState n) (i : Fin n) (p : PendingOp n)
     (outcome : OpOutcome) (hinv : p.inv < st.pos) :
-    (st.mkLinOp p outcome hinv).lin = st.pos := rfl
+    (st.linearize i p outcome hinv).linOps = st.linOps ++ [st.mkLinOp p outcome hinv] :=
+  rfl
 
-@[simp] theorem BuildState.mkLinOp_inv (st : BuildState n) (p : PendingOp n)
-    (outcome : OpOutcome) (hinv : p.inv < st.pos) :
-    (st.mkLinOp p outcome hinv).inv = p.inv := rfl
+@[simp]
+theorem BuildState.mkLinOp_lin (st : BuildState n) (p : PendingOp n) (outcome : OpOutcome)
+    (hinv : p.inv < st.pos) : (st.mkLinOp p outcome hinv).lin = st.pos :=
+  rfl
 
-@[simp] theorem BuildState.mkLinOp_ret (st : BuildState n) (p : PendingOp n)
-    (outcome : OpOutcome) (hinv : p.inv < st.pos) :
-    (st.mkLinOp p outcome hinv).ret = none := rfl
+@[simp]
+theorem BuildState.mkLinOp_inv (st : BuildState n) (p : PendingOp n) (outcome : OpOutcome)
+    (hinv : p.inv < st.pos) : (st.mkLinOp p outcome hinv).inv = p.inv :=
+  rfl
 
-@[simp] theorem BuildState.close_pos (st : BuildState n) (i : Fin n) (o : LinOp n) :
-    (st.close i o).pos = st.pos + 1 := rfl
+@[simp]
+theorem BuildState.mkLinOp_ret (st : BuildState n) (p : PendingOp n) (outcome : OpOutcome)
+    (hinv : p.inv < st.pos) : (st.mkLinOp p outcome hinv).ret = none :=
+  rfl
 
-@[simp] theorem BuildState.close_gens (st : BuildState n) (i : Fin n) (o : LinOp n) :
-    (st.close i o).gens = st.gens := rfl
+@[simp]
+theorem BuildState.close_pos (st : BuildState n) (i : Fin n) (o : LinOp n) :
+    (st.close i o).pos = st.pos + 1 :=
+  rfl
 
-@[simp] theorem BuildState.close_linOps (st : BuildState n) (i : Fin n) (o : LinOp n) :
-    (st.close i o).linOps = closeLin o.id st.pos st.linOps := rfl
+@[simp]
+theorem BuildState.close_gens (st : BuildState n) (i : Fin n) (o : LinOp n) :
+    (st.close i o).gens = st.gens :=
+  rfl
 
-@[simp] theorem BuildState.close_phase (st : BuildState n) (i : Fin n) (o : LinOp n) :
-    (st.close i o).phase = setFun st.phase i .idle := rfl
+@[simp]
+theorem BuildState.close_linOps (st : BuildState n) (i : Fin n) (o : LinOp n) :
+    (st.close i o).linOps = closeLin o.id st.pos st.linOps :=
+  rfl
 
-@[simp] theorem BuildState.dropPending_pos (st : BuildState n) (i : Fin n) :
-    (st.dropPending i).pos = st.pos + 1 := rfl
+@[simp]
+theorem BuildState.close_phase (st : BuildState n) (i : Fin n) (o : LinOp n) :
+    (st.close i o).phase = setFun st.phase i .idle :=
+  rfl
 
-@[simp] theorem BuildState.dropPending_gens (st : BuildState n) (i : Fin n) :
-    (st.dropPending i).gens = st.gens := rfl
+@[simp]
+theorem BuildState.dropPending_pos (st : BuildState n) (i : Fin n) :
+    (st.dropPending i).pos = st.pos + 1 :=
+  rfl
 
-@[simp] theorem BuildState.dropPending_phase (st : BuildState n) (i : Fin n) :
-    (st.dropPending i).phase = setFun st.phase i .idle := rfl
+@[simp]
+theorem BuildState.dropPending_gens (st : BuildState n) (i : Fin n) :
+    (st.dropPending i).gens = st.gens :=
+  rfl
 
-@[simp] theorem BuildState.dropPending_linOps (st : BuildState n) (i : Fin n) :
-    (st.dropPending i).linOps = st.linOps := rfl
+@[simp]
+theorem BuildState.dropPending_phase (st : BuildState n) (i : Fin n) :
+    (st.dropPending i).phase = setFun st.phase i .idle :=
+  rfl
+
+@[simp]
+theorem BuildState.dropPending_linOps (st : BuildState n) (i : Fin n) :
+    (st.dropPending i).linOps = st.linOps :=
+  rfl
 
 /-! ### Well-formedness of a scan state
 
@@ -419,9 +447,12 @@ structure BuildState.WF (st : BuildState n) : Prop where
 
 theorem BuildState.init_wf (n : Nat) : (BuildState.init n).WF where
   sorted := List.Pairwise.nil
-  linSound := by intro o ho; simp [BuildState.init] at ho
-  invSound := by intro i p h; simp [BuildState.init] at h
-  phaseSound := by intro i o h; simp [BuildState.init] at h
+  linSound := by
+    intro o ho; simp [BuildState.init] at ho
+  invSound := by
+    intro i p h; simp [BuildState.init] at h
+  phaseSound := by
+    intro i o h; simp [BuildState.init] at h
 
 namespace BuildState
 
@@ -450,8 +481,9 @@ theorem wf_advance {st : BuildState n} (h : st.WF) : st.advance.WF where
     simp only [advance_pos]
     omega
 
-theorem wf_openInvoke {st : BuildState n} {i : Fin n} {v : UInt64}
-    (hidle : st.phase i = .idle) (h : st.WF) : (st.openInvoke i v).WF where
+theorem wf_openInvoke {st : BuildState n} {i : Fin n} {v : UInt64} (hidle : st.phase i = .idle)
+    (h : st.WF) : (st.openInvoke i v).WF
+    where
   sorted := by simpa only [openInvoke_linOps] using h.sorted
   linSound := by
     intro o ho
@@ -488,8 +520,7 @@ theorem wf_openInvoke {st : BuildState n} {i : Fin n} {v : UInt64}
       omega
 
 theorem sorted_append {l : List (LinOp n)} {o : LinOp n}
-    (hs : l.Pairwise (fun a b => a.lin < b.lin))
-    (ho : ∀ a ∈ l, a.lin < o.lin) :
+    (hs : l.Pairwise (fun a b => a.lin < b.lin)) (ho : ∀ a ∈ l, a.lin < o.lin) :
     (l ++ [o]).Pairwise (fun a b => a.lin < b.lin) := by
   rw [List.pairwise_append]
   refine ⟨hs, by simp, ?_⟩
@@ -498,9 +529,9 @@ theorem sorted_append {l : List (LinOp n)} {o : LinOp n}
   subst hb
   exact ho a ha
 
-theorem wf_linearize {st : BuildState n} {i : Fin n} {p : PendingOp n}
-    {outcome : OpOutcome} {hinv : p.inv < st.pos} (h : st.WF) :
-    (st.linearize i p outcome hinv).WF where
+theorem wf_linearize {st : BuildState n} {i : Fin n} {p : PendingOp n} {outcome : OpOutcome}
+    {hinv : p.inv < st.pos} (h : st.WF) : (st.linearize i p outcome hinv).WF
+    where
   sorted := by
     simp only [linearize_linOps]
     exact sorted_append h.sorted (fun a ha => (h.linSound a ha).1)
@@ -528,8 +559,7 @@ theorem wf_linearize {st : BuildState n} {i : Fin n} {p : PendingOp n}
     · subst hj
       simp only [linearize_phase, setFun_same] at hq
       cases hq
-    · have hq' : st.phase j = .invoked q := by
-        simpa [linearize_phase, setFun_of_ne _ _ hj] using hq
+    · have hq' : st.phase j = .invoked q := by simpa [linearize_phase, setFun_of_ne _ _ hj] using hq
       have hs := h.invSound j q hq'
       simp only [linearize_pos]
       omega
@@ -561,56 +591,54 @@ theorem closeLin_mem {id : OpId n} {ret : Nat} {l : List (LinOp n)} {b : LinOp n
   induction l with
   | nil => simp [closeLin] at hb
   | cons a as ih =>
-      simp only [closeLin] at hb
-      rcases List.mem_cons.mp hb with hba | hbas
-      · subst b
-        refine ⟨a, List.mem_cons_self, ?_⟩
-        by_cases hc : a.id = id ∧ a.ret = none <;> simp [hc]
-      · obtain ⟨b0, hb0, hlin⟩ := ih hbas
-        exact ⟨b0, List.mem_cons_of_mem _ hb0, hlin⟩
+    simp only [closeLin] at hb
+    rcases List.mem_cons.mp hb with hba | hbas
+    · subst b
+      refine ⟨a, List.mem_cons_self, ?_⟩
+      by_cases hc : a.id = id ∧ a.ret = none <;> simp [hc]
+    · obtain ⟨b0, hb0, hlin⟩ := ih hbas
+      exact ⟨b0, List.mem_cons_of_mem _ hb0, hlin⟩
 
-theorem closeLin_sound {l : List (LinOp n)} {pos : Nat}
-    (h : ∀ o ∈ l, o.Sound pos) (id : OpId n) :
+theorem closeLin_sound {l : List (LinOp n)} {pos : Nat} (h : ∀ o ∈ l, o.Sound pos) (id : OpId n) :
     ∀ o ∈ closeLin id pos l, o.Sound (pos + 1) := by
   induction l with
-  | nil => intro o ho; simp [closeLin] at ho
+  | nil =>
+    intro o ho; simp [closeLin] at ho
   | cons a as ih =>
-      intro o ho
-      simp only [closeLin] at ho
-      rcases List.mem_cons.mp ho with hoa | hoas
-      · subst o
-        by_cases hc : a.id = id ∧ a.ret = none
-        · simp only [if_pos hc]
-          have ha := h a List.mem_cons_self
-          have h1 := ha.1
-          refine ⟨Nat.lt_succ_of_lt h1, ?_⟩
-          intro r hr
-          simp only [Option.some.injEq] at hr
-          subst hr
-          exact h1
-        · simp only [if_neg hc]
-          have ha := h a List.mem_cons_self
-          exact ⟨Nat.lt_succ_of_lt ha.1, fun r hr => ha.2 r hr⟩
-      · exact ih (fun x hx => h x (List.mem_cons_of_mem _ hx)) o hoas
+    intro o ho
+    simp only [closeLin] at ho
+    rcases List.mem_cons.mp ho with hoa | hoas
+    · subst o
+      by_cases hc : a.id = id ∧ a.ret = none
+      · simp only [ite_eq_left hc]
+        have ha := h a List.mem_cons_self
+        have h1 := ha.1
+        refine ⟨Nat.lt_succ_of_lt h1, ?_⟩
+        intro r hr
+        simp only [Option.some.injEq] at hr
+        subst hr
+        exact h1
+      · simp only [ite_eq_right hc]
+        have ha := h a List.mem_cons_self
+        exact ⟨Nat.lt_succ_of_lt ha.1, fun r hr => ha.2 r hr⟩
+    · exact ih (fun x hx => h x (List.mem_cons_of_mem _ hx)) o hoas
 
-theorem closeLin_sorted {l : List (LinOp n)}
-    (h : l.Pairwise (fun a b => a.lin < b.lin)) (id : OpId n) (ret : Nat) :
-    (closeLin id ret l).Pairwise (fun a b => a.lin < b.lin) := by
+theorem closeLin_sorted {l : List (LinOp n)} (h : l.Pairwise (fun a b => a.lin < b.lin))
+    (id : OpId n) (ret : Nat) : (closeLin id ret l).Pairwise (fun a b => a.lin < b.lin) := by
   induction l with
   | nil => simp [closeLin]
   | cons a as ih =>
-      rw [List.pairwise_cons] at h
-      simp only [closeLin]
-      rw [List.pairwise_cons]
-      refine ⟨?_, ?_⟩
-      · intro b hb
-        obtain ⟨b0, hb0, hlin⟩ := closeLin_mem hb
-        rw [hlin]
-        by_cases hc : a.id = id ∧ a.ret = none <;> simpa [hc] using h.1 b0 hb0
-      · exact ih h.2
+    rw [List.pairwise_cons] at h
+    simp only [closeLin]
+    rw [List.pairwise_cons]
+    refine ⟨?_, ?_⟩
+    · intro b hb
+      obtain ⟨b0, hb0, hlin⟩ := closeLin_mem hb
+      rw [hlin]
+      by_cases hc : a.id = id ∧ a.ret = none <;> simpa [hc] using h.1 b0 hb0
+    · exact ih h.2
 
-theorem wf_close {st : BuildState n} {i : Fin n} {o : LinOp n}
-    (h : st.WF) : (st.close i o).WF where
+theorem wf_close {st : BuildState n} {i : Fin n} {o : LinOp n} (h : st.WF) : (st.close i o).WF where
   sorted := by
     simp only [close_linOps]
     exact closeLin_sorted h.sorted o.id st.pos
@@ -625,8 +653,7 @@ theorem wf_close {st : BuildState n} {i : Fin n} {o : LinOp n}
     · subst hj
       simp only [close_phase, setFun_same] at hp
       cases hp
-    · have hp' : st.phase j = .invoked p := by
-        simpa [close_phase, setFun_of_ne _ _ hj] using hp
+    · have hp' : st.phase j = .invoked p := by simpa [close_phase, setFun_of_ne _ _ hj] using hp
       have hs := h.invSound j p hp'
       simp only [close_pos]
       omega
@@ -636,16 +663,14 @@ theorem wf_close {st : BuildState n} {i : Fin n} {o : LinOp n}
     · subst hj
       simp only [close_phase, setFun_same] at hq
       cases hq
-    · have hq' : st.phase j = .linearized q := by
-        simpa [close_phase, setFun_of_ne _ _ hj] using hq
+    · have hq' : st.phase j = .linearized q := by simpa [close_phase, setFun_of_ne _ _ hj] using hq
       have hs := h.phaseSound j q hq'
       have h1 := hs.1
       refine ⟨?_, fun r hr => hs.2 r hr⟩
       simp only [close_pos]
       omega
 
-theorem wf_dropPending {st : BuildState n} {i : Fin n} (h : st.WF) :
-    (st.dropPending i).WF where
+theorem wf_dropPending {st : BuildState n} {i : Fin n} (h : st.WF) : (st.dropPending i).WF where
   sorted := by simpa only [dropPending_linOps] using h.sorted
   linSound := by
     intro o ho
@@ -702,176 +727,167 @@ inductive BuildScan (kind : Fin n → Kind) :
     BuildState n → List (Move n × Fin n × StepTag UInt64) → BuildState n → Prop
   | nil (st : BuildState n) : BuildScan kind st [] st
   /-- An invocation opens a fresh operation for an idle thread. -/
-  | invoke {st : BuildState n} {i : Fin n} {v : UInt64}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hidle : st.phase i = .idle)
-      (h : BuildScan kind (st.openInvoke i v) rest st') :
-      BuildScan kind st ((.invoke i v, i, .stutter) :: rest) st'
+  |
+  invoke {st : BuildState n} {i : Fin n} {v : UInt64}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
+    (hidle : st.phase i = .idle) (h : BuildScan kind (st.openInvoke i v) rest st') :
+    BuildScan kind st ((.invoke i v, i, .stutter) :: rest) st'
   /-- A kernel stutter is invisible to the history. -/
-  | stutterStep {st : BuildState n} {i : Fin n}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (h : BuildScan kind st.advance rest st') :
-      BuildScan kind st ((.step i, i, .stutter) :: rest) st'
+  |
+  stutterStep {st : BuildState n} {i : Fin n} {rest : List (Move n × Fin n × StepTag UInt64)}
+    {st' : BuildState n} (h : BuildScan kind st.advance rest st') :
+    BuildScan kind st ((.step i, i, .stutter) :: rest) st'
   /-- A help event is an internal abstract step, not an operation
   linearization. -/
-  | helpStep {st : BuildState n} {i : Fin n} {a : Action UInt64} {r : Result UInt64}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hhelp : a = .helpW ∨ a = .helpR)
-      (h : BuildScan kind st.advance rest st') :
-      BuildScan kind st ((.step i, i, .event a r) :: rest) st'
+  |
+  helpStep {st : BuildState n} {i : Fin n} {a : Action UInt64} {r : Result UInt64}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
+    (hhelp : a = .helpW ∨ a = .helpR) (h : BuildScan kind st.advance rest st') :
+    BuildScan kind st ((.step i, i, .event a r) :: rest) st'
   /-- A push event of a push thread whose pending value matches linearizes
   the operation as a successful push. -/
-  | pushEvent {st : BuildState n} {i : Fin n} {v : UInt64}
-      {r : Result UInt64} {p : PendingOp n}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hkind : kind i = .push)
-      (hp : st.phase i = .invoked p)
-      (hval : p.input = v)
-      (hinv : p.inv < st.pos)
-      (h : BuildScan kind (st.linearize i p (.success (.push v) r) hinv) rest st') :
-      BuildScan kind st ((.step i, i, .event (.push v) r) :: rest) st'
+  |
+  pushEvent {st : BuildState n} {i : Fin n} {v : UInt64} {r : Result UInt64} {p : PendingOp n}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n} (hkind : kind i = .push)
+    (hp : st.phase i = .invoked p) (hval : p.input = v) (hinv : p.inv < st.pos)
+    (h : BuildScan kind (st.linearize i p (.success (.push v) r) hinv) rest st') :
+    BuildScan kind st ((.step i, i, .event (.push v) r) :: rest) st'
   /-- A pop event of a pop thread linearizes the operation as a successful
   pop. -/
-  | popEvent {st : BuildState n} {i : Fin n} {r : Result UInt64}
-      {p : PendingOp n}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hkind : kind i = .pop)
-      (hp : st.phase i = .invoked p)
-      (hinv : p.inv < st.pos)
-      (h : BuildScan kind (st.linearize i p (.success .pop r) hinv) rest st') :
-      BuildScan kind st ((.step i, i, .event .pop r) :: rest) st'
+  |
+  popEvent {st : BuildState n} {i : Fin n} {r : Result UInt64} {p : PendingOp n}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n} (hkind : kind i = .pop)
+    (hp : st.phase i = .invoked p) (hinv : p.inv < st.pos)
+    (h : BuildScan kind (st.linearize i p (.success .pop r) hinv) rest st') :
+    BuildScan kind st ((.step i, i, .event .pop r) :: rest) st'
   /-- A legal failure observation linearizes the operation as a failure. -/
-  | obsEvent {st : BuildState n} {i : Fin n} {k : ObsKind}
-      {p : PendingOp n}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hadmit : (kind i).admitsFailure k)
-      (hp : st.phase i = .invoked p)
-      (hinv : p.inv < st.pos)
-      (h : BuildScan kind (st.linearize i p (.failure k) hinv) rest st') :
-      BuildScan kind st ((.step i, i, .obs k) :: rest) st'
+  |
+  obsEvent {st : BuildState n} {i : Fin n} {k : ObsKind} {p : PendingOp n}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
+    (hadmit : (kind i).admitsFailure k) (hp : st.phase i = .invoked p) (hinv : p.inv < st.pos)
+    (h : BuildScan kind (st.linearize i p (.failure k) hinv) rest st') :
+    BuildScan kind st ((.step i, i, .obs k) :: rest) st'
   /-- A return after linearization closes the operation.  The status must
   agree with the outcome (`0` for success, nonzero for failure). -/
-  | retLin {st : BuildState n} {i : Fin n} {status : UInt64} {o : LinOp n}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hp : st.phase i = .linearized o)
-      (hstatus : o.outcome.acceptsStatus status)
-      (h : BuildScan kind (st.close i o) rest st') :
-      BuildScan kind st ((.step i, i, .ret status) :: rest) st'
+  |
+  retLin {st : BuildState n} {i : Fin n} {status : UInt64} {o : LinOp n}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
+    (hp : st.phase i = .linearized o) (hstatus : o.outcome.acceptsStatus status)
+    (h : BuildScan kind (st.close i o) rest st') :
+    BuildScan kind st ((.step i, i, .ret status) :: rest) st'
   /-- A return of a pending operation with a nonzero status is a failure
   whose observation was not selected; the scan drops it. -/
-  | retPending {st : BuildState n} {i : Fin n} {status : UInt64}
-      {p : PendingOp n}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hp : st.phase i = .invoked p)
-      (hstatus : status ≠ 0)
-      (h : BuildScan kind (st.dropPending i) rest st') :
-      BuildScan kind st ((.step i, i, .ret status) :: rest) st'
+  |
+  retPending {st : BuildState n} {i : Fin n} {status : UInt64} {p : PendingOp n}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
+    (hp : st.phase i = .invoked p) (hstatus : status ≠ 0)
+    (h : BuildScan kind (st.dropPending i) rest st') :
+    BuildScan kind st ((.step i, i, .ret status) :: rest) st'
   /-- Any event for an idle thread (a pre-existing invocation outside the
   scanned prefix, or an unrelated step) is ignored. -/
-  | skipIdle {st : BuildState n} {i : Fin n} {tag : StepTag UInt64}
-      {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
-      (hidle : st.phase i = .idle)
-      (h : BuildScan kind st.advance rest st') :
-      BuildScan kind st ((.step i, i, tag) :: rest) st'
+  |
+  skipIdle {st : BuildState n} {i : Fin n} {tag : StepTag UInt64}
+    {rest : List (Move n × Fin n × StepTag UInt64)} {st' : BuildState n}
+    (hidle : st.phase i = .idle) (h : BuildScan kind st.advance rest st') :
+    BuildScan kind st ((.step i, i, tag) :: rest) st'
 
 /-! ### Basic scan invariants -/
 
 /-- The scan consumes exactly the length of its schedule. -/
 theorem BuildScan.pos_eq {kind : Fin n → Kind} {st st' : BuildState n}
-    {l : List (Move n × Fin n × StepTag UInt64)}
-    (h : BuildScan kind st l st') : st'.pos = st.pos + l.length := by
+    {l : List (Move n × Fin n × StepTag UInt64)} (h : BuildScan kind st l st') :
+    st'.pos = st.pos + l.length := by
   induction h with
   | nil => simp
   | invoke _ _ ih =>
-      simp only [BuildState.openInvoke_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.openInvoke_pos] at ih
+    simp only [List.length_cons]
+    omega
   | stutterStep _ ih =>
-      simp only [BuildState.advance_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.advance_pos] at ih
+    simp only [List.length_cons]
+    omega
   | helpStep _ _ ih =>
-      simp only [BuildState.advance_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.advance_pos] at ih
+    simp only [List.length_cons]
+    omega
   | pushEvent _ _ _ _ _ ih =>
-      simp only [BuildState.linearize_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.linearize_pos] at ih
+    simp only [List.length_cons]
+    omega
   | popEvent _ _ _ _ ih =>
-      simp only [BuildState.linearize_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.linearize_pos] at ih
+    simp only [List.length_cons]
+    omega
   | obsEvent _ _ _ _ ih =>
-      simp only [BuildState.linearize_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.linearize_pos] at ih
+    simp only [List.length_cons]
+    omega
   | retLin _ _ _ ih =>
-      simp only [BuildState.close_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.close_pos] at ih
+    simp only [List.length_cons]
+    omega
   | retPending _ _ _ ih =>
-      simp only [BuildState.dropPending_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.dropPending_pos] at ih
+    simp only [List.length_cons]
+    omega
   | skipIdle _ _ ih =>
-      simp only [BuildState.advance_pos] at ih
-      simp only [List.length_cons]
-      omega
+    simp only [BuildState.advance_pos] at ih
+    simp only [List.length_cons]
+    omega
 
 /-- The number of accumulated linearized operations never exceeds the
 number of consumed moves. -/
 theorem BuildScan.linOps_length_le_pos {kind : Fin n → Kind} {st st' : BuildState n}
-    {l : List (Move n × Fin n × StepTag UInt64)}
-    (h : BuildScan kind st l st') (h0 : st.linOps.length ≤ st.pos) :
-    st'.linOps.length ≤ st'.pos := by
+    {l : List (Move n × Fin n × StepTag UInt64)} (h : BuildScan kind st l st')
+    (h0 : st.linOps.length ≤ st.pos) : st'.linOps.length ≤ st'.pos := by
   induction h with
   | nil => exact h0
   | invoke _ _ ih =>
-      apply ih
-      simp only [BuildState.openInvoke_linOps, BuildState.openInvoke_pos]
-      omega
+    apply ih
+    simp only [BuildState.openInvoke_linOps, BuildState.openInvoke_pos]
+    omega
   | stutterStep _ ih =>
-      apply ih
-      simp only [BuildState.advance_linOps, BuildState.advance_pos]
-      omega
+    apply ih
+    simp only [BuildState.advance_linOps, BuildState.advance_pos]
+    omega
   | helpStep _ _ ih =>
-      apply ih
-      simp only [BuildState.advance_linOps, BuildState.advance_pos]
-      omega
+    apply ih
+    simp only [BuildState.advance_linOps, BuildState.advance_pos]
+    omega
   | pushEvent _ _ _ _ _ ih =>
-      apply ih
-      simp only [BuildState.linearize_linOps, BuildState.linearize_pos,
-        List.length_append, List.length_singleton]
-      omega
+    apply ih
+    simp only [BuildState.linearize_linOps, BuildState.linearize_pos, List.length_append,
+      List.length_singleton]
+    omega
   | popEvent _ _ _ _ ih =>
-      apply ih
-      simp only [BuildState.linearize_linOps, BuildState.linearize_pos,
-        List.length_append, List.length_singleton]
-      omega
+    apply ih
+    simp only [BuildState.linearize_linOps, BuildState.linearize_pos, List.length_append,
+      List.length_singleton]
+    omega
   | obsEvent _ _ _ _ ih =>
-      apply ih
-      simp only [BuildState.linearize_linOps, BuildState.linearize_pos,
-        List.length_append, List.length_singleton]
-      omega
+    apply ih
+    simp only [BuildState.linearize_linOps, BuildState.linearize_pos, List.length_append,
+      List.length_singleton]
+    omega
   | retLin _ _ _ ih =>
-      apply ih
-      simp only [BuildState.close_linOps, BuildState.close_pos]
-      rw [closeLin_length]
-      omega
+    apply ih
+    simp only [BuildState.close_linOps, BuildState.close_pos]
+    rw [closeLin_length]
+    omega
   | retPending _ _ _ ih =>
-      apply ih
-      simp only [BuildState.dropPending_linOps, BuildState.dropPending_pos]
-      omega
+    apply ih
+    simp only [BuildState.dropPending_linOps, BuildState.dropPending_pos]
+    omega
   | skipIdle _ _ ih =>
-      apply ih
-      simp only [BuildState.advance_linOps, BuildState.advance_pos]
-      omega
+    apply ih
+    simp only [BuildState.advance_linOps, BuildState.advance_pos]
+    omega
 
 /-- Every scan step preserves well-formedness. -/
 theorem BuildScan.wf {kind : Fin n → Kind} {st st' : BuildState n}
-    {l : List (Move n × Fin n × StepTag UInt64)}
-    (h : BuildScan kind st l st') : st.WF → st'.WF := by
+    {l : List (Move n × Fin n × StepTag UInt64)} (h : BuildScan kind st l st') :
+    st.WF → st'.WF := by
   induction h with
   | nil => exact id
   | invoke hidle _ ih => exact fun hwf => ih (BuildState.wf_openInvoke hidle hwf)
@@ -888,8 +904,7 @@ theorem BuildScan.wf {kind : Fin n → Kind} {st st' : BuildState n}
 
 /-- Close a linearized record with `endPos` as a synthetic response when no
 kernel return was seen.  `Sound endPos` supplies both proofs. -/
-def LinOp.toTimed (endPos : Nat) (o : LinOp n) (h : o.Sound endPos) :
-    TimedObsOp n where
+def LinOp.toTimed (endPos : Nat) (o : LinOp n) (h : o.Sound endPos) : TimedObsOp n where
   id := o.id
   input := o.input
   inv := o.inv
@@ -900,27 +915,25 @@ def LinOp.toTimed (endPos : Nat) (o : LinOp n) (h : o.Sound endPos) :
   lin_le_ret := by
     cases hr : o.ret with
     | none =>
-        simp only [Option.getD_none]
-        exact Nat.le_of_lt h.1
+      simp only [Option.getD_none]
+      exact Nat.le_of_lt h.1
     | some r =>
-        have hs := h.2 r hr
-        simp only [hr, Option.getD_some]
-        exact Nat.le_of_lt hs
+      have hs := h.2 r hr
+      simp only [Option.getD_some]
+      exact Nat.le_of_lt hs
 
 /-- Finalize a list of linearized records at the end position. -/
-def finalize (endPos : Nat) (l : List (LinOp n))
-    (h : ∀ o ∈ l, o.Sound endPos) : List (TimedObsOp n) :=
+def finalize (endPos : Nat) (l : List (LinOp n)) (h : ∀ o ∈ l, o.Sound endPos) :
+    List (TimedObsOp n) :=
   l.attach.map (fun x => x.1.toTimed endPos (h x.1 x.2))
 
-theorem finalize_length (endPos : Nat) (l : List (LinOp n))
-    (h : ∀ o ∈ l, o.Sound endPos) : (finalize endPos l h).length = l.length := by
-  simp [finalize]
+theorem finalize_length (endPos : Nat) (l : List (LinOp n)) (h : ∀ o ∈ l, o.Sound endPos) :
+    (finalize endPos l h).length = l.length := by simp [finalize]
 
 /-- Every finalized operation comes from a record with the same invocation
 and linearization positions. -/
-theorem mem_finalize {endPos : Nat} {l : List (LinOp n)}
-    {h : ∀ o ∈ l, o.Sound endPos} {op : TimedObsOp n}
-    (hm : op ∈ finalize endPos l h) :
+theorem mem_finalize {endPos : Nat} {l : List (LinOp n)} {h : ∀ o ∈ l, o.Sound endPos}
+    {op : TimedObsOp n} (hm : op ∈ finalize endPos l h) :
     ∃ o ∈ l, op.inv = o.inv ∧ op.lin = o.lin := by
   simp only [finalize, List.mem_map] at hm
   obtain ⟨x, hx, rfl⟩ := hm
@@ -945,22 +958,21 @@ zipped schedule parses `h`.  The scan:
 
 A history position is therefore always a real schedule position, and the
 scan never invents an operation that was not invoked in the schedule. -/
-def BuildHistory (kind : Fin n → Kind) (ms : List (Move n))
-    (tags : List (Fin n × StepTag UInt64)) (h : ObsHistory n) : Prop :=
+def BuildHistory (kind : Fin n → Kind) (ms : List (Move n)) (tags : List (Fin n × StepTag UInt64))
+    (h : ObsHistory n) : Prop :=
   ∃ st' : BuildState n,
     BuildScan kind (BuildState.init n) (ms.zip tags) st' ∧
-    ∃ hwf : st'.WF, h.ops = finalize st'.pos st'.linOps hwf.linSound
+      ∃ hwf : st'.WF, h.ops = finalize st'.pos st'.linOps hwf.linSound
 
 /-- The number of selected operations is bounded by the number of schedule
 moves. -/
 theorem BuildHistory.length_le {kind : Fin n → Kind} {ms : List (Move n)}
-    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n}
-    (hb : BuildHistory kind ms tags h) : h.ops.length ≤ ms.length := by
+    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n} (hb : BuildHistory kind ms tags h) :
+    h.ops.length ≤ ms.length := by
   obtain ⟨st', hscan, hwf, hops⟩ := hb
   rw [hops, finalize_length]
   have hpos := BuildScan.pos_eq (st := BuildState.init n) hscan
-  have h0 : (BuildState.init n).linOps.length ≤ (BuildState.init n).pos := by
-    simp [BuildState.init]
+  have h0 : (BuildState.init n).linOps.length ≤ (BuildState.init n).pos := by simp [BuildState.init]
   have hlen := BuildScan.linOps_length_le_pos hscan h0
   have hzip : (ms.zip tags).length ≤ ms.length := by
     rw [List.length_zip]
@@ -970,9 +982,8 @@ theorem BuildHistory.length_le {kind : Fin n → Kind} {ms : List (Move n)}
 
 /-- Every history position is a position of the scanned schedule. -/
 theorem BuildHistory.lin_lt_length {kind : Fin n → Kind} {ms : List (Move n)}
-    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n}
-    (hb : BuildHistory kind ms tags h) {op : TimedObsOp n}
-    (ho : op ∈ h.ops) : op.lin < ms.length := by
+    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n} (hb : BuildHistory kind ms tags h)
+    {op : TimedObsOp n} (ho : op ∈ h.ops) : op.lin < ms.length := by
   obtain ⟨st', hscan, hwf, hops⟩ := hb
   rw [hops] at ho
   obtain ⟨o, ho', -, hlin⟩ := mem_finalize ho
@@ -981,8 +992,7 @@ theorem BuildHistory.lin_lt_length {kind : Fin n → Kind} {ms : List (Move n)}
   have hzip : (ms.zip tags).length ≤ ms.length := by
     rw [List.length_zip]
     exact Nat.min_le_left _ _
-  have hpos' : st'.pos = (ms.zip tags).length := by
-    simpa [BuildState.init] using hpos
+  have hpos' : st'.pos = (ms.zip tags).length := by simpa [BuildState.init] using hpos
   rw [hlin]
   have hlt : o.lin < st'.pos := hsound.1
   omega
@@ -990,9 +1000,8 @@ theorem BuildHistory.lin_lt_length {kind : Fin n → Kind} {ms : List (Move n)}
 /-- Every operation selected by the scan is invoked strictly before it
 linearizes. -/
 theorem BuildHistory.inv_lt_lin {kind : Fin n → Kind} {ms : List (Move n)}
-    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n}
-    (hb : BuildHistory kind ms tags h) {op : TimedObsOp n}
-    (ho : op ∈ h.ops) : op.inv < op.lin := by
+    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n} (hb : BuildHistory kind ms tags h)
+    {op : TimedObsOp n} (ho : op ∈ h.ops) : op.inv < op.lin := by
   obtain ⟨st', hscan, hwf, hops⟩ := hb
   rw [hops] at ho
   obtain ⟨o, ho', hinv, hlin⟩ := mem_finalize ho
@@ -1003,9 +1012,8 @@ theorem BuildHistory.inv_lt_lin {kind : Fin n → Kind} {ms : List (Move n)}
 operation that is still open at the end of the scan gets the end position
 as its synthetic response. -/
 theorem BuildHistory.lin_lt_ret {kind : Fin n → Kind} {ms : List (Move n)}
-    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n}
-    (hb : BuildHistory kind ms tags h) {op : TimedObsOp n}
-    (ho : op ∈ h.ops) : op.lin < op.ret := by
+    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n} (hb : BuildHistory kind ms tags h)
+    {op : TimedObsOp n} (ho : op ∈ h.ops) : op.lin < op.ret := by
   obtain ⟨st', hscan, hwf, hops⟩ := hb
   rw [hops] at ho
   -- Recover the source record and the exact finalized value.
@@ -1016,16 +1024,16 @@ theorem BuildHistory.lin_lt_ret {kind : Fin n → Kind} {ms : List (Move n)}
   simp only [LinOp.toTimed]
   cases hr : x.1.ret with
   | none =>
-      simp only [hr, Option.getD_none]
-      exact hsound.1
+    simp only [Option.getD_none]
+    exact hsound.1
   | some r =>
-      simp only [hr, Option.getD_some]
-      exact hsound.2 r hr
+    simp only [Option.getD_some]
+    exact hsound.2 r hr
 
 /-- Histories built by the scan respect real time. -/
 theorem BuildHistory.real_time {kind : Fin n → Kind} {ms : List (Move n)}
-    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n}
-    (hb : BuildHistory kind ms tags h) : RespectsRealTime h :=
+    {tags : List (Fin n × StepTag UInt64)} {h : ObsHistory n} (_hb : BuildHistory kind ms tags h) :
+    RespectsRealTime h :=
   ObsHistory.real_time h
 
 /-! ## Relation to the kernel alignment
@@ -1066,33 +1074,31 @@ def ClientTrace.toOps {n : Nat} (id : OpId n) (pos : Nat) :
     List (ClientEvent UInt64) → List (TimedObsOp n)
   | [] => []
   | e :: es =>
-      { id := id
+    {   id := id
         input := e.input
         inv := pos
         lin := pos
         ret := pos + 1
         outcome := e.outcome
         inv_le_lin := Nat.le_refl _
-        lin_le_ret := Nat.le_succ _ } ::
-      ClientTrace.toOps id (pos + 1) es
+        lin_le_ret := Nat.le_succ _ } :: ClientTrace.toOps id (pos + 1) es
 
 theorem ClientTrace.toOps_length {n : Nat} (id : OpId n) (pos : Nat)
-    (evs : List (ClientEvent UInt64)) :
-    (ClientTrace.toOps id pos evs).length = evs.length := by
+    (evs : List (ClientEvent UInt64)) : (ClientTrace.toOps id pos evs).length = evs.length := by
   induction evs generalizing pos with
   | nil => rfl
   | cons e es ih => simp [ClientTrace.toOps, ih]
 
 theorem ClientTrace.toOps_lin_ge {n : Nat} (id : OpId n) (pos : Nat)
-    (evs : List (ClientEvent UInt64)) {o : TimedObsOp n}
-    (ho : o ∈ ClientTrace.toOps id pos evs) : pos ≤ o.lin := by
+    (evs : List (ClientEvent UInt64)) {o : TimedObsOp n} (ho : o ∈ ClientTrace.toOps id pos evs) :
+    pos ≤ o.lin := by
   induction evs generalizing pos with
   | nil => simp [ClientTrace.toOps] at ho
   | cons e es ih =>
-      simp only [ClientTrace.toOps, List.mem_cons] at ho
-      rcases ho with rfl | ho
-      · exact Nat.le_refl _
-      · exact Nat.le_trans (Nat.le_succ pos) (ih (pos + 1) ho)
+    simp only [ClientTrace.toOps, List.mem_cons] at ho
+    rcases ho with rfl | ho
+    · exact Nat.le_refl _
+    · exact Nat.le_trans (Nat.le_succ pos) (ih (pos + 1) ho)
 
 theorem ClientTrace.toOps_sorted {n : Nat} (id : OpId n) (pos : Nat)
     (evs : List (ClientEvent UInt64)) :
@@ -1100,41 +1106,36 @@ theorem ClientTrace.toOps_sorted {n : Nat} (id : OpId n) (pos : Nat)
   induction evs generalizing pos with
   | nil => exact List.Pairwise.nil
   | cons e es ih =>
-      refine List.pairwise_cons.mpr ⟨?_, ih (pos + 1)⟩
-      intro o ho
-      have hge := ClientTrace.toOps_lin_ge id (pos + 1) es ho
-      simp [ClientTrace.toOps]
-      omega
+    refine List.pairwise_cons.mpr ⟨?_, ih (pos + 1)⟩
+    intro o ho
+    have hge := ClientTrace.toOps_lin_ge id (pos + 1) es ho
+    simp
+    omega
 
 /-- A client replay packaged as a real-time history. -/
-def ClientTrace.toHistory {n : Nat} (id : OpId n) (pos : Nat)
-    (evs : List (ClientEvent UInt64)) : ObsHistory n :=
+def ClientTrace.toHistory {n : Nat} (id : OpId n) (pos : Nat) (evs : List (ClientEvent UInt64)) :
+    ObsHistory n :=
   { ops := ClientTrace.toOps id pos evs
     lin_sorted := ClientTrace.toOps_sorted id pos evs }
 
 theorem ClientTrace.toHistory_clientEvents {n : Nat} (id : OpId n) (pos : Nat)
-    (evs : List (ClientEvent UInt64)) :
-    (ClientTrace.toHistory id pos evs).clientEvents = evs := by
+    (evs : List (ClientEvent UInt64)) : (ClientTrace.toHistory id pos evs).clientEvents = evs := by
   induction evs generalizing pos with
   | nil => rfl
   | cons e es ih =>
-      cases e with
-      | step a r =>
-          cases a <;> cases r <;>
-            simpa [ClientTrace.toHistory, ObsHistory.clientEvents,
-              ClientTrace.toOps, TimedObsOp.clientEvent, ClientEvent.outcome]
-              using ih (pos + 1)
-      | obs k =>
-          simpa [ClientTrace.toHistory, ObsHistory.clientEvents,
-            ClientTrace.toOps, TimedObsOp.clientEvent, ClientEvent.outcome]
-            using ih (pos + 1)
+    cases e with
+    | step a r =>
+      cases a <;> cases r <;>
+        simpa [ClientTrace.toHistory, ObsHistory.clientEvents, ClientTrace.toOps,
+          TimedObsOp.clientEvent, ClientEvent.outcome] using ih (pos + 1)
+    | obs k =>
+      simpa [ClientTrace.toHistory, ObsHistory.clientEvents, ClientTrace.toOps,
+        TimedObsOp.clientEvent, ClientEvent.outcome] using ih (pos + 1)
 
 /-- The history obtained from a client replay is linearizable. -/
-theorem ClientTrace.toHistory_linearizes {n C limit : Nat}
-    {s0 s' : AbsState UInt64} {evs : List (ClientEvent UInt64)}
-    (hc : Canonical s0) (ht : ClientTrace C limit s0 evs s')
-    (id : OpId n) (pos : Nat) :
-    (ClientTrace.toHistory id pos evs).Linearizes C limit s0 s' := by
+theorem ClientTrace.toHistory_linearizes {n C limit : Nat} {s0 s' : AbsState UInt64}
+    {evs : List (ClientEvent UInt64)} (hc : Canonical s0) (ht : ClientTrace C limit s0 evs s')
+    (id : OpId n) (pos : Nat) : (ClientTrace.toHistory id pos evs).Linearizes C limit s0 s' := by
   rw [ObsHistory.Linearizes, ClientTrace.toHistory_clientEvents]
   exact ClientTrace.toClientScan hc ht
 
@@ -1142,16 +1143,13 @@ theorem ClientTrace.toHistory_linearizes {n C limit : Nat}
 kernel execution yields an `ObsHistory` whose operations linearize at the
 queue level, with real-time order, and whose length is bounded by the number
 of schedule moves. -/
-theorem Exec.exists_obs_history {n C limit : Nat} {hC : 0 < C}
-    {kind : Fin n → Kind} {s : AbsState UInt64} {g : GState n}
-    {ms : List (Move n)} {s' : AbsState UInt64} {g' : GState n}
-    {tags : List (Fin n × StepTag UInt64)}
-    (hn : 0 < n)
+theorem Exec.exists_obs_history {n C limit : Nat} {hC : 0 < C} {kind : Fin n → Kind}
+    {s : AbsState UInt64} {g : GState n} {ms : List (Move n)} {s' : AbsState UInt64} {g' : GState n}
+    {tags : List (Fin n × StepTag UInt64)} (hn : 0 < n)
     (h : Exec kind C limit hC s g ms s' g' tags) :
     ∃ hist : ObsHistory n,
       hist.ops.length ≤ tags.length ∧
-      hist.Linearizes C limit (sync s) (sync s') ∧
-      RespectsRealTime hist := by
+        hist.Linearizes C limit (sync s) (sync s') ∧ RespectsRealTime hist := by
   obtain ⟨evs, htrace, hlen⟩ := Exec.client_trace h
   let id : OpId n := ⟨⟨0, hn⟩, 0⟩
   let hist : ObsHistory n := ClientTrace.toHistory id 0 evs
@@ -1161,6 +1159,5 @@ theorem Exec.exists_obs_history {n C limit : Nat} {hC : 0 < C}
     omega
   · exact ClientTrace.toHistory_linearizes ⟨rfl, rfl⟩ htrace id 0
   · exact ObsHistory.real_time hist
-
 
 end Mpmc

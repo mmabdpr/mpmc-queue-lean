@@ -24,12 +24,15 @@ const VERSION: u32 = 1;
 const KIND_ARRAY: u16 = 1;
 const KIND_RECORDS: u16 = 2;
 const KIND_DOCUMENT: u16 = 3;
-const FLAG_LAST: u16 = 1;
 const HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const HASH_PRIME: u64 = 0x100_0000_01b3;
 const VALUE_PRIME: u64 = 0x9e37_79b9_7f4a_7c15;
 const WAIT: Duration = Duration::from_secs(120);
 const DOC_BYTES: u64 = 4096;
+const DOC_BYTES_USIZE: usize = 4096;
+const HEADER_BYTES_USIZE: usize = 64;
+const HEADER_BYTES_U32: u32 = 64;
+const FLAG_LAST_U8: u8 = 1;
 const DOC_MAGIC: u64 = 0x3143_4f44_434d_504d;
 const BYTE_HASH_OFFSET: u64 = 0x8422_2325_cbf2_9ce4;
 
@@ -86,7 +89,12 @@ fn hash_byte(mut hash: u64, data: &[u8]) -> u64 {
     hash
 }
 
-fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES as usize]) {
+// This function writes the documented little-endian wire format. Every
+// narrowing cast below is an intentional fixed-width field or byte-offset
+// conversion dictated by that format; a per-field checked conversion would
+// not change the serialization contract.
+#[allow(clippy::cast_possible_truncation)]
+fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES_USIZE]) {
     out.fill(0);
     let string_len = 32 + record.wrapping_rem(193);
     let map_count = 8 + record.wrapping_rem(25);
@@ -150,13 +158,13 @@ fn document_fill(stream_id: u64, record: u64, out: &mut [u8; DOC_BYTES as usize]
 }
 
 fn document_fill_range(stream_id: u64, offset: u64, out: &mut [u8]) {
-    let mut scratch = [0u8; DOC_BYTES as usize];
+    let mut scratch = [0u8; DOC_BYTES_USIZE];
     let mut done = 0usize;
     while done < out.len() {
         let global = offset + done as u64;
         let record = global / DOC_BYTES;
         let within = (global % DOC_BYTES) as usize;
-        let take = (out.len() - done).min(DOC_BYTES as usize - within);
+        let take = (out.len() - done).min(DOC_BYTES_USIZE - within);
         document_fill(stream_id, record, &mut scratch);
         out[done..done + take].copy_from_slice(&scratch[within..within + take]);
         done += take;
@@ -164,13 +172,13 @@ fn document_fill_range(stream_id: u64, offset: u64, out: &mut [u8]) {
 }
 
 fn document_check_range(stream_id: u64, offset: u64, data: &[u8]) -> bool {
-    let mut scratch = [0u8; DOC_BYTES as usize];
+    let mut scratch = [0u8; DOC_BYTES_USIZE];
     let mut done = 0usize;
     while done < data.len() {
         let global = offset + done as u64;
         let record = global / DOC_BYTES;
         let within = (global % DOC_BYTES) as usize;
-        let take = (data.len() - done).min(DOC_BYTES as usize - within);
+        let take = (data.len() - done).min(DOC_BYTES_USIZE - within);
         document_fill(stream_id, record, &mut scratch);
         if scratch[within..within + take] != data[done..done + take] {
             return false;
@@ -182,14 +190,14 @@ fn document_check_range(stream_id: u64, offset: u64, data: &[u8]) -> bool {
 
 fn document_conformance() -> bool {
     let cases: [(u64, u64, usize, usize, u64, bool); 11] = [
-        (0x0123_4567_89ab_cdef, 0, 0, DOC_BYTES as usize, 0, false),
-        (0x0123_4567_89ab_cdef, 1, 0, DOC_BYTES as usize, 0, false),
-        (0x0123_4567_89ab_cdef, 2, 0, DOC_BYTES as usize, 0, false),
+        (0x0123_4567_89ab_cdef, 0, 0, DOC_BYTES_USIZE, 0, false),
+        (0x0123_4567_89ab_cdef, 1, 0, DOC_BYTES_USIZE, 0, false),
+        (0x0123_4567_89ab_cdef, 2, 0, DOC_BYTES_USIZE, 0, false),
         (
             0x0123_4567_89ab_cdef,
             (1u64 << 32) + 3,
             0,
-            DOC_BYTES as usize,
+            DOC_BYTES_USIZE,
             0,
             false,
         ),
@@ -197,25 +205,18 @@ fn document_conformance() -> bool {
             0xfedc_ba98_7654_3210,
             u64::MAX,
             0,
-            DOC_BYTES as usize,
+            DOC_BYTES_USIZE,
             0,
             false,
         ),
-        (
-            0x0123_4567_89ab_cdef,
-            709_274,
-            0,
-            DOC_BYTES as usize,
-            0,
-            false,
-        ),
-        (0xffff_ffff_ffff_fffd, 0, 0, DOC_BYTES as usize, 0, false),
+        (0x0123_4567_89ab_cdef, 709_274, 0, DOC_BYTES_USIZE, 0, false),
+        (0xffff_ffff_ffff_fffd, 0, 0, DOC_BYTES_USIZE, 0, false),
         (0x0123_4567_89ab_cdef, 1, 1000, 1000, 0, false),
         (0x0123_4567_89ab_cdef, 2, 0, 32, 0, false),
         (0xfedc_ba98_7654_3210, 3, 0, 13, 0, false),
         (0x0123_4567_89ab_cdef, 0, 0, 5000, 4_294_996_091, true),
     ];
-    let mut record = [0u8; DOC_BYTES as usize];
+    let mut record = [0u8; DOC_BYTES_USIZE];
     let mut slice = [0u8; 5000];
     let mut wire = HASH_OFFSET;
     let mut byte = BYTE_HASH_OFFSET;
@@ -230,7 +231,7 @@ fn document_conformance() -> bool {
         wire = hash_update(wire, data);
         byte = hash_byte(byte, data);
     }
-    let mut first = [0u8; DOC_BYTES as usize];
+    let mut first = [0u8; DOC_BYTES_USIZE];
     document_fill(0x0123_4567_89ab_cdef, 0, &mut first);
     let mut chunked = hash_update(HASH_OFFSET, &first[..13]);
     chunked = hash_update(chunked, &first[13..]);
@@ -257,18 +258,24 @@ fn write_header(
     last: bool,
     checksum: u64,
 ) {
-    p[..HEADER_BYTES as usize].fill(0);
+    p[..HEADER_BYTES_USIZE].fill(0);
     put_u64(&mut p[0..], MAGIC);
     put_u32(&mut p[8..], VERSION);
-    put_u32(&mut p[12..], HEADER_BYTES as u32);
+    put_u32(&mut p[12..], HEADER_BYTES_U32);
     put_u64(&mut p[16..], run.stream_id);
     put_u64(&mut p[24..], run.total);
     put_u64(&mut p[32..], offset);
-    put_u32(&mut p[40..], payload as u32);
+    put_u32(
+        &mut p[40..],
+        u32::try_from(payload).expect("payload length fits u32"),
+    );
     put_u32(&mut p[44..], index);
-    put_u32(&mut p[48..], run.chunk_count as u32);
-    p[52] = run.kind as u8;
-    p[54] = if last { FLAG_LAST as u8 } else { 0 };
+    put_u32(
+        &mut p[48..],
+        u32::try_from(run.chunk_count).expect("chunk count fits u32"),
+    );
+    p[52] = u8::try_from(run.kind).expect("kind fits u8");
+    p[54] = if last { FLAG_LAST_U8 } else { 0 };
     put_u64(&mut p[56..], checksum);
 }
 
@@ -283,30 +290,30 @@ fn read_header(
 ) -> bool {
     if get_u64(p) != MAGIC
         || get_u32(&p[8..]) != VERSION
-        || get_u32(&p[12..]) != HEADER_BYTES as u32
+        || get_u32(&p[12..]) != HEADER_BYTES_U32
         || get_u64(&p[16..]) != run.stream_id
         || get_u64(&p[24..]) != run.total
-        || get_u32(&p[48..]) != run.chunk_count as u32
-        || p[52] != run.kind as u8
+        || get_u32(&p[48..]) != u32::try_from(run.chunk_count).expect("chunk count fits u32")
+        || u16::from(p[52]) != run.kind
         || p[53] != 0
         || p[55] != 0
-        || p[54] & !(FLAG_LAST as u8) != 0
+        || p[54] & !FLAG_LAST_U8 != 0
     {
         return false;
     }
     *offset = get_u64(&p[32..]);
     *payload = u64::from(get_u32(&p[40..]));
     *index = get_u32(&p[44..]);
-    *last = p[54] & FLAG_LAST as u8 != 0;
+    *last = p[54] & FLAG_LAST_U8 != 0;
     *checksum = get_u64(&p[56..]);
-    if *index >= run.chunk_count as u32
+    if *index >= u32::try_from(run.chunk_count).expect("chunk count fits u32")
         || *offset != u64::from(*index) * run.chunk
         || *offset >= run.total
         || *payload != (run.total - *offset).min(run.chunk)
     {
         return false;
     }
-    *last == (*index + 1 == run.chunk_count as u32)
+    *last == (*index + 1 == u32::try_from(run.chunk_count).expect("chunk count fits u32"))
 }
 
 fn array_value(stream_id: u64, index: u64) -> u64 {
@@ -379,27 +386,31 @@ fn consume(run: &Run) {
                 std::thread::yield_now();
             }
             Ok(Some(message)) => {
-                let valid = if message.len() >= HEADER_BYTES as usize {
+                let valid = if message.len() >= HEADER_BYTES_USIZE {
                     let mut offset = 0;
                     let mut payload = 0;
                     let mut index = 0;
                     let mut last = false;
                     let mut checksum = 0;
                     if read_header(
-                        &message[..HEADER_BYTES as usize],
+                        &message[..HEADER_BYTES_USIZE],
                         run,
                         &mut offset,
                         &mut payload,
                         &mut index,
                         &mut last,
                         &mut checksum,
-                    ) && message.len() as u64 == HEADER_BYTES + payload
-                        && index == received as u32
+                    ) && u64::try_from(message.len()).expect("message length fits u64")
+                        == HEADER_BYTES + payload
+                        && index == u32::try_from(received).expect("received count fits u32")
                     {
-                        hash = hash_update(hash, &message[HEADER_BYTES as usize..]);
+                        hash = hash_update(hash, &message[HEADER_BYTES_USIZE..]);
                         hash == checksum
-                            && check_payload(run, &message[HEADER_BYTES as usize..], offset)
-                            && last == (index + 1 == run.chunk_count as u32)
+                            && check_payload(run, &message[HEADER_BYTES_USIZE..], offset)
+                            && last
+                                == (index + 1
+                                    == u32::try_from(run.chunk_count)
+                                        .expect("chunk count fits u32"))
                     } else {
                         false
                     }
@@ -444,20 +455,23 @@ fn produce(run: &Run) -> Result<(), Box<dyn Error>> {
             }
             let mut checksum = 0;
             let result = run.channel.send_with(|buffer| {
-                let data =
-                    &mut buffer[HEADER_BYTES as usize..HEADER_BYTES as usize + payload as usize];
+                let data = &mut buffer[HEADER_BYTES_USIZE
+                    ..HEADER_BYTES_USIZE + usize::try_from(payload).expect("payload fits usize")];
                 fill_payload(run, data, offset);
                 checksum = hash_update(hash, data);
                 write_header(
-                    &mut buffer[..HEADER_BYTES as usize],
+                    &mut buffer[..HEADER_BYTES_USIZE],
                     run,
                     offset,
                     payload,
-                    index as u32,
+                    u32::try_from(index).expect("chunk index fits u32"),
                     index + 1 == run.chunk_count,
                     checksum,
                 );
-                (HEADER_BYTES as usize + payload as usize, ())
+                (
+                    HEADER_BYTES_USIZE + usize::try_from(payload).expect("payload fits usize"),
+                    (),
+                )
             });
             match result {
                 Ok(()) => {
@@ -507,31 +521,40 @@ fn usage() {
     );
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    if !document_conformance() {
-        return Err("document conformance failed".into());
+struct Options {
+    total: u64,
+    chunk: u64,
+    slots: u64,
+    kind: u16,
+}
+
+fn parse_kind(value: Option<&str>) -> Result<u16, Box<dyn Error>> {
+    match value {
+        Some("array") => Ok(KIND_ARRAY),
+        Some("records") => Ok(KIND_RECORDS),
+        Some("document") => Ok(KIND_DOCUMENT),
+        _ => Err("invalid --kind".into()),
     }
-    let mut total = 64u64 << 20;
-    let mut chunk = 4u64 << 20;
-    let mut slots = 2u64;
-    let mut kind = KIND_DOCUMENT;
-    let mut args = std::env::args().skip(1);
+}
+
+fn parse_options(
+    mut args: impl Iterator<Item = String>,
+) -> Result<Option<Options>, Box<dyn Error>> {
+    let mut options = Options {
+        total: 64u64 << 20,
+        chunk: 4u64 << 20,
+        slots: 2,
+        kind: KIND_DOCUMENT,
+    };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--bytes" => total = parse_size(&args.next().ok_or("missing --bytes value")?)?,
-            "--chunk" => chunk = parse_size(&args.next().ok_or("missing --chunk value")?)?,
-            "--slots" => slots = args.next().ok_or("missing --slots value")?.parse()?,
-            "--kind" => {
-                kind = match args.next().as_deref() {
-                    Some("array") => KIND_ARRAY,
-                    Some("records") => KIND_RECORDS,
-                    Some("document") => KIND_DOCUMENT,
-                    _ => return Err("invalid --kind".into()),
-                }
-            }
+            "--bytes" => options.total = parse_size(&args.next().ok_or("missing --bytes value")?)?,
+            "--chunk" => options.chunk = parse_size(&args.next().ok_or("missing --chunk value")?)?,
+            "--slots" => options.slots = args.next().ok_or("missing --slots value")?.parse()?,
+            "--kind" => options.kind = parse_kind(args.next().as_deref())?,
             "--help" => {
                 usage();
-                return Ok(());
+                return Ok(None);
             }
             _ => {
                 usage();
@@ -539,63 +562,117 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    Ok(Some(options))
+}
 
-    let width = if kind == KIND_ARRAY {
-        8
-    } else if kind == KIND_RECORDS {
-        32
-    } else {
-        1
-    };
-    if (width > 1 && (total % width != 0 || chunk % width != 0))
-        || chunk == 0
-        || chunk > (1u64 << 30) - HEADER_BYTES
-        || slots < 2
-        || slots > (1u64 << 24)
-        || !slots.is_power_of_two()
+fn object_width(kind: u16) -> u64 {
+    match kind {
+        KIND_ARRAY => 8,
+        KIND_RECORDS => 32,
+        _ => 1,
+    }
+}
+
+fn kind_name(kind: u16) -> &'static str {
+    match kind {
+        KIND_ARRAY => "array",
+        KIND_RECORDS => "records",
+        _ => "document",
+    }
+}
+
+fn chunk_layout(options: &Options) -> Result<u64, Box<dyn Error>> {
+    let width = object_width(options.kind);
+    if (width > 1 && (options.total % width != 0 || options.chunk % width != 0))
+        || options.chunk == 0
+        || options.chunk > (1u64 << 30) - HEADER_BYTES
+        || !(2..=(1u64 << 24)).contains(&options.slots)
+        || !options.slots.is_power_of_two()
     {
         return Err("invalid geometry or object width".into());
     }
-    if total / chunk > u32::MAX as u64 {
+    if options.total / options.chunk > u64::from(u32::MAX) {
         return Err("object needs too many chunks".into());
     }
-    let chunk_count = total.div_ceil(chunk);
-    if chunk_count == 0 || chunk_count > u32::MAX as u64 {
+    let count = options.total.div_ceil(options.chunk);
+    if count == 0 || count > u64::from(u32::MAX) {
         return Err("object needs too many chunks".into());
     }
-    let slot_size = chunk + HEADER_BYTES;
-    if slots > (64u64 << 30) / slot_size {
+    let slot_size = options.chunk + HEADER_BYTES;
+    if options.slots > (64u64 << 30) / slot_size {
         return Err("channel geometry exceeds the mapping limit".into());
     }
+    Ok(count)
+}
 
-    let stream_id = (u64::from(std::process::id()) << 32)
-        ^ std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos() as u64;
+fn make_stream_id() -> Result<u64, Box<dyn Error>> {
+    Ok((u64::from(std::process::id()) << 32)
+        ^ u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos(),
+        )
+        .expect("nanoseconds fit u64"))
+}
+
+fn remove_channel(name: &str) {
+    if let Err(cleanup) = Channel::remove(name) {
+        eprintln!("06_large_object: remove {name} failed: {cleanup}");
+    }
+}
+
+fn completion_result(
+    run: &Run,
+    produced: Result<(), Box<dyn Error>>,
+    consumer_failed: bool,
+) -> Result<(), Box<dyn Error>> {
+    if let Err(error) = produced {
+        let message = run.error.lock().expect("error lock").clone();
+        eprintln!(
+            "06_large_object failed: {}",
+            if message.is_empty() {
+                error.to_string()
+            } else {
+                message
+            }
+        );
+        return Err(error);
+    }
+    if consumer_failed {
+        return Err("consumer thread panicked".into());
+    }
+    if run.failed.load(Ordering::Relaxed) {
+        let message = run.error.lock().expect("error lock").clone();
+        return Err(message.into());
+    }
+    Ok(())
+}
+
+fn run_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
+    let chunk_count = chunk_layout(options)?;
+    let stream_id = make_stream_id()?;
     let name = format!("mpmc-large-{}-{stream_id:x}", std::process::id());
     eprintln!("06_large_object: channel={name}");
-    let config = Config::new(slots, slot_size)?.trust_peers(Peers::SameUid);
+    let config =
+        Config::new(options.slots, options.chunk + HEADER_BYTES)?.trust_peers(Peers::SameUid);
     let channel = Arc::new(Channel::connect(&name, config)?);
     let run = Arc::new(Run {
         channel: Arc::clone(&channel),
-        total,
-        chunk,
+        total: options.total,
+        chunk: options.chunk,
         chunk_count,
         stream_id,
-        kind,
+        kind: options.kind,
         failed: AtomicBool::new(false),
         error: Mutex::new(String::new()),
     });
-
     let consumer = {
         let run = Arc::clone(&run);
         match std::thread::Builder::new().spawn(move || consume(&run)) {
             Ok(handle) => handle,
             Err(error) => {
                 drop(channel);
-                if let Err(cleanup) = Channel::remove(&name) {
-                    eprintln!("06_large_object: remove {name} failed: {cleanup}");
-                }
+                remove_channel(&name);
                 return Err(error.into());
             }
         }
@@ -608,56 +685,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     if consumer_failed {
         run.failed.store(true, Ordering::Relaxed);
     }
-
-    if let Err(error) = produced {
-        let message = run.error.lock().expect("error lock").clone();
-        eprintln!(
-            "06_large_object failed: {}",
-            if message.is_empty() {
-                error.to_string()
-            } else {
-                message
-            }
+    let result = completion_result(&run, produced, consumer_failed);
+    if result.is_ok() {
+        println!(
+            "06_large_object: kind={} bytes={} chunks={chunk_count} chunk={} slots={} stream={stream_id:x}",
+            kind_name(options.kind),
+            options.total,
+            options.chunk,
+            options.slots,
         );
-        drop(run);
-        drop(channel);
-        if let Err(cleanup) = Channel::remove(&name) {
-            eprintln!("06_large_object: remove {name} failed: {cleanup}");
-        }
-        return Err(error);
     }
-    if consumer_failed {
-        drop(run);
-        drop(channel);
-        if let Err(cleanup) = Channel::remove(&name) {
-            eprintln!("06_large_object: remove {name} failed: {cleanup}");
-        }
-        return Err("consumer thread panicked".into());
-    }
-    if run.failed.load(Ordering::Relaxed) {
-        let message = run.error.lock().expect("error lock").clone();
-        drop(run);
-        drop(channel);
-        if let Err(cleanup) = Channel::remove(&name) {
-            eprintln!("06_large_object: remove {name} failed: {cleanup}");
-        }
-        return Err(message.into());
-    }
-
-    println!(
-        "06_large_object: kind={} bytes={total} chunks={chunk_count} chunk={chunk} slots={slots} stream={stream_id:x}",
-        if kind == KIND_ARRAY {
-            "array"
-        } else if kind == KIND_RECORDS {
-            "records"
-        } else {
-            "document"
-        }
-    );
     drop(run);
     drop(channel);
-    if let Err(cleanup) = Channel::remove(&name) {
-        eprintln!("06_large_object: remove {name} failed: {cleanup}");
+    remove_channel(&name);
+    result
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    if !document_conformance() {
+        return Err("document conformance failed".into());
     }
-    Ok(())
+    let Some(options) = parse_options(std::env::args().skip(1))? else {
+        return Ok(());
+    };
+    run_scenario(&options)
 }

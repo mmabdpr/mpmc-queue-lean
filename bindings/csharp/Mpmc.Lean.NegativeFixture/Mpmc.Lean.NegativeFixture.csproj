@@ -1,11 +1,27 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Keep the explicit System imports in the negative regions meaningful:
+        the fixture must exercise the same using directives as a consumer. -->
+    <ImplicitUsings>disable</ImplicitUsings>
     <IsPackable>false</IsPackable>
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- This project is a synthetic compiler-error input, not shipped code.
+        The positive control, the Debug and Release static probes, and the
+        CodeQL positive-control extraction leave the negative-only
+        MpmcNegativeFixture property undefined, so analyzers and code style
+        stay enabled.  Only the three intentionally uncompilable negative cases
+        pass -p:MpmcNegativeFixture=true, which must disable both for that
+        invocation so the expected CS diagnostic is not masked by the binding
+        tree's closed analyzer profile (and its style fixes do not move the
+        fixed source regions the script asserts on). -->
+    <EnableNETAnalyzers Condition="'$(MpmcNegativeFixture)' == 'true'">false</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild Condition="'$(MpmcNegativeFixture)' == 'true'">false</EnforceCodeStyleInBuild>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Mpmc.Lean/Mpmc.Lean.csproj" />

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Contributing
 
 Contributions are accepted under CPAL-1.0. By submitting a change you agree it
@@ -6,27 +11,56 @@ may be distributed under those terms. See `LICENSE` and `NOTICE`.
 ## Checks
 
 ```sh
-bazel test -c opt //...
-bazel test -c opt //bench/large_compare/...
-lake build
-lake env lean scripts/CheckAxioms.lean
+bazel test -c opt --define=mpmc_strict_warnings=1 //...
+bazel test -c opt --define=mpmc_strict_warnings=1 //bench/large_compare/...
+lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace CheckAxioms
+lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest CheckAxioms
+lake env lean -DwarningAsError=true scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
-test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+lake exe lean-fmt format --check
+python3 tools/check_ci_guards.py generated
 python3 tools/check_docs.py
+tools/quality/install_tools.sh  # once
+tools/quality.sh
+tools/clang_format.sh
+python3 tools/clang_tidy.py
 python3 -m py_compile tools/bench_large_compare.py tools/summarize_large_compare.py tools/clean_shm_sidecars.py
 python3 tools/summarize_large_compare.py --selftest
+python3 tools/bench_large_compare.py --selftest
+tools/test_bench_summary.sh
 python3 tools/document_reference.py > "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'aggregate: wire=0x34f3b4e52e57f20b byte=0x238fb2d77ea8c547' "${TMPDIR:-/tmp}/mpmc-document.txt"
 grep -q 'chunked-wire: 0x327cc9a6152af18d' "${TMPDIR:-/tmp}/mpmc-document.txt"
 cargo fmt --manifest-path bindings/rust/Cargo.toml --all -- --check
-cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+git ls-files '*.rs' | xargs rustfmt --edition 2021 --check
+cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets \
+  -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path bindings/rust/Cargo.toml \
+  --no-deps --locked
 cargo test --manifest-path bindings/rust/Cargo.toml --all-targets --locked
 cargo test --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 cargo fmt --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- --check
-cargo clippy --release --locked --manifest-path bench/large_compare/iceoryx2/Cargo.toml -- -D warnings
+cargo clippy --release --all-targets --locked \
+  --manifest-path bench/large_compare/iceoryx2/Cargo.toml \
+  -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+RUSTDOCFLAGS='-D warnings' cargo doc \
+  --manifest-path bench/large_compare/iceoryx2/Cargo.toml --no-deps --locked
+cargo fmt --manifest-path examples/rust/Cargo.toml -- --check
+cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets --locked \
+  -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+RUSTDOCFLAGS='-D warnings' cargo doc \
+  --manifest-path examples/rust/Cargo.toml --no-deps --locked
+cargo fmt --manifest-path bench/comparators/iceoryx2/Cargo.toml -- --check
+cargo clippy --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+  --all-targets --locked -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::cargo
+RUSTDOCFLAGS='-D warnings' cargo doc \
+  --manifest-path bench/comparators/iceoryx2/Cargo.toml --no-deps --locked
+cargo test --manifest-path bench/comparators/iceoryx2/Cargo.toml \
+  --all-targets --locked
 tools/package_rust.sh
 tools/test_csharp.sh
+tools/test_csharp_static.sh
 tools/verify_cbmc.sh
 ```
 
@@ -46,12 +80,57 @@ bazel-bin/bench/large_compare/large_compare run \
 - The document reference check must print the aggregate and chunked hashes
   above. The C, C++, Rust, and C# examples run the same golden vectors at
   startup.
+- `tools/quality.sh` runs in CI on Linux x86_64, Linux arm64, and macOS 15.
+  `tools/quality/install_tools.sh` supports those hosts and installs the
+  hash-locked Python requirements with `--require-hashes`. It also audits every
+  tracked `Cargo.lock` with pinned `cargo-audit` 0.23.0 and runs the pinned
+  REUSE 6.3.0 licence lint. The `CI` jobs `C# Linux x64`,
+  `C# Linux arm64 LSE`, `C# Linux arm64 baseline`, and `C# static checks`, plus
+  the `macOS CI` job `C# macOS arm64`, apply `NuGetAudit` over all direct and
+  transitive packages from the shared `bindings/csharp` props and config, and
+  treat `NU1900` and `NU1901`--`NU1905` as errors.
+- `python3 tools/clang_tidy.py` self-tests the enabled Annex-K
+  `DeprecatedOrUnsafeBufferHandling` check (one probe must report it, one
+  line-local suppression must not), then fails when a tracked first-party
+  source or header has no compile action, explicit profile, header profile,
+  include path, or reasoned exclusion. A successful run prints the source and
+  header coverage counts.
+- CodeQL covers `c-cpp` (manual Bazel extraction over bindings, examples,
+  consumers, and bench targets, including the manual `shm_fluent_bench` and
+  `compare` targets), `csharp` (manual solution build including the packaging
+  project, plus a separate extraction build of the negative fixture's
+  positive-control branch), `python` (no build), and `actions` (no build).
+  CodeQL has no Rust analyzer; rustfmt, Clippy, rustdoc, and cargo-audit cover
+  Rust instead. The C/C++ cell writes an execution log from the extraction
+  build and runs `python3 tools/check_codeql_alerts.py --inventory
+--execution-log ... --execution-root ...`; every tracked first-party C/C++
+  file must appear as a source or an actually included header in an executed
+  `CppCompile` action, or be a reasoned exclusion (the five CBMC harnesses).
+  The arm64-only `bindings/c/tests/test_lse_gate.c` compiles natively on the
+  arm64 CodeQL runner, so its compile action is required in the inventory.
+  Cached or failed actions
+  and declared-only inputs are not accepted.
 - `//bench/large_compare/...` covers the golden selftest, the barrier and
   synchronized four-stream smokes, and the mpmc
   exact/odd-tail/transport/boundary/one-chunk/three-chunk/prezero smokes.
   The macOS job adds the two-process iceoryx2 odd-tail smoke above.
-- The C# check runs the NUnit suite, formatting, and the scoped-span negative
-  fixture. `tools/package_smoke.sh` checks the production package separately.
+- The C# solution `bindings/csharp/Mpmc.Lean.slnx` includes
+  `bench/csharp/Mpmc.Lean.Benchmarks.csproj`,
+  `examples/csharp/Mpmc.Lean.Examples.csproj`, and the `Mpmc.Lean.Package`
+  packaging project. The solution build enables every rule enabled by the
+  SDK's `latest-all` analysis level plus IDE0005, with code style in build and
+  warnings as errors. `tools/test_csharp_static.sh` restores and builds that
+  solution in Release, verifies `dotnet format` over the solution at diagnostic
+  verbosity, and probes the effective analyzer, code-style, audit, and
+  warnings-as-errors properties in Debug and Release. `tools/test_csharp.sh`
+  runs the NUnit suite through Bazel and repeats the formatting and
+  negative-fixture checks when static checks are enabled. The negative fixture
+  is excluded from the solution: `tools/test_csharp_negative.sh` builds its
+  positive control with analyzers and `-warnaserror`, then builds each of the
+  three intentionally uncompilable cases once with
+  `-p:MpmcNegativeFixture=true`; the static script probes the fixture's
+  effective properties in Debug and Release, with and without that property.
+  `tools/package_smoke.sh` checks the production package separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C
   translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
 - Lean sources must contain no `sorry` or `admit`, and no new `axiom`
@@ -59,7 +138,11 @@ bazel-bin/bench/large_compare/large_compare run \
   `Classical.choice`.
 - The Rust crate supports 1.74+ on Linux x86-64 (GCC or Clang), Linux arm64
   (Clang 18), and macOS (Apple Clang). Bazel builds Rust with 1.74; Cargo
-  covers the crate's MSRV and packaging.
+  covers the crate's MSRV and packaging. The `examples/rust` manifest also
+  declares 1.74 and Bazel builds it with that toolchain. Both comparator
+  crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so their Cargo
+  checks run only on the pinned Rust 1.89.0 lanes, whose check names still
+  contain `stable`.
 
 ## Branches and reviews
 
@@ -67,6 +150,11 @@ Follow [`AGENTS.md`](AGENTS.md): work on `dev/<topic>` from current `main`, keep
 the branch green, squash-integrate one reviewed commit, and do not rewrite
 published tags. For consequential changes, use independent read-only review and
 address every material finding before integration.
+
+Push the development branch so `CI`, `macOS CI`, `Quality`, and `CodeQL` run on
+the exact branch head, and open a pull request so they also run against the
+merge result. The merge gate uses the push run for the branch head and the PR
+run for the merge result; record both before integration.
 
 ## Docs style
 

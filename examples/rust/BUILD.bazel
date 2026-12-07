@@ -12,8 +12,29 @@ load(":examples.bzl", "rust_example")
 package(default_visibility = ["//visibility:public"])
 
 rust_example("01_job_queue", "small")
+
 rust_example("02_worker_pool", "small")
-rust_example("03_ping_pong", "small", ["no-sandbox"])
-rust_example("04_zero_copy", "small", ["no-sandbox"])
-rust_example("05_backpressure", "small", ["no-sandbox"])
-rust_example("06_large_object", "medium", ["no-sandbox"])
+
+rust_example(
+    "03_ping_pong",
+    "small",
+    ["no-sandbox"],
+)
+
+rust_example(
+    "04_zero_copy",
+    "small",
+    ["no-sandbox"],
+)
+
+rust_example(
+    "05_backpressure",
+    "small",
+    ["no-sandbox"],
+)
+
+rust_example(
+    "06_large_object",
+    "medium",
+    ["no-sandbox"],
+)

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Security policy
 
 `mpmc-lean` ships a bounded MPMC queue and a same-machine shared-memory
@@ -8,7 +13,7 @@ base in `docs/design/proof.md`.
 ## Reporting a vulnerability
 
 Report suspected memory-safety, undefined-behavior, data-race, or API-contract
-issues privately to **git@mohammadmahdi.com**.
+issues privately to <git@mohammadmahdi.com>.
 
 Include the platform, compiler, sanitizer output if available, and a minimal
 reproducer. Do not open a public issue before a fix is available.

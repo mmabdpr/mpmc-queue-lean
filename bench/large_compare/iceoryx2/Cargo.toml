@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
 [package]
 name = "large_compare_iceoryx2"
 version = "0.1.0"
@@ -16,3 +18,9 @@ libc = "0.2"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# Same closed Clippy gate as the binding crate: all, pedantic, and cargo.
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }

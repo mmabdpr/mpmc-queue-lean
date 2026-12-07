@@ -1,0 +1,125 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+---
+# Tuned for LLVM/clang-tidy 18; a pin bump requires a profile review.
+# Strict C/C++ static-analysis profile for production sources.  Test,
+# benchmark, example, and installed-consumer sources inherit this profile
+# through tools/quality/clang-tidy-tests.yaml, which adds no relaxations, so
+# the child profile is the root profile.  Whole check families are enabled so
+# a toolchain upgrade picks up new checks automatically; every removal below
+# is a named, reasoned production-wide exception rather than a narrow
+# allowlist.
+Checks:
+  - "-*"
+  - "clang-diagnostic-*"
+
+  - "clang-analyzer-*"
+  # `security.insecureAPI.DeprecatedOrUnsafeBufferHandling` stays enabled.
+  # Its only suggested replacement is a C11 Annex-K `_s` function, which does
+  # not exist on Linux or macOS, so each occurrence is silenced at its own line
+  # with a reasoned NOLINT instead of a profile-wide exclusion.
+
+  - "bugprone-*"
+
+  - "cert-*"
+
+  - "concurrency-*"
+
+  # The whole hicpp family is enabled.  Several HICPP checks are aliases of
+  # canonical checks; shared headers and consumers keep one line-local NOLINT
+  # that names both spellings, never a family-wide disable.
+  - "hicpp-*"
+
+  - "misc-*"
+
+  - "performance-*"
+
+  - "portability-*"
+
+  # The whole llvm family is enabled; no member is disabled.  The family
+  # self-test in tools/clang_tidy.py runs one active probe per check.
+  - "llvm-*"
+
+  # The whole readability family is enabled.  The family self-test in
+  # tools/clang_tidy.py runs one active probe per reporting member and proves
+  # the two policy-silent members are resolved as enabled, so a toolchain bump
+  # that drops or renames a member fails instead of silently narrowing the
+  # profile.  The macOS SDK <sys/sysctl.h> redeclaration of `sysctlbyname` is
+  # silenced at the first-party declaration with a check-specific NOLINT in
+  # atomics.h, not by a line filter or a profile-wide exclusion.
+  - "readability-*"
+
+  # The whole modernize family is enabled.  Shared C headers that must also
+  # compile as C keep line-local NOLINT exceptions for the C++-only spellings
+  # and for fixed-ABI arrays; there is no header-wide region, family-wide
+  # disable, or check removed because of its finding count.
+  - "modernize-*"
+
+  # The whole google family is enabled.  The C/C++ shared headers keep
+  # line-local NOLINT exceptions for C-style casts, which are required for the
+  # C11 parse; there is no family-wide disable.
+  - "google-*"
+
+  # The cppcoreguidelines family is listed check by check rather than through
+  # a family glob, so enabling a new family member is an explicit reviewed
+  # change.  Every family check is enabled; the checks below are covered by
+  # the family selftest.
+  - "cppcoreguidelines-avoid-c-arrays"
+  - "cppcoreguidelines-avoid-capturing-lambda-coroutines"
+  - "cppcoreguidelines-avoid-const-or-ref-data-members"
+  - "cppcoreguidelines-avoid-do-while"
+  - "cppcoreguidelines-avoid-goto"
+  - "cppcoreguidelines-avoid-magic-numbers"
+  - "cppcoreguidelines-avoid-non-const-global-variables"
+  - "cppcoreguidelines-avoid-reference-coroutine-parameters"
+  - "cppcoreguidelines-c-copy-assignment-signature"
+  - "cppcoreguidelines-explicit-virtual-functions"
+  - "cppcoreguidelines-init-variables"
+  - "cppcoreguidelines-interfaces-global-init"
+  - "cppcoreguidelines-macro-to-enum"
+  - "cppcoreguidelines-macro-usage"
+  - "cppcoreguidelines-misleading-capture-default-by-value"
+  - "cppcoreguidelines-missing-std-forward"
+  - "cppcoreguidelines-narrowing-conversions"
+  - "cppcoreguidelines-no-malloc"
+  - "cppcoreguidelines-no-suspend-with-lock"
+  - "cppcoreguidelines-noexcept-destructor"
+  - "cppcoreguidelines-noexcept-move-operations"
+  - "cppcoreguidelines-noexcept-swap"
+  - "cppcoreguidelines-non-private-member-variables-in-classes"
+  - "cppcoreguidelines-owning-memory"
+  - "cppcoreguidelines-prefer-member-initializer"
+  - "cppcoreguidelines-pro-bounds-array-to-pointer-decay"
+  - "cppcoreguidelines-pro-bounds-constant-array-index"
+  - "cppcoreguidelines-pro-bounds-pointer-arithmetic"
+  - "cppcoreguidelines-pro-type-const-cast"
+  - "cppcoreguidelines-pro-type-cstyle-cast"
+  - "cppcoreguidelines-pro-type-member-init"
+  - "cppcoreguidelines-pro-type-reinterpret-cast"
+  - "cppcoreguidelines-pro-type-static-cast-downcast"
+  - "cppcoreguidelines-pro-type-union-access"
+  - "cppcoreguidelines-pro-type-vararg"
+  - "cppcoreguidelines-rvalue-reference-param-not-moved"
+  - "cppcoreguidelines-slicing"
+  - "cppcoreguidelines-special-member-functions"
+  - "cppcoreguidelines-use-default-member-init"
+  - "cppcoreguidelines-virtual-class-destructor"
+
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(bindings|examples|bench|verification|tests/consumer)/'
+FormatStyle: file
+
+# POSIX and Darwin feature-test macros must be declared before the libc
+# headers whose contents they select, which is the documented use of these
+# reserved names.  They are allowed by name instead of disabling the checks.
+CheckOptions:
+  bugprone-reserved-identifier.AllowedIdentifiers: "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE;_POSIX_C_SOURCE"
+  cert-dcl37-c.AllowedIdentifiers: "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE;_POSIX_C_SOURCE"
+  cert-dcl51-cpp.AllowedIdentifiers: "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE;_POSIX_C_SOURCE"
+  # Diagnostic, options, and plan structs are intentionally public aggregates;
+  # only classes with a mix of public and non-public state are reported.
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  # Keep the google-runtime-int suggestion spelling aligned with the project's
+  # fixed-width type names (`uint64_t`, not the non-existent `uint64`).
+  google-runtime-int.TypeSuffix: "_t"
