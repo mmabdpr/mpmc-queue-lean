@@ -140,7 +140,8 @@ static void check_exhaustion_drain(mpmc_queue *queue) {
 }
 
 static void test_exhaustion(void) {
-  mpmc_queue *queue = mpmc_new(SLOTS, LIMIT);
+  const mpmc_new_geometry geometry = {SLOTS, LIMIT};
+  mpmc_queue *queue = mpmc_new(geometry);
   CHECK(queue != NULL);
   if (queue == NULL) {
     return;
@@ -237,7 +238,8 @@ static void test_helping(void) {
 
 static void test_horizon(void) {
   const uint64_t limit = (UINT64_C(1) << 63U) - 2;
-  mpmc_queue *queue = mpmc_new(2, limit);
+  const mpmc_new_geometry geometry = {2, limit};
+  mpmc_queue *queue = mpmc_new(geometry);
   CHECK(queue != NULL);
   if (queue == NULL) {
     return;
@@ -285,8 +287,10 @@ static void check_invalid_create_sizes(void) {
 }
 
 static void check_invalid_new_limits(void) {
-  CHECK(mpmc_new(4, 0) == NULL);
-  CHECK(mpmc_new(4, UINT64_C(1) << 63U) == NULL);
+  const mpmc_new_geometry zero_limit = {4, 0};
+  CHECK(mpmc_new(zero_limit) == NULL);
+  const mpmc_new_geometry huge_limit = {4, UINT64_C(1) << 63U};
+  CHECK(mpmc_new(huge_limit) == NULL);
 }
 
 static void check_invalid_null_ops(void) {

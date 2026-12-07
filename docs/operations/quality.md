@@ -244,11 +244,10 @@ suppression for its `int success_order` and `int fail` memory-order pair, which
 necessarily shares an ABI type; its reason names that constraint.
 `mpmc_init_in_place` in `impl.h` takes an `mpmc_init_geometry` value whose named
 `capacity`, `mask`, and `limit` fields make a capacity/limit transposition
-impossible, so it carries no suppression. The public `mpmc_new` constructor
-keeps its reviewed `(capacity, limit)` API order and carries one line-local
-suppression: callers derive the limit from the capacity, and both values are
-validated before use. The CAS hooks are internal `static inline` helpers, not
-exported entry points.
+impossible, and the public `mpmc_new` constructor takes an `mpmc_new_geometry`
+value whose named `capacity` and `limit` fields do the same. Neither carries a
+capacity/limit transposition suppression. The CAS hooks are internal
+`static inline` helpers, not exported entry points.
 `Mpmc/Codegen.lean` constructs the typed operands as `const` locals
 `_expected` and `_desired`, then renders every `casHint` call as
 `mpmc_cas_u64(pointer, _expected, _desired, order)`; the 16-byte cell hook is

@@ -387,7 +387,8 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  mpmc_queue *queue = mpmc_new(capacity, limit);
+  const mpmc_new_geometry geometry = {capacity, limit};
+  mpmc_queue *queue = mpmc_new(geometry);
   CHECK(queue != NULL);
   if (queue == NULL) {
     (void)fclose(file);

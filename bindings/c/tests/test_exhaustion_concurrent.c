@@ -60,9 +60,9 @@ static void *push_main(void *opaque) {
 }
 
 int main(void) {
-  /* Capacity exceeds LIMIT so pushes are never blocked by FULL; the only
-   * stopping condition is the horizon. */
-  mpmc_queue *queue = mpmc_new(CAPACITY, LIMIT);
+  /* Capacity exceeds LIMIT, so only the horizon stops pushes. */
+  const mpmc_new_geometry geometry = {CAPACITY, LIMIT};
+  mpmc_queue *queue = mpmc_new(geometry);
   if (queue == NULL) {
     (void)fputs("exhaustion: create failed\n", stderr);
     return 1;

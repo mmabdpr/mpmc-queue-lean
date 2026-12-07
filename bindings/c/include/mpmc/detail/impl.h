@@ -279,6 +279,17 @@ typedef struct mpmc_init_geometry {
 } mpmc_init_geometry;
 
 /*
+ * Validated geometry for the allocating constructor.  The fields are named so
+ * the capacity and the publication limit cannot be transposed at a call site;
+ * `limit` is the publication horizon, not a second capacity.
+ */
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
+typedef struct mpmc_new_geometry {
+  uint64_t capacity;
+  uint64_t limit;
+} mpmc_new_geometry;
+
+/*
  * Initialise a queue in caller-provided storage.
  *
  * The caller must provide at least mpmc_queue_bytes(geometry.capacity) bytes,
@@ -360,23 +371,23 @@ static inline void mpmc_publish_in_place(mpmc_queue *queue) {
 }
 
 /*
- * Allocate and initialise a queue.  `limit` is the publication horizon;
- * the public constructor uses 2^63 - capacity.  Returns NULL for an invalid
- * geometry, a platform without lock-free 16-byte atomics, or allocation
- * failure.
+ * Allocate and initialise a queue.  `geometry.limit` is the publication
+ * horizon; the public constructor uses 2^63 - capacity.  Returns NULL for an
+ * invalid geometry, a platform without lock-free 16-byte atomics, or
+ * allocation failure.
  */
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters, modernize-use-trailing-return-type): public `mpmc_new` API order; callers derive the limit from the capacity and both values are validated
-static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
-  if (capacity < 2 || capacity > MPMC_MAX_CAPACITY) {
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+static inline mpmc_queue *mpmc_new(mpmc_new_geometry geometry) {
+  if (geometry.capacity < 2 || geometry.capacity > MPMC_MAX_CAPACITY) {
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
-  if ((capacity & (capacity - 1)) != 0) {
+  if ((geometry.capacity & (geometry.capacity - 1)) != 0) {
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
-  const uint64_t max_limit = (UINT64_C(1) << 63U) - capacity;
-  if (limit == 0 || limit > max_limit) {
+  const uint64_t max_limit = (UINT64_C(1) << 63U) - geometry.capacity;
+  if (geometry.limit == 0 || geometry.limit > max_limit) {
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
@@ -384,7 +395,7 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
-  const size_t bytes = mpmc_queue_bytes(capacity);
+  const size_t bytes = mpmc_queue_bytes(geometry.capacity);
   if (bytes == 0) {
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
     return NULL;
@@ -399,11 +410,11 @@ static inline mpmc_queue *mpmc_new(uint64_t capacity, uint64_t limit) {
 
   // NOLINTNEXTLINE(modernize-use-auto, hicpp-use-auto, google-readability-casting, cppcoreguidelines-pro-type-cstyle-cast): C11 has neither
   mpmc_queue *queue = (mpmc_queue *)memory;
-  mpmc_init_geometry geometry = {0, 0, 0};
-  geometry.capacity = capacity;
-  geometry.mask = capacity - 1;
-  geometry.limit = limit;
-  if (mpmc_init_in_place(queue, geometry) == 0) {
+  mpmc_init_geometry init_geometry = {0, 0, 0};
+  init_geometry.capacity = geometry.capacity;
+  init_geometry.mask = geometry.capacity - 1;
+  init_geometry.limit = geometry.limit;
+  if (mpmc_init_in_place(queue, init_geometry) == 0) {
     // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc, cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
     MPMC_FREE(memory);
     // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
