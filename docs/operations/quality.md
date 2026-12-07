@@ -1044,7 +1044,8 @@ blanket mapping.
 
 The C/C++ static-analysis matrix runs on hosted Linux x86_64, native Linux
 arm64, and macOS 15. The Linux lanes select Clang with
-`CC=/opt/llvm-18.1.8/bin/clang CXX=/opt/llvm-18.1.8/bin/clang++` and
+`CC=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang` and
+`CXX=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang++` (18.1.8 today), with
 `CLANG_TIDY=clang-tidy-18`, so Bazel's compile actions never emit GCC-only
 flags such as `-fno-canonical-system-headers` that clang-tidy rejects. The
 compiler variables point at the real archive binaries because the archive

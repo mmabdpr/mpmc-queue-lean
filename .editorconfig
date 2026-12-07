@@ -95,8 +95,8 @@ trim_trailing_whitespace = false
 indent_size = unset
 
 # The license texts are reproduced verbatim; only their indentation is
-# formatter-owned.  Trailing whitespace remains checked for every other text
-# file, including the license texts themselves.
+# formatter-owned.  Trailing whitespace remains checked for every text file,
+# including the license texts themselves.
 [LICENSE]
 indent_size = unset
 
