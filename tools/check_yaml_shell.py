@@ -13,12 +13,13 @@ same ``shellcheck -x`` and ``shfmt -d -i 2 -ci`` checks that standalone shell
 files receive.  Extracted scripts are written to a temporary directory; the
 repository is never modified.
 
-The checker fails closed on unreadable or malformed YAML, a missing or empty
-``run`` extraction, a ``run`` step that is not a string, an unsupported step
-``shell`` (only bash is accepted), a non-composite action definition, or a
-missing ShellCheck/shfmt executable.  ``--selftest`` exercises extraction,
-expression masking, and the shell policy with in-memory fixtures and does not
-invoke either tool.
+The checker fails closed on unreadable or malformed YAML, a workflow or
+composite action that yields no ``run`` script, a ``run`` step that is not a
+string, an unsupported step ``shell`` (only bash is accepted), or a missing
+ShellCheck/shfmt executable.  Non-composite action definitions have no inline
+shell and are ignored.  ``--selftest`` exercises extraction, expression
+masking, and the shell policy with in-memory fixtures and does not invoke
+either tool.
 """
 
 from __future__ import annotations
