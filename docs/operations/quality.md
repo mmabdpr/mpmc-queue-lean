@@ -235,13 +235,12 @@ internal helpers now pass parameter structs or named option objects where two
 adjacent arguments were role-specific, and the fnv and hash helpers use a
 distinct accumulator type. The CAS hooks in
 `bindings/c/include/mpmc/detail/atomics.h` take distinct typed operands:
-`mpmc_cas_u64` receives `mpmc_cas_u64_expected` and `mpmc_cas_u64_desired`,
-and `mpmc_cas_cell` receives `mpmc_cas_cell_expected` and
-`mpmc_cas_cell_desired`. Transposing expected and desired values is therefore
-a compile error, not a same-type argument-order mistake. No CAS expected/desired
-suppression remains. Each `mpmc_cas_cell` still carries one line-local
-suppression for its `int success_order` and `int fail` memory-order pair, which
-necessarily shares an ABI type; its reason names that constraint.
+`mpmc_cas_u64` receives `mpmc_cas_u64_expected` and `mpmc_cas_u64_desired`;
+`mpmc_cas_cell` receives `mpmc_cas_cell_expected`, `mpmc_cas_cell_desired`,
+`mpmc_cas_cell_success_order`, and `mpmc_cas_cell_failure_order`. Transposing
+expected and desired values, or the cell CAS success and failure orders, is
+therefore a compile error, not a same-type argument-order mistake. No CAS
+swappable-parameter suppression remains.
 `mpmc_init_in_place` in `impl.h` takes an `mpmc_init_geometry` value whose named
 `capacity`, `mask`, and `limit` fields make a capacity/limit transposition
 impossible, and the public `mpmc_new` constructor takes an `mpmc_new_geometry`
@@ -249,9 +248,10 @@ value whose named `capacity` and `limit` fields do the same. Neither carries a
 capacity/limit transposition suppression. The CAS hooks are internal
 `static inline` helpers, not exported entry points.
 `Mpmc/Codegen.lean` constructs the typed operands as `const` locals
-`_expected` and `_desired`, then renders every `casHint` call as
-`mpmc_cas_u64(pointer, _expected, _desired, order)`; the 16-byte cell hook is
-called with the same typed pair. Building the wrappers does not change the
+`_expected`, `_desired`, `_success_order`, and `_failure_order`, then renders
+every `casHint` call as
+`mpmc_cas_u64(pointer, _expected, _desired, order)` and passes the four typed
+locals to the 16-byte cell hook. Building the wrappers does not change the
 atomic instruction, the memory order, or the fixed-slot call sequence. The
 generator still puts a line-local
 `// NOLINTNEXTLINE(misc-use-anonymous-namespace,
@@ -442,7 +442,7 @@ The remaining exceptions are proved false positives, not style choices:
   annotation before each entry-point signature and a line-local
   `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotation before the
   packed parameter line because the generated tokens must stay valid C11.
-  These are exactly four directive sites (lines 19, 22, 125, and 128); the
+  These are exactly four directive sites (lines 19, 22, 127, and 130); the
   kernel-diagnostics audit verifies each line, complete check set, and reason
   against its independent allowlist before stripping anything.
   The generated `loadCell` locals are `const` and dead `casHint`
@@ -620,9 +620,10 @@ are handled at the reporting line:
   annotations before the two entry-point signatures and line-local
   `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotations before
   their packed parameter lines. The generated CAS operations construct
-  `const` typed operand locals (`_expected`, `_desired`) for the distinct
-  expected/desired wrapper types, so the hook call has no positional scalar
-  pair to transpose and no CAS expected/desired suppression is needed. The
+  `const` typed operand locals (`_expected`, `_desired`, `_success_order`,
+  `_failure_order`) for the distinct wrapper types, so the hook call has no
+  positional scalar pair to transpose and no CAS swappable-parameter
+  suppression is needed. The
   generated body uses
   `queue`, `reg0`..`reg8`, one register declaration per line, and a
   `switch`-based state dispatch loop with no `goto`, satisfying the
@@ -633,7 +634,7 @@ are handled at the reporting line:
   `(void)` cast, and the two generated `loadCell` locals are `const`; neither
   needs a suppression. The annotations are outside the digested formatted body.
   `check_ci_guards.py kernel-diagnostics` first verifies the exact four
-  generator-owned directive sites (lines 19, 22, 125, and 128), including each
+  generator-owned directive sites (lines 19, 22, 127, and 130), including each
   complete check set and reason, against an independent allowlist, so a bare,
   widened, moved, missing, or extra `NOLINT` fails before stripping. It then
   strips every `NOLINT` form from a temporary copy of `kernel.inc`, runs the
@@ -1354,8 +1355,9 @@ channel, ABI, or proof.
   annotations before each generated kernel entry-point signature and line-local
   `NOLINTNEXTLINE(bugprone-easily-swappable-parameters)` annotations before
   their packed parameter lines. The generated CAS calls construct distinct
-  typed `_expected` and `_desired` wrapper operands, so no CAS expected/desired
-  suppression remains in the generated body or the atomics hooks. The generated
+  typed `_expected`, `_desired`, `_success_order`, and `_failure_order` wrapper
+  operands, so no CAS swappable-parameter suppression remains in the generated
+  body or the atomics hooks. The generated
   identifiers, one declaration per line, and the `switch`-based state dispatch
   loop with no `goto` satisfy the readability and avoid-goto checks without
   changing the fixed-slot sequence or memory orders. Dead

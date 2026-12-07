@@ -23,9 +23,11 @@
 
 /*
  * Typed CAS operands.  Expected and desired values have distinct wrapper
- * types, so a call that transposes two same-typed scalars is rejected by the
- * compiler instead of silently comparing and storing the wrong value.  The
- * wrappers are plain aggregates and add no storage or instruction overhead.
+ * types, and the 16-byte cell CAS's success and failure memory orders do too,
+ * so a call that transposes two same-typed scalars is rejected by the compiler
+ * instead of silently comparing, storing, or ordering the wrong operation.
+ * The wrappers are plain aggregates and add no storage or instruction
+ * overhead.
  */
 // NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_cas_u64_expected {
@@ -48,6 +50,16 @@ typedef struct mpmc_cas_cell_desired {
   uint64_t marker;
   uint64_t payload;
 } mpmc_cas_cell_desired;
+
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
+typedef struct mpmc_cas_cell_success_order {
+  int value;
+} mpmc_cas_cell_success_order;
+
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
+typedef struct mpmc_cas_cell_failure_order {
+  int value;
+} mpmc_cas_cell_failure_order;
 
 /*
  * The four hand-written atomic hooks called by the generated kernel:
@@ -253,13 +265,13 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
   return *pointer;
 }
 
-static inline uint64_t mpmc_cas_cell(
-    mpmc_cell *cell, mpmc_cas_cell_expected expected,
-    mpmc_cas_cell_desired desired,
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two memory-order operands have the same ABI type
-    int success_order, int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell,
+                                     mpmc_cas_cell_expected expected,
+                                     mpmc_cas_cell_desired desired,
+                                     mpmc_cas_cell_success_order success_order,
+                                     mpmc_cas_cell_failure_order failure) {
   (void)success_order;
-  (void)fail;
+  (void)failure;
   if (cell->marker == expected.marker && cell->payload == expected.payload) {
     cell->marker = desired.marker;
     cell->payload = desired.payload;
@@ -301,15 +313,15 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
 }
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
-static inline uint64_t mpmc_cas_cell(
-    mpmc_cell *cell, mpmc_cas_cell_expected expected,
-    mpmc_cas_cell_desired desired,
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two memory-order operands have the same ABI type
-    int success_order, int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell,
+                                     mpmc_cas_cell_expected expected,
+                                     mpmc_cas_cell_desired desired,
+                                     mpmc_cas_cell_success_order success_order,
+                                     mpmc_cas_cell_failure_order failure) {
   mpmc_cell expected_cell = {expected.marker, expected.payload};
   mpmc_cell desired_cell = {desired.marker, desired.payload};
   return __atomic_compare_exchange(cell, &expected_cell, &desired_cell, false,
-                                   success_order, fail)
+                                   success_order.value, failure.value)
              ? 1
              : 0;
 }
@@ -365,11 +377,11 @@ static inline mpmc_cell mpmc_load_cell(mpmc_cell *pointer, int order) {
   return value;
 }
 
-static inline uint64_t mpmc_cas_cell(
-    mpmc_cell *cell, mpmc_cas_cell_expected expected,
-    mpmc_cas_cell_desired desired,
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two memory-order operands have the same ABI type
-    int success_order, int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell,
+                                     mpmc_cas_cell_expected expected,
+                                     mpmc_cas_cell_desired desired,
+                                     mpmc_cas_cell_success_order success_order,
+                                     mpmc_cas_cell_failure_order failure) {
   unsigned char success = 0;
   uint64_t low = expected.marker;
   uint64_t high = expected.payload;
@@ -383,7 +395,7 @@ static inline uint64_t mpmc_cas_cell(
                        : "b"(desired_lo), "c"(desired_hi)
                        : "cc", "memory");
   (void)success_order;
-  (void)fail;
+  (void)failure;
   return success ? 1 : 0;
 }
 
@@ -447,11 +459,11 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
   return value;
 }
 
-static inline uint64_t mpmc_cas_cell(
-    mpmc_cell *cell, mpmc_cas_cell_expected expected,
-    mpmc_cas_cell_desired desired,
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two memory-order operands have the same ABI type
-    int success_order, int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell,
+                                     mpmc_cas_cell_expected expected,
+                                     mpmc_cas_cell_desired desired,
+                                     mpmc_cas_cell_success_order success_order,
+                                     mpmc_cas_cell_failure_order failure) {
   uint64_t success = 0;
   // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
   __asm__ __volatile__(
@@ -471,7 +483,7 @@ static inline uint64_t mpmc_cas_cell(
         [desired_payload] "r"(desired.payload)
       : "x0", "x1", "x2", "x3", "cc", "memory");
   (void)success_order;
-  (void)fail;
+  (void)failure;
   return success;
 }
 
@@ -539,11 +551,11 @@ static inline mpmc_cell mpmc_load_cell(const mpmc_cell *pointer, int order) {
   return value;
 }
 
-static inline uint64_t mpmc_cas_cell(
-    mpmc_cell *cell, mpmc_cas_cell_expected expected,
-    mpmc_cas_cell_desired desired,
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the two memory-order operands have the same ABI type
-    int success_order, int fail) {
+static inline uint64_t mpmc_cas_cell(mpmc_cell *cell,
+                                     mpmc_cas_cell_expected expected,
+                                     mpmc_cas_cell_desired desired,
+                                     mpmc_cas_cell_success_order success_order,
+                                     mpmc_cas_cell_failure_order failure) {
   uint32_t success = 0;
   // NOLINTNEXTLINE(hicpp-no-assembler): fixed-slot 16-byte ABI requires the reviewed atomic sequence; no compiler builtin expresses it
   __asm__ __volatile__(
@@ -576,7 +588,7 @@ static inline uint64_t mpmc_cas_cell(
         [desired_payload] "r"(desired.payload)
       : "x0", "x1", "x2", "x3", "x4", "cc", "memory");
   (void)success_order;
-  (void)fail;
+  (void)failure;
   return success;
 }
 

@@ -102,7 +102,10 @@ def casHintLines (deadResult : Bool) (r : Nat) (which : Hint) (expected desired 
 /-- Render one operation as the exact statement text consumed by clang-format.
     The `loadCell` temporary is `const`, and a `casHint` whose result no later
     instruction reads is discarded with a `void` cast instead of being assigned
-    to a dead register.  Neither rewrite changes the call or its memory order. -/
+    to a dead register.  The 16-byte cell CAS takes named typed expected,
+    desired, success-order, and failure-order wrappers, so no generated call
+    pairs two adjacent same-typed scalars.  None of these rewrites changes the
+    call, its memory order, or its instruction sequence. -/
 def opLines (readsAfter : List Nat) (op : Op) : List String :=
   match op with
   | .set r e => ["reg" ++ toString r ++ " = " ++ exprStr e ++ ";"]
@@ -115,10 +118,12 @@ def opLines (readsAfter : List Nat) (op : Op) : List String :=
   | .casCell r slot em ep dm dp okOrd failOrd =>
     ["{",
         "  const mpmc_cas_cell_expected _expected = {" ++ exprStr em ++ ", " ++ exprStr ep ++ "};",
-        "  const mpmc_cas_cell_desired _desired = {" ++ exprStr dm ++ ", " ++ exprStr dp ++ "};"] ++
+        "  const mpmc_cas_cell_desired _desired = {" ++ exprStr dm ++ ", " ++ exprStr dp ++ "};",
+        "  const mpmc_cas_cell_success_order _success_order = {" ++ ordStr okOrd ++ "};",
+        "  const mpmc_cas_cell_failure_order _failure_order = {" ++ ordStr failOrd ++ "};"] ++
       formatCall 8 ("  reg" ++ toString r ++ " = mpmc_cas_cell(")
-        ["&mpmc_slots(queue)[" ++ exprStr slot ++ "].value", "_expected", "_desired", ordStr okOrd,
-          ordStr failOrd]
+        ["&mpmc_slots(queue)[" ++ exprStr slot ++ "].value", "_expected", "_desired",
+          "_success_order", "_failure_order"]
         ");" ++
       ["}"]
   | .loadHint r which ord =>
@@ -337,6 +342,21 @@ def deadCasProgram : Program :=
 #guard ((programStr deadCasProgram).splitOn "mpmc_cas_u64_expected _expected").length == 2
 
 #guard ((programStr deadCasProgram).splitOn "mpmc_cas_u64_desired _desired").length == 2
+
+-- The 16-byte cell CAS takes distinct typed wrappers for its expected, desired,
+-- and both memory-order operands.  Each shipped program carries one cell CAS,
+-- so the typed order locals and their call-site uses are pinned per program.
+#guard ((programStr pushProgram).splitOn "mpmc_cas_cell_success_order _success_order").length == 2
+
+#guard ((programStr pushProgram).splitOn "mpmc_cas_cell_failure_order _failure_order").length == 2
+
+#guard ((programStr popProgram).splitOn "mpmc_cas_cell_success_order _success_order").length == 2
+
+#guard ((programStr popProgram).splitOn "mpmc_cas_cell_failure_order _failure_order").length == 2
+
+#guard ((programStr pushProgram).splitOn "_success_order, _failure_order);").length == 2
+
+#guard ((programStr popProgram).splitOn "_success_order, _failure_order);").length == 2
 
 /-- The generated kernel entry points keep the fixed shared-memory ABI
     parameter order, so C's swappable-parameter warning is expected on the
