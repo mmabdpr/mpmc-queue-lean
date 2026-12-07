@@ -165,13 +165,19 @@ def workflow_steps(path: str, document: object) -> list[ShellStep]:
     return steps
 
 
-def action_steps(path: str, document: object) -> list[ShellStep]:
-    """Extract every ``run`` step from one composite-action document."""
+def is_composite_action(path: str, document: object) -> bool:
+    """Return whether one tracked action uses the composite runner."""
     root = _as_mapping(document, path)
     runs = _as_mapping(root.get("runs"), f"{path} runs")
-    using = runs.get("using")
-    if using != "composite":
+    return runs.get("using") == "composite"
+
+
+def action_steps(path: str, document: object) -> list[ShellStep]:
+    """Extract every ``run`` step from one composite-action document."""
+    if not is_composite_action(path, document):
         return []
+    root = _as_mapping(document, path)
+    runs = _as_mapping(root.get("runs"), f"{path} runs")
     steps: list[ShellStep] = []
     for index, step_value in enumerate(
         _as_sequence(runs.get("steps"), f"{path} runs.steps"), start=1
@@ -321,14 +327,18 @@ def check_paths(paths: list[str], shellcheck: str, shfmt: str) -> list[str]:
     steps: list[ShellStep] = []
     for name in paths:
         document = _read_yaml(ROOT / name)
-        extracted = (
-            workflow_steps(name, document)
-            if _workflow_input(name)
-            else action_steps(name, document)
-        )
-        if name in REQUIRED_INPUTS and not extracted:
-            msg = f"{name} yielded no inline shell script"
-            raise ShellError(msg)
+        if _workflow_input(name):
+            extracted = workflow_steps(name, document)
+            if not extracted:
+                msg = f"workflow {name} yielded no inline shell script"
+                raise ShellError(msg)
+        elif is_composite_action(name, document):
+            extracted = action_steps(name, document)
+            if not extracted:
+                msg = f"composite action {name} yielded no inline shell script"
+                raise ShellError(msg)
+        else:
+            extracted = []
         steps.extend(extracted)
     if not steps:
         msg = "no inline GitHub Actions shell scripts were extracted"
