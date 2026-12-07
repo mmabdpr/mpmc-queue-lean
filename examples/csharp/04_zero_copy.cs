@@ -15,17 +15,19 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
-using Mpmc.Lean;
 
-namespace Examples.ZeroCopy;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class ZeroCopyExample
 {
     private const int FrameCount = 3;
     private const int SlotSize = 128;
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Standalone example entry point converts any failure into its documented nonzero exit code.")]
     private static int Main()
     {
         string name = NewChannelName();
@@ -39,7 +41,7 @@ internal static class Program
 
             // 1. Explicit reservation: reserve a slot, write the frame into the
             // real slot memory, then publish exactly the bytes written.
-            var first = new OutgoingFrame(0);
+            OutgoingFrame first = new(0);
             if (reservation.TryReserve() != ShmSendStatus.Ok)
             {
                 throw new InvalidOperationException("frame 0: could not reserve a slot");
@@ -54,7 +56,7 @@ internal static class Program
 
             // 2. Callback writer: the channel reserves and publishes around the
             // writer, so the payload is serialized straight into slot memory.
-            var second = new OutgoingFrame(1);
+            OutgoingFrame second = new(1);
             RequirePublished(
                 channel.TrySendWith(
                     second,
@@ -168,11 +170,15 @@ internal static class Program
         }
     }
 
-    private static byte[] PayloadFor(int sequence) =>
-        Encoding.UTF8.GetBytes($"job-{sequence:D4}");
+    private static byte[] PayloadFor(int sequence)
+    {
+        return Encoding.UTF8.GetBytes($"job-{sequence:D4}");
+    }
 
-    private static string NewChannelName() =>
-        $"mpmc-cs-zerocopy-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    private static string NewChannelName()
+    {
+        return $"mpmc-cs-zerocopy-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    }
 
     private sealed class OutgoingFrame(int sequence)
     {

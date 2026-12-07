@@ -11,7 +11,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -n "${TEST_SRCDIR:-}" ]]; then
   if [[ -n "${TEST_WORKSPACE:-}" &&
-        -d "${TEST_SRCDIR}/${TEST_WORKSPACE}/bindings/cpp/include" ]]; then
+    -d "${TEST_SRCDIR}/${TEST_WORKSPACE}/bindings/cpp/include" ]]; then
     root="${TEST_SRCDIR}/${TEST_WORKSPACE}"
   elif [[ -d "${TEST_SRCDIR}/_main/bindings/cpp/include" ]]; then
     root="${TEST_SRCDIR}/_main"
@@ -35,7 +35,7 @@ tmp="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/mpmc-fluent.XXXXXX")"
 trap 'rm -rf "${tmp}"' EXIT
 
 flags=(-std=c++20 -fsyntax-only -Wall -Wextra -Wpedantic
-       -I"${root}/bindings/cpp/include" -I"${root}/bindings/c/include")
+  -I"${root}/bindings/cpp/include" -I"${root}/bindings/c/include")
 
 cat >"${tmp}/positive.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"
@@ -115,7 +115,7 @@ expect_fail() {
     exit 1
   fi
   if grep -Eq 'use of undeclared identifier|unknown type name|expected .* before|was not declared in this scope|has not been declared|does not name a type' \
-      "${tmp}/${name}.log"; then
+    "${tmp}/${name}.log"; then
     echo "FAIL: ${name} failed for an unrelated reason" >&2
     cat "${tmp}/${name}.log" >&2
     exit 1
@@ -428,7 +428,6 @@ void probe(fluent::disposition_borrow &b) {
 }
 EOF
 expect_fail disposition_for_each_byte_ref "static assertion|for_each_byte|invocable"
-
 
 cat >"${tmp}/copy.cpp" <<'EOF'
 #include "mpmc/shm_fluent.hpp"

@@ -1,0 +1,260 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+# The contents of this file are subject to the Common Public Attribution
+# License Version 1.0 (the "License"); you may not use this file except in
+# compliance with the License. You may obtain a copy of the License at
+# https://opensource.org/license/cpal-1-0.
+# The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+# Abdollahpour. See LICENSE and NOTICE.
+---
+name: Quality
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BAZELISK_VERSION: '1.31.0'
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  source:
+    name: Quality (source and config, ${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+          - name: macOS 15
+            os: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pin Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12.3'
+
+      - name: Pin Node for Markdown tooling
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Exact patch release, verified in the Node 24 LTS line.  Move this
+          # together with the markdown tooling review rather than tracking 24.
+          node-version: '24.23.0'
+
+      - name: Install Python venv support
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv
+
+      - name: Check toolchain versions
+        run: |
+          source tools/quality/toolchains.env
+          require_version python3 "$PYTHON_VERSION" "$(python3 --version 2>&1)"
+
+      - name: Install pinned tools
+        run: tools/quality/install_tools.sh
+
+      - name: CodeQL alert checker self-test
+        run: python3 tools/check_codeql_alerts.py --selftest
+
+      - name: Run source-quality checks
+        run: tools/quality.sh
+
+  cpp_static:
+    name: C/C++ static analysis (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
+
+      - name: Pin Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12.3'
+
+      - name: Install LLVM 18.1.8 and host toolchain
+        run: |
+          source tools/quality/toolchains.env
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ python3-venv xz-utils
+          case "$(uname -m)" in
+            x86_64 | amd64)
+              llvm_asset="clang+llvm-${QUALITY_LLVM_VERSION}-x86_64-linux-gnu-ubuntu-18.04.tar.xz"
+              llvm_sha=54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36
+              # The official x86_64 archive is built against Ubuntu 18.04's
+              # ncurses5 ABI.  Ubuntu 24.04 ships only libtinfo.so.6, so install
+              # the exact jammy compatibility library that provides
+              # libtinfo.so.5 (versioned NCURSES_TINFO_5.0.19991023 symbols).
+              libtinfo_deb=libtinfo5_6.3-2ubuntu0.3_amd64.deb
+              libtinfo_sha=4df4288404108f1a156d014e8764a064e977e34e6d44931ab60451694c03c90d
+              libtinfo_url="https://snapshot.ubuntu.com/ubuntu/20260902T000000Z/pool/universe/n/ncurses/$libtinfo_deb"
+              ;;
+            aarch64 | arm64)
+              llvm_asset="clang+llvm-${QUALITY_LLVM_VERSION}-aarch64-linux-gnu.tar.xz"
+              llvm_sha=dcaa1bebbfbb86953fdfbdc7f938800229f75ad26c5c9375ef242edad737d999
+              libtinfo_deb=
+              libtinfo_sha=
+              libtinfo_url=
+              ;;
+            *)
+              echo "unsupported LLVM host architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$llvm_asset" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${QUALITY_LLVM_VERSION}/$llvm_asset"
+          printf '%s  %s\n' "$llvm_sha" "$RUNNER_TEMP/$llvm_asset" | sha256sum -c -
+          sudo mkdir -p "/opt/llvm-${QUALITY_LLVM_VERSION}"
+          sudo tar -xJf "$RUNNER_TEMP/$llvm_asset" \
+            -C "/opt/llvm-${QUALITY_LLVM_VERSION}" --strip-components=1
+          for tool in clang clang++ clang-tidy; do
+            sudo ln -sfn "/opt/llvm-${QUALITY_LLVM_VERSION}/bin/$tool" \
+              "/usr/local/bin/${tool}-18"
+          done
+          # The archive discovers its resource-dir headers relative to the
+          # executable path, so a /usr/local/bin symlink cannot find stddef.h.
+          # Point the compiler lanes at the real archive binaries.
+          echo "CC=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang++" >> "$GITHUB_ENV"
+          if [[ -n "$libtinfo_deb" ]]; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$libtinfo_deb" \
+              "$libtinfo_url"
+            printf '%s  %s\n' "$libtinfo_sha" "$RUNNER_TEMP/$libtinfo_deb" | sha256sum -c -
+            sudo dpkg -i "$RUNNER_TEMP/$libtinfo_deb"
+          fi
+
+      - name: Toolchain
+        run: |
+          source tools/quality/toolchains.env
+          require_version python3 "$PYTHON_VERSION" "$(python3 --version 2>&1)"
+          require_version "$CC" "$QUALITY_LLVM_VERSION" "$("$CC" --version)"
+          require_version "$CXX" "$QUALITY_LLVM_VERSION" "$("$CXX" --version)"
+          require_version gcc "$GCC_VERSION" "$(gcc --version)"
+          require_version g++ "$GCC_VERSION" "$(g++ --version)"
+          require_version clang-tidy "$CLANG_TIDY_VERSION" \
+            "$(clang-tidy-18 --version)"
+          bazel --version
+
+      - name: Check formatting
+        run: |
+          source tools/quality/toolchains.env
+          case "$(uname -m)" in
+            x86_64 | amd64)
+              wheel=clang_format-18.1.8-py2.py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+              wheel_sha=2de122b8aa78ba49e326f974131caab2c79f4ae877c227cd4e3e5d82a98d21e5
+              wheel_url=https://files.pythonhosted.org/packages/05/a8/d94adc8025c6a313bed5da994c421fff7dc4288d20028b309b1d45e15032/$wheel
+              ;;
+            aarch64 | arm64)
+              wheel=clang_format-18.1.8-py2.py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl
+              wheel_sha=d2db077523bd4517b41fa6adb2e5ee63fc91bc7b641dc6e28b959fa8050cf41b
+              wheel_url=https://files.pythonhosted.org/packages/37/00/bd44b4d3e5d80560297d49ee7be0ed87260453a5115c6f613527f122a2e2/$wheel
+              ;;
+            *)
+              echo "unsupported clang-format host architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          curl -fsSL "$wheel_url" -o "$RUNNER_TEMP/$wheel"
+          printf '%s  %s\n' "$wheel_sha" "$RUNNER_TEMP/$wheel" | sha256sum -c -
+          python3 -m venv "$RUNNER_TEMP/clang-format"
+          "$RUNNER_TEMP/clang-format/bin/pip" install \
+            --disable-pip-version-check --no-deps "$RUNNER_TEMP/$wheel"
+          formatter="$RUNNER_TEMP/clang-format/bin/clang-format"
+          require_version clang-format "$CLANG_FORMAT_VERSION" \
+            "$("$formatter" --version)"
+          CLANG_FORMAT="$formatter" tools/clang_format.sh
+
+      - name: Run clang-tidy
+        env:
+          CLANG_TIDY: clang-tidy-18
+        run: python3 tools/clang_tidy.py --jobs 4
+
+      - name: Audit generated kernel suppressions
+        run: |
+          python3 tools/check_ci_guards.py kernel-diagnostics \
+            --clang-tidy clang-tidy-18 --root "$PWD"
+
+  cpp_static_macos:
+    name: C/C++ static analysis (macOS 15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
+
+      - name: Pin Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12.3'
+
+      - name: Install LLVM 18
+        run: |
+          brew install llvm@18
+          "$(brew --prefix llvm@18)/bin/clang-tidy" --version | sed -n '1p'
+
+      - name: Toolchain
+        run: |
+          source tools/quality/toolchains.env
+          require_version python3 "$PYTHON_VERSION" "$(python3 --version 2>&1)"
+          require_version "$CC" "$APPLE_CLANG_VERSION" "$("$CC" --version)"
+          require_version "$CXX" "$APPLE_CLANG_VERSION" "$("$CXX" --version)"
+          require_version clang-tidy "$HOMEBREW_LLVM_VERSION" \
+            "$("$(brew --prefix llvm@18)/bin/clang-tidy" --version)"
+          bazel --version
+
+      - name: Check formatting
+        run: |
+          source tools/quality/toolchains.env
+          formatter="$(brew --prefix llvm@18)/bin/clang-format"
+          require_version clang-format "$CLANG_FORMAT_VERSION" \
+            "$("$formatter" --version)"
+          CLANG_FORMAT="$formatter" tools/clang_format.sh
+
+      - name: Run clang-tidy
+        run: |
+          CLANG_TIDY="$(brew --prefix llvm@18)/bin/clang-tidy" \
+            python3 tools/clang_tidy.py --jobs 4
+
+      - name: Audit generated kernel suppressions
+        run: |
+          python3 tools/check_ci_guards.py kernel-diagnostics \
+            --clang-tidy "$(brew --prefix llvm@18)/bin/clang-tidy" \
+            --root "$PWD"

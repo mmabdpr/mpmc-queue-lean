@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Tests
 
 Run the full Bazel suite, then the binding-specific, sanitizer, and proof
@@ -41,16 +46,32 @@ tools/test_csharp.sh
 tools/package_smoke.sh
 ```
 
-The C# negative fixture compiles three separate cases: a returned scoped
-`ReadOnlySpan<byte>`, a returned scoped `ShmBorrow`, and a captured
-`ShmBorrow`. Each must fail with the expected compiler diagnostic; a clean
-build fails the check. The C++ compile-fail test invokes the matrix `CXX` and
-checks both the negative diagnostic and a positive reference-escape control. CI runs formatting and the negative fixture in a separate Linux x64 job; the
-C# test lanes set `MPMC_CSHARP_STATIC_CHECKS=0` and run the suite only.
+The C# negative fixture first runs an offline parser self-test, then compiles a
+positive control without a negative define, then builds three negative cases: a
+returned scoped `ReadOnlySpan<byte>` (CS8352), a returned scoped `ShmBorrow`
+(CS8352), and a captured `ShmBorrow` (CS9108 or CS8175). Diagnostics are parsed
+with file, line, and column. Each negative build must report an allowed
+compiler code at the fixture's `Program.cs` on a line inside that case's
+preprocessor region, and every parsed compiler error in the build must use an
+allowed code, including errors from the referenced project or generated files.
+A clean build, an unrelated diagnostic, or a build that fails only with
+MSBuild/NETSDK errors fails the check. The C++ compile-fail test invokes the
+matrix `CXX` and checks both the negative diagnostic and a positive
+reference-escape control.
+`tools/test_csharp_static.sh` runs the solution build, `dotnet format`, the
+negative fixture, and the publish analysis in a separate Linux x64 job; the C#
+test lanes set `MPMC_CSHARP_STATIC_CHECKS=0` and run the suite only.
 
-Development pushes run the Linux `CI` workflow. Pull requests to `main` and
-`main` pushes also run `.github/workflows/macos.yml`; that macOS result is a
-merge gate, not a per-push job.
+Every development-branch push runs `CI`, `macOS CI`, `Quality`, and `CodeQL`.
+Pull requests targeting `main` run the same four workflows, and CodeQL also
+runs on a weekly schedule. The merge gate records the push run for the branch
+head and the pull request run for the merge result.
+
+CI also parses every `tools/*.py` with CPython 3.11 in the Lean job, so a
+3.12-only syntax cannot replace the documented Python 3.11 minimum.
+`tools/quality.sh` additionally parses and lints every `PY` heredoc and
+single-line `python3 -c` argument embedded in the tracked shell inputs and
+workflow `run:` blocks; see [source quality](quality.md).
 
 ## Sanitizers
 
@@ -79,8 +100,14 @@ lake build
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
-test -z "$(git status --porcelain -- bindings/c/include/mpmc/detail/kernel.inc 'bindings/c/tests/kernel_trace*.txt')"
+python3 tools/check_ci_guards.py generated
 ```
+
+`check_ci_guards.py generated` compares the exact generator-owned set --
+`kernel.inc` plus the eight trace files -- with a NUL-separated `git ls-files`
+listing, rejecting a missing or unexpected entry. It then checks the separate
+`git status` exit status and output; a failed Git call can no longer pass as a
+clean command substitution.
 
 The audit rejects `sorry`, `admit`, new axioms, and unexpected axiom
 dependencies. See [verification](verify.md).

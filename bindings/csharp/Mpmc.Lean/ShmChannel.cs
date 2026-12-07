@@ -8,7 +8,6 @@
 // Abdollahpour. See LICENSE and NOTICE.
 
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.InteropServices;
 using System.Text;
 using Mpmc.Lean.Interop;
 
@@ -41,7 +40,10 @@ public sealed class ShmChannel : IDisposable
     /// <summary>Failed native recycles observed by this handle.</summary>
     public long RecycleFailures => Interlocked.Read(ref _recycleFailures);
 
-    internal void NoteRecycleFailure() => Interlocked.Increment(ref _recycleFailures);
+    internal void NoteRecycleFailure()
+    {
+        _ = Interlocked.Increment(ref _recycleFailures);
+    }
 
     /// <summary>Fixed slot count.</summary>
     public int Capacity { get; }
@@ -77,30 +79,59 @@ public sealed class ShmChannel : IDisposable
     internal nint Raw => _handle.Raw;
 
 #if MPMC_CSHARP_TESTING
-    internal void TestExhaustDataQueue() => NativeMethods.ShmTestExhaustDataQueue(_handle.Raw);
+    internal void TestExhaustDataQueue()
+    {
+        NativeMethods.ShmTestExhaustDataQueue(_handle.Raw);
+    }
 
-    internal void TestRestoreLimits() => NativeMethods.ShmTestRestoreLimits(_handle.Raw);
+    internal void TestRestoreLimits()
+    {
+        NativeMethods.ShmTestRestoreLimits(_handle.Raw);
+    }
 
-    internal ulong TestReleaseAttempts() => NativeMethods.ShmTestReleaseAttempts();
+    internal static ulong TestReleaseAttempts()
+    {
+        return NativeMethods.ShmTestReleaseAttempts();
+    }
 
-    internal void TestResetReleaseAttempts() => NativeMethods.ShmTestResetReleaseAttempts();
+    internal static void TestResetReleaseAttempts()
+    {
+        NativeMethods.ShmTestResetReleaseAttempts();
+    }
 #endif
 
     internal void AcquireLease()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(ShmChannel));
-        }
+        ThrowIfDisposed();
         _handle.AddRef();
-        if (Volatile.Read(ref _disposed) != 0)
+        bool disposed = Volatile.Read(ref _disposed) != 0;
+        if (disposed)
         {
             _handle.ReleaseRef();
-            throw new ObjectDisposedException(nameof(ShmChannel));
+            ThrowIfDisposed();
         }
     }
 
-    internal void ReleaseRef() => _handle.ReleaseRef();
+    private void ThrowIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            ThrowDisposed();
+        }
+    }
+
+    [DoesNotReturn]
+    private static void ThrowDisposed()
+    {
+        // The public API contract requires ObjectName to be the short type
+        // name; ObjectDisposedException.ThrowIf reports the full type name.
+        throw new ObjectDisposedException(nameof(ShmChannel));
+    }
+
+    internal void ReleaseRef()
+    {
+        _handle.ReleaseRef();
+    }
 
     /// <summary>
     /// Creates or attaches a channel. The same-UID peer contract must be
@@ -109,11 +140,7 @@ public sealed class ShmChannel : IDisposable
     /// <exception cref="ShmException">The native connect failed.</exception>
     public static ShmChannel Connect(string name, in ShmOptions options)
     {
-        if (!TryConnect(name, options, out ShmChannel? channel, out ShmStatus status))
-        {
-            throw new ShmException(status);
-        }
-        return channel;
+        return !TryConnect(name, options, out ShmChannel? channel, out ShmStatus status) ? throw new ShmException(status) : channel;
     }
 
     /// <summary>Attempts to create or attach a channel without throwing for native failures.</summary>
@@ -143,7 +170,7 @@ public sealed class ShmChannel : IDisposable
         int nativeStatus;
         unsafe
         {
-            var config = new ShmConfig
+            ShmConfig config = new()
             {
                 Size = (uint)sizeof(ShmConfig),
                 Peers = (uint)options.Peers,
@@ -162,7 +189,7 @@ public sealed class ShmChannel : IDisposable
             return false;
         }
 
-        var handle = new ShmHandle(pointer);
+        ShmHandle handle = new(pointer);
         ulong capacity = NativeMethods.ShmCapacity(pointer);
         ulong slotSize = NativeMethods.ShmSlotSize(pointer);
         if (capacity > int.MaxValue || slotSize > int.MaxValue || slotSize < 1)
@@ -212,7 +239,7 @@ public sealed class ShmChannel : IDisposable
         }
 
         ShmNative.EnsureDispositionCompatible();
-        var nonce = new ShmNonce
+        ShmNonce nonce = new()
         {
             Lo = (ulong)expected.Value,
             Hi = (ulong)(expected.Value >> 64),
@@ -248,7 +275,7 @@ public sealed class ShmChannel : IDisposable
                 }
             }
             ShmCleanupOutcome cleanup =
-                status == (int)ShmStatus.Exhausted || status == (int)ShmStatus.Corrupt
+                status is ((int)ShmStatus.Exhausted) or ((int)ShmStatus.Corrupt)
                     ? ShmCleanupOutcome.Unknown
                     : ShmCleanupOutcome.NotAttempted;
             return SendResult(status, ShmSendDisposition.Failed, cleanup);
@@ -289,7 +316,7 @@ public sealed class ShmChannel : IDisposable
             {
                 if (NativeMethods.ShmCancel(_handle.Raw, ref ticket) != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
                 throw new InvalidOperationException("native reservation returned an invalid buffer");
             }
@@ -306,7 +333,7 @@ public sealed class ShmChannel : IDisposable
             {
                 if (NativeMethods.ShmCancel(_handle.Raw, ref ticket) != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
                 throw;
             }
@@ -316,15 +343,13 @@ public sealed class ShmChannel : IDisposable
                 int cancelStatus = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
                 if (cancelStatus != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
-                if (cancelStatus == (int)ShmStatus.Invalid ||
-                    cancelStatus == (int)ShmStatus.Forked)
-                {
-                    throw new InvalidOperationException(
-                        $"unexpected native cancel status {((ShmStatus)cancelStatus)}");
-                }
-                return CanceledResult(cancelStatus);
+                return cancelStatus is ((int)ShmStatus.Invalid) or
+                    ((int)ShmStatus.Forked)
+                    ? throw new InvalidOperationException(
+                        $"unexpected native cancel status {(ShmStatus)cancelStatus}")
+                    : CanceledResult(cancelStatus);
             }
 
             if (decision.Length > (int)capacity)
@@ -332,15 +357,13 @@ public sealed class ShmChannel : IDisposable
                 int cancelStatus = NativeMethods.ShmCancel(_handle.Raw, ref ticket);
                 if (cancelStatus != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
-                if (cancelStatus == (int)ShmStatus.Invalid ||
-                    cancelStatus == (int)ShmStatus.Forked)
-                {
-                    throw new InvalidOperationException(
-                        $"unexpected native cancel status {((ShmStatus)cancelStatus)}");
-                }
-                return new ShmSendResult(
+                return cancelStatus is ((int)ShmStatus.Invalid) or
+                    ((int)ShmStatus.Forked)
+                    ? throw new InvalidOperationException(
+                        $"unexpected native cancel status {(ShmStatus)cancelStatus}")
+                    : new ShmSendResult(
                     ShmSendDisposition.Failed,
                     ShmSendStatus.TooLarge,
                     CleanupOutcome(cancelStatus),
@@ -348,23 +371,17 @@ public sealed class ShmChannel : IDisposable
             }
 
             int publishStatus = NativeMethods.ShmPublish(_handle.Raw, ref ticket, (ulong)decision.Length);
-            if (publishStatus == (int)ShmStatus.Ok)
-            {
-                return new ShmSendResult(
+            return publishStatus == (int)ShmStatus.Ok
+                ? new ShmSendResult(
                     ShmSendDisposition.Published,
                     ShmSendStatus.Ok,
                     ShmCleanupOutcome.NotAttempted,
-                    ShmStatus.Ok);
-            }
-
-            if (publishStatus == (int)ShmStatus.Invalid ||
-                publishStatus == (int)ShmStatus.Forked)
-            {
-                throw new InvalidOperationException(
-                    $"native publish returned {((ShmStatus)publishStatus)}");
-            }
-
-            return new ShmSendResult(
+                    ShmStatus.Ok)
+                : publishStatus is ((int)ShmStatus.Invalid) or
+                ((int)ShmStatus.Forked)
+                ? throw new InvalidOperationException(
+                    $"native publish returned {(ShmStatus)publishStatus}")
+                : new ShmSendResult(
                 ShmSendDisposition.Failed,
                 MapSendStatus(publishStatus),
                 ShmCleanupOutcome.Unknown,
@@ -405,7 +422,7 @@ public sealed class ShmChannel : IDisposable
                 int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
                 if (cleanupStatus != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
                 return new ShmReceiveResult(
                     ShmReceiveStatus.Corrupt,
@@ -425,7 +442,7 @@ public sealed class ShmChannel : IDisposable
                 int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
                 if (cleanupStatus != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
                 throw;
             }
@@ -433,7 +450,7 @@ public sealed class ShmChannel : IDisposable
             int releaseStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
             if (releaseStatus != (int)ShmStatus.Ok)
             {
-                Interlocked.Increment(ref _recycleFailures);
+                _ = Interlocked.Increment(ref _recycleFailures);
             }
             return new ShmReceiveResult(
                 ShmReceiveStatus.Ok,
@@ -478,7 +495,7 @@ public sealed class ShmChannel : IDisposable
                 int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
                 if (cleanupStatus != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
                 return new ShmDispositionResult(
                     ShmReceiveStatus.Corrupt,
@@ -502,7 +519,7 @@ public sealed class ShmChannel : IDisposable
                 int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
                 if (cleanupStatus != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
                 throw;
             }
@@ -526,7 +543,7 @@ public sealed class ShmChannel : IDisposable
                     status = NativeMethods.ShmRelease(_handle.Raw, ref message);
                     if (status != (int)ShmStatus.Ok)
                     {
-                        Interlocked.Increment(ref _recycleFailures);
+                        _ = Interlocked.Increment(ref _recycleFailures);
                     }
                     throw new InvalidOperationException(
                         $"the disposition action returned an invalid value: {(int)disposition}");
@@ -534,7 +551,7 @@ public sealed class ShmChannel : IDisposable
 
             if (status != (int)ShmStatus.Ok)
             {
-                Interlocked.Increment(ref _recycleFailures);
+                _ = Interlocked.Increment(ref _recycleFailures);
             }
             return new ShmDispositionResult(
                 ShmReceiveStatus.Ok,
@@ -578,7 +595,7 @@ public sealed class ShmChannel : IDisposable
                 int cleanupStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
                 if (cleanupStatus != (int)ShmStatus.Ok)
                 {
-                    Interlocked.Increment(ref _recycleFailures);
+                    _ = Interlocked.Increment(ref _recycleFailures);
                 }
                 return new ShmReceiveResult(
                     ShmReceiveStatus.Corrupt,
@@ -594,7 +611,7 @@ public sealed class ShmChannel : IDisposable
             int releaseStatus = NativeMethods.ShmRelease(_handle.Raw, ref message);
             if (releaseStatus != (int)ShmStatus.Ok)
             {
-                Interlocked.Increment(ref _recycleFailures);
+                _ = Interlocked.Increment(ref _recycleFailures);
             }
             return new ShmReceiveResult(
                 ShmReceiveStatus.Ok,
@@ -609,22 +626,31 @@ public sealed class ShmChannel : IDisposable
     }
 
     /// <summary>Creates a reusable explicit reservation session.</summary>
-    public ReservationSession CreateReservationSession() => new(this);
+    public ReservationSession CreateReservationSession()
+    {
+        return new(this);
+    }
 
     /// <summary>Creates a reusable explicit receive session.</summary>
-    public ReceiveSession CreateReceiveSession() => new(this);
+    public ReceiveSession CreateReceiveSession()
+    {
+        return new(this);
+    }
 
     /// <summary>
     /// Starts a lazy, destructive fluent consumer recipe. Payload access is
     /// callback-scoped; rejected messages are released and are not visible to
     /// another consumer.
     /// </summary>
-    public ShmConsume Consume() => new(this);
+    public ShmConsume Consume()
+    {
+        return new(this);
+    }
 
     /// <summary>Logically closes this holder; native close is deferred until in-flight leases exit.</summary>
     public void Dispose()
     {
-        Interlocked.Exchange(ref _disposed, 1);
+        _ = Interlocked.Exchange(ref _disposed, 1);
         _handle.Dispose();
         GC.KeepAlive(_handle);
     }
@@ -655,7 +681,8 @@ public sealed class ShmChannel : IDisposable
     {
         length = 0;
         if (name.Length == 0 || name == "." || name == ".." ||
-            name.Contains('/') || name.Contains('\0'))
+            name.Contains('/', StringComparison.Ordinal) ||
+            name.Contains('\0', StringComparison.Ordinal))
         {
             return false;
         }
@@ -663,7 +690,7 @@ public sealed class ShmChannel : IDisposable
         try
         {
             int bytes = StrictUtf8.GetBytes(name, destination);
-            if (bytes < 1 || bytes > MaxNameBytes)
+            if (bytes is < 1 or > MaxNameBytes)
             {
                 return false;
             }
@@ -683,13 +710,11 @@ public sealed class ShmChannel : IDisposable
 
     private static ShmStatus ValidateOptions(in ShmOptions options)
     {
-        if (options.Capacity < 2 || options.Capacity > (1 << 24) ||
+        return options.Capacity < 2 || options.Capacity > (1 << 24) ||
             (options.Capacity & (options.Capacity - 1)) != 0 ||
-            options.SlotSize < 1 || options.SlotSize > (1 << 30))
-        {
-            return ShmStatus.InvalidConfig;
-        }
-        return ShmStatus.Ok;
+            options.SlotSize < 1 || options.SlotSize > (1 << 30)
+            ? ShmStatus.InvalidConfig
+            : ShmStatus.Ok;
     }
 
     private bool MessageValid(in ShmMessage message)
@@ -704,11 +729,11 @@ public sealed class ShmChannel : IDisposable
         ShmSendDisposition disposition,
         ShmCleanupOutcome cleanup)
     {
-        if (nativeStatus == (int)ShmStatus.Invalid ||
-            nativeStatus == (int)ShmStatus.Forked)
+        if (nativeStatus is ((int)ShmStatus.Invalid) or
+            ((int)ShmStatus.Forked))
         {
             throw new InvalidOperationException(
-                $"unexpected native send status {((ShmStatus)nativeStatus)}");
+                $"unexpected native send status {(ShmStatus)nativeStatus}");
         }
 
         ShmSendStatus status = nativeStatus == (int)ShmStatus.Ok
@@ -759,7 +784,7 @@ public sealed class ShmChannel : IDisposable
             (int)ShmStatus.Removed => ShmSendStatus.Removed,
             (int)ShmStatus.Corrupt => ShmSendStatus.Corrupt,
             (int)ShmStatus.Forked => ShmSendStatus.Forked,
-            _ => throw new InvalidOperationException($"unexpected native send status {((ShmStatus)status)}"),
+            _ => throw new InvalidOperationException($"unexpected native send status {(ShmStatus)status}"),
         };
     }
 
@@ -772,7 +797,7 @@ public sealed class ShmChannel : IDisposable
             (int)ShmStatus.Removed => ShmReceiveStatus.Removed,
             (int)ShmStatus.Corrupt => ShmReceiveStatus.Corrupt,
             (int)ShmStatus.Forked => ShmReceiveStatus.Forked,
-            _ => throw new InvalidOperationException($"unexpected native receive status {((ShmStatus)status)}"),
+            _ => throw new InvalidOperationException($"unexpected native receive status {(ShmStatus)status}"),
         };
     }
 }
@@ -795,7 +820,7 @@ public delegate void ShmMessageReader<TState>(
     scoped ReadOnlySpan<byte> payload);
 
 /// <summary>A writer's publish/cancel decision.</summary>
-public readonly struct ShmWriteDecision
+public readonly struct ShmWriteDecision : IEquatable<ShmWriteDecision>
 {
     private ShmWriteDecision(bool shouldPublish, int length)
     {
@@ -817,5 +842,35 @@ public readonly struct ShmWriteDecision
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         return new ShmWriteDecision(true, length);
+    }
+
+    /// <summary>Compares the publish flag and the published length.</summary>
+    public bool Equals(ShmWriteDecision other)
+    {
+        return ShouldPublish == other.ShouldPublish && Length == other.Length;
+    }
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj)
+    {
+        return obj is ShmWriteDecision other && Equals(other);
+    }
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+    {
+        return HashCode.Combine(ShouldPublish, Length);
+    }
+
+    /// <summary>Equality operator; see <see cref="Equals(ShmWriteDecision)"/>.</summary>
+    public static bool operator ==(ShmWriteDecision left, ShmWriteDecision right)
+    {
+        return left.Equals(right);
+    }
+
+    /// <summary>Inequality operator; see <see cref="Equals(ShmWriteDecision)"/>.</summary>
+    public static bool operator !=(ShmWriteDecision left, ShmWriteDecision right)
+    {
+        return !left.Equals(right);
     }
 }

@@ -1,30 +1,35 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies that callback spans point into the native shared-memory mapping.</summary>
+[SuppressMessage("Design", "CA1515:Consider making public types internal",
+    Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class ZeroCopyAddressTests
 {
+    /// <summary>Verifies callback spans point into the native mapping.</summary>
     [Test]
     public void CallbackSpansPointIntoTheNativeMapping()
     {
         string name = TestEnvironment.NewChannelName();
         try
         {
-            using var channel = ShmChannel.Connect(name, new ShmOptions(8, 32, ShmPeers.SameUid));
+            using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(8, 32, ShmPeers.SameUid));
             nint mappingBase = (nint)NativeTestHooks.MappingBase(channel.Raw);
             ulong mappingBytes = NativeTestHooks.MappingBytes(channel.Raw);
             Assert.AreNotEqual(0, mappingBase);
             Assert.True(mappingBytes > 65536);
 
             nint writerAddress = 0;
-            var sent = channel.TrySendWith(
+            ShmSendResult sent = channel.TrySendWith(
                 0,
-                (int _, Span<byte> slot) =>
+                (_, slot) =>
                 {
                     writerAddress = AddressOf(slot);
                     slot[0] = 1;
@@ -34,9 +39,9 @@ public sealed class ZeroCopyAddressTests
             AssertInDataRegion(writerAddress, mappingBase, mappingBytes);
 
             nint readerAddress = 0;
-            var received = channel.TryReceive(
+            ShmReceiveResult received = channel.TryReceive(
                 0,
-                (int _, ReadOnlySpan<byte> payload) =>
+                (_, payload) =>
                 {
                     readerAddress = AddressOf(payload);
                     Assert.AreEqual(1, payload[0]);
@@ -84,7 +89,13 @@ internal static class NativeTestHooks
         Marshal.GetDelegateForFunctionPointer<HandleToU64>(
             NativeLibrary.GetExport(Library, "mpmc_shm_test_mapping_bytes"));
 
-    internal static ulong MappingBase(nint handle) => Base(handle);
+    internal static ulong MappingBase(nint handle)
+    {
+        return Base(handle);
+    }
 
-    internal static ulong MappingBytes(nint handle) => Bytes(handle);
+    internal static ulong MappingBytes(nint handle)
+    {
+        return Bytes(handle);
+    }
 }

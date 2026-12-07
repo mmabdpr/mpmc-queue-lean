@@ -346,7 +346,7 @@ fn disposition_requeue_preserves_order_and_satisfies_take() {
         .consume()
         .take(1)
         .try_for_each_disposition(|bytes: &[u8]| {
-            assert!(bytes.is_empty());
+            assert_eq!(bytes, b"");
             Disposition::Requeue
         })
         .expect("requeue empty");
@@ -356,7 +356,7 @@ fn disposition_requeue_preserves_order_and_satisfies_take() {
         .consume()
         .take(1)
         .try_for_each_disposition(|bytes: &[u8]| {
-            assert!(bytes.is_empty());
+            assert_eq!(bytes, b"");
             Disposition::Ack
         })
         .expect("ack empty");

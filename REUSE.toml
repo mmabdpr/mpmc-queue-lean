@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Licensing metadata for generated and machine-read files that cannot carry an
+# inline SPDX header.  Every first-party source, documentation, and
+# configuration file carries its own header; the entries below are limited to
+# files whose content is produced by a tool or whose parser rejects comments.
+
+version = 1
+
+# Cargo owns these lockfiles and rewrites them on dependency updates.  Their
+# content is generated resolution metadata, not hand-authored source.
+[[annotations]]
+path = [
+  "bindings/rust/Cargo.lock",
+  "examples/rust/Cargo.lock",
+  "bench/large_compare/iceoryx2/Cargo.lock",
+  "bench/comparators/iceoryx2/Cargo.lock",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mohammad Mahdi Abdollahpour"
+SPDX-License-Identifier = "CPAL-1.0"
+
+# Bazel, Lake, uv, npm, and Prettier read these manifests, lockfiles, and
+# comment-free configuration files.  The recorded dependency graph and layout
+# are not hand-edited and must stay byte-identical after a tool refresh.
+[[annotations]]
+path = [
+  "MODULE.bazel.lock",
+  "lake-manifest.json",
+  "tools/quality/requirements.txt",
+  "tools/quality/package-lock.json",
+  ".prettierrc.json",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mohammad Mahdi Abdollahpour"
+SPDX-License-Identifier = "CPAL-1.0"
+
+# The C kernel include and the kernel trace vectors are emitted by
+# `lake exe mpmc-codegen` and `lake exe mpmc-kernel-trace`.  The generators are
+# checked to reproduce these bytes exactly, so a hand-added header would be
+# overwritten.
+[[annotations]]
+path = [
+  "bindings/c/include/mpmc/detail/kernel.inc",
+  "bindings/c/tests/kernel_trace*.txt",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mohammad Mahdi Abdollahpour"
+SPDX-License-Identifier = "CPAL-1.0"
+
+# Bazelisk and elan read these files as a single literal toolchain token and
+# do not accept comments in them.
+[[annotations]]
+path = [".bazelversion", "lean-toolchain"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mohammad Mahdi Abdollahpour"
+SPDX-License-Identifier = "CPAL-1.0"

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Shared-memory benchmark protocol (pilot revision)
 
 Status: fixed before the pilot in `.bench/results/` was run; not a release
@@ -8,13 +13,13 @@ use the win/non-inferior verdicts as a release claim.
 
 ## Endpoints
 
-| Endpoint | Topology | Payloads | Metric |
-|---|---|---|---|
-| Throughput, per-byte verified | 1P1C and 4P4C | 64 B, 4 KiB, 1 MiB | delivered msg/s, GiB/s |
-| Throughput, descriptor-only ablation | 1P1C | 64 B, 4 KiB, 1 MiB | msg/s only (0 GiB/s credited) |
-| Control plane only | 1P1C and 4P4C | 0 B | msg/s |
-| Serial closed-loop half-RTT | 1P1C | 64 B, 4 KiB, 1 MiB | ns/half-RTT |
-| Batched pipelined half-RTT (sensitivity) | 1P1C | 64 B, 4 KiB, 1 MiB | ns/half-RTT |
+| Endpoint                                 | Topology      | Payloads           | Metric                        |
+| ---------------------------------------- | ------------- | ------------------ | ----------------------------- |
+| Throughput, per-byte verified            | 1P1C and 4P4C | 64 B, 4 KiB, 1 MiB | delivered msg/s, GiB/s        |
+| Throughput, descriptor-only ablation     | 1P1C          | 64 B, 4 KiB, 1 MiB | msg/s only (0 GiB/s credited) |
+| Control plane only                       | 1P1C and 4P4C | 0 B                | msg/s                         |
+| Serial closed-loop half-RTT              | 1P1C          | 64 B, 4 KiB, 1 MiB | ns/half-RTT                   |
+| Batched pipelined half-RTT (sensitivity) | 1P1C          | 64 B, 4 KiB, 1 MiB | ns/half-RTT                   |
 
 Comparators: iceoryx2 0.10.1 (1P1C only), Redis 7.4.5 (`LPUSH`/`BRPOP`,
 1P1C and 4P4C, separate family), NATS 2.15.3 (core, queue group, 1P1C and
@@ -58,6 +63,15 @@ preregistered small-message matrix.
   summary applies the same rule to point estimates and labels it provisional.
 - Failed/timed-out runs are recorded, never replaced. A failed pair makes a
   win/non-inferiority claim conditional at best; the failure rate is reported.
+  A summary row that reports failed runs is itself an evidence failure and
+  exits nonzero.
+- Every declared artifact must exist, be nonempty, and yield at least one
+  validated summary row. Malformed JSON/JSONL, whitespace-only JSONL, and an
+  empty `summary` object are evidence failures, not zero-failure rows.
+- Derived work products (producer count times per-producer work, bitmap
+  rounding, and latency warmup plus measured batches times the batch size) are
+  range-checked before allocation or worker launch; an overflow or zero-work
+  kernel message count is rejected.
 - Descriptor-only runs are an ablation; they never count as delivered bytes.
 - Redis and NATS are separate broker families. Their results are reported but
   are not the 1P1C headline, and a win over a socket broker is not presented

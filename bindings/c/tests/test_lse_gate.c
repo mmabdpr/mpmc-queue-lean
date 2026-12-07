@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -32,13 +33,13 @@ int main(void) {
       .size = sizeof(config),
       .peers = MPMC_SHM_PEERS_SAME_UID,
       .slots = 2,
-      .slot_size = 8,
+      .slot_size = sizeof(uint64_t),
   };
   mpmc_shm_status status = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect("lse-gate-test", &config, &status);
 
-  printf("queue=%p channel=%p status=%d (%s)\n", (void *)queue,
-         (void *)channel, (int)status, mpmc_shm_strerror(status));
+  printf("queue=%p channel=%p status=%d (%s)\n", (void *)queue, (void *)channel,
+         (int)status, mpmc_shm_strerror(status));
 
   mpmc_destroy(queue);
   if (channel != NULL) {
@@ -46,7 +47,7 @@ int main(void) {
   }
 
   if (queue != NULL || channel != NULL || status != MPMC_SHM_UNSUPPORTED) {
-    fprintf(stderr, "LSE-unavailable seam did not fail closed\n");
+    (void)fputs("LSE-unavailable seam did not fail closed\n", stderr);
     return 1;
   }
   return 0;

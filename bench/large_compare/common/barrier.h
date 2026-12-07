@@ -22,11 +22,12 @@
  * one.
  */
 
-#ifndef LARGE_COMPARE_COMMON_BARRIER_H
+#ifndef LARGE_COMPARE_COMMON_BARRIER_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_BARRIER_H
 
 #include "common/stats.h"
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 namespace large_compare {
 
@@ -44,29 +46,43 @@ inline constexpr std::uint32_t kBarrierVersion = 1;
 inline constexpr std::uint32_t kBarrierMaxStreams = 64;
 inline constexpr std::size_t kBarrierHeaderBytes = 64;
 inline constexpr std::size_t kBarrierBytes = 4096;
+inline constexpr std::size_t kBarrierVersionOffset = 8;
+inline constexpr std::size_t kBarrierCountOffset = 12;
+inline constexpr std::size_t kBarrierReadyMaskOffset = 16;
+inline constexpr std::size_t kBarrierGoOffset = 24;
+inline constexpr std::size_t kBarrierAbortOffset = 32;
+inline constexpr std::size_t kBarrierReservedOffset = 40;
+inline constexpr std::size_t kBarrierReservedBytes =
+    kBarrierHeaderBytes - kBarrierReservedOffset;
+inline constexpr std::uint64_t kBarrierSpinMask = 0xffU;
 
 /* Natural alignment already matches the documented offsets. */
 struct barrier_layout {
-  std::uint64_t magic;
-  std::uint32_t version;
-  std::uint32_t count;
-  std::uint64_t ready_mask;
-  std::uint64_t go;
-  std::uint64_t abort;
-  std::uint8_t reserved[24];
+  std::uint64_t magic = 0;
+  std::uint32_t version = 0;
+  std::uint32_t count = 0;
+  std::uint64_t ready_mask = 0;
+  std::uint64_t go = 0;
+  std::uint64_t abort = 0;
+  std::array<std::uint8_t, kBarrierReservedBytes> reserved{};
 };
 
 static_assert(offsetof(barrier_layout, magic) == 0, "barrier magic offset");
-static_assert(offsetof(barrier_layout, version) == 8, "barrier version offset");
-static_assert(offsetof(barrier_layout, count) == 12, "barrier count offset");
-static_assert(offsetof(barrier_layout, ready_mask) == 16,
+static_assert(offsetof(barrier_layout, version) == kBarrierVersionOffset,
+              "barrier version offset");
+static_assert(offsetof(barrier_layout, count) == kBarrierCountOffset,
+              "barrier count offset");
+static_assert(offsetof(barrier_layout, ready_mask) == kBarrierReadyMaskOffset,
               "barrier ready_mask offset");
-static_assert(offsetof(barrier_layout, go) == 24, "barrier go offset");
-static_assert(offsetof(barrier_layout, abort) == 32, "barrier abort offset");
-static_assert(sizeof(barrier_layout) == 64, "barrier layout size");
+static_assert(offsetof(barrier_layout, go) == kBarrierGoOffset,
+              "barrier go offset");
+static_assert(offsetof(barrier_layout, abort) == kBarrierAbortOffset,
+              "barrier abort offset");
+static_assert(sizeof(barrier_layout) == kBarrierHeaderBytes,
+              "barrier layout size");
 
-inline std::uint64_t barrier_full_mask(std::uint32_t count) {
-  return count >= 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
+inline auto barrier_full_mask(std::uint32_t count) -> std::uint64_t {
+  return count >= kBarrierMaxStreams ? UINT64_MAX : (UINT64_C(1) << count) - 1;
 }
 
 /*
@@ -80,11 +96,11 @@ public:
   ~external_barrier() { close(); }
 
   external_barrier(const external_barrier &) = delete;
-  external_barrier &operator=(const external_barrier &) = delete;
+  auto operator=(const external_barrier &) -> external_barrier & = delete;
 
   external_barrier(external_barrier &&other) noexcept { move_from(other); }
 
-  external_barrier &operator=(external_barrier &&other) noexcept {
+  auto operator=(external_barrier &&other) noexcept -> external_barrier & {
     if (this != &other) {
       close();
       move_from(other);
@@ -92,8 +108,8 @@ public:
     return *this;
   }
 
-  bool open(const std::string &path, std::uint32_t count, std::string &error,
-            bool allow_terminal = false) {
+  auto open(const std::string &path, std::uint32_t count, std::string &error,
+            bool allow_terminal = false) -> bool {
     if (count == 0 || count > kBarrierMaxStreams) {
       error = "invalid external barrier stream count";
       return false;
@@ -102,39 +118,39 @@ public:
       error = "external barrier path is empty";
       return false;
     }
-    const int fd = ::open(path.c_str(), O_RDWR, 0);
-    if (fd < 0) {
-      error = std::string("open external barrier failed: ") +
-              std::strerror(errno);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): open is variadic by POSIX
+    const int descriptor = ::open(path.c_str(), O_RDWR, 0);
+    if (descriptor < 0) {
+      error = std::string("open external barrier failed: ") + error_text(errno);
       return false;
     }
-    struct stat info;
-    bool ok = true;
-    if (::fstat(fd, &info) != 0) {
-      error = std::string("stat external barrier failed: ") +
-              std::strerror(errno);
-      ok = false;
+    struct stat info {};
+    bool succeeded = true;
+    if (::fstat(descriptor, &info) != 0) {
+      error = std::string("stat external barrier failed: ") + error_text(errno);
+      succeeded = false;
     } else if (info.st_size < static_cast<off_t>(kBarrierHeaderBytes)) {
       error = "external barrier file is too small";
-      ok = false;
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
+    if (succeeded) {
       base = ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
-                    fd, 0);
+                    descriptor, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap external barrier failed: ") +
-                std::strerror(errno);
-        ok = false;
+        error =
+            std::string("mmap external barrier failed: ") + error_text(errno);
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       return false;
     }
     close();
     base_ = static_cast<std::uint8_t *>(base);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): mapped barrier storage has the fixed barrier layout
     header_ = reinterpret_cast<barrier_layout *>(base_);
     const std::uint64_t magic =
         __atomic_load_n(&header_->magic, __ATOMIC_ACQUIRE);
@@ -167,10 +183,10 @@ public:
     }
   }
 
-  bool valid() const { return header_ != nullptr; }
-  std::uint32_t count() const { return count_; }
+  [[nodiscard]] auto valid() const -> bool { return header_ != nullptr; }
+  [[nodiscard]] auto count() const -> std::uint32_t { return count_; }
 
-  bool mark_ready(std::uint32_t index, std::string &error) {
+  auto mark_ready(std::uint32_t index, std::string &error) -> bool {
     if (!valid()) {
       error = "external barrier is not open";
       return false;
@@ -195,17 +211,17 @@ public:
     return true;
   }
 
-  std::uint64_t ready_mask() const {
+  [[nodiscard]] auto ready_mask() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->ready_mask, __ATOMIC_ACQUIRE)
                    : 0;
   }
 
-  bool go() const {
+  [[nodiscard]] auto go() const -> bool {
     return valid() &&
            __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1);
   }
 
-  bool release_go() {
+  auto release_go() -> bool {
     if (!valid()) {
       return false;
     }
@@ -215,20 +231,20 @@ public:
       return false;
     }
     std::uint64_t expected = 0;
-    return __atomic_compare_exchange_n(
-        &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
-        __ATOMIC_RELAXED);
+    return __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(1),
+                                       false, __ATOMIC_RELEASE,
+                                       __ATOMIC_RELAXED);
   }
 
-  std::uint64_t go_value() const {
+  [[nodiscard]] auto go_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) : 0;
   }
 
-  std::uint64_t abort_value() const {
+  [[nodiscard]] auto abort_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) : 0;
   }
 
-  bool aborted() const {
+  [[nodiscard]] auto aborted() const -> bool {
     return valid() &&
            (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(2) ||
             __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) != 0);
@@ -252,7 +268,8 @@ public:
    * the plain wait.
    */
   template <typename Poll>
-  bool wait_go(std::uint64_t deadline_ns, std::string &error, Poll &&poll) {
+  auto wait_go(std::uint64_t deadline_ns, std::string &error,
+               Poll &&poll) -> bool {
     if (!valid()) {
       error = "external barrier is not open";
       return false;
@@ -267,12 +284,12 @@ public:
       if (__atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) == UINT64_C(1)) {
         return true;
       }
-      if ((spins++ & 0xffu) == 0) {
+      if ((spins++ & kBarrierSpinMask) == 0) {
         if (now_ns() > deadline_ns) {
           error = "start deadline exceeded";
           return false;
         }
-        if (!poll(error)) {
+        if (!std::forward<Poll>(poll)(error)) {
           return false;
         }
       }
@@ -280,7 +297,7 @@ public:
     }
   }
 
-  bool wait_go(std::uint64_t deadline_ns, std::string &error) {
+  auto wait_go(std::uint64_t deadline_ns, std::string &error) -> bool {
     return wait_go(deadline_ns, error, [](std::string &) { return true; });
   }
 
@@ -307,7 +324,8 @@ private:
  */
 class barrier_abort_guard {
 public:
-  explicit barrier_abort_guard(external_barrier &barrier) : barrier_(&barrier) {}
+  explicit barrier_abort_guard(external_barrier &barrier)
+      : barrier_(&barrier) {}
   ~barrier_abort_guard() {
     if (!released_) {
       barrier_->abort();
@@ -315,7 +333,9 @@ public:
   }
 
   barrier_abort_guard(const barrier_abort_guard &) = delete;
-  barrier_abort_guard &operator=(const barrier_abort_guard &) = delete;
+  auto operator=(const barrier_abort_guard &) -> barrier_abort_guard & = delete;
+  barrier_abort_guard(barrier_abort_guard &&) = delete;
+  auto operator=(barrier_abort_guard &&) -> barrier_abort_guard & = delete;
 
   void release() { released_ = true; }
 
@@ -335,10 +355,12 @@ public:
   ~barrier_admin() { close(); }
 
   barrier_admin(const barrier_admin &) = delete;
-  barrier_admin &operator=(const barrier_admin &) = delete;
+  auto operator=(const barrier_admin &) -> barrier_admin & = delete;
+  barrier_admin(barrier_admin &&) = delete;
+  auto operator=(barrier_admin &&) -> barrier_admin & = delete;
 
-  bool create(const std::string &path, std::uint32_t count,
-              std::string &error) {
+  auto create(const std::string &path, std::uint32_t count,
+              std::string &error) -> bool {
     if (count == 0 || count > kBarrierMaxStreams) {
       error = "invalid external barrier stream count";
       return false;
@@ -347,36 +369,38 @@ public:
       error = "external barrier path is empty";
       return false;
     }
-    const int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd < 0) {
-      error = std::string("create external barrier failed: ") +
-              std::strerror(errno);
+    const int descriptor =
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg, hicpp-vararg): open is variadic by POSIX
+        ::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (descriptor < 0) {
+      error =
+          std::string("create external barrier failed: ") + error_text(errno);
       return false;
     }
-    bool ok = true;
-    if (::ftruncate(fd, static_cast<off_t>(kBarrierBytes)) != 0) {
-      error = std::string("truncate external barrier failed: ") +
-              std::strerror(errno);
-      ok = false;
+    bool succeeded = true;
+    if (::ftruncate(descriptor, static_cast<off_t>(kBarrierBytes)) != 0) {
+      error =
+          std::string("truncate external barrier failed: ") + error_text(errno);
+      succeeded = false;
     }
     void *base = nullptr;
-    if (ok) {
-      base =
-          ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
-                fd, 0);
+    if (succeeded) {
+      base = ::mmap(nullptr, kBarrierBytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    descriptor, 0);
       if (base == MAP_FAILED) {
-        error = std::string("mmap external barrier failed: ") +
-                std::strerror(errno);
-        ok = false;
+        error =
+            std::string("mmap external barrier failed: ") + error_text(errno);
+        succeeded = false;
         base = nullptr;
       }
     }
-    ::close(fd);
-    if (!ok) {
+    ::close(descriptor);
+    if (!succeeded) {
       return false;
     }
     close();
     base_ = static_cast<std::uint8_t *>(base);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): mapped barrier storage has the fixed barrier layout
     header_ = reinterpret_cast<barrier_layout *>(base_);
     count_ = count;
     std::memset(base_, 0, kBarrierBytes);
@@ -395,10 +419,10 @@ public:
     }
   }
 
-  bool valid() const { return header_ != nullptr; }
-  std::uint32_t count() const { return count_; }
+  [[nodiscard]] auto valid() const -> bool { return header_ != nullptr; }
+  [[nodiscard]] auto count() const -> std::uint32_t { return count_; }
 
-  bool wait_ready(std::uint64_t deadline_ns, std::string &error) const {
+  auto wait_ready(std::uint64_t deadline_ns, std::string &error) const -> bool {
     if (!valid()) {
       error = "external barrier is not open";
       return false;
@@ -421,12 +445,12 @@ public:
     }
   }
 
-  std::uint64_t ready_mask() const {
+  [[nodiscard]] auto ready_mask() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->ready_mask, __ATOMIC_ACQUIRE)
                    : 0;
   }
 
-  bool release_go() {
+  auto release_go() -> bool {
     if (!valid()) {
       return false;
     }
@@ -436,16 +460,16 @@ public:
       return false;
     }
     std::uint64_t expected = 0;
-    return __atomic_compare_exchange_n(
-        &header_->go, &expected, UINT64_C(1), false, __ATOMIC_RELEASE,
-        __ATOMIC_RELAXED);
+    return __atomic_compare_exchange_n(&header_->go, &expected, UINT64_C(1),
+                                       false, __ATOMIC_RELEASE,
+                                       __ATOMIC_RELAXED);
   }
 
-  std::uint64_t go_value() const {
+  [[nodiscard]] auto go_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->go, __ATOMIC_ACQUIRE) : 0;
   }
 
-  std::uint64_t abort_value() const {
+  [[nodiscard]] auto abort_value() const -> std::uint64_t {
     return valid() ? __atomic_load_n(&header_->abort, __ATOMIC_ACQUIRE) : 0;
   }
 
@@ -468,4 +492,4 @@ private:
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_BARRIER_H */
+#endif // LARGE_COMPARE_COMMON_BARRIER_H

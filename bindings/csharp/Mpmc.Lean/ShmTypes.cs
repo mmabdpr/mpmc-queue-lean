@@ -7,9 +7,15 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
+using System.Diagnostics.CodeAnalysis;
+
 namespace Mpmc.Lean;
 
 /// <summary>Declares which other processes may attach to a channel.</summary>
+[SuppressMessage(
+    "Design",
+    "CA1028:Enum Storage should be Int32",
+    Justification = "The underlying type mirrors the native uint32_t peers field in the fixed C ABI; changing it would alter the public enum contract.")]
 public enum ShmPeers : uint
 {
     /// <summary>No trust is declared; <c>Connect</c> fails closed.</summary>
@@ -36,61 +42,139 @@ public readonly record struct ShmOptions(
 /// <summary>Native shared-memory status values.</summary>
 public enum ShmStatus : int
 {
+    /// <summary>The operation completed successfully.</summary>
     Ok = 0,
+
+    /// <summary>No message was available to receive.</summary>
     Empty = 1,
+
+    /// <summary>No free slot or buffer was available.</summary>
     NoBuffer = 2,
+
+    /// <summary>The payload exceeds the configured slot size.</summary>
     TooLarge = 3,
+
+    /// <summary>The queue publication or consumption horizon is exhausted.</summary>
     Exhausted = 4,
+
+    /// <summary>The channel was removed.</summary>
     Removed = 5,
+
+    /// <summary>An object or descriptor failed validation.</summary>
     Corrupt = 6,
+
+    /// <summary>The handle was inherited across fork and is unusable in the child.</summary>
     Forked = 7,
+
+    /// <summary>The handle or token was invalid.</summary>
     Invalid = 8,
+
+    /// <summary>The channel name is invalid.</summary>
     InvalidName = 9,
+
+    /// <summary>The channel configuration is invalid.</summary>
     InvalidConfig = 10,
+
+    /// <summary>Peer trust was not declared as required.</summary>
     TrustNotDeclared = 11,
+
+    /// <summary>A native operation timed out, such as a lock acquisition.</summary>
     Timeout = 12,
+
+    /// <summary>The channel is busy.</summary>
     Busy = 13,
+
+    /// <summary>The attached channel identity does not match.</summary>
     Mismatch = 14,
+
+    /// <summary>The channel version or atomic ABI does not match.</summary>
     VersionMismatch = 15,
+
+    /// <summary>Permission was denied.</summary>
     Permission = 16,
+
+    /// <summary>An I/O error occurred.</summary>
     Io = 17,
+
+    /// <summary>The platform or filesystem is unsupported.</summary>
     Unsupported = 18,
+
+    /// <summary>Shared-memory space is exhausted.</summary>
     NoSpace = 19,
+
+    /// <summary>The channel was not found.</summary>
     NotFound = 20,
+
+    /// <summary>The channel name collided with a live or unrecoverable object.</summary>
     NameCollision = 21,
 }
 
 /// <summary>Outcome of a send/reservation disposition.</summary>
 public enum ShmSendDisposition
 {
+    /// <summary>No disposition was attempted.</summary>
     None = 0,
+
+    /// <summary>The reserved message was published.</summary>
     Published,
+
+    /// <summary>The writer canceled the reservation.</summary>
     Canceled,
+
+    /// <summary>The disposition attempt failed.</summary>
     Failed,
 }
 
 /// <summary>Primary status of a send or reservation operation.</summary>
 public enum ShmSendStatus
 {
+    /// <summary>No send was attempted.</summary>
     None = 0,
+
+    /// <summary>The message was accepted.</summary>
     Ok,
+
+    /// <summary>No free slot or buffer was available.</summary>
     NoBuffer,
+
+    /// <summary>The payload exceeds the configured slot size.</summary>
     TooLarge,
+
+    /// <summary>The queue publication horizon is exhausted.</summary>
     Exhausted,
+
+    /// <summary>The channel was removed.</summary>
     Removed,
+
+    /// <summary>An object or descriptor failed validation.</summary>
     Corrupt,
+
+    /// <summary>The handle was inherited across fork and is unusable in the child.</summary>
     Forked,
 }
 
 /// <summary>Primary status of a receive operation.</summary>
 public enum ShmReceiveStatus
 {
+    /// <summary>No receive was attempted.</summary>
     None = 0,
+
+    /// <summary>A message was delivered.</summary>
     Ok,
+
+    /// <summary>No message was available.</summary>
     Empty,
+
+    /// <summary>The queue consumption horizon is exhausted.</summary>
     Exhausted,
+
+    /// <summary>The channel was removed.</summary>
     Removed,
+
+    /// <summary>An object or descriptor failed validation.</summary>
     Corrupt,
+
+    /// <summary>The handle was inherited across fork and is unusable in the child.</summary>
     Forked,
 }
 
@@ -153,6 +237,10 @@ public enum ShmAtomicBackend
     Unavailable = 0,
 
     /// <summary>x86-64 CMPXCHG16B.</summary>
+    [SuppressMessage(
+        "Naming",
+        "CA1707:Identifiers should not contain underscores",
+        Justification = "x86_64 is the canonical architecture spelling used by the native ABI.")]
     X86_64Cmpxchg16B = 1,
 
     /// <summary>arm64 large-system-extension CASPAL.</summary>
@@ -163,17 +251,15 @@ public enum ShmAtomicBackend
 }
 
 /// <summary>A shared-memory channel operation failed before it could proceed.</summary>
-public sealed class ShmException : Exception
+[SuppressMessage(
+    "Design",
+    "CA1032:Implement standard exception constructors",
+    Justification = "ShmException requires a native ShmStatus; parameterless and message-only constructors would fabricate an Ok status, and the sealed type is never serialized.")]
+public sealed class ShmException(ShmStatus status)
+    : Exception(ShmNative.StatusText(status))
 {
-    /// <summary>Creates an exception with the native status text.</summary>
-    public ShmException(ShmStatus status)
-        : base(ShmNative.StatusText(status))
-    {
-        Status = status;
-    }
-
     /// <summary>Native status that caused the failure.</summary>
-    public ShmStatus Status { get; }
+    public ShmStatus Status { get; } = status;
 
     /// <summary>The same status as its native integer value.</summary>
     public int NativeStatusCode => (int)Status;

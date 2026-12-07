@@ -6,7 +6,7 @@
  * The supervisor writes one key=value file per role; the worker reads it.
  */
 
-#ifndef LARGE_COMPARE_COMMON_WORKER_CONFIG_H
+#ifndef LARGE_COMPARE_COMMON_WORKER_CONFIG_H // NOLINT(llvm-header-guard): the preferred guard embeds the checkout path
 #define LARGE_COMPARE_COMMON_WORKER_CONFIG_H
 
 #include "common/frame.h"
@@ -33,7 +33,7 @@ struct worker_config {
   std::string redis_ack_key;
 
   std::string nats_host = "127.0.0.1";
-  int nats_port = 4222;
+  int nats_port = kDefaultNatsPort;
   std::string nats_subject;
   std::string nats_ack_subject;
 
@@ -47,7 +47,7 @@ struct worker_config {
   std::uint64_t slots = 0;
   std::uint64_t warmup_bytes = 0;
   std::uint64_t warmup_stream_id = 0;
-  std::uint64_t deadline_ms = 120000;
+  std::uint64_t deadline_ms = kDefaultDeadlineMs;
   std::uint16_t kind = kKindDocument;
   std::string track = "object";
   bool prezero = false;
@@ -55,8 +55,8 @@ struct worker_config {
   std::string stats_path;
 };
 
-inline std::map<std::string, std::string> worker_config_map(
-    const worker_config &config) {
+inline auto worker_config_map(const worker_config &config)
+    -> std::map<std::string, std::string> {
   std::map<std::string, std::string> fields;
   fields["adapter"] = config.adapter;
   fields["role"] = config.producer ? "producer" : "consumer";
@@ -89,9 +89,9 @@ inline std::map<std::string, std::string> worker_config_map(
   return fields;
 }
 
-inline bool write_worker_config(const std::string &path,
+inline auto write_worker_config(const std::string &path,
                                 const worker_config &config,
-                                std::string &error) {
+                                std::string &error) -> bool {
   std::ofstream out(path);
   if (!out) {
     error = "could not open worker config";
@@ -107,16 +107,16 @@ inline bool write_worker_config(const std::string &path,
   return true;
 }
 
-inline bool read_worker_config(const std::string &path, worker_config &config,
-                               std::string &error) {
-  std::ifstream in(path);
-  if (!in) {
+inline auto read_worker_config(const std::string &path, worker_config &config,
+                               std::string &error) -> bool {
+  std::ifstream input(path);
+  if (!input) {
     error = "could not open worker config";
     return false;
   }
   std::map<std::string, std::string> fields;
   std::string line;
-  while (std::getline(in, line)) {
+  while (std::getline(input, line)) {
     if (line.empty() || line[0] == '#') {
       continue;
     }
@@ -142,9 +142,9 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
     if (!get(key, text)) {
       return false;
     }
-    bool ok = false;
-    out = parse_u64_arg(text.c_str(), ok);
-    if (!ok) {
+    bool succeeded = false;
+    out = parse_u64_arg(text.c_str(), succeeded);
+    if (!succeeded) {
       error = std::string("invalid worker config field: ") + key;
       return false;
     }
@@ -156,7 +156,8 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
   if (!get("adapter", config.adapter) || !get("role", role) ||
       !get("run_id", config.run_id) ||
       !get("control_name", config.control_name) ||
-      !get("data_name", config.data_name) || !get("ack_name", config.ack_name) ||
+      !get("data_name", config.data_name) ||
+      !get("ack_name", config.ack_name) ||
       !get("redis_socket", config.redis_socket) ||
       !get("redis_data_key", config.redis_data_key) ||
       !get("redis_ack_key", config.redis_ack_key) ||
@@ -170,9 +171,8 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
       !get_u64("window", config.window) || !get_u64("slots", config.slots) ||
       !get_u64("warmup_bytes", config.warmup_bytes) ||
       !get_u64("warmup_stream_id", config.warmup_stream_id) ||
-      !get_u64("deadline_ms", config.deadline_ms) ||
-      !get("kind", kind_text) || !get("track", config.track) ||
-      !get("stats_path", config.stats_path)) {
+      !get_u64("deadline_ms", config.deadline_ms) || !get("kind", kind_text) ||
+      !get("track", config.track) || !get("stats_path", config.stats_path)) {
     return false;
   }
   std::uint64_t prezero = 0;
@@ -198,7 +198,7 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
     return false;
   }
   std::uint64_t port = 0;
-  if (!get_u64("nats_port", port) || port > 65535) {
+  if (!get_u64("nats_port", port) || port > UINT16_MAX) {
     error = "invalid nats port";
     return false;
   }
@@ -208,4 +208,4 @@ inline bool read_worker_config(const std::string &path, worker_config &config,
 
 } // namespace large_compare
 
-#endif /* LARGE_COMPARE_COMMON_WORKER_CONFIG_H */
+#endif // LARGE_COMPARE_COMMON_WORKER_CONFIG_H

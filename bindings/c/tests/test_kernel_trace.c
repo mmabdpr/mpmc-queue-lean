@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -16,126 +17,406 @@
  * The trace test needs the raw kernel status and sequence numbers, which
  * the public API hides, so it uses the internal detail header
  * and the generated kernel directly.
+ *
+ * A status or sequence mismatch stops the run before the oracle advances:
+ * continuing would hide the first divergence behind a later, unrelated one.
  */
 #include "mpmc.h"
+#include "mpmc/detail/impl.h"
 
 #include "test_util.h"
+#include <stdint.h>
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-int main(int argc, char **argv) {
-  const char *path = argc > 1 ? argv[1] : "bindings/c/tests/kernel_trace.txt";
-  FILE *file = fopen(path, "r");
-  if (file == NULL) {
-    fprintf(stderr, "trace: cannot open %s\n", path);
-    return 1;
-  }
+enum {
+  DECIMAL_BASE = 10,
+  LINE_BYTES = 256,
+  ORACLE_SEQUENCE = 10,
+  PUSH_PREFIX_BYTES = 5,
+};
 
-  unsigned long capacity = 0;
-  unsigned long limit = 0;
-  char line[256];
-  if (fgets(line, sizeof(line), file) == NULL ||
-      sscanf(line, "capacity %lu", &capacity) != 1) {
-    fprintf(stderr, "trace: missing capacity\n");
-    fclose(file);
-    return 1;
+/* Parse one `name <uint64>` header line.  The grammar is deliberately
+ * strict: an overflowing value, trailing junk, a sign, or a missing separator
+ * is a malformed trace rather than a value to guess at. */
+static int parse_trace_number(const char *line, const char *name,
+                              uint64_t *out) {
+  const size_t name_len = strlen(name);
+  if (strncmp(line, name, name_len) != 0) {
+    return 0;
   }
-  if (fgets(line, sizeof(line), file) == NULL ||
-      sscanf(line, "limit %lu", &limit) != 1) {
-    fprintf(stderr, "trace: missing limit\n");
-    fclose(file);
-    return 1;
+  const char *text = line + name_len;
+  if (*text != ' ' && *text != '\t') {
+    return 0;
   }
-
-  mpmc_queue *q = mpmc_new((uint64_t)capacity, (uint64_t)limit);
-  CHECK(q != NULL);
-  if (q == NULL) {
-    fclose(file);
-    return 1;
+  while (*text == ' ' || *text == '\t') {
+    ++text;
   }
-
-  uint64_t *values = (uint64_t *)calloc(limit + 1, sizeof(uint64_t));
-  if (values == NULL) {
-    fprintf(stderr, "trace: allocation failed\n");
-    fclose(file);
-    mpmc_destroy(q);
-    return 1;
+  if (*text == '+' || *text == '-') {
+    return 0;
   }
+  char *end = NULL;
+  errno = 0;
+  const unsigned long long parsed = strtoull(text, &end, 10);
+  if (errno != 0 || end == text) {
+    return 0;
+  }
+  while (*end == '\r' || *end == '\n') {
+    ++end;
+  }
+  if (*end != '\0') {
+    return 0;
+  }
+  *out = (uint64_t)parsed;
+  return 1;
+}
 
-  uint64_t W = 0;
-  uint64_t R = 0;
-  uint64_t operations = 0;
+/* Parse the operand of a `push` line: a complete decimal uint64_t.  An
+ * empty operand, sign, whitespace, trailing junk, or overflow is malformed,
+ * and the kernel must not be called with a guessed value. */
+static int parse_push_value(const char *text, uint64_t *out) {
+  if (*text == '\0') {
+    return 0;
+  }
+  uint64_t value = 0;
+  for (const char *cursor = text; *cursor != '\0'; ++cursor) {
+    if (*cursor < '0' || *cursor > '9') {
+      return 0;
+    }
+    const uint64_t digit = (uint64_t)(*cursor - '0');
+    if (value > (UINT64_MAX - digit) / DECIMAL_BASE) {
+      return 0;
+    }
+    value = value * DECIMAL_BASE + digit;
+  }
+  *out = value;
+  return 1;
+}
 
+/* The FIFO oracle that mirrors the Lean interpreter. */
+struct oracle_state {
+  uint64_t w;
+  uint64_t r;
+  uint64_t *values;
+};
+
+typedef struct push_operation {
+  uint64_t capacity;
+  uint64_t limit;
+  uint64_t value;
+} push_operation;
+
+typedef struct kernel_observation {
+  mpmc_kernel_status status;
+  uint64_t value;
+  uint64_t sequence;
+} kernel_observation;
+
+/* Compare one observed push result with the model.  Returns NULL after
+ * advancing the oracle; otherwise returns an error text and leaves W, R,
+ * and values untouched, so the caller can stop at the first divergence. */
+static const char *oracle_push(struct oracle_state *state,
+                               push_operation operation,
+                               kernel_observation observed) {
+  mpmc_kernel_status expected = MPMC_KERNEL_OK;
+  uint64_t expected_seq = 0;
+  if (state->w >= operation.limit) {
+    expected = MPMC_KERNEL_EXHAUSTED;
+  } else if (state->w - state->r >= operation.capacity) {
+    expected = MPMC_KERNEL_FULL;
+  } else {
+    expected = MPMC_KERNEL_OK;
+    expected_seq = state->w;
+  }
+  if (observed.status != expected) {
+    return "push status mismatch";
+  }
+  if (expected == MPMC_KERNEL_OK) {
+    if (observed.sequence != expected_seq) {
+      return "push sequence mismatch";
+    }
+    state->values[state->w] = operation.value;
+    ++state->w;
+  }
+  return NULL;
+}
+
+/* Compare one observed pop result with the model.  Same hard-stop contract
+ * as `oracle_push`. */
+static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
+                              kernel_observation observed) {
+  mpmc_kernel_status expected = MPMC_KERNEL_OK;
+  uint64_t expected_seq = 0;
+  uint64_t expected_value = 0;
+  if (state->r >= limit) {
+    expected = MPMC_KERNEL_EXHAUSTED;
+  } else if (state->r == state->w) {
+    expected = MPMC_KERNEL_EMPTY;
+  } else {
+    expected = MPMC_KERNEL_OK;
+    expected_seq = state->r;
+    expected_value = state->values[state->r];
+  }
+  if (observed.status != expected) {
+    return "pop status mismatch";
+  }
+  if (expected == MPMC_KERNEL_OK) {
+    if (observed.sequence != expected_seq) {
+      return "pop sequence mismatch";
+    }
+    if (observed.value != expected_value) {
+      return "pop value mismatch";
+    }
+    ++state->r;
+  }
+  return NULL;
+}
+
+/* Prove the negative case: a status or sequence mismatch is reported and
+ * does not advance the oracle.  This mode runs on every invocation, so the
+ * existing Bazel trace targets exercise it without a new fixture file. */
+static void check_oracle_push_rejections(struct oracle_state *state,
+                                         const uint64_t *values) {
+  /* capacity 2, limit 10: the model expects OK, so FULL must be rejected. */
+  CHECK(oracle_push(state, (push_operation){2, 10, 7},
+                    (kernel_observation){MPMC_KERNEL_FULL, 0, 0}) != NULL);
+  CHECK(state->w == 0);
+  CHECK(state->r == 0);
+  CHECK(values[0] == 0);
+}
+
+static void check_oracle_push_ok(struct oracle_state *state,
+                                 const uint64_t *values) {
+  /* A matching OK advances the oracle. */
+  CHECK(oracle_push(state, (push_operation){2, 10, 7},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 0}) == NULL);
+  CHECK(state->w == 1);
+  CHECK(values[0] == 7);
+}
+
+static void check_oracle_bad_sequence(struct oracle_state *state,
+                                      const uint64_t *values) {
+  /* A wrong sequence must not write the value or advance W. */
+  CHECK(oracle_push(state, (push_operation){2, 10, 9},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 2}) != NULL);
+  CHECK(state->w == 1);
+  CHECK(values[1] == 0);
+}
+
+static void check_oracle_pop_rejections(struct oracle_state *state) {
+  /* A pop status mismatch must not advance R. */
+  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_EMPTY, 0, 0}) !=
+        NULL);
+  CHECK(state->r == 0);
+
+  /* A wrong popped value must not advance R. */
+  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 9, 0}) !=
+        NULL);
+  CHECK(state->r == 0);
+}
+
+static void check_oracle_pop_ok(struct oracle_state *state) {
+  /* A matching pop advances the oracle. */
+  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 7, 0}) ==
+        NULL);
+  CHECK(state->r == 1);
+}
+
+static void check_oracle_boundaries(struct oracle_state *state) {
+  /* The full and exhausted boundaries are checked before any mutation. */
+  state->r = 0;
+  CHECK(oracle_push(state, (push_operation){1, 10, 11},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 1}) != NULL);
+  CHECK(state->w == 1);
+  state->w = ORACLE_SEQUENCE;
+  CHECK(oracle_push(state, (push_operation){1, 10, 12},
+                    (kernel_observation){MPMC_KERNEL_OK, 0, 10}) != NULL);
+  CHECK(state->w == 10);
+}
+
+static void check_invalid_parse(void) {
+  uint64_t parsed = 0;
+  CHECK(!parse_push_value("", &parsed));
+  CHECK(!parse_push_value("+1", &parsed));
+  CHECK(!parse_push_value("-1", &parsed));
+  CHECK(!parse_push_value(" 1", &parsed));
+  CHECK(!parse_push_value("12x", &parsed));
+  CHECK(!parse_push_value("18446744073709551616", &parsed));
+}
+
+static void check_valid_parse(void) {
+  uint64_t parsed = 0;
+  CHECK(parse_push_value("0", &parsed) && parsed == 0);
+  CHECK(parse_push_value("18446744073709551615", &parsed) &&
+        parsed == UINT64_MAX);
+}
+
+static void run_oracle_selftest(void) {
+  uint64_t values[2] = {0, 0};
+  struct oracle_state state = {0, 0, values};
+
+  check_oracle_push_rejections(&state, values);
+  check_oracle_push_ok(&state, values);
+  check_oracle_bad_sequence(&state, values);
+  check_oracle_pop_rejections(&state);
+  check_oracle_pop_ok(&state);
+  check_oracle_boundaries(&state);
+  /* Complete-decimal operand grammar. */
+  check_invalid_parse();
+  check_valid_parse();
+}
+
+/* Replay the operations after the two header lines.  Returns nonzero after
+ * recording the first malformed line or oracle divergence. */
+static int replay(FILE *file, mpmc_queue *queue, uint64_t capacity,
+                  uint64_t limit, struct oracle_state *state,
+                  uint64_t *operations) {
+  char line[LINE_BYTES];
   while (fgets(line, sizeof(line), file) != NULL) {
-    line[strcspn(line, "\r\n")] = '\0';
+    const size_t eol = strcspn(line, "\r\n");
+    if (eol < sizeof(line)) {
+      line[eol] = '\0';
+    }
     if (line[0] == '\0') {
       continue;
     }
-    ++operations;
+    ++*operations;
 
-    if (strncmp(line, "push ", 5) == 0) {
-      const uint64_t value = strtoull(line + 5, NULL, 10);
-      mpmc_kernel_status expected;
-      uint64_t expected_seq = 0;
-      if (W >= limit) {
-        expected = MPMC_KERNEL_EXHAUSTED;
-      } else if (W - R >= capacity) {
-        expected = MPMC_KERNEL_FULL;
-      } else {
-        expected = MPMC_KERNEL_OK;
-        expected_seq = W;
+    if (strncmp(line, "push ", PUSH_PREFIX_BYTES) == 0) {
+      uint64_t value = 0;
+      if (!parse_push_value(line + PUSH_PREFIX_BYTES, &value)) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+        (void)fprintf(stderr, "trace: malformed push operand '%s'\n", line);
+        ++failures;
+        return 1;
       }
-
       uint64_t seq = 0;
       const mpmc_kernel_status status = (mpmc_kernel_status)mpmc_kernel_push(
-          q, q->capacity, q->mask, q->limit, value, &seq);
-      CHECK(status == expected);
-      if (status == MPMC_KERNEL_OK) {
-        CHECK(seq == expected_seq);
-        values[W] = value;
-        ++W;
+          queue, queue->capacity, queue->mask, queue->limit, value, &seq);
+      const char *error =
+          oracle_push(state, (push_operation){capacity, limit, value},
+                      (kernel_observation){status, 0, seq});
+      if (error != NULL) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+        (void)fprintf(stderr,
+                      "FAIL %s:%d: %s at operation %" PRIu64 " ('%s')\n",
+                      __FILE__, __LINE__, error, *operations, line);
+        ++failures;
+        return 1;
       }
     } else if (strcmp(line, "pop") == 0) {
-      mpmc_kernel_status expected;
-      uint64_t expected_seq = 0;
-      uint64_t expected_value = 0;
-      if (R >= limit) {
-        expected = MPMC_KERNEL_EXHAUSTED;
-      } else if (R == W) {
-        expected = MPMC_KERNEL_EMPTY;
-      } else {
-        expected = MPMC_KERNEL_OK;
-        expected_seq = R;
-        expected_value = values[R];
-      }
-
       uint64_t value = 0;
       uint64_t seq = 0;
       const mpmc_kernel_status status = (mpmc_kernel_status)mpmc_kernel_pop(
-          q, q->capacity, q->mask, q->limit, &value, &seq);
-      CHECK(status == expected);
-      if (status == MPMC_KERNEL_OK) {
-        CHECK(seq == expected_seq);
-        CHECK(value == expected_value);
-        ++R;
+          queue, queue->capacity, queue->mask, queue->limit, &value, &seq);
+      const char *error =
+          oracle_pop(state, limit, (kernel_observation){status, value, seq});
+      if (error != NULL) {
+        // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+        (void)fprintf(stderr,
+                      "FAIL %s:%d: %s at operation %" PRIu64 " ('%s')\n",
+                      __FILE__, __LINE__, error, *operations, line);
+        ++failures;
+        return 1;
       }
     } else {
-      fprintf(stderr, "trace: bad line '%s'\n", line);
+      // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+      (void)fprintf(stderr, "trace: bad line '%s'\n", line);
       ++failures;
+      return 1;
     }
-    CHECK(mpmc_size_approx_internal(q) == W - R);
+    CHECK(mpmc_size_approx_internal(queue) == state->w - state->r);
   }
 
-  fclose(file);
-  free(values);
-  mpmc_destroy(q);
+  if (ferror(file) != 0) {
+    (void)fputs("trace: read error\n", stderr);
+    ++failures;
+    return 1;
+  }
+  if (*operations == 0) {
+    (void)fputs("trace: no operations\n", stderr);
+    ++failures;
+    return 1;
+  }
+  return 0;
+}
 
+int main(int argc, char **argv) {
+  /* These checks need no trace file, so they also gate a `--selftest` run. */
+  run_oracle_selftest();
   if (failures != 0) {
-    fprintf(stderr, "kernel trace: %d failure(s) over %" PRIu64
-                    " operations\n", failures, operations);
+    return 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--selftest") == 0) {
+    printf("kernel trace: oracle selftest ok\n");
+    return 0;
+  }
+  const char *path = argc > 1 ? argv[1] : "bindings/c/tests/kernel_trace.txt";
+  FILE *file = fopen(path, "r");
+  if (file == NULL) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "trace: cannot open %s\n", path);
+    return 1;
+  }
+
+  uint64_t capacity = 0;
+  uint64_t limit = 0;
+  char line[LINE_BYTES];
+  if (fgets(line, sizeof(line), file) == NULL ||
+      !parse_trace_number(line, "capacity", &capacity)) {
+    (void)fputs("trace: missing capacity\n", stderr);
+    (void)fclose(file);
+    return 1;
+  }
+  if (fgets(line, sizeof(line), file) == NULL ||
+      !parse_trace_number(line, "limit", &limit)) {
+    (void)fputs("trace: missing limit\n", stderr);
+    (void)fclose(file);
+    return 1;
+  }
+  /* calloc(limit + 1, ...) must not wrap and the element count must fit a
+   * size_t on the host. */
+  if (limit > SIZE_MAX / sizeof(uint64_t) - 1) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "trace: limit %" PRIu64 " is too large\n", limit);
+    (void)fclose(file);
+    return 1;
+  }
+
+  const mpmc_new_geometry geometry = {capacity, limit};
+  mpmc_queue *queue = mpmc_new(geometry);
+  CHECK(queue != NULL);
+  if (queue == NULL) {
+    (void)fclose(file);
+    return 1;
+  }
+
+  uint64_t *values = (uint64_t *)calloc((size_t)limit + 1, sizeof(uint64_t));
+  if (values == NULL) {
+    (void)fputs("trace: allocation failed\n", stderr);
+    (void)fclose(file);
+    mpmc_destroy(queue);
+    return 1;
+  }
+
+  struct oracle_state state = {0, 0, values};
+  uint64_t operations = 0;
+  const int replay_failed =
+      replay(file, queue, capacity, limit, &state, &operations);
+
+  (void)fclose(file);
+  free(values);
+  mpmc_destroy(queue);
+
+  if (replay_failed != 0 || failures != 0) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr,
+                  "kernel trace: %d failure(s) over %" PRIu64 " operations\n",
+                  failures, operations);
     return 1;
   }
   printf("kernel trace: ok (%" PRIu64 " operations)\n", operations);

@@ -32,18 +32,15 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo sets target OS");
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo sets target arch");
 
-    if target_os != "linux" && target_os != "macos" {
-        panic!(
-            "mpmc-lean supports GCC/Clang on Linux and macOS; \
-             {target} is not a supported target"
-        );
-    }
-    if target_arch != "x86_64" && target_arch != "aarch64" {
-        panic!(
-            "mpmc-lean requires 16-byte lock-free atomics on x86_64 or aarch64; \
-             {target} is not a supported target"
-        );
-    }
+    assert!(
+        target_os == "linux" || target_os == "macos",
+        "mpmc-lean supports GCC/Clang on Linux and macOS; {target} is not a supported target"
+    );
+    assert!(
+        target_arch == "x86_64" || target_arch == "aarch64",
+        "mpmc-lean requires 16-byte lock-free atomics on x86_64 or aarch64; \
+         {target} is not a supported target"
+    );
 
     let native = native_root();
     let c_source = native.join("src");

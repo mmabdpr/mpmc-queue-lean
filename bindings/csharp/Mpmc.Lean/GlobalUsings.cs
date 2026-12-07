@@ -3,10 +3,8 @@
 
 // Equivalent to MSBuild's <ImplicitUsings>enable</ImplicitUsings> for
 // Microsoft.NET.Sdk.  rules_dotnet 0.23 predates per-target implicit usings.
+// SDK defaults that the library does not use are omitted so IDE0005 stays clean.
 global using System;
 global using System.Collections.Generic;
 global using System.IO;
-global using System.Linq;
-global using System.Net.Http;
 global using System.Threading;
-global using System.Threading.Tasks;

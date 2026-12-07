@@ -15,7 +15,7 @@ if (args.Length < 3)
 string role = args[0];
 string name = args[1];
 int count = int.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture);
-var options = new ShmOptions(1024, 16, ShmPeers.SameUid);
+ShmOptions options = new(1024, 16, ShmPeers.SameUid);
 
 if (role == "crash-create")
 {
@@ -29,14 +29,15 @@ using ShmChannel channel = ShmChannel.Connect(name, options);
 
 if (role == "reserve-hold")
 {
-    using var reservation = channel.CreateReservationSession();
+    using ReservationSession reservation = channel.CreateReservationSession();
     ShmSendStatus status = reservation.TryReserve();
     if (status != ShmSendStatus.Ok)
     {
         Console.Error.WriteLine($"reserve failed: {status}");
         return 1;
     }
-    Console.WriteLine("RESERVED");
+    const string Reserved = "RESERVED";
+    Console.Out.WriteLine(Reserved);
     Thread.Sleep(count);
     return 0;
 }
@@ -54,8 +55,8 @@ if (role == "producer")
                 id,
                 (producer, slot) =>
                 {
-                    BitConverter.TryWriteBytes(slot, producer);
-                    BitConverter.TryWriteBytes(slot[4..], current);
+                    _ = BitConverter.TryWriteBytes(slot, producer);
+                    _ = BitConverter.TryWriteBytes(slot[4..], current);
                     return ShmWriteDecision.Publish(8);
                 });
             if (result.Status == ShmSendStatus.NoBuffer)
@@ -79,9 +80,9 @@ if (role == "consumer")
     while (received < count)
     {
         int got = 0;
-        var result = channel.TryReceive(
+        ShmReceiveResult result = channel.TryReceive(
             0,
-            (int _, ReadOnlySpan<byte> payload) =>
+            (_, payload) =>
             {
                 int producer = BitConverter.ToInt32(payload);
                 int sequence = BitConverter.ToInt32(payload[4..]);

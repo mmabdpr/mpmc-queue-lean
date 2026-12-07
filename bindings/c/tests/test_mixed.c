@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -31,6 +32,8 @@
 
 #define MIXED_MAGIC UINT64_C(0x9e3779b97f4a7c15)
 
+enum { MAX_THREADS = 64 };
+
 typedef struct {
   mpmc_queue *q;
   uint64_t id;
@@ -42,16 +45,16 @@ typedef struct {
 } worker_arg;
 
 static void validate(worker_arg *arg, uint64_t value) {
-  if (value >= arg->total ||
-      arg->payload[value] != (value ^ MIXED_MAGIC)) {
-    fprintf(stderr, "mixed: payload publication violation\n");
+  if (value >= arg->total || arg->payload[value] != (value ^ MIXED_MAGIC)) {
+    (void)fputs("mixed: payload publication violation\n", stderr);
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to abort
     abort();
   }
   atomic_fetch_add_explicit(arg->counts + value, 1, memory_order_relaxed);
   const uint64_t done =
       atomic_fetch_add_explicit(arg->consumed, 1, memory_order_acq_rel) + 1;
   if (done > arg->total) {
-    fprintf(stderr, "mixed: duplicate consumption\n");
+    (void)fputs("mixed: duplicate consumption\n", stderr);
     abort();
   }
 }
@@ -93,48 +96,50 @@ int main(int argc, char **argv) {
   const uint64_t capacity = argc > 3 ? strtoull(argv[3], NULL, 10) : 2;
 
   if (threads == 0 || per_thread == 0 || capacity < 2) {
-    fprintf(stderr, "mixed: invalid arguments\n");
+    (void)fputs("mixed: invalid arguments\n", stderr);
     return 1;
   }
   if (threads > UINT64_MAX / per_thread) {
-    fprintf(stderr, "mixed: work size overflows\n");
+    (void)fputs("mixed: work size overflows\n", stderr);
     return 1;
   }
-  if (threads > 64 || threads > SIZE_MAX / sizeof(pthread_t) ||
+  // 32-bit size_t overflow guard for the pthread_t-sized worker table.
+  // NOLINTNEXTLINE(misc-redundant-expression, misc-include-cleaner): 32-bit size_t overflow guard; macOS SDK header model does not map <pthread.h> to pthread_t
+  if (threads > MAX_THREADS || threads > SIZE_MAX / sizeof(pthread_t) ||
       threads > SIZE_MAX / sizeof(worker_arg)) {
-    fprintf(stderr, "mixed: thread count too large\n");
+    (void)fputs("mixed: thread count too large\n", stderr);
     return 1;
   }
 
   const uint64_t total = threads * per_thread;
   if (total > SIZE_MAX / sizeof(uint64_t)) {
-    fprintf(stderr, "mixed: work size too large\n");
+    (void)fputs("mixed: work size too large\n", stderr);
     return 1;
   }
-  mpmc_queue *q = mpmc_create(capacity);
-  if (q == NULL) {
-    fprintf(stderr, "mixed: create failed\n");
+  mpmc_queue *queue = mpmc_create(capacity);
+  if (queue == NULL) {
+    (void)fputs("mixed: create failed\n", stderr);
     return 1;
   }
 
   uint64_t *payload = (uint64_t *)calloc((size_t)total, sizeof(uint64_t));
   _Atomic uint32_t *counts =
-      (_Atomic uint32_t *)calloc((size_t)total, sizeof(uint32_t));
+      (_Atomic uint32_t *)calloc((size_t)total, sizeof(*counts));
   pthread_t *workers = (pthread_t *)calloc((size_t)threads, sizeof(pthread_t));
   worker_arg *args = (worker_arg *)calloc((size_t)threads, sizeof(worker_arg));
   if (payload == NULL || counts == NULL || workers == NULL || args == NULL) {
-    fprintf(stderr, "mixed: allocation failed\n");
+    (void)fputs("mixed: allocation failed\n", stderr);
     free(payload);
     free(counts);
-    free(workers);
+    free((void *)workers);
     free(args);
-    mpmc_destroy(q);
+    mpmc_destroy(queue);
     return 1;
   }
 
   _Atomic uint64_t consumed = 0;
   for (uint64_t i = 0; i < threads; ++i) {
-    args[i].q = q;
+    args[i].q = queue;
     args[i].id = i;
     args[i].per_thread = per_thread;
     args[i].total = total;
@@ -142,8 +147,11 @@ int main(int argc, char **argv) {
     args[i].counts = counts;
     args[i].consumed = &consumed;
     if (pthread_create(&workers[i], NULL, worker_main, &args[i]) != 0) {
-      fprintf(stderr, "mixed: pthread_create failed\n");
-      exit(1);
+      (void)fputs("mixed: pthread_create failed\n", stderr);
+      /* `_Exit` is async-signal-safe; `exit` would run shared atexit/stdio
+       * state while the already-started workers are still running. */
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to _Exit
+      _Exit(1);
     }
   }
 
@@ -164,14 +172,13 @@ int main(int argc, char **argv) {
     }
   }
   printf("mixed: %" PRIu64 " threads, %" PRIu64 " values, cap %" PRIu64
-         ", consumed %" PRIu64 ", missing %" PRIu64 ", duplicate %" PRIu64
-         "\n",
+         ", consumed %" PRIu64 ", missing %" PRIu64 ", duplicate %" PRIu64 "\n",
          threads, total, capacity, done, missing, duplicates);
 
   free(payload);
   free(counts);
-  free(workers);
+  free((void *)workers);
   free(args);
-  mpmc_destroy(q);
+  mpmc_destroy(queue);
   return done == total && missing == 0 && duplicates == 0 ? 0 : 1;
 }

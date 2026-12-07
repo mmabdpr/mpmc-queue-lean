@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+// SPDX-License-Identifier: CPAL-1.0
 // The contents of this file are subject to the Common Public Attribution
 // License Version 1.0 (the "License"); you may not use this file except in
 // compliance with the License. You may obtain a copy of the License at
@@ -27,17 +28,17 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const HEADER: usize = 16;
-const TAG: u32 = 0x4d504d43;
+const TAG: u32 = 0x4d50_4d43;
 
 /* Match the mpmc harness's best-effort macOS placement so the comparison
  * does not depend on which side happened to land on a performance core. */
 fn apply_placement() {
     #[cfg(target_os = "macos")]
+    // SAFETY: the call only changes the calling thread's QoS class; both
+    // arguments are valid by-value enum and integer arguments, and no memory
+    // is accessed.
     unsafe {
-        libc::pthread_set_qos_class_self_np(
-            libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
-            0,
-        );
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
 }
 
@@ -77,7 +78,7 @@ fn parse_options() -> Result<Options, Box<dyn Error>> {
             key.truncate(eq);
         } else if i + 1 < args.len() {
             i += 1;
-            value = args[i].clone();
+            value.clone_from(&args[i]);
         }
         match key.as_str() {
             "--mode" => opts.mode = value,
@@ -107,10 +108,29 @@ fn parse_options() -> Result<Options, Box<dyn Error>> {
     Ok(opts)
 }
 
+/// Converts a benchmark count for reporting.
+///
+/// The cast is lossy above 2^53, but benchmark reporting must not panic after
+/// a completed run and harness counts stay far below that bound.
+#[allow(clippy::cast_precision_loss)]
+fn count_to_f64(value: u64) -> f64 {
+    value as f64
+}
+
+/// Converts a benchmark buffer size for reporting.
+///
+/// The cast is lossy above 2^53, but benchmark reporting must not panic after
+/// a completed run and harness sizes stay far below that bound.
+#[allow(clippy::cast_precision_loss)]
+fn size_to_f64(value: usize) -> f64 {
+    value as f64
+}
+
 fn pattern_for(len: usize) -> Vec<u8> {
     let mut pattern = vec![0u8; len];
     for (i, byte) in pattern.iter_mut().enumerate() {
-        *byte = ((i.wrapping_mul(31) + (i >> 8).wrapping_mul(7) + 0x5a) & 0xff) as u8;
+        *byte = u8::try_from((i.wrapping_mul(31) + (i >> 8).wrapping_mul(7) + 0x5a) & 0xff)
+            .expect("masked to eight bits");
     }
     pattern
 }
@@ -132,7 +152,11 @@ fn create_service(
     payload: usize,
     buffer: usize,
 ) -> Result<
-    iceoryx2::service::port_factory::publish_subscribe::PortFactory<iceoryx2::service::ipc::Service, [u8], ()>,
+    iceoryx2::service::port_factory::publish_subscribe::PortFactory<
+        iceoryx2::service::ipc::Service,
+        [u8],
+        (),
+    >,
     Box<dyn Error>,
 > {
     let service_name = ServiceName::new(name)?;
@@ -150,8 +174,12 @@ fn create_service(
     Ok(service)
 }
 
-fn publisher_for<'a>(
-    service: &'a iceoryx2::service::port_factory::publish_subscribe::PortFactory<iceoryx2::service::ipc::Service, [u8], ()>,
+fn publisher_for(
+    service: &iceoryx2::service::port_factory::publish_subscribe::PortFactory<
+        iceoryx2::service::ipc::Service,
+        [u8],
+        (),
+    >,
     payload: usize,
 ) -> Result<
     iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
@@ -166,31 +194,41 @@ fn publisher_for<'a>(
     Ok(publisher)
 }
 
-fn write_message(publisher: &iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
+fn write_message(
+    publisher: &iceoryx2::port::publisher::Publisher<iceoryx2::service::ipc::Service, [u8], ()>,
     payload: usize,
     producer: u32,
     sequence: u64,
     pattern: &[u8],
 ) -> Result<(), Box<dyn Error>> {
+    if payload < HEADER {
+        return Err(format!("payload {payload} is smaller than the {HEADER}-byte header").into());
+    }
+    let body = payload - HEADER;
+    if pattern.len() < body {
+        return Err("pattern is shorter than the payload body".into());
+    }
     let mut sample = loop {
         match publisher.loan_slice_uninit(payload) {
             Ok(sample) => break sample,
             Err(_) => std::hint::spin_loop(),
         }
     };
-    let dst = sample.payload_mut().as_mut_ptr() as *mut u8;
+    let dst = sample.payload_mut().as_mut_ptr().cast::<u8>();
     let mut header = [0u8; HEADER];
     header[0..8].copy_from_slice(&sequence.to_le_bytes());
     header[8..12].copy_from_slice(&producer.to_le_bytes());
     header[12..16].copy_from_slice(&TAG.to_le_bytes());
+    // SAFETY: `loan_slice_uninit(payload)` returned a writable payload of
+    // exactly `payload` bytes.  The checks above guarantee
+    // `HEADER + body == payload` and `pattern.len() >= body`, so both copies
+    // stay inside the loan and read initialized source slices.
     unsafe {
         std::ptr::copy_nonoverlapping(header.as_ptr(), dst, HEADER);
-        std::ptr::copy_nonoverlapping(
-            pattern.as_ptr(),
-            dst.add(HEADER),
-            payload.saturating_sub(HEADER),
-        );
+        std::ptr::copy_nonoverlapping(pattern.as_ptr(), dst.add(HEADER), body);
     }
+    // SAFETY: the copies above initialized every byte of the `payload`-byte
+    // loan.
     let sample = unsafe { sample.assume_init() };
     sample.send()?;
     Ok(())
@@ -222,7 +260,12 @@ fn receive_verified(
 ) -> Result<(), Box<dyn Error>> {
     loop {
         if let Some(sample) = subscriber.receive()? {
-            if !verify_message(sample.payload(), expected_producer, expected_sequence, pattern) {
+            if !verify_message(
+                sample.payload(),
+                expected_producer,
+                expected_sequence,
+                pattern,
+            ) {
                 return Err(format!("payload mismatch at {expected_sequence}").into());
             }
             return Ok(());
@@ -254,7 +297,10 @@ fn run_throughput_subscriber(opts: &Options) -> Result<(), Box<dyn Error>> {
     apply_placement();
     let node = NodeBuilder::new().create::<iceoryx2::service::ipc::Service>()?;
     let service = create_service(&node, &opts.service, opts.payload, opts.buffer)?;
-    let subscriber = service.subscriber_builder().buffer_size(opts.buffer).create()?;
+    let subscriber = service
+        .subscriber_builder()
+        .buffer_size(opts.buffer)
+        .create()?;
     let pattern = pattern_for(opts.payload.saturating_sub(HEADER));
     println!("READY");
     std::io::stdout().flush()?;
@@ -342,8 +388,7 @@ fn run_latency_ping(opts: &Options) -> Result<(), Box<dyn Error>> {
     let elapsed = measured_start
         .map(|start| start.elapsed())
         .unwrap_or_default();
-    let half_rtt_ns = elapsed.as_nanos() as f64
-        / (2.0 * (opts.batch * opts.batches) as f64);
+    let half_rtt_ns = elapsed.as_secs_f64() * 1e9 / (2.0 * count_to_f64(opts.batch * opts.batches));
     println!(
         "RESULT {:.3} {:.9} {} {}",
         half_rtt_ns,
@@ -414,18 +459,21 @@ impl Worker {
             }
             let remaining = deadline.saturating_sub(start.elapsed());
             if remaining.is_zero() {
-                return Err(format!("{what} timed out after {:?}", deadline).into());
+                return Err(format!("{what} timed out after {deadline:?}").into());
             }
             let fd = self.out.as_raw_fd();
-            let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
+            let timeout_ms = i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX);
             let mut pfd = libc::pollfd {
                 fd,
                 events: libc::POLLIN,
                 revents: 0,
             };
+            // SAFETY: `pfd` is a live `pollfd` whose `fd` is the borrowed
+            // child-stdout descriptor; `nfds` is 1 and matches the single
+            // element, so `poll` accesses only `pfd`.
             let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
             if rc == 0 {
-                return Err(format!("{what} timed out after {:?}", deadline).into());
+                return Err(format!("{what} timed out after {deadline:?}").into());
             }
             if rc < 0 {
                 let err = std::io::Error::last_os_error();
@@ -435,15 +483,15 @@ impl Worker {
                 return Err(format!("{what} poll failed: {err}").into());
             }
             let mut chunk = [0u8; 4096];
-            let n = unsafe {
-                libc::read(
-                    fd,
-                    chunk.as_mut_ptr() as *mut libc::c_void,
-                    chunk.len(),
-                )
-            };
+            // SAFETY: `fd` is the live child-stdout descriptor and `chunk` is
+            // a writable 4096-byte buffer.  `read` writes at most
+            // `chunk.len()` bytes and returns that count for the slice above.
+            let n =
+                unsafe { libc::read(fd, chunk.as_mut_ptr().cast::<libc::c_void>(), chunk.len()) };
             if n > 0 {
-                self.pending.extend_from_slice(&chunk[..n as usize]);
+                self.pending.extend_from_slice(
+                    &chunk[..usize::try_from(n).expect("read returned a length")],
+                );
                 continue;
             }
             if n == 0 {
@@ -479,7 +527,7 @@ impl Worker {
             if start.elapsed() >= deadline {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
-                return Err(format!("iceoryx2 worker timed out after {:?}", deadline).into());
+                return Err(format!("iceoryx2 worker timed out after {deadline:?}").into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -526,35 +574,36 @@ fn run_throughput_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
     }
     let elapsed_ns: u128 = fields[2].parse()?;
     let count: u64 = fields[3].parse()?;
-    let seconds = elapsed_ns as f64 / 1e9;
+    let seconds =
+        Duration::from_nanos(u64::try_from(elapsed_ns).expect("elapsed fits u64")).as_secs_f64();
     // elapsed spans count-1 delivery intervals (first to last sample)
-    let rate = (count.saturating_sub(1)) as f64 / seconds;
+    let rate = count_to_f64(count.saturating_sub(1)) / seconds;
     println!(
         "summary iceoryx2 1P/1C payload {} B: {:.6} M msg/s, {:.6} GiB/s, {:.6} ns/msg",
         opts.payload,
         rate / 1e6,
-        rate * opts.payload as f64 / 1073741824.0,
+        rate * size_to_f64(opts.payload) / 1_073_741_824.0,
         1e9 / rate
     );
     Ok(())
 }
 
 fn run_latency_orchestrator(opts: &Options) -> Result<(), Box<dyn Error>> {
-    let mut pong = Worker::spawn("pong", opts)?;
-    pong.expect_ready(WORKER_DEADLINE)?;
-    let mut ping = Worker::spawn("ping", opts)?;
-    ping.expect_ready(WORKER_DEADLINE)?;
-    pong.send(b"GO\n")?;
-    let armed_line = pong.read_line(WORKER_DEADLINE, "pong ARMED")?;
+    let mut responder = Worker::spawn("pong", opts)?;
+    responder.expect_ready(WORKER_DEADLINE)?;
+    let mut requester = Worker::spawn("ping", opts)?;
+    requester.expect_ready(WORKER_DEADLINE)?;
+    responder.send(b"GO\n")?;
+    let armed_line = responder.read_line(WORKER_DEADLINE, "pong ARMED")?;
     if !armed_line.starts_with("ARMED") {
         return Err(format!("pong did not arm: {armed_line:?}").into());
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
-    ping.send(b"GO\n")?;
+    requester.send(b"GO\n")?;
 
-    let result_line = ping.read_line(WORKER_DEADLINE, "ping RESULT")?;
-    ping.wait_ok(WORKER_DEADLINE)?;
-    pong.wait_ok(WORKER_DEADLINE)?;
+    let result_line = requester.read_line(WORKER_DEADLINE, "ping RESULT")?;
+    requester.wait_ok(WORKER_DEADLINE)?;
+    responder.wait_ok(WORKER_DEADLINE)?;
     let fields: Vec<&str> = result_line.split_whitespace().collect();
     if fields.len() != 5 || fields[0] != "RESULT" {
         return Err(format!("bad ping output: {result_line:?}").into());

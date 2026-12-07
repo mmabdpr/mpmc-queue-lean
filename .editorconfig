@@ -1,0 +1,105 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# Language formatters own continuation and alignment indentation.  Leave the
+# remaining editorconfig properties in force: line endings, final newline,
+# charset, and trailing whitespace are still checked for these files.  Setting
+# `indent_size = unset` is deliberately scoped; the checker itself is no longer
+# run with its global -disable-indent-size option.
+[*.c]
+indent_size = unset
+
+[*.h]
+indent_size = unset
+
+[*.cc]
+indent_size = unset
+
+[*.cpp]
+indent_size = unset
+
+[*.cxx]
+indent_size = unset
+
+[*.hh]
+indent_size = unset
+
+[*.hpp]
+indent_size = unset
+
+[*.hxx]
+indent_size = unset
+
+[*.inc]
+indent_size = unset
+
+[*.cs]
+indent_size = unset
+# The repository uses file-scoped namespaces (IDE0160).
+csharp_style_namespace_declarations = file_scoped:warning
+# Prefer explicit types over var (IDE0008).
+csharp_style_var_for_built_in_types = false:warning
+csharp_style_var_when_type_is_apparent = false:warning
+csharp_style_var_elsewhere = false:warning
+
+# The closed analyzer set enables every rule that the pinned SDK's
+# AnalysisLevel=latest-all enables, plus IDE0005; CA1014 and CA1502 are not
+# part of that profile and stay disabled.  Promote every reported diagnostic
+# from its per-rule default to a warning so TreatWarningsAsErrors makes each
+# finding blocking, including for the benchmark and example projects outside
+# bindings/csharp.
+dotnet_analyzer_diagnostic.severity = warning
+# Keep the unnecessary-using rule explicit so EnforceCodeStyleInBuild and
+# dotnet format still surface it wherever a documentation file is generated.
+dotnet_diagnostic.IDE0005.severity = warning
+
+[*.py]
+indent_size = unset
+
+[*.rs]
+indent_size = unset
+
+[*.sh]
+indent_size = unset
+
+[*.bash]
+indent_size = unset
+
+[*.lean]
+indent_size = unset
+
+[*.json]
+indent_size = 2
+
+[Makefile]
+indent_style = tab
+
+[lake-manifest.json]
+# `lake update` owns this generated manifest and emits its own indentation.
+indent_size = unset
+
+[*.md]
+# Two trailing spaces are a Markdown hard line break.
+trim_trailing_whitespace = false
+# Prettier owns list and continuation indentation.
+indent_size = unset
+
+[*.txt]
+trim_trailing_whitespace = false
+
+# The license texts are reproduced verbatim.
+[LICENSE]
+indent_size = unset
+
+[LICENSES/*.txt]
+indent_size = unset

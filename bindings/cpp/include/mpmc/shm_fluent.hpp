@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -114,6 +115,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -134,20 +136,22 @@ using peers = mpmc::shm::peers;
 using atomic_backend = mpmc::shm::atomic_backend;
 
 /* Observation of the C library's compiled backend, not a progress claim. */
-inline atomic_backend atomic_backend_class() noexcept {
+inline auto atomic_backend_class() noexcept -> atomic_backend {
   return mpmc::shm::atomic_backend_class();
 }
 
 /* Action result.  next continues the terminal; stop ends it after the
  * current action and release. */
-enum class flow { next, stop };
+// NOLINTNEXTLINE(performance-enum-size): public C++ ABI width
+enum class flow : int { next, stop };
 
 /* Disposition requested by an action in a disposition terminal.  The borrow
  * scope ends before exactly one native disposition is attempted: ack releases
  * and continues, ack_and_stop releases and stops, and requeue republishes the
  * same payload as a new event and stops.  Requeue may duplicate external side
  * effects, so callers must make them idempotent or deduplicate. */
-enum class disposition { ack, ack_and_stop, requeue };
+// NOLINTNEXTLINE(performance-enum-size): public C++ ABI width
+enum class disposition : int { ack, ack_and_stop, requeue };
 
 /* Portable cancellation state.  The token owns a reference to the flag, so a
  * copied recipe or token cannot dangle even if the source is destroyed.
@@ -156,18 +160,18 @@ enum class disposition { ack, ack_and_stop, requeue };
  * publishes no other data. */
 class stop_source;
 class stop_token {
- public:
+public:
   stop_token() noexcept = default;
 
-  [[nodiscard]] bool stop_possible() const noexcept {
+  [[nodiscard]] auto stop_possible() const noexcept -> bool {
     return static_cast<bool>(state_);
   }
 
-  [[nodiscard]] bool stop_requested() const noexcept {
+  [[nodiscard]] auto stop_requested() const noexcept -> bool {
     return state_ && state_->load(std::memory_order_acquire);
   }
 
- private:
+private:
   friend class stop_source;
 
   explicit stop_token(std::shared_ptr<const std::atomic<bool>> state) noexcept
@@ -177,10 +181,10 @@ class stop_token {
 };
 
 class stop_source {
- public:
+public:
   stop_source() : state_(std::make_shared<std::atomic<bool>>(false)) {}
 
-  [[nodiscard]] stop_token get_token() const noexcept {
+  [[nodiscard]] auto get_token() const noexcept -> stop_token {
     return stop_token(state_);
   }
 
@@ -190,11 +194,11 @@ class stop_source {
     }
   }
 
-  [[nodiscard]] bool stop_requested() const noexcept {
+  [[nodiscard]] auto stop_requested() const noexcept -> bool {
     return state_ && state_->load(std::memory_order_acquire);
   }
 
- private:
+private:
   std::shared_ptr<std::atomic<bool>> state_;
 };
 
@@ -202,6 +206,7 @@ class stop_source {
  * empty/timed_out/requeued and removed.  Removed is an observation, not a
  * global end-of-stream.  Requeued means the current message was published
  * again and the terminal stopped. */
+// NOLINTNEXTLINE(performance-enum-size): public C++ ABI width
 enum class drain_status : int {
   completed = 0,
   stopped,
@@ -246,12 +251,11 @@ struct [[nodiscard]] drain_result {
 
   /* Empty, a satisfied take, a stop, an attempt-budget end, a deadline, a
    * requeue, and a removed observation are not faults. */
-  bool ok() const noexcept {
+  [[nodiscard]] auto ok() const noexcept -> bool {
     return status == drain_status::completed ||
            status == drain_status::stopped ||
            status == drain_status::attempt_budget ||
-           status == drain_status::empty ||
-           status == drain_status::removed ||
+           status == drain_status::empty || status == drain_status::removed ||
            status == drain_status::timed_out ||
            status == drain_status::requeued;
   }
@@ -259,43 +263,54 @@ struct [[nodiscard]] drain_result {
 
 namespace detail {
 
-template <std::integral T> constexpr T byteswap_integral(T value) noexcept {
-  static_assert(!std::is_same_v<T, bool>,
-                "bool is not a valid byte-swap type");
+inline constexpr unsigned kBitsPerByte = 8U;
+inline constexpr unsigned kByteMask = 0xffU;
+inline constexpr std::size_t kCrcTableEntries = 256;
+inline constexpr unsigned kCrcBitsPerByte = 8U;
+inline constexpr std::size_t kCacheLineBytes = 64;
+inline constexpr unsigned kYieldSpins = 64;
+
+template <std::integral T>
+constexpr auto byteswap_integral(T value) noexcept -> T {
+  static_assert(!std::is_same_v<T, bool>, "bool is not a valid byte-swap type");
   using unsigned_type = std::make_unsigned_t<T>;
-  unsigned_type source = static_cast<unsigned_type>(value);
+  auto source = static_cast<unsigned_type>(value);
   unsigned_type result = 0;
   for (std::size_t i = 0; i < sizeof(unsigned_type); ++i) {
-    result = static_cast<unsigned_type>((result << 8) | (source & 0xffu));
-    source = static_cast<unsigned_type>(source >> 8);
+    result = static_cast<unsigned_type>((result << kBitsPerByte) |
+                                        (source & kByteMask));
+    source = static_cast<unsigned_type>(source >> kBitsPerByte);
   }
   return static_cast<T>(result);
 }
 
-inline std::uint8_t byte_value(std::byte value) noexcept {
+inline auto byte_value(std::byte value) noexcept -> std::uint8_t {
   return std::to_integer<std::uint8_t>(value);
 }
 
-inline std::uint64_t hash_bytes(const std::byte *data,
-                                std::size_t size) noexcept {
+inline auto hash_bytes(const std::byte *data,
+                       std::size_t size) noexcept -> std::uint64_t {
   /* FNV-1a 64-bit. */
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT64_C
   std::uint64_t hash = UINT64_C(0xcbf29ce484222325);
-  for (std::size_t i = 0; i < size; ++i) {
-    hash ^= byte_value(data[i]);
+  for (const std::byte byte : std::span<const std::byte>(data, size)) {
+    hash ^= byte_value(byte);
     hash *= UINT64_C(0x100000001b3);
   }
   return hash;
 }
 
-inline constexpr std::array<std::uint32_t, 256> make_crc_table() noexcept {
-  std::array<std::uint32_t, 256> table{};
-  for (std::uint32_t index = 0; index < 256; ++index) {
+constexpr auto
+make_crc_table() noexcept -> std::array<std::uint32_t, kCrcTableEntries> {
+  std::array<std::uint32_t, kCrcTableEntries> table{};
+  for (std::uint32_t index = 0; index < kCrcTableEntries; ++index) {
     std::uint32_t value = index;
-    for (int bit = 0; bit < 8; ++bit) {
-      const std::uint32_t mask =
-          UINT32_C(0) - (value & UINT32_C(1));
-      value = (value >> 1) ^ (UINT32_C(0xedb88320) & mask);
+    for (unsigned bit = 0; bit < kCrcBitsPerByte; ++bit) {
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT32_C
+      const std::uint32_t mask = UINT32_C(0) - (value & UINT32_C(1));
+      value = (value >> 1U) ^ (UINT32_C(0xedb88320) & mask);
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): index is bounded by the loop; at() would make this noexcept function throwing
     table[index] = value;
   }
   return table;
@@ -303,54 +318,60 @@ inline constexpr std::array<std::uint32_t, 256> make_crc_table() noexcept {
 
 inline constexpr auto crc_table = make_crc_table();
 
-inline std::uint32_t crc32_bytes(const std::byte *data,
-                                 std::size_t size) noexcept {
+inline auto crc32_bytes(const std::byte *data,
+                        std::size_t size) noexcept -> std::uint32_t {
   /* IEEE CRC-32, reflected polynomial 0xEDB88320; CRC-32("") == 0. */
   std::uint32_t crc = UINT32_C(0xffffffff);
-  for (std::size_t i = 0; i < size; ++i) {
-    crc = (crc >> 8) ^ crc_table[(crc ^ byte_value(data[i])) & UINT32_C(0xff)];
+  for (const std::byte byte : std::span<const std::byte>(data, size)) {
+    crc =
+        (crc >> kBitsPerByte) ^
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index): masked index is bounded; at() would make this noexcept function throwing
+        crc_table[(crc ^ byte_value(byte)) & UINT32_C(0xff)];
   }
   return ~crc;
 }
 
-inline std::size_t find_byte(const std::byte *data, std::size_t size,
-                             std::byte value) noexcept {
+inline auto find_byte(const std::byte *data, std::size_t size,
+                      std::byte value) noexcept -> std::size_t {
   if (size == 0) {
     return static_cast<std::size_t>(-1);
   }
-  const void *found =
-      std::memchr(data, byte_value(value), size);
+  const std::span<const std::byte> bytes(data, size);
+  const void *found = std::memchr(bytes.data(), byte_value(value), size);
   if (found == nullptr) {
     return static_cast<std::size_t>(-1);
   }
-  return static_cast<const std::byte *>(found) - data;
+  return static_cast<std::size_t>(
+      std::distance(bytes.data(), static_cast<const std::byte *>(found)));
 }
 
-inline bool starts_with_bytes(const std::byte *data, std::size_t size,
+inline auto starts_with_bytes(const std::byte *data, std::size_t size,
                               const std::byte *prefix,
-                              std::size_t prefix_size) noexcept {
+                              std::size_t prefix_size) noexcept -> bool {
   if (prefix_size > size) {
     return false;
   }
   return prefix_size == 0 || std::memcmp(data, prefix, prefix_size) == 0;
 }
 
-inline bool contains_bytes(const std::byte *data, std::size_t size,
+inline auto contains_bytes(const std::byte *data, std::size_t size,
                            const std::byte *needle,
-                           std::size_t needle_size) noexcept {
+                           std::size_t needle_size) noexcept -> bool {
   if (needle_size == 0) {
     return true;
   }
   if (needle_size > size) {
     return false;
   }
-  return std::search(data, data + size, needle, needle + needle_size) !=
-         data + size;
+  const std::span<const std::byte> haystack(data, size);
+  const std::span<const std::byte> needle_view(needle, needle_size);
+  return std::search(haystack.begin(), haystack.end(), needle_view.begin(),
+                     needle_view.end()) != haystack.end();
 }
 
-inline int compare_bytes(const std::byte *left, std::size_t left_size,
-                         const std::byte *right,
-                         std::size_t right_size) noexcept {
+inline auto compare_bytes(const std::byte *left, std::size_t left_size,
+                          const std::byte *right,
+                          std::size_t right_size) noexcept -> int {
   const std::size_t common = left_size < right_size ? left_size : right_size;
   if (common != 0) {
     const int order = std::memcmp(left, right, common);
@@ -367,13 +388,17 @@ inline int compare_bytes(const std::byte *left, std::size_t left_size,
   return 0;
 }
 
-inline std::strong_ordering order_from_int(int value) noexcept {
-  return value < 0 ? std::strong_ordering::less
-                   : (value > 0 ? std::strong_ordering::greater
-                                : std::strong_ordering::equal);
+inline auto order_from_int(int value) noexcept -> std::strong_ordering {
+  if (value < 0) {
+    return std::strong_ordering::less;
+  }
+  if (value > 0) {
+    return std::strong_ordering::greater;
+  }
+  return std::strong_ordering::equal;
 }
 
-inline drain_status map_receive_status(status code) noexcept {
+inline auto map_receive_status(status code) noexcept -> drain_status {
   switch (code) {
   case status::removed:
     return drain_status::removed;
@@ -388,6 +413,12 @@ inline drain_status map_receive_status(status code) noexcept {
   }
 }
 
+struct channel_extent {
+  std::uint64_t slots;
+  std::uint64_t slot_size;
+};
+
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): cache-line atomics.
 struct state {
   mpmc_shm *handle = nullptr;
   std::uint64_t capacity = 0;
@@ -397,14 +428,15 @@ struct state {
   std::uint64_t epoch = 0;
   /* Written only on explicit pin/retain and on a failed recycle.  Keep these
    * atomics on their own lines away from the read-mostly fields. */
-  alignas(64) std::atomic<std::uint64_t> pinned{0};
-  alignas(64) std::atomic<std::uint64_t> recycle_failures{0};
+  alignas(kCacheLineBytes) std::atomic<std::uint64_t> pinned{0};
+  alignas(kCacheLineBytes) std::atomic<std::uint64_t> recycle_failures{0};
 
-  state(mpmc_shm *channel_handle, std::uint64_t slots, std::uint64_t bytes,
-        nonce gen, const volatile std::uint64_t *epoch_pointer,
+  state(mpmc_shm *channel_handle, channel_extent extent, nonce gen,
+        const volatile std::uint64_t *epoch_pointer,
         std::uint64_t created_epoch) noexcept
-      : handle(channel_handle), capacity(slots), slot_size(bytes),
-        generation(gen), fork_epoch(epoch_pointer), epoch(created_epoch) {}
+      : handle(channel_handle), capacity(extent.slots),
+        slot_size(extent.slot_size), generation(gen), fork_epoch(epoch_pointer),
+        epoch(created_epoch) {}
 
   ~state() {
     if (handle != nullptr) {
@@ -413,9 +445,11 @@ struct state {
   }
 
   state(const state &) = delete;
-  state &operator=(const state &) = delete;
+  auto operator=(const state &) -> state & = delete;
+  state(state &&) = delete;
+  auto operator=(state &&) -> state & = delete;
 
-  bool forked() const noexcept {
+  [[nodiscard]] auto forked() const noexcept -> bool {
     return fork_epoch == nullptr || *fork_epoch != epoch;
   }
 };
@@ -443,7 +477,7 @@ public:
   static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
   pinned_borrow(const pinned_borrow &) = delete;
-  pinned_borrow &operator=(const pinned_borrow &) = delete;
+  auto operator=(const pinned_borrow &) -> pinned_borrow & = delete;
 
   pinned_borrow(pinned_borrow &&other) noexcept
       : state_(std::move(other.state_)), raw_(other.raw_), data_(other.data_),
@@ -453,7 +487,7 @@ public:
     other.size_ = 0;
   }
 
-  pinned_borrow &operator=(pinned_borrow &&other) noexcept {
+  auto operator=(pinned_borrow &&other) noexcept -> pinned_borrow & {
     if (this != &other) {
       (void)release();
       state_ = std::move(other.state_);
@@ -471,66 +505,75 @@ public:
 
   /* Zero for a released or moved-from handle.  An inherited, forked handle
    * reports its length but valid() is false. */
-  std::size_t size() const noexcept { return readable() ? size_ : 0; }
-  bool empty() const noexcept { return size() == 0; }
+  [[nodiscard]] auto size() const noexcept -> std::size_t {
+    return readable() ? size_ : 0;
+  }
+  [[nodiscard]] auto empty() const noexcept -> bool { return size() == 0; }
 
   /* Bounds-checked scalar access; throws std::out_of_range on a bad index and
    * std::logic_error if the handle is invalid.  For tight scans use
-   * for_each_byte, a built-in, or typed loads. */
-  std::byte at(std::size_t index) const {
+   * for_each_byte, a built-in, or typed loads.  Deliberately not
+   * [[nodiscard]]: bounds failure must stay usable for callers that only use
+   * at() for validation without a warnings-as-errors break. */
+  // NOLINTNEXTLINE(modernize-use-nodiscard): validation-only callers may ignore the byte
+  auto at(std::size_t index) const -> std::byte {
     require_readable();
     if (index >= size_) {
       throw std::out_of_range(
           "mpmc::shm::fluent::pinned_borrow::at: index out of range");
     }
-    return data_[index];
+    return std::span<const std::byte>(data_, size_)[index];
   }
 
-  std::byte operator[](std::size_t index) const { return at(index); }
+  auto operator[](std::size_t index) const -> std::byte { return at(index); }
 
-  std::uint64_t hash() const {
+  [[nodiscard]] auto hash() const -> std::uint64_t {
     require_readable();
     return detail::hash_bytes(data_, size_);
   }
 
-  std::strong_ordering compare(const borrow_ref &other) const;
-  std::strong_ordering compare(const pinned_borrow &other) const {
+  [[nodiscard]] auto
+  compare(const borrow_ref &other) const -> std::strong_ordering;
+  [[nodiscard]] auto
+  compare(const pinned_borrow &other) const -> std::strong_ordering {
     require_readable();
     other.require_readable();
     return detail::order_from_int(
         detail::compare_bytes(data_, size_, other.data_, other.size_));
   }
 
-  std::size_t find(std::byte value) const {
+  [[nodiscard]] auto find(std::byte value) const -> std::size_t {
     require_readable();
     return detail::find_byte(data_, size_, value);
   }
 
-  bool starts_with(std::span<const std::byte> prefix) const {
+  [[nodiscard]] auto
+  starts_with(std::span<const std::byte> prefix) const -> bool {
     require_readable();
     return detail::starts_with_bytes(data_, size_, prefix.data(),
                                      prefix.size());
   }
 
-  std::uint32_t crc32() const {
+  [[nodiscard]] auto crc32() const -> std::uint32_t {
     require_readable();
     return detail::crc32_bytes(data_, size_);
   }
 
-  template <std::integral T> T load(std::size_t offset) const {
-    static_assert(!std::is_same_v<T, bool>,
-                  "bool is not a valid load type");
+  template <std::integral T> auto load(std::size_t offset) const -> T {
+    static_assert(!std::is_same_v<T, bool>, "bool is not a valid load type");
     require_readable();
     if (offset > size_ || sizeof(T) > size_ - offset) {
       throw std::out_of_range(
           "mpmc::shm::fluent::pinned_borrow::load: range out of bounds");
     }
     T value{};
-    std::memcpy(&value, data_ + offset, sizeof(T));
+    std::memcpy(&value,
+                std::span<const std::byte>(data_, size_).subspan(offset).data(),
+                sizeof(T));
     return value;
   }
 
-  template <std::integral T> T load_le(std::size_t offset) const {
+  template <std::integral T> auto load_le(std::size_t offset) const -> T {
     T value = load<T>(offset);
     if constexpr (std::endian::native == std::endian::big) {
       value = detail::byteswap_integral(value);
@@ -538,7 +581,7 @@ public:
     return value;
   }
 
-  template <std::integral T> T load_be(std::size_t offset) const {
+  template <std::integral T> auto load_be(std::size_t offset) const -> T {
     T value = load<T>(offset);
     if constexpr (std::endian::native == std::endian::little) {
       value = detail::byteswap_integral(value);
@@ -546,13 +589,13 @@ public:
     return value;
   }
 
-  bool valid() const noexcept {
+  [[nodiscard]] auto valid() const noexcept -> bool {
     return raw_.owner != nullptr && state_ != nullptr && !state_->forked();
   }
 
   /* Idempotent.  Returns invalid for a released/moved-from handle, forked for
    * an inherited handle, and the native recycle status otherwise. */
-  [[nodiscard]] status release() noexcept;
+  [[nodiscard]] auto release() noexcept -> status;
 
 private:
   friend class borrow_ref;
@@ -566,7 +609,9 @@ private:
     }
   }
 
-  bool readable() const noexcept { return raw_.owner != nullptr; }
+  [[nodiscard]] auto readable() const noexcept -> bool {
+    return raw_.owner != nullptr;
+  }
 
   void require_readable() const {
     if (!readable()) {
@@ -607,37 +652,37 @@ public:
   static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
   borrow_ref(const borrow_ref &) = delete;
-  borrow_ref &operator=(const borrow_ref &) = delete;
+  auto operator=(const borrow_ref &) -> borrow_ref & = delete;
   borrow_ref(borrow_ref &&) = delete;
-  borrow_ref &operator=(borrow_ref &&) = delete;
+  auto operator=(borrow_ref &&) -> borrow_ref & = delete;
 
   /* Zero after a successful pin or if the terminal already disposed the
    * message. */
-  std::size_t size() const noexcept { return size_; }
-  bool empty() const noexcept { return size_ == 0; }
+  auto size() const noexcept -> std::size_t { return size_; }
+  auto empty() const noexcept -> bool { return size_ == 0; }
 
   /* Bounds-checked scalar access.  at/operator[] throw std::out_of_range on a
    * bad index and std::logic_error after pin() or disposition.  For tight
    * scans use for_each_byte, a built-in, or typed loads. */
-  std::byte at(std::size_t index) const {
+  auto at(std::size_t index) const -> std::byte {
     require_live();
     if (index >= size_) {
       throw std::out_of_range(
           "mpmc::shm::fluent::borrow_ref::at: index out of range");
     }
-    return data_[index];
+    return std::span<const std::byte>(data_, size_)[index];
   }
 
-  std::byte operator[](std::size_t index) const { return at(index); }
+  auto operator[](std::size_t index) const -> std::byte { return at(index); }
 
   /* FNV-1a 64-bit; the empty payload hashes to the offset basis. */
-  std::uint64_t hash() const {
+  auto hash() const -> std::uint64_t {
     require_live();
     return detail::hash_bytes(data_, size_);
   }
 
   /* Lexicographic byte order. */
-  std::strong_ordering compare(const borrow_ref &other) const {
+  auto compare(const borrow_ref &other) const -> std::strong_ordering {
     require_live();
     other.require_live();
     return detail::order_from_int(
@@ -645,37 +690,38 @@ public:
   }
 
   /* Index of the first match, or npos. */
-  std::size_t find(std::byte value) const {
+  auto find(std::byte value) const -> std::size_t {
     require_live();
     return detail::find_byte(data_, size_, value);
   }
 
-  bool starts_with(std::span<const std::byte> prefix) const {
+  auto starts_with(std::span<const std::byte> prefix) const -> bool {
     require_live();
     return detail::starts_with_bytes(data_, size_, prefix.data(),
                                      prefix.size());
   }
 
   /* IEEE CRC-32 (reflected polynomial 0xEDB88320); empty payload is 0. */
-  std::uint32_t crc32() const {
+  auto crc32() const -> std::uint32_t {
     require_live();
     return detail::crc32_bytes(data_, size_);
   }
 
-  template <std::integral T> T load(std::size_t offset) const {
-    static_assert(!std::is_same_v<T, bool>,
-                  "bool is not a valid load type");
+  template <std::integral T> auto load(std::size_t offset) const -> T {
+    static_assert(!std::is_same_v<T, bool>, "bool is not a valid load type");
     require_live();
     if (offset > size_ || sizeof(T) > size_ - offset) {
       throw std::out_of_range(
           "mpmc::shm::fluent::borrow_ref::load: range out of bounds");
     }
     T value{};
-    std::memcpy(&value, data_ + offset, sizeof(T));
+    std::memcpy(&value,
+                std::span<const std::byte>(data_, size_).subspan(offset).data(),
+                sizeof(T));
     return value;
   }
 
-  template <std::integral T> T load_le(std::size_t offset) const {
+  template <std::integral T> auto load_le(std::size_t offset) const -> T {
     T value = load<T>(offset);
     if constexpr (std::endian::native == std::endian::big) {
       value = detail::byteswap_integral(value);
@@ -683,7 +729,7 @@ public:
     return value;
   }
 
-  template <std::integral T> T load_be(std::size_t offset) const {
+  template <std::integral T> auto load_be(std::size_t offset) const -> T {
     T value = load<T>(offset);
     if constexpr (std::endian::native == std::endian::little) {
       value = detail::byteswap_integral(value);
@@ -696,17 +742,19 @@ public:
    * pin() is refused for the dynamic extent of the visit, so a visitor cannot
    * dispose and recycle the slot under the loop.  A visitor parameter declared
    * as const std::byte& binds to a temporary; do not retain its address. */
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the visitor is intentionally invoked as an lvalue, matching the is_invocable_v<F &, std::byte> contract
   template <typename F> void for_each_byte(F &&visitor) const {
     static_assert(std::is_invocable_v<F &, std::byte>,
                   "for_each_byte visitor must accept std::byte by value");
     require_live();
     const bool previous = visiting_;
     visiting_ = true;
-    const std::byte *const bytes = data_;
-    const std::size_t length = size_;
+    const std::span<const std::byte> bytes(data_, size_);
+    const std::size_t length = bytes.size();
     try {
       for (std::size_t i = 0; i < length; ++i) {
-        visitor(std::byte{std::to_integer<unsigned char>(bytes[i])});
+        std::invoke(visitor,
+                    std::byte{std::to_integer<unsigned char>(bytes[i])});
       }
     } catch (...) {
       visiting_ = previous;
@@ -720,7 +768,7 @@ public:
    * owned by the returned pinned_borrow.  A second call returns nullopt.  A
    * forked or otherwise invalid borrow returns nullopt and fails closed.
    */
-  [[nodiscard]] std::optional<pinned_borrow> pin() && noexcept;
+  [[nodiscard]] auto pin() && noexcept -> std::optional<pinned_borrow>;
 
 private:
   friend struct detail::plan;
@@ -733,9 +781,9 @@ private:
       : state_(&channel_state), owner_(&state_owner), raw_(raw), data_(data),
         size_(size) {}
 
-  ~borrow_ref();
+  ~borrow_ref(); // NOLINT(performance-trivially-destructible): blocks std::bit_cast
 
-  bool live() const noexcept { return valid_; }
+  auto live() const noexcept -> bool { return valid_; }
 
   void require_live() const {
     if (!live()) {
@@ -746,7 +794,7 @@ private:
   }
 
   /* True once pin() transferred the token out of the terminal's local token. */
-  bool transferred() const noexcept {
+  auto transferred() const noexcept -> bool {
     return raw_ == nullptr || raw_->owner == nullptr;
   }
 
@@ -759,6 +807,7 @@ private:
   mutable bool visiting_ = false;
 };
 
+// NOLINTNEXTLINE(readability-redundant-inline-specifier): ODR, not in-class.
 inline borrow_ref::~borrow_ref() = default;
 
 /*
@@ -778,54 +827,65 @@ public:
   static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
   disposition_borrow(const disposition_borrow &) = delete;
-  disposition_borrow &operator=(const disposition_borrow &) = delete;
+  auto operator=(const disposition_borrow &) -> disposition_borrow & = delete;
   disposition_borrow(disposition_borrow &&) = delete;
-  disposition_borrow &operator=(disposition_borrow &&) = delete;
+  auto operator=(disposition_borrow &&) -> disposition_borrow & = delete;
 
-  std::size_t size() const noexcept { return size_; }
-  bool empty() const noexcept { return size_ == 0; }
+  [[nodiscard]] auto size() const noexcept -> std::size_t { return size_; }
+  [[nodiscard]] auto empty() const noexcept -> bool { return size_ == 0; }
 
-  std::byte at(std::size_t index) const {
+  /* Deliberately not [[nodiscard]]: bounds failure must stay usable for
+   * callers that only use at() for validation. */
+  // NOLINTNEXTLINE(modernize-use-nodiscard): validation-only callers may ignore the byte
+  auto at(std::size_t index) const -> std::byte {
     if (index >= size_) {
       throw std::out_of_range(
           "mpmc::shm::fluent::disposition_borrow::at: index out of range");
     }
-    return data_[index];
+    return std::span<const std::byte>(data_, size_)[index];
   }
 
-  std::byte operator[](std::size_t index) const { return at(index); }
+  auto operator[](std::size_t index) const -> std::byte { return at(index); }
 
-  std::uint64_t hash() const { return detail::hash_bytes(data_, size_); }
+  [[nodiscard]] auto hash() const -> std::uint64_t {
+    return detail::hash_bytes(data_, size_);
+  }
 
-  std::strong_ordering compare(const disposition_borrow &other) const {
+  [[nodiscard]] auto
+  compare(const disposition_borrow &other) const -> std::strong_ordering {
     return detail::order_from_int(
         detail::compare_bytes(data_, size_, other.data_, other.size_));
   }
 
-  std::size_t find(std::byte value) const {
+  [[nodiscard]] auto find(std::byte value) const -> std::size_t {
     return detail::find_byte(data_, size_, value);
   }
 
-  bool starts_with(std::span<const std::byte> prefix) const {
+  [[nodiscard]] auto
+  starts_with(std::span<const std::byte> prefix) const -> bool {
     return detail::starts_with_bytes(data_, size_, prefix.data(),
                                      prefix.size());
   }
 
-  std::uint32_t crc32() const { return detail::crc32_bytes(data_, size_); }
+  [[nodiscard]] auto crc32() const -> std::uint32_t {
+    return detail::crc32_bytes(data_, size_);
+  }
 
-  template <std::integral T> T load(std::size_t offset) const {
-    static_assert(!std::is_same_v<T, bool>,
-                  "bool is not a valid load type");
+  template <std::integral T>
+  [[nodiscard]] auto load(std::size_t offset) const -> T {
+    static_assert(!std::is_same_v<T, bool>, "bool is not a valid load type");
     if (offset > size_ || sizeof(T) > size_ - offset) {
       throw std::out_of_range(
           "mpmc::shm::fluent::disposition_borrow::load: range out of bounds");
     }
     T value{};
-    std::memcpy(&value, data_ + offset, sizeof(T));
+    std::memcpy(&value,
+                std::span<const std::byte>(data_, size_).subspan(offset).data(),
+                sizeof(T));
     return value;
   }
 
-  template <std::integral T> T load_le(std::size_t offset) const {
+  template <std::integral T> auto load_le(std::size_t offset) const -> T {
     T value = load<T>(offset);
     if constexpr (std::endian::native == std::endian::big) {
       value = detail::byteswap_integral(value);
@@ -833,7 +893,7 @@ public:
     return value;
   }
 
-  template <std::integral T> T load_be(std::size_t offset) const {
+  template <std::integral T> auto load_be(std::size_t offset) const -> T {
     T value = load<T>(offset);
     if constexpr (std::endian::native == std::endian::little) {
       value = detail::byteswap_integral(value);
@@ -841,11 +901,13 @@ public:
     return value;
   }
 
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the visitor is intentionally invoked as an lvalue, matching the is_invocable_v<F &, std::byte> contract
   template <typename F> void for_each_byte(F &&visitor) const {
     static_assert(std::is_invocable_v<F &, std::byte>,
                   "for_each_byte visitor must accept std::byte by value");
+    const std::span<const std::byte> bytes(data_, size_);
     for (std::size_t i = 0; i < size_; ++i) {
-      visitor(std::byte{std::to_integer<unsigned char>(data_[i])});
+      std::invoke(visitor, std::byte{std::to_integer<unsigned char>(bytes[i])});
     }
   }
 
@@ -855,23 +917,26 @@ private:
   disposition_borrow(const std::byte *data, std::size_t size) noexcept
       : data_(data), size_(size) {}
 
-  /* Non-trivial destruction blocks std::bit_cast of the façade.  The terminal
-   * is its only owner. */
-  ~disposition_borrow() {}
+  /* The user-provided destructor keeps the façade non-trivially copyable so
+   * std::bit_cast stays rejected; the terminal is its only owner. */
+  ~disposition_borrow() noexcept {
+    static_assert(!std::is_trivially_copyable_v<disposition_borrow>,
+                  "the disposition façade must stay non-trivially copyable");
+  }
 
   const std::byte *data_ = nullptr;
   std::size_t size_ = 0;
 };
 
-inline std::strong_ordering pinned_borrow::compare(
-    const borrow_ref &other) const {
+inline auto
+pinned_borrow::compare(const borrow_ref &other) const -> std::strong_ordering {
   require_readable();
   other.require_live();
   return detail::order_from_int(
       detail::compare_bytes(data_, size_, other.data_, other.size_));
 }
 
-inline std::optional<pinned_borrow> borrow_ref::pin() && noexcept {
+inline auto borrow_ref::pin() && noexcept -> std::optional<pinned_borrow> {
   if (!live() || visiting_ || state_->forked() || raw_ == nullptr ||
       raw_->owner == nullptr || owner_ == nullptr) {
     return std::nullopt;
@@ -885,7 +950,7 @@ inline std::optional<pinned_borrow> borrow_ref::pin() && noexcept {
   return result;
 }
 
-inline status pinned_borrow::release() noexcept {
+inline auto pinned_borrow::release() noexcept -> status {
   if (raw_.owner == nullptr) {
     finish();
     return status::invalid;
@@ -925,11 +990,11 @@ namespace detail {
  * intermediate is available; floating durations fall back to long double.
  * Returns false for NaN or non-positive durations (already expired). */
 template <typename Rep, typename Period>
-bool duration_to_clock_ticks(
+auto duration_to_clock_ticks(
     std::chrono::duration<Rep, Period> value,
     std::make_unsigned_t<std::chrono::steady_clock::duration::rep> limit,
-    std::make_unsigned_t<std::chrono::steady_clock::duration::rep> &ticks)
-    noexcept {
+    std::make_unsigned_t<std::chrono::steady_clock::duration::rep>
+        &ticks) noexcept -> bool {
   using clock_duration = std::chrono::steady_clock::duration;
   using unsigned_rep = std::make_unsigned_t<typename clock_duration::rep>;
   if (!(value.count() > Rep{0})) {
@@ -941,9 +1006,8 @@ bool duration_to_clock_ticks(
   __extension__ typedef __int128 wide_signed;
   __extension__ typedef unsigned __int128 wide_unsigned;
   using wide_rep = std::remove_cv_t<Rep>;
-  constexpr bool wide_integer =
-      std::is_same_v<wide_rep, wide_signed> ||
-      std::is_same_v<wide_rep, wide_unsigned>;
+  constexpr bool wide_integer = std::is_same_v<wide_rep, wide_signed> ||
+                                std::is_same_v<wide_rep, wide_unsigned>;
 #else
   constexpr bool wide_integer = false;
 #endif
@@ -953,12 +1017,10 @@ bool duration_to_clock_ticks(
                   clock_duration::period::num > 0 &&
                   clock_duration::period::den > 0) {
       __extension__ typedef unsigned __int128 u128;
-      const u128 numerator =
-          static_cast<u128>(Period::num) *
-          static_cast<u128>(clock_duration::period::den);
-      const u128 denominator =
-          static_cast<u128>(Period::den) *
-          static_cast<u128>(clock_duration::period::num);
+      const u128 numerator = static_cast<u128>(Period::num) *
+                             static_cast<u128>(clock_duration::period::den);
+      const u128 denominator = static_cast<u128>(Period::den) *
+                               static_cast<u128>(clock_duration::period::num);
       const u128 count = static_cast<u128>(value.count());
       const u128 limit_wide = static_cast<u128>(limit);
       u128 product = 0;
@@ -968,8 +1030,8 @@ bool duration_to_clock_ticks(
       }
       const u128 quotient = product / denominator;
       const u128 rounded = quotient + (product % denominator == 0 ? 0 : 1);
-      ticks = rounded >= limit_wide ? limit
-                                    : static_cast<unsigned_rep>(rounded);
+      ticks =
+          rounded >= limit_wide ? limit : static_cast<unsigned_rep>(rounded);
       return true;
     }
 #endif
@@ -999,11 +1061,11 @@ bool duration_to_clock_ticks(
  * already expired.  Ticks are compared with the actual headroom to the clock
  * maximum, so a negative epoch count does not clamp the delta early. */
 template <typename Rep, typename Period>
-bool relative_deadline(
+auto relative_deadline(
     std::chrono::steady_clock::duration::rep now_count,
     std::chrono::steady_clock::duration::rep max_count,
     std::chrono::duration<Rep, Period> wait,
-    std::chrono::steady_clock::duration::rep &result) noexcept {
+    std::chrono::steady_clock::duration::rep &result) noexcept -> bool {
   using rep = std::chrono::steady_clock::duration::rep;
   using unsigned_rep = std::make_unsigned_t<rep>;
   if (!(wait.count() > Rep{0})) {
@@ -1013,9 +1075,8 @@ bool relative_deadline(
     result = max_count;
     return true;
   }
-  const unsigned_rep headroom =
-      static_cast<unsigned_rep>(max_count) -
-      static_cast<unsigned_rep>(now_count);
+  const unsigned_rep headroom = static_cast<unsigned_rep>(max_count) -
+                                static_cast<unsigned_rep>(now_count);
   unsigned_rep ticks = 0;
   if (!duration_to_clock_ticks(wait, headroom, ticks)) {
     return false;
@@ -1024,8 +1085,7 @@ bool relative_deadline(
     result = max_count;
     return true;
   }
-  const unsigned_rep absolute =
-      static_cast<unsigned_rep>(now_count) + ticks;
+  const unsigned_rep absolute = static_cast<unsigned_rep>(now_count) + ticks;
   result = static_cast<rep>(absolute);
   return true;
 }
@@ -1053,17 +1113,16 @@ struct plan {
 
   plan(const plan &) = default;
   plan(plan &&) noexcept = default;
-  plan &operator=(const plan &) = default;
-  plan &operator=(plan &&) noexcept = default;
+  auto operator=(const plan &) -> plan & = default;
+  auto operator=(plan &&) noexcept -> plan & = default;
   ~plan() = default;
 
-  bool valid_config() const noexcept {
+  [[nodiscard]] auto valid_config() const noexcept -> bool {
     if (!channel_state || first_byte_conflict || prefix_conflict) {
       return false;
     }
     const std::uint64_t slot_size = channel_state->slot_size;
-    if (first_byte.has_value() && max_length.has_value() &&
-        *max_length == 0) {
+    if (first_byte.has_value() && max_length.has_value() && *max_length == 0) {
       return false;
     }
     if (min_length.has_value() && max_length.has_value() &&
@@ -1083,23 +1142,20 @@ struct plan {
     if (max_length.has_value() && prefix.size() > *max_length) {
       return false;
     }
-    for (const auto &needle : needles) {
-      if (needle.size() > slot_size) {
-        return false;
-      }
-      if (max_length.has_value() && needle.size() > *max_length) {
-        return false;
-      }
-    }
-    return true;
+    const bool all_fit =
+        std::ranges::all_of(needles, [&](const std::vector<std::byte> &needle) {
+          return needle.size() <= slot_size &&
+                 (!max_length.has_value() || needle.size() <= *max_length);
+        });
+    return all_fit;
   }
 
-  bool passes_filters(const std::byte *data, std::size_t size) const noexcept {
-    if (first_byte.has_value() &&
-        (size == 0 || data[0] != *first_byte)) {
+  auto passes_filters(const std::byte *data,
+                      std::size_t size) const noexcept -> bool {
+    if (first_byte.has_value() && (size == 0 || *data != *first_byte)) {
       return false;
     }
-    const std::uint64_t length = static_cast<std::uint64_t>(size);
+    const auto length = static_cast<std::uint64_t>(size);
     if (min_length.has_value() && length < *min_length) {
       return false;
     }
@@ -1110,15 +1166,13 @@ struct plan {
         !starts_with_bytes(data, size, prefix.data(), prefix.size())) {
       return false;
     }
-    for (const auto &needle : needles) {
-      if (!contains_bytes(data, size, needle.data(), needle.size())) {
-        return false;
-      }
-    }
-    return true;
+    return std::ranges::all_of(
+        needles, [&](const std::vector<std::byte> &needle) {
+          return contains_bytes(data, size, needle.data(), needle.size());
+        });
   }
 
-  bool stop_requested() const {
+  [[nodiscard]] auto stop_requested() const -> bool {
     if (stop.stop_possible() && stop.stop_requested()) {
       return true;
     }
@@ -1127,7 +1181,7 @@ struct plan {
 
   /* Deadlines are polled only at attempt boundaries.  They never preempt an
    * in-flight callback or native disposition. */
-  bool deadline_reached() const noexcept {
+  [[nodiscard]] auto deadline_reached() const noexcept -> bool {
     return deadline.has_value() &&
            std::chrono::steady_clock::now() >= *deadline;
   }
@@ -1136,7 +1190,8 @@ struct plan {
   using clock_time = std::chrono::steady_clock::time_point;
 
   template <typename Duration>
-  clock_duration cap_to_deadline(Duration pause) const noexcept {
+  [[nodiscard]] auto
+  cap_to_deadline(Duration pause) const noexcept -> clock_duration {
     if (!deadline.has_value()) {
       return std::chrono::duration_cast<clock_duration>(pause);
     }
@@ -1148,20 +1203,20 @@ struct plan {
     if (deadline_count <= now_count) {
       return clock_duration::zero();
     }
-    const unsigned_rep remaining =
-        static_cast<unsigned_rep>(deadline_count) -
-        static_cast<unsigned_rep>(now_count);
+    const unsigned_rep remaining = static_cast<unsigned_rep>(deadline_count) -
+                                   static_cast<unsigned_rep>(now_count);
     unsigned_rep requested = 0;
     if (!duration_to_clock_ticks(pause, remaining, requested)) {
       return clock_duration::zero();
     }
-    const unsigned_rep max_rep =
+    const auto max_rep =
         static_cast<unsigned_rep>(std::numeric_limits<rep>::max());
     const unsigned_rep chosen = requested < max_rep ? requested : max_rep;
     return clock_duration(static_cast<rep>(chosen));
   }
 
-  bool release_message(mpmc_shm_message &raw, drain_result &result) noexcept {
+  auto release_message(mpmc_shm_message &raw,
+                       drain_result &result) const noexcept -> bool {
     if (raw.owner == nullptr) {
       return true;
     }
@@ -1170,8 +1225,7 @@ struct plan {
       ++result.cleanup_failures;
       result.release_status = status::invalid;
       if (channel_state) {
-        channel_state->recycle_failures.fetch_add(1,
-                                                  std::memory_order_relaxed);
+        channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
       }
       return false;
     }
@@ -1194,8 +1248,8 @@ struct plan {
    * no token.  Failure abandons the token (the C call either consumed it or
    * rejected it without doing so); it is counted, never retried as a release.
    */
-  bool requeue_message(mpmc_shm_message &raw,
-                       drain_result &result) noexcept {
+  auto requeue_message(mpmc_shm_message &raw,
+                       drain_result &result) const noexcept -> bool {
     if (raw.owner == nullptr) {
       result.requeue_status = status::invalid;
       return false;
@@ -1205,8 +1259,7 @@ struct plan {
       ++result.cleanup_failures;
       result.requeue_status = status::invalid;
       if (channel_state) {
-        channel_state->recycle_failures.fetch_add(1,
-                                                  std::memory_order_relaxed);
+        channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
       }
       return false;
     }
@@ -1224,10 +1277,11 @@ struct plan {
     return false;
   }
 
-  template <typename Action>
-  [[nodiscard]] drain_result run(Action &action, bool blocking) {
-    drain_result result;
+  static constexpr auto initial_backoff = std::chrono::microseconds{50};
+  static constexpr auto max_backoff = std::chrono::microseconds{200};
 
+  [[nodiscard]] auto preflight() const -> std::optional<drain_result> {
+    drain_result result;
     if (!channel_state) {
       result.status = drain_status::invalid;
       result.receive_status = status::invalid;
@@ -1248,6 +1302,275 @@ struct plan {
       result.take_satisfied = true;
       return result;
     }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] auto
+  loop_limit(const drain_result &result, bool unlimited_budget,
+             std::uint64_t budget) const -> std::optional<drain_status> {
+    if (take.has_value() && result.matches >= *take) {
+      return drain_status::completed;
+    }
+    if (stop_requested()) {
+      return drain_status::stopped;
+    }
+    if (deadline_reached()) {
+      return drain_status::timed_out;
+    }
+    if (!unlimited_budget && result.attempts >= budget) {
+      return drain_status::attempt_budget;
+    }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] auto
+  wait_for_message(bool blocking, bool unlimited_budget, std::uint64_t budget,
+                   const drain_result &result,
+                   std::chrono::microseconds &backoff,
+                   unsigned &spins) const -> std::optional<drain_status> {
+    if (!blocking) {
+      /* A non-blocking attempt that was legal at the boundary returns its
+       * observation even if the deadline elapses during the native call. */
+      return drain_status::empty;
+    }
+    if (stop_requested()) {
+      return drain_status::stopped;
+    }
+    if (deadline_reached()) {
+      return drain_status::timed_out;
+    }
+    if (!unlimited_budget && result.attempts >= budget) {
+      return drain_status::attempt_budget;
+    }
+    if (spins < kYieldSpins) {
+      ++spins;
+      std::this_thread::yield();
+      return std::nullopt;
+    }
+    const clock_duration pause = cap_to_deadline(backoff);
+    if (deadline.has_value() && pause == clock_duration::zero()) {
+      return drain_status::timed_out;
+    }
+    std::this_thread::sleep_for(pause);
+    if (backoff < max_backoff) {
+      backoff *= 2;
+      if (backoff > max_backoff) {
+        backoff = max_backoff;
+      }
+    }
+    return std::nullopt;
+  }
+
+  auto abandon_forked(mpmc_shm_message &raw,
+                      drain_result &result) const -> drain_status {
+    raw = mpmc_shm_message{};
+    ++result.cleanup_failures;
+    channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
+    result.release_status = status::forked;
+    result.receive_status = status::forked;
+    return drain_status::forked;
+  }
+
+  auto reject_corrupt(mpmc_shm_message &raw, drain_result &result,
+                      mpmc_shm *handle, std::uint64_t capacity,
+                      std::uint64_t slot_size) const -> bool {
+    if (raw.owner == handle && raw.data != nullptr && raw.slot < capacity &&
+        raw.len <= slot_size) {
+      return false;
+    }
+    result.receive_status = status::corrupt;
+    if (raw.owner == handle && raw.slot < capacity) {
+      (void)release_message(raw, result);
+      result.receive_status = status::corrupt;
+    } else {
+      /* No safe slot identity: abandon and account for it. */
+      raw = mpmc_shm_message{};
+      ++result.cleanup_failures;
+      channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
+  }
+
+  template <typename Action>
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally invoked as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
+  auto handle_message(Action &&action, mpmc_shm_message &raw,
+                      drain_result &result, status received, mpmc_shm *handle,
+                      std::uint64_t capacity, std::uint64_t slot_size,
+                      std::chrono::microseconds &backoff,
+                      unsigned &spins) -> std::optional<drain_status> {
+    if (received != status::ok) {
+      result.receive_status = received;
+      return map_receive_status(received);
+    }
+
+    result.receive_status = status::ok;
+    ++result.receives;
+
+    if (channel_state->forked()) {
+      return abandon_forked(raw, result);
+    }
+
+    /* Validate the published descriptor before forming a view.  The C ABI
+     * guarantees these invariants on success; these checks make a corrupt
+     * peer or a broken C invariant fail closed. */
+    if (reject_corrupt(raw, result, handle, capacity, slot_size)) {
+      return drain_status::corrupt;
+    }
+
+    const auto size = static_cast<std::size_t>(raw.len);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): byte view of the C ABI buffer; std::byte has the same object representation
+    const auto *data = reinterpret_cast<const std::byte *>(raw.data);
+
+    if (!passes_filters(data, size)) {
+      if (!release_message(raw, result)) {
+        return channel_state->forked() ? drain_status::forked
+                                       : drain_status::cleanup_failure;
+      }
+      spins = 0;
+      backoff = initial_backoff;
+      return std::nullopt;
+    }
+
+    ++result.matches;
+    borrow_ref borrow(*channel_state, channel_state, &raw, data, size);
+    flow action_flow = flow::next;
+    try {
+      action_flow = std::invoke(action, borrow);
+    } catch (...) {
+      if (!borrow.transferred()) {
+        /* The callback failed; release best-effort and propagate.  A
+         * cleanup failure is counted on the state and is not lost. */
+        (void)release_message(raw, result);
+      }
+      throw;
+    }
+
+    if (channel_state->forked()) {
+      if (borrow.transferred()) {
+        ++result.transfers;
+      } else {
+        raw = mpmc_shm_message{};
+        ++result.cleanup_failures;
+        channel_state->recycle_failures.fetch_add(1, std::memory_order_relaxed);
+        result.release_status = status::forked;
+      }
+      result.receive_status = status::forked;
+      return drain_status::forked;
+    }
+
+    if (borrow.transferred()) {
+      ++result.transfers;
+    } else if (!release_message(raw, result)) {
+      return channel_state->forked() ? drain_status::forked
+                                     : drain_status::cleanup_failure;
+    }
+
+    if (action_flow == flow::stop) {
+      return drain_status::stopped;
+    }
+    spins = 0;
+    backoff = initial_backoff;
+    return std::nullopt;
+  }
+
+  template <typename Action>
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally invoked as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
+  auto handle_disposition(Action &&action, mpmc_shm_message &raw,
+                          drain_result &result, status received,
+                          mpmc_shm *handle, std::uint64_t capacity,
+                          std::uint64_t slot_size,
+                          std::chrono::microseconds &backoff,
+                          unsigned &spins) -> std::optional<drain_status> {
+    if (received != status::ok) {
+      result.receive_status = received;
+      return map_receive_status(received);
+    }
+
+    result.receive_status = status::ok;
+    ++result.receives;
+
+    if (channel_state->forked()) {
+      return abandon_forked(raw, result);
+    }
+
+    if (reject_corrupt(raw, result, handle, capacity, slot_size)) {
+      return drain_status::corrupt;
+    }
+
+    const auto size = static_cast<std::size_t>(raw.len);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): byte view of the C ABI buffer; std::byte has the same object representation
+    const auto *data = reinterpret_cast<const std::byte *>(raw.data);
+
+    if (!passes_filters(data, size)) {
+      if (!release_message(raw, result)) {
+        return channel_state->forked() ? drain_status::forked
+                                       : drain_status::cleanup_failure;
+      }
+      spins = 0;
+      backoff = initial_backoff;
+      return std::nullopt;
+    }
+
+    ++result.matches;
+    disposition chosen = disposition::ack;
+    try {
+      {
+        /* The façade's lifetime ends here, before the native disposition.
+         * It deliberately has no token, state owner, or pinnable borrow. */
+        disposition_borrow facade(data, size);
+        chosen = std::invoke(action, facade);
+      }
+    } catch (...) {
+      /* The callback failed; release best-effort and propagate.  There is
+       * no implicit requeue on the exception path. */
+      (void)release_message(raw, result);
+      throw;
+    }
+
+    if (chosen != disposition::ack && chosen != disposition::ack_and_stop &&
+        chosen != disposition::requeue) {
+      /* A forged enum value is not a disposition.  Release the token once
+       * and let the contract violation propagate; never guess `ack`. */
+      (void)release_message(raw, result);
+      throw std::invalid_argument(
+          "mpmc::shm::fluent: action returned an invalid disposition");
+    }
+
+    if (chosen == disposition::requeue) {
+      /* Requeue is a successful terminal only when the C call accepts the
+       * token.  No fork pre-check here: a FORKED result is recorded as a
+       * failed requeue (cleanup_failure with requeue_status), never retried
+       * as a release. */
+      (void)requeue_message(raw, result);
+      if (result.requeue_status != status::ok) {
+        return drain_status::cleanup_failure;
+      }
+      return drain_status::requeued;
+    }
+
+    if (channel_state->forked()) {
+      return abandon_forked(raw, result);
+    }
+
+    if (!release_message(raw, result)) {
+      return channel_state->forked() ? drain_status::forked
+                                     : drain_status::cleanup_failure;
+    }
+
+    if (chosen == disposition::ack_and_stop) {
+      return drain_status::stopped;
+    }
+    spins = 0;
+    backoff = initial_backoff;
+    return std::nullopt;
+  }
+
+  template <typename Action>
+  [[nodiscard]] auto run(Action &&action, bool blocking) -> drain_result {
+    if (auto early = preflight(); early.has_value()) {
+      return *early;
+    }
+    drain_result result;
 
     mpmc_shm *const handle = channel_state->handle;
     const std::uint64_t capacity = channel_state->capacity;
@@ -1255,36 +1578,20 @@ struct plan {
 
     auto finish = [&](drain_status code) -> drain_result {
       result.status = code;
-      result.take_satisfied =
-          take.has_value() && result.matches >= *take;
+      result.take_satisfied = take.has_value() && result.matches >= *take;
       return result;
-    };
-    auto release_failed = [&]() -> drain_result {
-      return finish(channel_state->forked() ? drain_status::forked
-                                            : drain_status::cleanup_failure);
     };
 
     const bool unlimited_budget = !attempt_budget.has_value() && blocking;
     const std::uint64_t budget =
         attempt_budget.has_value() ? *attempt_budget : capacity + 1;
-
-    const std::chrono::microseconds initial_backoff{50};
-    const std::chrono::microseconds max_backoff{200};
     std::chrono::microseconds backoff = initial_backoff;
     unsigned spins = 0;
 
     for (;;) {
-      if (take.has_value() && result.matches >= *take) {
-        return finish(drain_status::completed);
-      }
-      if (stop_requested()) {
-        return finish(drain_status::stopped);
-      }
-      if (deadline_reached()) {
-        return finish(drain_status::timed_out);
-      }
-      if (!unlimited_budget && result.attempts >= budget) {
-        return finish(drain_status::attempt_budget);
+      if (auto limit = loop_limit(result, unlimited_budget, budget);
+          limit.has_value()) {
+        return finish(*limit);
       }
 
       mpmc_shm_message raw{};
@@ -1294,133 +1601,20 @@ struct plan {
 
       if (received == status::empty) {
         result.receive_status = received;
-        if (!blocking) {
-          /* A non-blocking attempt that was legal at the boundary returns its
-           * observation even if the deadline elapses during the native call. */
-          return finish(drain_status::empty);
-        }
-        if (stop_requested()) {
-          return finish(drain_status::stopped);
-        }
-        if (deadline_reached()) {
-          return finish(drain_status::timed_out);
-        }
-        if (!unlimited_budget && result.attempts >= budget) {
-          return finish(drain_status::attempt_budget);
-        }
-        if (spins < 64) {
-          ++spins;
-          std::this_thread::yield();
-        } else {
-          const clock_duration pause = cap_to_deadline(backoff);
-          if (deadline.has_value() && pause == clock_duration::zero()) {
-            return finish(drain_status::timed_out);
-          }
-          std::this_thread::sleep_for(pause);
-          if (backoff < max_backoff) {
-            backoff *= 2;
-            if (backoff > max_backoff) {
-              backoff = max_backoff;
-            }
-          }
+        if (auto wait = wait_for_message(blocking, unlimited_budget, budget,
+                                         result, backoff, spins);
+            wait.has_value()) {
+          return finish(*wait);
         }
         continue;
       }
 
-      if (received != status::ok) {
-        result.receive_status = received;
-        return finish(map_receive_status(received));
+      if (auto step = handle_message(std::forward<Action>(action), raw, result,
+                                     received, handle, capacity, slot_size,
+                                     backoff, spins);
+          step.has_value()) {
+        return finish(*step);
       }
-
-      result.receive_status = status::ok;
-      ++result.receives;
-
-      if (channel_state->forked()) {
-        /* The token is abandoned: no native release is attempted after a
-         * fork.  Count it so receives == releases + transfers +
-         * cleanup_failures still holds. */
-        raw = mpmc_shm_message{};
-        ++result.cleanup_failures;
-        channel_state->recycle_failures.fetch_add(1,
-                                                  std::memory_order_relaxed);
-        result.release_status = status::forked;
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      /*
-       * Validate the published descriptor before forming a view.  The C ABI
-       * guarantees these invariants on success; these checks make a corrupt
-       * peer or a broken C invariant fail closed.
-       */
-      if (raw.owner != handle || raw.data == nullptr ||
-          raw.slot >= capacity || raw.len > slot_size) {
-        result.receive_status = status::corrupt;
-        if (raw.owner == handle && raw.slot < capacity) {
-          (void)release_message(raw, result);
-          result.receive_status = status::corrupt;
-        } else {
-          /* No safe slot identity: abandon and account for it. */
-          raw = mpmc_shm_message{};
-          ++result.cleanup_failures;
-          channel_state->recycle_failures.fetch_add(1,
-                                                    std::memory_order_relaxed);
-        }
-        return finish(drain_status::corrupt);
-      }
-
-      const std::size_t size = static_cast<std::size_t>(raw.len);
-      const std::byte *data =
-          reinterpret_cast<const std::byte *>(raw.data);
-
-      if (!passes_filters(data, size)) {
-        if (!release_message(raw, result)) {
-          return release_failed();
-        }
-        spins = 0;
-        backoff = initial_backoff;
-        continue;
-      }
-
-      ++result.matches;
-      borrow_ref borrow(*channel_state, channel_state, &raw, data, size);
-      flow action_flow = flow::next;
-      try {
-        action_flow = std::invoke(action, borrow);
-      } catch (...) {
-        if (!borrow.transferred()) {
-          /* The callback failed; release best-effort and propagate.  A
-           * cleanup failure is counted on the state and is not lost. */
-          (void)release_message(raw, result);
-        }
-        throw;
-      }
-
-      if (channel_state->forked()) {
-        if (borrow.transferred()) {
-          ++result.transfers;
-        } else {
-          raw = mpmc_shm_message{};
-          ++result.cleanup_failures;
-          channel_state->recycle_failures.fetch_add(1,
-                                                    std::memory_order_relaxed);
-          result.release_status = status::forked;
-        }
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      if (borrow.transferred()) {
-        ++result.transfers;
-      } else if (!release_message(raw, result)) {
-        return release_failed();
-      }
-
-      if (action_flow == flow::stop) {
-        return finish(drain_status::stopped);
-      }
-      spins = 0;
-      backoff = initial_backoff;
     }
   }
 
@@ -1431,29 +1625,12 @@ struct plan {
    * requeues implicitly.
    */
   template <typename Action>
-  [[nodiscard]] drain_result run_disposition(Action &action, bool blocking) {
+  [[nodiscard]] auto run_disposition(Action &&action,
+                                     bool blocking) -> drain_result {
+    if (auto early = preflight(); early.has_value()) {
+      return *early;
+    }
     drain_result result;
-
-    if (!channel_state) {
-      result.status = drain_status::invalid;
-      result.receive_status = status::invalid;
-      return result;
-    }
-    if (channel_state->forked()) {
-      result.status = drain_status::forked;
-      result.receive_status = status::forked;
-      return result;
-    }
-    if (!valid_config()) {
-      result.status = drain_status::invalid;
-      result.receive_status = status::invalid;
-      return result;
-    }
-    if (take.has_value() && *take == 0) {
-      result.status = drain_status::completed;
-      result.take_satisfied = true;
-      return result;
-    }
 
     mpmc_shm *const handle = channel_state->handle;
     const std::uint64_t capacity = channel_state->capacity;
@@ -1461,36 +1638,20 @@ struct plan {
 
     auto finish = [&](drain_status code) -> drain_result {
       result.status = code;
-      result.take_satisfied =
-          take.has_value() && result.matches >= *take;
+      result.take_satisfied = take.has_value() && result.matches >= *take;
       return result;
-    };
-    auto release_failed = [&]() -> drain_result {
-      return finish(channel_state->forked() ? drain_status::forked
-                                            : drain_status::cleanup_failure);
     };
 
     const bool unlimited_budget = !attempt_budget.has_value() && blocking;
     const std::uint64_t budget =
         attempt_budget.has_value() ? *attempt_budget : capacity + 1;
-
-    const std::chrono::microseconds initial_backoff{50};
-    const std::chrono::microseconds max_backoff{200};
     std::chrono::microseconds backoff = initial_backoff;
     unsigned spins = 0;
 
     for (;;) {
-      if (take.has_value() && result.matches >= *take) {
-        return finish(drain_status::completed);
-      }
-      if (stop_requested()) {
-        return finish(drain_status::stopped);
-      }
-      if (deadline_reached()) {
-        return finish(drain_status::timed_out);
-      }
-      if (!unlimited_budget && result.attempts >= budget) {
-        return finish(drain_status::attempt_budget);
+      if (auto limit = loop_limit(result, unlimited_budget, budget);
+          limit.has_value()) {
+        return finish(*limit);
       }
 
       mpmc_shm_message raw{};
@@ -1500,144 +1661,20 @@ struct plan {
 
       if (received == status::empty) {
         result.receive_status = received;
-        if (!blocking) {
-          /* A non-blocking attempt that was legal at the boundary returns its
-           * observation even if the deadline elapses during the native call. */
-          return finish(drain_status::empty);
-        }
-        if (stop_requested()) {
-          return finish(drain_status::stopped);
-        }
-        if (deadline_reached()) {
-          return finish(drain_status::timed_out);
-        }
-        if (!unlimited_budget && result.attempts >= budget) {
-          return finish(drain_status::attempt_budget);
-        }
-        if (spins < 64) {
-          ++spins;
-          std::this_thread::yield();
-        } else {
-          const clock_duration pause = cap_to_deadline(backoff);
-          if (deadline.has_value() && pause == clock_duration::zero()) {
-            return finish(drain_status::timed_out);
-          }
-          std::this_thread::sleep_for(pause);
-          if (backoff < max_backoff) {
-            backoff *= 2;
-            if (backoff > max_backoff) {
-              backoff = max_backoff;
-            }
-          }
+        if (auto wait = wait_for_message(blocking, unlimited_budget, budget,
+                                         result, backoff, spins);
+            wait.has_value()) {
+          return finish(*wait);
         }
         continue;
       }
 
-      if (received != status::ok) {
-        result.receive_status = received;
-        return finish(map_receive_status(received));
+      if (auto step = handle_disposition(std::forward<Action>(action), raw,
+                                         result, received, handle, capacity,
+                                         slot_size, backoff, spins);
+          step.has_value()) {
+        return finish(*step);
       }
-
-      result.receive_status = status::ok;
-      ++result.receives;
-
-      if (channel_state->forked()) {
-        /* The token is abandoned: no native disposition is attempted after a
-         * fork.  Count it so receives == releases + requeues + transfers +
-         * cleanup_failures still holds. */
-        raw = mpmc_shm_message{};
-        ++result.cleanup_failures;
-        channel_state->recycle_failures.fetch_add(1,
-                                                  std::memory_order_relaxed);
-        result.release_status = status::forked;
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      if (raw.owner != handle || raw.data == nullptr ||
-          raw.slot >= capacity || raw.len > slot_size) {
-        result.receive_status = status::corrupt;
-        if (raw.owner == handle && raw.slot < capacity) {
-          (void)release_message(raw, result);
-          result.receive_status = status::corrupt;
-        } else {
-          raw = mpmc_shm_message{};
-          ++result.cleanup_failures;
-          channel_state->recycle_failures.fetch_add(1,
-                                                    std::memory_order_relaxed);
-        }
-        return finish(drain_status::corrupt);
-      }
-
-      const std::size_t size = static_cast<std::size_t>(raw.len);
-      const std::byte *data =
-          reinterpret_cast<const std::byte *>(raw.data);
-
-      if (!passes_filters(data, size)) {
-        if (!release_message(raw, result)) {
-          return release_failed();
-        }
-        spins = 0;
-        backoff = initial_backoff;
-        continue;
-      }
-
-      ++result.matches;
-      disposition chosen = disposition::ack;
-      try {
-        {
-          /* The façade's lifetime ends here, before the native disposition.
-           * It deliberately has no token, state owner, or pinnable borrow. */
-          disposition_borrow facade(data, size);
-          chosen = std::invoke(action, facade);
-        }
-      } catch (...) {
-        /* The callback failed; release best-effort and propagate.  There is
-         * no implicit requeue on the exception path. */
-        (void)release_message(raw, result);
-        throw;
-      }
-
-      if (chosen != disposition::ack && chosen != disposition::ack_and_stop &&
-          chosen != disposition::requeue) {
-        /* A forged enum value is not a disposition.  Release the token once
-         * and let the contract violation propagate; never guess `ack`. */
-        (void)release_message(raw, result);
-        throw std::invalid_argument(
-            "mpmc::shm::fluent: action returned an invalid disposition");
-      }
-
-      if (chosen == disposition::requeue) {
-        /* Requeue is a successful terminal only when the C call accepts the
-         * token.  No fork pre-check here: a FORKED result is recorded as a
-         * failed requeue (cleanup_failure with requeue_status), never retried
-         * as a release. */
-        (void)requeue_message(raw, result);
-        if (result.requeue_status != status::ok) {
-          return finish(drain_status::cleanup_failure);
-        }
-        return finish(drain_status::requeued);
-      }
-
-      if (channel_state->forked()) {
-        raw = mpmc_shm_message{};
-        ++result.cleanup_failures;
-        channel_state->recycle_failures.fetch_add(1,
-                                                  std::memory_order_relaxed);
-        result.release_status = status::forked;
-        result.receive_status = status::forked;
-        return finish(drain_status::forked);
-      }
-
-      if (!release_message(raw, result)) {
-        return release_failed();
-      }
-
-      if (chosen == disposition::ack_and_stop) {
-        return finish(drain_status::stopped);
-      }
-      spins = 0;
-      backoff = initial_backoff;
     }
   }
 };
@@ -1654,15 +1691,15 @@ struct plan {
  */
 class [[nodiscard]] recipe {
 public:
+  ~recipe() = default;
   recipe(recipe &&) noexcept = default;
   recipe(const recipe &) = default;
-  recipe &operator=(recipe &&) noexcept = default;
-  recipe &operator=(const recipe &) = default;
+  auto operator=(recipe &&) noexcept -> recipe & = default;
+  auto operator=(const recipe &) -> recipe & = default;
 
-  [[nodiscard]] recipe keep_if_first_byte(std::byte value) const {
+  [[nodiscard]] auto keep_if_first_byte(std::byte value) const -> recipe {
     recipe next(*this);
-    if (next.plan_.first_byte.has_value() &&
-        *next.plan_.first_byte != value) {
+    if (next.plan_.first_byte.has_value() && *next.plan_.first_byte != value) {
       next.plan_.first_byte_conflict = true;
     } else {
       next.plan_.first_byte = value;
@@ -1671,9 +1708,8 @@ public:
   }
 
   template <std::integral T>
-  [[nodiscard]] recipe keep_if_length_at_least(T minimum) const {
-    static_assert(!std::is_same_v<T, bool>,
-                  "bool is not a valid length");
+  [[nodiscard]] auto keep_if_length_at_least(T minimum) const -> recipe {
+    static_assert(!std::is_same_v<T, bool>, "bool is not a valid length");
     if constexpr (std::is_signed_v<T>) {
       if (minimum < 0) {
         throw std::invalid_argument(
@@ -1681,13 +1717,13 @@ public:
             "minimum");
       }
     }
-    return keep_if_length_at_least_u64(
-        static_cast<std::uint64_t>(minimum));
+    return keep_if_length_at_least_u64(static_cast<std::uint64_t>(minimum));
   }
 
   /* Inclusive lower and upper bounds. */
   template <std::integral T, std::integral U>
-  [[nodiscard]] recipe keep_if_length_range(T minimum, U maximum) const {
+  [[nodiscard]] auto keep_if_length_range(T minimum,
+                                          U maximum) const -> recipe {
     static_assert(!std::is_same_v<T, bool> && !std::is_same_v<U, bool>,
                   "bool is not a valid length");
     if constexpr (std::is_signed_v<T>) {
@@ -1704,8 +1740,8 @@ public:
             "maximum");
       }
     }
-    const std::uint64_t low = static_cast<std::uint64_t>(minimum);
-    const std::uint64_t high = static_cast<std::uint64_t>(maximum);
+    const auto low = static_cast<std::uint64_t>(minimum);
+    const auto high = static_cast<std::uint64_t>(maximum);
     if (low > high) {
       throw std::invalid_argument(
           "mpmc::shm::fluent::recipe::keep_if_length_range: minimum exceeds "
@@ -1721,8 +1757,8 @@ public:
     return next;
   }
 
-  [[nodiscard]] recipe keep_if_prefix(
-      std::span<const std::byte> prefix) const {
+  [[nodiscard]] auto
+  keep_if_prefix(std::span<const std::byte> prefix) const -> recipe {
     if (prefix.empty()) {
       return *this;
     }
@@ -1745,8 +1781,8 @@ public:
     return next;
   }
 
-  [[nodiscard]] recipe keep_if_contains(
-      std::span<const std::byte> needle) const {
+  [[nodiscard]] auto
+  keep_if_contains(std::span<const std::byte> needle) const -> recipe {
     if (needle.empty()) {
       return *this;
     }
@@ -1756,7 +1792,8 @@ public:
   }
 
   /* Counts matches after the keep_if_* conditions; take(0) receives nothing. */
-  template <std::integral T> [[nodiscard]] recipe take(T matches) const {
+  template <std::integral T>
+  [[nodiscard]] auto take(T matches) const -> recipe {
     static_assert(!std::is_same_v<T, bool>, "bool is not a valid count");
     if constexpr (std::is_signed_v<T>) {
       if (matches < 0) {
@@ -1771,7 +1808,7 @@ public:
 
   /* Bounds receive calls, including rejected and empty scans. */
   template <std::integral T>
-  [[nodiscard]] recipe attempt_budget(T attempts) const {
+  [[nodiscard]] auto attempt_budget(T attempts) const -> recipe {
     static_assert(!std::is_same_v<T, bool>, "bool is not a valid count");
     if constexpr (std::is_signed_v<T>) {
       if (attempts < 0) {
@@ -1790,8 +1827,8 @@ public:
    * native disposition.  A non-blocking Empty returns empty unless the
    * deadline has already been reached; a blocking wait caps its sleep.
    */
-  [[nodiscard]] recipe deadline(
-      std::chrono::steady_clock::time_point when) const {
+  [[nodiscard]] auto
+  deadline(std::chrono::steady_clock::time_point when) const -> recipe {
     recipe next(*this);
     next.plan_.deadline = when;
     return next;
@@ -1806,8 +1843,8 @@ public:
    * huge wait cannot round below the saturation boundary; floating durations
    * are bounded in long double before narrowing. */
   template <typename Rep, typename Period>
-  [[nodiscard]] recipe timeout(
-      std::chrono::duration<Rep, Period> wait) const {
+  [[nodiscard]] auto
+  timeout(std::chrono::duration<Rep, Period> wait) const -> recipe {
     using clock_duration = std::chrono::steady_clock::duration;
     using clock_time = std::chrono::steady_clock::time_point;
     using rep = typename clock_duration::rep;
@@ -1822,7 +1859,7 @@ public:
   }
 
   /* A by-value stop token owns its shared state; it cannot dangle. */
-  [[nodiscard]] recipe stop_token(fluent::stop_token token) const {
+  [[nodiscard]] auto stop_token(fluent::stop_token token) const -> recipe {
     recipe next(*this);
     next.plan_.stop = std::move(token);
     return next;
@@ -1831,15 +1868,22 @@ public:
   /* The predicate is checked between receive attempts, never inside an
    * action.  It is copied per terminal; captured references remain the
    * caller's responsibility. */
-  [[nodiscard]] recipe stop_when(std::function<bool()> predicate) const {
+  [[nodiscard]] auto
+  stop_when(std::function<bool()> predicate) const -> recipe {
     recipe next(*this);
     next.plan_.stop_when = std::move(predicate);
+    /* `next` is returned by value: the defaulted move constructor transfers
+     * plan_ (including the std::function), so no address of `next` escapes.
+     * LLVM 23's analyzer reports this as a stack escape. */
+    // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape): value return
     return next;
   }
 
   /* Blocking terminal: backs off on empty until take/stop/fault. */
   template <typename Action>
-  [[nodiscard]] drain_result for_each_borrowed(Action &&action) const & {
+  [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
+  for_each_borrowed(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "for_each_borrowed action must take fluent::borrow_ref&");
     static_assert(
@@ -1850,7 +1894,8 @@ public:
   }
 
   template <typename Action>
-  [[nodiscard]] drain_result for_each_borrowed(Action &&action) && {
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
+  [[nodiscard]] auto for_each_borrowed(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "for_each_borrowed action must take fluent::borrow_ref&");
     static_assert(
@@ -1866,7 +1911,9 @@ public:
    * observation.  An empty observation ends the scan.
    */
   template <typename Action>
-  [[nodiscard]] drain_result try_for_each_borrowed(Action &&action) const & {
+  [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
+  try_for_each_borrowed(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "try_for_each_borrowed action must take "
                   "fluent::borrow_ref&");
@@ -1878,7 +1925,8 @@ public:
   }
 
   template <typename Action>
-  [[nodiscard]] drain_result try_for_each_borrowed(Action &&action) && {
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, borrow_ref &> contract
+  [[nodiscard]] auto try_for_each_borrowed(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, borrow_ref &>,
                   "try_for_each_borrowed action must take "
                   "fluent::borrow_ref&");
@@ -1898,7 +1946,9 @@ public:
    * take_satisfied true because matches already count the invocation.
    */
   template <typename Action>
-  [[nodiscard]] drain_result for_each_disposition(Action &&action) const & {
+  [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
+  for_each_disposition(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "for_each_disposition action must take "
                   "fluent::disposition_borrow&");
@@ -1911,7 +1961,8 @@ public:
   }
 
   template <typename Action>
-  [[nodiscard]] drain_result for_each_disposition(Action &&action) && {
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
+  [[nodiscard]] auto for_each_disposition(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "for_each_disposition action must take "
                   "fluent::disposition_borrow&");
@@ -1924,7 +1975,9 @@ public:
   }
 
   template <typename Action>
-  [[nodiscard]] drain_result try_for_each_disposition(Action &&action) const & {
+  [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
+  try_for_each_disposition(Action &&action) const & -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "try_for_each_disposition action must take "
                   "fluent::disposition_borrow&");
@@ -1938,7 +1991,9 @@ public:
   }
 
   template <typename Action>
-  [[nodiscard]] drain_result try_for_each_disposition(Action &&action) && {
+  [[nodiscard]] auto
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward): the action is intentionally passed as an lvalue; the private plan invokes it as an lvalue, matching the is_invocable_v<Action &, disposition_borrow &> contract
+  try_for_each_disposition(Action &&action) && -> drain_result {
     static_assert(std::is_invocable_v<Action &, disposition_borrow &>,
                   "try_for_each_disposition action must take "
                   "fluent::disposition_borrow&");
@@ -1951,7 +2006,7 @@ public:
     return execution.run_disposition(action, false);
   }
 
-  bool valid() const noexcept {
+  [[nodiscard]] auto valid() const noexcept -> bool {
     return plan_.channel_state != nullptr && !plan_.channel_state->forked();
   }
 
@@ -1961,8 +2016,8 @@ private:
   explicit recipe(detail::plan execution) noexcept
       : plan_(std::move(execution)) {}
 
-  [[nodiscard]] recipe keep_if_length_at_least_u64(
-      std::uint64_t minimum) const {
+  [[nodiscard]] auto
+  keep_if_length_at_least_u64(std::uint64_t minimum) const -> recipe {
     recipe next(*this);
     next.plan_.min_length = next.plan_.min_length.has_value()
                                 ? std::max(*next.plan_.min_length, minimum)
@@ -1985,9 +2040,9 @@ public:
   ~channel() = default;
 
   channel(const channel &) = delete;
-  channel &operator=(const channel &) = delete;
+  auto operator=(const channel &) -> channel & = delete;
   channel(channel &&) noexcept = default;
-  channel &operator=(channel &&other) noexcept {
+  auto operator=(channel &&other) noexcept -> channel & {
     if (this != &other) {
       state_ = std::move(other.state_);
     }
@@ -1995,7 +2050,8 @@ public:
   }
 
   /* Throws mpmc::shm::error with the C status on failure. */
-  [[nodiscard]] static channel connect(std::string_view name, config cfg) {
+  [[nodiscard]] static auto connect(std::string_view name,
+                                    config cfg) -> channel {
     auto opened = open(name, cfg);
     if (opened.first != status::ok) {
       throw mpmc::shm::error(opened.first);
@@ -2011,8 +2067,8 @@ public:
    * Allocation failure is reported as status::no_space and leaves `out`
    * invalid.
    */
-  [[nodiscard]] static status try_connect(std::string_view name, config cfg,
-                                          channel &out) noexcept {
+  [[nodiscard]] static auto try_connect(std::string_view name, config cfg,
+                                        channel &out) noexcept -> status {
     if (out.state_) {
       if (!out.state_->forked()) {
         return status::invalid;
@@ -2032,8 +2088,9 @@ public:
   }
 
   /* Convenience form; nullopt on any failure. */
-  [[nodiscard]] static std::optional<channel> try_connect(
-      std::string_view name, config cfg) noexcept {
+  [[nodiscard]] static auto
+  try_connect(std::string_view name,
+              config cfg) noexcept -> std::optional<channel> {
     channel out;
     if (try_connect(name, cfg, out) != status::ok) {
       return std::nullopt;
@@ -2045,12 +2102,12 @@ public:
    * Mark a channel for retirement using the same name rules as the C API.
    * As in C, do not remove concurrently with another use of the same handle.
    */
-  [[nodiscard]] static status remove(std::string_view name) noexcept {
-    char c_name[MPMC_SHM_NAME_MAX + 1];
-    if (!mpmc::shm::detail::copy_name(name, c_name, sizeof(c_name))) {
+  [[nodiscard]] static auto remove(std::string_view name) noexcept -> status {
+    std::array<char, MPMC_SHM_NAME_MAX + 1> c_name{};
+    if (!mpmc::shm::detail::copy_name(name, c_name.data(), c_name.size())) {
       return status::invalid_name;
     }
-    return mpmc::shm::to_status(mpmc_shm_remove(c_name, nullptr));
+    return mpmc::shm::to_status(mpmc_shm_remove(c_name.data(), nullptr));
   }
 
   /*
@@ -2059,64 +2116,65 @@ public:
    * status::not_found.  This fences cooperating supervisors, not an external
    * unlink-and-replace race.
    */
-  [[nodiscard]] static status remove_if_generation(
-      std::string_view name, nonce expected) noexcept {
-    char c_name[MPMC_SHM_NAME_MAX + 1];
-    if (!mpmc::shm::detail::copy_name(name, c_name, sizeof(c_name))) {
+  [[nodiscard]] static auto
+  remove_if_generation(std::string_view name,
+                       nonce expected) noexcept -> status {
+    std::array<char, MPMC_SHM_NAME_MAX + 1> c_name{};
+    if (!mpmc::shm::detail::copy_name(name, c_name.data(), c_name.size())) {
       return status::invalid_name;
     }
     mpmc_shm_nonce c_nonce{};
     c_nonce.lo = expected.lo;
     c_nonce.hi = expected.hi;
     return mpmc::shm::to_status(
-        mpmc_shm_remove_if_generation(c_name, c_nonce, nullptr));
+        mpmc_shm_remove_if_generation(c_name.data(), c_nonce, nullptr));
   }
 
-  bool valid() const noexcept {
+  [[nodiscard]] auto valid() const noexcept -> bool {
     return state_ != nullptr && !state_->forked();
   }
 
-  [[nodiscard]] recipe consume() const noexcept {
+  [[nodiscard]] auto consume() const noexcept -> recipe {
     return recipe(detail::plan(state_));
   }
 
-  std::uint64_t capacity() const noexcept {
+  [[nodiscard]] auto capacity() const noexcept -> std::uint64_t {
     return state_ ? state_->capacity : 0;
   }
 
-  std::uint64_t slot_size() const noexcept {
+  [[nodiscard]] auto slot_size() const noexcept -> std::uint64_t {
     return state_ ? state_->slot_size : 0;
   }
 
-  nonce generation() const noexcept {
+  [[nodiscard]] auto generation() const noexcept -> nonce {
     return state_ ? state_->generation : nonce{};
   }
 
   /* Retained pinned handles; lifecycle diagnostics only. */
-  std::uint64_t outstanding() const noexcept {
+  [[nodiscard]] auto outstanding() const noexcept -> std::uint64_t {
     return state_ ? state_->pinned.load(std::memory_order_relaxed) : 0;
   }
 
   /* Failed or abandoned slot dispositions observed by terminals, pins, and
    * destructors, including a token abandoned after a fork. */
-  std::uint64_t recycle_failures() const noexcept {
+  [[nodiscard]] auto recycle_failures() const noexcept -> std::uint64_t {
     return state_ ? state_->recycle_failures.load(std::memory_order_relaxed)
                   : 0;
   }
 
 private:
-  static std::pair<status, std::shared_ptr<detail::state>>
-  open(std::string_view name, config cfg) {
-    char c_name[MPMC_SHM_NAME_MAX + 1];
-    if (!mpmc::shm::detail::copy_name(name, c_name, sizeof(c_name))) {
+  static auto open(std::string_view name, config cfg)
+      -> std::pair<status, std::shared_ptr<detail::state>> {
+    std::array<char, MPMC_SHM_NAME_MAX + 1> c_name{};
+    if (!mpmc::shm::detail::copy_name(name, c_name.data(), c_name.size())) {
       return {status::invalid_name, nullptr};
     }
 
-    mpmc_shm_config c{};
-    c.size = static_cast<std::uint32_t>(sizeof(c));
-    c.slots = cfg.slots;
-    c.slot_size = cfg.slot_size;
-    c.peers = static_cast<std::uint32_t>(cfg.trust);
+    mpmc_shm_config native_config{};
+    native_config.size = static_cast<std::uint32_t>(sizeof(native_config));
+    native_config.slots = cfg.slots;
+    native_config.slot_size = cfg.slot_size;
+    native_config.peers = static_cast<std::uint32_t>(cfg.trust);
 
     /* Register/read the fork epoch before creating or attaching a handle, so
      * an unavailable atfork registration fails closed without side effects. */
@@ -2127,7 +2185,8 @@ private:
     const std::uint64_t epoch_value = *epoch;
 
     mpmc_shm_status error_status = MPMC_SHM_INVALID;
-    mpmc_shm *handle = mpmc_shm_connect(c_name, &c, &error_status);
+    mpmc_shm *handle =
+        mpmc_shm_connect(c_name.data(), &native_config, &error_status);
     if (handle == nullptr) {
       return {mpmc::shm::to_status(error_status), nullptr};
     }
@@ -2135,7 +2194,9 @@ private:
     try {
       const mpmc_shm_nonce raw_generation = mpmc_shm_generation(handle);
       auto made = std::make_shared<detail::state>(
-          handle, mpmc_shm_capacity(handle), mpmc_shm_slot_size(handle),
+          handle,
+          detail::channel_extent{mpmc_shm_capacity(handle),
+                                 mpmc_shm_slot_size(handle)},
           nonce{raw_generation.lo, raw_generation.hi}, epoch, epoch_value);
       return {status::ok, std::move(made)};
     } catch (...) {

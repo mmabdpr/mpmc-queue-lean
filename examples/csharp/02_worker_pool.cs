@@ -12,14 +12,14 @@
 // Usage: bazel test //examples/csharp:02_worker_pool
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Mpmc.Lean;
 
-namespace Examples.WorkerPool;
+namespace Mpmc.Lean.Examples;
 
-internal static class Program
+internal static class WorkerPoolExample
 {
     private const int ProducerCount = 2;
     private const int ConsumerCount = 3;
@@ -27,13 +27,15 @@ internal static class Program
     private const int TotalJobs = ProducerCount * JobsPerProducer;
     private const int QueueCapacity = 256;
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "Standalone example entry point converts any failure into its documented nonzero exit code.")]
     private static async Task<int> Main()
     {
         try
         {
             using MpmcQueue queue = new(QueueCapacity);
-            var state = new RunState(TotalJobs);
-            using var cancellation = new CancellationTokenSource();
+            RunState state = new(TotalJobs);
+            using CancellationTokenSource cancellation = new();
 
             Task[] producers = new Task[ProducerCount];
             for (int producer = 0; producer < ProducerCount; producer++)
@@ -58,21 +60,21 @@ internal static class Program
 
             try
             {
-                await Task.WhenAll(producers).WaitAsync(TimeSpan.FromSeconds(30));
+                await Task.WhenAll(producers).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
 
                 // Every push happened before this store, so consumers that see
                 // the flag and an empty queue can stop safely.
                 Volatile.Write(ref state.Completed, 1);
 
-                await Task.WhenAll(consumers).WaitAsync(TimeSpan.FromSeconds(30));
+                await Task.WhenAll(consumers).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
             }
             catch
             {
-                cancellation.Cancel();
+                Cancel(cancellation);
                 Volatile.Write(ref state.Completed, 1);
                 try
                 {
-                    await Task.WhenAll(consumers).WaitAsync(TimeSpan.FromSeconds(5));
+                    await Task.WhenAll(consumers).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
                 }
                 catch (Exception)
                 {
@@ -109,9 +111,19 @@ internal static class Program
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"02_worker_pool failed: {error.Message}");
+            WriteError($"02_worker_pool failed: {error.Message}");
             return 1;
         }
+    }
+
+    private static void Cancel(CancellationTokenSource cancellation)
+    {
+        cancellation.Cancel();
+    }
+
+    private static void WriteError(string message)
+    {
+        Console.Error.WriteLine(message);
     }
 
     private static void Produce(MpmcQueue queue, int firstJobId, int count)
@@ -167,7 +179,7 @@ internal static class Program
         {
             throw new InvalidDataException($"job {jobId} was delivered more than once");
         }
-        Interlocked.Increment(ref state.Received);
+        _ = Interlocked.Increment(ref state.Received);
     }
 
     private sealed class RunState(int totalJobs)

@@ -103,9 +103,9 @@ pub enum AtomicBackend {
     Unavailable,
     /// x86-64 `CMPXCHG16B`.
     X86_64Cmpxchg16b,
-    /// AArch64 LSE atomic instructions (including `CASP`).
+    /// `AArch64` LSE atomic instructions (including `CASP`).
     Arm64Lse,
-    /// AArch64 baseline LL/SC sequence; functional but experimental.
+    /// `AArch64` baseline `LL/SC` sequence; functional but experimental.
     Arm64LlscExperimental,
 }
 
@@ -118,11 +118,10 @@ pub fn atomic_backend() -> AtomicBackend {
     // SAFETY: the function has no arguments, returns an enum as an `int`, and
     // touches no caller-owned memory.
     match unsafe { ffi::mpmc_shm_atomic_backend_class() } {
-        ffi::atomic_backend::UNAVAILABLE => AtomicBackend::Unavailable,
         ffi::atomic_backend::X86_64_CMPXCHG16B => AtomicBackend::X86_64Cmpxchg16b,
         ffi::atomic_backend::ARM64_LSE => AtomicBackend::Arm64Lse,
         ffi::atomic_backend::ARM64_LLSC_EXPERIMENTAL => AtomicBackend::Arm64LlscExperimental,
-        // An unknown future value.
+        // `UNAVAILABLE` and any unknown future value.
         _ => AtomicBackend::Unavailable,
     }
 }
@@ -132,7 +131,9 @@ pub fn atomic_backend() -> AtomicBackend {
 /// Build it with [`Config::new`] and state the trust contract with
 /// [`Config::trust_peers`].  A configuration without that declaration is
 /// rejected by [`Channel::connect`] with
-/// [`ConnectError::TrustNotDeclared`].
+/// [`ConnectError::TrustNotDeclared`].  `Config` is `Clone` but not `Copy`;
+/// [`Channel::connect`] takes it by value, so clone it to reuse the same
+/// configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
     slots: u64,
@@ -473,19 +474,25 @@ impl fmt::Display for RemoveError {
 
 impl std::error::Error for RemoveError {}
 
-fn connect_impl(name: &str, config: Config) -> Result<Channel, ConnectError> {
+fn connect_impl(
+    name: &str,
+    slots: u64,
+    slot_size: u64,
+    trusted: bool,
+) -> Result<Channel, ConnectError> {
     if !valid_name(name) {
         return Err(ConnectError::InvalidName);
     }
-    if !config.trusted {
+    if !trusted {
         return Err(ConnectError::TrustNotDeclared);
     }
     let c_name = CString::new(name).map_err(|_| ConnectError::InvalidName)?;
     let raw_config = ffi::mpmc_shm_config {
-        size: std::mem::size_of::<ffi::mpmc_shm_config>() as u32,
+        size: u32::try_from(std::mem::size_of::<ffi::mpmc_shm_config>())
+            .expect("the FFI config size fits u32"),
         peers: ffi::PEERS_SAME_UID,
-        slots: config.slots,
-        slot_size: config.slot_size,
+        slots,
+        slot_size,
     };
     let mut status: c_int = ffi::status::OK;
     // SAFETY: `c_name` is a NUL-terminated owned string and `raw_config`
@@ -545,8 +552,17 @@ impl Channel {
     ///
     /// [`ConnectError::InvalidName`], [`ConnectError::TrustNotDeclared`], and
     /// the other variants of [`ConnectError`].
+    // The public contract hands the validated `Config` to the channel by value.
+    // Taking a reference or restoring `Copy` would change that move semantics,
+    // so this exact lint is the false positive relative to the API contract.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn connect(name: &str, config: Config) -> Result<Self, ConnectError> {
-        connect_impl(name, config)
+        let Config {
+            slots,
+            slot_size,
+            trusted,
+        } = config;
+        connect_impl(name, slots, slot_size, trusted)
     }
 
     /// Marks a channel for retirement.
@@ -583,14 +599,20 @@ impl Channel {
     ///
     /// [`RemoveError::InvalidName`] and mapped C failures, notably
     /// [`RemoveError::Mismatch`] for a different existing generation.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if a 64-bit nonce half cannot be represented on the target;
+    /// the supported x86-64 and `AArch64` targets cannot hit this.
     pub fn remove_if_generation(name: &str, generation: u128) -> Result<(), RemoveError> {
         if !valid_name(name) {
             return Err(RemoveError::InvalidName);
         }
         let c_name = CString::new(name).map_err(|_| RemoveError::InvalidName)?;
         let nonce = ffi::mpmc_shm_nonce {
-            lo: generation as u64,
-            hi: (generation >> 64) as u64,
+            lo: u64::try_from(generation & u128::from(u64::MAX))
+                .expect("the low nonce half is masked to u64"),
+            hi: u64::try_from(generation >> 64).expect("the high nonce half fits u64"),
         };
         let mut status: c_int = ffi::status::OK;
         // SAFETY: `c_name` is a NUL-terminated owned string, `nonce` is a
@@ -698,6 +720,11 @@ impl Channel {
     /// # Errors
     ///
     /// Same as [`Channel::try_send`], including [`TrySendError::TooLarge`].
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the validated slot size cannot be represented as
+    /// `usize`; the supported x86-64 and `AArch64` targets cannot hit this.
     pub fn send_with<T, F>(&self, f: F) -> Result<T, TrySendError>
     where
         F: for<'a> FnOnce(&'a mut [u8]) -> (usize, T),
@@ -737,7 +764,12 @@ impl Channel {
             // `capacity` bytes (the configured slot size).  The protocol
             // guarantees that every slot byte is initialized.  The borrow
             // ends before the reservation is published or cancelled.
-            let slot = unsafe { slice::from_raw_parts_mut(data.as_ptr(), capacity as usize) };
+            let slot = unsafe {
+                slice::from_raw_parts_mut(
+                    data.as_ptr(),
+                    usize::try_from(capacity).expect("the slot size fits usize"),
+                )
+            };
             f(slot)
         };
 
@@ -876,7 +908,12 @@ impl std::ops::Deref for Message<'_> {
         // data pointer and `len <= slot_size`.  The protocol guarantees that
         // every byte of every slot is initialized and that a published
         // payload is immutable while this token is alive.
-        unsafe { slice::from_raw_parts(self.raw.data, self.raw.len as usize) }
+        unsafe {
+            slice::from_raw_parts(
+                self.raw.data,
+                usize::try_from(self.raw.len).expect("the message length fits usize"),
+            )
+        }
     }
 }
 
@@ -894,6 +931,11 @@ impl Message<'_> {
     /// `Drop` remains the fallback and discards a recycle failure. Use this
     /// method when a leaked slot must be observable, for example on the final
     /// received chunk of a long transfer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReleaseError`] when the native release reports a non-success
+    /// status.
     pub fn release(self) -> Result<(), ReleaseError> {
         let channel = self.channel;
         let mut raw = self.raw;
@@ -918,7 +960,7 @@ impl Message<'_> {
     /// bytes and length.  The slot is not returned to the free queue.  This is
     /// allowed after the channel is retired, like [`Message::release`]; a
     /// final drain therefore needs both publishers and requeuers to be
-    /// quiescent.  Requeueing can deliver a message more than once, so
+    /// quiescent.  Requeuing can deliver a message more than once, so
     /// external side effects must be idempotent or deduplicated.
     ///
     /// This method consumes the message.  It never falls back to a release
@@ -1174,6 +1216,40 @@ impl From<RunOutcome<()>> for DispositionOutcome {
     }
 }
 
+/// Empty-poll spin and capped exponential backoff state for one terminal.
+struct Backoff {
+    initial: Duration,
+    maximum: Duration,
+    current: Duration,
+    spins: u32,
+}
+
+impl Backoff {
+    fn new() -> Self {
+        let initial = Duration::from_micros(50);
+        Self {
+            initial,
+            maximum: Duration::from_micros(200),
+            current: initial,
+            spins: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.current = self.initial;
+        self.spins = 0;
+    }
+
+    fn advance(&mut self) {
+        if self.current < self.maximum {
+            self.current *= 2;
+            if self.current > self.maximum {
+                self.current = self.maximum;
+            }
+        }
+    }
+}
+
 /// Counters captured when a disposition terminal fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrainSnapshot {
@@ -1263,6 +1339,13 @@ enum Decision<E> {
     Continue,
     Stop(E),
     Requeue,
+}
+
+/// The effect of one received message on the drain loop.
+enum DispatchOutcome<E> {
+    Continue,
+    Done,
+    Failed(DrainError<E>),
 }
 
 impl<'a, F> Consume<'a, F>
@@ -1499,6 +1582,165 @@ where
         .map(Into::into)
     }
 
+    /// Return the terminal status that preempts the next receive, if any.
+    fn terminal_status<E>(
+        &self,
+        outcome: &RunOutcome<E>,
+        unlimited: bool,
+        budget: u64,
+    ) -> Option<(DrainStatus, bool)> {
+        if let Some(limit) = self.take {
+            if outcome.matches >= limit {
+                return Some((DrainStatus::Completed, true));
+            }
+        }
+        if self.stop_requested() {
+            return Some((DrainStatus::Stopped, false));
+        }
+        if self.deadline_reached() {
+            return Some((DrainStatus::TimedOut, false));
+        }
+        if !unlimited && outcome.attempts >= budget {
+            return Some((DrainStatus::AttemptBudget, false));
+        }
+        None
+    }
+
+    /// Wait for work, returning a terminal status when the loop must stop.
+    fn wait_for_work<E>(
+        &self,
+        outcome: &RunOutcome<E>,
+        blocking: bool,
+        unlimited: bool,
+        budget: u64,
+        backoff: &mut Backoff,
+    ) -> Option<DrainStatus> {
+        if !blocking {
+            // A non-blocking empty observation is returned even if the
+            // deadline passes during the native receive; the deadline is only
+            // checked at attempt boundaries.
+            return Some(DrainStatus::Empty);
+        }
+        // Recheck before yielding or sleeping so a concurrent stop or an
+        // expired deadline does not cost a full backoff.
+        if self.stop_requested() {
+            return Some(DrainStatus::Stopped);
+        }
+        if self.deadline_reached() {
+            return Some(DrainStatus::TimedOut);
+        }
+        if !unlimited && outcome.attempts >= budget {
+            return Some(DrainStatus::AttemptBudget);
+        }
+        if backoff.spins < 64 {
+            backoff.spins += 1;
+            std::thread::yield_now();
+            return None;
+        }
+        let sleep = match self.remaining_deadline() {
+            Some(remaining) => {
+                if remaining.is_zero() {
+                    return Some(DrainStatus::TimedOut);
+                }
+                backoff.current.min(remaining)
+            }
+            None => backoff.current,
+        };
+        std::thread::sleep(sleep);
+        backoff.advance();
+        None
+    }
+
+    /// Record a successful action stop and its release result.
+    fn finish_stop<E>(
+        &self,
+        outcome: &mut RunOutcome<E>,
+        message: Message<'_>,
+        stop: E,
+    ) -> Result<(), DrainError<E>> {
+        match message.release() {
+            Ok(()) => {
+                outcome.releases += 1;
+                outcome.status = DrainStatus::Stopped;
+                outcome.stop = Some(stop);
+                outcome.take_satisfied = self.take.is_some_and(|limit| outcome.matches >= limit);
+                Ok(())
+            }
+            Err(release) => Err(DrainError::StopRelease { stop, release }),
+        }
+    }
+
+    /// Record a requeue result and its snapshot.
+    fn finish_requeue<E>(
+        &self,
+        outcome: &mut RunOutcome<E>,
+        message: Message<'_>,
+    ) -> Result<(), DrainError<E>> {
+        match message.requeue() {
+            Ok(()) => {
+                outcome.requeues += 1;
+                outcome.status = DrainStatus::Requeued;
+                outcome.take_satisfied = self.take.is_some_and(|limit| outcome.matches >= limit);
+                Ok(())
+            }
+            Err(error) => Err(DrainError::Requeue {
+                error,
+                snapshot: DrainSnapshot {
+                    attempts: outcome.attempts,
+                    receives: outcome.receives,
+                    matches: outcome.matches,
+                    releases: outcome.releases,
+                    requeues: outcome.requeues,
+                    take_satisfied: self.take.is_some_and(|limit| outcome.matches >= limit),
+                },
+            }),
+        }
+    }
+
+    /// Apply one received message and report whether the loop continues.
+    fn dispatch_message<A, E>(
+        &self,
+        action: &mut A,
+        outcome: &mut RunOutcome<E>,
+        message: Message<'_>,
+        backoff: &mut Backoff,
+    ) -> DispatchOutcome<E>
+    where
+        A: FnMut(&[u8]) -> Decision<E>,
+    {
+        outcome.receives += 1;
+        if !self.filter.accept(&message) {
+            return match message.release() {
+                Ok(()) => {
+                    outcome.releases += 1;
+                    backoff.reset();
+                    DispatchOutcome::Continue
+                }
+                Err(error) => DispatchOutcome::Failed(DrainError::Release(error)),
+            };
+        }
+
+        outcome.matches += 1;
+        match action(&message) {
+            Decision::Continue => match message.release() {
+                Ok(()) => {
+                    outcome.releases += 1;
+                    backoff.reset();
+                    DispatchOutcome::Continue
+                }
+                Err(error) => DispatchOutcome::Failed(DrainError::Release(error)),
+            },
+            Decision::Stop(stop) => match self.finish_stop(outcome, message, stop) {
+                Ok(()) => DispatchOutcome::Done,
+                Err(error) => DispatchOutcome::Failed(error),
+            },
+            Decision::Requeue => match self.finish_requeue(outcome, message) {
+                Ok(()) => DispatchOutcome::Done,
+                Err(error) => DispatchOutcome::Failed(error),
+            },
+        }
+    }
+
     fn run<A, E>(&self, mut action: A, blocking: bool) -> Result<RunOutcome<E>, DrainError<E>>
     where
         A: FnMut(&[u8]) -> Decision<E>,
@@ -1523,31 +1765,14 @@ where
         let budget = self
             .attempt_budget
             .unwrap_or_else(|| self.channel.capacity().saturating_add(1));
-        let initial_backoff = Duration::from_micros(50);
-        let max_backoff = Duration::from_micros(200);
-        let mut backoff = initial_backoff;
-        let mut spins = 0u32;
+        let mut backoff = Backoff::new();
 
         loop {
             // Precedence is fixed: take, stop flag, deadline, attempt budget.
             // None of these preempts an in-flight action or disposition.
-            if let Some(limit) = self.take {
-                if outcome.matches >= limit {
-                    outcome.status = DrainStatus::Completed;
-                    outcome.take_satisfied = true;
-                    return Ok(outcome);
-                }
-            }
-            if self.stop_requested() {
-                outcome.status = DrainStatus::Stopped;
-                return Ok(outcome);
-            }
-            if self.deadline_reached() {
-                outcome.status = DrainStatus::TimedOut;
-                return Ok(outcome);
-            }
-            if !unlimited && outcome.attempts >= budget {
-                outcome.status = DrainStatus::AttemptBudget;
+            if let Some((status, satisfied)) = self.terminal_status(&outcome, unlimited, budget) {
+                outcome.status = status;
+                outcome.take_satisfied |= satisfied;
                 return Ok(outcome);
             }
 
@@ -1555,47 +1780,11 @@ where
             match self.channel.try_recv() {
                 Ok(None) => {
                     outcome.status = DrainStatus::Empty;
-                    if !blocking {
-                        // A non-blocking empty observation is returned even if
-                        // the deadline passes during the native receive; the
-                        // deadline is only checked at attempt boundaries.
+                    if let Some(status) =
+                        self.wait_for_work(&outcome, blocking, unlimited, budget, &mut backoff)
+                    {
+                        outcome.status = status;
                         return Ok(outcome);
-                    }
-                    // Recheck before yielding or sleeping so a concurrent stop
-                    // or an expired deadline does not cost a full backoff.
-                    if self.stop_requested() {
-                        outcome.status = DrainStatus::Stopped;
-                        return Ok(outcome);
-                    }
-                    if self.deadline_reached() {
-                        outcome.status = DrainStatus::TimedOut;
-                        return Ok(outcome);
-                    }
-                    if !unlimited && outcome.attempts >= budget {
-                        outcome.status = DrainStatus::AttemptBudget;
-                        return Ok(outcome);
-                    }
-                    if spins < 64 {
-                        spins += 1;
-                        std::thread::yield_now();
-                    } else {
-                        let sleep = match self.remaining_deadline() {
-                            Some(remaining) => {
-                                if remaining.is_zero() {
-                                    outcome.status = DrainStatus::TimedOut;
-                                    return Ok(outcome);
-                                }
-                                backoff.min(remaining)
-                            }
-                            None => backoff,
-                        };
-                        std::thread::sleep(sleep);
-                        if backoff < max_backoff {
-                            backoff *= 2;
-                            if backoff > max_backoff {
-                                backoff = max_backoff;
-                            }
-                        }
                     }
                 }
                 Err(TryRecvError::Removed) => {
@@ -1604,61 +1793,10 @@ where
                 }
                 Err(error) => return Err(DrainError::Receive(error)),
                 Ok(Some(message)) => {
-                    outcome.receives += 1;
-                    if !self.filter.accept(&message) {
-                        message.release().map_err(DrainError::Release)?;
-                        outcome.releases += 1;
-                        spins = 0;
-                        backoff = initial_backoff;
-                        continue;
-                    }
-
-                    outcome.matches += 1;
-                    let decision = action(&message);
-                    match decision {
-                        Decision::Continue => {
-                            message.release().map_err(DrainError::Release)?;
-                            outcome.releases += 1;
-                            spins = 0;
-                            backoff = initial_backoff;
-                        }
-                        Decision::Stop(stop) => {
-                            return match message.release() {
-                                Ok(()) => {
-                                    outcome.releases += 1;
-                                    outcome.status = DrainStatus::Stopped;
-                                    outcome.stop = Some(stop);
-                                    outcome.take_satisfied =
-                                        self.take.is_some_and(|limit| outcome.matches >= limit);
-                                    Ok(outcome)
-                                }
-                                Err(release) => Err(DrainError::StopRelease { stop, release }),
-                            };
-                        }
-                        Decision::Requeue => {
-                            return match message.requeue() {
-                                Ok(()) => {
-                                    outcome.requeues += 1;
-                                    outcome.status = DrainStatus::Requeued;
-                                    outcome.take_satisfied =
-                                        self.take.is_some_and(|limit| outcome.matches >= limit);
-                                    Ok(outcome)
-                                }
-                                Err(error) => Err(DrainError::Requeue {
-                                    error,
-                                    snapshot: DrainSnapshot {
-                                        attempts: outcome.attempts,
-                                        receives: outcome.receives,
-                                        matches: outcome.matches,
-                                        releases: outcome.releases,
-                                        requeues: outcome.requeues,
-                                        take_satisfied: self
-                                            .take
-                                            .is_some_and(|limit| outcome.matches >= limit),
-                                    },
-                                }),
-                            };
-                        }
+                    match self.dispatch_message(&mut action, &mut outcome, message, &mut backoff) {
+                        DispatchOutcome::Continue => {}
+                        DispatchOutcome::Done => return Ok(outcome),
+                        DispatchOutcome::Failed(error) => return Err(error),
                     }
                 }
             }
@@ -1737,12 +1875,12 @@ fn valid_name(name: &str) -> bool {
 /// Mirrors the default C geometry check for an early error.
 fn mapping_bytes(slots: u64, slot_size: u64) -> Option<u64> {
     let stride = align_up(slot_size, SLOT_ALIGN)?;
-    let data_end = DATA_OFFSET.checked_add(slots.checked_mul(stride)?)?;
-    let dataq_off = align_up(data_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
+    let data_region_end = DATA_OFFSET.checked_add(slots.checked_mul(stride)?)?;
+    let data_queue_off = align_up(data_region_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
     let queue_bytes = QUEUE_HEADER_BYTES.checked_add(slots.checked_mul(QUEUE_SLOT_BYTES)?)?;
-    let dataq_end = dataq_off.checked_add(queue_bytes)?;
-    let freeq_off = align_up(dataq_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
-    freeq_off.checked_add(queue_bytes)
+    let data_queue_end = data_queue_off.checked_add(queue_bytes)?;
+    let free_queue_off = align_up(data_queue_end, SLOT_ALIGN)?.checked_add(GUARD_BYTES)?;
+    free_queue_off.checked_add(queue_bytes)
 }
 
 fn align_up(value: u64, align: u64) -> Option<u64> {
@@ -1789,12 +1927,10 @@ fn connect_error(status: c_int) -> ConnectError {
         ffi::status::PERMISSION => ConnectError::Permission,
         ffi::status::UNSUPPORTED => ConnectError::Unsupported,
         ffi::status::NO_SPACE => ConnectError::NoSpace,
-        ffi::status::CORRUPT => ConnectError::Corrupt,
+        ffi::status::CORRUPT | ffi::status::INVALID => ConnectError::Corrupt,
         ffi::status::NAME_COLLISION => ConnectError::NameCollision,
-        ffi::status::IO => ConnectError::Io,
-        ffi::status::INVALID => ConnectError::Corrupt,
-        // `NOT_FOUND`, an unexpected status, or a null handle with `OK`:
-        // report an I/O failure rather than exposing a raw code.
+        // `IO`, `NOT_FOUND`, an unexpected status, or a null handle with
+        // `OK`: report an I/O failure rather than exposing a raw code.
         _ => ConnectError::Io,
     }
 }
@@ -1811,9 +1947,8 @@ fn remove_error(status: c_int) -> RemoveError {
         ffi::status::NO_SPACE => RemoveError::NoSpace,
         ffi::status::CORRUPT => RemoveError::Corrupt,
         ffi::status::NAME_COLLISION => RemoveError::NameCollision,
-        ffi::status::IO => RemoveError::Io,
-        // `NOT_FOUND` (handled as success before this) or an unexpected
-        // status.
+        // `IO`, `NOT_FOUND` (handled as success before this), or an
+        // unexpected status.
         _ => RemoveError::Io,
     }
 }
@@ -1825,9 +1960,8 @@ fn send_error(status: c_int) -> TrySendError {
         ffi::status::EXHAUSTED => TrySendError::Exhausted,
         ffi::status::REMOVED => TrySendError::Removed,
         ffi::status::FORKED => TrySendError::Forked,
-        ffi::status::INVALID => TrySendError::Corrupt,
-        // `CORRUPT` or an unexpected status: the safe wrapper cannot recover
-        // a meaningful message from it.
+        // `CORRUPT`, `INVALID`, or an unexpected status: the safe wrapper
+        // cannot recover a meaningful message from it.
         _ => TrySendError::Corrupt,
     }
 }

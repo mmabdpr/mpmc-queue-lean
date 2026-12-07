@@ -17,10 +17,21 @@ fi
 "$root/tools/pack_csharp.sh"
 
 case "$(uname -s):$(uname -m)" in
-  Darwin:arm64) rid="osx-arm64"; lib="libmpmc.dylib" ;;
-  Linux:x86_64|Linux:amd64) rid="linux-x64"; lib="libmpmc.so" ;;
-  Linux:aarch64|Linux:arm64) rid="linux-arm64"; lib="libmpmc.so" ;;
-  *) echo "unsupported host: $(uname -s)/$(uname -m)" >&2; exit 2 ;;
+  Darwin:arm64)
+    rid="osx-arm64"
+    lib="libmpmc.dylib"
+    ;;
+  Linux:x86_64 | Linux:amd64)
+    rid="linux-x64"
+    lib="libmpmc.so"
+    ;;
+  Linux:aarch64 | Linux:arm64)
+    rid="linux-arm64"
+    lib="libmpmc.so"
+    ;;
+  *)
+    echo "unsupported host: $(uname -s)/$(uname -m)" >&2; exit 2
+    ;;
 esac
 
 package_root="${MPMC_CSHARP_PACK_ROOT:-$root/build-csharp/package}"
@@ -48,7 +59,7 @@ if [[ ! -f "$package_file" ]]; then
 fi
 managed_dll="$(mktemp "${TMPDIR:-/tmp}/mpmc-managed.XXXXXX")"
 trap 'rm -f "$managed_dll"' EXIT
-unzip -p "$package_file" lib/net11.0/Mpmc.Lean.dll > "$managed_dll"
+unzip -p "$package_file" lib/net11.0/Mpmc.Lean.dll >"$managed_dll"
 managed_strings="$(strings "$managed_dll")"
 if grep -Eq 'SessionTestHooks|TestStateChanged|Mpmc\.Lean\.Tests|MPMC_CSHARP_TESTING' <<<"$managed_strings"; then
   echo "production managed asset contains test-only symbols" >&2
@@ -61,7 +72,7 @@ else
   nm_cmd=(nm -D --defined-only "$native")
 fi
 exports="$("${nm_cmd[@]}" | awk '{print $NF}' | sed 's/^_//' | grep '^mpmc_' | sort -u)"
-required=(mpmc_create mpmc_destroy mpmc_push mpmc_pop   mpmc_shm_connect mpmc_shm_close mpmc_shm_remove mpmc_shm_recover   mpmc_shm_send mpmc_shm_try_reserve mpmc_shm_publish mpmc_shm_cancel   mpmc_shm_try_recv mpmc_shm_release mpmc_shm_requeue mpmc_shm_capacity   mpmc_shm_slot_size mpmc_shm_generation mpmc_shm_fork_epoch   mpmc_shm_remove_if_generation mpmc_shm_atomic_backend_class   mpmc_shm_kernel_abi mpmc_shm_kernel_abi64 mpmc_shm_atomic_abi   mpmc_shm_strerror)
+required=(mpmc_create mpmc_destroy mpmc_push mpmc_pop mpmc_shm_connect mpmc_shm_close mpmc_shm_remove mpmc_shm_recover mpmc_shm_send mpmc_shm_try_reserve mpmc_shm_publish mpmc_shm_cancel mpmc_shm_try_recv mpmc_shm_release mpmc_shm_requeue mpmc_shm_capacity mpmc_shm_slot_size mpmc_shm_generation mpmc_shm_fork_epoch mpmc_shm_remove_if_generation mpmc_shm_atomic_backend_class mpmc_shm_kernel_abi mpmc_shm_kernel_abi64 mpmc_shm_atomic_abi mpmc_shm_strerror)
 for symbol in "${required[@]}"; do
   if ! grep -qx "$symbol" <<<"$exports"; then
     echo "production native asset is missing export: $symbol" >&2
@@ -79,7 +90,7 @@ if grep -q '^mpmc_shm_test_' <<<"$exports"; then
 fi
 
 abi_probe="$package_root/abi-probe"
-cat > "$abi_probe.c" <<'EOF'
+cat >"$abi_probe.c" <<'EOF'
 #include <dlfcn.h>
 #include <stdio.h>
 
@@ -134,17 +145,39 @@ fi
 
 consumer="$root/build-csharp/package-consumer"
 nuget_cache="$root/build-csharp/nuget-packages/package-smoke"
-rm -rf "$consumer" "$nuget_cache"
-mkdir -p "$consumer" "$nuget_cache"
+audit_work="$root/build-csharp/package-smoke-audit"
+rm -rf "$consumer" "$nuget_cache" "$audit_work"
+mkdir -p "$consumer" "$nuget_cache" "$audit_work"
 export NUGET_PACKAGES="$nuget_cache"
-cat > "$consumer/NuGet.config" <<EOF
+# The package source stays isolated to the packed feed, but the audit source is
+# explicit: NuGet suppresses its missing-audit-source diagnostics when a
+# package source simply has no vulnerability data.  The consumer props make a
+# missing source (NU1900/NU1905) and every vulnerability severity (NU1901--
+# NU1904) a hard restore error.
+cat >"$consumer/NuGet.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <packageSources>
     <clear />
     <add key="local" value="$package_dir" />
   </packageSources>
+  <auditSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </auditSources>
 </configuration>
+EOF
+cat >"$consumer/Directory.Build.props" <<'EOF'
+<Project>
+
+  <PropertyGroup>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsAsErrors>
+  </PropertyGroup>
+
+</Project>
 EOF
 
 "${DOTNET:-dotnet}" new console \
@@ -154,8 +187,9 @@ EOF
 "${DOTNET:-dotnet}" add "$consumer/package-consumer.csproj" package Mpmc.Lean \
   --version "$version" \
   --source "$package_dir" >/dev/null
+"${DOTNET:-dotnet}" restore "$consumer/package-consumer.csproj" --force
 
-cat > "$consumer/Program.cs" <<'EOF'
+cat >"$consumer/Program.cs" <<'EOF'
 using Mpmc.Lean;
 
 string name = $"package-smoke-{Environment.ProcessId}-{Guid.NewGuid():N}";
@@ -193,5 +227,116 @@ finally
 }
 EOF
 
+printf '== NuGet audit source probes\n'
+probe_root="$audit_work/probes"
+fixture_feed="$audit_work/feed"
+mkdir -p "$probe_root/fixture" "$fixture_feed"
+cat >"$audit_work/Directory.Build.props" <<'EOF'
+<Project>
+
+  <PropertyGroup>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsAsErrors>
+  </PropertyGroup>
+
+</Project>
+EOF
+cat >"$probe_root/fixture/AuditFixture.csproj" <<'EOF'
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <PackageId>Newtonsoft.Json</PackageId>
+    <PackageVersion>12.0.1</PackageVersion>
+    <Description>Local package fixture for the NuGet audit probe.</Description>
+  </PropertyGroup>
+
+</Project>
+EOF
+cat >"$probe_root/fixture/Marker.cs" <<'EOF'
+namespace AuditFixture;
+
+public static class Marker
+{
+}
+EOF
+cat >"$probe_root/fixture/NuGet.config" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="$fixture_feed" />
+  </packageSources>
+  <auditSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </auditSources>
+</configuration>
+EOF
+"${DOTNET:-dotnet}" restore "$probe_root/fixture/AuditFixture.csproj" >/dev/null
+"${DOTNET:-dotnet}" pack "$probe_root/fixture/AuditFixture.csproj" \
+  -c Release -o "$fixture_feed" --no-restore >/dev/null
+
+write_audit_probe() {
+  local dir="$1" audit_source="$2"
+  mkdir -p "$dir"
+  cat >"$dir/probe.csproj" <<'EOF'
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="12.0.1" />
+  </ItemGroup>
+
+</Project>
+EOF
+  cat >"$dir/NuGet.config" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="$fixture_feed" />
+  </packageSources>
+  <auditSources>
+    <clear />
+    <add key="audit" value="$audit_source" />
+  </auditSources>
+</configuration>
+EOF
+}
+
+expect_restore_failure() {
+  local dir="$1" expected="$2" advisory="${3:-}" log="$1/restore.log"
+  if "${DOTNET:-dotnet}" restore "$dir/probe.csproj" >"$log" 2>&1; then
+    echo "NuGet audit probe unexpectedly succeeded: $dir" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  if ! grep -q -- "$expected" "$log"; then
+    echo "NuGet audit probe did not report $expected: $dir" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  if [[ -n "$advisory" ]] && ! grep -q -- "$advisory" "$log"; then
+    echo "NuGet audit probe did not report $advisory: $dir" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  echo "NuGet audit probe failed as expected ($expected): $dir"
+}
+
+vulnerable_probe="$probe_root/vulnerable"
+write_audit_probe "$vulnerable_probe" "https://api.nuget.org/v3/index.json"
+expect_restore_failure "$vulnerable_probe" NU1903 GHSA-5crp-9r3c-p9vr
+
+missing_probe="$probe_root/missing-source"
+write_audit_probe "$missing_probe" "$probe_root/no-such-audit-source"
+expect_restore_failure "$missing_probe" NU1905
+
 unset MPMC_LIBRARY_PATH
-"${DOTNET:-dotnet}" run --project "$consumer/package-consumer.csproj" -c Release
+"${DOTNET:-dotnet}" run --project "$consumer/package-consumer.csproj" -c Release --no-restore

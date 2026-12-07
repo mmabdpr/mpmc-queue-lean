@@ -1,25 +1,31 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
 
+/// <summary>Verifies the managed queue FIFO, capacity, concurrency, and disposal contract.</summary>
+[SuppressMessage("Design", "CA1515:Consider making public types internal",
+    Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class QueueTests
 {
+    /// <summary>Verifies invalid capacities are rejected.</summary>
     [TestCase(0)]
     [TestCase(1)]
     [TestCase(3)]
     [TestCase(16777217)]
     public void InvalidCapacityRejected(int capacity)
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new MpmcQueue(capacity));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => new MpmcQueue(capacity));
     }
 
+    /// <summary>Verifies FIFO ordering and edge values.</summary>
     [Test]
     public void FifoAndEdgeValues()
     {
-        using var queue = new MpmcQueue(8);
+        using MpmcQueue queue = new(8);
         Assert.True(queue.TryPush(0));
         Assert.True(queue.TryPush(ulong.MaxValue));
         Assert.True(queue.TryPush(42));
@@ -33,10 +39,11 @@ public sealed class QueueTests
         Assert.AreEqual(0UL, empty);
     }
 
+    /// <summary>Verifies a full queue rejects new entries and capacity stays fixed.</summary>
     [Test]
     public void FullQueueRejectsAndCapacityIsFixed()
     {
-        using var queue = new MpmcQueue(2);
+        using MpmcQueue queue = new(2);
         Assert.AreEqual(2, queue.Capacity);
         Assert.True(queue.TryPush(1));
         Assert.True(queue.TryPush(2));
@@ -47,17 +54,18 @@ public sealed class QueueTests
         Assert.AreEqual(2UL, value);
     }
 
+    /// <summary>Verifies concurrent pushes and pops deliver exactly once.</summary>
     [Test]
     public async Task ConcurrentExactlyOnce()
     {
         const int producers = 4;
         const int consumers = 4;
         const int perProducer = 25_000;
-        using var queue = new MpmcQueue(1024);
+        using MpmcQueue queue = new(1024);
         int[] seen = new int[producers * perProducer];
         int seenCount = 0;
         int total = producers * perProducer;
-        var start = new Barrier(producers + consumers);
+        using Barrier start = new(producers + consumers);
         Task[] tasks = new Task[producers + consumers];
 
         for (int p = 0; p < producers; p++)
@@ -97,23 +105,28 @@ public sealed class QueueTests
                     {
                         throw new InvalidDataException($"duplicate value {value}");
                     }
-                    Interlocked.Increment(ref seenCount);
+                    _ = Interlocked.Increment(ref seenCount);
                 }
             });
         }
 
-        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20));
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
         foreach (int count in seen) { Assert.That(count, Is.EqualTo(1)); }
         Assert.False(queue.TryPop(out _));
     }
 
+    /// <summary>Verifies disposal is idempotent and later operations are rejected.</summary>
     [Test]
     public void DisposeIsIdempotentAndRejectsOperations()
     {
-        var queue = new MpmcQueue(2);
+        MpmcQueue queue = new(2);
         queue.Dispose();
         queue.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
-        Assert.Throws<ObjectDisposedException>(() => queue.TryPop(out _));
+        ObjectDisposedException? pushFailure =
+            Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
+        Assert.AreEqual("MpmcQueue", pushFailure?.ObjectName);
+        ObjectDisposedException? popFailure =
+            Assert.Throws<ObjectDisposedException>(() => queue.TryPop(out _));
+        Assert.AreEqual("MpmcQueue", popFailure?.ObjectName);
     }
 }

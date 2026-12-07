@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Mpmc.Lean
 
 Safe C# 15 / .NET 11 bindings for the `mpmc-lean` queue and shared-memory

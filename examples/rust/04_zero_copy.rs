@@ -34,10 +34,10 @@ const FRAMES: u32 = 4;
 const MAGIC: [u8; 4] = *b"FRM1";
 
 fn pixel(sequence: u32, index: usize) -> u8 {
-    (sequence as u8)
+    sequence.to_le_bytes()[0]
         .wrapping_mul(29)
-        .wrapping_add((index as u8).wrapping_mul(7))
-        .wrapping_add((index / WIDTH as usize) as u8)
+        .wrapping_add(index.to_le_bytes()[0].wrapping_mul(7))
+        .wrapping_add((index / WIDTH as usize).to_le_bytes()[0])
 }
 
 fn checksum(bytes: &[u8]) -> u32 {

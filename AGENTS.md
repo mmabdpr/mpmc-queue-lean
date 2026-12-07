@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
 # Agent Workflow
 
 ## Branches
@@ -17,7 +22,8 @@
 Before a development branch reaches `main`:
 
 1. The working tree is clean.
-2. The complete `.github/workflows/ci.yml` matrix is green on the branch head.
+2. The complete `.github/workflows/ci.yml`, `macos.yml`, `quality.yml`, and
+   `codeql.yml` matrices are green on the branch head.
 3. Review findings are addressed, with no unresolved blocker or should-fix.
 4. The branch contains no generated-file drift or temporary artifacts.
 5. The final tree is ready to be represented by one commit.
@@ -35,8 +41,8 @@ squashed before integration.
 - Do not move, delete, or rewrite a published release tag.
 - Do not force-push a shared branch unless the repository owner explicitly
   approves a history correction.
-- A release is tagged only after the exact `main` commit has passed CI and the
-  release checks. Do not tag a development branch.
+- A release is tagged only after the exact `main` commit has passed `CI`,
+  `macOS CI`, `Quality`, and `CodeQL`. Do not tag a development branch.
 - Keep `main` linear and small. One integrated change should normally appear
   as one commit.
 

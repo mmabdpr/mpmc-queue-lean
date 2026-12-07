@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+ * SPDX-License-Identifier: CPAL-1.0
  * The contents of this file are subject to the Common Public Attribution
  * License Version 1.0 (the "License"); you may not use this file except in
  * compliance with the License. You may obtain a copy of the License at
@@ -40,15 +41,26 @@
  * C++ users get mpmc::queue from this header.
  */
 
+/* This section is the C11-compatible public API.  The installed C consumer
+ * compiles it as C and the header profile compiles the same tokens as C++, so
+ * the C++-only spellings that the modernize checks suggest cannot be used
+ * here: `using`, trailing return types, `nullptr`, and the C++ standard
+ * header spellings would break the C11 parse.  Each site carries a line-local
+ * NOLINT naming the rewrite it must not take. */
+#ifndef __cplusplus
 #include <stdbool.h>
+#endif
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): <cstddef> cannot parse as C11
+#include <stddef.h>
+// NOLINTNEXTLINE(modernize-deprecated-headers, hicpp-deprecated-headers): <cstdint> cannot parse as C11
 #include <stdint.h>
 
 #ifdef __cplusplus
 #include <cstdint>
-#include <new>
 #include <stdexcept>
 #endif
 
+// NOLINTNEXTLINE(modernize-use-using): `using` cannot parse as C11
 typedef struct mpmc_queue mpmc_queue;
 
 /* -------------------------------------------------------------------------
@@ -69,13 +81,16 @@ extern "C" {
 #endif
 
 /* Creates a queue, or returns NULL on invalid capacity/allocation/atomics. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 mpmc_queue *mpmc_create(uint64_t capacity);
 /* Frees a queue. Requires quiescence; NULL is a no-op. */
-void mpmc_destroy(mpmc_queue *q);
+void mpmc_destroy(mpmc_queue *queue);
 /* Publishes one value; false when full or unusable. */
-bool mpmc_push(mpmc_queue *q, uint64_t value);
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+bool mpmc_push(mpmc_queue *queue, uint64_t value);
 /* Pops the oldest value; false when empty or value is NULL. */
-bool mpmc_pop(mpmc_queue *q, uint64_t *value);
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+bool mpmc_pop(mpmc_queue *queue, uint64_t *value);
 
 #ifdef __cplusplus
 }
@@ -84,36 +99,43 @@ bool mpmc_pop(mpmc_queue *q, uint64_t *value);
 #else
 
 /* Creates a queue, or returns NULL on invalid capacity/allocation/atomics. */
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline mpmc_queue *mpmc_create(uint64_t capacity) {
   if (capacity < 2 || capacity > MPMC_MAX_CAPACITY ||
       (capacity & (capacity - 1)) != 0) {
+    // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
     return NULL;
   }
-  return mpmc_new(capacity, (UINT64_C(1) << 63) - capacity);
+  const mpmc_new_geometry geometry = {
+      capacity, (UINT64_C(1) << MPMC_LIMIT_SHIFT) - capacity};
+  return mpmc_new(geometry);
 }
 
 /* Frees a queue. Requires quiescence; NULL is a no-op. */
-static inline void mpmc_destroy(mpmc_queue *q) { mpmc_free(q); }
+static inline void mpmc_destroy(mpmc_queue *queue) { mpmc_free(queue); }
 
 /* Publishes one value; false when full or unusable. */
-static inline bool mpmc_push(mpmc_queue *q, uint64_t value) {
-  if (!mpmc_valid(q)) {
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+static inline bool mpmc_push(mpmc_queue *queue, uint64_t value) {
+  if (mpmc_valid(queue) == 0) {
     return false;
   }
   uint64_t sequence = 0;
-  return mpmc_kernel_push(q, q->capacity, q->mask, q->limit, value,
-                          &sequence) == 0;
+  return mpmc_kernel_push(queue, queue->capacity, queue->mask, queue->limit,
+                          value, &sequence) == 0;
 }
 
 /* Pops the oldest value; false when empty or value is NULL. */
-static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
-  if (!mpmc_valid(q) || value == NULL) {
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
+static inline bool mpmc_pop(mpmc_queue *queue, uint64_t *value) {
+  // NOLINTNEXTLINE(modernize-use-nullptr, hicpp-use-nullptr): NULL is the C11 spelling
+  if (mpmc_valid(queue) == 0 || value == NULL) {
     return false;
   }
   uint64_t out = 0;
   uint64_t sequence = 0;
-  if (mpmc_kernel_pop(q, q->capacity, q->mask, q->limit, &out, &sequence) !=
-      0) {
+  if (mpmc_kernel_pop(queue, queue->capacity, queue->mask, queue->limit, &out,
+                      &sequence) != 0) {
     return false;
   }
   *value = out;
@@ -130,10 +152,9 @@ static inline bool mpmc_pop(mpmc_queue *q, uint64_t *value) {
 namespace mpmc {
 
 class queue {
- public:
+public:
   explicit queue(std::uint64_t capacity)
-      : q_(mpmc_create(capacity)),
-        capacity_(q_ != nullptr ? q_->capacity : 0),
+      : q_(mpmc_create(capacity)), capacity_(q_ != nullptr ? q_->capacity : 0),
         mask_(q_ != nullptr ? q_->mask : 0),
         limit_(q_ != nullptr ? q_->limit : 0) {
     if (q_ == nullptr) {
@@ -149,12 +170,10 @@ class queue {
   ~queue() { mpmc_destroy(q_); }
 
   queue(const queue &) = delete;
-  queue &operator=(const queue &) = delete;
+  auto operator=(const queue &) -> queue & = delete;
 
   queue(queue &&other) noexcept
-      : q_(other.q_),
-        capacity_(other.capacity_),
-        mask_(other.mask_),
+      : q_(other.q_), capacity_(other.capacity_), mask_(other.mask_),
         limit_(other.limit_) {
     other.q_ = nullptr;
     other.capacity_ = 0;
@@ -162,7 +181,7 @@ class queue {
     other.limit_ = 0;
   }
 
-  queue &operator=(queue &&other) noexcept {
+  auto operator=(queue &&other) noexcept -> queue & {
     if (this != &other) {
       mpmc_destroy(q_);
       q_ = other.q_;
@@ -177,7 +196,7 @@ class queue {
     return *this;
   }
 
-  bool push(std::uint64_t value) noexcept {
+  auto push(std::uint64_t value) noexcept -> bool {
     if (q_ == nullptr) {
       return false;
     }
@@ -190,7 +209,7 @@ class queue {
 #endif
   }
 
-  bool pop(std::uint64_t &value) noexcept {
+  auto pop(std::uint64_t &value) noexcept -> bool {
     if (q_ == nullptr) {
       return false;
     }
@@ -207,7 +226,7 @@ class queue {
 #endif
   }
 
- private:
+private:
   mpmc_queue *q_;
   std::uint64_t capacity_;
   std::uint64_t mask_;
