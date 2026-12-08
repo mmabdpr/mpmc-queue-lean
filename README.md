@@ -86,7 +86,7 @@ Capacity must be a power of two in `[2, 2^24]`. C, C++, Rust, and C# share one
 C ABI; the C queue and shared-memory first-run snippets are in
 [Getting started](docs/getting-started.md).
 
-Build the snippets with the flags in [Getting started](docs/getting-started.md).
+Build the snippets with the flags in that guide.
 Verify the repository:
 
 ```sh
@@ -95,15 +95,13 @@ bazel test -c opt //...
 
 ## Three languages, one channel
 
-Queues are in-process. The channel is named shared memory: a C# 15 / .NET 11
-process, a C++17 process, and a Rust process can attach to the same channel and
-exchange fixed-size slots. There is no broker, daemon, or helper thread.
+Queues are in-process. The channel is named shared memory: C# 15 / .NET 11,
+C++17, and Rust share one channel layout and ABI. A cross-language demo is
+planned; there is no broker, daemon, or helper thread.
 
-The planned
-[`examples/cross_language/`](https://github.com/mmabdpr/mpmc-queue-lean/tree/main/examples/cross_language)
-(in progress) will run those three binaries against one channel. Until it lands,
-[Getting started](docs/getting-started.md) has the C channel snippet, and each
-binding page maps the same operations.
+The planned `examples/cross_language/` (in progress) will run those three
+binaries against one channel. Until it lands, `docs/getting-started.md` has the
+C channel snippet, and each binding page maps the same operations.
 
 ## Platforms
 
