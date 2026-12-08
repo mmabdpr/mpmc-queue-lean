@@ -81,33 +81,29 @@ fn receive(channel: &Channel, deadline: Instant) -> Result<String, Box<dyn Error
     }
 }
 
-fn expect_phase(
-    channel: &Channel,
-    phase: &str,
-    step: u64,
-    deadline: Instant,
-) -> Result<(), Box<dyn Error>> {
-    let mut seen = [false; PARTICIPANTS.len()];
-    let mut remaining = PARTICIPANTS.len() - 1;
-    while remaining > 0 {
+fn expect_exchange(channel: &Channel, deadline: Instant) -> Result<(), Box<dyn Error>> {
+    let mut expected = Vec::with_capacity((PARTICIPANTS.len() - 1) * 2);
+    for (index, (name, id)) in PARTICIPANTS.iter().enumerate() {
+        if index == SELF {
+            continue;
+        }
+        expected.push(message(name, PARTICIPANTS[SELF].0, "hello", 0, *id));
+        expected.push(message(name, PARTICIPANTS[SELF].0, "echo", 1, TOTAL));
+    }
+
+    let mut seen = vec![false; expected.len()];
+    for _ in 0..expected.len() {
         let received = receive(channel, deadline)?;
         let mut matched = false;
-        for index in 0..PARTICIPANTS.len() {
-            if index == SELF || seen[index] {
-                continue;
-            }
-            let (name, id) = PARTICIPANTS[index];
-            let value = if phase == "hello" { id } else { TOTAL };
-            let expected = message(name, PARTICIPANTS[SELF].0, phase, step, value);
-            if received == expected {
+        for (index, candidate) in expected.iter().enumerate() {
+            if !seen[index] && received == *candidate {
                 seen[index] = true;
-                remaining -= 1;
                 matched = true;
                 break;
             }
         }
         if !matched {
-            return Err(format!("unexpected {phase} payload: {received:?}").into());
+            return Err(format!("unexpected or duplicate exchange payload: {received:?}").into());
         }
     }
     Ok(())
@@ -128,7 +124,6 @@ fn run(base: &str) -> Result<(), Box<dyn Error>> {
         let hello = message(PARTICIPANTS[SELF].0, peer, "hello", 0, PARTICIPANTS[SELF].1);
         send(&channels[index], &hello, deadline)?;
     }
-    expect_phase(&channels[SELF], "hello", 0, deadline)?;
 
     for index in 0..PARTICIPANTS.len() {
         if index == SELF {
@@ -138,7 +133,7 @@ fn run(base: &str) -> Result<(), Box<dyn Error>> {
         let echo = message(PARTICIPANTS[SELF].0, peer, "echo", 1, TOTAL);
         send(&channels[index], &echo, deadline)?;
     }
-    expect_phase(&channels[SELF], "echo", 1, deadline)?;
+    expect_exchange(&channels[SELF], deadline)?;
 
     println!("cross_language: rust sent=4 received=4 peers=cpp:2,csharp:2,rust:0");
     Ok(())

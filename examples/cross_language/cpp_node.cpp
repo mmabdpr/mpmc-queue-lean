@@ -54,6 +54,7 @@ constexpr std::array<participant, 3> kParticipants = {
     {{"cpp", 1}, {"csharp", 2}, {"rust", 3}}};
 constexpr std::size_t kSelf = 0;
 constexpr int kTotal = 6;
+constexpr std::size_t kExchangeCount = (kParticipants.size() - 1) * 2;
 
 auto now() -> std::chrono::steady_clock::time_point {
   return std::chrono::steady_clock::now();
@@ -156,27 +157,34 @@ auto receive_with_deadline(mpmc::shm::channel &channel,
   }
 }
 
-void expect_phase(mpmc::shm::channel &inbox, std::string_view phase, int step,
-                  std::chrono::steady_clock::time_point deadline) {
-  std::array<bool, kParticipants.size()> seen{};
-  std::size_t remaining = kParticipants.size() - 1;
-  while (remaining != 0) {
+void expect_exchange(mpmc::shm::channel &inbox,
+                     std::chrono::steady_clock::time_point deadline) {
+  std::array<std::string, kExchangeCount> expected;
+  std::size_t next = 0;
+  for (std::size_t peer = 0; peer < kParticipants.size(); ++peer) {
+    if (peer == kSelf) {
+      continue;
+    }
+    expected.at(next) = expected_message(peer, "hello", 0);
+    ++next;
+    expected.at(next) = expected_message(peer, "echo", 1);
+    ++next;
+  }
+
+  std::array<bool, kExchangeCount> seen{};
+  for (std::size_t count = 0; count < kExchangeCount; ++count) {
     const std::string received = receive_with_deadline(inbox, deadline);
     bool matched = false;
-    for (std::size_t peer = 0; peer < kParticipants.size(); ++peer) {
-      if (peer == kSelf || seen.at(peer)) {
-        continue;
-      }
-      if (received == expected_message(peer, phase, step)) {
-        seen.at(peer) = true;
-        --remaining;
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+      if (!seen.at(index) && received == expected.at(index)) {
+        seen.at(index) = true;
         matched = true;
         break;
       }
     }
     if (!matched) {
-      throw std::runtime_error("unexpected " + std::string(phase) +
-                               " payload: " + received);
+      throw std::runtime_error("unexpected or duplicate exchange payload: " +
+                               received);
     }
   }
 }
@@ -202,7 +210,6 @@ auto run_creator(const std::string &base) -> int {
                                kParticipants.at(kSelf).id),
                        deadline);
   }
-  expect_phase(channels.at(kSelf), "hello", 0, deadline);
 
   for (std::size_t peer = 0; peer < kParticipants.size(); ++peer) {
     if (peer == kSelf) {
@@ -213,7 +220,7 @@ auto run_creator(const std::string &base) -> int {
                                kParticipants.at(peer).name, "echo", 1, kTotal),
                        deadline);
   }
-  expect_phase(channels.at(kSelf), "echo", 1, deadline);
+  expect_exchange(channels.at(kSelf), deadline);
 
   for (const participant &peer : kParticipants) {
     (void)mpmc::shm::channel::remove(channel_name(base, peer.name));

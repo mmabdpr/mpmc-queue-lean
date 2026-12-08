@@ -24,9 +24,11 @@ summary such as:
 cross_language: cpp sent=4 received=4 peers=cpp:0,csharp:2,rust:2
 ```
 
-The test exits nonzero on a missing message, an unexpected payload, a native
-failure, or a timeout. On platforms without POSIX shared memory, or on Linux
-without a writable `/dev/shm`, the runner prints `SKIP` and exits zero.
+The test exits nonzero on a missing message, an unexpected or duplicate
+payload, a native failure, or a timeout. On platforms without POSIX shared
+memory, or on Linux where `/dev/shm` is absent, the runner prints `SKIP` and
+exits zero so unsupported hosts can run the suite. A Linux host where
+`/dev/shm` exists but is not writable is a real failure and exits nonzero.
 
 ## Protocol
 
@@ -49,19 +51,20 @@ mpmc-xlang/1 <source> <destination> <phase> <step> <value>
 | `step`        | `0` for `hello`, `1` for `echo`                              |
 | `value`       | The sender id for `hello` (`1`, `2`, or `3`), `6` for `echo` |
 
-Every process runs the same deterministic sequence:
+Every process runs the same exchange:
 
 1. Connect to the three named inboxes.
-2. Send a `hello` with its language id to each peer's inbox.
-3. Receive one `hello` from each peer in its own inbox and verify the exact
-   bytes, including the source and destination fields.
-4. Send an `echo` with value `6` (the sum of the three language ids) to each
-   peer's inbox.
-5. Receive one `echo` from each peer and verify the exact bytes.
-6. Print the sent/received summary.
+2. Send a `hello` with its language id and an `echo` with value `6` (the sum of
+   the three language ids) to each peer's inbox.
+3. Receive all four messages from its own inbox in any order.
+4. Verify that the four messages are exactly one `hello` and one `echo` from
+   each peer, comparing the full payload including source, destination, phase,
+   and step. A duplicate or unexpected payload fails the test.
+5. Print the sent/received summary.
 
-Because each receiver has a dedicated FIFO, the sequence does not depend on
-which process runs first or how the operating system schedules the sends.
+Peers send both phases before they wait for their own inbox, and each inbox has
+room for all four messages. The receiver therefore does not depend on process
+start order or on how the operating system interleaves the sends.
 
 ## Files
 
@@ -73,6 +76,8 @@ which process runs first or how the operating system schedules the sends.
 | `run.sh`         | Starts all three and validates the run  |
 | `BUILD.bazel`    | Binary and test targets                 |
 
-The C++ and Rust nodes link the compiled C library statically. The C# node
-loads the shared library named by `MPMC_LIBRARY_PATH`, which the runner sets
-from the Bazel runfiles.
+The Bazel C++ and Rust binaries link the compiled C library statically. Cargo
+also references `rust_node.rs` so the example gets formatting and lint
+coverage, but that Cargo binary is not used by the demo. The C# node loads the
+shared library named by `MPMC_LIBRARY_PATH`, which the runner sets from the
+Bazel runfiles.

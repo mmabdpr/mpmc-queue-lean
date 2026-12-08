@@ -25,9 +25,14 @@ case "$os" in
     ;;
 esac
 
-if [[ "$os" == Linux ]] && [[ ! -d /dev/shm || ! -w /dev/shm ]]; then
-  echo "SKIP: /dev/shm is missing or not writable"
+if [[ "$os" == Linux && ! -d /dev/shm ]]; then
+  echo "SKIP: /dev/shm is not available"
   exit 0
+fi
+
+if [[ "$os" == Linux && ! -w /dev/shm ]]; then
+  echo "FAIL: /dev/shm exists but is not writable" >&2
+  exit 1
 fi
 
 resolve() {
@@ -110,10 +115,10 @@ pids+=("$csharp_pid")
 rust_pid=$!
 pids+=("$rust_pid")
 
+exchange_end=$((SECONDS + 30))
 wait_for() {
   local name=$1
   local pid=$2
-  local end=$((SECONDS + 30))
   while :; do
     if [[ "$(ps -o stat= -p "$pid" 2>/dev/null || true)" == Z* ]]; then
       wait "$pid" 2>/dev/null
@@ -123,8 +128,8 @@ wait_for() {
       wait "$pid" 2>/dev/null
       return $?
     fi
-    if ((SECONDS >= end)); then
-      echo "FAIL: $name did not exit within 30 seconds" >&2
+    if ((SECONDS >= exchange_end)); then
+      echo "FAIL: $name did not exit within the 30-second exchange budget" >&2
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
       return 1

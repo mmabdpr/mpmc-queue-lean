@@ -83,8 +83,6 @@ internal static class CrossLanguageCSharpNode
                     timeout);
             }
 
-            ExpectPhase(channels[Self], "hello", 0, clock, timeout);
-
             for (int peer = 0; peer < Peers.Length; peer++)
             {
                 if (peer == Self)
@@ -99,7 +97,7 @@ internal static class CrossLanguageCSharpNode
                     timeout);
             }
 
-            ExpectPhase(channels[Self], "echo", 1, clock, timeout);
+            ExpectExchange(channels[Self], clock, timeout);
             int exchanges = (Peers.Length - 1) * 2;
             Console.WriteLine(
                 $"cross_language: csharp sent={exchanges} received={exchanges} peers=cpp:2,csharp:0,rust:2");
@@ -189,32 +187,34 @@ internal static class CrossLanguageCSharpNode
         throw new TimeoutException("timed out waiting for a message");
     }
 
-    private static void ExpectPhase(
+    private static void ExpectExchange(
         ShmChannel inbox,
-        string phase,
-        int step,
         Stopwatch clock,
         TimeSpan timeout)
     {
-        bool[] seen = new bool[Peers.Length];
-        int remaining = Peers.Length - 1;
-        while (remaining > 0)
+        string[] expected = new string[(Peers.Length - 1) * 2];
+        bool[] seen = new bool[expected.Length];
+        int next = 0;
+        for (int peer = 0; peer < Peers.Length; peer++)
+        {
+            if (peer == Self)
+            {
+                continue;
+            }
+
+            expected[next++] = Message(Peers[peer].Name, Peers[Self].Name, "hello", 0, Peers[peer].Id);
+            expected[next++] = Message(Peers[peer].Name, Peers[Self].Name, "echo", 1, Total);
+        }
+
+        for (int receivedCount = 0; receivedCount < expected.Length; receivedCount++)
         {
             string received = Receive(inbox, clock, timeout);
             bool matched = false;
-            for (int peer = 0; peer < Peers.Length; peer++)
+            for (int index = 0; index < expected.Length; index++)
             {
-                if (peer == Self || seen[peer])
+                if (!seen[index] && received == expected[index])
                 {
-                    continue;
-                }
-
-                int value = phase == "hello" ? Peers[peer].Id : Total;
-                string expected = Message(Peers[peer].Name, Peers[Self].Name, phase, step, value);
-                if (received == expected)
-                {
-                    seen[peer] = true;
-                    remaining--;
+                    seen[index] = true;
                     matched = true;
                     break;
                 }
@@ -222,7 +222,7 @@ internal static class CrossLanguageCSharpNode
 
             if (!matched)
             {
-                throw new InvalidDataException($"unexpected {phase} payload: '{received}'");
+                throw new InvalidDataException($"unexpected or duplicate exchange payload: '{received}'");
             }
         }
     }
