@@ -639,3 +639,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         other => Err(format!("unknown role {other}").into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::count_to_f64;
+
+    #[test]
+    fn count_reporting_accepts_u32_max() {
+        let exact = count_to_f64(u64::from(u32::MAX)).expect("u32::MAX converts exactly");
+        assert_eq!(exact.to_bits(), f64::from(u32::MAX).to_bits());
+    }
+
+    #[test]
+    fn count_reporting_rejects_the_next_count() {
+        let next = u64::from(u32::MAX) + 1;
+        let error = count_to_f64(next).expect_err("the next count must be rejected");
+        assert_eq!(
+            error.to_string(),
+            format!("benchmark count {next} exceeds the exact reporting range")
+        );
+    }
+}

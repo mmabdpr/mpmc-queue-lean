@@ -17,9 +17,11 @@ select = ["ALL"]
 # docs/operations/quality.md "Documented exceptions": the formatter owns
 # trailing-comma placement and single-line string joining, so a line-local
 # `# noqa` cannot survive formatted output.  The repository owner approved the
-# exact pair in analyzer set v1 (2026-12-04); tools/check_config.py accepts
-# exactly this pair, rejects any third ignore, and rejects extend-ignore or
-# per-file-ignores by presence.
+# exact pair in analyzer set v1 (2026-12-04, approved content hash
+# a4b9993562a0d3701797647c3855164893130b32); tools/check_config.py accepts
+# exactly this pair, rejects any third ignore, and rejects extend-ignore,
+# per-file-ignores, or extend-per-file-ignores under [tool.ruff] or
+# [tool.ruff.lint] by presence.
 ignore = ["COM812", "ISC001"]
 
 [tool.ruff.format]

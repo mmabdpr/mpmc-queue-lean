@@ -81,9 +81,11 @@ PYPROJECT_EXCLUDES = (
 )
 PYPROJECT_SELECT = "ALL"
 PYPROJECT_IGNORES = ("COM812", "ISC001")
-# Any other suppression surface is a policy revision.  The keys are rejected by
-# presence, even with an empty list, so a later edit cannot fill them quietly.
-PYPROJECT_LINT_FORBIDDEN = ("extend-ignore", "per-file-ignores")
+# Any other suppression surface is a policy revision.  Ruff honors these keys
+# directly under [tool.ruff] (including deprecated aliases) and under
+# [tool.ruff.lint]; the keys are rejected by presence in both tables, even with
+# an empty value, so a later edit cannot fill them quietly.
+PYPROJECT_FORBIDDEN = ("extend-ignore", "per-file-ignores", "extend-per-file-ignores")
 CLIPPY_CONFIG = "clippy.toml"
 CLIPPY_MSRV = "1.74"
 ANALYZER_SET = "tools/quality/analyzer-set.toml"
@@ -463,6 +465,17 @@ def _required(table: dict[str, Any], key: str, label: str) -> object:
     return table[key]
 
 
+def _reject_ruff_suppressions(table: dict[str, Any], label: str) -> None:
+    """Reject any Ruff suppression key by presence, even with an empty value."""
+    for key in PYPROJECT_FORBIDDEN:
+        if key in table:
+            msg = (
+                f"{PYPROJECT} {label}.{key} is not permitted; a suppression "
+                "outside the two approved ignores is a policy revision"
+            )
+            raise ConfigError(msg)
+
+
 def _validate_ruff_lint(lint: dict[str, Any]) -> None:
     """Assert the reviewed Ruff selection, ignores, and suppression keys."""
     selectors = _string_list(
@@ -485,14 +498,7 @@ def _validate_ruff_lint(lint: dict[str, Any]) -> None:
             f"{list(PYPROJECT_IGNORES)}; got {ignores}"
         )
         raise ConfigError(msg)
-    for key in PYPROJECT_LINT_FORBIDDEN:
-        if key in lint:
-            msg = (
-                f"{PYPROJECT} tool.ruff.lint.{key} is not permitted; "
-                "a suppression outside the two approved ignores is a policy "
-                "revision"
-            )
-            raise ConfigError(msg)
+    _reject_ruff_suppressions(lint, "tool.ruff.lint")
 
 
 def validate_pyproject(data: object) -> None:
@@ -500,17 +506,19 @@ def validate_pyproject(data: object) -> None:
 
     These values are gate claims rather than a general schema: Ruff must select
     every rule and run with the Python 3.11 grammar and the documented 88-column
-    limit, the two approved global ignores stay the reviewed exceptions, and
-    ``extend-ignore``/``per-file-ignores`` may not add a suppression.  mypy
-    stays strict over the same grammar.  A new ignore, suppression key, or
-    selector is a policy revision and must update this validator with its
-    reason.
+    limit, the two approved global ignores stay the reviewed exceptions, and no
+    suppression key -- ``extend-ignore``, ``per-file-ignores``, or
+    ``extend-per-file-ignores`` -- may appear under ``[tool.ruff]`` or
+    ``[tool.ruff.lint]``.  mypy stays strict over the same grammar.  A new
+    ignore, suppression key, or selector is a policy revision and must update
+    this validator with its reason.
     """
     root = _table(data, PYPROJECT)
     tool = _table(_required(root, "tool", PYPROJECT), f"{PYPROJECT} tool")
     ruff = _table(
         _required(tool, "ruff", f"{PYPROJECT} tool"), f"{PYPROJECT} tool.ruff"
     )
+    _reject_ruff_suppressions(ruff, "tool.ruff")
     target = _required(ruff, "target-version", f"{PYPROJECT} tool.ruff")
     if target != PYPROJECT_TARGET_VERSION:
         msg = (
@@ -1179,15 +1187,30 @@ def _selftest_toml_schemas() -> list[str]:
         "unreviewed ignore": lambda data: data["tool"]["ruff"]["lint"]["ignore"].append(
             "S603"
         ),
-        "extend-ignore suppression": lambda data: data["tool"]["ruff"]["lint"].update(
+        "ruff extend-ignore suppression": lambda data: data["tool"]["ruff"].update(
             {"extend-ignore": ["S603"]}
         ),
-        "empty extend-ignore": lambda data: data["tool"]["ruff"]["lint"].update(
+        "empty ruff extend-ignore": lambda data: data["tool"]["ruff"].update(
             {"extend-ignore": []}
         ),
-        "per-file-ignores suppression": lambda data: data["tool"]["ruff"][
+        "ruff per-file-ignores suppression": lambda data: data["tool"]["ruff"].update(
+            {"per-file-ignores": {"tools/**": ["T201"]}}
+        ),
+        "ruff extend-per-file-ignores suppression": lambda data: data["tool"][
+            "ruff"
+        ].update({"extend-per-file-ignores": {"tools/**": ["T201"]}}),
+        "lint extend-ignore suppression": lambda data: data["tool"]["ruff"][
+            "lint"
+        ].update({"extend-ignore": ["S603"]}),
+        "empty lint extend-ignore": lambda data: data["tool"]["ruff"]["lint"].update(
+            {"extend-ignore": []}
+        ),
+        "lint per-file-ignores suppression": lambda data: data["tool"]["ruff"][
             "lint"
         ].update({"per-file-ignores": {"tools/**": ["T201"]}}),
+        "lint extend-per-file-ignores suppression": lambda data: data["tool"]["ruff"][
+            "lint"
+        ].update({"extend-per-file-ignores": {"tools/**": ["T201"]}}),
         "non-strict mypy": lambda data: data["tool"]["mypy"].update({"strict": False}),
         "wrong formatter quote": lambda data: data["tool"]["ruff"]["format"].update(
             {"quote-style": "single"}

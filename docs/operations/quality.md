@@ -1315,11 +1315,15 @@ channel, ABI, or proof.
   explicitly approved tool-level configuration exceptions, not code
   suppressions, because a line-local `# noqa` cannot survive formatter output.
   Provenance: the repository owner approved exactly this pair in analyzer set
-  v1 (2026-12-04), the closed policy the quality program was built under, and
-  the independent review of that program retained the pair on 2026-12-07.
+  v1 (2026-12-04, approved content hash
+  `a4b9993562a0d3701797647c3855164893130b32`), the closed policy the quality
+  program was built under, and the independent review of that program retained
+  the pair on 2026-12-07.
   `tools/check_config.py` accepts exactly this pair, rejects any third
-  `ignore`, and rejects `extend-ignore` or `per-file-ignores` by presence, even
-  when empty, so the exception cannot grow into another suppression surface.
+  `ignore`, and rejects `extend-ignore`, `per-file-ignores`, and
+  `extend-per-file-ignores` under either `[tool.ruff]` or
+  `[tool.ruff.lint]` by presence, even when empty, so the exception cannot grow
+  into another suppression surface.
   Every other code finding,
   including CLI `T201` output and every remaining diagnostic, carries an exact
   line-local `# noqa` with a stated reason or was fixed in the source. Docstring,
