@@ -16,8 +16,10 @@ select = ["ALL"]
 # These are the two explicitly approved tool-level exceptions documented in
 # docs/operations/quality.md "Documented exceptions": the formatter owns
 # trailing-comma placement and single-line string joining, so a line-local
-# `# noqa` cannot survive formatted output.  tools/check_config.py accepts
-# exactly this pair and rejects any third ignore.
+# `# noqa` cannot survive formatted output.  The repository owner approved the
+# exact pair in analyzer set v1 (2026-12-04); tools/check_config.py accepts
+# exactly this pair, rejects any third ignore, and rejects extend-ignore or
+# per-file-ignores by presence.
 ignore = ["COM812", "ISC001"]
 
 [tool.ruff.format]

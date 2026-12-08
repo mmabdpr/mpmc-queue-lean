@@ -15,11 +15,13 @@ repository is never modified.
 
 The checker fails closed on unreadable or malformed YAML, a workflow or
 composite action that yields no ``run`` script, a ``run`` step that is not a
-string, an unsupported step ``shell`` (only bash is accepted), or a missing
+string, an unsupported step or ``defaults.run`` shell (only bash is accepted),
+a ``run`` script that consists only of GitHub expressions, or a missing
 ShellCheck/shfmt executable.  Non-composite action definitions have no inline
-shell and are ignored.  ``--selftest`` exercises extraction, expression
-masking, and the shell policy with in-memory fixtures and does not invoke
-either tool.  PyYAML is part of the hash-locked quality environment through the
+shell and are ignored.  ``--selftest`` exercises extraction, default shells,
+expression masking, fully dynamic rejection, and the shell policy with
+in-memory fixtures and does not invoke either tool.  PyYAML is part of the
+hash-locked quality environment through the
 pinned yamllint and reuse dependencies, so the gate does not add an unhashed
 runtime dependency.
 """
@@ -55,6 +57,9 @@ REQUIRED_INPUTS = (
 BASH = "bash"
 EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 PLACEHOLDER = "__MPMC_GITHUB_EXPRESSION_{index}__"
+# Must match PLACEHOLDER; the self-test asserts the two stay in sync.
+PLACEHOLDER_TOKEN = re.compile(r"__MPMC_GITHUB_EXPRESSION_\d+__")
+SHELL_WORD = re.compile(r"[A-Za-z0-9_./-]+")
 
 
 class ShellError(ValueError):
@@ -108,25 +113,48 @@ def _step_name(step: dict[str, object], index: int) -> str:
     return f"<step {index}>"
 
 
+def _require_bash_shell(value: object, label: str) -> str:
+    """Require one declared shell to select bash and return it."""
+    if not isinstance(value, str) or not value:
+        msg = f"{label} has a malformed shell"
+        raise ShellError(msg)
+    try:
+        words = shlex.split(value)
+    except ValueError as error:
+        msg = f"{label} has an unparsable shell: {error}"
+        raise ShellError(msg) from error
+    if not words or words[0] != BASH:
+        msg = (
+            f"{label} has unsupported shell {value!r}; "
+            "this checker covers bash inline scripts"
+        )
+        raise ShellError(msg)
+    return value
+
+
 def _step_shell(step: dict[str, object], path: str) -> None:
     """Require the supported bash shell, accepting GitHub's argument form."""
     value = step.get("shell")
     if value is None:
         return
-    if not isinstance(value, str) or not value:
-        msg = f"{path}: a run step has a malformed shell"
-        raise ShellError(msg)
-    try:
-        words = shlex.split(value)
-    except ValueError as error:
-        msg = f"{path}: a run step has an unparsable shell: {error}"
-        raise ShellError(msg) from error
-    if not words or words[0] != BASH:
-        msg = (
-            f"{path}: unsupported run-step shell {value!r}; "
-            "this checker covers bash inline scripts"
-        )
-        raise ShellError(msg)
+    _require_bash_shell(value, f"{path}: a run step")
+
+
+def _require_bash_default_shell(
+    container: dict[str, object], path: str, scope: str
+) -> None:
+    """Reject a workflow or job ``defaults.run.shell`` that is not bash."""
+    defaults = container.get("defaults")
+    if defaults is None:
+        return
+    label = f"{path}: {scope} defaults"
+    run = _as_mapping(defaults, label).get("run")
+    if run is None:
+        return
+    shell_label = f"{label}.run"
+    value = _as_mapping(run, shell_label).get("shell")
+    if value is not None:
+        _require_bash_shell(value, shell_label)
 
 
 def _run_text(step: dict[str, object], path: str, index: int) -> str | None:
@@ -144,10 +172,12 @@ def _run_text(step: dict[str, object], path: str, index: int) -> str | None:
 def workflow_steps(path: str, document: object) -> list[ShellStep]:
     """Extract every ``run`` step from one workflow document."""
     root = _as_mapping(document, path)
+    _require_bash_default_shell(root, path, "workflow")
     jobs = _as_mapping(root.get("jobs"), f"{path} jobs")
     steps: list[ShellStep] = []
     for job_name, job_value in jobs.items():
         job = _as_mapping(job_value, f'{path} job "{job_name}"')
+        _require_bash_default_shell(job, path, f'job "{job_name}"')
         if "steps" not in job:
             continue
         for index, step_value in enumerate(
@@ -231,6 +261,35 @@ def _mask_expressions(script: str) -> tuple[str, tuple[str, ...]]:
     return masked, tuple(originals)
 
 
+def _has_static_shell_word(masked: str) -> bool:
+    """Return whether one masked script keeps a static command word.
+
+    A word inside a comment does not count: a ``run`` script whose only
+    remaining content is a comment would leave the shell tools checking an
+    inert line while the real command stayed hidden in an expression.
+    """
+    for line in masked.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        head = stripped.split(" #", 1)[0]
+        for word in SHELL_WORD.findall(PLACEHOLDER_TOKEN.sub(" ", head)):
+            if any(character.isalnum() for character in word):
+                return True
+    return False
+
+
+def _require_static_script(step: ShellStep, masked: str) -> None:
+    """Reject a ``run`` script whose shell content is entirely expressions."""
+    if _has_static_shell_word(masked):
+        return
+    msg = (
+        f"{step.context}: the run script is entirely composed of GitHub "
+        "expressions; the inline shell gate requires a static script"
+    )
+    raise ShellError(msg)
+
+
 def _restore_expressions(text: str, originals: tuple[str, ...]) -> str:
     """Restore masked GitHub expressions in one tool diagnostic."""
     for index, original in enumerate(originals):
@@ -271,6 +330,7 @@ def check_step(
 ) -> list[str]:
     """Check one inline script with ShellCheck and shfmt."""
     masked, originals = _mask_expressions(step.script)
+    _require_static_script(step, masked)
     if not masked.endswith("\n"):
         masked += "\n"
     path = _script_path(directory, step, index)
@@ -355,7 +415,7 @@ def check_paths(paths: list[str], shellcheck: str, shfmt: str) -> list[str]:
 
 
 def _selftest() -> None:
-    """Exercise extraction, masking, and shell policy without any tools."""
+    """Exercise extraction, defaults, masking, and shell policy without tools."""
     workflow = {
         "jobs": {
             "build": {
@@ -373,6 +433,21 @@ def _selftest() -> None:
         f"workflow extraction returned {extracted!r}",
     )
     _require(extracted[0].step == "block", f"workflow step name is {extracted[0]!r}")
+
+    defaults = {
+        "defaults": {"run": {"shell": "bash -e {0}"}},
+        "jobs": {
+            "build": {
+                "defaults": {"run": {"shell": "bash", "working-directory": "src"}},
+                "steps": [{"name": "defaulted", "run": "echo default\n"}],
+            }
+        },
+    }
+    extracted = workflow_steps(".github/workflows/selftest.yml", defaults)
+    _require(
+        [step.script for step in extracted] == ["echo default\n"],
+        f"default-shell extraction returned {extracted!r}",
+    )
 
     action = {
         "runs": {
@@ -400,6 +475,46 @@ def _selftest() -> None:
             {"jobs": {"build": {"steps": [{"run": "x", "shell": "bash bad '"}]}}},
             "unquoted shell",
         ),
+        (
+            {
+                "defaults": {"run": {"shell": "pwsh"}},
+                "jobs": {"build": {"steps": [{"run": "echo x"}]}},
+            },
+            "workflow pwsh default shell",
+        ),
+        (
+            {
+                "jobs": {
+                    "build": {
+                        "defaults": {"run": {"shell": "python"}},
+                        "steps": [{"run": "echo x"}],
+                    }
+                }
+            },
+            "job python default shell",
+        ),
+        (
+            {
+                "jobs": {
+                    "build": {
+                        "defaults": {"run": {"shell": 3}},
+                        "steps": [{"run": "echo x"}],
+                    }
+                }
+            },
+            "malformed default shell",
+        ),
+        (
+            {
+                "jobs": {
+                    "build": {
+                        "defaults": {"run": {"shell": "bash bad '"}},
+                        "steps": [{"run": "echo x"}],
+                    }
+                }
+            },
+            "unparsable default shell",
+        ),
     )
     for document, label in rejected:
         try:
@@ -424,6 +539,38 @@ def _selftest() -> None:
         PLACEHOLDER.format(index=0) not in _restore_expressions(masked, originals),
         "restoration left a placeholder behind",
     )
+    _require(
+        PLACEHOLDER_TOKEN.fullmatch(PLACEHOLDER.format(index=17)) is not None,
+        "the placeholder token pattern does not match the generated placeholder",
+    )
+
+    def step(script: str) -> ShellStep:
+        return ShellStep(
+            path=".github/workflows/selftest.yml",
+            job="build",
+            step="fixture",
+            script=script,
+        )
+
+    fully_dynamic = (
+        "${{ github.event.inputs.script }}",
+        "${{ matrix.command }} && ${{ matrix.other }}",
+        "${{ matrix.command }} # run it",
+        "\n  ${{ steps.pick.outputs.command }}  \n",
+    )
+    for script in fully_dynamic:
+        fixture = step(script)
+        masked, _ = _mask_expressions(fixture.script)
+        try:
+            _require_static_script(fixture, masked)
+        except ShellError:
+            continue
+        msg = f"selftest accepted a fully dynamic script {script!r}"
+        raise ShellError(msg)
+    for script in ('echo "${{ matrix.os }}"', "echo hi # ${{ matrix.os }}"):
+        fixture = step(script)
+        masked, _ = _mask_expressions(fixture.script)
+        _require_static_script(fixture, masked)
 
 
 def _require(condition: object, message: str) -> None:

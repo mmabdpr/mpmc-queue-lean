@@ -112,19 +112,22 @@ fn parse_options() -> Result<Options, Box<dyn Error>> {
 ///
 /// Every `u32` converts to `f64` exactly, so reject a count above that range
 /// instead of rounding a completed run or suppressing the lossy cast lint.
+/// The bound is the `u32` range, not `f64`'s `2^53` exact-integer limit, so
+/// the diagnostic names the reporting range rather than the `f64` range.
 fn count_to_f64(value: u64) -> Result<f64, Box<dyn Error>> {
     let exact = u32::try_from(value)
-        .map_err(|_| format!("benchmark count {value} exceeds the exact f64 reporting range"))?;
+        .map_err(|_| format!("benchmark count {value} exceeds the exact reporting range"))?;
     Ok(f64::from(exact))
 }
 
 /// Converts a benchmark buffer size for reporting.
 ///
 /// Every `u32` converts to `f64` exactly; a larger payload is rejected rather
-/// than silently rounded.
+/// than silently rounded.  As with the count, the supported reporting range is
+/// the `u32` range rather than `f64`'s exact-integer limit.
 fn size_to_f64(value: usize) -> Result<f64, Box<dyn Error>> {
     let exact = u32::try_from(value)
-        .map_err(|_| format!("benchmark payload {value} exceeds the exact f64 reporting range"))?;
+        .map_err(|_| format!("benchmark payload {value} exceeds the exact reporting range"))?;
     Ok(f64::from(exact))
 }
 
