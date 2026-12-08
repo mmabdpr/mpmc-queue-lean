@@ -90,7 +90,7 @@ exactly:
   The `Quality` Linux lane downloads its own pinned LLVM archive and requires
   `clang`/`clang++`/`clang-tidy` `18.1.8`. The .NET jobs require SDK `11.0.100`;
   the Rust lanes require `rustc` and `cargo` to equal the matrix toolchain
-  (`1.74.0` or `1.89.0`); the CodeQL workflow requires `CodeQL` `2.27.4`, .NET
+  (`1.74.0` or `1.89.0`); the CodeQL workflow requires `CodeQL` `2.27.6`, .NET
   `11.0.100`, and `clang-18` `18.1.3`.
 
 The following are deliberate exceptions, not missing assertions:
@@ -160,7 +160,7 @@ language (`c-cpp`, `csharp`, `python`, and `actions`) and rejects missing,
 duplicate, or extra documents. Every document must carry the selected run id
 and attempt, the exact `refs/heads/main` ref at the tagged commit, workflow
 `codeql.yml`, analysis key `.github/workflows/codeql.yml:analyze`, category
-`/language:<language>`, tool `CodeQL`, CLI `2.27.4`, and a non-empty SARIF
+`/language:<language>`, tool `CodeQL`, CLI `2.27.6`, and a non-empty SARIF
 upload id. For each language
 the checker re-queries that exact SARIF upload: processing must be `complete`
 with no errors, and exactly one analysis must reference the recorded SARIF id.

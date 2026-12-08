@@ -24,7 +24,7 @@ permissions: {}
 
 env:
   BAZELISK_VERSION: '1.31.0'
-  CODEQL_CLI_VERSION: '2.27.4'
+  CODEQL_CLI_VERSION: '2.27.6'
 
 concurrency:
   group: codeql-${{ github.event.pull_request.number || github.ref }}
@@ -34,7 +34,7 @@ jobs:
   analyze:
     name: Analyze ${{ matrix.language }}
     # The C/C++ extraction must see //bindings/c/tests:lse_gate, whose
-    # test_lse_gate.c is arm64-only.  CodeQL 2.27.4 ships a native
+    # test_lse_gate.c is arm64-only.  CodeQL 2.27.6 ships a native
     # linux-arm64 bundle, and GitHub hosts ubuntu-24.04-arm, so the traced
     # build runs on the native architecture and the inventory requires that
     # compile action instead of an architecture-specific exclusion.  The
@@ -54,9 +54,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The pinned action commit 33d7b85da1a04171e211befe2c739303b9a4c066 is
-        # tag v4.39.3.  At that commit, src/defaults.json sets
-        # "bundleVersion": "codeql-bundle-v2.27.4" and "cliVersion": "2.27.4".
+        # The pinned action commit 915412ff23e8b7659517e607487dbeae018f2934
+        # is tag v4.39.5.  At that commit, src/defaults.json sets
+        # "bundleVersion": "codeql-bundle-v2.27.6" and "cliVersion": "2.27.6".
         # The action SHA pins the available bundle, but GitHub-Dotcom feature
         # flags can still select another default, so init passes
         # `tools: linked` to force the reviewed bundle.  The step after init
@@ -89,7 +89,7 @@ jobs:
 
       - name: Initialize CodeQL
         id: codeql-init
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -156,7 +156,7 @@ jobs:
 
       - name: Analyze
         id: analyze
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
           wait-for-processing: true
