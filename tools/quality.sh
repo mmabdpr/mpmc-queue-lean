@@ -291,6 +291,12 @@ fi
 printf '== shell\n'
 shellcheck -x "${shell_files[@]}"
 shfmt -d -i 2 -ci "${shell_files[@]}"
+# ShellCheck and shfmt must cover inline scripts too.  actionlint runs
+# ShellCheck on workflow steps but cannot parse composite actions, and shfmt
+# does not see either kind.  This checker extracts every run: scalar from the
+# tracked workflows and composite actions and applies the same two commands.
+python3 tools/check_yaml_shell.py --selftest
+python3 tools/check_yaml_shell.py
 
 printf '== actions\n'
 actionlint -no-color -shellcheck "$(command -v shellcheck)"

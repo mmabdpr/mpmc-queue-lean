@@ -109,6 +109,7 @@ names = ["toolchains.env"]
 tools = [
   "shellcheck",
   "shfmt",
+  "check-yaml-shell",
   "check-embedded-python",
   "typos",
   "editorconfig-checker",
@@ -138,6 +139,7 @@ tools = [
   "actionlint",
   "zizmor",
   "yamllint",
+  "check-yaml-shell",
   "check-embedded-python",
   "codeql-actions",
   "typos",

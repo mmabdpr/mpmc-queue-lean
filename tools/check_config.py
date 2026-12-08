@@ -465,7 +465,7 @@ def validate_pyproject(data: object) -> None:
 
     These values are gate claims rather than a general schema: Ruff must select
     every rule and run with the Python 3.11 grammar and the documented 88-column
-    limit, the three global ignores stay the reviewed exceptions, and mypy stays
+    limit, the two approved global ignores stay the reviewed exceptions, and mypy stays
     strict over the same grammar.  A new ignore or selector is a policy revision
     and must update this validator with its reason.
     """

@@ -540,28 +540,23 @@ impl Histogram {
         self.maximum
     }
 
-    // `samples` is capped at 4,000,000, so the length-to-f64 conversion is
-    // exact.  `fraction` is in [0, 1]; multiplying it by the last index can
-    // produce a fractional value, and the cast intentionally floors the rank
-    // rather than claiming an exact conversion.
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    fn percentile(&self, fraction: f64) -> u64 {
+    // Integer rank arithmetic keeps the percentile exact: for `n` samples the
+    // selected index is floor(percent * (n - 1) / 100).  `samples` is capped
+    // at 4,000,000, so the u64 product cannot overflow.
+    fn percentile(&self, percent: u64) -> u64 {
         if self.samples.is_empty() {
             return 0;
         }
         let mut sorted = self.samples.clone();
         sorted.sort_unstable();
-        let index = (fraction * (sorted.len() - 1) as f64) as usize;
-        sorted[index.min(sorted.len() - 1)]
+        let last = u64::try_from(sorted.len() - 1).expect("sample count fits u64");
+        let index = as_usize(last * percent / 100);
+        sorted[index]
     }
 
     fn reported_p99(&self) -> u64 {
         if self.observed >= 1000 {
-            self.percentile(0.99)
+            self.percentile(99)
         } else {
             self.max()
         }
@@ -637,7 +632,7 @@ impl Stats {
         writeln!(out, "transport_config={}", self.transport_config).unwrap();
         writeln!(out, "error={}", escape(&self.error)).unwrap();
         let mut summary = |name: &str, values: &Histogram| {
-            writeln!(out, "{name}_p50_ns={}", values.percentile(0.50)).unwrap();
+            writeln!(out, "{name}_p50_ns={}", values.percentile(50)).unwrap();
             writeln!(out, "{name}_p99_ns={}", values.reported_p99()).unwrap();
             writeln!(out, "{name}_max_ns={}", values.max()).unwrap();
             writeln!(out, "{name}_samples={}", values.observed).unwrap();

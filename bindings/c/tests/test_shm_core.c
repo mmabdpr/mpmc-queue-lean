@@ -77,9 +77,9 @@ static void check_mapping_bases(const mpmc_shm *ch1, const mpmc_shm *ch2) {
 }
 
 /* The producer and consumer are distinct channel roles, and the received
- * message must point into the consumer's mapping range.  Grouping each pair
- * into a named struct makes a transposition a compile error rather than a
- * comment. */
+ * message must point into the consumer's mapping range.  Both members have
+ * the same type, so the compiler cannot detect a transposition; designated
+ * initializers label the role at each call site instead. */
 struct channel_pair {
   mpmc_shm *producer;
   mpmc_shm *consumer;
@@ -126,10 +126,12 @@ static void test_two_mappings(void) {
   check_mapping_bases(ch1, ch2);
   const struct mapping_range ch2_range = {mpmc_shm_test_mapping_base(ch2),
                                           mpmc_shm_test_mapping_bytes(ch2)};
-  check_cross_send((struct channel_pair){ch1, ch2}, "from-one", ch2_range);
+  check_cross_send((struct channel_pair){.producer = ch1, .consumer = ch2},
+                   "from-one", ch2_range);
   const struct mapping_range ch1_range = {mpmc_shm_test_mapping_base(ch1),
                                           mpmc_shm_test_mapping_bytes(ch1)};
-  check_cross_send((struct channel_pair){ch2, ch1}, "from-two", ch1_range);
+  check_cross_send((struct channel_pair){.producer = ch2, .consumer = ch1},
+                   "from-two", ch1_range);
 
   mpmc_shm_close(ch2);
   mpmc_shm_close(ch1);
@@ -454,8 +456,9 @@ static void test_crash_reclaim_and_remove(void) {
 }
 
 /* The public name, the internal shm object name, and the .live sidecar path
- * identify one generation.  Grouping the adjacent strings makes a
- * transposition a compile error instead of a silent check on the wrong file. */
+ * identify one generation.  All three are strings, so the compiler cannot
+ * catch a transposition; designated initializers label each path role at the
+ * call site and keep the three adjacent values auditable. */
 struct generation_names {
   const char *name;
   const char *internal;
@@ -497,7 +500,8 @@ static void test_live_record_replacement(void) {
   char internal[TEST_INTERNAL_BYTES];
   CHECK(mpmc_shm_test_internal_name(name, internal, sizeof(internal)) ==
         MPMC_SHM_OK);
-  const struct generation_names names = {name, internal, live_path};
+  const struct generation_names names = {
+      .name = name, .internal = internal, .live_path = live_path};
   check_live_record_mismatch(names, &cfg, channel);
 
   channel = mpmc_shm_connect(name, &cfg, &err);
@@ -762,7 +766,9 @@ static void test_creator_crash_points(void) {
 
 /* Both ends of the ready and done pipes.  The child receives the whole pair
  * so it closes the inherited descriptors by name instead of deriving the
- * opposite end's number, and a ready/done transposition cannot compile. */
+ * opposite end's number.  The four descriptors are all ints, so the compiler
+ * cannot catch a transposition; designated initializers label each end and
+ * keep the descriptor roles explicit. */
 struct child_pipes {
   int ready_read;
   int ready_write;
@@ -863,13 +869,16 @@ static void test_live_replaced_new_generation(void) {
                     live_path, sizeof(live_path));
   mpmc_shm_nonce gen1 = mpmc_shm_generation(ch1);
 
-  const struct generation_names names = {name, internal, live_path};
+  const struct generation_names names = {
+      .name = name, .internal = internal, .live_path = live_path};
   int ready_pipe[2];
   int done_pipe[2];
   CHECK(pipe(ready_pipe) == 0);
   CHECK(pipe(done_pipe) == 0);
-  const struct child_pipes pipes = {ready_pipe[0], ready_pipe[1], done_pipe[0],
-                                    done_pipe[1]};
+  const struct child_pipes pipes = {.ready_read = ready_pipe[0],
+                                    .ready_write = ready_pipe[1],
+                                    .done_read = done_pipe[0],
+                                    .done_write = done_pipe[1]};
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
@@ -886,7 +895,7 @@ static void test_live_replaced_new_generation(void) {
   mpmc_shm_close(ch1);
   CHECK(object_exists(internal));
 
-  const struct child_control control = {pid, done_pipe[1]};
+  const struct child_control control = {.pid = pid, .done_fd = done_pipe[1]};
   finish_replacement(control, internal);
   (void)shm_unlink(internal);
   (void)unlink(live_path);

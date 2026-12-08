@@ -127,9 +127,9 @@ bazel-bin/bench/large_compare/large_compare run \
   negative-fixture checks when static checks are enabled. The negative fixture
   is excluded from the solution: `tools/test_csharp_negative.sh` builds its
   positive control with analyzers and `-warnaserror`, then builds each of the
-  three intentionally uncompilable cases once with
-  `-p:MpmcNegativeFixture=true`; the static script probes the fixture's
-  effective properties in Debug and Release, with and without that property.
+  three intentionally uncompilable cases with the same analyzer profile; the
+  static script probes the fixture's effective properties in Debug and Release
+  and rejects any analyzer property declaration.
   `tools/package_smoke.sh` checks the production package separately.
 - CBMC 6.11.0 or newer is required. The checks consume the production C
   translation units; see [`docs/operations/verify.md`](docs/operations/verify.md).
