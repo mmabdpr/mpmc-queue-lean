@@ -82,6 +82,7 @@ CODEQL_COMPILE_QUERY = (
     'mnemonic("CppCompile", deps('
     "//bindings/c/... union //bindings/cpp/... union "
     "//examples/c/... union //examples/cpp/... union "
+    "//examples/cross_language:cpp_node union "
     "//bench/... union //bench:compare union //bench:shm_fluent_bench union "
     "//tests/consumer/...))"
 )

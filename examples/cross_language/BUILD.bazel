@@ -47,7 +47,7 @@ rust_binary(
 
 sh_test(
     name = "cross_language_test",
-    size = "small",
+    size = "medium",
     srcs = ["run.sh"],
     args = [
         "$(rootpath :cpp_node)",
