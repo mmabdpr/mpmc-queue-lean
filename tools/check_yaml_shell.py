@@ -608,7 +608,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--selftest",
         action="store_true",
-        help="exercise extraction and masking fixtures without running tools",
+        help="exercise extraction, defaults, masking, and policy fixtures",
     )
     return parser.parse_args(argv)
 
