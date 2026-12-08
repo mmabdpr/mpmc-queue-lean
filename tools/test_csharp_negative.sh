@@ -35,9 +35,9 @@ allowed=(
   'CS9108|CS8175'
 )
 regions=(
-  '6 19'
-  '21 31'
-  '33 48'
+  '9 16'
+  '18 25'
+  '27 40'
 )
 descriptions=(
   'scoped ReadOnlySpan return'
@@ -148,8 +148,8 @@ selftest_parser() {
   mkdir -p "$dir"
 
   region=$(region_for_define MPMC_NEGATIVE_SPAN)
-  if [[ -z "$region" || "$region" != '6 19' ]]; then
-    printf 'fixture parser self-test: SPAN region is %s, expected 6 19\n' \
+  if [[ -z "$region" || "$region" != '9 16' ]]; then
+    printf 'fixture parser self-test: SPAN region is %s, expected 9 16\n' \
       "$region" >&2
     return 1
   fi
@@ -236,17 +236,13 @@ selftest_parser() {
 selftest_parser
 
 # Positive control: without a negative define the fixture must compile under
-# the default analyzer and warnings-as-errors profile.  This also proves the
-# reference project and the extra compiler flags are healthy.  The explicit
-# analyzer properties are MSBuild global properties, so they force the approved
-# analyzers on here; they cannot detect a project-level or inherited disable.
-# tools/test_csharp_static.sh probes the effective defaults, Debug, and Release
-# policy separately.  The negative-only MpmcNegativeFixture property is
-# deliberately not passed here.
+# the same default analyzer and warnings-as-errors profile as every negative
+# case.  This build passes no analyzer or code-style property, so a
+# project-level or inherited disable would fail it.  It also proves the
+# reference project is healthy.  tools/test_csharp_static.sh probes the
+# effective Debug and Release policy separately.
 positive_log="${tmp}/positive.log"
-if ! build_fixture positive \
-  -p:EnableNETAnalyzers=true \
-  -p:EnforceCodeStyleInBuild=true >"$positive_log" 2>&1; then
+if ! build_fixture positive >"$positive_log" 2>&1; then
   echo "negative fixture did not compile without a negative define (positive control)" >&2
   tail -60 "$positive_log" >&2
   exit 1
@@ -269,8 +265,7 @@ for index in "${!cases[@]}"; do
   log="${tmp}/${case}.log"
 
   if build_fixture "$case" \
-    -p:DefineConstants="$define" \
-    -p:MpmcNegativeFixture=true >"$log" 2>&1; then
+    -p:DefineConstants="$define" >"$log" 2>&1; then
     echo "negative case ${case} unexpectedly compiled (${description})" >&2
     tail -40 "$log" >&2
     exit 1

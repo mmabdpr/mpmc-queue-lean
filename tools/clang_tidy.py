@@ -1922,11 +1922,11 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
     ),
     "bindings/c/tests/test_shm_core.c": (
         (39, 1, "included header types.h is not used directly"),
-        (198, 3, 'no header providing "pid_t" is directly included'),
-        (229, 39, 'no header providing "O_RDWR" is directly included'),
-        (294, 35, 'no header providing "O_CREAT" is directly included'),
-        (294, 45, 'no header providing "O_EXCL" is directly included'),
-        (385, 10, 'no header providing "ssize_t" is directly included'),
+        (200, 3, 'no header providing "pid_t" is directly included'),
+        (231, 39, 'no header providing "O_RDWR" is directly included'),
+        (296, 35, 'no header providing "O_CREAT" is directly included'),
+        (296, 45, 'no header providing "O_EXCL" is directly included'),
+        (387, 10, 'no header providing "ssize_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_lifecycle_stress.c": (
         (51, 1, "included header types.h is not used directly"),
@@ -2085,8 +2085,8 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (108, 60, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
-        (213, 9, 'no header providing "WIFEXITED" is directly included'),
-        (213, 36, 'no header providing "WEXITSTATUS" is directly included'),
+        (215, 9, 'no header providing "WIFEXITED" is directly included'),
+        (215, 36, 'no header providing "WEXITSTATUS" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
         (303, 9, 'no header providing "WIFEXITED" is directly included'),

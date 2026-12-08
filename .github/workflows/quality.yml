@@ -146,8 +146,8 @@ jobs:
           # The archive discovers its resource-dir headers relative to the
           # executable path, so a /usr/local/bin symlink cannot find stddef.h.
           # Point the compiler lanes at the real archive binaries.
-          echo "CC=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang" >> "$GITHUB_ENV"
-          echo "CXX=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang++" >> "$GITHUB_ENV"
+          echo "CC=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang" >>"$GITHUB_ENV"
+          echo "CXX=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang++" >>"$GITHUB_ENV"
           if [[ -n "$libtinfo_deb" ]]; then
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/$libtinfo_deb" \
               "$libtinfo_url"

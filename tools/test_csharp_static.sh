@@ -167,41 +167,34 @@ probe_project() {
     python3 "$probe_script" "$project"
 }
 
-# The negative fixture keeps analyzers and code style enabled by default, so
-# the positive-control build and the solution/CodeQL paths use the full
-# warnings-as-errors profile.  Only the intentionally uncompilable negative
-# cases pass the negative-only property, which must turn both off.  Probe both
+# The negative fixture keeps analyzers and code style enabled for every
+# build, including the intentionally uncompilable negative cases.  Probe both
 # configurations: a Debug-only default must not be the only checked path.
 probe_fixture_analyzers() {
-  local configuration="$1" enabled="$2"
-  shift 2
+  local configuration="$1"
   "${DOTNET:-dotnet}" msbuild "$fixture_project" \
-    -p:Configuration="$configuration" "$@" \
+    -p:Configuration="$configuration" \
     -getProperty:EnableNETAnalyzers \
     -getProperty:EnforceCodeStyleInBuild -nologo |
-    python3 "$probe_script" "$fixture_project" fixture "$enabled" "$enabled"
+    python3 "$probe_script" "$fixture_project" fixture true true
 }
 
 for configuration in Debug Release; do
-  probe_fixture_analyzers "$configuration" true
-  probe_fixture_analyzers "$configuration" false -p:MpmcNegativeFixture=true
+  probe_fixture_analyzers "$configuration"
 done
-positive_block=$(sed -n '/^# Positive control:/,/^fi$/p' \
-  tools/test_csharp_negative.sh)
-if [[ -z "$positive_block" ]] ||
-  grep -Fq -- '-p:MpmcNegativeFixture=true' <<<"$positive_block"; then
-  echo "FAIL: the negative fixture positive control uses MpmcNegativeFixture" >&2
+if grep -nE '<(EnableNETAnalyzers|EnforceCodeStyleInBuild)>' \
+  "$fixture_project"; then
+  echo "FAIL: the negative fixture declares an analyzer property" >&2
   exit 1
 fi
-if ! grep -Fq -- '-p:MpmcNegativeFixture=true' tools/test_csharp_negative.sh; then
-  echo "FAIL: the negative fixture cases do not set MpmcNegativeFixture=true" >&2
+if grep -Fq -- 'MpmcNegativeFixture' tools/test_csharp_negative.sh \
+  "$fixture_project"; then
+  echo "FAIL: the negative fixture still has a negative-only analyzer switch" >&2
   exit 1
 fi
-if [[ "$(grep -Fc -- '-p:MpmcNegativeFixture=true' \
-  tools/test_csharp_negative.sh)" -ne 1 ]] ||
-  ! grep -A2 -F "build_fixture \"\$case\"" tools/test_csharp_negative.sh |
-  grep -Fq -- '-p:MpmcNegativeFixture=true'; then
-  echo "FAIL: MpmcNegativeFixture=true is not limited to the negative-case build" >&2
+if grep -Eq -- 'EnableNETAnalyzers|EnforceCodeStyleInBuild' \
+  tools/test_csharp_negative.sh; then
+  echo "FAIL: the negative script overrides an analyzer property" >&2
   exit 1
 fi
 
@@ -361,4 +354,4 @@ if ! grep -Fq 'NuGetAuditLevel' <<<"$rejection" ||
   printf '%s\n' "$rejection" >&2
   exit 1
 fi
-echo "C# audit and analyzer policy: Debug/Release canonical and support probes effective; negative fixture analyzers enabled by default and disabled only for negative cases in both configurations; dotnet format workspace complete and warning-free; analyzer/IDE control rejected as seeded; contradictory and Release-only overrides rejected"
+echo "C# audit and analyzer policy: Debug/Release canonical and support probes effective; negative fixture analyzers and code style enabled for every build in both configurations; dotnet format workspace complete and warning-free; analyzer/IDE control rejected as seeded; contradictory and Release-only overrides rejected"

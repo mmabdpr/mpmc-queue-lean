@@ -39,4 +39,4 @@ runs:
           exit 1
         fi
         ln -sf "$gobin/bazelisk" "$gobin/bazel"
-        echo "$gobin" >> "$GITHUB_PATH"
+        echo "$gobin" >>"$GITHUB_PATH"
