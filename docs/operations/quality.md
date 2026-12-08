@@ -1102,7 +1102,7 @@ a schedule, and on manual dispatch. Its language matrix covers `c-cpp` (manual
 Bazel extraction), `csharp` (manual solution build), `python` (no build), and
 `actions` (no build). CodeQL has no Rust analyzer; Rust is gated by rustfmt,
 Clippy, rustdoc, and cargo-audit instead. The analyze matrix runs on
-`ubuntu-24.04-arm` with the pinned CodeQL 2.27.4 native linux-arm64 bundle, so
+`ubuntu-24.04-arm` with the pinned CodeQL 2.27.6 native linux-arm64 bundle, so
 the C/C++ extraction sees the arm64-only targets natively.
 
 The C/C++ extraction build covers `//bindings/c/...`, `//bindings/cpp/...`,
@@ -1152,7 +1152,7 @@ the action's `sarif-id` output, requires the upload's
 `processing_status` to be `complete` with no errors, and requires exactly one
 analysis filtered by that SARIF id. The record must match the independently
 expected analysis key `.github/workflows/codeql.yml:analyze`, category
-`/language:<language>`, the exact ref and commit, tool `CodeQL`, CLI `2.27.4`,
+`/language:<language>`, the exact ref and commit, tool `CodeQL`, CLI `2.27.6`,
 zero results, and a positive rule count, and it stores that tool and CLI version
 alongside a non-empty SARIF upload id. The artifact name includes the workflow
 attempt and language, and the aggregate job downloads only the
@@ -1200,7 +1200,7 @@ job. It requires exactly one provenance document per expected language and
 rejects missing, duplicate, extra, or stale documents. Every document must name
 the selected run id and attempt, the exact ref and commit, workflow
 `codeql.yml`, key `.github/workflows/codeql.yml:analyze`, category
-`/language:<language>`, tool `CodeQL`, CLI `2.27.4`, and a non-empty SARIF upload
+`/language:<language>`, tool `CodeQL`, CLI `2.27.6`, and a non-empty SARIF upload
 id. For each document the checker re-queries that exact SARIF upload: processing
 must be complete with no errors, exactly one analysis must carry the recorded
 SARIF id, and that analysis must have the expected category, key, ref, commit,
@@ -1249,13 +1249,13 @@ exposes both `bazelisk` and a `bazel` symlink, and the CodeQL C/C++ cell
 invokes the installed `bazelisk` executable for the extraction build and
 compile-action inventory.
 
-The CodeQL action is pinned by commit `33d7b85da1a04171e211befe2c739303b9a4c066`,
-which is tag `v4.39.3`. At that commit, `src/defaults.json` selects
-`codeql-bundle-v2.27.4` and CLI `2.27.4`. A SHA pin alone is not sufficient:
+The CodeQL action is pinned by commit `915412ff23e8b7659517e607487dbeae018f2934`,
+which is tag `v4.39.5`. At that commit, `src/defaults.json` selects
+`codeql-bundle-v2.27.6` and CLI `2.27.6`. A SHA pin alone is not sufficient:
 GitHub can use feature flags to select another default bundle even when the
 action commit is fixed. The workflow therefore passes `tools: linked` to force
 the shipped bundle and asserts the init action's reported `codeql-version`
-equals `2.27.4`; `tools/check_codeql_alerts.py` separately requires each
+equals `2.27.6`; `tools/check_codeql_alerts.py` separately requires each
 accepted analysis to report the same CLI version.
 
 The .NET SDK is pinned to `11.0.100` by the root and `bindings/csharp`
