@@ -112,19 +112,22 @@ fn parse_options() -> Result<Options, Box<dyn Error>> {
 ///
 /// Every `u32` converts to `f64` exactly, so reject a count above that range
 /// instead of rounding a completed run or suppressing the lossy cast lint.
+/// The bound is the `u32` range, not `f64`'s `2^53` exact-integer limit, so
+/// the diagnostic names the reporting range rather than the `f64` range.
 fn count_to_f64(value: u64) -> Result<f64, Box<dyn Error>> {
     let exact = u32::try_from(value)
-        .map_err(|_| format!("benchmark count {value} exceeds the exact f64 reporting range"))?;
+        .map_err(|_| format!("benchmark count {value} exceeds the exact reporting range"))?;
     Ok(f64::from(exact))
 }
 
 /// Converts a benchmark buffer size for reporting.
 ///
 /// Every `u32` converts to `f64` exactly; a larger payload is rejected rather
-/// than silently rounded.
+/// than silently rounded.  As with the count, the supported reporting range is
+/// the `u32` range rather than `f64`'s exact-integer limit.
 fn size_to_f64(value: usize) -> Result<f64, Box<dyn Error>> {
     let exact = u32::try_from(value)
-        .map_err(|_| format!("benchmark payload {value} exceeds the exact f64 reporting range"))?;
+        .map_err(|_| format!("benchmark payload {value} exceeds the exact reporting range"))?;
     Ok(f64::from(exact))
 }
 
@@ -634,5 +637,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
         other => Err(format!("unknown role {other}").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_to_f64;
+
+    #[test]
+    fn count_reporting_accepts_u32_max() {
+        let exact = count_to_f64(u64::from(u32::MAX)).expect("u32::MAX converts exactly");
+        assert_eq!(exact.to_bits(), f64::from(u32::MAX).to_bits());
+    }
+
+    #[test]
+    fn count_reporting_rejects_the_next_count() {
+        let next = u64::from(u32::MAX) + 1;
+        let error = count_to_f64(next).expect_err("the next count must be rejected");
+        assert_eq!(
+            error.to_string(),
+            format!("benchmark count {next} exceeds the exact reporting range")
+        );
     }
 }
