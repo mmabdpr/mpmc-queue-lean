@@ -27,6 +27,16 @@ Each example is a Bazel test, so one command compiles and runs it. Examples
 03–06 use system shared memory and are tagged `no-sandbox` where the sandbox
 hides the host namespace.
 
+## Cross-language demo
+
+The [C++/C#/Rust shared-memory demo](cross_language/README.md) starts three
+separate binaries that create and attach to the same named channels and
+exchange a deterministic hello/echo sequence. Run it with:
+
+```sh
+bazel test -c opt //examples/cross_language:cross_language_test --test_output=all
+```
+
 ## What each one shows
 
 | Example | Lesson                                                                                               |

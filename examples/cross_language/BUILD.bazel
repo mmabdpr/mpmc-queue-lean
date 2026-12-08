@@ -1,0 +1,65 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Three separate binaries in three languages share named memory.  The C++ node
+# is the creator; the C# and Rust nodes attach by name.  A single FIFO cannot
+# address three independent consumers deterministically, so the creator
+# establishes one named inbox per participant and every participant sends to
+# the other inboxes.
+#
+# The shared-memory anchor and the POSIX objects live outside the Bazel
+# sandbox, so the runner test is tagged `no-sandbox`, like the other
+# shared-memory examples.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_dotnet//dotnet:defs.bzl", "csharp_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bindings/c:copts.bzl", "COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "cpp_node",
+    srcs = ["cpp_node.cpp"],
+    copts = COPTS,
+    deps = ["//bindings/cpp:mpmc_cpp"],
+)
+
+csharp_binary(
+    name = "csharp_node",
+    srcs = ["csharp_node.cs"],
+    data = ["//bindings/c:mpmc_shared"],
+    langversion = "15.0",
+    nullable = "enable",
+    target_frameworks = ["net11.0"],
+    treat_warnings_as_errors = True,
+    deps = ["//bindings/csharp:Mpmc.Lean"],
+)
+
+rust_binary(
+    name = "rust_node",
+    srcs = ["rust_node.rs"],
+    edition = "2021",
+    link_deps = ["//bindings/c:mpmc"],
+    deps = ["//bindings/rust:mpmc_lean"],
+)
+
+sh_test(
+    name = "cross_language_test",
+    size = "small",
+    srcs = ["run.sh"],
+    args = [
+        "$(rootpath :cpp_node)",
+        "$(rootpath :csharp_node)",
+        "$(rootpath :rust_node)",
+        "$(rootpath //bindings/c:mpmc_shared)",
+    ],
+    data = [
+        ":cpp_node",
+        ":csharp_node",
+        ":rust_node",
+        "//bindings/c:mpmc_shared",
+    ],
+    tags = ["no-sandbox"],
+)

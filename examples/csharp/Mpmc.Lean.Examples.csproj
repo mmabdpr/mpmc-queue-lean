@@ -43,6 +43,13 @@ SPDX-License-Identifier: CPAL-1.0
     <Using Remove="System.Threading.Tasks" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The cross-language demo keeps its C# participant beside the runner
+        and the other language sources.  Link it into this analysis project so
+        the solution build, analyzers, and dotnet format cover it with the same
+        fail-closed profile as the root-level examples. -->
+    <Compile Include="../cross_language/csharp_node.cs" Link="csharp_node.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj" />
   </ItemGroup>
 </Project>
