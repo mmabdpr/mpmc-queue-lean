@@ -90,6 +90,7 @@ KNOWN_TOOLS = frozenset(
         "check-config",
         "check-docs",
         "check-embedded-python",
+        "check-yaml-shell",
         "clang-format",
         "clang-strict",
         "clang-tidy",
@@ -273,6 +274,7 @@ QUALITY_SCRIPT_TOOLS = {
     "check_config": "check-config",
     "check_docs": "check-docs",
     "check_embedded_python": "check-embedded-python",
+    "check_yaml_shell": "check-yaml-shell",
 }
 QUALITY_SCRIPT_VALIDATORS = frozenset({"check_analyzer_set"})
 CODEQL_JOBS = re.compile(r"^(?P<indent>[ \t]*)jobs:(?:[ \t]+#.*)?[ \t]*$")
@@ -1424,7 +1426,7 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
                 "name": "shell",
                 "kind": "code",
                 "extensions": [".sh"],
-                "tools": ["shellcheck", "check-embedded-python"],
+                "tools": ["shellcheck", "check-embedded-python", "check-yaml-shell"],
             },
             {
                 "name": "text",
@@ -1440,6 +1442,7 @@ def _selftest_fixture() -> tuple[dict[str, Any], list[str]]:
                     "actionlint",
                     "typos",
                     "check-embedded-python",
+                    "check-yaml-shell",
                     "codeql-actions",
                 ],
             },
@@ -1508,6 +1511,7 @@ def _selftest_gates() -> ConfiguredGates:
             "check_config",
             "check_docs",
             "check_embedded_python",
+            "check_yaml_shell",
         ),
         quality_invocations=tuple(
             lane for lanes in EXPECTED_QUALITY_LANES.values() for lane in lanes
@@ -2388,6 +2392,10 @@ def selftest() -> int:
         (
             "check_embedded_python",
             "quality script lane 'tools/check_embedded_python.py' is not bound",
+        ),
+        (
+            "check_yaml_shell",
+            "quality script lane 'tools/check_yaml_shell.py' is not bound",
         ),
     ):
         omitted_script = copy.deepcopy(base)
