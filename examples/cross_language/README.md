@@ -64,7 +64,9 @@ Every process runs the same exchange:
 
 Peers send both phases before they wait for their own inbox, and each inbox has
 room for all four messages. The receiver therefore does not depend on process
-start order or on how the operating system interleaves the sends.
+start order or on how the operating system interleaves the sends. The runner
+retires the channels only after all three processes exit, so cleanup cannot
+remove an inbox while a peer is still sending to it.
 
 ## Files
 

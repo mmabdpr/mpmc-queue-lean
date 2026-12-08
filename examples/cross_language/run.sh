@@ -25,13 +25,13 @@ case "$os" in
     ;;
 esac
 
-if [[ "$os" == Linux && ! -d /dev/shm ]]; then
+if [[ "$os" == Linux && ! -e /dev/shm ]]; then
   echo "SKIP: /dev/shm is not available"
   exit 0
 fi
 
-if [[ "$os" == Linux && ! -w /dev/shm ]]; then
-  echo "FAIL: /dev/shm exists but is not writable" >&2
+if [[ "$os" == Linux ]] && [[ ! -d /dev/shm || ! -w /dev/shm ]]; then
+  echo "FAIL: /dev/shm exists but is not a writable directory" >&2
   exit 1
 fi
 
@@ -67,12 +67,14 @@ pids=()
 cleanup() {
   local status=$?
   local pid
-  for pid in "${pids[@]}"; do
-    kill "$pid" 2>/dev/null || true
-  done
-  for pid in "${pids[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
+  if ((${#pids[@]} > 0)); then
+    for pid in "${pids[@]}"; do
+      kill "$pid" 2>/dev/null || true
+    done
+    for pid in "${pids[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+  fi
   if [[ -n "$base" ]]; then
     "$cpp_bin" --role cleanup --base "$base" >/dev/null 2>&1 || true
   fi
@@ -115,22 +117,36 @@ pids+=("$csharp_pid")
 rust_pid=$!
 pids+=("$rust_pid")
 
+forget_pid() {
+  local target=$1
+  local index
+  for index in "${!pids[@]}"; do
+    if [[ "${pids[index]}" == "$target" ]]; then
+      unset 'pids[index]'
+    fi
+  done
+}
+
+# The readiness wait and this shared exchange budget fit the small-test timeout.
 exchange_end=$((SECONDS + 30))
 wait_for() {
   local name=$1
   local pid=$2
   while :; do
     if [[ "$(ps -o stat= -p "$pid" 2>/dev/null || true)" == Z* ]]; then
+      forget_pid "$pid"
       wait "$pid" 2>/dev/null
       return $?
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
+      forget_pid "$pid"
       wait "$pid" 2>/dev/null
       return $?
     fi
     if ((SECONDS >= exchange_end)); then
       echo "FAIL: $name did not exit within the 30-second exchange budget" >&2
       kill "$pid" 2>/dev/null || true
+      forget_pid "$pid"
       wait "$pid" 2>/dev/null || true
       return 1
     fi

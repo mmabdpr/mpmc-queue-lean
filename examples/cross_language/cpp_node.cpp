@@ -222,10 +222,6 @@ auto run_creator(const std::string &base) -> int {
   }
   expect_exchange(channels.at(kSelf), deadline);
 
-  for (const participant &peer : kParticipants) {
-    (void)mpmc::shm::channel::remove(channel_name(base, peer.name));
-  }
-
   std::cout << "cross_language: cpp sent=4 received=4 "
                "peers=cpp:0,csharp:2,rust:2\n";
   return 0;
