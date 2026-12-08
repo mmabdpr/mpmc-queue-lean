@@ -74,13 +74,13 @@ jobs:
           fi
           go install github.com/bazelbuild/bazelisk@v1.31.0
           gobin="$(go env GOPATH)/bin"
-          module_version="$(go version -m "$gobin/bazelisk" | \
+          module_version="$(go version -m "$gobin/bazelisk" |
             awk '$2 == "github.com/bazelbuild/bazelisk" { print $3 }')"
           if [[ "$module_version" != v1.31.0 ]]; then
             echo "bazelisk module version is $module_version, expected v1.31.0" >&2
             exit 1
           fi
-          echo "$gobin" >> "$GITHUB_PATH"
+          echo "$gobin" >>"$GITHUB_PATH"
 
       - name: Validate tag and versions
         id: metadata
@@ -104,8 +104,8 @@ jobs:
             exit 1
           fi
           version="$(python3 tools/release.py check "$TAG")"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
           echo "Release $TAG: version $version at $commit"
 
       - name: Require green push CI for the tagged commit
@@ -128,15 +128,15 @@ jobs:
               count="$(jq --arg commit "$COMMIT" '
                 [.[] | select(.event == "push" and .headBranch == "main" and
                   .headSha == $commit)] | length' <<<"$runs")"
-              if (( count == 0 )); then
-                if (( SECONDS >= deadline )); then
+              if ((count == 0)); then
+                if ((SECONDS >= deadline)); then
                   echo "::error::No main-branch $workflow run appeared for $COMMIT." >&2
                   exit 1
                 fi
                 sleep 15
                 continue
               fi
-              if (( count != 1 )); then
+              if ((count != 1)); then
                 echo "::error::$workflow has $count push runs for $COMMIT on main; refusing an ambiguous run." >&2
                 exit 1
               fi
@@ -160,15 +160,15 @@ jobs:
                 if [[ "$conclusion" == success ]]; then
                   echo "$workflow succeeded for $COMMIT (run $run_id attempt $attempt)."
                   if [[ "$workflow" == codeql.yml ]]; then
-                    echo "codeql_run_id=$run_id" >> "$GITHUB_OUTPUT"
-                    echo "codeql_run_attempt=$attempt" >> "$GITHUB_OUTPUT"
+                    echo "codeql_run_id=$run_id" >>"$GITHUB_OUTPUT"
+                    echo "codeql_run_attempt=$attempt" >>"$GITHUB_OUTPUT"
                   fi
                   break
                 fi
                 echo "::error::$workflow concluded $conclusion for $COMMIT." >&2
                 exit 1
               fi
-              if (( SECONDS >= deadline )); then
+              if ((SECONDS >= deadline)); then
                 echo "::error::$workflow did not complete within 45 minutes." >&2
                 exit 1
               fi
@@ -201,7 +201,7 @@ jobs:
           artifacts_json="$RUNNER_TEMP/codeql-artifacts.json"
           gh api -H "Accept: application/vnd.github+json" \
             "repos/$GH_REPO/actions/runs/$CODEQL_RUN_ID/artifacts?per_page=100" \
-            > "$artifacts_json"
+            >"$artifacts_json"
           if [[ "$(jq -r '.total_count == (.artifacts | length)' "$artifacts_json")" != true ]]; then
             echo "::error::Artifact listing for run $CODEQL_RUN_ID is truncated or inconsistent." >&2
             exit 1
@@ -235,7 +235,7 @@ jobs:
             fi
             gh api -H "Accept: application/vnd.github+json" \
               "repos/$GH_REPO/actions/artifacts/$artifact_id/zip" \
-              > "$zips/$artifact_name.zip"
+              >"$zips/$artifact_name.zip"
             unzip -q "$zips/$artifact_name.zip" -d "$dest/$artifact_name"
           done <<<"$selection"
           find "$dest" -type f -name '*.json' -print | LC_ALL=C sort
@@ -342,7 +342,10 @@ jobs:
           extra=''
           atomic=''
           case "$(uname -m)" in
-            x86_64|amd64) extra='-mcx16'; atomic='-latomic' ;;
+            x86_64 | amd64)
+              extra='-mcx16'
+              atomic='-latomic'
+              ;;
           esac
           cc -std=c11 $extra -I"$headers/include" \
             tests/consumer/main.c $atomic -o "$root/header-consumer"
@@ -501,7 +504,7 @@ jobs:
           expected="$(
             printf '%s\n' SHA256SUMS \
               "mpmc-lean-$VERSION.tar.gz" \
-              "mpmc-lean-$VERSION-headers.tar.gz" \
-              | LC_ALL=C sort
+              "mpmc-lean-$VERSION-headers.tar.gz" |
+              LC_ALL=C sort
           )"
           test "$actual" = "$expected"
