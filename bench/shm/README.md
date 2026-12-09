@@ -5,11 +5,13 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Shared-memory benchmark harness
 
-Multi-process benchmark for `mpmc_shm`, plus an in-process kernel ablation.
+This page describes the multi-process benchmark for `mpmc_shm` and its
+in-process kernel ablation.
+
 The runner is `tools/bench_shm.sh`; the preregistered protocol is
 [`PROTOCOL.md`](PROTOCOL.md).
 
-## What is measured
+## What it measures
 
 | Endpoint            | What it does                                                                                                                                                                      |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -28,6 +30,19 @@ macOS has no public hard affinity on Apple Silicon. `--pin 1` requests
 `QOS_CLASS_USER_INTERACTIVE` and reports the placement string. Linux uses
 `sched_setaffinity` with one CPU per participant. Process count is recorded.
 
+## What it does not measure
+
+- The kernel ablation is an in-process floor, not a competitor.
+- Descriptor-only runs are an ablation; they are never credited with delivered
+  bytes.
+- Redis and NATS cross a socket and a broker thread. Report them as a separate
+  family, not as the shared-memory headline.
+- The macOS clock quantizes per-operation differences; the reported placement
+  string is best effort, not hard affinity.
+- The harness is a measurement tool, not a correctness proof. Its validity
+  checks reject lost, duplicated, corrupted, or malformed runs; they do not
+  prove the queue or channel correct.
+
 ## Build and run
 
 ```sh
@@ -37,7 +52,7 @@ clang++ -O3 -std=c++17 -I bindings/c/include bench/shm/shm_bench.cpp \
   bazel-bin/bindings/c/libmpmc.a -lpthread -o .bench/build/shm_bench
 ```
 
-One endpoint:
+Run one endpoint:
 
 ```sh
 ./.bench/build/shm_bench --mode throughput --producers 1 --consumers 1 \
@@ -48,7 +63,7 @@ One endpoint:
 `--payload 0` selects the control plane; `--verify descriptor` selects the
 ablation; `--api send` measures copying send instead of reserve/publish.
 
-Full matrix:
+Run the full matrix:
 
 ```sh
 tools/bench_shm.sh                 # defaults: 1 warmup, 5 measured, 3 pilot
@@ -65,8 +80,8 @@ loopback-only.
 
 `large_object_bench` streams a logical object through one producer/consumer
 channel using the wire format in
-[`examples/large_object/README.md`](../../examples/large_object/README.md).
-The channel never holds the whole object.
+[`examples/large_object/README.md`](../../examples/large_object/README.md). The
+channel never holds the whole object.
 
 ```sh
 bazel run -c opt //bench:large_object_bench -- \
@@ -79,25 +94,26 @@ LARGE=1 tools/bench_large_objects.sh
 and graph; it is the default for `tools/bench_large_objects.sh` and the
 examples. It is payload-bound, so use `--kind records` for a smaller, uniform
 record payload; that row is still fully validated. `--api copy` measures
-copy-in send instead of reservation/publish.
-`--verify full` checks every payload byte; `--verify checksum` checks the
-cumulative hash; `--verify none` omits both the hash and payload check. The
-4/8 GiB rows are opt-in because they move real data; ordinary CI uses 64 MiB
-examples only. The separate comparative harness is in
+copy-in send instead of reservation/publish. `--verify full` checks every
+payload byte; `--verify checksum` checks the cumulative hash; `--verify none`
+omits both the hash and payload check.
+
+The 4/8 GiB rows are opt-in because they move real data; ordinary CI uses
+64 MiB examples only. The separate comparative harness is in
 [`bench/large_compare/README.md`](../large_compare/README.md).
 
 Timing starts after the consumer is ready and excludes copy scratch
-allocation. `peak_rss` is the process high-water mark across warmup and repetitions and
-includes touched shared-memory pages. Latency is sampled from at most the
-first 100,000 chunks per repetition; sampling is omitted when the object has
-more than 4096 chunks and `slots` is at least 4096.
+allocation. `peak_rss` is the process high-water mark across warmup and
+repetitions and includes touched shared-memory pages. Latency is sampled from at
+most the first 100,000 chunks per repetition; sampling is omitted when the
+object has more than 4096 chunks and `slots` is at least 4096.
 
 ## Comparators
 
 - `bench/comparators/iceoryx2/`: Rust, `iceoryx2 = "=0.10.1"`, loan API,
   pub/sub 1P1C only. No competing-consumer mode, so no 4P4C row.
-- `bench/comparators/resp_bench.cpp`: RESP client; Redis `LPUSH`/`RPOP`/`BRPOP`,
-  pipelined. 1P1C and 4P4C.
+- `bench/comparators/resp_bench.cpp`: RESP client; Redis
+  `LPUSH`/`RPOP`/`BRPOP`, pipelined. 1P1C and 4P4C.
 - `bench/comparators/nats_bench.cpp`: NATS text client; core queue group,
   loopback TCP. 1P1C and 4P4C.
 
@@ -106,10 +122,15 @@ family, not as the shared-memory headline.
 
 ## Validity
 
-A run is valid only when total count equals `P * per_producer`, every
-per-producer count is exact, every sequence bit is set once, and no worker
-reported an error. Timeouts kill the process group and record a failed run.
-Warmup runs are executed and verified but excluded from the summary.
+A run is valid only when:
+
+- Total count equals `P * per_producer`.
+- Every per-producer count is exact.
+- Every sequence bit is set once.
+- No worker reported an error.
+
+Timeouts kill the process group and record a failed run. Warmup runs are
+executed and verified but excluded from the summary.
 
 Derived counts are validated before any allocation or worker launch: producer
 count times per-producer work, the padded bitmap size, and latency warmup plus

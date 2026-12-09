@@ -3,7 +3,10 @@ SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
 SPDX-License-Identifier: CPAL-1.0
 -->
 
-# Agent Workflow
+# Agent workflow
+
+This page defines the branch, merge-gate, review, and release rules that agents
+must follow in this repository.
 
 ## Branches
 
@@ -17,7 +20,7 @@ SPDX-License-Identifier: CPAL-1.0
   the same change; switch branches or work in the existing checkout.
 - Delete the development branch after it is integrated.
 
-## Merge Gate
+## Merge gate
 
 Before a development branch reaches `main`:
 
@@ -36,7 +39,7 @@ Do not create review commits such as "address review", "polish docs", or
 "fix CI" on `main`; those belong on the development branch and must be
 squashed before integration.
 
-## Rewrites and Releases
+## Rewrites and releases
 
 - Do not move, delete, or rewrite a published release tag.
 - Do not force-push a shared branch unless the repository owner explicitly
