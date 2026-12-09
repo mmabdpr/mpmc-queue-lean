@@ -1461,12 +1461,13 @@ timer. The same annotation appeared on the macOS jobs in attempts 1-3 of
 queries the exact run and retries only a job whose check-run annotation contains
 `was not acquired by Runner of type hosted`. A job that actually ran and failed
 never carries that annotation, so a genuine failure is never retried. On a pull
-request run it reruns the affected job in place; on a push run it reruns the
-whole run as one complete attempt, matching the release policy. Each run gets at
-most four attempts (the original plus three retries), with a 60-second delay
-before the retry. Because this is a `workflow_run` workflow, it only becomes
-active once the file is on `main`; until then, rerun manually as described
-below.
+request run it reruns one affected job in place; when several jobs were
+cancelled in the same attempt, that retry's completion triggers another pass for
+the remaining jobs. On a push run it reruns the whole run as one complete
+attempt, matching the release policy. Each run gets at most four attempts (the
+original plus three retries), with a 60-second delay before the retry. Because
+this is a `workflow_run` workflow, it only becomes active once the file is on
+`main`; until then, rerun manually as described below.
 
 The retry never weakens a gate. A cancelled job is not a successful required
 check, so branch protection keeps the pull request unmergeable until the retried

@@ -138,8 +138,13 @@ jobs:
             gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun" >/dev/null
             echo "Reran all jobs of push run $RUN_ID as attempt $((attempt + 1))."
           else
-            for job_id in "${retry_jobs[@]}"; do
-              gh api -X POST "repos/$REPO/actions/jobs/$job_id/rerun" >/dev/null
-              echo "Reran job $job_id of run $RUN_ID as attempt $((attempt + 1))."
-            done
+            # GitHub rejects another job rerun while the run is active.  Rerun
+            # one job now; this attempt's completion fires the workflow again
+            # for any remaining acquisition cancellations.
+            job_id="${retry_jobs[0]}"
+            gh api -X POST "repos/$REPO/actions/jobs/$job_id/rerun" >/dev/null
+            echo "Reran job $job_id of run $RUN_ID as attempt $((attempt + 1))."
+            if ((${#retry_jobs[@]} > 1)); then
+              echo "Deferred $((${#retry_jobs[@]} - 1)) more cancelled job(s) to the next completion."
+            fi
           fi
