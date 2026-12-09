@@ -14,7 +14,7 @@ boundary.
 | Property    | Design                                                                                                                                              |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Transport   | Named, same-machine, bounded MPMC FIFO of fixed-size byte slots                                                                                     |
-| Queues      | Two instances of the Lean-checked queue kernel (finite SC kernel-event scope)                                                                       |
+| Queues      | Two instances of the Lean-checked queue kernel (finite SC kernel-event scope): one carries free slot IDs, one carries published descriptors         |
 | I/O         | Receivers read in place; producers write in place through a reservation or send with one copy                                                       |
 | Trust       | Safe Rust `connect` requires protocol-conforming same-UID peers; this is not a sandbox                                                              |
 | Not offered | Broker, network transport, blocking API, durability, acknowledgements, exactly-once delivery, or persistence across a gap with no live participants |

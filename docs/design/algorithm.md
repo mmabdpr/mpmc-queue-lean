@@ -5,8 +5,8 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Algorithm
 
-How the bounded MPMC queue works: cell layout, slot invariant, push and pop,
-helping, and memory ordering.
+How the bounded MPMC queue in the cell/marker family works: cell layout, slot
+invariant, push and pop, helping, and memory ordering.
 
 The proof and pseudocode use a **sequentially consistent** model. The C code
 uses SC cell atomics and acquire/release hints; compiler and machine lowering
