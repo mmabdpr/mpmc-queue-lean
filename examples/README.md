@@ -5,17 +5,19 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Examples
 
-Six scenarios, implemented with the same names and behavior in every binding.
-The examples use only the public API.
+Six scenarios with the same names and intent in every binding, plus a
+cross-language shared-memory demo and the wire format that scenario 06
+implements. Every runnable example uses only the public API; payload sizes and
+threading details follow each binding's idioms.
 
-| #   | Scenario                             | C                     | C++                       | Rust                      | C#                          |
-| --- | ------------------------------------ | --------------------- | ------------------------- | ------------------------- | --------------------------- |
-| 01  | Bounded FIFO job queue               | `c/01_job_queue.c`    | `cpp/01_job_queue.cpp`    | `rust/01_job_queue.rs`    | `csharp/01_job_queue.cs`    |
-| 02  | Multi-producer / multi-consumer pool | `c/02_worker_pool.c`  | `cpp/02_worker_pool.cpp`  | `rust/02_worker_pool.rs`  | `csharp/02_worker_pool.cs`  |
-| 03  | Two-process ping-pong                | `c/03_ping_pong.c`    | `cpp/03_ping_pong.cpp`    | `rust/03_ping_pong.rs`    | `csharp/03_ping_pong.cs`    |
-| 04  | Zero-copy frames                     | `c/04_zero_copy.c`    | `cpp/04_zero_copy.cpp`    | `rust/04_zero_copy.rs`    | `csharp/04_zero_copy.cs`    |
-| 05  | Backpressure and cleanup             | `c/05_backpressure.c` | `cpp/05_backpressure.cpp` | `rust/05_backpressure.rs` | `csharp/05_backpressure.cs` |
-| 06  | Streamed 4/8 GiB object              | `c/06_large_object.c` | `cpp/06_large_object.cpp` | `rust/06_large_object.rs` | `csharp/06_large_object.cs` |
+| #   | Scenario                             | C                                          | C++                                                | Rust                                               | C#                                                     |
+| --- | ------------------------------------ | ------------------------------------------ | -------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------ |
+| 01  | Bounded FIFO job queue               | [c/01_job_queue.c](c/01_job_queue.c)       | [cpp/01_job_queue.cpp](cpp/01_job_queue.cpp)       | [rust/01_job_queue.rs](rust/01_job_queue.rs)       | [csharp/01_job_queue.cs](csharp/01_job_queue.cs)       |
+| 02  | Multi-producer / multi-consumer pool | [c/02_worker_pool.c](c/02_worker_pool.c)   | [cpp/02_worker_pool.cpp](cpp/02_worker_pool.cpp)   | [rust/02_worker_pool.rs](rust/02_worker_pool.rs)   | [csharp/02_worker_pool.cs](csharp/02_worker_pool.cs)   |
+| 03  | Two-process ping-pong                | [c/03_ping_pong.c](c/03_ping_pong.c)       | [cpp/03_ping_pong.cpp](cpp/03_ping_pong.cpp)       | [rust/03_ping_pong.rs](rust/03_ping_pong.rs)       | [csharp/03_ping_pong.cs](csharp/03_ping_pong.cs)       |
+| 04  | Zero-copy frames                     | [c/04_zero_copy.c](c/04_zero_copy.c)       | [cpp/04_zero_copy.cpp](cpp/04_zero_copy.cpp)       | [rust/04_zero_copy.rs](rust/04_zero_copy.rs)       | [csharp/04_zero_copy.cs](csharp/04_zero_copy.cs)       |
+| 05  | Backpressure and cleanup             | [c/05_backpressure.c](c/05_backpressure.c) | [cpp/05_backpressure.cpp](cpp/05_backpressure.cpp) | [rust/05_backpressure.rs](rust/05_backpressure.rs) | [csharp/05_backpressure.cs](csharp/05_backpressure.cs) |
+| 06  | Streamed 4/8 GiB object              | [c/06_large_object.c](c/06_large_object.c) | [cpp/06_large_object.cpp](cpp/06_large_object.cpp) | [rust/06_large_object.rs](rust/06_large_object.rs) | [csharp/06_large_object.cs](csharp/06_large_object.cs) |
 
 ## Run
 
@@ -23,9 +25,10 @@ The examples use only the public API.
 bazel test -c opt //examples/...
 ```
 
-Each example is a Bazel test, so one command compiles and runs it. Examples
-03–06 use system shared memory and are tagged `no-sandbox` where the sandbox
-hides the host namespace.
+Each C, C++, C#, and Rust scenario is a Bazel test, so one command compiles and
+runs it. The Rust tests are named `<scenario>_test`; the other bindings use the
+scenario name. Examples 03–06 use system shared memory and are tagged
+`no-sandbox` where the sandbox hides the host namespace.
 
 ## Cross-language demo
 
@@ -37,6 +40,12 @@ exchange a deterministic hello/echo sequence. Run it with:
 bazel test -c opt //examples/cross_language:cross_language_test --test_output=all
 ```
 
+## Wire-format reference
+
+[`large_object/README.md`](large_object/README.md) specifies the chunked stream
+used by scenario 06 in all four bindings and by the streamed-object benchmark.
+It documents an on-the-wire protocol, not a runnable target.
+
 ## What each one shows
 
 | Example | Lesson                                                                                               |
@@ -47,6 +56,21 @@ bazel test -c opt //examples/cross_language:cross_language_test --test_output=al
 | 04      | Reserve, write in place, publish, and read in place.                                                 |
 | 05      | Treat `no_buffer` as backpressure and retire a channel cleanly.                                      |
 | 06      | Chunk a logical 4/8 GiB object over a dedicated channel; verify every byte without materializing it. |
+
+## Layout
+
+| Path                                                                                                       | Role                                                                                                |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `c/`, `cpp/`, `csharp/`, `rust/`                                                                           | The six scenarios, one source file per scenario and binding                                         |
+| `cross_language/`                                                                                          | C++ creator plus C# and Rust participants, runner, and demo README                                  |
+| `large_object/README.md`                                                                                   | Wire-format reference for scenario 06                                                               |
+| `cpp/example_format.h`                                                                                     | C++17 formatting helper shared by the C++ scenarios                                                 |
+| `csharp/NativePath.cs`                                                                                     | Resolves `MPMC_LIBRARY_PATH` before the first P/Invoke                                              |
+| `csharp/Mpmc.Lean.Examples.csproj`                                                                         | Analyzer and format-coverage project; also compiles the cross-language C# participant               |
+| `csharp/examples.bzl`, `rust/examples.bzl`                                                                 | Bazel macros that declare the C# tests and Rust binaries with shell tests                           |
+| `rust/Cargo.toml`, `rust/Cargo.lock`                                                                       | Cargo lint/test manifest and pinned lock for the Rust scenarios and cross-language Rust participant |
+| `rust/run.sh`, `cross_language/run.sh`                                                                     | Test runners for the Rust scenarios and the cross-language demo                                     |
+| `c/BUILD.bazel`, `cpp/BUILD.bazel`, `csharp/BUILD.bazel`, `rust/BUILD.bazel`, `cross_language/BUILD.bazel` | Target declarations                                                                                 |
 
 ## See also
 

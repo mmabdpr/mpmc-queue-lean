@@ -8,7 +8,7 @@
 #   bazel run  //examples/c:01_job_queue
 #
 # 01 and 02 use only the in-process queue and stay inside the sandbox.
-# 03--05 use the named shared-memory channel, whose per-user anchor lives in
+# 03--06 use the named shared-memory channel, whose per-user anchor lives in
 # the real home directory ($HOME/.mpmc on Linux, ~/Library/Application
 # Support/mpmc on macOS) and whose objects live in /dev/shm on Linux. The
 # production API deliberately has no sandbox-relative anchor override, so
