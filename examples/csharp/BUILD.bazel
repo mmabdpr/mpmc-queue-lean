@@ -7,7 +7,7 @@ package(default_visibility = ["//visibility:public"])
 
 # Each example is a standalone console program. `csharp_test` builds it and
 # runs its exit code, so no test framework is involved. The shared-memory
-# anchor is outside the Darwin test sandbox, so 03-05 run unsandboxed.
+# anchor is outside the Darwin test sandbox, so 03-06 run unsandboxed.
 csharp_example("01_job_queue")
 
 csharp_example("02_worker_pool")

@@ -9,14 +9,14 @@
 // place and the consumer verifies it and discards it, so the working set is
 // bounded by the channel mapping.
 //
-/*
- * Usage:
- *   bazel run -c opt //examples/c:06_large_object -- \
- *     --bytes 64M --chunk 4M --slots 8 --kind records
- */
+// Usage:
+//   bazel run -c opt //examples/c:06_large_object -- \
+//     --bytes 64M --chunk 4M --slots 8 --kind records
 //
 // The default is deliberately small for CI. Pass 4G or 8G explicitly for a
-// production-sized transfer. See examples/large_object/README.md.
+// production-sized transfer. The wire format is documented in
+// examples/large_object/README.md.
+//
 
 #include "mpmc/shm.h"
 

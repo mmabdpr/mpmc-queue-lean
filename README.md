@@ -96,12 +96,13 @@ bazel test -c opt //...
 ## Three languages, one channel
 
 Queues are in-process. The channel is named shared memory: C# 15 / .NET 11,
-C++17, and Rust share one channel layout and ABI. A cross-language demo is
-planned; there is no broker, daemon, or helper thread.
+C++17, and Rust share one channel layout and ABI. The
+[C++/C#/Rust shared-memory demo](examples/cross_language/README.md) runs those
+three binaries against one channel; there is no broker, daemon, or helper
+thread.
 
-The planned `examples/cross_language/` (in progress) will run those three
-binaries against one channel. Until it lands, `docs/getting-started.md` has the
-C channel snippet, and each binding page maps the same operations.
+`docs/getting-started.md` has the C channel snippet, and each binding page maps
+the same operations.
 
 ## Platforms
 

@@ -4,7 +4,7 @@
 # Runnable Rust examples. They are Bazel-only (there are no Cargo
 # `[[example]]` entries), so `cargo package` for the crate is unaffected.
 #
-# Examples 03-05 attach to the system shared-memory namespace, so their tests
+# Examples 03-06 attach to the system shared-memory namespace, so their tests
 # are tagged `no-sandbox`: the test sandbox denies `shm_open` on macOS.
 
 load(":examples.bzl", "rust_example")
