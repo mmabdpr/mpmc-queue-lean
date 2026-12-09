@@ -845,11 +845,12 @@ Every Rust crate and target enables the complete `clippy::all`,
   covers two ABI-mirror constants that the safe mapping intentionally folds
   into a wildcard, and `multiple_crate_versions` remains enabled for every
   crate.
-- Its only configuration is the root `clippy.toml` `allowed-duplicate-crates`
-  list, which names exactly `embedded-io`, `shlex`, `syn`, and `winnow`: those
-  duplicate versions are below the pinned `iceoryx2` 0.10.1 dependency and
-  cannot be deduplicated without changing the baseline. Every other duplicate
-  crate name still fails Clippy.
+- The `multiple_crate_versions` lint's only configuration is the root
+  `clippy.toml` `allowed-duplicate-crates` list, which names exactly
+  `embedded-io`, `shlex`, `syn`, and `winnow`: those duplicate versions are
+  below the pinned `iceoryx2` 0.10.1 dependency and cannot be deduplicated
+  without changing the baseline. Every other duplicate crate name still fails
+  Clippy.
 - The conversion allowances cover reachable values whose inputs are bounded by
   construction, except the comparator reporting casts, which accept precision
   loss above 2^53 rather than panic after a completed run; benchmark-only

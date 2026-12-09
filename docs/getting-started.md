@@ -27,7 +27,8 @@ Run the full Bazel suite:
 bazel test -c opt //...
 ```
 
-Build the Lean proofs and regenerate the checked artifacts:
+The Lean proofs use Lake; the code generators regenerate the checked
+artifacts:
 
 ```sh
 lake build
