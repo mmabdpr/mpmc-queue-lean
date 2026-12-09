@@ -44,6 +44,11 @@ partial rerun leaves the jobs that already succeeded in the earlier attempt, so
 the recorded attempt cannot contain the complete analyze matrix or the complete
 provenance set even when the run as a whole is green.
 
+The automatic `Runner acquisition retry` workflow follows the same rule for
+push runs: it only acts when a check run carries the exact hosted-runner
+acquisition annotation, and it reruns every job of that push run so the release
+gate still sees a complete attempt. See [Source quality](quality.md#hosted-macos-runner-acquisition).
+
 ## Tag and publish
 
 ```sh
