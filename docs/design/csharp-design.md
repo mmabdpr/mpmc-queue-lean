@@ -133,8 +133,8 @@ a pointer. Signatures are in the [binding page](../bindings/csharp.md).
   collapsed. A token is never retried after a disposition, because a valid token
   may already have been consumed.
 - A status is not an exception on the hot path: `Try*` methods return a result
-  structure, and a callback exception is propagated separately. `TryReceive` `out
-length` is zero on every non-delivered result.
+  structure, and a callback exception is propagated separately. `TryReceive`
+  `out length` is zero on every non-delivered result.
 
 ### Channel contract
 
@@ -511,11 +511,11 @@ The package layout is:
   RID and empty for x86-64/macOS. `cp -L` copies the resolved real shared object
   to the plain asset name, not a versioned symlink chain, and retains its
   `@rpath` install name, which is harmless for load-by-path.
-- Linux glibc floors are derived from the binary (`objdump -T`/`readelf
---version-info` maximum `GLIBC_*` symbol version), not assumed from the build
-  host. `tools/package_smoke.sh` prints the detected floor and `ldd` dependencies;
-  a release audit must compare them against the documented baseline. musl is
-  unsupported.
+- Linux glibc floors are derived from the binary
+  (`objdump -T`/`readelf --version-info` maximum `GLIBC_*` symbol version), not
+  assumed from the build host. `tools/package_smoke.sh` prints the detected floor
+  and `ldd` dependencies; a release audit must compare them against the
+  documented baseline. musl is unsupported.
 - `Mpmc.Lean.csproj` sets `Nullable=enable`, `AllowUnsafeBlocks=true`, and
   `TreatWarningsAsErrors=true` alongside the framework and language version. No
   binaries are committed.
