@@ -5,10 +5,12 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Algorithm
 
-A bounded MPMC queue in the cell/marker family. The proof and pseudocode use a
-**sequentially consistent** model. The C code uses SC cell atomics and
-acquire/release hints; compiler and machine lowering are a trusted obligation,
-not a theorem.
+How the bounded MPMC queue works: cell layout, slot invariant, push and pop,
+helping, and memory ordering.
+
+The proof and pseudocode use a **sequentially consistent** model. The C code
+uses SC cell atomics and acquire/release hints; compiler and machine lowering
+are a trusted obligation, not a theorem.
 
 ## At a glance
 
@@ -41,9 +43,14 @@ typedef struct {
 ```
 
 The whole 16-byte object is loaded and stored atomically with GCC/Clang
-`__atomic` builtins. A compare-exchange compares and replaces both words, so
-publishing a value and publishing its readiness are one operation. A reader
-can never see a marker for position `p` with a payload from another position.
+`__atomic` builtins.
+
+- A compare-exchange compares and replaces both words, so publishing a value
+  and publishing its readiness are one operation.
+- A reader can never see a marker for position `p` with a payload from another
+  position.
+
+### Marker
 
 A marker is:
 
@@ -55,6 +62,8 @@ marker = 2 * position + ready     ready in {0, 1}
 | ------ | -------------------------------------------------------------- |
 | even   | Empty for that position: not published, or consumed and reset. |
 | odd    | Published at that position; the payload is the value.          |
+
+### Slot mapping
 
 Position `p` uses slot `p & (C - 1)`. Each slot has a 128-byte stride, so
 adjacent slots do not share a cache line. The slot array starts at offset 384.
@@ -81,7 +90,7 @@ The protocol invariant is:
 each residue mod `C`. That uniqueness is the load-bearing lemma; the rest is
 arithmetic.
 
-Consequences:
+### Consequences
 
 - At `w = W`, slot `W & (C-1)` is empty at `W` when `W - R < C`, and full at
   `W - C` when `W - R = C`. A push publishes or reports full.
@@ -120,13 +129,12 @@ loop:
   # stale snapshot; the SC invariant proves this unreachable
 ```
 
-The cell CAS is the publication point. It expects the whole empty cell, so it
-succeeds only if the cell has not moved on. The payload is written in the same
-CAS.
-
-The hint advance is a compare-exchange from `w` to `w+1`, not a store. A
-producer descheduled after its cell CAS cannot move the hint backwards after
-another producer advanced it. Hints are monotone.
+- The cell CAS is the publication point. It expects the whole empty cell, so it
+  succeeds only if the cell has not moved on. The payload is written in the same
+  CAS.
+- The hint advance is a compare-exchange from `w` to `w+1`, not a store. A
+  producer descheduled after its cell CAS cannot move the hint backwards after
+  another producer advanced it. Hints are monotone.
 
 ## Pop
 
@@ -156,47 +164,54 @@ loop:
   # stale snapshot; the SC invariant proves this unreachable
 ```
 
-The pop cell CAS is sequentially consistent, matching the load that classified
-the cell. After a successful CAS, the payload is read from the local snapshot;
-the CAS compared the whole cell, so that snapshot is the published payload. The
-acquire hint load and release hint CAS order hint advancement around the cell
-update.
-
-The pop resets the cell to empty at `r + C` with zero payload. The next producer
-must CAS against that exact empty cell, so a stale producer cannot publish into
-a cell that has moved on.
+- The pop cell CAS is sequentially consistent, matching the load that classified
+  the cell. After a successful CAS, the payload is read from the local snapshot;
+  the CAS compared the whole cell, so that snapshot is the published payload.
+- The acquire hint load and release hint CAS order hint advancement around the
+  cell update.
+- The pop resets the cell to empty at `r + C` with zero payload. The next
+  producer must CAS against that exact empty cell, so a stale producer cannot
+  publish into a cell that has moved on.
 
 ## Hints and helping
 
-`write_index` and `read_index` are hints, not authoritative counters. They are
-monotone, advance by at most one, and may lag by at most one. Any thread that
-sees a published-but-unadvanced write, or a consumed-but-unadvanced read, may
-advance the hint with a release compare-exchange.
+`write_index` and `read_index` are hints, not authoritative counters.
 
-A cell CAS winner may be descheduled before advancing the hint. Another
-participant sees the new cell state and helps. No thread waits for a particular
-thread, which is why the queue is non-blocking. It is not wait-free: a thread
-can lose races indefinitely, and no finite retry bound is mechanized.
-
-There is at most one pending advance per cursor: `W - w <= 1` and `R - r <= 1`.
-A cell CAS publishes at most one position and the hint advances by exactly one.
-The helping guards are `W = w + 1` and `R = r + 1`.
+- They are monotone, advance by at most one, and may lag by at most one.
+- Any thread that sees a published-but-unadvanced write, or a
+  consumed-but-unadvanced read, may advance the hint with a release
+  compare-exchange.
+- A cell CAS winner may be descheduled before advancing the hint. Another
+  participant sees the new cell state and helps. No thread waits for a
+  particular thread, which is why the queue is non-blocking.
+- The queue is not wait-free: a thread can lose races indefinitely, and no
+  finite retry bound is mechanized.
+- There is at most one pending advance per cursor: `W - w <= 1` and `R - r <= 1`.
+  A cell CAS publishes at most one position and the hint advances by exactly one.
+  The helping guards are `W = w + 1` and `R = r + 1`.
 
 ## False returns
 
-A push returns `FULL` only when slot `w` holds the full cell at decoded
-position `w - C` (the raw marker is `2*(w-C)+1`, ready bit set), which happens
-exactly when `W - R = C` and `w = W`. A pop returns `EMPTY` only when slot `r`
-holds position `r` with the ready bit clear; the raw marker is `2*r`, and this
-happens exactly when `R = W` and `r = R`. A stale hint causes helping and a
-reload, so a merely late thread cannot cause a false `FULL` or `EMPTY` in the
-SC model.
+### FULL and EMPTY
+
+- A push returns `FULL` only when slot `w` holds the full cell at decoded
+  position `w - C` (the raw marker is `2*(w-C)+1`, ready bit set), which happens
+  exactly when `W - R = C` and `w = W`.
+- A pop returns `EMPTY` only when slot `r` holds position `r` with the ready bit
+  clear; the raw marker is `2*r`, and this happens exactly when `R = W` and
+  `r = R`.
+- A stale hint causes helping and a reload, so a merely late thread cannot cause
+  a false `FULL` or `EMPTY` in the SC model.
+
+### EXHAUSTED
 
 `EXHAUSTED` is permanent. Positions at or above `limit` are never published. A
 push at `W = limit` or a pop at `R = limit` returns `EXHAUSTED`; published
-values can still be drained. The default limit is `2^63 - C`: the reset of
-position `limit - 1` writes `2*(limit - 1 + C)`, which must fit an unsigned
-64-bit word. A smaller limit is useful in tests.
+values can still be drained.
+
+The default limit is `2^63 - C`: the reset of position `limit - 1` writes
+`2*(limit - 1 + C)`, which must fit an unsigned 64-bit word. A smaller limit is
+useful in tests.
 
 ## Memory ordering
 
@@ -211,9 +226,11 @@ position `limit - 1` writes `2*(limit - 1 + C)`, which must fit an unsigned
 
 Only the cell carries a payload. Hints say where to look; a stale hint costs
 work but cannot cause a wrong result, because a successful cell CAS validates
-the whole cell. The no-false-`FULL`/`EMPTY` argument applies to the SC kernel
-model; those returns do not perform a cell CAS, and the C lowering and
-weak-memory refinement remain trusted.
+the whole cell.
+
+The no-false-`FULL`/`EMPTY` argument applies to the SC kernel model; those
+returns do not perform a cell CAS, and the C lowering and weak-memory refinement
+remain trusted.
 
 ## Capacity, alignment, horizon
 
@@ -225,9 +242,17 @@ weak-memory refinement remain trusted.
 
 ## Not provided
 
-The queue itself has no `peek`, `clear`, replace/conflation, blocking
-backpressure, dynamic growth, SPSC specialization, or arbitrary payloads. The
-shared-memory channel is a separate layer built from two queue kernels; see
-[the shared-memory design](shared-memory-design.md). `clear` would need
-quiescence and a new generation/epoch argument; leaving it out keeps the checked
-state machine small.
+- The queue itself has no `peek`, `clear`, replace/conflation, blocking
+  backpressure, dynamic growth, SPSC specialization, or arbitrary payloads.
+- The shared-memory channel is a separate layer built from two queue kernels;
+  see [the shared-memory design](shared-memory-design.md).
+- `clear` would need quiescence and a new generation/epoch argument; leaving it
+  out keeps the checked state machine small.
+
+## See also
+
+- [Queue concept](../concepts/queue.md)
+- [Proof design](proof.md)
+- [Shared-memory design](shared-memory-design.md)
+- [Verification boundary](../concepts/verification-boundary.md)
+- [C API](../bindings/c.md)

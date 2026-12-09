@@ -5,9 +5,21 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Cooperative disposition, deadlines, and fenced retirement
 
-Status: additive 0.3.0 design. The fixed-slot kernel ABI and mapping layout are
-unchanged. This page freezes the new delivery semantics and the limits that
-remain after them.
+How the 0.3.0 channel adds non-copying requeue, fluent disposition terminals,
+cooperative deadlines, and generation-fenced retirement without changing the
+kernel ABI.
+
+## At a glance
+
+| Item             | Value                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| Status           | Additive 0.3.0 design; the fixed-slot kernel ABI and mapping layout are unchanged                |
+| Adds             | `mpmc_shm_requeue`, fluent disposition terminals, cooperative deadlines, fenced retirement       |
+| Does not add     | A data-path lock, payload copy, or per-message library allocation                                |
+| Does not promise | Crash recovery, at-least-once or exactly-once delivery, wait-freedom, or end-to-end lock-freedom |
+
+This page freezes the new delivery semantics and the limits that remain after
+them.
 
 ## Why this scope
 
@@ -20,41 +32,47 @@ publish it again.
 through fluent disposition terminals. It also adds cooperative deadlines and
 generation-fenced retirement. These are deliberately narrow changes:
 
-- they do not change the queue kernel, its cell protocol, or the mapping
-  layout;
-- they do not add a data-path lock, a payload copy, or a per-message library
-  allocation;
-- they do not promise crash recovery, at-least-once delivery, exactly-once
+- They do not change the queue kernel, its cell protocol, or the mapping layout.
+- They do not add a data-path lock, a payload copy, or a per-message library
+  allocation.
+- They do not promise crash recovery, at-least-once delivery, exactly-once
   delivery, wait-freedom, or end-to-end lock-freedom.
 
 ### Rejected: a per-slot owner ledger
 
 A per-slot owner record cannot, by itself, make crash recovery safe with this
-queue. The destructive pop compare-exchange clears the queue cell before any
-side record can name the winner. A process that dies after that CAS but before
-recording its claim is unattributable: the descriptor is gone, the slot is not
-in the free queue, and the record is empty. Recording intent before the pop
-does not identify which contender won.
+queue.
 
-The reverse handoff has the same shape. A producer can die before publication,
-after publication but before clearing a record, or while a recovery worker is
-between its own CAS and enqueue. A reclaimer can die too. A paused process is
-indistinguishable from a dead one asynchronously and may resume with a valid
-borrow; reclaiming its slot lets it resume against different bytes. Neither an
-OS-level residency pin nor the C++ `pin()` retention handle makes reclamation
-safe: residency only prevents eviction, and `pin()` only retains a loan for a
-live owner; neither provides a recovery-safe ownership transition or
-distinguishes a paused owner from a dead one. Copy-out would violate the
-no-copy requirement. A later opt-in fault-tolerant mode would need an ownership
-transition at the queue linearization point (or a helpable operation record),
-non-reused owner incarnations, an OS death predicate, and a recovery protocol
-that survives recovery-worker death. That is a kernel/protocol redesign, not a
-wrapper addition.
+- The destructive pop compare-exchange clears the queue cell before any side
+  record can name the winner.
+- A process that dies after that CAS but before recording its claim is
+  unattributable: the descriptor is gone, the slot is not in the free queue, and
+  the record is empty.
+- Recording intent before the pop does not identify which contender won.
+
+The reverse handoff has the same shape.
+
+- A producer can die before publication, after publication but before clearing a
+  record, or while a recovery worker is between its own CAS and enqueue.
+- A reclaimer can die too.
+- A paused process is indistinguishable from a dead one asynchronously and may
+  resume with a valid borrow; reclaiming its slot lets it resume against
+  different bytes.
+- Neither an OS-level residency pin nor the C++ `pin()` retention handle makes
+  reclamation safe: residency only prevents eviction, and `pin()` only retains a
+  loan for a live owner; neither provides a recovery-safe ownership transition
+  or distinguishes a paused owner from a dead one.
+- Copy-out would violate the no-copy requirement.
+- A later opt-in fault-tolerant mode would need an ownership transition at the
+  queue linearization point (or a helpable operation record), non-reused owner
+  incarnations, an OS death predicate, and a recovery protocol that survives
+  recovery-worker death. That is a kernel/protocol redesign, not a wrapper
+  addition.
 
 Consequently 0.3.0 does not claim to recover a crashed consumer's loan. A
 crashed consumer still leaks its slot for that generation. `mpmc_shm_requeue`
-lets a live consumer hand a message back explicitly; it is not a crash
-recovery mechanism.
+lets a live consumer hand a message back explicitly; it is not a crash recovery
+mechanism.
 
 ## C API
 
@@ -66,11 +84,13 @@ mpmc_shm_status mpmc_shm_requeue(mpmc_shm *channel,
 ```
 
 A valid current-process message token is consumed. Its same `(len, slot)`
-descriptor is appended to the data queue as a **new publication event**, and
-the payload bytes and length are not changed. The free queue is not touched.
-The slot is still owned by the token until this call, so it is absent from the
-data queue; a valid read token therefore leaves room for its own descriptor.
-`FULL` on this path is corruption.
+descriptor is appended to the data queue as a **new publication event**, and the
+payload bytes and length are not changed.
+
+- The free queue is not touched.
+- The slot is still owned by the token until this call, so it is absent from the
+  data queue; a valid read token therefore leaves room for its own descriptor.
+- `FULL` on this path is corruption.
 
 | Input/outcome                              | Token                 | Result                      |
 | ------------------------------------------ | --------------------- | --------------------------- |
@@ -85,10 +105,11 @@ Retirement does not revoke an issued token. A final drain requires both
 publishers and requeuers to be quiescent. Requeue never falls back to release
 and is never retried after a failed disposition.
 
-Requeue is a cooperative retry, not an acknowledgement protocol. A message can
-be processed more than once. External side effects must be idempotent or
-deduplicated by the application. A consumer that dies before calling requeue
-loses its message.
+Requeue is a cooperative retry, not an acknowledgement protocol.
+
+- A message can be processed more than once.
+- External side effects must be idempotent or deduplicated by the application.
+- A consumer that dies before calling requeue loses its message.
 
 ### Generation-fenced retirement
 
@@ -97,11 +118,13 @@ mpmc_shm_status mpmc_shm_remove_if_generation(
     const char *name, mpmc_shm_nonce expected, mpmc_shm_status *error);
 ```
 
-The expected generation is checked inside the existing namespace lock and
-after the authenticated prefix/name/anchor/live-nonce checks. A different
-generation returns `MISMATCH` and leaves the named object untouched. A matching
-but unready or incompatible object fails closed instead of inheriting the
-legacy orphan-cleanup behavior. Existing `mpmc_shm_remove` is unchanged.
+- The expected generation is checked inside the existing namespace lock and
+  after the authenticated prefix/name/anchor/live-nonce checks.
+- A different generation returns `MISMATCH` and leaves the named object
+  untouched.
+- A matching but unready or incompatible object fails closed instead of
+  inheriting the legacy orphan-cleanup behavior.
+- Existing `mpmc_shm_remove` is unchanged.
 
 This prevents a stale supervisor from retiring a replacement generation. It is
 not a defense against an external process that unlinks and replaces the name
@@ -162,16 +185,16 @@ one native disposition.
 | `AckAndStop` | Release the slot and stop with `Stopped`.        |
 | `Requeue`    | Requeue the same token and stop with `Requeued`. |
 
-Rules:
+### Rules
 
-- Requeue always stops the run, so a terminal cannot immediately redispatch
-  its own rejected work in a loop. The message becomes a new tail event and
-  can be seen by any consumer later.
+- Requeue always stops the run, so a terminal cannot immediately redispatch its
+  own rejected work in a loop. The message becomes a new tail event and can be
+  seen by any consumer later.
 - A successful requeue increments `requeues`; a failed requeue is a cleanup
-  fault with a separate native status. It is never retried and never falls
-  back to release.
-- `Take` counts action invocations. A requeued match can satisfy `Take(n)`.
-  The attempt budget counts receives, including rejected and empty scans.
+  fault with a separate native status. It is never retried and never falls back
+  to release.
+- `Take` counts action invocations. A requeued match can satisfy `Take(n)`. The
+  attempt budget counts receives, including rejected and empty scans.
 - Keep-if conditions remain destructive. A rejected message is released and
   never reaches the action.
 - A callback exception or panic releases once and propagates. It never
@@ -179,22 +202,24 @@ Rules:
 - A cleanup failure is separate from delivery and is counted. No action or
   disposition is repeated after a cleanup failure.
 - On a normal return, `receives == releases + requeues + transfers +
-cleanup_failures`. A fault return preserves the attempted disposition and
-  the native status so the caller can distinguish delivery from cleanup.
-- C++ uses a distinct `disposition_borrow` with no public pointer accessor,
-  no `pin()`, and no
-  conversion to `borrow_ref`. Rust uses the existing higher-ranked
-  `FnMut(&[u8])` bound. C# uses a `ref struct` and a scoped delegate. C has no
-  fluent API.
+cleanup_failures`. A fault return preserves the attempted disposition and the
+  native status so the caller can distinguish delivery from cleanup.
+- C++ uses a distinct `disposition_borrow` with no public pointer accessor, no
+  `pin()`, and no conversion to `borrow_ref`. Rust uses the existing
+  higher-ranked `FnMut(&[u8])` bound. C# uses a `ref struct` and a scoped
+  delegate. C has no fluent API.
 
 ### Why requeue is not an ack
 
-Releasing a slot is the only acknowledgement of physical delivery. Requeue
-does not tell a producer that a consumer processed a message; the producer has
-no per-message ack channel. A queue entry can be redelivered, and the
-application may observe the same bytes twice. This is a retry primitive, not a
-transaction. Exactly-once external effects still require an application
-transaction or deduplication record.
+Releasing a slot is the only acknowledgement of physical delivery. Requeue does
+not tell a producer that a consumer processed a message; the producer has no
+per-message ack channel.
+
+- A queue entry can be redelivered, and the application may observe the same
+  bytes twice.
+- This is a retry primitive, not a transaction.
+- Exactly-once external effects still require an application transaction or
+  deduplication record.
 
 ## Deadlines
 
@@ -206,16 +231,19 @@ The fluent recipes accept a cooperative deadline:
 | Rust     | `deadline(std::time::Instant)`, `timeout(Duration)`                    |
 | C# 15    | `WithTimeout(TimeSpan)` using `Stopwatch`                              |
 
-The deadline is checked at attempt boundaries. Precedence is: satisfied
-`Take`, cancellation/stop, deadline, attempt budget. An in-flight receive,
-filter, action, or disposition is never preempted; it finishes. A blocking
-terminal that observes `Empty` rechecks cancellation/deadline/budget before
-yielding or sleeping, and caps the sleep request to the remaining time. A
-capped sleep request is not a promise that the thread wakes by the deadline;
-the deadline is observed at the next attempt boundary. A non-blocking terminal
-returns `Empty` unless the deadline was already reached at the boundary. `timeout(0)` performs no receive unless
-`Take(0)` is already
-satisfied.
+The deadline is checked at attempt boundaries. Precedence is: satisfied `Take`,
+cancellation/stop, deadline, attempt budget.
+
+- An in-flight receive, filter, action, or disposition is never preempted; it
+  finishes.
+- A blocking terminal that observes `Empty` rechecks
+  cancellation/deadline/budget before yielding or sleeping, and caps the sleep
+  request to the remaining time.
+- A capped sleep request is not a promise that the thread wakes by the deadline;
+  the deadline is observed at the next attempt boundary.
+- A non-blocking terminal returns `Empty` unless the deadline was already
+  reached at the boundary.
+- `timeout(0)` performs no receive unless `Take(0)` is already satisfied.
 
 `TimedOut` is a normal observation, separate from cancellation and action
 `Stopped`. Deadlines are not a crash detector and do not revoke a borrow.
@@ -226,24 +254,26 @@ satisfied.
   token returns `FORKED` and is not consumed.
 - Requeue after retirement is allowed for a token already issued. It does not
   make the channel writable again.
-- Generation-fenced removal uses the existing namespace lock, `.live` probe,
-  and inode/nonce revalidation. It does not make attach, close, remove, or
-  recovery lock-free.
+- Generation-fenced removal uses the existing namespace lock, `.live` probe, and
+  inode/nonce revalidation. It does not make attach, close, remove, or recovery
+  lock-free.
 
 ## Verification and claims
 
-- `Mpmc/Shm.lean` adds an abstract `requeue` transition and proves: one message
-  token is consumed; the payload and length are preserved on success; exactly
-  one descriptor is appended; the free queue and unrelated slots are unchanged;
-  a data-queue horizon failure becomes a leak; `FULL` is unreachable from the
-  partition invariant. FIFO is by publication event, not original send order or
-  callback order.
+- `Mpmc/Shm.lean` adds an abstract `requeue` transition. It proves:
+  - one message token is consumed;
+  - the payload and length are preserved on success;
+  - exactly one descriptor is appended;
+  - the free queue and unrelated slots are unchanged;
+  - a data-queue horizon failure becomes a leak;
+  - `FULL` is unreachable from the partition invariant.
+- FIFO is by publication event, not original send order or callback order.
 - The Lean model is sequentially consistent and abstracts the kernel to a
   successful cell CAS. It does not model the C implementation, weak memory,
   instruction-level crashes, recovery, or liveness.
-- C process tests cover requeue ordering, empty payloads, wrong-owner
-  rejection, retired channels, generation-fenced removal, and abrupt death
-  immediately after a successful requeue push.
+- C process tests cover requeue ordering, empty payloads, wrong-owner rejection,
+  retired channels, generation-fenced removal, and abrupt death immediately
+  after a successful requeue push.
 - Binding tests cover ack/stop/requeue, deadlines, cleanup paths, compile-fail
   escape checks, and disposal during a C# callback.
 - No new CBMC end-to-end harness is claimed. The existing Lean and CBMC checks
@@ -274,8 +304,8 @@ satisfied.
 - No lock-freedom or liveness theorem for the fluent layer.
 - No data-path lock is added; lifecycle operations still use OS locks.
 - Requeue can duplicate processing and external side effects.
-- Same-channel relay can still deadlock under backpressure; use a second
-  channel or a separate bounded protocol.
+- Same-channel relay can still deadlock under backpressure; use a second channel
+  or a separate bounded protocol.
 
 ## Deferred
 
@@ -284,3 +314,12 @@ satisfied.
 - Per-subscriber queues or pub/sub semantics; the channel remains a
   competing-consumer MPMC queue.
 - Broker, persistence, network transport, and exactly-once external effects.
+
+## See also
+
+- [Fluent API](fluent-api.md)
+- [Shared-memory design](shared-memory-design.md)
+- [Proof design](proof.md)
+- [Shared-memory concept](../concepts/shared-memory.md)
+- [C API](../bindings/c.md), [C++ API](../bindings/cpp.md),
+  [Rust API](../bindings/rust.md), [C# API](../bindings/csharp.md)
