@@ -112,6 +112,7 @@ atomic, and package details.
 
 ## Documentation
 
+- [Documentation hub](docs/index.md): task-oriented index of every guide.
 - [Getting started](docs/getting-started.md)
 - [Concepts](docs/concepts/queue.md): [queue](docs/concepts/queue.md),
   [shared memory](docs/concepts/shared-memory.md),
