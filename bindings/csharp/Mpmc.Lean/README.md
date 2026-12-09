@@ -64,7 +64,7 @@ var result = channel.Consume()
 
 `KeepIf` is destructive. `Take` counts matches; `AttemptBudget` and
 `WithCancellation` bound empty scans. See
-[`docs/design/fluent-api.md`](../../../docs/design/fluent-api.md).
+[`docs/design/fluent-api.md`](https://github.com/mmabdpr/mpmc-queue-lean/blob/main/docs/design/fluent-api.md).
 
 ## License
 

@@ -405,25 +405,33 @@ row with its limit; do not present it as stock NATS.
 | 256 MiB           | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
 | 1 GiB             | 1 MiB, 4 MiB | mpmc, iceoryx2 (partitioned), Redis, NATS |
 
-This is four independent 1P1C streams, one per pair, aggregating four objects.
-It measures scaling of dedicated channels/services/queues, not competing
-consumption. iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC. The
-runner's `--streams 4` mode starts four one-rep processes behind a shared
-barrier and derives the aggregate from `max(finished_ns) - min(started_ns)`; a
-failed stream fails the cell. `barrier_go_ns` is the native helper's timestamp
-immediately after the successful release compare-exchange; `start_skew_ns` is recorded
-so the release boundary and local start spread are visible; the summary reports
-`start_skew_ms`, `max_start_skew_ms`, and `release_to_start_ms`. Broker CPU/RSS
-are sampled per stream after go; the intervals overlap, so they are not summed into
-the aggregate and are not a cell-level broker cost.
+- Four independent 1P1C streams, one per pair, aggregate four objects.
+- This measures scaling of dedicated channels, services, and queues, not
+  competing consumption.
+- iceoryx2 is labeled `partitioned 4×1P1C`; it is not MPMC.
+- The runner's `--streams 4` mode starts four one-rep processes behind a shared
+  barrier.
+- The aggregate is `max(finished_ns) - min(started_ns)`; a failed stream fails
+  the cell.
+- `barrier_go_ns` is the native helper's timestamp immediately after the
+  successful release compare-exchange.
+- `start_skew_ns` records the release boundary and local start spread.
+- The summary reports `start_skew_ms`, `max_start_skew_ms`, and
+  `release_to_start_ms`.
+- Broker CPU/RSS are sampled per stream after go.
+- The intervals overlap, so broker samples are not summed into the aggregate
+  and are not a cell-level broker cost.
 
 A separate 4P4C competing-consumer pilot is deferred and outside this matrix.
-It would be limited to mpmc, Redis, and NATS, with one object per stream, four
-producers with disjoint offset ranges, per-chunk checksums, and a completeness
-bitmap. It would not use a cumulative ordered hash or an object-sized
-reassembly buffer. The shared credit pool and completion bitmap would live in
-shared memory; the credit pool is not broker memory. Do not compare that row
-with iceoryx2.
+
+- It would be limited to mpmc, Redis, and NATS.
+- It would use one object per stream, four producers with disjoint offset
+  ranges, per-chunk checksums, and a completeness bitmap.
+- It would not use a cumulative ordered hash or an object-sized reassembly
+  buffer.
+- The shared credit pool and completion bitmap would live in shared memory; the
+  credit pool is not broker memory.
+- Do not compare that row with iceoryx2.
 
 ### 4 GiB and 8 GiB
 
@@ -432,86 +440,106 @@ with iceoryx2.
 | 4 GiB  | 4 MiB | 1P1C     | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
 | 8 GiB  | 4 MiB | 1P1C     | mpmc, iceoryx2, Redis, NATS; mpmc mapping preflight, NATS payload check, Redis/iceoryx2 configured preconditions |
 
-These are manual stress rows, not a different algorithmic matrix. One ordered
-stream per pair streams into a validation-only consumer or a preallocated,
-pre-touched chunk-sized scratch buffer. Do not allocate an object-sized
-buffer. Do not add 4P4C or every chunk-size cross product at these sizes.
-Redis and NATS are included only when their list/pending memory is bounded by
-the same chunk window. The operator must configure Redis `maxmemory` above the
-window and NATS `max_pending` above the admitted data; the runner records the
-endpoint configuration but does not probe broker memory. A skipped run is
-recorded with a reason; it is not silently omitted. Three measured repetitions; never drop a failed run.
-The wire index/count are 32-bit, so an 8 GiB object at 1 MiB chunks is 8192
-chunks. Add one 4 GiB + 32-byte tail pilot at 4 MiB chunks as a correctness
-case, not a headline row. Cap wall time per row and stop with a failed result
-on timeout.
+- These are manual stress rows, not a different algorithmic matrix.
+- One ordered stream per pair streams into a validation-only consumer or a
+  preallocated, pre-touched chunk-sized scratch buffer.
+- Do not allocate an object-sized buffer.
+- Do not add 4P4C or every chunk-size cross product at these sizes.
+- Redis and NATS are included only when their list/pending memory is bounded by
+  the same chunk window.
+- The operator must configure Redis `maxmemory` above the window and NATS
+  `max_pending` above the admitted data.
+- The runner records the endpoint configuration but does not probe broker
+  memory.
+- A skipped run is recorded with a reason; it is not silently omitted.
+- Three measured repetitions; never drop a failed run.
+- The wire index/count are 32-bit, so an 8 GiB object at 1 MiB chunks is 8192
+  chunks.
+- Add one 4 GiB + 32-byte tail pilot at 4 MiB chunks as a correctness case,
+  not a headline row.
+- Cap wall time per row and stop with a failed result on timeout.
 
 ## Fairness rules
 
 - **Same object and chunk bytes.** The producer generates the same document
-  stream for every implementation; the consumer validates it. The document
-  generator writes every byte from `(stream_id, global offset)`; the Transport
-  track still writes and reads every byte.
-- **Same wait and build policy.** Both workers use the same architecture
-  pause hint and the same periodic liveness check. The C++ harness is built
-  with `-O3`; the Rust release uses LTO. The direction of that asymmetry is
-  unmeasured, and it is not LTO parity. Both payload kernels use wide stores
-  and direct full-record writes. The iceoryx2 adapter zeroes a full loan before
-  fill; the `--prezero` control adds the same full-chunk zero to the mpmc side
-  only. Without that control, a transport difference is an adapter-as-written
-  effect, not an isolated queue result. The iceoryx2 publisher uses its
-  `RetryUntilDelivered` backpressure; the mpmc producer retries in user space.
-  Both are retry-on-full, and the completion includes either path; send-call
-  time is reported separately.
+  stream for every implementation; the consumer validates it.
+  - The document generator writes every byte from `(stream_id, global offset)`.
+  - The Transport track still writes and reads every byte.
+- **Same wait and build policy.** Both workers use the same architecture pause
+  hint and the same periodic liveness check.
+  - The C++ harness is built with `-O3`; the Rust release uses LTO.
+  - The direction of that asymmetry is unmeasured, and it is not LTO parity.
+  - Both payload kernels use wide stores and direct full-record writes.
+  - The iceoryx2 adapter zeroes a full loan before fill; the `--prezero`
+    control adds the same full-chunk zero to the mpmc side only.
+  - Without that control, a transport difference is an adapter-as-written
+    effect, not an isolated queue result.
+  - The iceoryx2 publisher uses its `RetryUntilDelivered` backpressure; the
+    mpmc producer retries in user space.
+  - Both are retry-on-full, and the completion includes either path; send-call
+    time is reported separately.
 - **Same in-flight budget.** Use a chunk-count window, not a byte count:
-  `W = min(8, max(2, chunk_count / 4))`, identical for every implementation
-  at a given object/chunk size. At 1 GiB/4 MiB, W=8; at 64 MiB/4 MiB, W=4.
-  For the four-stream rows the window is per stream and the aggregate is 4W.
-  `mpmc_shm` uses `max(2, nextpow2(W + 1))` slots as its physical ring; the
-  credit count remains W. Record both. A one-chunk object therefore uses two
-  slots and W=1. For NATS, set `max_pending` above
-  `W * (chunk + 64)`; for Redis, size `maxmemory` above the window and record
-  the actual memory. Acquire credits before reserve/stage/send and return
-  them only after validation and release.
+  `W = min(8, max(2, chunk_count / 4))`, identical for every implementation at
+  a given object/chunk size.
+  - At 1 GiB/4 MiB, W=8; at 64 MiB/4 MiB, W=4.
+  - For the four-stream rows the window is per stream and the aggregate is 4W.
+  - `mpmc_shm` uses `max(2, nextpow2(W + 1))` slots as its physical ring; the
+    credit count remains W.
+  - Record both.
+  - A one-chunk object therefore uses two slots and W=1.
+  - For NATS, set `max_pending` above `W * (chunk + 64)`; for Redis, size
+    `maxmemory` above the window and record the actual memory.
+  - Acquire credits before reserve/stage/send and return them only after
+    validation and release.
 - **Separate transport families.** mpmc and iceoryx2 are shared-memory
-  transports; Redis and NATS are loopback broker/socket transports. Never
-  merge them into one ranking.
+  transports; Redis and NATS are loopback broker/socket transports.
+  - Never merge them into one ranking.
 - **Same process model.** One producer process and one consumer process per
-  stream. Start timing only after both are ready. Exclude process startup,
-  connection setup, and scratch allocation. The producer payload fill is
-  reported separately; it is not hidden inside a send-call label.
-- **Record server cost.** Redis/NATS broker CPU and RSS are part of the
-  result, not hidden from the client measurement. Adapter endpoint
-  configuration, including effective socket buffers, is recorded in each row.
-  The runner records broker versions, advertised NATS payload limits, and
-  Redis `used_memory_peak` before and after the matrix in `env.json` when the
-  endpoints are reachable; an unavailable CPU sample is `N/A`, distinct from a
-  real zero. `server_rss_end_mib` is an end sample (macOS `phys_footprint`;
-  Linux `VmRSS`), not a peak-over-time sample. NATS `max_pending` is
-  operator-configured and not advertised, so it is recorded as unavailable.
+  stream.
+  - Start timing only after both are ready.
+  - Exclude process startup, connection setup, and scratch allocation.
+  - The producer payload fill is reported separately; it is not hidden inside a
+    send-call label.
+- **Record server cost.** Redis/NATS broker CPU and RSS are part of the result,
+  not hidden from the client measurement.
+  - Adapter endpoint configuration, including effective socket buffers, is
+    recorded in each row.
+  - The runner records broker versions, advertised NATS payload limits, and
+    Redis `used_memory_peak` before and after the matrix in `env.json` when the
+    endpoints are reachable.
+  - An unavailable CPU sample is `N/A`, distinct from a real zero.
+  - `server_rss_end_mib` is an end sample (macOS `phys_footprint`; Linux
+    `VmRSS`), not a peak-over-time sample.
+  - NATS `max_pending` is operator-configured and not advertised, so it is
+    recorded as unavailable.
 - **No silent drops.** iceoryx2 history/overflow off; NATS slow-consumer
-  failures reported; Redis list bounded; every run must end with all required
-  chunks validated exactly once.
+  failures reported; Redis list bounded.
+  - Every run must end with all required chunks validated exactly once.
 - **No object allocation.** A consumer may validate and discard, or write to a
-  preallocated pre-touched destination at `offset`. Reassembly is out of scope.
+  preallocated pre-touched destination at `offset`.
+  - Reassembly is out of scope.
 - **No cross-machine comparison.** Record CPU, OS, compiler, affinity,
-  governor, page-cache policy, and broker versions. Published claims require
-  pinned Linux hardware; the macOS development host is a pilot only.
+  governor, page-cache policy, and broker versions.
+  - Published claims require pinned Linux hardware; the macOS development host
+    is a pilot only.
 - **No hidden payload copies.** Redis and NATS adapters use scatter/gather
   sends and preallocated receive buffers; payload bytes are not copied into a
-  per-message string. Command prefixes and line buffers are small. The
-  unavoidable kernel socket copy is counted.
+  per-message string.
+  - Command prefixes and line buffers are small.
+  - The unavoidable kernel socket copy is counted.
 - **Payload-bound interpretation.** The Object track includes generation,
   hashing, and full validation; the transport send call is a small fraction of
-  its time at 4 MiB chunks. With `--prezero`, the matched zero runs before the
-  fill timer and is included in the send label, not the fill label. Do not rank
-  transports from Object-track differences smaller than the reported
-  fill/validation uncertainty. The
-  Transport track includes transport plus the payload write/touch and
-  generator, so it is not a queue-only comparison; fill time is reported per
-  row. A common prefilled-template copy control is not implemented; the
-  adapter-as-written rows and the matched-zero control are the available
-  evidence.
+  its time at 4 MiB chunks.
+  - With `--prezero`, the matched zero runs before the fill timer and is
+    included in the send label, not the fill label.
+  - Do not rank transports from Object-track differences smaller than the
+    reported fill/validation uncertainty.
+  - The Transport track includes transport plus the payload write/touch and
+    generator, so it is not a queue-only comparison; fill time is reported per
+    row.
+  - A common prefilled-template copy control is not implemented; the
+    adapter-as-written rows and the matched-zero control are the available
+    evidence.
 
 ## Credit return
 
@@ -854,9 +882,9 @@ Transport track GiB/s (geometry only):
 
 ### As-written adapter rows (historical)
 
-The clean as-written 11-repetition run above supersedes this older 2-4% estimate.
-It found a material 3.5-7.3% Transport advantage and one material Object
-cell. The iceoryx2 adapter zeroes a full loan while the mpmc fill writes
+The clean as-written 11-repetition run above supersedes this older 2-4%
+estimate. It found a material 3.5-7.3% Transport advantage and one material
+Object cell. The iceoryx2 adapter zeroes a full loan while the mpmc fill writes
 every payload byte directly; a sound uninitialized-loan path on the iceoryx2
 side could remove that extra write, so this is not evidence that the mpmc queue
 is faster.
@@ -907,10 +935,10 @@ and outside this matrix.
   and one material Object cell (64 MiB/1 MiB, -2.30%); the Transport difference
   is consistent with the full iceoryx2 loan zero plus generator differences, so
   it is not queue-only. The four-stream medians favor mpmc on Transport in five
-  of six rows and are close on Object, with only three repetitions. A pinned-Linux,
-  paired, counterbalanced rerun with confidence intervals is required before
-  any material queue claim. A material difference requires a paired median of
-  at least 2% and an interval excluding zero.
+  of six rows and are close on Object, with only three repetitions.
+  A pinned-Linux, paired, counterbalanced rerun with confidence intervals is
+  required before any material queue claim. A material difference requires a
+  paired median of at least 2% and an interval excluding zero.
 - Shared-memory rows and brokered socket rows are separate families.
 - iceoryx2 has no competing-consumer result; the 4P4C pilot is deferred and
   outside this matrix.
