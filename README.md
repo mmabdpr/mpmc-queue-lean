@@ -17,34 +17,91 @@ and C# 15 / .NET 11.
 
 ## Quick start
 
-```c
-#include "mpmc.h"
+A bounded job queue in C# 15 / .NET 11. `TryPush` and `TryPop` never block: a
+full push or an empty pop returns `false` immediately.
 
-int main(void) {
-  mpmc_queue *q = mpmc_create(1024);
-  if (q == NULL) return 1;
+```csharp
+using System;
+using Mpmc.Lean;
 
-  mpmc_push(q, 42);
-  uint64_t value;
-  if (mpmc_pop(q, &value) && value == 42) {
-    mpmc_destroy(q);
-    return 0;
-  }
+using MpmcQueue queue = new(1024);
+for (ulong jobId = 0; jobId < 1024; jobId++)
+{
+    if (!queue.TryPush(jobId)) throw new InvalidOperationException("queue full");
+}
 
-  mpmc_destroy(q);
-  return 1;
+if (queue.TryPush(9_999)) throw new InvalidOperationException("a full queue accepted a push");
+
+while (queue.TryPop(out ulong jobId))
+{
+    Console.WriteLine($"job {jobId}");
 }
 ```
 
-Build the snippet with the flags in [Getting started](docs/getting-started.md).
+The same contract in C++17. `mpmc::queue::push` and `pop` return `false` when
+the queue is full or empty, and never block or allocate.
+
+```cpp
+#include "mpmc.h"
+
+#include <cstdint>
+#include <cstdio>
+
+int main() {
+  mpmc::queue jobs(1024);
+  for (std::uint64_t job = 0; job < 1024; ++job) {
+    if (!jobs.push(job)) return 1;
+  }
+  if (jobs.push(9'999)) return 1;  // full: reject, do not block
+
+  std::uint64_t job = 0;
+  while (jobs.pop(job)) {
+    std::printf("job %llu\n", static_cast<unsigned long long>(job));
+  }
+  return 0;
+}
+```
+
+The Rust binding uses `Result` and `Option`. A push at capacity returns
+`Err(PushError::Full)`.
+
+```rust
+use mpmc_lean::{PushError, Queue};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = Queue::new(1024)?;
+    for job in 0..1024 {
+        queue.push(job)?;
+    }
+    assert_eq!(queue.push(9_999), Err(PushError::Full));
+
+    while let Some(job) = queue.pop() {
+        println!("job {job}");
+    }
+    Ok(())
+}
+```
+
+Capacity must be a power of two in `[2, 2^24]`. C, C++, Rust, and C# share one
+C ABI; the C queue and shared-memory first-run snippets are in
+[Getting started](docs/getting-started.md).
+
+Build the snippets with the flags in that guide.
 Verify the repository:
 
 ```sh
 bazel test -c opt //...
 ```
 
-For the channel, the other bindings, and install steps, start with
-[Getting started](docs/getting-started.md).
+## Three languages, one channel
+
+Queues are in-process. The channel is named shared memory: C# 15 / .NET 11,
+C++17, and Rust share one channel layout and ABI. A cross-language demo is
+planned; there is no broker, daemon, or helper thread.
+
+The planned `examples/cross_language/` (in progress) will run those three
+binaries against one channel. Until it lands, `docs/getting-started.md` has the
+C channel snippet, and each binding page maps the same operations.
 
 ## Platforms
 
