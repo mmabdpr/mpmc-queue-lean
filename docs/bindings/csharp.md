@@ -161,9 +161,11 @@ reservation, so the caller can retry or cancel.
 and rethrows. The copy-out overload requires a destination of at least
 `SlotSize` bytes and throws `ArgumentException` before receiving otherwise.
 
-**Sessions.** Reservation: `IsReserved`, `TryReserve`, `WithBuffer`, `Publish`,
-`Cancel`, `Dispose`. Receive: `HasMessage`, `PayloadLength`, `TryReceive`,
-`WithPayload`, `Release`, `Dispose`.
+### Sessions
+
+Reservation: `IsReserved`, `TryReserve`, `WithBuffer`, `Publish`, `Cancel`,
+`Dispose`. Receive: `HasMessage`, `PayloadLength`, `TryReceive`, `WithPayload`,
+`Release`, `Dispose`.
 
 Each session holds at most one token, accepts one operation at a time, and
 exposes payloads only through `scoped` spans. A publish, cancel, or release
@@ -221,14 +223,14 @@ attempt/receive/match/release counters and, when applicable, the receive
 status, cleanup outcome, cleanup status, whether the action had already run,
 the attempted disposition, and the successful requeue count. These fields are
 diagnostics for the exception the terminal throws; callback exceptions are
-rethrown unchanged. `ShmChannel.RecycleFailures` counts native recycle failures observed by
-that handle, including session cleanup and a failure observed while a callback
-exception unwinds. A cleanup exception can follow callback side effects; do
-not assume a retry is safe. Safe C# cannot return, capture, box, or
+rethrown unchanged. `ShmChannel.RecycleFailures` counts native recycle failures
+observed by that handle, including session cleanup and a failure observed while
+a callback exception unwinds. A cleanup exception can follow callback side
+effects; do not assume a retry is safe. Safe C# cannot return, capture, box, or
 await a `ShmBorrow`; `unsafe`, `Unsafe`, `MemoryMarshal`, reflection, and
 `InternalsVisibleTo` are outside the claim. See
-[the fluent design](../design/fluent-api.md) and [cooperative
-disposition](../design/disposition.md).
+[the fluent design](../design/fluent-api.md) and
+[cooperative disposition](../design/disposition.md).
 
 ## Lifetime and concurrency
 
@@ -288,9 +290,9 @@ across a replaced anchor. Callers that wait spin or back off around
 ## Examples
 
 Six examples under `examples/csharp/`: `01_job_queue`, `02_worker_pool`,
-`03_ping_pong`, `04_zero_copy`, `05_backpressure`, and `06_large_object`. Run one with
-`bazel test -c opt //examples/csharp:04_zero_copy`. Examples 03–06 use system
-shared memory and are `no-sandbox`.
+`03_ping_pong`, `04_zero_copy`, `05_backpressure`, and `06_large_object`. Run
+one with `bazel test -c opt //examples/csharp:04_zero_copy`. Examples 03–06 use
+system shared memory and are `no-sandbox`.
 
 ## Verification boundary
 
