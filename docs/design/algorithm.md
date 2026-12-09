@@ -66,7 +66,9 @@ marker = 2 * position + ready     ready in {0, 1}
 ### Slot mapping
 
 Position `p` uses slot `p & (C - 1)`. Each slot has a 128-byte stride, so
-adjacent slots do not share a cache line. The slot array starts at offset 384.
+adjacent slots do not share a cache line.
+
+The slot array starts at offset 384.
 `bindings/c/tests/test_layout.c` checks stride and alignment.
 
 ## Slot invariant

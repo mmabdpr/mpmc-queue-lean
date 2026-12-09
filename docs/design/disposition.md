@@ -204,10 +204,12 @@ one native disposition.
 - On a normal return, `receives == releases + requeues + transfers +
 cleanup_failures`. A fault return preserves the attempted disposition and the
   native status so the caller can distinguish delivery from cleanup.
-- C++ uses a distinct `disposition_borrow` with no public pointer accessor, no
-  `pin()`, and no conversion to `borrow_ref`. Rust uses the existing
-  higher-ranked `FnMut(&[u8])` bound. C# uses a `ref struct` and a scoped
-  delegate. C has no fluent API.
+- Language surfaces:
+  - C++ uses a distinct `disposition_borrow` with no public pointer accessor, no
+    `pin()`, and no conversion to `borrow_ref`.
+  - Rust uses the existing higher-ranked `FnMut(&[u8])` bound.
+  - C# uses a `ref struct` and a scoped delegate.
+  - C has no fluent API.
 
 ### Why requeue is not an ack
 

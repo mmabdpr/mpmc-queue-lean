@@ -297,10 +297,11 @@ cleanup_failures`; a fork-abandoned token is a cleanup failure because no
   native release is attempted after fork.
 - The terminal copies or moves its immutable plan into a local before invoking
   the action. Resetting or rebinding the recipe from a callback cannot change
-  the handle used for release. A recipe copy is a plan copy; it is not a cursor
-  and does not fork a stream. A stored `std::function` stop predicate is copied
-  during that snapshot, so its copy/move/destructor must not reenter the recipe
-  or channel.
+  the handle used for release.
+  - A recipe copy is a plan copy; it is not a cursor and does not fork a
+    stream.
+  - A stored `std::function` stop predicate is copied during that snapshot, so
+    its copy/move/destructor must not reenter the recipe or channel.
 - The legacy action returns `flow` (`next` or `stop`). A callback exception
   releases the slot and propagates; a pin transfers responsibility. A release
   failure after an exception is counted on the state, not returned through the
@@ -308,10 +309,11 @@ cleanup_failures`; a fork-abandoned token is a cleanup failure because no
 - The 0.3.0 `for_each_disposition`/`try_for_each_disposition` terminals take a
   `disposition_borrow&` and return `disposition::ack`, `ack_and_stop`, or
   `requeue`. `disposition_borrow` has the same read surface as `borrow_ref` but
-  deliberately no `pin()` and no conversion to `borrow_ref`. A successful
-  requeue stops with `drain_status::requeued`; a failed requeue stops with
-  `cleanup_failure` and keeps the native `requeue_status`. `receives ==
-releases + requeues + transfers + cleanup_failures` on normal returns.
+  deliberately no `pin()` and no conversion to `borrow_ref`.
+  - A successful requeue stops with `drain_status::requeued`; a failed requeue
+    stops with `cleanup_failure` and keeps the native `requeue_status`.
+  - `receives == releases + requeues + transfers + cleanup_failures` on normal
+    returns.
 - `deadline(time_point)` and `timeout(duration)` add a cooperative monotonic
   deadline. A blocking terminal caps after a deadline; `timed_out` is a normal
   observation. Deadlines never preempt an action or disposition.
@@ -405,12 +407,14 @@ channel.Consume()
   if the callback disposes the channel. A cleanup failure throws `ShmException`;
   a callback exception releases and rethrows.
 - `TryForEachDisposition`/`ForEachDisposition` take a scoped `ShmBorrow` and
-  return `ShmDisposition.{Ack, AckAndStop, Requeue}`. A successful requeue stops
-  with `ShmDrainStatus.Requeued`; a failed requeue throws with the native status.
-  An invalid enum result releases once and throws. `ShmDrainResult.Requeues`
-  counts successful requeues. The disposition path holds one `SafeHandle` lease
-  from pop through the callback and the single native disposition, even if the
-  callback disposes the channel.
+  return `ShmDisposition.{Ack, AckAndStop, Requeue}`.
+  - A successful requeue stops with `ShmDrainStatus.Requeued`; a failed requeue
+    throws with the native status.
+  - An invalid enum result releases once and throws.
+  - `ShmDrainResult.Requeues` counts successful requeues.
+  - The disposition path holds one `SafeHandle` lease from pop through the
+    callback and the single native disposition, even if the callback disposes
+    the channel.
 
 ### Safety boundary
 
@@ -425,6 +429,7 @@ API, and cannot retain `ShmBorrow` beyond the callback:
 
 The residual escape hatches are `unsafe`, `Unsafe`, `MemoryMarshal`,
 reflection, and `InternalsVisibleTo`. They are outside safe code and are TCB.
+
 The public package grants no `InternalsVisibleTo`. Compile-fail tests cover
 returning and capturing a `ShmBorrow`; `default` is tested as an empty value,
 not a failure.
@@ -489,10 +494,11 @@ that C is equally safe.
 The C layer owns the authoritative process fork epoch. The fluent C++ state
 reads `mpmc_shm_fork_epoch()`; that read-only pointer has static storage in the
 loaded native library and is `NULL` only when `pthread_atfork` registration
-failed, in which case connect returns `unsupported` before creating a handle. It
-does not keep the library loaded. Resolution must reach the same native instance
-as the C calls; a second copy of the library has its own epoch. This avoids a
-second, header-local epoch.
+failed, in which case connect returns `unsupported` before creating a handle.
+
+The pointer does not keep the library loaded. Resolution must reach the same
+native instance as the C calls; a second copy of the library has its own epoch.
+This avoids a second, header-local epoch.
 
 - An inherited handle fails closed for disposition: `pin()` returns `nullopt`,
   `pinned_borrow::valid()` is false, and `release()` returns `forked`.
@@ -510,9 +516,11 @@ second, header-local epoch.
 
 Final close is deferred until the last state owner. It may take native lifecycle
 locks and run on whichever thread drops the last owner; that is outside the
-receive path. Crash, `abort`, a failed release, or a failed dispose can abandon a
-lease and leak a slot for that generation. This is the existing availability
-failure, not memory corruption.
+receive path.
+
+Crash, `abort`, a failed release, or a failed dispose can abandon a lease and
+leak a slot for that generation. This is the existing availability failure, not
+memory corruption.
 
 ## Safety claims
 
@@ -524,10 +532,11 @@ failure, not memory corruption.
   sentence.
 - C++: each supported operation is memory-safe when used within its documented
   callback scope and the cooperative-peer contract. The supported surface has no
-  payload-address accessor. C++ cannot statically prevent retaining
-  `&borrow_ref` or a reference to it; using one after its lifetime is undefined
-  behavior. `pin()` is the supported retention mechanism. Private
-  member-pointer tricks are TCB.
+  payload-address accessor.
+  - C++ cannot statically prevent retaining `&borrow_ref` or a reference to it;
+    using one after its lifetime is undefined behavior.
+  - `pin()` is the supported retention mechanism.
+  - Private member-pointer tricks are TCB.
 - C#: safe code cannot obtain a payload pointer/span/reference through the
   fluent surface or retain `ShmBorrow` beyond the callback, excluding `unsafe`,
   `Unsafe`, `MemoryMarshal`, reflection, and `InternalsVisibleTo`.
@@ -618,9 +627,10 @@ failure, not memory corruption.
 - C++ `fluent::drain_result` gained trailing `requeues` and `requeue_status`
   fields. Positional aggregate initialization with the old field count still
   compiles, but a structured binding that names every old field and the result
-  object layout change. Recompile C++ consumers; do not rely on the old binary
-  layout. Rust uses a separate `DispositionOutcome`; C# appends an init-only
-  `Requeues` property and keeps the positional record shape.
+  object layout change.
+  - Recompile C++ consumers; do not rely on the old binary layout.
+  - Rust uses a separate `DispositionOutcome`; C# appends an init-only
+    `Requeues` property and keeps the positional record shape.
 - C# validates the legacy native exports during compatibility setup and validates
   the three additive exports only before a disposition, fenced removal, or
   backend query. An old native library can still serve legacy operations; a new

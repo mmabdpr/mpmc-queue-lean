@@ -491,8 +491,9 @@ assumptions. Neither proves the end-to-end IPC layer.
 
 Generated `kernel.inc` calls hand-written 16-byte cell load/CAS and 64-bit hint
 load/CAS hooks. The in-process selection uses `__atomic` wrappers where
-applicable; IPC uses audited inline hooks with a compiler `memory` clobber. Keep
-the generated kernel, CI drift check, kernel-ABI fingerprint, and proof TCB
+applicable; IPC uses audited inline hooks with a compiler `memory` clobber.
+
+Keep the generated kernel, CI drift check, kernel-ABI fingerprint, and proof TCB
 aligned. Link/disassembly checks rule out fallback to in-process helpers or
 libatomic; they do not establish memory-model correctness.
 
