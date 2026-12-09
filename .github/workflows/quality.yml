@@ -133,7 +133,11 @@ jobs:
               exit 1
               ;;
           esac
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$llvm_asset" \
+          # GitHub and snapshot.ubuntu.com occasionally return 5xx; retry those
+          # with backoff instead of failing the job on a transient mirror error.
+          curl -fsSL --connect-timeout 20 --retry 5 --retry-delay 5 \
+            --retry-all-errors --retry-max-time 180 \
+            -o "$RUNNER_TEMP/$llvm_asset" \
             "https://github.com/llvm/llvm-project/releases/download/llvmorg-${QUALITY_LLVM_VERSION}/$llvm_asset"
           printf '%s  %s\n' "$llvm_sha" "$RUNNER_TEMP/$llvm_asset" | sha256sum -c -
           sudo mkdir -p "/opt/llvm-${QUALITY_LLVM_VERSION}"
@@ -149,7 +153,9 @@ jobs:
           echo "CC=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang" >>"$GITHUB_ENV"
           echo "CXX=/opt/llvm-${QUALITY_LLVM_VERSION}/bin/clang++" >>"$GITHUB_ENV"
           if [[ -n "$libtinfo_deb" ]]; then
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$libtinfo_deb" \
+            curl -fsSL --connect-timeout 20 --retry 5 --retry-delay 5 \
+              --retry-all-errors --retry-max-time 180 \
+              -o "$RUNNER_TEMP/$libtinfo_deb" \
               "$libtinfo_url"
             printf '%s  %s\n' "$libtinfo_sha" "$RUNNER_TEMP/$libtinfo_deb" | sha256sum -c -
             sudo dpkg -i "$RUNNER_TEMP/$libtinfo_deb"
