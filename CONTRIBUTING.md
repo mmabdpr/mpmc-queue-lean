@@ -165,6 +165,7 @@ run for the merge result; record both before integration.
 - Keep one authoritative page per fact and link to it instead of repeating it.
 - Use “queue” for the in-process FIFO and “channel” for shared memory. Do not
   use “verified” without a qualifier.
+- See [`docs/style.md`](docs/style.md) for the full documentation rules.
 
 ## Generated files
 
