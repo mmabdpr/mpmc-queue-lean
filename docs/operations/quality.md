@@ -1244,7 +1244,12 @@ and verifies the installed binary's recorded module version so an unset or
 mistyped pin fails instead of falling back to `@v`. The action pins
 `setup-go` to the exact `1.27.3` runtime that Bazelisk 1.31.0's `go.mod`
 requires and asserts the `go version` output before installing; the release
-workflow uses the same exact Go pin and module-version assertion. The action
+workflow uses the same exact Go pin and module-version assertion. Module
+downloads and checksum-database lookups fail transiently, for example when
+`sum.golang.org` returns `stream error: stream ID 1; INTERNAL_ERROR`, so the
+action retries the same exact pinned `go install` up to three times with a
+short doubling delay; it still fails when every attempt fails, and checksum
+verification stays enabled on every attempt. The action
 exposes both `bazelisk` and a `bazel` symlink, and the CodeQL C/C++ cell
 invokes the installed `bazelisk` executable for the extraction build and
 compile-action inventory.
