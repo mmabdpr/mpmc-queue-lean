@@ -98,8 +98,8 @@ bazel test -c opt //...
 Queues are in-process. The channel is named shared memory: C# 15 / .NET 11,
 C++17, and Rust share one channel layout and ABI. The
 [C++/C#/Rust shared-memory demo](examples/cross_language/README.md) runs those
-three binaries against one channel; there is no broker, daemon, or helper
-thread.
+three binaries against the same named channels; there is no broker, daemon, or
+helper thread.
 
 `docs/getting-started.md` has the C channel snippet, and each binding page maps
 the same operations.

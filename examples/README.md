@@ -59,18 +59,18 @@ It documents an on-the-wire protocol, not a runnable target.
 
 ## Layout
 
-| Path                                                                                                       | Role                                                                       |
-| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `c/`, `cpp/`, `csharp/`, `rust/`                                                                           | The six scenarios, one source file per scenario and binding                |
-| `cross_language/`                                                                                          | C++ creator plus C# and Rust participants, runner, and demo README         |
-| `large_object/README.md`                                                                                   | Wire-format reference for scenario 06                                      |
-| `cpp/example_format.h`                                                                                     | C++17 formatting helper shared by the C++ scenarios                        |
-| `csharp/NativePath.cs`                                                                                     | Resolves `MPMC_LIBRARY_PATH` before the first P/Invoke                     |
-| `csharp/Mpmc.Lean.Examples.csproj`                                                                         | Solution analysis project; also compiles the cross-language C# participant |
-| `csharp/examples.bzl`, `rust/examples.bzl`                                                                 | Bazel macros that declare the C# tests and Rust binaries with shell tests  |
-| `rust/Cargo.toml`, `rust/Cargo.lock`                                                                       | Cargo lint/test manifest and pinned lock for the Rust scenarios            |
-| `rust/run.sh`, `cross_language/run.sh`                                                                     | Test runners for the Rust scenarios and the cross-language demo            |
-| `c/BUILD.bazel`, `cpp/BUILD.bazel`, `csharp/BUILD.bazel`, `rust/BUILD.bazel`, `cross_language/BUILD.bazel` | Target declarations                                                        |
+| Path                                                                                                       | Role                                                                                                |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `c/`, `cpp/`, `csharp/`, `rust/`                                                                           | The six scenarios, one source file per scenario and binding                                         |
+| `cross_language/`                                                                                          | C++ creator plus C# and Rust participants, runner, and demo README                                  |
+| `large_object/README.md`                                                                                   | Wire-format reference for scenario 06                                                               |
+| `cpp/example_format.h`                                                                                     | C++17 formatting helper shared by the C++ scenarios                                                 |
+| `csharp/NativePath.cs`                                                                                     | Resolves `MPMC_LIBRARY_PATH` before the first P/Invoke                                              |
+| `csharp/Mpmc.Lean.Examples.csproj`                                                                         | Analyzer and format-coverage project; also compiles the cross-language C# participant               |
+| `csharp/examples.bzl`, `rust/examples.bzl`                                                                 | Bazel macros that declare the C# tests and Rust binaries with shell tests                           |
+| `rust/Cargo.toml`, `rust/Cargo.lock`                                                                       | Cargo lint/test manifest and pinned lock for the Rust scenarios and cross-language Rust participant |
+| `rust/run.sh`, `cross_language/run.sh`                                                                     | Test runners for the Rust scenarios and the cross-language demo                                     |
+| `c/BUILD.bazel`, `cpp/BUILD.bazel`, `csharp/BUILD.bazel`, `rust/BUILD.bazel`, `cross_language/BUILD.bazel` | Target declarations                                                                                 |
 
 ## See also
 
