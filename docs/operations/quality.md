@@ -1436,3 +1436,57 @@ event commit. The merge gate records the push run for the branch head and the
 PR run for the merge result. Add the job names above to the branch ruleset's
 required checks after the first PR run creates those contexts and before that
 PR is merged.
+
+## Hosted macOS runner acquisition
+
+GitHub-hosted macOS arm64 capacity can cancel a queued job before it reaches a
+runner. The cancellation is not a code failure and is not caused by
+`timeout-minutes`. On 2026-12-09, `Quality` run `48360743653` jobs
+`148506286408` (source, 15-minute limit) and `148506287095` (C/C++ static
+analysis, 30-minute limit) were both queued at 17:22:05Z and cancelled at
+17:38:25Z with an empty runner name and zero executed steps. Their check runs
+carried these annotations:
+
+- `The job was not acquired by Runner of type hosted even after multiple attempts`
+- `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`
+
+The first annotation is emitted when GitHub's own hosted-runner acquisition
+retry window expires. Two different job timeouts cancelled at the same instant,
+so extending either timeout would not help: queue time is not the job execution
+timer. The same annotation appeared on the macOS jobs in attempts 1-3 of
+`Quality` run `48364751487` for PR #37 (jobs `148520594895`, `148539392745`, and
+`148550811019`); attempt 4 succeeded.
+
+`Runner acquisition retry` watches `macOS CI` and `Quality` completions. It
+queries the exact run and retries only a job whose check-run annotation contains
+`was not acquired by Runner of type hosted`. A job that actually ran and failed
+never carries that annotation, so a genuine failure is never retried. On a pull
+request run it reruns the affected job in place; on a push run it reruns the
+whole run as one complete attempt, matching the release policy. Each run gets at
+most four attempts (the original plus three retries), with a 60-second delay
+before the retry. Because this is a `workflow_run` workflow, it only becomes
+active once the file is on `main`; until then, rerun manually as described
+below.
+
+The retry never weakens a gate. A cancelled job is not a successful required
+check, so branch protection keeps the pull request unmergeable until the retried
+job passes; the rerun updates the same check context on the same commit. A real
+failure, or a run that exhausts the retry budget, still blocks the merge. The
+retry workflow is not itself a required check; the required statuses stay the
+original job contexts listed above.
+
+If the retry budget is exhausted, wait for capacity and rerun manually:
+
+```sh
+# Pull request or branch run: retry the failed or cancelled jobs in place.
+gh run rerun <run-id> --failed
+
+# Main push run: rerun every job so the release gate records one complete attempt.
+gh run rerun <run-id>
+
+# Single unacquired job: rerun just that job.
+gh api -X POST "repos/{owner}/{repo}/actions/jobs/<job-id>/rerun"
+```
+
+Do not add a blanket `continue-on-error`, remove a macOS lane, or mark a
+cancelled check as skipped. The cancelled job must be retried and must pass.

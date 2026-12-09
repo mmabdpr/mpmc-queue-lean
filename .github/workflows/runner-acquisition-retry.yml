@@ -1,0 +1,145 @@
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+# The contents of this file are subject to the Common Public Attribution
+# License Version 1.0 (the "License"); you may not use this file except in
+# compliance with the License. You may obtain a copy of the License at
+# https://opensource.org/license/cpal-1-0.
+# The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
+# Abdollahpour. See LICENSE and NOTICE.
+---
+name: Runner acquisition retry
+
+# GitHub-hosted macOS arm64 capacity can cancel a queued job before it ever
+# reaches a runner.  The check-run annotation is exact:
+#   The job was not acquired by Runner of type hosted even after multiple
+#   attempts
+# This workflow retries only those jobs.  It never retries a job that ran and
+# failed, so it cannot turn a real failure green.  The workflow must live on
+# the default branch for the workflow_run trigger to fire.
+on:
+  # zizmor: ignore[dangerous-triggers] no checkout or PR code execution; API-only retry
+  workflow_run:
+    workflows:
+      - macOS CI
+      - Quality
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Workflow run ID to inspect and retry
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: runner-acquisition-retry-${{ github.event.workflow_run.id || github.event.inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Retry macOS runner acquisition cancellations
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id || github.event.inputs.run_id }}
+      MAX_ATTEMPTS: '4'
+      RETRY_DELAY_SECONDS: '60'
+      ACQUISITION_ANNOTATION: 'was not acquired by Runner of type hosted'
+      CANCELLED_JOB_FILTER: >-
+        .jobs[] | select(.conclusion == "cancelled" and
+        ((.runner_name // "") == "")) | [.id, .name, .check_run_url] | @tsv
+    steps:
+      - name: Self-test acquisition cancellation matcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture='{"jobs":[
+            {"id":1,"name":"source","conclusion":"cancelled","runner_name":""},
+            {"id":2,"name":"passed","conclusion":"success","runner_name":""},
+            {"id":3,"name":"ran","conclusion":"cancelled","runner_name":"runner"}
+          ]}'
+          selected="$(jq -r "$CANCELLED_JOB_FILTER" <<<"$fixture" | cut -f1)"
+          test "$selected" = '1'
+          grep -Fq "$ACQUISITION_ANNOTATION" \
+            <<<'The job was not acquired by Runner of type hosted even after multiple attempts'
+          if grep -Fq "$ACQUISITION_ANNOTATION" \
+            <<<'The job running on runner GitHub Actions 1 has exceeded the maximum execution time'; then
+            echo '::error::The acquisition annotation matcher matched a timeout.' >&2
+            exit 1
+          fi
+
+      - name: Retry jobs cancelled before runner acquisition
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::RUN_ID must be numeric, got '$RUN_ID'." >&2
+            exit 1
+          fi
+          run_json="$(gh api "repos/$REPO/actions/runs/$RUN_ID")"
+          attempt="$(jq -r '.run_attempt' <<<"$run_json")"
+          event="$(jq -r '.event' <<<"$run_json")"
+          conclusion="$(jq -r '.conclusion' <<<"$run_json")"
+          if [[ "$conclusion" == 'success' ]]; then
+            echo "Run $RUN_ID succeeded; nothing to retry."
+            exit 0
+          fi
+          if ((attempt >= MAX_ATTEMPTS)); then
+            echo "Run $RUN_ID is on attempt $attempt; retry limit is $MAX_ATTEMPTS."
+            exit 0
+          fi
+          cancelled_jobs="$(
+            gh api --paginate \
+              "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+              --jq "$CANCELLED_JOB_FILTER"
+          )"
+          if [[ -z "$cancelled_jobs" ]]; then
+            echo "Run $RUN_ID has no cancelled jobs without a runner."
+            exit 0
+          fi
+          retry_jobs=()
+          while IFS=$'\t' read -r job_id job_name check_url; do
+            if [[ -z "$check_url" ]]; then
+              echo "No check run for $job_name (job $job_id); not retrying." >&2
+              continue
+            fi
+            check_id="${check_url##*/}"
+            annotations="$(
+              gh api --paginate "repos/$REPO/check-runs/$check_id/annotations" \
+                --jq '.[].message'
+            )"
+            if grep -Fq "$ACQUISITION_ANNOTATION" <<<"$annotations"; then
+              retry_jobs+=("$job_id")
+              echo "Runner acquisition cancelled: $job_name (job $job_id)."
+            else
+              echo "Not a runner acquisition cancellation: $job_name (job $job_id)."
+            fi
+          done <<<"$cancelled_jobs"
+          if ((${#retry_jobs[@]} == 0)); then
+            echo "Run $RUN_ID has no runner acquisition cancellations."
+            exit 0
+          fi
+          sleep "$RETRY_DELAY_SECONDS"
+          if [[ "$event" == 'push' ]]; then
+            # A partial rerun would leave earlier-attempt jobs in the run, so a
+            # push run that feeds the release gate is retried as one complete
+            # attempt.  This matches the documented "Re-run all jobs" policy.
+            gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun" >/dev/null
+            echo "Reran all jobs of push run $RUN_ID as attempt $((attempt + 1))."
+          else
+            for job_id in "${retry_jobs[@]}"; do
+              gh api -X POST "repos/$REPO/actions/jobs/$job_id/rerun" >/dev/null
+              echo "Reran job $job_id of run $RUN_ID as attempt $((attempt + 1))."
+            done
+          fi
