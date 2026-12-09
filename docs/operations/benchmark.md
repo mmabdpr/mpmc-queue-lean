@@ -12,7 +12,7 @@ compare only runs with the same CPU, compiler, and governor settings.
 
 | Family                 | Command                                                          | What it measures                                           |
 | ---------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------- |
-| In-process queue       | `bazel run -c opt //bench:mpmc_bench -- 4 4 2000000 1024`        | Linked library throughput and latency.                     |
+| In-process queue       | `bazel run -c opt //bench:mpmc_bench -- 4 4 2000000 1024`        | Linked library.                                            |
 | Header-only queue      | `bazel run -c opt //bench:mpmc_bench_header -- 4 4 2000000 1024` | Header-only path at the caller's optimization level.       |
 | Shared-memory channel  | `tools/bench_shm.sh`                                             | Multi-process latency and throughput matrix.               |
 | Fluent consumer        | `bazel run -c opt //bench:shm_fluent_bench -- 2`                 | Consume-side overhead of the fluent API.                   |
@@ -24,8 +24,8 @@ compare only runs with the same CPU, compiler, and governor settings.
 ### When to use the in-process queue benchmark
 
 Measure the in-process bounded MPMC queue through the compiled library or the
-header-only path. Use both targets to see the cost of the calling convention
-and optimization level.
+header-only path. Use both targets to compare the linked library with the
+header-only path.
 
 ### In-process queue command
 
@@ -67,8 +67,8 @@ as comparison evidence.
 
 ### In-process queue output
 
-The targets print their measurements to standard output. Record the compiler,
-CPU, operation counts, and capacity with any result.
+Capture the target's standard output and record the compiler, CPU, operation
+counts, and capacity with any result.
 
 ### See also: in-process queue
 
@@ -219,7 +219,7 @@ result.
 ### When to use the large-object benchmark
 
 Measure streaming a large object as an ordered sequence of chunks over a
-one-producer/one-consumer channel, and compare it with other transports.
+shared-memory channel, and compare it with other transports.
 
 ### Large-object command
 
@@ -357,10 +357,9 @@ configuration with any result.
 
 ## Reporting
 
-Store raw logs and the manifest from `tools/bench_shm.sh`. Do not compare
-numbers from different machines or from a debug build. The queue's fast path is
-not wait-free, so one descheduled thread can move tail latency without changing
-the algorithm.
+Do not compare numbers from different machines or from a debug build. The
+queue's fast path is not wait-free, so one descheduled thread can move tail
+latency without changing the algorithm.
 
 ## Related guides
 

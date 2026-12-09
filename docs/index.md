@@ -130,12 +130,12 @@ the repository entry point; this page is the documentation hub.
 
 ## Status
 
-The queue is checked in Lean for the sequentially-consistent kernel-event core.
-Selected C functions are checked by CBMC. The compiler, 16-byte atomic
-lowering, POSIX lifecycle, weak memory, the Rust FFI layer, the C# state
-machine, and progress are trusted or tested. Read the
-[verification boundary](concepts/verification-boundary.md) before relying on a
-proof claim.
+- Lean checks the sequentially-consistent kernel-event core.
+- CBMC checks selected C functions.
+- The compiler, 16-byte atomic lowering, POSIX lifecycle, weak memory, the Rust
+  FFI layer, the C# state machine, and progress are trusted or tested.
+- Read the [verification boundary](concepts/verification-boundary.md) before
+  relying on a proof claim.
 
 ## License
 
