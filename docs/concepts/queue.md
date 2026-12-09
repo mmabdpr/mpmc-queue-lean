@@ -5,8 +5,18 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Queue
 
-A bounded multi-producer/multi-consumer FIFO of 64-bit values. Any number of
-threads may push and pop concurrently.
+A bounded multi-producer/multi-consumer FIFO of 64-bit values; this page states
+its guarantees, limits, and rules.
+
+## At a glance
+
+| Property    | Value                                                                        |
+| ----------- | ---------------------------------------------------------------------------- |
+| Capacity    | Power of two in `[2, 2^24]`                                                  |
+| Payload     | One 64-bit word                                                              |
+| Concurrency | Any number of threads may push and pop concurrently                          |
+| Hot path    | Never blocks, allocates, or takes a lock                                     |
+| Evidence    | Lean FIFO/linearizability for the SC kernel-event core; C tested and audited |
 
 ## Guarantees
 

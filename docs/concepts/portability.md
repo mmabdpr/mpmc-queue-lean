@@ -5,7 +5,15 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Portability
 
-Supported hosts, compilers, and package targets.
+Which hosts, compilers, package targets, and filesystem classes this project supports.
+
+## At a glance
+
+- Linux x86-64, Linux arm64, and macOS arm64 support the queue, channel, Rust, and C#.
+- Windows and MSVC are unsupported.
+- The queue needs lock-free 16-byte atomics; x86-64 uses `cmpxchg16b`.
+- Rust requires 1.74 and edition 2021; C# requires .NET 11 / C# 15.
+- The shared-memory channel needs a local filesystem with coherent `mmap` and `flock`.
 
 ## Supported hosts
 
@@ -16,13 +24,22 @@ Supported hosts, compilers, and package targets.
 | macOS arm64, Apple Clang           | yes   | yes     | yes  | yes | No `libatomic`.                                                        |
 | Windows / MSVC                     | no    | no      | no   | no  | Unsupported.                                                           |
 
-The queue needs lock-free 16-byte atomics. On x86-64 the cell uses
-`cmpxchg16b`. Header-only builds need `-mcx16`; Bazel consumers of the compiled
-target do not. Linux links `-latomic` when the compiler asks.
+### 16-byte atomics
 
-On Linux arm64, use Clang. An LSE build (`-march=armv8.1-a+lse`) requires an
-LSE-capable CPU. The baseline build uses LL/SC and runs on non-LSE hardware,
-with no lock-freedom claim.
+The queue needs lock-free 16-byte atomics. On x86-64 the cell uses
+`cmpxchg16b`.
+
+- Header-only builds need `-mcx16`; Bazel consumers of the compiled target do
+  not.
+- Linux links `-latomic` when the compiler asks.
+
+### Linux arm64
+
+On Linux arm64, use Clang.
+
+- An LSE build (`-march=armv8.1-a+lse`) requires an LSE-capable CPU.
+- The baseline build uses LL/SC and runs on non-LSE hardware, with no
+  lock-freedom claim.
 
 ## Rust
 
@@ -45,9 +62,12 @@ with no lock-freedom claim.
 ## Shared-memory filesystem
 
 The anchor, lock, and live sidecars need a local filesystem with coherent
-`mmap` and `flock`. Common local filesystem classes are recognized; network,
-cluster, FUSE, and unknown classes fail closed. This is a local-filesystem
-gate, not a general mount or remote-block-device detector.
+`mmap` and `flock`.
+
+- Common local filesystem classes are recognized.
+- Network, cluster, FUSE, and unknown classes fail closed.
+- This is a local-filesystem gate, not a general mount or remote-block-device
+  detector.
 
 ## See also
 
