@@ -10,7 +10,7 @@
 // bounded by the channel mapping.
 //
 // Usage:
-//   bazel run -c opt //examples/c:06_large_object -- \
+//   bazel run -c opt //examples/c:06_large_object --
 //     --bytes 64M --chunk 4M --slots 8 --kind records
 //
 // The default is deliberately small for CI. Pass 4G or 8G explicitly for a
