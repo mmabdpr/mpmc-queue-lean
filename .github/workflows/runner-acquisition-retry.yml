@@ -91,8 +91,28 @@ jobs:
           attempt="$(jq -r '.run_attempt' <<<"$run_json")"
           event="$(jq -r '.event' <<<"$run_json")"
           conclusion="$(jq -r '.conclusion' <<<"$run_json")"
+          head_branch="$(jq -r '.head_branch // empty' <<<"$run_json")"
+          head_sha="$(jq -r '.head_sha // empty' <<<"$run_json")"
+          head_is_current() {
+            local branch="$1" sha="$2" current
+            if [[ -z "$branch" || -z "$sha" ]]; then
+              return 0
+            fi
+            current="$(gh api "repos/$REPO/commits/$branch" --jq .sha 2>/dev/null || true)"
+            if [[ -z "$current" ]]; then
+              echo "Cannot resolve the current head of $branch; not retrying." >&2
+              return 1
+            fi
+            if [[ "$current" != "$sha" ]]; then
+              echo "Run $RUN_ID is stale: its head $sha is no longer the head of $branch ($current)." >&2
+              return 1
+            fi
+          }
           if [[ "$conclusion" == 'success' ]]; then
             echo "Run $RUN_ID succeeded; nothing to retry."
+            exit 0
+          fi
+          if ! head_is_current "$head_branch" "$head_sha"; then
             exit 0
           fi
           if ((attempt >= MAX_ATTEMPTS)); then
@@ -131,6 +151,9 @@ jobs:
             exit 0
           fi
           sleep "$RETRY_DELAY_SECONDS"
+          if ! head_is_current "$head_branch" "$head_sha"; then
+            exit 0
+          fi
           if [[ "$event" == 'push' ]]; then
             # A partial rerun would leave earlier-attempt jobs in the run, so a
             # push run that feeds the release gate is retried as one complete

@@ -1465,7 +1465,9 @@ request run it reruns one affected job in place; when several jobs were
 cancelled in the same attempt, that retry's completion triggers another pass for
 the remaining jobs. On a push run it reruns the whole run as one complete
 attempt, matching the release policy. Each run gets at most four attempts (the
-original plus three retries), with a 60-second delay before the retry. Because
+original plus three retries), with a 60-second delay before the retry. Before
+rerunning, it confirms the run head is still the current head of its branch, so
+a stale run cannot cancel a newer run in the same concurrency group. Because
 this is a `workflow_run` workflow, it only becomes active once the file is on
 `main`; until then, rerun manually as described below.
 
