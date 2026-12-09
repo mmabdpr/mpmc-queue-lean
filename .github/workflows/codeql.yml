@@ -129,6 +129,7 @@ jobs:
             --execution_log_json_file="$RUNNER_TEMP/codeql-execution.json" \
             //bindings/c/... //bindings/cpp/... \
             //examples/c/... //examples/cpp/... \
+            //examples/cross_language:cpp_node \
             //bench/... //bench:shm_fluent_bench //bench:compare \
             //tests/consumer/...
 

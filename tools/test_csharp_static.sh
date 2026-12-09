@@ -85,7 +85,7 @@ if ! MpmcCSharpTesting=true "${DOTNET:-dotnet}" format \
   cat "$format_log" >&2
   exit 1
 fi
-check_format_log "dotnet format solution" "$format_log" 53
+check_format_log "dotnet format solution" "$format_log" 54
 check_solution_workspace "$format_log"
 
 "${DOTNET:-dotnet}" restore "$fixture_project" >/dev/null

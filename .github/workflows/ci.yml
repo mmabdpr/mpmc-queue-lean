@@ -555,7 +555,8 @@ jobs:
       - name: Rust examples
         if: matrix.name == 'Linux x86_64 stable'
         run: |
-          bazel test -c opt //examples/rust/... --test_output=errors
+          bazel test -c opt //examples/rust/... \
+            //examples/cross_language:cross_language_test --test_output=errors
 
       - name: Cargo tests
         if: matrix.name != 'Linux x86_64 stable'
@@ -675,7 +676,9 @@ jobs:
 
       - name: Run C# examples
         if: matrix.name == 'Linux x64'
-        run: bazel test -c opt //examples/csharp/... --test_output=errors
+        run: |
+          bazel test -c opt //examples/csharp/... \
+            //examples/cross_language:cross_language_test --test_output=errors
 
       - name: Production package smoke
         if: matrix.name == 'Linux x64'

@@ -196,7 +196,7 @@ jobs:
       - name: Bazel tests
         run: |
           bazel test -c opt //bindings/rust/... //examples/rust/... \
-            --test_output=errors
+            //examples/cross_language:cross_language_test --test_output=errors
 
       - name: Cargo tests
         run: |
@@ -296,7 +296,9 @@ jobs:
         run: tools/test_csharp.sh
 
       - name: Run C# examples
-        run: bazel test -c opt //examples/csharp/... --test_output=errors
+        run: |
+          bazel test -c opt //examples/csharp/... \
+            //examples/cross_language:cross_language_test --test_output=errors
 
       - name: Production package smoke
         run: tools/package_smoke.sh
