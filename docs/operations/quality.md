@@ -23,6 +23,7 @@ python3 tools/check_yaml_shell.py --selftest
 python3 tools/check_config.py --selftest
 python3 tools/check_codeql_alerts.py --selftest
 python3 tools/check_ci_guards.py --selftest
+python3 tools/check_docs.py --selftest
 tools/clang_format.sh
 python3 tools/clang_tidy.py
 lake exe lean-fmt format --check
@@ -56,6 +57,10 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   arguments in tracked shell inputs and workflows), TOML, every tracked CMake
   input and install template, JSON (including `MODULE.bazel.lock`), JSONC, and
   MSBuild XML and `NuGet.config`.
+- `tools/check_docs.py` walks every tracked Markdown page from `docs/index.md`,
+  checks each relative link and image target, requires one H1 per page, and
+  flags prose paragraphs that render beyond eight lines at the 120-column
+  limit. Reviewed paragraph exceptions carry an exact prefix and a reason.
 
 ## Prerequisites
 

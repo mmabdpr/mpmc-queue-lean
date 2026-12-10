@@ -353,7 +353,8 @@ taplo lint --no-schema "${toml_files[@]}"
 gersemi --check --diff --safe "${cmake_files[@]}"
 python3 tools/check_config.py
 
-printf '== documentation links\n'
+printf '== documentation structure and links\n'
+python3 tools/check_docs.py --selftest
 python3 tools/check_docs.py
 
 printf 'quality: all checks passed\n'
