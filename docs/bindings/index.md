@@ -8,6 +8,8 @@ SPDX-License-Identifier: CPAL-1.0
 Every language exposes the same operations under different names. Use this
 matrix to find the name, then open the language page for behavior.
 
+## Operation matrix
+
 | Operation            | C                                    | C++                    | Rust                            | C#                                       |
 | -------------------- | ------------------------------------ | ---------------------- | ------------------------------- | ---------------------------------------- |
 | Create/destroy queue | `mpmc_create` / `mpmc_destroy`       | `mpmc::queue`          | `Queue::new` / `Drop`           | `new MpmcQueue` / `Dispose`              |
@@ -23,7 +25,7 @@ matrix to find the name, then open the language page for behavior.
 | Atomic backend       | `mpmc_shm_atomic_backend_class`      | `atomic_backend_class` | `atomic_backend`                | `AtomicBackend`                          |
 | Generation           | `mpmc_shm_generation`                | `generation`           | `generation`                    | `Generation`                             |
 
-## Pages
+## Language pages
 
 | Language        | What it adds                                       |
 | --------------- | -------------------------------------------------- |

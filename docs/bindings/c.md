@@ -19,15 +19,19 @@ same-machine channel. Both are plain C11; the channel is compiled into
 ## Overview
 
 `mpmc.h` provides four functions: `mpmc_create`, `mpmc_destroy`, `mpmc_push`,
-and `mpmc_pop`. `mpmc_push` and `mpmc_pop` never block, allocate, or take a
-lock; `mpmc_create` allocates and initializes the queue. The design is
-lock-free; a single call is not wait-free and no liveness theorem is
-machine-checked.
+and `mpmc_pop`.
+
+- `mpmc_push` and `mpmc_pop` never block, allocate, or take a lock.
+- `mpmc_create` allocates and initializes the queue.
+- The design is lock-free; a single call is not wait-free and no liveness
+  theorem is machine-checked.
 
 `mpmc/shm.h` provides a named channel with no broker, daemon, or helper thread.
-Receive reads in place; `send` copies once; `try_reserve` + `publish` writes
-directly into a slot. The hot path does not allocate, lock, block on another
-process, or make an explicit syscall.
+
+- Receive reads in place; `send` copies once.
+- `try_reserve` + `publish` writes directly into a slot.
+- The hot path does not allocate, lock, block on another process, or make an
+  explicit syscall.
 
 C++ peers get `mpmc::queue` from `mpmc.h` and `mpmc::shm::channel` from
 `mpmc/shm.hpp`. Do not depend on layout or internal symbols.
@@ -122,9 +126,8 @@ The output is `0` through `7`. `mpmc_push` returns `false` when full;
 `mpmc_pop` returns `false` when empty or when the output pointer is `NULL`.
 Run `tools/install.sh` first if `pkg-config` cannot find `mpmc`.
 
-For a first channel, see
-[First channel](../getting-started.md#first-channel). It shows a complete C
-send/receive example and its build command.
+For a first channel, see [First channel](../getting-started.md#first-channel).
+It shows a complete C send/receive example and its build command.
 
 ## Queue API
 
@@ -178,28 +181,30 @@ send and receive.
 | `mpmc_shm_kernel_abi`, `mpmc_shm_kernel_abi64`, `mpmc_shm_atomic_abi` | ABI fingerprints for this build.                                                                                              |
 | `mpmc_shm_strerror(status)`                                           | Static text for every status; never `NULL`.                                                                                   |
 
-`requeue` is a cooperative retry, not crash recovery. It is allowed after
-retirement for a token already issued, appends a new tail publication event,
-and may deliver the same bytes again. It never copies the payload and never
-falls back to release after a failed disposition. A consumer that dies before
-requeue loses the message; the channel does not reclaim a dead consumer's
-loan. See [cooperative disposition](../design/disposition.md).
-
-`remove_if_generation` checks the authenticated generation under the namespace
-lock and rejects an unready or incompatible object rather than inheriting
-`remove`'s orphan cleanup. It fences cooperating supervisors; it is not a
-defense against an external unlink/replace racing the lock.
+### Connect and trust
 
 `connect` validates the name, trust declaration, geometry, version, kernel ABI,
 and atomic backend. It creates the object when none exists and attaches to a
-compatible live one otherwise. A different geometry or identity is `MISMATCH`; an incompatible version is
-`VERSION_MISMATCH`; an unauthenticated object fails closed with `CORRUPT`; an
-exclusive-create collision can be `NAME_COLLISION`.
+compatible live one otherwise.
+
+- A different geometry or identity is `MISMATCH`.
+- An incompatible version is `VERSION_MISMATCH`.
+- An unauthenticated object fails closed with `CORRUPT`.
+- An exclusive-create collision can be `NAME_COLLISION`.
 
 The caller must declare `MPMC_SHM_PEERS_SAME_UID`. `MPMC_SHM_PEERS_NONE` is not
 an opt-out: `connect` returns `TRUST_NOT_DECLARED`. The contract is a
 precondition, not a runtime sandbox: every attaching process must use this API,
 keep every slot byte initialized, and never forge a token or mutate metadata.
+
+### Names and geometry
+
+Names are 1..200 bytes, with no `/` or NUL, and are not exactly `.` or `..`.
+The name is hashed into a POSIX shm name. Scope is the pair (per-user anchor,
+shm mount); peers must resolve the same anchor path bytes, anchor nonce, and
+mount.
+
+### Send and receive
 
 `send` returns `NO_BUFFER` when no slot is free and `TOO_LARGE` when the payload
 exceeds the slot size. `try_reserve` returns `NO_BUFFER` for a full channel; its
@@ -213,41 +218,27 @@ unmodified on failure. A zero-length message has `len == 0` and a non-NULL
 `data` pointer. Do not reuse a `mpmc_shm_message` that already owns a token;
 release it first.
 
-Names are 1..200 bytes, with no `/` or NUL, and are not exactly `.` or `..`.
-The name is hashed into a POSIX shm name. Scope is the pair (per-user anchor,
-shm mount); peers must resolve the same anchor path bytes, anchor nonce, and
-mount.
+### Requeue and fenced removal
 
-## Lifetime and concurrency
+`requeue` is a cooperative retry, not crash recovery. It is allowed after
+retirement for a token already issued, appends a new tail publication event,
+and may deliver the same bytes again. It never copies the payload and never
+falls back to release after a failed disposition. A consumer that dies before
+requeue loses the message; the channel does not reclaim a dead consumer's
+loan. See [cooperative disposition](../design/disposition.md).
 
-**Queue.** Any number of threads may call `mpmc_push` and `mpmc_pop`
-concurrently. A handle must outlive every operation. Publish a new handle to
-other threads with a happens-before edge; do not share a partially initialized
-one. A popped value's ownership transfers to the caller.
+`remove_if_generation` checks the authenticated generation under the namespace
+lock and rejects an unready or incompatible object rather than inheriting
+`remove`'s orphan cleanup. It fences cooperating supervisors; it is not a
+defense against an external unlink/replace racing the lock.
 
-**Tokens.** A `mpmc_shm_ticket` and a `mpmc_shm_message` are single-use tokens.
+### Remove and recover
 
-- `publish`, `cancel`, `release`, and `requeue` consume a valid current-process
-  token.
-- `publish` consumes on every accepted outcome, including `TOO_LARGE`,
-  `EXHAUSTED`, and corrupt outcomes. `requeue` consumes on `OK`, `EXHAUSTED`,
-  and defensive `CORRUPT` outcomes.
-- A wrong-owner, out-of-range, or fork-inherited token returns
-  `INVALID`/`FORKED` without consuming the legitimate token.
-- A stale in-range token cannot be authenticated: exactly-once disposition is a
-  caller precondition.
-
-**Close with a token.** C permits closing a handle with an outstanding ticket or
-message. The token is abandoned, its slot is a capacity leak for that
-generation, and the token must never be used again. Using it after close is a
-use-after-free. Do not call `mpmc_shm_close` concurrently with any other use of
-the same handle. The last clean close attempts to unlink.
-
-**Remove.** `mpmc_shm_remove` marks the channel for retirement. If no process
-holds a live handle, it also unlinks. If any holder exists, including the
-caller, it returns `MPMC_SHM_OK` and leaves unlinking to the last close or a
-later connect. Removing a missing name is `NOT_FOUND`; a foreign object fails
-closed and is left in place.
+`mpmc_shm_remove` marks the channel for retirement. If no process holds a live
+handle, it also unlinks. If any holder exists, including the caller, it returns
+`MPMC_SHM_OK` and leaves unlinking to the last close or a later connect.
+Removing a missing name is `NOT_FOUND`; a foreign object fails closed and is
+left in place.
 
 `mpmc_shm_remove_if_generation` applies the same lifecycle but checks the
 authenticated generation first. A stale generation returns `MISMATCH`; a
@@ -260,8 +251,8 @@ queued messages, then returns `REMOVED` after an empty pop, observed
 retirement, and one more empty pop. `REMOVED` is not a joint snapshot and is
 not terminal; a final drain requires publisher and requeuer quiescence.
 
-**Recover.** `mpmc_shm_recover` handles a creator that died after writing its
-object-bound witness but before committing the ownership prefix. It requires:
+`mpmc_shm_recover` handles a creator that died after writing its object-bound
+witness but before committing the ownership prefix. It requires:
 
 - the namespace and `.live` locks;
 - an object owned by the effective user;
@@ -273,10 +264,43 @@ A ready or authenticated generation is never touched; use `remove`. A missing
 object is `NOT_FOUND`, a live creator or holder is `BUSY`, and a missing,
 foreign, or mismatched witness is `MISMATCH`.
 
-**Fork.** Inherited handles and tokens are not usable in a child. Operations
-return `FORKED` and leak any inherited reservation. After a multithreaded fork,
-the child must `exec` or `_exit`; a single-threaded child may close the
-inherited handle and connect again.
+## Lifetime and concurrency
+
+### Queue
+
+Any number of threads may call `mpmc_push` and `mpmc_pop` concurrently. A
+handle must outlive every operation. Publish a new handle to other threads with
+a happens-before edge; do not share a partially initialized one. A popped
+value's ownership transfers to the caller.
+
+### Tokens
+
+A `mpmc_shm_ticket` and a `mpmc_shm_message` are single-use tokens.
+
+- `publish`, `cancel`, `release`, and `requeue` consume a valid current-process
+  token.
+- `publish` consumes on every accepted outcome, including `TOO_LARGE`,
+  `EXHAUSTED`, and corrupt outcomes. `requeue` consumes on `OK`, `EXHAUSTED`,
+  and defensive `CORRUPT` outcomes.
+- A wrong-owner, out-of-range, or fork-inherited token returns
+  `INVALID`/`FORKED` without consuming the legitimate token.
+- A stale in-range token cannot be authenticated: exactly-once disposition is a
+  caller precondition.
+
+### Close with a token
+
+C permits closing a handle with an outstanding ticket or message. The token is
+abandoned, its slot is a capacity leak for that generation, and the token must
+never be used again. Using it after close is a use-after-free. Do not call
+`mpmc_shm_close` concurrently with any other use of the same handle. The last
+clean close attempts to unlink.
+
+### Fork
+
+Inherited handles and tokens are not usable in a child. Operations return
+`FORKED` and leak any inherited reservation. After a multithreaded fork, the
+child must `exec` or `_exit`; a single-threaded child may close the inherited
+handle and connect again.
 
 ## Errors and limits
 
@@ -320,8 +344,7 @@ channel is reclaimed.
 
 Six runnable C examples are in `examples/c/`; each is a Bazel test. Start with
 `01_job_queue` for the queue, `03_ping_pong` for two-process shared memory, and
-`06_large_object` for a streamed 4/8 GiB object.
-See the
+`06_large_object` for a streamed 4/8 GiB object. See the
 [examples overview](https://github.com/mmabdpr/mpmc-queue-lean/blob/main/examples/README.md).
 
 ## Verification boundary

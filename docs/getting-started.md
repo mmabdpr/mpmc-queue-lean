@@ -8,17 +8,27 @@ SPDX-License-Identifier: CPAL-1.0
 Build the repository, run a queue in each language, then run a shared-memory
 channel.
 
+## Prerequisites
+
+| Requirement        | Notes                                                             |
+| ------------------ | ----------------------------------------------------------------- |
+| Bazel 9.3 or newer | Bazelisk downloads the pinned Bazel release from `.bazelversion`. |
+| C11/C++17 compiler | Builds the native bindings and examples.                          |
+| .NET 11 SDK        | Downloaded by `rules_dotnet` for the C# targets.                  |
+| Lake               | Builds the Lean proofs and runs the code generators.              |
+
+The C, C++, and Rust targets need no CMake.
+
 ## Build and test
 
-You need Bazel 9.3 or newer and a C11/C++17 compiler. Bazelisk downloads the
-pinned Bazel release from `.bazelversion`.
+Run the full Bazel suite:
 
 ```sh
 bazel test -c opt //...
 ```
 
-The C, C++, and Rust targets need no CMake. The C# targets use the .NET 11 SDK
-that `rules_dotnet` downloads. The Lean proofs use Lake:
+The Lean proofs use Lake; the code generators regenerate the checked
+artifacts:
 
 ```sh
 lake build

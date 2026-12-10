@@ -12,7 +12,13 @@ packages.
 
 Bazel 9.3.3 is pinned in `.bazelversion`. The module pins `rules_cc`,
 `rules_rust`, and `rules_dotnet`; Bazelisk and `rules_dotnet` download the
-matching tools. You need a C11/C++17 compiler and pthreads. Lean uses Lake.
+matching tools.
+
+| Requirement        | Notes                                              |
+| ------------------ | -------------------------------------------------- |
+| C11/C++17 compiler | Builds the native bindings and examples.           |
+| pthreads           | Required by the channel and the C/C++ test suites. |
+| Lake               | Builds the Lean proofs and code generators.        |
 
 ## Common commands
 
@@ -50,7 +56,7 @@ alias; use `mpmc_header_only` for the old behavior.
 | `--config=tsan`           | ThreadSanitizer                              |
 | `--config=ci`             | Optimized build with invariant globalization |
 
-## Layout
+## Repository layout
 
 | Path                 | Owns                                                       |
 | -------------------- | ---------------------------------------------------------- |

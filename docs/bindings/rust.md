@@ -129,14 +129,14 @@ successful requeue returns `DrainStatus::Requeued` and appends a new tail
 publication event; a failed requeue returns `DrainError::Requeue` with a
 `DrainSnapshot` of the counters reached before the failure and is never retried
 as a release. `RequeueError` distinguishes exhausted, corrupt, invalid, forked,
-and unexpected native outcomes. `deadline(Instant)` and `timeout(Duration)` add cooperative
-attempt-boundary deadlines; `DrainStatus::TimedOut` is a normal observation.
-`take` counts matches, `attempt_budget` bounds scans, and `stop_flag` checks a
-shared `AtomicBool` between attempts. `try_for_each` is non-blocking;
-`for_each` blocks with yield/backoff. `DrainOutcome` reports attempts, receives,
-matches, releases, take satisfaction, and the `ControlFlow::Break` value;
-`DrainError` distinguishes receive, release, requeue, and combined
-stop/release failure.
+and unexpected native outcomes. `deadline(Instant)` and `timeout(Duration)` add
+cooperative attempt-boundary deadlines; `DrainStatus::TimedOut` is a normal
+observation. `take` counts matches, `attempt_budget` bounds scans, and
+`stop_flag` checks a shared `AtomicBool` between attempts. `try_for_each` is
+non-blocking; `for_each` blocks with yield/backoff. `DrainOutcome` reports
+attempts, receives, matches, releases, take satisfaction, and the
+`ControlFlow::Break` value; `DrainError` distinguishes receive, release,
+requeue, and combined stop/release failure.
 `Channel::recycle_failures()` counts failed native recycles and requeues,
 including a failure observed while a panic unwinds. The disposition terminals
 return `DispositionOutcome`, which adds successful `requeues`; on a normal
@@ -146,8 +146,8 @@ prevents retaining the slice in safe code. Safe code can still call `as_ptr()`
 to obtain a raw address, but dereferencing it requires `unsafe`; that is the
 explicit boundary, not a compiler-enforced non-escape of the address. `Message`
 remains the explicit manual zero-copy API. See
-[the fluent design](../design/fluent-api.md) and [cooperative
-disposition](../design/disposition.md).
+[the fluent design](../design/fluent-api.md) and
+[cooperative disposition](../design/disposition.md).
 
 ## Queue API
 
@@ -197,14 +197,14 @@ gives `NameCollision` (not proof of another scope).
 `Channel::remove(name)` retires it; with no live handle it also unlinks. New
 sends return `Removed` at entry, while an earlier reservation may still publish.
 `try_recv` drains queued messages before returning `Removed`; that is
-nonterminal, and a final drain needs publisher and requeuer quiescence. Removing a missing
-name is success.
+nonterminal, and a final drain needs publisher and requeuer quiescence. Removing
+a missing name is success.
 
 `Channel::remove_if_generation(name, generation)` retires only the named
 generation; a stale supervisor gets `Mismatch` and leaves a replacement
 untouched. Unlike C/C++/C#, a missing name is `Ok(())` in Rust, matching
-`Channel::remove`. `atomic_backend()` reports the compiled backend after the runtime CPU
-gate; it is an observation, not a progress theorem.
+`Channel::remove`. `atomic_backend()` reports the compiled backend after the
+runtime CPU gate; it is an observation, not a progress theorem.
 
 `Channel::recover(name)` handles a creator that died after creating the object
 but before committing its ownership prefix. It requires the effective user's
@@ -286,9 +286,9 @@ Fixed-size slots are not a general allocator.
 ## Examples
 
 Six Bazel examples under `examples/rust/`: `01_job_queue`, `02_worker_pool`,
-`03_ping_pong`, `04_zero_copy`, `05_backpressure`, and `06_large_object`. Run one with
-`bazel run //examples/rust:01_job_queue`. Examples 03–06 use system shared
-memory and are `no-sandbox`.
+`03_ping_pong`, `04_zero_copy`, `05_backpressure`, and `06_large_object`. Run
+one with `bazel run //examples/rust:01_job_queue`. Examples 03–06 use system
+shared memory and are `no-sandbox`.
 
 ## Verification boundary
 

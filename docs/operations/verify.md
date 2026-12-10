@@ -9,6 +9,15 @@ This page records what is checked against the shipped source, what is still a
 model, and what is outside the boundary. A proof of a separate model is not a
 proof of the C, C++, Rust, or C# code users compile.
 
+## At a glance
+
+| Question                                    | Section                                                     |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| What is checked against the shipped source? | [CBMC checks](#cbmc-checks)                                 |
+| What is still a model or assumption?        | [What is not source-verified](#what-is-not-source-verified) |
+| How do I reproduce the checks?              | [Reproduce](#reproduce)                                     |
+| Why was GenMC rejected?                     | [Negative result: GenMC](#negative-result-genmc)            |
+
 ## Labels
 
 | Label                           | Meaning                                                                                                                   |
