@@ -332,19 +332,16 @@ EOF
   "$python_bin" "$summary_tool" --label c --root "$root" \
     --lcov "${lcovs[@]}" \
     --include '^bindings/c/(include|src)/' \
-    --exclude 'kernel\.inc$' \
     --require-data --min-lines 0 \
     --json "$out/c/summary.json" --text "$out/c/summary.txt"
   "$python_bin" "$summary_tool" --label c-unit --root "$root" \
     --lcov "${unit_lcovs[@]}" \
     --include '^bindings/c/(include|src)/' \
-    --exclude 'kernel\.inc$' \
     --require-data --min-lines 0 \
     --json "$out/c/unit-summary.json" --text "$out/c/unit-summary.txt"
   "$python_bin" "$summary_tool" --label c-process --root "$root" \
     --lcov "$out/c/lcov/shm_process.info" \
     --include '^bindings/c/(include|src)/' \
-    --exclude 'kernel\.inc$' \
     --require-data --min-lines 0 \
     --json "$out/c/process-summary.json" \
     --text "$out/c/process-summary.txt"
@@ -398,9 +395,11 @@ run_rust() {
   mkdir -p "$out/rust/profraw" "$out/rust/process-profraw" "$out/rust/lcov" \
     "$out/rust/process-lcov"
   local manifest="$root/bindings/rust/Cargo.toml"
+  export CARGO_TARGET_DIR="$out/rust/target"
   export RUSTFLAGS="${RUSTFLAGS:-} -C instrument-coverage"
   export LLVM_PROFILE_FILE="$out/rust/profraw/%p-%m.profraw"
-  run cargo test --manifest-path "$manifest" --all-targets --locked
+  run cargo test --manifest-path "$manifest" --all-targets --locked \
+    -- --skip cross_process
   run env LLVM_PROFILE_FILE="$out/rust/process-profraw/%p-%m.profraw" \
     cargo test --manifest-path "$manifest" --test shm_rust --locked \
     cross_process
@@ -425,7 +424,7 @@ run_rust() {
       "$binary" >"$out/rust/lcov/$(basename "$binary").info"
   done
   local lcovs=("$out/rust/lcov"/*.info)
-  "$python_bin" "$summary_tool" --label rust --root "$root" \
+  "$python_bin" "$summary_tool" --label rust-unit --root "$root" \
     --lcov "${lcovs[@]}" --include '^bindings/rust/src/' \
     --require-data --min-lines 0 \
     --json "$out/rust/summary.json" --text "$out/rust/summary.txt"
@@ -563,9 +562,9 @@ coverage: Lean is not measured.  Lean 4.36.0 has no line or branch
 instrumentation, and the model has no executable unit-test entry points at the
 granularity a coverage number describes.  Executable definitions are
 Mpmc/KernelTest.lean (lake exe mpmc-kernel-trace), Mpmc/Codegen.lean
-(lake exe mpmc-codegen), and scripts/CheckAxioms.lean.  Proof-only modules,
-the generated kernel.inc, and the CBMC harnesses are excluded.  Policy and
-follow-up are recorded in docs/operations/coverage.md.
+(lake exe mpmc-codegen), and scripts/CheckAxioms.lean.  Proof-only modules and
+the CBMC harnesses are excluded.  Policy and follow-up are recorded in
+docs/operations/coverage.md.
 EOF
 }
 

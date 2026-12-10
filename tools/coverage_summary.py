@@ -208,7 +208,14 @@ def parse_cobertura(path: Path, root: Path) -> dict[str, FileCoverage]:
         current = _record_for_cobertura(records, filename, sources, root)
         if current is None:
             continue
-        for child in element.iter():
+        lines_element = next(
+            (child for child in element if _local_name(child.tag) == "lines"),
+            None,
+        )
+        if lines_element is None:
+            continue
+        seen_lines: set[int] = set()
+        for child in lines_element:
             if _local_name(child.tag) != "line":
                 continue
             number = next(
@@ -229,7 +236,11 @@ def parse_cobertura(path: Path, root: Path) -> dict[str, FileCoverage]:
             )
             if number is None or hits is None:
                 continue
-            current.add_line(_as_int(number), _as_int(hits))
+            line_number = _as_int(number)
+            if line_number in seen_lines:
+                continue
+            seen_lines.add(line_number)
+            current.add_line(line_number, _as_int(hits))
             covered, total = _class_branches(child)
             current.cobertura_branches_covered += covered
             current.cobertura_branches_total += total
@@ -465,6 +476,40 @@ def _selftest() -> int:
             raise SystemExit(message)
         if threshold_errors(overall, 50.0, 50.0, require_data=True):
             message = "coverage_summary selftest: threshold rejected ok data"
+            raise SystemExit(message)
+        cobertura = root / "selftest.xml"
+        cobertura.write_text(
+            (
+                "<coverage><sources><source>"
+                f"{root}"
+                "</source></sources><packages><package><classes>"
+                '<class filename="selftest.c"><methods><method name="m">'
+                '<lines><line number="1" hits="1" branch="true" '
+                'condition-coverage="50% (1/2)" /></lines></method>'
+                "</methods><lines>"
+                '<line number="1" hits="1" branch="true" '
+                'condition-coverage="50% (1/2)" />'
+                '<line number="2" hits="0" branch="true" '
+                'condition-coverage="0% (0/2)" />'
+                '<line number="2" hits="0" branch="true" '
+                'condition-coverage="0% (0/2)" />'
+                "</lines></class></classes></package></packages></coverage>"
+            ),
+            encoding="utf-8",
+        )
+        cobertura_records = parse_cobertura(cobertura, root)
+        cobertura_overall = summarize(cobertura_records)
+        if (cobertura_overall.lines_covered, cobertura_overall.lines_total) != (
+            1,
+            2,
+        ):
+            message = "coverage_summary selftest: wrong Cobertura line totals"
+            raise SystemExit(message)
+        if (
+            cobertura_overall.branches_covered,
+            cobertura_overall.branches_total,
+        ) != (1, 4):
+            message = "coverage_summary selftest: wrong Cobertura branch totals"
             raise SystemExit(message)
     sys.stdout.write("coverage_summary selftest: ok\n")
     return 0

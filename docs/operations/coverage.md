@@ -51,40 +51,47 @@ override the compiler and interpreter. The runner verifies that the clang and
 
 Measured on 2026-12-10 on macOS 27.2.1 arm64 with the pinned tools listed
 below. Unit rows are the preferred baseline. Process rows report cross-process
-tests separately; the Rust total includes those tests, while the C and C#
-process runs are isolated test selections.
+tests separately; the Rust unit row excludes `cross_process` tests, while the C
+and C# process rows are isolated test selections.
 
 | Area         | Scope                                  | Command                    | Lines              | Branches           |
 | ------------ | -------------------------------------- | -------------------------- | ------------------ | ------------------ |
-| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 75.47% (2151/2850) | 57.04% (818/1434)  |
-| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.86% (1289/2638) | 28.72% (386/1344)  |
+| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 76.75% (2341/3050) | 58.72% (882/1502)  |
+| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 50.35% (1429/2838) | 30.38% (429/1412)  |
 | C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527) | 72.04% (389/540)   |
-| Rust         | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 75.36% (621/824)   | not emitted        |
+| Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 75.24% (620/824)   | not emitted        |
 | Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 21.36% (176/824)   | not emitted        |
-| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456) | 64.47% (762/1182)  |
-| C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)  | 12.18% (144/1182)  |
-| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 59.52% (5540/9308) | 50.45% (1691/3352) |
+| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456) | 64.47% (381/591)   |
+| C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)  | 12.18% (72/591)    |
+| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 59.99% (5595/9326) | 51.19% (1720/3360) |
 | Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured       | not measured       |
 | Shell        | `tools/*.sh`                           | `tools/coverage.sh shell`  | not measured       | not measured       |
 
 The C process test contributes no line or branch that the unit suite does not
-already execute, so both C totals are equal. The C# unit run excludes the
-`ProcessTests` class; the process row is the isolated cross-process run.
+already execute, so the full and unit C totals are equal. The C# unit run
+excludes the `ProcessTests` class; the process row is the isolated
+cross-process run.
 
-Two C# disposal and timeout races can move one line or two branches between
-runs. The committed percentages are from one `tools/coverage.sh all` run;
-reruns stay within one line and two branches of the same total.
+Two C# disposal and timeout races can move the total by two lines or one
+branch between runs. One concurrent C stress branch can also move between runs.
+The committed percentages are from one `tools/coverage.sh all` run; reruns stay
+within two lines and one branch of the same total.
 
 ### C per-file
 
-| File                                       | Lines              | Branches          |
-| ------------------------------------------ | ------------------ | ----------------- |
-| `bindings/c/include/mpmc.h`                | 80.00% (24/30)     | 57.14% (8/14)     |
-| `bindings/c/include/mpmc/detail/atomics.h` | 94.23% (98/104)    | 66.67% (12/18)    |
-| `bindings/c/include/mpmc/detail/impl.h`    | 69.80% (104/149)   | 70.31% (45/64)    |
-| `bindings/c/include/mpmc/shm.h`            | 100.00% (5/5)      | none              |
-| `bindings/c/src/mpmc.c`                    | 100.00% (30/30)    | 100.00% (14/14)   |
-| `bindings/c/src/mpmc_shm.c`                | 74.64% (1890/2532) | 55.82% (739/1324) |
+| File                                        | Lines              | Branches          |
+| ------------------------------------------- | ------------------ | ----------------- |
+| `bindings/c/include/mpmc.h`                 | 80.00% (24/30)     | 57.14% (8/14)     |
+| `bindings/c/include/mpmc/detail/atomics.h`  | 94.23% (98/104)    | 66.67% (12/18)    |
+| `bindings/c/include/mpmc/detail/impl.h`     | 69.80% (104/149)   | 70.31% (45/64)    |
+| `bindings/c/include/mpmc/detail/kernel.inc` | 95.00% (190/200)   | 94.12% (64/68)    |
+| `bindings/c/include/mpmc/shm.h`             | 100.00% (5/5)      | none              |
+| `bindings/c/src/mpmc.c`                     | 100.00% (30/30)    | 100.00% (14/14)   |
+| `bindings/c/src/mpmc_shm.c`                 | 74.64% (1890/2532) | 55.82% (739/1324) |
+
+The generated `bindings/c/include/mpmc/detail/kernel.inc` is included because
+it is compiled production logic and LLVM attributes its executed lines and
+branches to the include file.
 
 ### C++ per-file
 
@@ -98,7 +105,7 @@ reruns stay within one line and two branches of the same total.
 | File                       | Lines            | Branches    |
 | -------------------------- | ---------------- | ----------- |
 | `bindings/rust/src/lib.rs` | 61.36% (27/44)   | not emitted |
-| `bindings/rust/src/shm.rs` | 76.15% (594/780) | not emitted |
+| `bindings/rust/src/shm.rs` | 76.03% (593/780) | not emitted |
 
 `bindings/rust/src/shm_ffi.rs` contains declarations only and has no
 instrumented lines, so it does not appear in the selected report.
@@ -107,15 +114,15 @@ instrumented lines, so it does not appear in the selected report.
 
 | File                                                       | Lines            | Branches         |
 | ---------------------------------------------------------- | ---------------- | ---------------- |
-| `bindings/csharp/Mpmc.Lean/Interop/NativeHandles.cs`       | 85.71% (24/28)   | 50.00% (4/8)     |
-| `bindings/csharp/Mpmc.Lean/Interop/NativeLibraryLoader.cs` | 37.50% (33/88)   | 36.36% (40/110)  |
+| `bindings/csharp/Mpmc.Lean/Interop/NativeHandles.cs`       | 85.71% (24/28)   | 50.00% (2/4)     |
+| `bindings/csharp/Mpmc.Lean/Interop/NativeLibraryLoader.cs` | 37.50% (33/88)   | 36.36% (20/55)   |
 | `bindings/csharp/Mpmc.Lean/Interop/NativeMethods.cs`       | 100.00% (33/33)  | none             |
-| `bindings/csharp/Mpmc.Lean/MpmcQueue.cs`                   | 93.33% (42/45)   | 91.67% (22/24)   |
-| `bindings/csharp/Mpmc.Lean/ShmChannel.cs`                  | 82.29% (316/384) | 60.37% (198/328) |
-| `bindings/csharp/Mpmc.Lean/ShmFluent.cs`                   | 75.56% (306/405) | 71.60% (232/324) |
-| `bindings/csharp/Mpmc.Lean/ShmNative.cs`                   | 74.36% (29/39)   | 62.50% (20/32)   |
-| `bindings/csharp/Mpmc.Lean/ShmSessions.cs`                 | 80.10% (326/407) | 68.75% (242/352) |
-| `bindings/csharp/Mpmc.Lean/ShmTypes.cs`                    | 88.89% (24/27)   | 100.00% (4/4)    |
+| `bindings/csharp/Mpmc.Lean/MpmcQueue.cs`                   | 93.33% (42/45)   | 91.67% (11/12)   |
+| `bindings/csharp/Mpmc.Lean/ShmChannel.cs`                  | 82.29% (316/384) | 60.37% (99/164)  |
+| `bindings/csharp/Mpmc.Lean/ShmFluent.cs`                   | 75.56% (306/405) | 71.60% (116/162) |
+| `bindings/csharp/Mpmc.Lean/ShmNative.cs`                   | 74.36% (29/39)   | 62.50% (10/16)   |
+| `bindings/csharp/Mpmc.Lean/ShmSessions.cs`                 | 80.10% (326/407) | 68.75% (121/176) |
+| `bindings/csharp/Mpmc.Lean/ShmTypes.cs`                    | 88.89% (24/27)   | 100.00% (2/2)    |
 
 ### Python per-file
 
@@ -134,7 +141,7 @@ instrumented lines, so it does not appear in the selected report.
 | `tools/check_yaml_shell.py`        | 71.43% (265/371)   | 61.40% (70/114)  |
 | `tools/clang_tidy.py`              | 0.00% (0/813)      | 0.00% (0/312)    |
 | `tools/clean_shm_sidecars.py`      | 0.00% (0/225)      | 0.00% (0/74)     |
-| `tools/coverage_summary.py`        | 51.29% (139/271)   | 25.47% (27/106)  |
+| `tools/coverage_summary.py`        | 67.13% (194/289)   | 49.12% (56/114)  |
 | `tools/document_reference.py`      | 100.00% (128/128)  | 96.43% (27/28)   |
 | `tools/package_rust_cargo.py`      | 0.00% (0/21)       | 0.00% (0/6)      |
 | `tools/parse_nats_varz.py`         | 70.83% (51/72)     | 63.64% (14/22)   |
@@ -145,7 +152,6 @@ instrumented lines, so it does not appear in the selected report.
 
 | Path or pattern                                                                                    | Kind               | Reason                                                                                         |
 | -------------------------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------- |
-| `bindings/c/include/mpmc/detail/kernel.inc`                                                        | Generated          | Emitted by `lake exe mpmc-codegen`; counting generator output would confuse product coverage.  |
 | `bindings/c/tests/kernel_trace*.txt`                                                               | Generated input    | Trace vectors emitted by `lake exe mpmc-kernel-trace`; they are test input, not code.          |
 | `bindings/c/tests`, `bindings/cpp/tests`, `bindings/rust/tests`, `bindings/csharp/Mpmc.Lean.Tests` | Test code          | Tests drive the reports; including them would inflate product coverage.                        |
 | `bindings/c/test_support`                                                                          | Test support       | Headers and helpers used only by test translation units.                                       |
@@ -170,8 +176,10 @@ Lean 4.36.0 has no line or branch instrumentation, so this baseline does not
 invent a percentage for `Mpmc/**` or `verification/**`. Executable definitions
 are `Mpmc/KernelTest.lean` (`lake exe mpmc-kernel-trace`),
 `Mpmc/Codegen.lean` (`lake exe mpmc-codegen`), and
-`scripts/CheckAxioms.lean`; the remaining modules are proof-only. A follow-up
-will define executable test targets, exclusions, and a Lean-specific policy.
+`scripts/CheckAxioms.lean`; the remaining modules are proof-only. The generated
+`kernel.inc` is included in the C report because LLVM attributes its executed
+lines and branches to the include file. A follow-up will define executable test
+targets, exclusions, and a Lean-specific policy.
 
 The tracked `tools/*.sh` files are operational entry points without a unit-test
 harness; executing them to sample lines would run install, packaging, and
