@@ -61,9 +61,9 @@ process runs are isolated test selections.
 | C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527) | 72.04% (389/540)   |
 | Rust         | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 75.36% (621/824)   | not emitted        |
 | Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 21.36% (176/824)   | not emitted        |
-| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.75% (1132/1456) | 64.30% (760/1182)  |
+| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456) | 64.47% (762/1182)  |
 | C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)  | 12.18% (144/1182)  |
-| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 50.85% (4733/9308) | 41.89% (1404/3352) |
+| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 59.52% (5540/9308) | 50.45% (1691/3352) |
 | Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured       | not measured       |
 | Shell        | `tools/*.sh`                           | `tools/coverage.sh shell`  | not measured       | not measured       |
 
@@ -112,7 +112,7 @@ instrumented lines, so it does not appear in the selected report.
 | `bindings/csharp/Mpmc.Lean/Interop/NativeMethods.cs`       | 100.00% (33/33)  | none             |
 | `bindings/csharp/Mpmc.Lean/MpmcQueue.cs`                   | 93.33% (42/45)   | 91.67% (22/24)   |
 | `bindings/csharp/Mpmc.Lean/ShmChannel.cs`                  | 82.29% (316/384) | 60.37% (198/328) |
-| `bindings/csharp/Mpmc.Lean/ShmFluent.cs`                   | 75.31% (305/405) | 70.99% (230/324) |
+| `bindings/csharp/Mpmc.Lean/ShmFluent.cs`                   | 75.56% (306/405) | 71.60% (232/324) |
 | `bindings/csharp/Mpmc.Lean/ShmNative.cs`                   | 74.36% (29/39)   | 62.50% (20/32)   |
 | `bindings/csharp/Mpmc.Lean/ShmSessions.cs`                 | 80.10% (326/407) | 68.75% (242/352) |
 | `bindings/csharp/Mpmc.Lean/ShmTypes.cs`                    | 88.89% (24/27)   | 100.00% (4/4)    |
@@ -130,7 +130,7 @@ instrumented lines, so it does not appear in the selected report.
 | `tools/check_codeql_alerts.py`     | 84.28% (1094/1298) | 71.77% (267/372) |
 | `tools/check_config.py`            | 74.65% (592/793)   | 69.21% (209/302) |
 | `tools/check_docs.py`              | 86.15% (398/462)   | 77.42% (144/186) |
-| `tools/check_embedded_python.py`   | 0.00% (0/1040)     | 0.00% (0/418)    |
+| `tools/check_embedded_python.py`   | 77.60% (807/1040)  | 68.66% (287/418) |
 | `tools/check_yaml_shell.py`        | 71.43% (265/371)   | 61.40% (70/114)  |
 | `tools/clang_tidy.py`              | 0.00% (0/813)      | 0.00% (0/312)    |
 | `tools/clean_shm_sidecars.py`      | 0.00% (0/225)      | 0.00% (0/74)     |
@@ -190,6 +190,7 @@ host that provides one.
 | `coverlet.collector`                                 | 6.0.4         | C# line and branch collector                            |
 | `coverage.py`                                        | 7.18.0        | Python line and branch measurement                      |
 | PyYAML                                               | 6.0.4         | Python tool selftest dependency                         |
+| `ruff`                                               | 0.17.6        | Embedded Python snippet selftest dependency             |
 | Lean and Lake                                        | 4.36.0        | Lean policy and executable definitions                  |
 | `bashcov`                                            | 4.0.3         | Shell measurement option; not usable with the host Ruby |
 | `kcov`                                               | not installed | Shell measurement option; unavailable on this host      |
