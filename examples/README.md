@@ -5,10 +5,14 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Examples
 
-Six scenarios with the same names and intent in every binding, plus a
+These are six scenarios with the same names and intent in every binding, plus a
 cross-language shared-memory demo and the wire format that scenario 06
-implements. Every runnable example uses only the public API; payload sizes and
-threading details follow each binding's idioms.
+implements.
+
+Every runnable example uses only the public API; payload sizes and threading
+details follow each binding's idioms.
+
+## Scenarios
 
 | #   | Scenario                             | C                                          | C++                                                | Rust                                               | C#                                                     |
 | --- | ------------------------------------ | ------------------------------------------ | -------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------ |
@@ -30,6 +34,17 @@ runs it. The Rust tests are named `<scenario>_test`; the other bindings use the
 scenario name. Examples 03–06 use system shared memory and are tagged
 `no-sandbox` where the sandbox hides the host namespace.
 
+## What each one shows
+
+| Example | Lesson                                                                                               |
+| ------- | ---------------------------------------------------------------------------------------------------- |
+| 01      | Full and empty return values; FIFO order.                                                            |
+| 02      | Exactly-once jobs with several producers and consumers.                                              |
+| 03      | Unique names, bounded retry, deadlines, and cleanup on error.                                        |
+| 04      | Reserve, write in place, publish, and read in place.                                                 |
+| 05      | Treat `no_buffer` as backpressure and retire a channel cleanly.                                      |
+| 06      | Chunk a logical 4/8 GiB object over a dedicated channel; verify every byte without materializing it. |
+
 ## Cross-language demo
 
 The [C++/C#/Rust shared-memory demo](cross_language/README.md) starts three
@@ -45,17 +60,6 @@ bazel test -c opt //examples/cross_language:cross_language_test --test_output=al
 [`large_object/README.md`](large_object/README.md) specifies the chunked stream
 used by scenario 06 in all four bindings and by the streamed-object benchmark.
 It documents an on-the-wire protocol, not a runnable target.
-
-## What each one shows
-
-| Example | Lesson                                                                                               |
-| ------- | ---------------------------------------------------------------------------------------------------- |
-| 01      | Full and empty return values; FIFO order.                                                            |
-| 02      | Exactly-once jobs with several producers and consumers.                                              |
-| 03      | Unique names, bounded retry, deadlines, and cleanup on error.                                        |
-| 04      | Reserve, write in place, publish, and read in place.                                                 |
-| 05      | Treat `no_buffer` as backpressure and retire a channel cleanly.                                      |
-| 06      | Chunk a logical 4/8 GiB object over a dedicated channel; verify every byte without materializing it. |
 
 ## Layout
 

@@ -5,8 +5,8 @@ SPDX-License-Identifier: CPAL-1.0
 
 # mpmc-lean
 
-A bounded MPMC queue and a named shared-memory channel for C11, C++17, Rust,
-and C# 15 / .NET 11.
+A bounded MPMC queue and a named shared-memory channel for C11, C++17, Rust, and
+C# 15 / .NET 11.
 
 |             |                                                                                                                         |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -38,6 +38,8 @@ while (queue.TryPop(out ulong jobId))
 }
 ```
 
+### C++17
+
 The same contract in C++17. `mpmc::queue::push` and `pop` return `false` when
 the queue is full or empty, and never block or allocate.
 
@@ -61,6 +63,8 @@ int main() {
   return 0;
 }
 ```
+
+### Rust
 
 The Rust binding uses `Result` and `Option`. A push at capacity returns
 `Err(PushError::Full)`.
@@ -86,8 +90,7 @@ Capacity must be a power of two in `[2, 2^24]`. C, C++, Rust, and C# share one
 C ABI; the C queue and shared-memory first-run snippets are in
 [Getting started](docs/getting-started.md).
 
-Build the snippets with the flags in that guide.
-Verify the repository:
+Build the snippets with the flags in that guide. Verify the repository:
 
 ```sh
 bazel test -c opt //...
@@ -113,32 +116,34 @@ atomic, and package details.
 ## Documentation
 
 - [Documentation hub](docs/index.md): task-oriented index of every guide.
-- [Getting started](docs/getting-started.md)
+- [Getting started](docs/getting-started.md).
 - [Concepts](docs/concepts/queue.md): [queue](docs/concepts/queue.md),
   [shared memory](docs/concepts/shared-memory.md),
-  [portability](docs/concepts/portability.md),
-  [verification boundary](docs/concepts/verification-boundary.md)
+  [portability](docs/concepts/portability.md), and the
+  [verification boundary](docs/concepts/verification-boundary.md).
 - [Bindings](docs/bindings/index.md): [C](docs/bindings/c.md),
-  [C++](docs/bindings/cpp.md), [Rust](docs/bindings/rust.md),
-  [C#](docs/bindings/csharp.md)
+  [C++](docs/bindings/cpp.md), [Rust](docs/bindings/rust.md), and
+  [C#](docs/bindings/csharp.md).
 - [Examples](examples/): six runnable scenarios per language, plus a
-  [C++/C#/Rust shared-memory interop demo](examples/cross_language/README.md)
-- [Operations](docs/operations/build.md): build, test, benchmark, verify, quality, release
+  [C++/C#/Rust shared-memory interop demo](examples/cross_language/README.md).
+- [Operations](docs/operations/build.md): build, test, benchmark, verify,
+  quality, and release.
 - [Design](docs/design/proof.md): algorithm, proof, shared-memory, C# design,
-  [fluent consumers](docs/design/fluent-api.md),
-  [cooperative disposition](docs/design/disposition.md)
+  [fluent consumers](docs/design/fluent-api.md), and
+  [cooperative disposition](docs/design/disposition.md).
 
 ## Verification
 
-The Lean development proves FIFO and linearizability for the
-sequentially-consistent kernel-event core. CBMC checks selected production C
-functions over their full input domains, plus bounded initializer and kernel
-checks. The printer, compiler and 16-byte atomic lowering, POSIX lifecycle,
-weak-memory refinement, the Rust FFI layer, the C# state machine, and progress
-are trusted or tested, not proved.
+- The Lean development proves FIFO and linearizability for the
+  sequentially-consistent kernel-event core.
+- CBMC checks selected production C functions over their full input domains,
+  plus bounded initializer and kernel checks.
+- The printer, compiler and 16-byte atomic lowering, POSIX lifecycle,
+  weak-memory refinement, the Rust FFI layer, the C# state machine, and progress
+  are trusted or tested, not proved.
 
-See [the verification boundary](docs/concepts/verification-boundary.md) for
-the exact claims.
+See [the verification boundary](docs/concepts/verification-boundary.md) for the
+exact claims.
 
 ## License
 
