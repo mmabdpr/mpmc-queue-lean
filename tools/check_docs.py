@@ -77,7 +77,7 @@ HORIZONTAL_RULE = re.compile(
 )
 HTML_BLOCK = re.compile(r"^ {0,3}<")
 COMMENT_START = re.compile(r"^[ \t]*<!--")
-COMMENT_END = re.compile(r"-->")
+COMMENT_END = re.compile(r"--!?>")
 INLINE_CODE = re.compile(r"`[^`\n]*`")
 BLOCK_STARTS = (
     ATX_HEADING,
@@ -629,6 +629,8 @@ def _selftest_fixtures(root: Path) -> ParagraphException:
         "[Nested inner](../nested-inner.md)\n"
         "[Reference broken](../reference-broken.md)\n"
         "[Reference good](../reference-good.md)\n"
+        "[Comment end](../comment-end.md)\n"
+        "[Unterminated comment](../unterminated-comment.md)\n"
         "[External](https://example.com/page)\n",
     )
     _write_fixture(
@@ -697,6 +699,16 @@ def _selftest_fixtures(root: Path) -> ParagraphException:
         root / "reference-target.md",
         "# Reference target\n\nText.\n",
     )
+    _write_fixture(
+        root / "comment-end.md",
+        "# Comment end\n\n"
+        "<!-- terminated with --!>\n"
+        "[Missing after comment](missing-comment.md)\n",
+    )
+    _write_fixture(
+        root / "unterminated-comment.md",
+        "# Unterminated comment\n\n<!-- no end\n",
+    )
     _write_fixture(root / "orphan.md", "# Orphan\n\nText.\n")
     return ParagraphException(
         path="allowlisted.md",
@@ -733,6 +745,8 @@ def _selftest_structure(root: Path, exception: ParagraphException) -> list[str]:
         "nested-inner.md links to missing missing.png",
         "reference-broken.md links to missing missing-ref.md",
         "reference-broken.md links to missing missing-ref.png",
+        "comment-end.md links to missing missing-comment.md",
+        "unterminated-comment.md: unterminated HTML comment",
     )
     failures.extend(
         f"missing diagnostic {needle!r}; got {errors!r}"
@@ -846,7 +860,8 @@ def _selftest() -> int:
         return 1
     print(  # noqa: T201 - CLI output
         "docs: selftest passed (orphan, broken link, image, H1, paragraph, "
-        "exclusions, allowlist, nested links, references, transitive reachability)"
+        "exclusions, allowlist, nested links, references, transitive reachability, "
+        "comment terminators)"
     )
     return 0
 
