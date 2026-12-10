@@ -62,6 +62,8 @@ benchmark as a correctness or proof claim.
 
 - Keep the SPDX copyright and license header (2026 Mohammad Mahdi
   Abdollahpour, CPAL-1.0) in every file.
-- Run `python3 tools/check_docs.py` after changing a link.
+- Run `python3 tools/check_docs.py` after adding a page or changing a link; it
+  checks reachability from the index, one H1 per page, local links and images,
+  and paragraph length. `--selftest` exercises the checker itself.
 - Run `tools/quality.sh` before submitting; it checks Prettier, Markdownlint,
-  local links and anchors, and REUSE licensing.
+  local links and anchors, page structure, and REUSE licensing.
