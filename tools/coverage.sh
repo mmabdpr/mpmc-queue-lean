@@ -532,16 +532,13 @@ EOF
     export COVERAGE_PROCESS_START="$rc"
     export COVERAGE_FILE="$out/python/.coverage"
     export PYTHONPATH="$out/python/site${PYTHONPATH:+:$PYTHONPATH}"
+    require_command ruff
     run "$python_bin" "$root/tools/check_analyzer_set.py" --selftest
     run "$python_bin" "$root/tools/check_ci_guards.py" --selftest
     run "$python_bin" "$root/tools/check_codeql_alerts.py" --selftest
     run "$python_bin" "$root/tools/check_config.py" --selftest
     run "$python_bin" "$root/tools/check_docs.py" --selftest
-    if command -v ruff >/dev/null 2>&1; then
-      run "$python_bin" "$root/tools/check_embedded_python.py" --selftest
-    else
-      log "python: check_embedded_python selftest skipped (Ruff not installed)"
-    fi
+    run "$python_bin" "$root/tools/check_embedded_python.py" --selftest
     run "$python_bin" "$root/tools/check_yaml_shell.py" --selftest
     run "$python_bin" "$root/tools/check_docs.py"
     run "$python_bin" "$root/tools/document_reference.py"
