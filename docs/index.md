@@ -64,14 +64,15 @@ language page.
 
 ## Operations
 
-| Guide                                             | What it covers                                                   |
-| ------------------------------------------------- | ---------------------------------------------------------------- |
-| [Build](operations/build.md)                      | Toolchain, commands, SDK install, and package staging.           |
-| [Tests](operations/test.md)                       | Full suite, per-binding tests, sanitizers, and proof checks.     |
-| [Benchmarks](operations/benchmark.md)             | Queue, channel, fluent, large-object, and C# lease measurements. |
-| [Source-level verification](operations/verify.md) | CBMC checks, labels, and what is not source-verified.            |
-| [Source quality](operations/quality.md)           | Local and hosted gates, analyzers, audits, and CodeQL.           |
-| [Release](operations/release.md)                  | Tagging, publishing, assets, and recovery.                       |
+| Guide                                             | What it covers                                                    |
+| ------------------------------------------------- | ----------------------------------------------------------------- |
+| [Build](operations/build.md)                      | Toolchain, commands, SDK install, and package staging.            |
+| [Tests](operations/test.md)                       | Full suite, per-binding tests, sanitizers, and proof checks.      |
+| [Coverage](operations/coverage.md)                | Unit line and branch baseline, runner, exclusions, and tool pins. |
+| [Benchmarks](operations/benchmark.md)             | Queue, channel, fluent, large-object, and C# lease measurements.  |
+| [Source-level verification](operations/verify.md) | CBMC checks, labels, and what is not source-verified.             |
+| [Source quality](operations/quality.md)           | Local and hosted gates, analyzers, audits, and CodeQL.            |
+| [Release](operations/release.md)                  | Tagging, publishing, assets, and recovery.                        |
 
 ### Benchmark harness reference
 
@@ -122,7 +123,7 @@ the repository entry point; this page is the documentation hub.
 | Start here   | [Getting started](getting-started.md), [Examples](../examples/README.md), [Cross-language demo](../examples/cross_language/README.md), [Large-object stream](../examples/large_object/README.md)                                                                                |
 | Concepts     | [Queue](concepts/queue.md), [Shared-memory channel](concepts/shared-memory.md), [Portability](concepts/portability.md), [Verification boundary](concepts/verification-boundary.md)                                                                                              |
 | Bindings     | [Overview](bindings/index.md), [C](bindings/c.md), [C++](bindings/cpp.md), [Rust](bindings/rust.md), [C#](bindings/csharp.md), [Rust crate](../bindings/rust/README.md), [C# source](../bindings/csharp/README.md), [Mpmc.Lean package](../bindings/csharp/Mpmc.Lean/README.md) |
-| Operations   | [Build](operations/build.md), [Tests](operations/test.md), [Benchmarks](operations/benchmark.md), [Verification](operations/verify.md), [Quality](operations/quality.md), [Release](operations/release.md)                                                                      |
+| Operations   | [Build](operations/build.md), [Tests](operations/test.md), [Coverage](operations/coverage.md), [Benchmarks](operations/benchmark.md), [Verification](operations/verify.md), [Quality](operations/quality.md), [Release](operations/release.md)                                  |
 | Benchmarks   | [Shared-memory harness](../bench/shm/README.md), [Protocol](../bench/shm/PROTOCOL.md), [C# lease](../bench/csharp/README.md), [Large-object comparison](../bench/large_compare/README.md)                                                                                       |
 | Design       | [Algorithm](design/algorithm.md), [Proof](design/proof.md), [Shared-memory design](design/shared-memory-design.md), [Disposition](design/disposition.md), [Fluent API](design/fluent-api.md), [C# design](design/csharp-design.md)                                              |
 | Project      | [Contributing](../CONTRIBUTING.md), [Style](style.md), [Agent workflow](../AGENTS.md), [Releasing](../RELEASING.md), [Security](../SECURITY.md), [Changelog](../CHANGELOG.md), [README](../README.md)                                                                           |

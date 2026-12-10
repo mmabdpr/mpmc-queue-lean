@@ -1,0 +1,214 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+SPDX-License-Identifier: CPAL-1.0
+-->
+
+# Coverage baseline
+
+This page records the measured unit line and branch coverage for every
+first-party language and the exact commands that reproduce it.
+
+## Commands
+
+Install the pinned Python coverage environment once per checkout:
+
+```sh
+tools/coverage.sh install
+```
+
+Run one measured language:
+
+```sh
+tools/coverage.sh c
+tools/coverage.sh cpp
+tools/coverage.sh rust
+tools/coverage.sh csharp
+tools/coverage.sh python
+```
+
+Run every measured language and print the Lean and shell policies:
+
+```sh
+tools/coverage.sh all
+```
+
+Prove that the threshold gate rejects uncovered lines and branches:
+
+```sh
+tools/coverage.sh selftest
+```
+
+Reports are written under `.coverage/<language>/` as `summary.txt` and
+`summary.json`. Set `COVERAGE_OUT` to move the artifact directory, and
+`QUALITY_TOOLS_DIR` to reuse another pinned tool directory.
+
+`LLVM_BIN` selects a directory containing matching `clang`, `clang++`,
+`llvm-cov`, and `llvm-profdata`. `COVERAGE_CC`, `COVERAGE_CXX`, and `PYTHON`
+override the compiler and interpreter. The runner verifies that the clang and
+`llvm-cov` major versions match before measuring anything.
+
+## Baseline
+
+Measured on 2026-12-10 on macOS 27.2.1 arm64 with the pinned tools listed
+below. Unit rows are the preferred baseline. Process rows report cross-process
+tests separately; the Rust total includes those tests, while the C and C#
+process runs are isolated test selections.
+
+| Area         | Scope                                  | Command                    | Lines              | Branches           |
+| ------------ | -------------------------------------- | -------------------------- | ------------------ | ------------------ |
+| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 75.47% (2151/2850) | 57.04% (818/1434)  |
+| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.86% (1289/2638) | 28.72% (386/1344)  |
+| C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527) | 72.04% (389/540)   |
+| Rust         | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 75.36% (621/824)   | not emitted        |
+| Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 21.36% (176/824)   | not emitted        |
+| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.75% (1132/1456) | 64.30% (760/1182)  |
+| C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)  | 12.18% (144/1182)  |
+| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 50.85% (4733/9308) | 41.89% (1404/3352) |
+| Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured       | not measured       |
+| Shell        | `tools/*.sh`                           | `tools/coverage.sh shell`  | not measured       | not measured       |
+
+The C process test contributes no line or branch that the unit suite does not
+already execute, so both C totals are equal. The C# unit run excludes the
+`ProcessTests` class; the process row is the isolated cross-process run.
+
+Two C# disposal and timeout races can move one line or two branches between
+runs. The committed percentages are from one `tools/coverage.sh all` run;
+reruns stay within one line and two branches of the same total.
+
+### C per-file
+
+| File                                       | Lines              | Branches          |
+| ------------------------------------------ | ------------------ | ----------------- |
+| `bindings/c/include/mpmc.h`                | 80.00% (24/30)     | 57.14% (8/14)     |
+| `bindings/c/include/mpmc/detail/atomics.h` | 94.23% (98/104)    | 66.67% (12/18)    |
+| `bindings/c/include/mpmc/detail/impl.h`    | 69.80% (104/149)   | 70.31% (45/64)    |
+| `bindings/c/include/mpmc/shm.h`            | 100.00% (5/5)      | none              |
+| `bindings/c/src/mpmc.c`                    | 100.00% (30/30)    | 100.00% (14/14)   |
+| `bindings/c/src/mpmc_shm.c`                | 74.64% (1890/2532) | 55.82% (739/1324) |
+
+### C++ per-file
+
+| File                                       | Lines              | Branches         |
+| ------------------------------------------ | ------------------ | ---------------- |
+| `bindings/cpp/include/mpmc/shm.hpp`        | 94.29% (231/245)   | 79.31% (46/58)   |
+| `bindings/cpp/include/mpmc/shm_fluent.hpp` | 80.50% (1032/1282) | 71.16% (343/482) |
+
+### Rust per-file
+
+| File                       | Lines            | Branches    |
+| -------------------------- | ---------------- | ----------- |
+| `bindings/rust/src/lib.rs` | 61.36% (27/44)   | not emitted |
+| `bindings/rust/src/shm.rs` | 76.15% (594/780) | not emitted |
+
+`bindings/rust/src/shm_ffi.rs` contains declarations only and has no
+instrumented lines, so it does not appear in the selected report.
+
+### C# per-file
+
+| File                                                       | Lines            | Branches         |
+| ---------------------------------------------------------- | ---------------- | ---------------- |
+| `bindings/csharp/Mpmc.Lean/Interop/NativeHandles.cs`       | 85.71% (24/28)   | 50.00% (4/8)     |
+| `bindings/csharp/Mpmc.Lean/Interop/NativeLibraryLoader.cs` | 37.50% (33/88)   | 36.36% (40/110)  |
+| `bindings/csharp/Mpmc.Lean/Interop/NativeMethods.cs`       | 100.00% (33/33)  | none             |
+| `bindings/csharp/Mpmc.Lean/MpmcQueue.cs`                   | 93.33% (42/45)   | 91.67% (22/24)   |
+| `bindings/csharp/Mpmc.Lean/ShmChannel.cs`                  | 82.29% (316/384) | 60.37% (198/328) |
+| `bindings/csharp/Mpmc.Lean/ShmFluent.cs`                   | 75.31% (305/405) | 70.99% (230/324) |
+| `bindings/csharp/Mpmc.Lean/ShmNative.cs`                   | 74.36% (29/39)   | 62.50% (20/32)   |
+| `bindings/csharp/Mpmc.Lean/ShmSessions.cs`                 | 80.10% (326/407) | 68.75% (242/352) |
+| `bindings/csharp/Mpmc.Lean/ShmTypes.cs`                    | 88.89% (24/27)   | 100.00% (4/4)    |
+
+### Python per-file
+
+| File                               | Lines              | Branches         |
+| ---------------------------------- | ------------------ | ---------------- |
+| `tools/bench_iox2_summary.py`      | 0.00% (0/65)       | 0.00% (0/20)     |
+| `tools/bench_large_compare.py`     | 37.00% (431/1165)  | 14.53% (50/344)  |
+| `tools/bench_large_summary.py`     | 0.00% (0/25)       | 0.00% (0/8)      |
+| `tools/bench_summary.py`           | 74.14% (195/263)   | 67.31% (70/104)  |
+| `tools/check_analyzer_set.py`      | 80.02% (733/916)   | 73.02% (295/404) |
+| `tools/check_ci_guards.py`         | 70.75% (254/359)   | 60.94% (78/128)  |
+| `tools/check_codeql_alerts.py`     | 84.28% (1094/1298) | 71.77% (267/372) |
+| `tools/check_config.py`            | 74.65% (592/793)   | 69.21% (209/302) |
+| `tools/check_docs.py`              | 86.15% (398/462)   | 77.42% (144/186) |
+| `tools/check_embedded_python.py`   | 0.00% (0/1040)     | 0.00% (0/418)    |
+| `tools/check_yaml_shell.py`        | 71.43% (265/371)   | 61.40% (70/114)  |
+| `tools/clang_tidy.py`              | 0.00% (0/813)      | 0.00% (0/312)    |
+| `tools/clean_shm_sidecars.py`      | 0.00% (0/225)      | 0.00% (0/74)     |
+| `tools/coverage_summary.py`        | 51.29% (139/271)   | 25.47% (27/106)  |
+| `tools/document_reference.py`      | 100.00% (128/128)  | 96.43% (27/28)   |
+| `tools/package_rust_cargo.py`      | 0.00% (0/21)       | 0.00% (0/6)      |
+| `tools/parse_nats_varz.py`         | 70.83% (51/72)     | 63.64% (14/22)   |
+| `tools/release.py`                 | 0.00% (0/265)      | 0.00% (0/74)     |
+| `tools/summarize_large_compare.py` | 59.92% (453/756)   | 46.36% (153/330) |
+
+## Exclusions
+
+| Path or pattern                                                                                    | Kind               | Reason                                                                                         |
+| -------------------------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------- |
+| `bindings/c/include/mpmc/detail/kernel.inc`                                                        | Generated          | Emitted by `lake exe mpmc-codegen`; counting generator output would confuse product coverage.  |
+| `bindings/c/tests/kernel_trace*.txt`                                                               | Generated input    | Trace vectors emitted by `lake exe mpmc-kernel-trace`; they are test input, not code.          |
+| `bindings/c/tests`, `bindings/cpp/tests`, `bindings/rust/tests`, `bindings/csharp/Mpmc.Lean.Tests` | Test code          | Tests drive the reports; including them would inflate product coverage.                        |
+| `bindings/c/test_support`                                                                          | Test support       | Headers and helpers used only by test translation units.                                       |
+| `bindings/csharp/Mpmc.Lean.NegativeFixture`                                                        | Test fixture       | Intentionally uncompilable analyzer fixture, checked by `tools/test_csharp_negative.sh`.       |
+| `bindings/csharp/Mpmc.Lean.Package`, `bindings/csharp/Mpmc.Lean.PackageConsumer`                   | Packaging fixture  | Placeholder package and external consumer, checked by the package smoke tests.                 |
+| `bindings/csharp/Mpmc.Lean.ProcessHarness`                                                         | Process harness    | Standalone peer process for the C# process tests, not library code.                            |
+| `examples`                                                                                         | Examples           | User-facing samples; they demonstrate the API rather than implement it.                        |
+| `bench`                                                                                            | Benchmarks         | Measurement code, comparisons, and adapters; not part of the shipped bindings.                 |
+| `tests/consumer`                                                                                   | Installed consumer | Exercises installed packages as a consumer; covered by package smoke tests, not unit coverage. |
+| `verification/cbmc`                                                                                | Proof harnesses    | CBMC proof inputs; they are not linked into product tests.                                     |
+| `Mpmc`, `scripts/CheckAxioms.lean`                                                                 | Proof and model    | Lean proof modules and axiom checker; see the Lean policy below.                               |
+| `tools/*.sh`                                                                                       | Shell operations   | Operational entry points without a unit-test harness; see the shell policy below.              |
+| `**/bin`, `**/obj`, `bindings/rust/target`                                                         | Build output       | Compiler and test build artifacts.                                                             |
+
+No vendored first-party source is counted. `bench/comparators` and
+`bench/reference` contain comparison and reference stubs, not shipped library
+code.
+
+## Lean and shell policy
+
+Lean 4.36.0 has no line or branch instrumentation, so this baseline does not
+invent a percentage for `Mpmc/**` or `verification/**`. Executable definitions
+are `Mpmc/KernelTest.lean` (`lake exe mpmc-kernel-trace`),
+`Mpmc/Codegen.lean` (`lake exe mpmc-codegen`), and
+`scripts/CheckAxioms.lean`; the remaining modules are proof-only. A follow-up
+will define executable test targets, exclusions, and a Lean-specific policy.
+
+The tracked `tools/*.sh` files are operational entry points without a unit-test
+harness; executing them to sample lines would run install, packaging, and
+release paths. `bashcov` 4.0.3 requires Ruby 3.2 or newer (this host has
+2.6.10), and `kcov` is not installed on macOS. The follow-up is to extract
+testable shell functions, add a bats suite, and run `bashcov` or `kcov` on a
+host that provides one.
+
+## Tool versions
+
+| Tool                                                 | Version       | Role                                                    |
+| ---------------------------------------------------- | ------------- | ------------------------------------------------------- |
+| LLVM `clang`, `clang++`, `llvm-cov`, `llvm-profdata` | 23.1.7        | C, C++, and Rust source instrumentation                 |
+| `rustc`, `cargo`                                     | 1.100.1       | Rust build and test execution                           |
+| .NET SDK                                             | 11.0.100      | C# build and test execution                             |
+| `coverlet.collector`                                 | 6.0.4         | C# line and branch collector                            |
+| `coverage.py`                                        | 7.18.0        | Python line and branch measurement                      |
+| PyYAML                                               | 6.0.4         | Python tool selftest dependency                         |
+| Lean and Lake                                        | 4.36.0        | Lean policy and executable definitions                  |
+| `bashcov`                                            | 4.0.3         | Shell measurement option; not usable with the host Ruby |
+| `kcov`                                               | not installed | Shell measurement option; unavailable on this host      |
+
+Python pins live in `tools/coverage/requirements.txt` and are installed into
+`.quality-tools/coverage-venv`. The runner does not modify system Python or
+system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
+`clang` and `llvm-cov` pair is a hard error instead of a silent fallback.
+
+## Limits
+
+- Coverage is local instrumentation, not a correctness, proof, or performance
+  claim. It says which executable lines and branches the tests reached.
+- Rust reports no branch percentage because LLVM does not emit branch records
+  for Rust in this configuration; line coverage is still measured.
+- Counts come from `-O0` instrumented builds. Release optimization can move or
+  eliminate lines, so compare runs with the same commands and tool versions.
+- The baseline is not enforced in CI yet. The runner supports `--min-lines` and
+  `--min-branches`, and `tools/coverage.sh selftest` proves that an uncovered
+  line or branch fails those thresholds.
+- Lean and shell remain policy exceptions with concrete follow-ups; they are
+  not counted as 100% and are not hidden behind a synthetic number.
