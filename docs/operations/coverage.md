@@ -38,6 +38,9 @@ Prove that the threshold gate rejects uncovered lines and branches:
 tools/coverage.sh selftest
 ```
 
+That command also runs the exact-suppression selftest,
+`python3 tools/coverage_summary.py --suppressions-selftest`.
+
 Reports are written under `.coverage/<language>/` as `summary.txt` and
 `summary.json`. Set `COVERAGE_OUT` to move the artifact directory, and
 `QUALITY_TOOLS_DIR` to reuse another pinned tool directory.
@@ -46,6 +49,65 @@ Reports are written under `.coverage/<language>/` as `summary.txt` and
 `llvm-cov`, and `llvm-profdata`. `COVERAGE_CC`, `COVERAGE_CXX`, and `PYTHON`
 override the compiler and interpreter. The runner verifies that the clang and
 `llvm-cov` major versions match before measuring anything.
+
+## Suppressions and generated code
+
+LLVM 23.1.7 and 18.1.8 ignore `LCOV_EXCL_LINE`, `LCOV_EXCL_BR_LINE`, and
+`LCOV_EXCL_START/STOP` in `llvm-cov export -format=lcov`. The runner therefore
+applies exact reviewed records itself, after parsing the reports and before any
+threshold check.
+
+### Suppression records
+
+`tools/coverage/suppressions.txt` holds one record per line:
+
+```text
+path:line:kind:reason
+```
+
+| Field    | Contract                                                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------------------- |
+| `path`   | One exact repository-relative first-party C path under `bindings/c/include/` or `bindings/c/src/`.         |
+| `line`   | One positive decimal line number.                                                                          |
+| `kind`   | `line` removes that exact uncovered line; `branch` removes the one uncovered branch recorded at that line. |
+| `reason` | Required non-empty prose: why the item is unreachable or unobservable, not that a test is missing.         |
+
+Blank lines and `#` comment lines are ignored. The following fail the run:
+
+- a glob, range, absolute, `..`, missing, test-code, or non-first-party path;
+- an unknown kind, a missing reason, a duplicate record, or a non-numeric line;
+- a stale record whose file, line, or uncovered branch is no longer reported;
+- a record for an already covered line, which would shrink the denominator;
+- a `branch` record whose line has two or more uncovered branches, because one
+  record must name exactly one branch.
+
+Apply records only after proving the item is unreachable or a tool limitation.
+Do not use them to hide a missing test, and never replace several records with a
+pattern. One exact line or branch per record, with a concrete reason.
+
+The current records cover `bindings/c/src/mpmc_shm.c:477-479`: the crash-hook
+branch and the `_exit` call plus its closing brace. `_exit` terminates the
+process before LLVM can flush a profile, so no report can record that edge or
+those lines as covered.
+
+### Generated code
+
+`tools/coverage/generated.txt` holds one exact generated path per line:
+
+```text
+path:reason
+```
+
+The same exact-path, no-glob, existing-file, and non-empty-reason rules apply,
+and an unused path fails the run. Add a path only after proving a generator
+reproduces it byte for byte and the checked-in copy is not hand-edited; the
+reason must name the generator and why its output cannot carry a hand-written
+test. There is no broad generated-file glob.
+
+`bindings/c/include/mpmc/detail/kernel.inc` is the only current entry.
+`lake exe mpmc-codegen` emits it from `Mpmc/Kernel.lean`, CI regenerates and
+diffs it, and its `default: __builtin_trap();` tails are unreachable from the
+generated state machine.
 
 ## Baseline
 
@@ -56,8 +118,8 @@ and C# process rows are isolated test selections.
 
 | Area         | Scope                                  | Command                    | Lines              | Branches           |
 | ------------ | -------------------------------------- | -------------------------- | ------------------ | ------------------ |
-| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 76.75% (2341/3050) | 58.72% (882/1502)  |
-| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 50.35% (1429/2838) | 30.38% (429/1412)  |
+| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 75.53% (2151/2848) | 57.08% (818/1433)  |
+| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.86% (1289/2638) | 28.72% (386/1344)  |
 | C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527) | 72.04% (389/540)   |
 | Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 75.24% (620/824)   | not emitted        |
 | Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 21.36% (176/824)   | not emitted        |
@@ -67,6 +129,10 @@ and C# process rows are isolated test selections.
 | Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured       | not measured       |
 | Shell        | `tools/*.sh`                           | `tools/coverage.sh shell`  | not measured       | not measured       |
 
+The C rows were remeasured after the suppression and generated-code policy
+landed. The remaining rows are the preceding full-run snapshot and move on the
+next `tools/coverage.sh all`.
+
 The C process test contributes no line or branch that the unit suite does not
 already execute, so the full and unit C totals are equal. The C# unit run
 excludes the `ProcessTests` class; the process row is the isolated
@@ -74,24 +140,24 @@ cross-process run.
 
 Two C# disposal and timeout races can move the total by two lines or one
 branch between runs. One concurrent C stress branch can also move between runs.
-The committed percentages are from one `tools/coverage.sh all` run; reruns stay
+The committed percentages come from the recorded single runs; reruns stay
 within two lines and one branch of the same total.
 
 ### C per-file
 
-| File                                        | Lines              | Branches          |
-| ------------------------------------------- | ------------------ | ----------------- |
-| `bindings/c/include/mpmc.h`                 | 80.00% (24/30)     | 57.14% (8/14)     |
-| `bindings/c/include/mpmc/detail/atomics.h`  | 94.23% (98/104)    | 66.67% (12/18)    |
-| `bindings/c/include/mpmc/detail/impl.h`     | 69.80% (104/149)   | 70.31% (45/64)    |
-| `bindings/c/include/mpmc/detail/kernel.inc` | 95.00% (190/200)   | 94.12% (64/68)    |
-| `bindings/c/include/mpmc/shm.h`             | 100.00% (5/5)      | none              |
-| `bindings/c/src/mpmc.c`                     | 100.00% (30/30)    | 100.00% (14/14)   |
-| `bindings/c/src/mpmc_shm.c`                 | 74.64% (1890/2532) | 55.82% (739/1324) |
+| File                                       | Lines              | Branches          |
+| ------------------------------------------ | ------------------ | ----------------- |
+| `bindings/c/include/mpmc.h`                | 80.00% (24/30)     | 57.14% (8/14)     |
+| `bindings/c/include/mpmc/detail/atomics.h` | 94.23% (98/104)    | 66.67% (12/18)    |
+| `bindings/c/include/mpmc/detail/impl.h`    | 69.80% (104/149)   | 70.31% (45/64)    |
+| `bindings/c/include/mpmc/shm.h`            | 100.00% (5/5)      | none              |
+| `bindings/c/src/mpmc.c`                    | 100.00% (30/30)    | 100.00% (14/14)   |
+| `bindings/c/src/mpmc_shm.c`                | 74.70% (1890/2530) | 55.86% (739/1323) |
 
-The generated `bindings/c/include/mpmc/detail/kernel.inc` is included because
-it is compiled production logic and LLVM attributes its executed lines and
-branches to the include file.
+The generated `bindings/c/include/mpmc/detail/kernel.inc` no longer appears:
+`tools/coverage/generated.txt` excludes that exact path. The `_exit` crash hook
+is the only suppressed item, and the runner rejects its records once the lines
+or branch change.
 
 ### C++ per-file
 
@@ -150,21 +216,22 @@ instrumented lines, so it does not appear in the selected report.
 
 ## Exclusions
 
-| Path or pattern                                                                                    | Kind               | Reason                                                                                         |
-| -------------------------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------- |
-| `bindings/c/tests/kernel_trace*.txt`                                                               | Generated input    | Trace vectors emitted by `lake exe mpmc-kernel-trace`; they are test input, not code.          |
-| `bindings/c/tests`, `bindings/cpp/tests`, `bindings/rust/tests`, `bindings/csharp/Mpmc.Lean.Tests` | Test code          | Tests drive the reports; including them would inflate product coverage.                        |
-| `bindings/c/test_support`                                                                          | Test support       | Headers and helpers used only by test translation units.                                       |
-| `bindings/csharp/Mpmc.Lean.NegativeFixture`                                                        | Test fixture       | Intentionally uncompilable analyzer fixture, checked by `tools/test_csharp_negative.sh`.       |
-| `bindings/csharp/Mpmc.Lean.Package`, `bindings/csharp/Mpmc.Lean.PackageConsumer`                   | Packaging fixture  | Placeholder package and external consumer, checked by the package smoke tests.                 |
-| `bindings/csharp/Mpmc.Lean.ProcessHarness`                                                         | Process harness    | Standalone peer process for the C# process tests, not library code.                            |
-| `examples`                                                                                         | Examples           | User-facing samples; they demonstrate the API rather than implement it.                        |
-| `bench`                                                                                            | Benchmarks         | Measurement code, comparisons, and adapters; not part of the shipped bindings.                 |
-| `tests/consumer`                                                                                   | Installed consumer | Exercises installed packages as a consumer; covered by package smoke tests, not unit coverage. |
-| `verification/cbmc`                                                                                | Proof harnesses    | CBMC proof inputs; they are not linked into product tests.                                     |
-| `Mpmc`, `scripts/CheckAxioms.lean`                                                                 | Proof and model    | Lean proof modules and axiom checker; see the Lean policy below.                               |
-| `tools/*.sh`                                                                                       | Shell operations   | Operational entry points without a unit-test harness; see the shell policy below.              |
-| `**/bin`, `**/obj`, `bindings/rust/target`                                                         | Build output       | Compiler and test build artifacts.                                                             |
+| Path or pattern                                                                                    | Kind               | Reason                                                                                             |
+| -------------------------------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------- |
+| `bindings/c/tests/kernel_trace*.txt`                                                               | Generated input    | Trace vectors emitted by `lake exe mpmc-kernel-trace`; they are test input, not code.              |
+| `bindings/c/include/mpmc/detail/kernel.inc`                                                        | Generated code     | Exact path in `tools/coverage/generated.txt`; emitted by `lake exe mpmc-codegen` and diff-checked. |
+| `bindings/c/tests`, `bindings/cpp/tests`, `bindings/rust/tests`, `bindings/csharp/Mpmc.Lean.Tests` | Test code          | Tests drive the reports; including them would inflate product coverage.                            |
+| `bindings/c/test_support`                                                                          | Test support       | Headers and helpers used only by test translation units.                                           |
+| `bindings/csharp/Mpmc.Lean.NegativeFixture`                                                        | Test fixture       | Intentionally uncompilable analyzer fixture, checked by `tools/test_csharp_negative.sh`.           |
+| `bindings/csharp/Mpmc.Lean.Package`, `bindings/csharp/Mpmc.Lean.PackageConsumer`                   | Packaging fixture  | Placeholder package and external consumer, checked by the package smoke tests.                     |
+| `bindings/csharp/Mpmc.Lean.ProcessHarness`                                                         | Process harness    | Standalone peer process for the C# process tests, not library code.                                |
+| `examples`                                                                                         | Examples           | User-facing samples; they demonstrate the API rather than implement it.                            |
+| `bench`                                                                                            | Benchmarks         | Measurement code, comparisons, and adapters; not part of the shipped bindings.                     |
+| `tests/consumer`                                                                                   | Installed consumer | Exercises installed packages as a consumer; covered by package smoke tests, not unit coverage.     |
+| `verification/cbmc`                                                                                | Proof harnesses    | CBMC proof inputs; they are not linked into product tests.                                         |
+| `Mpmc`, `scripts/CheckAxioms.lean`                                                                 | Proof and model    | Lean proof modules and axiom checker; see the Lean policy below.                                   |
+| `tools/*.sh`                                                                                       | Shell operations   | Operational entry points without a unit-test harness; see the shell policy below.                  |
+| `**/bin`, `**/obj`, `bindings/rust/target`                                                         | Build output       | Compiler and test build artifacts.                                                                 |
 
 No vendored first-party source is counted. `bench/comparators` and
 `bench/reference` contain comparison and reference stubs, not shipped library
@@ -177,9 +244,9 @@ invent a percentage for `Mpmc/**` or `verification/**`. Executable definitions
 are `Mpmc/KernelTest.lean` (`lake exe mpmc-kernel-trace`),
 `Mpmc/Codegen.lean` (`lake exe mpmc-codegen`), and
 `scripts/CheckAxioms.lean`; the remaining modules are proof-only. The generated
-`kernel.inc` is included in the C report because LLVM attributes its executed
-lines and branches to the include file. A follow-up will define executable test
-targets, exclusions, and a Lean-specific policy.
+`kernel.inc` is excluded from the C report by the exact generated-code policy
+above. A follow-up will define executable test targets, exclusions, and a
+Lean-specific policy.
 
 The tracked `tools/*.sh` files are operational entry points without a unit-test
 harness; executing them to sample lines would run install, packaging, and
@@ -216,6 +283,9 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
   for Rust in this configuration; line coverage is still measured.
 - Counts come from `-O0` instrumented builds. Release optimization can move or
   eliminate lines, so compare runs with the same commands and tool versions.
+- LLVM 23.1.7 and 18.1.8 ignore the `LCOV_EXCL_*` markers, so exact suppressions
+  and generated exclusions are enforced by `tools/coverage_summary.py`; its
+  `--suppressions-selftest` covers valid, stale, unreasoned, and blanket cases.
 - The baseline is not enforced in CI yet. The runner supports `--min-lines` and
   `--min-branches`, and `tools/coverage.sh selftest` proves that an uncovered
   line or branch fails those thresholds.
