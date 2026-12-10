@@ -66,6 +66,11 @@ LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
 BLOCKQUOTE = re.compile(r"^ {0,3}>")
 TABLE_ROW = re.compile(r"^[ \t]*\|")
 LINK_DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:")
+REFERENCE_DEFINITION = re.compile(
+    r"^ {0,3}\[(?P<label>[^\]]+)\]:[ \t]*(?:<(?P<angle>[^>\n]+)>|(?P<bare>\S+))"
+)
+REFERENCE_USAGE = re.compile(r"!?\[(?P<text>[^\]]*)\]\[(?P<label>[^\]]*)\]")
+SHORTCUT_USAGE = re.compile(r"!?\[(?P<label>[^\]]+)\](?![(\[])")
 INDENTED = re.compile(r"^[ \t]")
 HORIZONTAL_RULE = re.compile(
     r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
@@ -73,10 +78,6 @@ HORIZONTAL_RULE = re.compile(
 HTML_BLOCK = re.compile(r"^ {0,3}<")
 COMMENT_START = re.compile(r"^[ \t]*<!--")
 COMMENT_END = re.compile(r"-->")
-LINK = re.compile(
-    r"!?\[[^\]]*\]\(\s*(?:<(?P<angle>[^>\n]+)>|(?P<bare>[^)\s]+))"
-    r"(?:\s+[\"'][^\"'\n]*[\"'])?\s*\)"
-)
 INLINE_CODE = re.compile(r"`[^`\n]*`")
 BLOCK_STARTS = (
     ATX_HEADING,
@@ -100,6 +101,7 @@ class ParagraphException:
 
     path: str
     prefix: str
+    max_lines: int
     reason: str
 
 
@@ -117,6 +119,7 @@ PARAGRAPH_EXCEPTIONS = (
     ParagraphException(
         path="docs/bindings/csharp.md",
         prefix="`KeepIf` is destructive. `Take` counts matches; `AttemptBudget`",
+        max_lines=12,
         reason=(
             "Single cohesive drain-terminal contract: every sentence names a "
             "different operation or terminal outcome, so splitting it would "
@@ -128,6 +131,7 @@ PARAGRAPH_EXCEPTIONS = (
         prefix=(
             "`Disposition::{Ack, AckAndStop, Requeue}` adds a zero-copy retry terminal."
         ),
+        max_lines=15,
         reason=(
             "Single cohesive retry-terminal contract: the paragraph enumerates "
             "successful, failed, and deadline outcomes that share one state "
@@ -242,6 +246,13 @@ def _paragraph_errors(
         exception = _matching_exception(path, text, policy.exceptions)
         if exception is not None:
             policy.used.add(exception)
+            if rendered <= exception.max_lines:
+                continue
+            errors.append(
+                f"{path}:{start}: paragraph renders to {rendered} lines, above "
+                f"the reviewed exception limit {exception.max_lines}; split it "
+                "or raise the reviewed limit"
+            )
             continue
         errors.append(
             f"{path}:{start}: paragraph renders to {rendered} lines "
@@ -259,31 +270,180 @@ def _relative_target(raw: str) -> str | None:
     return target
 
 
+def _label_end(line: str, start: int) -> int | None:
+    """Return the bracket that closes the label opening at start."""
+    depth = 0
+    index = start
+    while index < len(line):
+        char = line[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _angle_target(line: str, start: int) -> str | None:
+    """Return an angle-bracketed target beginning at start."""
+    end = line.find(">", start + 1)
+    if end == -1:
+        return None
+    return line[start + 1 : end]
+
+
+def _bare_target(line: str, start: int) -> str | None:
+    """Return an unbracketed target beginning at start."""
+    index = start
+    depth = 0
+    while index < len(line):
+        char = line[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif char.isspace() and depth == 0:
+            break
+        index += 1
+    target = line[start:index]
+    if not target:
+        return None
+    return target
+
+
+def _inline_target(line: str, start: int) -> str | None:
+    """Return the target of an inline link whose target starts at start."""
+    index = start
+    while index < len(line) and line[index].isspace():
+        index += 1
+    if index >= len(line):
+        return None
+    if line[index] == "<":
+        return _angle_target(line, index)
+    return _bare_target(line, index)
+
+
+def _inline_links(line: str) -> list[str]:
+    """Return every inline link or image target in one line."""
+    targets: list[str] = []
+    index = 0
+    while index < len(line):
+        if line[index] != "[":
+            index += 1
+            continue
+        close = _label_end(line, index)
+        if close is None:
+            index += 1
+            continue
+        if close + 1 < len(line) and line[close + 1] == "(":
+            target = _inline_target(line, close + 2)
+            if target is not None:
+                targets.append(target)
+        index += 1
+    return targets
+
+
+def _normalize_label(label: str) -> str:
+    """Return a case-folded, whitespace-collapsed reference label."""
+    return re.sub(r"\s+", " ", label.strip()).lower()
+
+
+def _reference_definitions(
+    lines: Sequence[tuple[int, str]],
+) -> dict[str, str]:
+    """Return the reference definitions in one document."""
+    definitions: dict[str, str] = {}
+    for _, line in lines:
+        match = REFERENCE_DEFINITION.match(line)
+        if match is None:
+            continue
+        target = match.group("angle") or match.group("bare")
+        if target is not None:
+            definitions.setdefault(_normalize_label(match.group("label")), target)
+    return definitions
+
+
+def _reference_usages(
+    path: str,
+    lines: Sequence[tuple[int, str]],
+    definitions: dict[str, str],
+) -> tuple[set[str], list[str]]:
+    """Return used reference labels and undefined-reference diagnostics."""
+    used: set[str] = set()
+    errors: list[str] = []
+    undefined: set[str] = set()
+    for _, line in lines:
+        if REFERENCE_DEFINITION.match(line) is not None:
+            continue
+        content = INLINE_CODE.sub("", line)
+        for match in REFERENCE_USAGE.finditer(content):
+            label = _normalize_label(match.group("label") or match.group("text"))
+            if label not in definitions:
+                if label not in undefined:
+                    undefined.add(label)
+                    errors.append(f"{path} references undefined [{label}]")
+                continue
+            used.add(label)
+        for match in SHORTCUT_USAGE.finditer(content):
+            if match.start() > 0 and content[match.start() - 1] == "]":
+                continue
+            label = _normalize_label(match.group("label"))
+            if label in definitions:
+                used.add(label)
+    return used, errors
+
+
+def _resolve_link(
+    root: Path,
+    path: str,
+    raw: str,
+) -> tuple[str | None, str | None]:
+    """Return the diagnostic and Markdown edge for one relative target."""
+    target = _relative_target(raw)
+    if target is None:
+        return None, None
+    resolved = ((root / path).parent / target).resolve()
+    if not resolved.exists():
+        return f"{path} links to missing {raw}", None
+    if resolved.suffix != ".md" or not resolved.is_relative_to(root):
+        return None, None
+    return None, resolved.relative_to(root).as_posix()
+
+
 def _link_errors(
     root: Path,
     path: str,
     lines: Sequence[tuple[int, str]],
 ) -> tuple[list[str], list[str]]:
     """Return broken-link diagnostics and reachable Markdown targets."""
-    errors: list[str] = []
-    edges: list[str] = []
-    source = root / path
+    definitions = _reference_definitions(lines)
+    used, errors = _reference_usages(path, lines, definitions)
+    targets: dict[str, bool] = {}
     for _, line in lines:
-        content = INLINE_CODE.sub("", line)
-        for match in LINK.finditer(content):
-            raw = match.group("angle") or match.group("bare")
-            if raw is None:
-                continue
-            target = _relative_target(raw)
-            if target is None:
-                continue
-            resolved = (source.parent / target).resolve()
-            if not resolved.exists():
-                errors.append(f"{path} links to missing {raw}")
-                continue
-            if resolved.suffix != ".md" or not resolved.is_relative_to(root):
-                continue
-            edges.append(resolved.relative_to(root).as_posix())
+        for raw in _inline_links(INLINE_CODE.sub("", line)):
+            targets[raw] = True
+    for label, raw in definitions.items():
+        contributes_edge = label in used
+        targets[raw] = targets.get(raw, False) or contributes_edge
+    edges: list[str] = []
+    reported: set[str] = set()
+    for raw, contributes_edge in targets.items():
+        error, edge = _resolve_link(root, path, raw)
+        if error is not None and raw not in reported:
+            reported.add(raw)
+            errors.append(error)
+        if edge is not None and contributes_edge:
+            edges.append(edge)
     return errors, edges
 
 
@@ -346,6 +506,10 @@ def _exception_errors(
         if len(exception.prefix.strip()) < MIN_EXCEPTION_PREFIX:
             errors.append(
                 f"paragraph exception for {exception.path} has too short a prefix"
+            )
+        if exception.max_lines < 1:
+            errors.append(
+                f"paragraph exception for {exception.path} has invalid max_lines"
             )
         if exception.path not in paths:
             errors.append(f"paragraph exception references missing {exception.path}")
@@ -460,7 +624,20 @@ def _selftest_fixtures(root: Path) -> ParagraphException:
         "[Long](../long.md)\n"
         "[Exclusions](../exclusions.md)\n"
         "[Allowlisted](../allowlisted.md)\n"
+        "[Component](component/index.md)\n"
+        "[Nested outer](../nested-outer.md)\n"
+        "[Nested inner](../nested-inner.md)\n"
+        "[Reference broken](../reference-broken.md)\n"
+        "[Reference good](../reference-good.md)\n"
         "[External](https://example.com/page)\n",
+    )
+    _write_fixture(
+        root / "docs" / "component" / "index.md",
+        "# Component index\n\n[Leaf](leaf.md)\n",
+    )
+    _write_fixture(
+        root / "docs" / "component" / "leaf.md",
+        "# Leaf\n\nText.\n",
     )
     _write_fixture(
         root / "good.md",
@@ -493,10 +670,38 @@ def _selftest_fixtures(root: Path) -> ParagraphException:
         f"fixture contract. {'word ' * 160}"
     ).strip()
     _write_fixture(root / "allowlisted.md", f"# Allowlisted\n\n{allowlisted_text}\n")
+    _write_fixture(
+        root / "nested-outer.md",
+        "# Nested outer\n\n[![badge](badge.png)](gone.md)\n",
+    )
+    _write_fixture(
+        root / "nested-inner.md",
+        "# Nested inner\n\n[![badge](missing.png)](nested-outer.md)\n",
+    )
+    _write_fixture(root / "badge.png", "png")
+    _write_fixture(
+        root / "reference-broken.md",
+        "# Reference broken\n\n"
+        "[Missing][ref] and ![Missing image][img].\n\n"
+        "[ref]: missing-ref.md\n"
+        "[img]: missing-ref.png\n",
+    )
+    _write_fixture(
+        root / "reference-good.md",
+        "# Reference good\n\n"
+        "[Target][target] and ![Badge][badge].\n\n"
+        "[target]: reference-target.md\n"
+        "[badge]: badge.png\n",
+    )
+    _write_fixture(
+        root / "reference-target.md",
+        "# Reference target\n\nText.\n",
+    )
     _write_fixture(root / "orphan.md", "# Orphan\n\nText.\n")
     return ParagraphException(
         path="allowlisted.md",
         prefix="This reviewed paragraph stays long because",
+        max_lines=11,
         reason="fixture paragraph is one cohesive reviewed contract",
     )
 
@@ -524,6 +729,10 @@ def _selftest_structure(root: Path, exception: ParagraphException) -> list[str]:
         "no-heading.md has 0 H1 headings; expected exactly one",
         "two-headings.md has 2 H1 headings; expected exactly one",
         "long.md:3: paragraph renders to 9 lines (limit 8)",
+        "nested-outer.md links to missing gone.md",
+        "nested-inner.md links to missing missing.png",
+        "reference-broken.md links to missing missing-ref.md",
+        "reference-broken.md links to missing missing-ref.png",
     )
     failures.extend(
         f"missing diagnostic {needle!r}; got {errors!r}"
@@ -532,6 +741,11 @@ def _selftest_structure(root: Path, exception: ParagraphException) -> list[str]:
     )
     if len(errors) != len(expected):
         failures.append(f"unexpected diagnostics: {errors!r}")
+    failures.extend(
+        f"{transitive} was not reached transitively"
+        for transitive in ("docs/component/leaf.md", "reference-target.md")
+        if any(f"{transitive} is not reachable" in error for error in errors)
+    )
     return failures
 
 
@@ -563,6 +777,7 @@ def _selftest_exceptions(
     stale = ParagraphException(
         path="allowlisted.md",
         prefix="this prefix never matches the fixture",
+        max_lines=11,
         reason="fixture stale exception",
     )
     stale_errors = check_documents(
@@ -574,9 +789,27 @@ def _selftest_exceptions(
     )
     if not any("stale paragraph exception" in error for error in stale_errors):
         failures.append("a stale paragraph exception was not reported")
+    overgrown = ParagraphException(
+        path=exception.path,
+        prefix=exception.prefix,
+        max_lines=8,
+        reason="fixture overgrown exception",
+    )
+    overgrown_errors = check_documents(
+        root,
+        paths,
+        max_paragraph_lines=8,
+        render_width=80,
+        exceptions=(overgrown,),
+    )
+    if not any(
+        "above the reviewed exception limit 8" in error for error in overgrown_errors
+    ):
+        failures.append("an overgrown paragraph exception was not reported")
     unreasoned = ParagraphException(
         path=exception.path,
         prefix=exception.prefix,
+        max_lines=exception.max_lines,
         reason="",
     )
     unreasoned_errors = check_documents(
@@ -613,7 +846,7 @@ def _selftest() -> int:
         return 1
     print(  # noqa: T201 - CLI output
         "docs: selftest passed (orphan, broken link, image, H1, paragraph, "
-        "exclusions, allowlist)"
+        "exclusions, allowlist, nested links, references, transitive reachability)"
     )
     return 0
 
