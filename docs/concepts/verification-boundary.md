@@ -5,8 +5,20 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Verification boundary
 
-This project separates three kinds of evidence. Do not collapse them into one
-“verified” claim.
+The three kinds of evidence this project uses and what each one covers.
+
+## At a glance
+
+- Lean checks a model; CBMC checks production C under stated bounds; tests and
+  audits cover the rest.
+- Do not collapse these kinds into one "verified" claim.
+- The C printer, compiler and 16-byte atomic lowering, allocation, POSIX
+  lifecycle, weak-memory refinement, and progress remain trusted or tested.
+- The Rust FFI layer and the C# state machine, P/Invoke marshalling, and CLR
+  `SafeHandle` implementation are safety-by-construction and audited, not
+  formally verified.
+- GenMC 0.20 was evaluated for the 16-byte cell and rejected; no weak-memory
+  verification claim is made.
 
 ## Evidence
 
@@ -16,11 +28,7 @@ This project separates three kinds of evidence. Do not collapse them into one
 | CBMC            | `mpmc_queue_bytes`, the shared-memory layout function, and name validation over their full input domains; bounded capacity-2 initializer and kernel FIFO checks. | Checks the production C source under the stated bounds and `MPMC_CBMC` atomic-hook profile. |
 | Tests and audit | C, C++, Rust, C#, multi-process lifecycle, crash injection, packaging, and the C# lifetime argument.                                                             | Evidence, not proof.                                                                        |
 
-The Lean model does not prove the C text users compile. The C printer, compiler
-and 16-byte atomic lowering, allocation, POSIX lifecycle, weak-memory
-refinement, and progress remain trusted or tested. The Rust FFI layer and the
-C# state machine, P/Invoke marshalling, and CLR `SafeHandle` implementation are
-safety-by-construction and audited, not formally verified.
+The Lean model does not prove the C text users compile.
 
 GenMC 0.20 was evaluated for the 16-byte cell and rejected: it models the pair
 compare-exchange as mixed-size 64-bit accesses. No weak-memory verification
