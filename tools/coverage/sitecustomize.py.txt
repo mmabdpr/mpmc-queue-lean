@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+"""Start coverage measurement in subprocesses launched by the selftests."""
+
+import coverage  # type: ignore[import-not-found]
+
+coverage.process_startup()

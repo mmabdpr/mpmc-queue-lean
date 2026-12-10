@@ -55,3 +55,6 @@ bazel-*
 
 # lean-fmt formatter cache (absolute-path stamps, not portable).
 .lean-fmt-cache/
+
+# Coverage artifacts.
+/.coverage/
