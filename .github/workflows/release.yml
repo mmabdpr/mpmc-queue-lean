@@ -42,6 +42,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      BAZELISK_VERSION: '1.31.0'
     steps:
       - name: Check out release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,47 +59,8 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Pin Go for Bazelisk
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.3'
-          cache: false
-
       - name: Install Bazelisk
-        run: |
-          set -euo pipefail
-          go_version="$(go version)"
-          if [[ "$go_version" != *"go1.27.3"* ]]; then
-            echo "Go runtime is $go_version, expected go1.27.3" >&2
-            exit 1
-          fi
-          # Module proxy and sum.golang.org lookups fail transiently, for
-          # example with `stream error: stream ID 1; INTERNAL_ERROR`.  Retry
-          # the exact pinned install a bounded number of times; every attempt
-          # still checks the module against the checksum database.
-          attempt=1
-          max_attempts=3
-          retry_delay=10
-          until go install github.com/bazelbuild/bazelisk@v1.31.0; do
-            status=$?
-            if ((attempt >= max_attempts)); then
-              echo "bazelisk: go install failed after ${attempt} attempts (exit ${status})" >&2
-              exit "$status"
-            fi
-            echo "bazelisk: go install failed (exit ${status}); retrying in" \
-              "${retry_delay}s (attempt $((attempt + 1))/${max_attempts})" >&2
-            sleep "$retry_delay"
-            attempt=$((attempt + 1))
-            retry_delay=$((retry_delay * 2))
-          done
-          gobin="$(go env GOPATH)/bin"
-          module_version="$(go version -m "$gobin/bazelisk" |
-            awk '$2 == "github.com/bazelbuild/bazelisk" { print $3 }')"
-          if [[ "$module_version" != v1.31.0 ]]; then
-            echo "bazelisk module version is $module_version, expected v1.31.0" >&2
-            exit 1
-          fi
-          echo "$gobin" >>"$GITHUB_PATH"
+        uses: ./.github/actions/install-bazelisk # zizmor: ignore[self-repository] actionlint 1.7.12 cannot parse $/ yet
 
       - name: Validate tag and versions
         id: metadata
