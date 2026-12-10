@@ -553,6 +553,16 @@ jobs:
         run: |
           bazel test -c opt //bindings/rust/... --test_output=errors
 
+      # The release source-archive gate links the Rust examples with the
+      # default Linux GCC.  Keep a GCC 13 lane here so a Clang-only link
+      # cannot mask a broken GCC link again.
+      - name: Rust examples (GCC 13)
+        if: matrix.name == 'Linux x86_64 1.74'
+        run: |
+          source tools/quality/toolchains.env
+          require_version "$CC" "$GCC_VERSION" "$("$CC" --version)"
+          bazel test -c opt //examples/rust/... --test_output=errors
+
       - name: Rust examples
         if: matrix.name == 'Linux x86_64 stable'
         run: |
