@@ -1,0 +1,692 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Deterministic unit-coverage runner for the first-party languages.
+#
+# The runner writes only under .coverage/ (or COVERAGE_OUT), prints one
+# deterministic report per language, and never edits tracked files.  Run
+# "tools/coverage.sh install" once to create the pinned Python coverage
+# environment, then "tools/coverage.sh all" for every measurable language.
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+out=${COVERAGE_OUT:-$root/.coverage}
+quality_tools=${QUALITY_TOOLS_DIR:-$root/.quality-tools}
+python_bin=${PYTHON:-python3}
+summary_tool="$root/tools/coverage_summary.py"
+
+cc=
+cxx=
+llvm_cov=
+llvm_profdata=
+platform=$(uname -s)
+
+usage() {
+  cat <<'EOF'
+usage: tools/coverage.sh <command>
+
+commands:
+  all       measure C, C++, Rust, C#, and Python; report Lean/shell policy
+  c         C production sources and headers
+  cpp       C++ production headers
+  rust      Rust binding library
+  csharp    C# binding library
+  python    tools/*.py
+  lean      print the Lean coverage policy
+  shell     print the shell coverage policy
+  install   create the pinned Python coverage environment
+  selftest  prove that an uncovered line or branch fails the threshold gate
+  clean     remove the coverage artifacts
+
+environment:
+  COVERAGE_OUT       artifact directory (default: <root>/.coverage)
+  QUALITY_TOOLS_DIR  pinned tool directory (default: <root>/.quality-tools)
+  LLVM_BIN           directory containing matching clang, clang++, llvm-cov,
+                     and llvm-profdata
+  COVERAGE_CC        C compiler override (must match llvm-cov)
+  COVERAGE_CXX       C++ compiler override
+  PYTHON             Python 3 interpreter used to run the tools
+EOF
+}
+
+die() {
+  printf 'coverage: %s\n' "$*" >&2
+  exit 1
+}
+
+log() {
+  printf 'coverage: %s\n' "$*" >&2
+}
+
+run() {
+  printf '+ %s\n' "$*" >&2
+  "$@"
+}
+
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+clean_dir() {
+  rm -rf "${out:?}/$1"
+  mkdir -p "$out/$1"
+}
+
+resolve_llvm() {
+  local candidate_cc=
+  local candidate_cxx=
+  local candidate_cov=
+  local candidate_prof=
+  if [[ -n ${LLVM_BIN:-} ]]; then
+    candidate_cc="$LLVM_BIN/clang"
+    candidate_cxx="$LLVM_BIN/clang++"
+    candidate_cov="$LLVM_BIN/llvm-cov"
+    candidate_prof="$LLVM_BIN/llvm-profdata"
+  elif [[ -n ${COVERAGE_CC:-} ]]; then
+    candidate_cc=$COVERAGE_CC
+    candidate_cxx=${COVERAGE_CXX:-${COVERAGE_CC%clang}clang++}
+    candidate_cov=$(command -v llvm-cov || true)
+    candidate_prof=$(command -v llvm-profdata || true)
+    if [[ -z $candidate_cov || -z $candidate_prof ]] &&
+      [[ -x /opt/homebrew/opt/llvm/bin/llvm-cov ]]; then
+      candidate_cov=/opt/homebrew/opt/llvm/bin/llvm-cov
+      candidate_prof=/opt/homebrew/opt/llvm/bin/llvm-profdata
+    fi
+  elif command -v llvm-cov >/dev/null 2>&1 &&
+    command -v llvm-profdata >/dev/null 2>&1; then
+    candidate_cc=$(command -v clang)
+    candidate_cxx=$(command -v clang++)
+    candidate_cov=$(command -v llvm-cov)
+    candidate_prof=$(command -v llvm-profdata)
+  elif [[ -x /opt/homebrew/opt/llvm/bin/llvm-cov ]]; then
+    candidate_cc=/opt/homebrew/opt/llvm/bin/clang
+    candidate_cxx=/opt/homebrew/opt/llvm/bin/clang++
+    candidate_cov=/opt/homebrew/opt/llvm/bin/llvm-cov
+    candidate_prof=/opt/homebrew/opt/llvm/bin/llvm-profdata
+  fi
+  [[ -n $candidate_cc && -x $candidate_cc ]] ||
+    die "no clang found; set LLVM_BIN or COVERAGE_CC"
+  [[ -n $candidate_cxx && -x $candidate_cxx ]] ||
+    die "no clang++ found; set LLVM_BIN or COVERAGE_CXX"
+  [[ -n $candidate_cov && -x $candidate_cov ]] ||
+    die "no llvm-cov found; set LLVM_BIN or install matching LLVM tools"
+  [[ -n $candidate_prof && -x $candidate_prof ]] ||
+    die "no llvm-profdata found; set LLVM_BIN or install matching LLVM tools"
+  local cc_major
+  local cov_major
+  cc_major=$("$candidate_cc" -dumpversion | cut -d. -f1)
+  cov_major=$(
+    "$candidate_cov" --version |
+      sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' |
+      head -1
+  )
+  [[ -n $cc_major && $cc_major == "$cov_major" ]] ||
+    die "clang major '$cc_major' does not match llvm-cov major '$cov_major'; set LLVM_BIN to a matching toolchain"
+  cc=$candidate_cc
+  cxx=$candidate_cxx
+  llvm_cov=$candidate_cov
+  llvm_profdata=$candidate_prof
+}
+
+c_flags=(
+  -std=c11 -O0 -gline-tables-only
+  -fprofile-instr-generate -fcoverage-mapping
+  -Wall -Wextra -Wpedantic
+  -I"$root/bindings/c/include"
+  -I"$root/bindings/c/test_support"
+  -pthread
+)
+
+cpp_flags=(
+  -O0 -gline-tables-only
+  -fprofile-instr-generate -fcoverage-mapping
+  -Wall -Wextra -Wpedantic
+  -I"$root/bindings/cpp/include"
+  -I"$root/bindings/c/include"
+  -I"$root/bindings/c/test_support"
+  -pthread
+)
+
+compile_c_object() {
+  local output=$1
+  local source=$2
+  shift 2
+  run "$cc" "${c_flags[@]}" "$@" -c "$root/$source" -o "$output"
+}
+
+compile_cpp_object() {
+  local output=$1
+  local source=$2
+  local standard=$3
+  shift 3
+  run "$cxx" -std="$standard" "${cpp_flags[@]}" "$@" \
+    -c "$root/$source" -o "$output"
+}
+
+export_profile() {
+  local language=$1
+  local name=$2
+  local binary=$3
+  local profiles=("$out/$language/profraw/$name"-*.profraw)
+  [[ -e ${profiles[0]} ]] || die "$name produced no profile data"
+  mkdir -p "$out/$language/profdata" "$out/$language/lcov"
+  run "$llvm_profdata" merge -sparse "${profiles[@]}" \
+    -o "$out/$language/profdata/$name.profdata"
+  run "$llvm_cov" export -format=lcov \
+    -instr-profile="$out/$language/profdata/$name.profdata" \
+    "$binary" >"$out/$language/lcov/$name.info"
+}
+
+run_logged() {
+  local label=$1
+  local logfile=$2
+  shift 2
+  if ! "$@" >"$logfile" 2>&1; then
+    tail -40 "$logfile" >&2
+    die "$label failed"
+  fi
+  log "$label: ok"
+}
+
+c_case() {
+  local name=$1
+  local mode=$2
+  local sources=$3
+  local arguments=$4
+  local extra=${5:-}
+  local work="$out/c/work/$name"
+  local logdir="$out/c/logs"
+  mkdir -p "$work" "$logdir" "$out/c/bin" "$out/c/profraw" "$out/c/lcov"
+  local objects=()
+  local source
+  local flags=()
+  local extra_flags=()
+  if [[ -n $extra ]]; then
+    read -r -a extra_flags <<<"$extra"
+  fi
+  for source in $sources; do
+    flags=()
+    case "$mode" in
+      linked | shm)
+        flags=(-DMPMC_LINKED)
+        ;;
+      mixed_abi)
+        if [[ $source == *test_mixed_abi.c ]]; then
+          flags=(-DMPMC_LINKED)
+        fi
+        ;;
+      lse)
+        flags=(-DMPMC_TEST_LSE_UNAVAILABLE=1 -march=armv8.1-a+lse)
+        ;;
+      header | shm_testing)
+        ;;
+    esac
+    local object
+    object="$work/$(basename "$source").o"
+    compile_c_object "$object" "$source" \
+      ${flags[@]+"${flags[@]}"} ${extra_flags[@]+"${extra_flags[@]}"}
+    objects+=("$object")
+  done
+  local library_sources=
+  local library_flags=()
+  case "$mode" in
+    linked)
+      library_sources="bindings/c/src/mpmc.c"
+      ;;
+    shm)
+      library_sources="bindings/c/src/mpmc.c bindings/c/src/mpmc_shm.c"
+      ;;
+    shm_testing)
+      library_sources="bindings/c/src/mpmc_shm.c"
+      library_flags=(-DMPMC_SHM_TESTING=1)
+      ;;
+    mixed_abi)
+      library_sources="bindings/c/src/mpmc.c"
+      ;;
+    lse)
+      library_sources="bindings/c/src/mpmc.c bindings/c/src/mpmc_shm.c"
+      library_flags=(-DMPMC_TEST_LSE_UNAVAILABLE=1 -march=armv8.1-a+lse)
+      ;;
+    header)
+      library_sources=
+      ;;
+  esac
+  for source in $library_sources; do
+    local object
+    object="$work/lib-$(basename "$source").o"
+    compile_c_object "$object" "$source" \
+      ${library_flags[@]+"${library_flags[@]}"}
+    objects+=("$object")
+  done
+  local binary="$out/c/bin/$name"
+  run "$cc" -fprofile-instr-generate -pthread \
+    "${objects[@]}" ${extra_flags[@]+"${extra_flags[@]}"} -o "$binary"
+  local run_args=()
+  if [[ $arguments == "@kernel_traces" ]]; then
+    local trace
+    for trace in "$root"/bindings/c/tests/kernel_trace*.txt; do
+      run_logged "$name $(basename "$trace")" \
+        "$logdir/$name-$(basename "$trace").log" \
+        env LLVM_PROFILE_FILE="$out/c/profraw/$name-%p-%m.profraw" \
+        "$binary" "$trace"
+    done
+  else
+    if [[ -n $arguments ]]; then
+      read -r -a run_args <<<"$arguments"
+    fi
+    run_logged "$name" "$logdir/$name.log" \
+      env LLVM_PROFILE_FILE="$out/c/profraw/$name-%p-%m.profraw" \
+      "$binary" ${run_args[@]+"${run_args[@]}"}
+  fi
+  export_profile c "$name" "$binary"
+}
+
+run_c() {
+  resolve_llvm
+  clean_dir c
+  mkdir -p "$out/c/bin" "$out/c/profraw" "$out/c/lcov"
+  local name mode sources arguments extra
+  while IFS='|' read -r name mode sources arguments extra; do
+    [[ -n $name ]] || continue
+    c_case "$name" "$mode" "$sources" "$arguments" "${extra:-}"
+  done <<'EOF'
+basic|linked|bindings/c/tests/test_basic.c|
+stress|linked|bindings/c/tests/test_stress.c|2 2 200000 1024|
+stress_1p1c|linked|bindings/c/tests/test_stress.c|1 1 200000 8|
+stress_2cap|linked|bindings/c/tests/test_stress.c|1 1 20000 2|
+stress_2cap_4p4c|linked|bindings/c/tests/test_stress.c|4 4 20000 2|
+stress_4p1c|linked|bindings/c/tests/test_stress.c|4 1 100000 16|
+stress_1p4c|linked|bindings/c/tests/test_stress.c|1 4 100000 16|
+stress_ffi|linked|bindings/c/tests/test_stress.c|2 2 100000 16|-DMPMC_TEST_USE_LIBRARY=1
+mixed_2p2c_cap2|linked|bindings/c/tests/test_mixed.c|2 50000 2|
+mixed_4p4c_cap8|linked|bindings/c/tests/test_mixed.c|4 50000 8|
+exhaustion_concurrent|linked|bindings/c/tests/test_exhaustion_concurrent.c|
+mixed_abi|mixed_abi|bindings/c/tests/test_mixed_abi.c bindings/c/tests/mixed_abi_inline.c bindings/c/tests/mixed_abi_lib.c|
+header_only|header|bindings/c/tests/test_header_only.c|
+layout|linked|bindings/c/tests/test_layout.c|
+ffi|linked|bindings/c/tests/test_ffi.c|
+shm_api|shm|bindings/c/tests/test_shm_api.c|
+shm_process|shm|bindings/c/tests/test_shm_process.c|
+shm_requeue|shm_testing|bindings/c/tests/test_shm_requeue.c|
+shm_sizes|shm|bindings/c/tests/test_shm_sizes.c|
+shm_core|shm_testing|bindings/c/tests/test_shm_core.c|
+shm_lifecycle_stress|shm_testing|bindings/c/tests/test_shm_lifecycle_stress.c|
+kernel_trace|linked|bindings/c/tests/test_kernel_trace.c|@kernel_traces|
+linked_c_no_mcx16|linked|bindings/c/tests/linked_smoke.c|
+EOF
+  if [[ $(uname -m) == arm64 ]]; then
+    c_case lse_gate lse bindings/c/tests/test_lse_gate.c "" ""
+  else
+    log "c: lse_gate skipped (target is arm64-only)"
+  fi
+  local lcovs=("$out/c/lcov"/*.info)
+  local unit_lcovs=()
+  local lcov
+  for lcov in "${lcovs[@]}"; do
+    if [[ $lcov == */shm_process.info ]]; then
+      continue
+    fi
+    unit_lcovs+=("$lcov")
+  done
+  "$python_bin" "$summary_tool" --label c --root "$root" \
+    --lcov "${lcovs[@]}" \
+    --include '^bindings/c/(include|src)/' \
+    --exclude 'kernel\.inc$' \
+    --require-data --min-lines 0 \
+    --json "$out/c/summary.json" --text "$out/c/summary.txt"
+  "$python_bin" "$summary_tool" --label c-unit --root "$root" \
+    --lcov "${unit_lcovs[@]}" \
+    --include '^bindings/c/(include|src)/' \
+    --exclude 'kernel\.inc$' \
+    --require-data --min-lines 0 \
+    --json "$out/c/unit-summary.json" --text "$out/c/unit-summary.txt"
+  "$python_bin" "$summary_tool" --label c-process --root "$root" \
+    --lcov "$out/c/lcov/shm_process.info" \
+    --include '^bindings/c/(include|src)/' \
+    --exclude 'kernel\.inc$' \
+    --require-data --min-lines 0 \
+    --json "$out/c/process-summary.json" \
+    --text "$out/c/process-summary.txt"
+}
+
+cpp_case() {
+  local name=$1
+  local mode=$2
+  local source=$3
+  local standard=c++17
+  local work="$out/cpp/work/$name"
+  mkdir -p "$work" "$out/cpp/bin" "$out/cpp/profraw" \
+    "$out/cpp/logs" "$out/cpp/lcov"
+  local objects=()
+  if [[ $mode == fluent ]]; then
+    standard=c++20
+  fi
+  compile_cpp_object "$work/test.o" "$source" "$standard" -DMPMC_LINKED
+  objects+=("$work/test.o")
+  compile_c_object "$work/mpmc.o" bindings/c/src/mpmc.c
+  objects+=("$work/mpmc.o")
+  if [[ $mode == shm || $mode == fluent ]]; then
+    compile_c_object "$work/mpmc_shm.o" bindings/c/src/mpmc_shm.c
+    objects+=("$work/mpmc_shm.o")
+  fi
+  local binary="$out/cpp/bin/$name"
+  run "$cxx" -fprofile-instr-generate -pthread \
+    "${objects[@]}" -o "$binary"
+  run_logged "cpp $name" "$out/cpp/logs/$name.log" \
+    env LLVM_PROFILE_FILE="$out/cpp/profraw/$name-%p-%m.profraw" "$binary"
+  export_profile cpp "$name" "$binary"
+}
+
+run_cpp() {
+  resolve_llvm
+  clean_dir cpp
+  cpp_case cpp queue bindings/cpp/tests/test_cpp.cpp
+  cpp_case shm_cpp shm bindings/cpp/tests/test_shm_cpp.cpp
+  cpp_case shm_fluent_cpp fluent bindings/cpp/tests/test_shm_fluent.cpp
+  local lcovs=("$out/cpp/lcov"/*.info)
+  "$python_bin" "$summary_tool" --label cpp --root "$root" \
+    --lcov "${lcovs[@]}" --include '^bindings/cpp/include/' \
+    --require-data --min-lines 0 \
+    --json "$out/cpp/summary.json" --text "$out/cpp/summary.txt"
+}
+
+run_rust() {
+  resolve_llvm
+  require_command cargo
+  clean_dir rust
+  mkdir -p "$out/rust/profraw" "$out/rust/process-profraw" "$out/rust/lcov" \
+    "$out/rust/process-lcov"
+  local manifest="$root/bindings/rust/Cargo.toml"
+  export RUSTFLAGS="${RUSTFLAGS:-} -C instrument-coverage"
+  export LLVM_PROFILE_FILE="$out/rust/profraw/%p-%m.profraw"
+  run cargo test --manifest-path "$manifest" --all-targets --locked
+  run env LLVM_PROFILE_FILE="$out/rust/process-profraw/%p-%m.profraw" \
+    cargo test --manifest-path "$manifest" --test shm_rust --locked \
+    cross_process
+  run cargo test --manifest-path "$manifest" --all-targets --locked \
+    --no-run --message-format=json >"$out/rust/build.json"
+  "$python_bin" "$root/tools/coverage/rust_test_binaries.py" \
+    "$out/rust/build.json" >"$out/rust/executables.txt"
+  local binaries=()
+  local line
+  while IFS= read -r line; do
+    binaries+=("$line")
+  done <"$out/rust/executables.txt"
+  ((${#binaries[@]})) || die "cargo produced no test executables"
+  local profiles=("$out/rust/profraw"/*.profraw)
+  [[ -e ${profiles[0]} ]] || die "cargo produced no profile data"
+  run "$llvm_profdata" merge -sparse "${profiles[@]}" \
+    -o "$out/rust/merged.profdata"
+  local binary
+  for binary in "${binaries[@]}"; do
+    run "$llvm_cov" export -format=lcov \
+      -instr-profile="$out/rust/merged.profdata" \
+      "$binary" >"$out/rust/lcov/$(basename "$binary").info"
+  done
+  local lcovs=("$out/rust/lcov"/*.info)
+  "$python_bin" "$summary_tool" --label rust --root "$root" \
+    --lcov "${lcovs[@]}" --include '^bindings/rust/src/' \
+    --require-data --min-lines 0 \
+    --json "$out/rust/summary.json" --text "$out/rust/summary.txt"
+  local process_profiles=("$out/rust/process-profraw"/*.profraw)
+  [[ -e ${process_profiles[0]} ]] ||
+    die "Rust process tests produced no profile data"
+  run "$llvm_profdata" merge -sparse "${process_profiles[@]}" \
+    -o "$out/rust/process.profdata"
+  for binary in "${binaries[@]}"; do
+    run "$llvm_cov" export -format=lcov \
+      -instr-profile="$out/rust/process.profdata" \
+      "$binary" >"$out/rust/process-lcov/$(basename "$binary").info"
+  done
+  local process_lcovs=("$out/rust/process-lcov"/*.info)
+  "$python_bin" "$summary_tool" --label rust-process --root "$root" \
+    --lcov "${process_lcovs[@]}" --include '^bindings/rust/src/' \
+    --require-data --min-lines 0 \
+    --json "$out/rust/process-summary.json" \
+    --text "$out/rust/process-summary.txt"
+}
+
+run_csharp() {
+  resolve_llvm
+  require_command dotnet
+  clean_dir csharp
+  local native="$out/csharp/native"
+  mkdir -p "$native"
+  local library
+  local shared_flags=()
+  if [[ $platform == Darwin ]]; then
+    library="$native/libmpmc_testing.dylib"
+    shared_flags=(-dynamiclib)
+    export MPMC_EXPECT_ATOMIC_ABI=4
+  else
+    library="$native/libmpmc_testing.so"
+    shared_flags=(-shared -fPIC)
+  fi
+  run "$cc" -O0 "${shared_flags[@]}" -DMPMC_SHM_TESTING=1 \
+    -I"$root/bindings/c/include" -I"$root/bindings/c/test_support" \
+    "$root/bindings/c/src/mpmc.c" "$root/bindings/c/src/mpmc_shm.c" \
+    -o "$library"
+  export DOTNET_CLI_TELEMETRY_OPTOUT=1
+  export DOTNET_NOLOGO=1
+  local project="$root/bindings/csharp/Mpmc.Lean.Tests/Mpmc.Lean.Tests.csproj"
+  local unit_dir="$out/csharp/unit"
+  local process_dir="$out/csharp/process"
+  run env MPMC_LIBRARY_PATH="$library" \
+    dotnet test "$project" -c Release --nologo \
+    --collect:"XPlat Code Coverage" --results-directory "$unit_dir" \
+    --filter "FullyQualifiedName!~ProcessTests"
+  run env MPMC_LIBRARY_PATH="$library" \
+    dotnet test "$project" -c Release --nologo \
+    --collect:"XPlat Code Coverage" --results-directory "$process_dir" \
+    --filter "FullyQualifiedName~ProcessTests"
+  local unit_report=
+  local process_report=
+  while IFS= read -r report; do
+    unit_report=$report
+    break
+  done < <(find "$unit_dir" -name 'coverage.cobertura.xml' -type f | sort)
+  while IFS= read -r report; do
+    process_report=$report
+    break
+  done < <(find "$process_dir" -name 'coverage.cobertura.xml' -type f | sort)
+  [[ -n $unit_report ]] || die "coverlet produced no unit Cobertura report"
+  [[ -n $process_report ]] || die "coverlet produced no process Cobertura report"
+  "$python_bin" "$summary_tool" --label csharp --root "$root" \
+    --cobertura "$unit_report" \
+    --include '^bindings/csharp/Mpmc\.Lean/' \
+    --exclude '/(bin|obj)/' \
+    --require-data --min-lines 0 \
+    --json "$out/csharp/summary.json" --text "$out/csharp/summary.txt"
+  "$python_bin" "$summary_tool" --label csharp-process --root "$root" \
+    --cobertura "$process_report" \
+    --include '^bindings/csharp/Mpmc\.Lean/' \
+    --exclude '/(bin|obj)/' \
+    --require-data --min-lines 0 \
+    --json "$out/csharp/process-summary.json" \
+    --text "$out/csharp/process-summary.txt"
+}
+
+run_python() {
+  require_command "$python_bin"
+  local coverage_bin="$quality_tools/coverage-venv/bin/coverage"
+  [[ -x $coverage_bin ]] ||
+    die "missing $coverage_bin; run tools/coverage.sh install"
+  clean_dir python
+  mkdir -p "$out/python/site"
+  local rc="$out/python/coveragerc"
+  cat >"$rc" <<EOF
+[run]
+branch = True
+parallel = True
+data_file = $out/python/.coverage
+source = $root/tools
+
+[report]
+show_missing = False
+EOF
+  cp "$root/tools/coverage/sitecustomize.py.txt" "$out/python/site/sitecustomize.py"
+  "$coverage_bin" erase --rcfile="$rc"
+  (
+    export PATH="$quality_tools/coverage-venv/bin:$quality_tools/bin:$quality_tools/venv/bin:$PATH"
+    export COVERAGE_PROCESS_START="$rc"
+    export COVERAGE_FILE="$out/python/.coverage"
+    export PYTHONPATH="$out/python/site${PYTHONPATH:+:$PYTHONPATH}"
+    run "$python_bin" "$root/tools/check_analyzer_set.py" --selftest
+    run "$python_bin" "$root/tools/check_ci_guards.py" --selftest
+    run "$python_bin" "$root/tools/check_codeql_alerts.py" --selftest
+    run "$python_bin" "$root/tools/check_config.py" --selftest
+    run "$python_bin" "$root/tools/check_docs.py" --selftest
+    if command -v ruff >/dev/null 2>&1; then
+      run "$python_bin" "$root/tools/check_embedded_python.py" --selftest
+    else
+      log "python: check_embedded_python selftest skipped (Ruff not installed)"
+    fi
+    run "$python_bin" "$root/tools/check_yaml_shell.py" --selftest
+    run "$python_bin" "$root/tools/check_docs.py"
+    run "$python_bin" "$root/tools/document_reference.py"
+    run "$python_bin" "$root/tools/parse_nats_varz.py" --selftest
+    run "$python_bin" "$root/tools/summarize_large_compare.py" --selftest
+    run "$python_bin" "$root/tools/bench_large_compare.py" --selftest
+    run "$python_bin" "$root/tools/coverage_summary.py" --selftest
+    run "$root/tools/test_bench_summary.sh"
+  )
+  "$coverage_bin" combine --rcfile="$rc"
+  "$coverage_bin" xml --rcfile="$rc" -o "$out/python/cobertura.xml"
+  "$python_bin" "$summary_tool" --label python --root "$root" \
+    --cobertura "$out/python/cobertura.xml" \
+    --include '^tools/[a-z_0-9]+\.py$' \
+    --require-data --min-lines 0 \
+    --json "$out/python/summary.json" --text "$out/python/summary.txt"
+}
+
+lean_policy() {
+  cat <<'EOF'
+coverage: Lean is not measured.  Lean 4.36.0 has no line or branch
+instrumentation, and the model has no executable unit-test entry points at the
+granularity a coverage number describes.  Executable definitions are
+Mpmc/KernelTest.lean (lake exe mpmc-kernel-trace), Mpmc/Codegen.lean
+(lake exe mpmc-codegen), and scripts/CheckAxioms.lean.  Proof-only modules,
+the generated kernel.inc, and the CBMC harnesses are excluded.  Policy and
+follow-up are recorded in docs/operations/coverage.md.
+EOF
+}
+
+shell_policy() {
+  cat <<'EOF'
+coverage: shell tools are not measured.  The tracked tools/*.sh files are
+operational entry points without a unit-test harness; executing them to sample
+lines would run install, packaging, and release paths.  bashcov 4.0.3 requires
+Ruby >= 3.2 (this host has 2.6.10), and kcov is unavailable on macOS without a
+system install.  Follow-up: extract testable shell functions, add bats tests,
+and run bashcov or kcov on Linux CI.  See docs/operations/coverage.md.
+EOF
+}
+
+install_tools() {
+  local venv="$quality_tools/coverage-venv"
+  mkdir -p "$quality_tools"
+  run "$python_bin" -m venv "$venv"
+  run "$venv/bin/pip" install --disable-pip-version-check --no-cache-dir \
+    --timeout 60 --retries 5 \
+    --requirement "$root/tools/coverage/requirements.txt"
+  run "$venv/bin/coverage" --version
+}
+
+selftest() {
+  resolve_llvm
+  clean_dir selftest
+  local dir="$out/selftest"
+  local fixture
+  mkdir -p "$dir/profraw"
+  for fixture in partial full branch; do
+    run "$cc" -std=c11 -O0 -gline-tables-only \
+      -fprofile-instr-generate -fcoverage-mapping \
+      "$root/tools/coverage/selftest/$fixture.c" \
+      -o "$dir/$fixture"
+    run_logged "selftest $fixture" "$dir/$fixture.log" \
+      env LLVM_PROFILE_FILE="$dir/profraw/$fixture-%p.profraw" "$dir/$fixture"
+    export_profile selftest "$fixture" "$dir/$fixture"
+  done
+  if "$python_bin" "$summary_tool" --label selftest --root "$root" \
+    --lcov "$dir/lcov/partial.info" \
+    --include '^tools/coverage/selftest/' \
+    --min-lines 100 \
+    >"$dir/partial.txt" 2>"$dir/partial.err"; then
+    die "selftest: an uncovered line passed the 100% line threshold"
+  fi
+  log "selftest: uncovered line failed as expected"
+  "$python_bin" "$summary_tool" --label selftest --root "$root" \
+    --lcov "$dir/lcov/branch.info" \
+    --include '^tools/coverage/selftest/' \
+    --min-lines 100 \
+    >"$dir/branch-lines.txt" 2>"$dir/branch-lines.err"
+  if "$python_bin" "$summary_tool" --label selftest --root "$root" \
+    --lcov "$dir/lcov/branch.info" \
+    --include '^tools/coverage/selftest/' \
+    --min-lines 100 --min-branches 100 \
+    >"$dir/branch.txt" 2>"$dir/branch.err"; then
+    die "selftest: an uncovered branch passed the 100% branch threshold"
+  fi
+  log "selftest: uncovered branch failed as expected"
+  "$python_bin" "$summary_tool" --label selftest --root "$root" \
+    --lcov "$dir/lcov/full.info" \
+    --include '^tools/coverage/selftest/' \
+    --min-lines 100 --min-branches 100 \
+    --json "$dir/full.json" --text "$dir/full.txt"
+  "$python_bin" "$summary_tool" --selftest
+  log "selftest: ok"
+}
+
+command=${1:-all}
+case "$command" in
+  all)
+    rm -rf "$out"
+    run_c
+    run_cpp
+    run_rust
+    run_csharp
+    run_python
+    lean_policy >&2
+    shell_policy >&2
+    ;;
+  c)
+    run_c
+    ;;
+  cpp)
+    resolve_llvm
+    run_cpp
+    ;;
+  rust)
+    run_rust
+    ;;
+  csharp)
+    run_csharp
+    ;;
+  python)
+    run_python
+    ;;
+  lean)
+    lean_policy
+    ;;
+  shell)
+    shell_policy
+    ;;
+  install)
+    install_tools
+    ;;
+  selftest)
+    selftest
+    ;;
+  clean)
+    rm -rf "$out"
+    log "removed $out"
+    ;;
+  help | -h | --help)
+    usage
+    ;;
+  *)
+    usage >&2
+    die "unknown command: $command"
+    ;;
+esac
