@@ -598,7 +598,7 @@ selftest() {
   for fixture in partial full branch; do
     run "$cc" -std=c11 -O0 -gline-tables-only \
       -fprofile-instr-generate -fcoverage-mapping \
-      "$root/tools/coverage/selftest/$fixture.c" \
+      -x c "$root/tools/coverage/selftest/$fixture.c.txt" \
       -o "$dir/$fixture"
     run_logged "selftest $fixture" "$dir/$fixture.log" \
       env LLVM_PROFILE_FILE="$dir/profraw/$fixture-%p.profraw" "$dir/$fixture"
