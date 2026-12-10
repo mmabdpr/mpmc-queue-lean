@@ -5,19 +5,6 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Changelog
 
-## Unreleased
-
-- Mark the Rust `Config` as `Clone` but not `Copy`: `Channel::connect` takes it
-  by value, so callers clone it to reuse the same configuration.
-- Fix C++ `timeout` and backoff tick conversion for huge integral durations:
-  integral periods now use exact checked conversion and saturate at the clock
-  maximum instead of rounding through `long double`.
-- Strengthen C# requeue-failure coverage with a test-only native
-  release-attempt counter, proving a failed requeue does not fall back to
-  release.
-- Correct Rust requeue docs: a definite slot leak is limited to accepted
-  `Exhausted`/`Corrupt`; rejected or unknown outcomes do not claim one.
-
 ## 0.3.0
 
 - Add `mpmc_shm_requeue`: a zero-copy, single-use disposition that appends a
@@ -53,6 +40,16 @@ SPDX-License-Identifier: CPAL-1.0
   immediately after a successful requeue push.
 - No crash recovery, at-least-once delivery, exactly-once delivery, paused-peer
   reclamation, or end-to-end lock-freedom claim is added.
+- Mark the Rust `Config` as `Clone` but not `Copy`: `Channel::connect` takes it
+  by value, so callers clone it to reuse the same configuration.
+- Fix C++ `timeout` and backoff tick conversion for huge integral durations:
+  integral periods now use exact checked conversion and saturate at the clock
+  maximum instead of rounding through `long double`.
+- Strengthen C# requeue-failure coverage with a test-only native
+  release-attempt counter, proving a failed requeue does not fall back to
+  release.
+- Correct Rust requeue docs: a definite slot leak is limited to accepted
+  `Exhausted`/`Corrupt`; rejected or unknown outcomes do not claim one.
 
 ## 0.2.0
 
