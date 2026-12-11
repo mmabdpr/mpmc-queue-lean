@@ -191,6 +191,12 @@ static inline int mpmc_arm64_lse_available(void) {
  * platform capability probe as successful.  The production gate below is
  * unchanged; this branch is never compiled into a shipped target. */
 static inline int mpmc_cell_lock_free(void) { return 1; }
+#elif defined(MPMC_TEST_CELL_LOCK_FREE)
+/* Test-only seam: a test translation unit supplies the capability predicate
+ * so the fail-closed constructors can be exercised on a capable host. */
+static inline int mpmc_cell_lock_free(void) {
+  return MPMC_TEST_CELL_LOCK_FREE();
+}
 #else
 #if defined(MPMC_SHM_ATOMICS)
 static inline int mpmc_cell_lock_free(void) {

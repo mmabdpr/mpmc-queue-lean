@@ -64,8 +64,15 @@
 // NOLINTNEXTLINE(modernize-macro-to-enum, cppcoreguidelines-macro-to-enum, cppcoreguidelines-macro-usage): public C ABI/preprocessor constant
 #define MPMC_SLOT_BYTES 128U
 
-/* Largest accepted capacity (2^24 slots, 2 GiB of slot storage). */
+/* Largest accepted capacity (2^24 slots, 2 GiB of slot storage).  A test
+ * translation unit may define MPMC_TEST_MAX_CAPACITY to make the size_t
+ * overflow guard in mpmc_queue_bytes reachable on a 64-bit host; production
+ * builds leave it undefined. */
+#if defined(MPMC_TEST_MAX_CAPACITY)
+#define MPMC_MAX_CAPACITY MPMC_TEST_MAX_CAPACITY
+#else
 #define MPMC_MAX_CAPACITY (UINT64_C(1) << 24U)
+#endif
 
 /* The publication limit is 2^63 - capacity, keeping the wraparound
  * arithmetic representable in the signed half of the sequence. */
@@ -98,10 +105,23 @@ typedef enum mpmc_kernel_status {
 #else
 #define MPMC_ALIGNAS(n) _Alignas(n)
 #define MPMC_ALIGNOF(T) _Alignof(T)
+/* Test-only allocator seams let a test translation unit observe allocation
+ * failure and reject a misaligned block without changing production builds. */
+#if defined(MPMC_TEST_ALIGNED_ALLOC)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): test-only allocator seam
+#define MPMC_ALIGNED_ALLOC(alignment, size)                                    \
+  MPMC_TEST_ALIGNED_ALLOC((alignment), (size))
+#else
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage): shared C header macro; C11 has no constexpr function
 #define MPMC_ALIGNED_ALLOC(alignment, size) aligned_alloc((alignment), (size))
+#endif
 #define MPMC_MEMSET(ptr, value, size) memset((ptr), (value), (size))
+#if defined(MPMC_TEST_FREE)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): test-only deallocator seam
+#define MPMC_FREE(ptr) MPMC_TEST_FREE(ptr)
+#else
 #define MPMC_FREE(ptr) free(ptr)
+#endif
 #endif
 
 /*
