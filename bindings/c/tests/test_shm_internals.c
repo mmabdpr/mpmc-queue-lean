@@ -77,7 +77,8 @@ int test_close(int descriptor);
 ssize_t test_read(int descriptor, void *buf, size_t count);
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to off_t
 ssize_t test_pread(int descriptor, void *buf, size_t count, off_t offset);
-ssize_t test_pwrite(int descriptor, const void *buf, size_t count, off_t offset);
+ssize_t test_pwrite(int descriptor, const void *buf, size_t count,
+                    off_t offset);
 int test_fstat(int descriptor, struct stat *metadata);
 int test_fstatat(int dir_fd, const char *path, struct stat *metadata,
                  int flags);
@@ -87,8 +88,8 @@ int test_mkdir(const char *path, mode_t mode);
 int test_ftruncate(int descriptor, off_t length);
 int test_fsync(int descriptor);
 int test_flock(int descriptor, int operation);
-void *test_mmap(void *address, size_t length, int protection, int flags, int descriptor,
-                off_t offset);
+void *test_mmap(void *address, size_t length, int protection, int flags,
+                int descriptor, off_t offset);
 void *test_malloc(size_t size);
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to uid_t
 int test_getpwuid_r(uid_t uid, struct passwd *entry, char *buf, size_t buflen,
@@ -385,7 +386,8 @@ ssize_t test_pread(int descriptor, void *buf, size_t count, off_t offset) {
   return pread(descriptor, buf, count, offset);
 }
 
-ssize_t test_pwrite(int descriptor, const void *buf, size_t count, off_t offset) {
+ssize_t test_pwrite(int descriptor, const void *buf, size_t count,
+                    off_t offset) {
   if (take_fault(FAULT_PWRITE)) {
     return faults.error[FAULT_PWRITE] == 0 ? 0 : -1;
   }
@@ -464,8 +466,8 @@ int test_flock(int descriptor, int operation) {
   return flock(descriptor, operation);
 }
 
-void *test_mmap(void *address, size_t length, int protection, int flags, int descriptor,
-                off_t offset) {
+void *test_mmap(void *address, size_t length, int protection, int flags,
+                int descriptor, off_t offset) {
   if (take_fault(FAULT_MMAP)) {
     return MAP_FAILED;
   }
@@ -532,7 +534,8 @@ int test_clock_gettime(clockid_t clock_id, struct timespec *value) {
   if (faults.clock_remaining > 0) {
     --faults.clock_remaining;
     value->tv_sec = (time_t)(faults.clock_ms / TEST_CLOCK_MS_PER_SECOND);
-    value->tv_nsec = (faults.clock_ms % TEST_CLOCK_MS_PER_SECOND) * TEST_NS_PER_MS;
+    value->tv_nsec =
+        (faults.clock_ms % TEST_CLOCK_MS_PER_SECOND) * TEST_NS_PER_MS;
     faults.clock_ms += faults.clock_step;
     return 0;
   }
@@ -673,7 +676,7 @@ static void test_random_bytes_failures(void) {
   CHECK(mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 0);
 }
 
-static void test_private_metadata(void) {
+static void check_private_directory_metadata(void) {
   struct stat metadata;
   memset(&metadata, 0, sizeof(metadata));
   metadata.st_uid = geteuid();
@@ -690,8 +693,10 @@ static void test_private_metadata(void) {
   metadata.st_mode = S_IFDIR | TEST_MODE_DIR_PRIVATE;
   metadata.st_uid = geteuid() + 1;
   CHECK(mpmc_shm_dir_is_private(&metadata) == 0);
-  metadata.st_uid = geteuid();
+}
 
+static void check_private_file_metadata(void) {
+  struct stat metadata;
   memset(&metadata, 0, sizeof(metadata));
   metadata.st_uid = geteuid();
   metadata.st_nlink = 1;
@@ -709,6 +714,11 @@ static void test_private_metadata(void) {
   metadata.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   metadata.st_uid = geteuid() + 1;
   CHECK(mpmc_shm_file_is_private(&metadata) == 0);
+}
+
+static void test_private_metadata(void) {
+  check_private_directory_metadata();
+  check_private_file_metadata();
 }
 
 static void test_filesystem_failure(void) {
@@ -736,6 +746,24 @@ static int make_temp_file(void) {
   return descriptor;
 }
 
+static void check_exact_read_failures(int descriptor, uint8_t *buffer) {
+  arm(FAULT_PREAD, EINTR);
+  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 1);
+  arm(FAULT_PREAD, EIO);
+  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+  arm(FAULT_PREAD, 0);
+  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+}
+
+static void check_exact_write_failures(int descriptor, uint8_t *buffer) {
+  arm(FAULT_PWRITE, EINTR);
+  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 1);
+  arm(FAULT_PWRITE, EIO);
+  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+  arm(FAULT_PWRITE, 0);
+  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+}
+
 static void test_exact_io_failures(void) {
   uint8_t buffer[TEST_IO_BYTES] = {0};
   int descriptor = make_temp_file();
@@ -749,18 +777,8 @@ static void test_exact_io_failures(void) {
   CHECK(mpmc_shm_read_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1);
   CHECK(mpmc_shm_write_exact_at(descriptor, buffer, 0, 0) == 1);
   CHECK(mpmc_shm_write_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1);
-  arm(FAULT_PREAD, EINTR);
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1);
-  arm(FAULT_PREAD, EIO);
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, sizeof(buffer), 0) == 0);
-  arm(FAULT_PREAD, 0);
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, sizeof(buffer), 0) == 0);
-  arm(FAULT_PWRITE, EINTR);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1);
-  arm(FAULT_PWRITE, EIO);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, sizeof(buffer), 0) == 0);
-  arm(FAULT_PWRITE, 0);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, sizeof(buffer), 0) == 0);
+  check_exact_read_failures(descriptor, buffer);
+  check_exact_write_failures(descriptor, buffer);
   close(descriptor);
 
   CHECK(mpmc_shm_read_exact_at(-1, buffer, sizeof(buffer), 0) == 0);
@@ -802,9 +820,11 @@ static void test_lock_timeout_outcomes(void) {
   CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) ==
         -ETIMEDOUT);
   arm(FAULT_FLOCK, EINTR);
-  CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0);
+  CHECK(mpmc_shm_lock_timeout(
+            (lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0);
   arm(FAULT_FLOCK, EWOULDBLOCK);
-  CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0);
+  CHECK(mpmc_shm_lock_timeout(
+            (lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0);
   close(descriptor);
 }
 
@@ -870,7 +890,8 @@ static void test_live_and_recovery_validation(void) {
   mpmc_shm_recovery_witness witness;
   uint8_t live_nonce[MPMC_SHM_NONCE_BYTES] = {1};
   uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES] = {2};
-  mpmc_shm_recovery_witness_set(&witness, live_nonce, anchor_nonce, TEST_WITNESS_EPOCH);
+  mpmc_shm_recovery_witness_set(&witness, live_nonce, anchor_nonce,
+                                TEST_WITNESS_EPOCH);
   CHECK(mpmc_shm_recovery_witness_valid(&witness) == 1);
   witness.version = 0;
   CHECK(mpmc_shm_recovery_witness_valid(&witness) == 0);
@@ -901,7 +922,7 @@ static void test_atomic_backend_class(void) {
   CHECK(mpmc_shm_atomic_backend_class() != MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
 }
 
-static void test_fd_helpers(void) {
+static void check_shm_fd_description(void) {
   uint64_t size = 0;
   CHECK(mpmc_shm_validate_shm_fd(-1, &size) == MPMC_SHM_IO);
   int descriptor = open("/dev/null", O_RDONLY);
@@ -911,14 +932,9 @@ static void test_fd_helpers(void) {
   }
   CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_PERMISSION);
   close(descriptor);
+}
 
-  descriptor = open("/dev/null", O_RDWR);
-  CHECK(descriptor >= 0);
-  if (descriptor < 0) {
-    return;
-  }
-  CHECK(mpmc_shm_map(descriptor, 0) == MAP_FAILED);
-  CHECK(mpmc_shm_map(descriptor, UINT64_MAX) == MAP_FAILED);
+static void check_cloexec_failures(int descriptor) {
   CHECK(mpmc_shm_set_cloexec(descriptor) == 1);
   CHECK(mpmc_shm_set_cloexec(-1) == 0);
   arm(FAULT_FCNTL, EBADF);
@@ -928,9 +944,62 @@ static void test_fd_helpers(void) {
   arm(FAULT_FCNTL, EBADF);
   faults.fcntl_fail_command = F_SETFD;
   CHECK(mpmc_shm_set_cloexec(descriptor) == 0);
+}
+
+static void test_fd_helpers(void) {
+  check_shm_fd_description();
+  int descriptor = open("/dev/null", O_RDWR);
+  CHECK(descriptor >= 0);
+  if (descriptor < 0) {
+    return;
+  }
+  CHECK(mpmc_shm_map(descriptor, 0) == MAP_FAILED);
+  CHECK(mpmc_shm_map(descriptor, UINT64_MAX) == MAP_FAILED);
+  check_cloexec_failures(descriptor);
   CHECK(mpmc_shm_shm_fd_still_named(-1, "/none") == 0);
   CHECK(mpmc_shm_open_existing("") == -1);
   close(descriptor);
+}
+
+static void check_home_directory_sysconf_budget(char *path, size_t capacity) {
+  faults.sysconf_value = 1;
+  faults.sysconf_remaining = 1;
+  CHECK(mpmc_shm_home_directory(path, capacity) == 1);
+  faults.sysconf_value = (1U << (MPMC_SHM_MAP_MAX_SHIFT + 1U));
+  faults.sysconf_remaining = 1;
+  arm(FAULT_GETPWUID, ERANGE);
+  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  faults.sysconf_value = MPMC_SHM_MIN_MAP_BYTES;
+  faults.sysconf_remaining = 1;
+  arm(FAULT_GETPWUID, ERANGE);
+  faults.remaining[FAULT_GETPWUID] = MPMC_SHM_MAP_RETRIES;
+  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+}
+
+static void check_home_directory_whoami_retries(char *path, size_t capacity) {
+  arm(FAULT_GETPWUID, EIO);
+  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  arm(FAULT_GETPWUID, ERANGE);
+  CHECK(mpmc_shm_home_directory(path, capacity) == 1);
+}
+
+static void check_home_directory_password_edges(char *path, size_t capacity) {
+  faults.password.pw_dir = (char *)"";
+  faults.password_empty = 1;
+  faults.password_remaining = 1;
+  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  faults.password_empty = 0;
+  faults.password_result_null = 1;
+  faults.password_remaining = 1;
+  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  faults.password_result_null = 0;
+  faults.password_dir_null = 1;
+  faults.password_remaining = 1;
+  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  faults.password_dir_null = 0;
+  faults.sysconf_value = -1;
+  faults.sysconf_remaining = 1;
+  CHECK(mpmc_shm_home_directory(path, capacity) == 1);
 }
 
 static void test_home_directory(void) {
@@ -938,64 +1007,41 @@ static void test_home_directory(void) {
   CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 1);
   CHECK(path[0] == '/');
   CHECK(mpmc_shm_home_directory(path, 0) == 0);
-  faults.sysconf_value = 1;
-  faults.sysconf_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 1);
   arm(FAULT_MALLOC, ENOMEM);
   CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
-  arm(FAULT_GETPWUID, EIO);
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
-  arm(FAULT_GETPWUID, ERANGE);
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 1);
-  faults.sysconf_value = (1U << (MPMC_SHM_MAP_MAX_SHIFT + 1U));
-  faults.sysconf_remaining = 1;
-  arm(FAULT_GETPWUID, ERANGE);
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
-  faults.sysconf_value = MPMC_SHM_MIN_MAP_BYTES;
-  faults.sysconf_remaining = 1;
-  arm(FAULT_GETPWUID, ERANGE);
-  faults.remaining[FAULT_GETPWUID] = MPMC_SHM_MAP_RETRIES;
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
-  faults.password.pw_dir = (char *)"";
-  faults.password_empty = 1;
-  faults.password_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
-  faults.password_empty = 0;
-  faults.password_result_null = 1;
-  faults.password_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
-  faults.password_result_null = 0;
-  faults.password_dir_null = 1;
-  faults.password_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
-  faults.password_dir_null = 0;
-  faults.sysconf_value = -1;
-  faults.sysconf_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 1);
+  check_home_directory_whoami_retries(path, sizeof(path));
+  check_home_directory_sysconf_budget(path, sizeof(path));
+  check_home_directory_password_edges(path, sizeof(path));
 }
 
-static void test_anchor_root_override(void) {
-  char out[TEST_BUFFER_BYTES] = {0};
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to unsetenv
+static void check_anchor_root_from_tmpdir(char *out, size_t capacity) {
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   test_env_unset("TEST_TMPDIR");
-  CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == 0);
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to setenv
+  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 0);
   test_env_set("TEST_TMPDIR", "/tmp/x");
-  CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == 1);
+  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 1);
   CHECK(strcmp(out, "/tmp/x/mpmc-anchor") == 0);
   CHECK(mpmc_shm_test_anchor_root(out, 4) == -1);
+}
+
+static void check_anchor_root_from_override(char *out, size_t capacity) {
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "relative");
-  CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == -1);
+  CHECK(mpmc_shm_test_anchor_root(out, capacity) == -1);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/abs");
-  CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == 1);
+  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 1);
   CHECK(strcmp(out, "/abs") == 0);
   CHECK(mpmc_shm_test_anchor_root(out, 4) == -1);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "");
   test_env_set("TEST_TMPDIR", "");
-  CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == 0);
+  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 0);
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   test_env_unset("TEST_TMPDIR");
+}
+
+static void test_anchor_root_override(void) {
+  char out[TEST_BUFFER_BYTES] = {0};
+  check_anchor_root_from_tmpdir(out, sizeof(out));
+  check_anchor_root_from_override(out, sizeof(out));
 }
 
 static void test_anchor_dir_path_edges(void) {
@@ -1076,24 +1122,42 @@ static int open_private_file(const char *dir, const char *name, int mode) {
   return open(path, O_RDWR | O_CREAT | O_CLOEXEC, mode);
 }
 
-static void test_open_sidecar_edges(void) {
-  char dir[MPMC_SHM_PATH_MAX];
-  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+static int open_anchor_directory(const char *dir) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_DIRECTORY
-  int dir_fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  CHECK(dir_fd >= 0);
-  if (dir_fd < 0) {
-    return;
+  return open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+/* Create a sidecar through the production open path, keep its metadata in
+ * metadata, and close it again. */
+static int create_private_file(const char *dir, const char *name,
+                               struct stat *metadata) {
+  int descriptor = open_private_file(dir, name, TEST_MODE_FILE_PRIVATE);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    CHECK(fstat(descriptor, metadata) == 0);
+    close(descriptor);
   }
-  CHECK(mpmc_shm_open_sidecar(-1, "sidecar") == -EBADF);
-  int descriptor = mpmc_shm_open_sidecar(dir_fd, "sidecar");
+  return descriptor;
+}
+
+static int expect_sidecar_created(int dir_fd, const char *name) {
+  int descriptor = mpmc_shm_open_sidecar(dir_fd, name);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     close(descriptor);
   }
+  return descriptor;
+}
+
+static void check_sidecar_open_rejections(int dir_fd) {
+  CHECK(mpmc_shm_open_sidecar(-1, "sidecar") == -EBADF);
+  (void)expect_sidecar_created(dir_fd, "sidecar");
   CHECK(mpmc_shm_open_sidecar(dir_fd, "missing/child") == -ENOENT);
   arm(FAULT_FSTAT, EIO);
   CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-fstat") == -EIO);
+}
+
+static void check_sidecar_open_permission_edges(const char *dir, int dir_fd) {
   int loose = open_private_file(dir, "loose", TEST_MODE_FILE_SHARED);
   CHECK(loose >= 0);
   if (loose >= 0) {
@@ -1103,45 +1167,95 @@ static void test_open_sidecar_edges(void) {
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
   CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-local") == -EPERM);
+}
+
+static void check_sidecar_open_stat_retry_edges(int dir_fd) {
   arm(FAULT_FSTATAT, EIO);
   CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-fstatat") == -EIO);
   arm(FAULT_FSTATAT, ENOENT);
   faults.remaining[FAULT_FSTATAT] = MPMC_SHM_SIDECAR_RETRIES;
   CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-enoent") == -EIO);
-  int mismatch = open_private_file(dir, "sidecar-mismatch", TEST_MODE_FILE_PRIVATE);
-  CHECK(mismatch >= 0);
-  struct stat mismatch_stat;
-  memset(&mismatch_stat, 0, sizeof(mismatch_stat));
-  if (mismatch >= 0) {
-    CHECK(fstat(mismatch, &mismatch_stat) == 0);
-    close(mismatch);
-  }
-  faults.fstatat = mismatch_stat;
+}
+
+/* A stat that disagrees with the descriptor on the inode must not be trusted:
+ * the helper retries and then accepts the descriptor's own metadata instead of
+ * the raced path. */
+static void check_sidecar_inode_mismatch(const char *dir, int dir_fd) {
+  struct stat metadata;
+  memset(&metadata, 0, sizeof(metadata));
+  (void)create_private_file(dir, "sidecar-mismatch", &metadata);
+  faults.fstatat = metadata;
   faults.fstatat.st_ino ^= 1U;
   faults.fstatat_remaining = 1;
-  descriptor = mpmc_shm_open_sidecar(dir_fd, "sidecar-mismatch");
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    close(descriptor);
-  }
-  int dev_mismatch = open_private_file(dir, "sidecar-devmismatch", TEST_MODE_FILE_PRIVATE);
-  CHECK(dev_mismatch >= 0);
-  struct stat dev_mismatch_stat;
-  memset(&dev_mismatch_stat, 0, sizeof(dev_mismatch_stat));
-  if (dev_mismatch >= 0) {
-    CHECK(fstat(dev_mismatch, &dev_mismatch_stat) == 0);
-    close(dev_mismatch);
-  }
-  faults.fstatat = dev_mismatch_stat;
+  (void)expect_sidecar_created(dir_fd, "sidecar-mismatch");
+}
+
+/* The same disagreement on the device id is rejected the same way. */
+static void check_sidecar_device_mismatch(const char *dir, int dir_fd) {
+  struct stat metadata;
+  memset(&metadata, 0, sizeof(metadata));
+  (void)create_private_file(dir, "sidecar-devmismatch", &metadata);
+  faults.fstatat = metadata;
   flip_device_id(&faults.fstatat.st_dev);
   faults.fstatat_remaining = 1;
-  descriptor = mpmc_shm_open_sidecar(dir_fd, "sidecar-devmismatch");
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    close(descriptor);
+  (void)expect_sidecar_created(dir_fd, "sidecar-devmismatch");
+}
+
+static void test_open_sidecar_edges(void) {
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  int dir_fd = open_anchor_directory(dir);
+  CHECK(dir_fd >= 0);
+  if (dir_fd < 0) {
+    return;
   }
+  check_sidecar_open_rejections(dir_fd);
+  check_sidecar_open_permission_edges(dir, dir_fd);
+  check_sidecar_open_stat_retry_edges(dir_fd);
+  check_sidecar_inode_mismatch(dir, dir_fd);
+  check_sidecar_device_mismatch(dir, dir_fd);
   close(dir_fd);
   (void)unlink(dir);
+}
+
+static int revalidate_sidecar(int descriptor, int dir_fd, const char *name) {
+  return mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd}, name);
+}
+
+static void check_revalidate_sidecar_failures(const char *dir, int descriptor,
+                                              int dir_fd) {
+  arm(FAULT_FSTAT, EIO);
+  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  faults.statfs.f_flags = 0;
+  faults.statfs_remaining = 1;
+  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  int loose = open_private_file(dir, "loose", TEST_MODE_FILE_SHARED);
+  CHECK(loose >= 0);
+  if (loose >= 0) {
+    CHECK(revalidate_sidecar(loose, dir_fd, "loose") == 0);
+    close(loose);
+  }
+}
+
+static void check_revalidate_sidecar_stat_edges(int descriptor, int dir_fd) {
+  arm(FAULT_FSTATAT, EIO);
+  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  memset(&faults.fstatat, 0, sizeof(faults.fstatat));
+  faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
+  faults.fstatat.st_uid = geteuid();
+  faults.fstatat.st_nlink = 1;
+  faults.fstatat_remaining = 1;
+  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  struct stat real_sidecar;
+  CHECK(fstat(descriptor, &real_sidecar) == 0);
+  faults.fstatat = real_sidecar;
+  faults.fstatat.st_ino ^= 1U;
+  faults.fstatat_remaining = 1;
+  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  faults.fstatat = real_sidecar;
+  flip_device_id(&faults.fstatat.st_dev);
+  faults.fstatat_remaining = 1;
+  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
 }
 
 static void test_revalidate_sidecar_edges(void) {
@@ -1153,44 +1267,9 @@ static void test_revalidate_sidecar_edges(void) {
   if (dir_fd < 0 || descriptor < 0) {
     return;
   }
-  CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
-                                    "sidecar") == 1);
-  arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
-                                    "sidecar") == 0);
-  faults.statfs.f_flags = 0;
-  faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
-                                    "sidecar") == 0);
-  int loose = open_private_file(dir, "loose", TEST_MODE_FILE_SHARED);
-  CHECK(loose >= 0);
-  if (loose >= 0) {
-    CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){loose, dir_fd}, "loose") ==
-          0);
-    close(loose);
-  }
-  arm(FAULT_FSTATAT, EIO);
-  CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
-                                    "sidecar") == 0);
-  memset(&faults.fstatat, 0, sizeof(faults.fstatat));
-  faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
-  faults.fstatat.st_uid = geteuid();
-  faults.fstatat.st_nlink = 1;
-  faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
-                                    "sidecar") == 0);
-  struct stat real_sidecar;
-  CHECK(fstat(descriptor, &real_sidecar) == 0);
-  faults.fstatat = real_sidecar;
-  faults.fstatat.st_ino ^= 1U;
-  faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
-                                    "sidecar") == 0);
-  faults.fstatat = real_sidecar;
-  flip_device_id(&faults.fstatat.st_dev);
-  faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_sidecar((sidecar_fds){descriptor, dir_fd},
-                                    "sidecar") == 0);
+  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 1);
+  check_revalidate_sidecar_failures(dir, descriptor, dir_fd);
+  check_revalidate_sidecar_stat_edges(descriptor, dir_fd);
   close(descriptor);
   close(dir_fd);
   (void)unlink(dir);
@@ -1201,7 +1280,8 @@ static int write_anchor(const char *dir, const uint8_t *bytes, size_t length) {
   if ((size_t)snprintf(path, sizeof(path), "%s/anchor", dir) >= sizeof(path)) {
     return 0;
   }
-  int descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_PRIVATE);
+  int descriptor =
+      open(path, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_PRIVATE);
   if (descriptor < 0) {
     return 0;
   }
@@ -1270,41 +1350,181 @@ static void test_open_anchor_dir_edges(void) {
   (void)unlink(dir);
 }
 
-static void test_anchor_open_dir_edges(void) {
-  char dir[MPMC_SHM_PATH_MAX];
-  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
-  mpmc_shm_anchor_info info;
+static void check_anchor_open_dir_rejections(const char *dir,
+                                             mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
-  memset(&info, 0, sizeof(info));
-  (void)snprintf(info.dir_path, sizeof(info.dir_path),
+  (void)snprintf(info->dir_path, sizeof(info->dir_path),
                  "/nonexistent-mpmc-parent/child");
-  CHECK(mpmc_shm_anchor_open_dir(&info, &dir_fd) == MPMC_SHM_NOT_FOUND);
+  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_NOT_FOUND);
   char file[MPMC_SHM_PATH_MAX];
   (void)snprintf(file, sizeof(file), "%s/file", dir);
-  int descriptor = open(file, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_PRIVATE);
+  int descriptor =
+      open(file, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_PRIVATE);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     close(descriptor);
   }
-  (void)snprintf(info.dir_path, sizeof(info.dir_path), "%s", file);
-  CHECK(mpmc_shm_anchor_open_dir(&info, &dir_fd) == MPMC_SHM_IO);
-  (void)snprintf(info.dir_path, sizeof(info.dir_path), "%s", dir);
-  CHECK(mpmc_shm_anchor_open_dir(&info, &dir_fd) == MPMC_SHM_OK);
+  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s", file);
+  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_IO);
+  (void)unlink(file);
+}
+
+static void check_anchor_open_dir_accepts(const char *dir,
+                                          mpmc_shm_anchor_info *info) {
+  int dir_fd = -1;
+  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s", dir);
+  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_OK);
   if (dir_fd >= 0) {
     close(dir_fd);
   }
+}
+
+static void check_anchor_open_dir_creates(const char *dir,
+                                          mpmc_shm_anchor_info *info) {
+  int dir_fd = -1;
   arm_after(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_anchor_open_dir(&info, &dir_fd) == MPMC_SHM_IO);
+  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_IO);
   char subdir[MPMC_SHM_PATH_MAX];
   (void)snprintf(subdir, sizeof(subdir), "%s/newdir", dir);
-  (void)snprintf(info.dir_path, sizeof(info.dir_path), "%s", subdir);
-  CHECK(mpmc_shm_anchor_open_dir(&info, &dir_fd) == MPMC_SHM_OK);
+  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s", subdir);
+  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_OK);
   if (dir_fd >= 0) {
     close(dir_fd);
   }
   CHECK(rmdir(subdir) == 0);
-  (void)unlink(file);
+}
+
+static void test_anchor_open_dir_edges(void) {
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  mpmc_shm_anchor_info info;
+  memset(&info, 0, sizeof(info));
+  check_anchor_open_dir_rejections(dir, &info);
+  check_anchor_open_dir_accepts(dir, &info);
+  check_anchor_open_dir_creates(dir, &info);
   (void)unlink(dir);
+}
+
+static void
+check_anchor_open_locked_bad_descriptor(const char *dir,
+                                        mpmc_shm_anchor_info *info) {
+  int descriptor = -1;
+  CHECK(mpmc_shm_anchor_open_locked(info, -1, &descriptor) == MPMC_SHM_IO);
+  arm(FAULT_FSTAT, EIO);
+  int dir_fd = open_anchor_directory(dir);
+  CHECK(dir_fd >= 0);
+  if (dir_fd >= 0) {
+    CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+          MPMC_SHM_IO);
+    close(dir_fd);
+  }
+}
+
+static void
+check_anchor_open_locked_mode_rejections(const char *dir,
+                                         mpmc_shm_anchor_info *info) {
+  char path[MPMC_SHM_PATH_MAX];
+  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  int descriptor =
+      open(path, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_SHARED);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  CHECK(chmod(path, TEST_MODE_FILE_SHARED) == 0);
+  int dir_fd = open_anchor_directory(dir);
+  CHECK(dir_fd >= 0);
+  if (dir_fd >= 0) {
+    CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+          MPMC_SHM_PERMISSION);
+    close(dir_fd);
+  }
+}
+
+/* With the anchor private again the helper still refuses a stat that does not
+ * describe the file it opened. */
+static void check_anchor_open_locked_stat_edges(const char *dir,
+                                                mpmc_shm_anchor_info *info) {
+  char path[MPMC_SHM_PATH_MAX];
+  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  CHECK(chmod(path, TEST_MODE_FILE_PRIVATE) == 0);
+  int descriptor = -1;
+  int dir_fd = open_anchor_directory(dir);
+  CHECK(dir_fd >= 0);
+  if (dir_fd < 0) {
+    return;
+  }
+  faults.statfs.f_flags = 0;
+  faults.statfs_remaining = 1;
+  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+        MPMC_SHM_PERMISSION);
+  struct stat variant;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
+  CHECK(fstatat(dir_fd, "anchor", &variant, AT_SYMLINK_NOFOLLOW) == 0);
+  arm(FAULT_FSTATAT, EIO);
+  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+        MPMC_SHM_MISMATCH);
+  faults.fstatat = variant;
+  faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
+  faults.fstatat_remaining = 1;
+  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+        MPMC_SHM_MISMATCH);
+  faults.fstatat = variant;
+  flip_device_id(&faults.fstatat.st_dev);
+  faults.fstatat_remaining = 1;
+  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+        MPMC_SHM_MISMATCH);
+  close(dir_fd);
+}
+
+/* A second holder of the exclusive lock must exhaust the deadline budget. */
+static void check_anchor_open_locked_timeout(const char *dir,
+                                             mpmc_shm_anchor_info *info) {
+  char path[MPMC_SHM_PATH_MAX];
+  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  int dir_fd = open_anchor_directory(dir);
+  int holder = open(path, O_RDWR | O_CLOEXEC);
+  CHECK(holder >= 0);
+  if (dir_fd >= 0 && holder >= 0) {
+    int descriptor = -1;
+    CHECK(flock(holder, LOCK_EX) == 0);
+    faults.clock_ms = 0;
+    faults.clock_step = TEST_CLOCK_STEP_MS;
+    faults.clock_remaining = TEST_CLOCK_TICKS;
+    CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+          MPMC_SHM_TIMEOUT);
+    faults.clock_remaining = 0;
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
+    CHECK(flock(holder, LOCK_UN) == 0);
+  }
+  if (holder >= 0) {
+    close(holder);
+  }
+  if (dir_fd >= 0) {
+    close(dir_fd);
+  }
+}
+
+static void check_anchor_open_locked_success(const char *dir,
+                                             mpmc_shm_anchor_info *info) {
+  int dir_fd = open_anchor_directory(dir);
+  CHECK(dir_fd >= 0);
+  if (dir_fd < 0) {
+    return;
+  }
+  struct stat anchor_stat;
+  CHECK(fstatat(dir_fd, "anchor", &anchor_stat, AT_SYMLINK_NOFOLLOW) == 0);
+  faults.fstatat = anchor_stat;
+  faults.fstatat.st_ino ^= 1U;
+  faults.fstatat_remaining = 1;
+  int descriptor = -1;
+  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+        MPMC_SHM_MISMATCH);
+  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) == MPMC_SHM_OK);
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  close(dir_fd);
 }
 
 static void test_anchor_open_locked_edges(void) {
@@ -1314,89 +1534,16 @@ static void test_anchor_open_locked_edges(void) {
   (void)snprintf(path, sizeof(path), "%s/anchor", dir);
   mpmc_shm_anchor_info info;
   memset(&info, 0, sizeof(info));
-  int descriptor = -1;
-  CHECK(mpmc_shm_anchor_open_locked(&info, -1, &descriptor) == MPMC_SHM_IO);
-  arm(FAULT_FSTAT, EIO);
-  int dir_fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  CHECK(dir_fd >= 0);
-  if (dir_fd >= 0) {
-    CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-          MPMC_SHM_IO);
-    close(dir_fd);
-  }
-  descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_SHARED);
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    close(descriptor);
-  }
-  CHECK(chmod(path, TEST_MODE_FILE_SHARED) == 0);
-  dir_fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  CHECK(dir_fd >= 0);
-  if (dir_fd >= 0) {
-    CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-          MPMC_SHM_PERMISSION);
-    close(dir_fd);
-  }
-  CHECK(chmod(path, TEST_MODE_FILE_PRIVATE) == 0);
-  dir_fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  CHECK(dir_fd >= 0);
-  if (dir_fd >= 0) {
-    faults.statfs.f_flags = 0;
-    faults.statfs_remaining = 1;
-    CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-          MPMC_SHM_PERMISSION);
-    struct stat variant;
-    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
-    CHECK(fstatat(dir_fd, "anchor", &variant, AT_SYMLINK_NOFOLLOW) == 0);
-    arm(FAULT_FSTATAT, EIO);
-    CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-          MPMC_SHM_MISMATCH);
-    faults.fstatat = variant;
-    faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
-    faults.fstatat_remaining = 1;
-    CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-          MPMC_SHM_MISMATCH);
-    faults.fstatat = variant;
-    flip_device_id(&faults.fstatat.st_dev);
-    faults.fstatat_remaining = 1;
-    CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-          MPMC_SHM_MISMATCH);
-  }
-  int holder = open(path, O_RDWR | O_CLOEXEC);
-  CHECK(dir_fd >= 0 && holder >= 0);
-  if (dir_fd >= 0 && holder >= 0) {
-    CHECK(flock(holder, LOCK_EX) == 0);
-    faults.clock_ms = 0;
-    faults.clock_step = TEST_CLOCK_STEP_MS;
-    faults.clock_remaining = TEST_CLOCK_TICKS;
-    CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-          MPMC_SHM_TIMEOUT);
-    faults.clock_remaining = 0;
-    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
-    CHECK(flock(holder, LOCK_UN) == 0);
-  }
-  if (holder >= 0) {
-    close(holder);
-  }
-  struct stat anchor_stat;
-  CHECK(fstatat(dir_fd, "anchor", &anchor_stat, AT_SYMLINK_NOFOLLOW) == 0);
-  faults.fstatat = anchor_stat;
-  faults.fstatat.st_ino ^= 1U;
-  faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-        MPMC_SHM_MISMATCH);
-  CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) == MPMC_SHM_OK);
-  if (descriptor >= 0) {
-    close(descriptor);
-  }
-  if (dir_fd >= 0) {
-    close(dir_fd);
-  }
+  check_anchor_open_locked_bad_descriptor(dir, &info);
+  check_anchor_open_locked_mode_rejections(dir, &info);
+  check_anchor_open_locked_stat_edges(dir, &info);
+  check_anchor_open_locked_timeout(dir, &info);
+  check_anchor_open_locked_success(dir, &info);
   (void)unlink(path);
   (void)unlink(dir);
 }
 
-static void test_anchor_read_nonce_edges(void) {
+static void check_anchor_nonce_accepted(void) {
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
   memset(nonce, 0x11, sizeof(nonce));
   int descriptor = make_temp_file();
@@ -1406,9 +1553,13 @@ static void test_anchor_read_nonce_edges(void) {
   }
   CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_OK);
   close(descriptor);
+}
 
-  descriptor = make_temp_file();
+static void check_anchor_nonce_zero_rejected(void) {
+  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
+  memset(nonce, 0x11, sizeof(nonce));
   uint8_t zeros[MPMC_SHM_NONCE_BYTES] = {0};
+  int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     CHECK(pwrite(descriptor, zeros, sizeof(zeros), 0) ==
@@ -1416,8 +1567,12 @@ static void test_anchor_read_nonce_edges(void) {
     CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_CORRUPT);
     close(descriptor);
   }
+}
 
-  descriptor = make_temp_file();
+static void check_anchor_nonce_open_failure(void) {
+  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
+  memset(nonce, 0x11, sizeof(nonce));
+  int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     arm(FAULT_OPEN, EACCES);
@@ -1425,12 +1580,31 @@ static void test_anchor_read_nonce_edges(void) {
     arm(FAULT_PWRITE, EIO);
     CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
     CHECK(ftruncate(descriptor, 0) == 0);
+    close(descriptor);
+  }
+}
+
+static void check_anchor_nonce_flush_failures(void) {
+  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
+  memset(nonce, 0x11, sizeof(nonce));
+  int descriptor = make_temp_file();
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
     arm(FAULT_FTRUNCATE, EIO);
     CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
     CHECK(ftruncate(descriptor, 0) == 0);
     arm(FAULT_FSYNC, EIO);
     CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
-    CHECK(ftruncate(descriptor, 0) == 0);
+    close(descriptor);
+  }
+}
+
+static void check_anchor_nonce_read_failures(void) {
+  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
+  memset(nonce, 0x11, sizeof(nonce));
+  int descriptor = make_temp_file();
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
     arm_after(FAULT_PREAD, EIO);
     CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
     CHECK(ftruncate(descriptor, 0) == 0);
@@ -1440,41 +1614,174 @@ static void test_anchor_read_nonce_edges(void) {
   }
 }
 
-static void test_anchor_resolve_edges(void) {
-  mpmc_shm_anchor_info info;
+static void test_anchor_read_nonce_edges(void) {
+  check_anchor_nonce_accepted();
+  check_anchor_nonce_zero_rejected();
+  check_anchor_nonce_open_failure();
+  check_anchor_nonce_flush_failures();
+  check_anchor_nonce_read_failures();
+}
+
+static void check_anchor_resolve_root_edges(mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "relative");
-  CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_IO);
+  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
   static char long_root[TEST_LONG_ROOT_BYTES];
   long_root[0] = '/';
   memset(long_root + 1, 'a', TEST_LONG_ROOT_END - 1);
   long_root[TEST_LONG_ROOT_END] = '\0';
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", long_root);
-  CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_IO);
+  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/nonexistent-mpmc-parent/child");
-  CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_NOT_FOUND);
+  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_NOT_FOUND);
+}
 
-  char dir[MPMC_SHM_PATH_MAX];
-  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+static void check_anchor_resolve_directory_rejected(mpmc_shm_anchor_info *info,
+                                                    const char *dir) {
   char path[MPMC_SHM_PATH_MAX];
   (void)snprintf(path, sizeof(path), "%s/anchor", dir);
   CHECK(mkdir(path, TEST_MODE_DIR_PRIVATE) == 0);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
-  CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_IO);
+  int dir_fd = -1;
+  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
   CHECK(rmdir(path) == 0);
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+  (void)unlink(path);
+}
+
+static void check_anchor_resolve_contents(mpmc_shm_anchor_info *info,
+                                          const char *dir) {
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
   uint8_t zeros[MPMC_SHM_NONCE_BYTES] = {0};
   CHECK(write_anchor(dir, zeros, sizeof(zeros)) == 1);
-  CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_CORRUPT);
+  int dir_fd = -1;
+  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_CORRUPT);
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
   memset(nonce, 0x22, sizeof(nonce));
   CHECK(write_anchor(dir, nonce, sizeof(nonce)) == 1);
-  CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_OK);
+  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_OK);
   if (dir_fd >= 0) {
     close(dir_fd);
   }
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
-  (void)unlink(path);
+}
+
+static void test_anchor_resolve_edges(void) {
+  mpmc_shm_anchor_info info;
+  check_anchor_resolve_root_edges(&info);
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  check_anchor_resolve_directory_rejected(&info, dir);
+  check_anchor_resolve_contents(&info, dir);
   (void)unlink(dir);
+}
+
+/* Directory mode, device, inode, and path mismatches all invalidate the
+ * anchor record. */
+static void check_revalidate_anchor_directory(mpmc_shm_anchor_info *info,
+                                              const char *dir, int dir_fd) {
+  CHECK(chmod(dir, TEST_MODE_DIR_SHARED) == 0);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  CHECK(chmod(dir, TEST_MODE_DIR_PRIVATE) == 0);
+  faults.statfs.f_flags = 0;
+  faults.statfs_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  flip_device_id(&info->dir_dev);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  flip_device_id(&info->dir_dev);
+  info->dir_ino ^= 1U;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  info->dir_ino ^= 1U;
+}
+
+static void check_revalidate_anchor_path_stat(mpmc_shm_anchor_info *info,
+                                              int dir_fd,
+                                              const struct stat *dir_stat) {
+  char saved[MPMC_SHM_PATH_MAX];
+  memcpy(saved, info->dir_path, sizeof(saved));
+  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s/missing",
+                 info->dir_path);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  memcpy(info->dir_path, saved, sizeof(saved));
+  faults.path_stat = *dir_stat;
+  faults.path_stat.st_mode = S_IFDIR | TEST_MODE_DIR_SHARED;
+  faults.path_stat_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.path_stat = *dir_stat;
+  flip_device_id(&faults.path_stat.st_dev);
+  faults.path_stat_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.path_stat = *dir_stat;
+  faults.path_stat.st_ino ^= 1U;
+  faults.path_stat_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+}
+
+static void
+check_revalidate_anchor_anchor_stat(mpmc_shm_anchor_info *info, int dir_fd,
+                                    const struct stat *anchor_stat) {
+  arm(FAULT_FSTATAT, EIO);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.fstatat = *anchor_stat;
+  faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
+  faults.fstatat_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.fstatat = *anchor_stat;
+  flip_device_id(&faults.fstatat.st_dev);
+  faults.fstatat_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.fstatat = *anchor_stat;
+  faults.fstatat.st_ino ^= 1U;
+  faults.fstatat_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  arm(FAULT_OPENAT, EACCES);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  arm_after(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+}
+
+struct anchor_fixture {
+  struct stat directory;
+  struct stat anchor;
+};
+
+static void
+check_revalidate_anchor_stat_sequence(mpmc_shm_anchor_info *info, int dir_fd,
+                                      const struct anchor_fixture *fixture) {
+  faults.stat_sequence[0] = fixture->directory;
+  faults.stat_sequence[1] = fixture->anchor;
+  faults.stat_sequence[1].st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
+  faults.stat_sequence_remaining = 2;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.stat_sequence[0] = fixture->directory;
+  faults.stat_sequence[1] = fixture->anchor;
+  faults.statfs_skip = 1;
+  faults.statfs.f_flags = 0;
+  faults.statfs_remaining = 1;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.stat_sequence[0] = fixture->directory;
+  faults.stat_sequence[1] = fixture->anchor;
+  flip_device_id(&faults.stat_sequence[1].st_dev);
+  faults.stat_sequence_remaining = 2;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  faults.stat_sequence[0] = fixture->directory;
+  faults.stat_sequence[1] = fixture->anchor;
+  faults.stat_sequence[1].st_ino ^= 1U;
+  faults.stat_sequence_remaining = 2;
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+}
+
+static void check_revalidate_anchor_nonce(mpmc_shm_anchor_info *info,
+                                          const char *dir, int dir_fd,
+                                          const uint8_t *nonce) {
+  arm(FAULT_PREAD, EIO);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  uint8_t other[MPMC_SHM_NONCE_BYTES];
+  memset(other, 0x44, sizeof(other));
+  CHECK(write_anchor(dir, other, sizeof(other)) == 1);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  CHECK(write_anchor(dir, nonce, MPMC_SHM_NONCE_BYTES) == 1);
+  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 1);
 }
 
 static void test_revalidate_anchor_edges(void) {
@@ -1497,96 +1804,24 @@ static void test_revalidate_anchor_edges(void) {
   CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 1);
   arm(FAULT_FSTAT, EIO);
   CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  CHECK(chmod(dir, TEST_MODE_DIR_SHARED) == 0);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  CHECK(chmod(dir, TEST_MODE_DIR_PRIVATE) == 0);
-  faults.statfs.f_flags = 0;
-  faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  flip_device_id(&info.dir_dev);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  flip_device_id(&info.dir_dev);
-  info.dir_ino ^= 1U;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  info.dir_ino ^= 1U;
-  char saved[MPMC_SHM_PATH_MAX];
-  memcpy(saved, info.dir_path, sizeof(saved));
-  (void)snprintf(info.dir_path, sizeof(info.dir_path), "%s/missing", dir);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  memcpy(info.dir_path, saved, sizeof(saved));
-  faults.path_stat = dir_stat;
-  faults.path_stat.st_mode = S_IFDIR | TEST_MODE_DIR_SHARED;
-  faults.path_stat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.path_stat = dir_stat;
-  flip_device_id(&faults.path_stat.st_dev);
-  faults.path_stat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.path_stat = dir_stat;
-  faults.path_stat.st_ino ^= 1U;
-  faults.path_stat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  arm(FAULT_FSTATAT, EIO);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.fstatat = anchor_stat;
-  faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
-  faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.fstatat = anchor_stat;
-  flip_device_id(&faults.fstatat.st_dev);
-  faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.fstatat = anchor_stat;
-  faults.fstatat.st_ino ^= 1U;
-  faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  arm(FAULT_OPENAT, EACCES);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  arm_after(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.stat_sequence[0] = dir_stat;
-  faults.stat_sequence[1] = anchor_stat;
-  faults.stat_sequence[1].st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
-  faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.stat_sequence[0] = dir_stat;
-  faults.stat_sequence[1] = anchor_stat;
-  faults.statfs_skip = 1;
-  faults.statfs.f_flags = 0;
-  faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.stat_sequence[0] = dir_stat;
-  faults.stat_sequence[1] = anchor_stat;
-  flip_device_id(&faults.stat_sequence[1].st_dev);
-  faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  faults.stat_sequence[0] = dir_stat;
-  faults.stat_sequence[1] = anchor_stat;
-  faults.stat_sequence[1].st_ino ^= 1U;
-  faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  arm(FAULT_PREAD, EIO);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  uint8_t other[MPMC_SHM_NONCE_BYTES];
-  memset(other, 0x44, sizeof(other));
-  CHECK(write_anchor(dir, other, sizeof(other)) == 1);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
-  CHECK(write_anchor(dir, nonce, sizeof(nonce)) == 1);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 1);
+  check_revalidate_anchor_directory(&info, dir, dir_fd);
+  check_revalidate_anchor_path_stat(&info, dir_fd, &dir_stat);
+  check_revalidate_anchor_anchor_stat(&info, dir_fd, &anchor_stat);
+  struct anchor_fixture fixture = {dir_stat, anchor_stat};
+  check_revalidate_anchor_stat_sequence(&info, dir_fd, &fixture);
+  check_revalidate_anchor_nonce(&info, dir, dir_fd, nonce);
   close(dir_fd);
   (void)unlink(path);
   (void)unlink(dir);
 }
 
-static void test_live_record_helpers(void) {
-  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x55, sizeof(nonce));
+static void check_live_record_roundtrip(const uint8_t *nonce,
+                                        live_record_fields fields) {
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
   if (descriptor < 0) {
     return;
   }
-  live_record_fields fields = {MPMC_SHM_LIVE_COMMITTED, TEST_MARKER_BYTE};
   CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 1);
   mpmc_shm_live_record record;
   CHECK(mpmc_shm_read_live_record(descriptor, &record) == 1);
@@ -1595,44 +1830,68 @@ static void test_live_record_helpers(void) {
   CHECK(mpmc_shm_read_live_record_ex(descriptor, &record) == 1);
   CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 1);
   close(descriptor);
-
-  CHECK(mpmc_shm_read_live_record(-1, &record) == 0);
-  descriptor = make_temp_file();
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    arm(FAULT_PWRITE, EIO);
-    CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
-    arm(FAULT_FTRUNCATE, EIO);
-    CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
-    arm(FAULT_FSYNC, EIO);
-    CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
-    CHECK(ftruncate(descriptor, 0) == 0);
-    arm(FAULT_FLOCK, EBADF);
-    CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 0);
-    mpmc_shm_live_record seeded;
-    mpmc_shm_live_record_set(&seeded, nonce,
-                             (live_record_fields){MPMC_SHM_LIVE_CREATING, TEST_WITNESS_EPOCH});
-    faults.pread_bytes = (const uint8_t *)&seeded;
-    faults.pread_size = sizeof(seeded);
-    faults.pread_remaining = 1;
-    CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 1);
-    close(descriptor);
-  }
 }
 
-static void test_validate_shm_fd_edges(void) {
+static void check_live_record_write_failures(const uint8_t *nonce,
+                                             live_record_fields fields) {
+  int descriptor = make_temp_file();
+  CHECK(descriptor >= 0);
+  if (descriptor < 0) {
+    return;
+  }
+  arm(FAULT_PWRITE, EIO);
+  CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
+  arm(FAULT_FTRUNCATE, EIO);
+  CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
+  arm(FAULT_FSYNC, EIO);
+  CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
+  CHECK(ftruncate(descriptor, 0) == 0);
+  close(descriptor);
+}
+
+static void check_live_record_reader_failures(const uint8_t *nonce,
+                                              live_record_fields fields) {
+  int descriptor = make_temp_file();
+  CHECK(descriptor >= 0);
+  if (descriptor < 0) {
+    return;
+  }
+  mpmc_shm_live_record record;
+  arm(FAULT_FLOCK, EBADF);
+  CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 0);
+  mpmc_shm_live_record seeded;
+  mpmc_shm_live_record_set(
+      &seeded, nonce,
+      (live_record_fields){MPMC_SHM_LIVE_CREATING, TEST_WITNESS_EPOCH});
+  faults.pread_bytes = (const uint8_t *)&seeded;
+  faults.pread_size = sizeof(seeded);
+  faults.pread_remaining = 1;
+  CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 1);
+  close(descriptor);
+  (void)fields;
+}
+
+static void test_live_record_helpers(void) {
+  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
+  memset(nonce, 0x55, sizeof(nonce));
+  live_record_fields fields = {MPMC_SHM_LIVE_COMMITTED, TEST_MARKER_BYTE};
+  check_live_record_roundtrip(nonce, fields);
+  mpmc_shm_live_record record;
+  CHECK(mpmc_shm_read_live_record(-1, &record) == 0);
+  check_live_record_write_failures(nonce, fields);
+  check_live_record_reader_failures(nonce, fields);
+}
+
+static void check_validate_shm_fd_kind_rejected(void) {
   uint64_t size = 0;
   int pipe_fds[2];
   CHECK(pipe(pipe_fds) == 0);
   CHECK(mpmc_shm_validate_shm_fd(pipe_fds[0], &size) == MPMC_SHM_PERMISSION);
   close(pipe_fds[0]);
   close(pipe_fds[1]);
+}
 
-  int descriptor = make_temp_file();
-  CHECK(descriptor >= 0);
-  if (descriptor < 0) {
-    return;
-  }
+static void check_validate_shm_fd_metadata(int descriptor, uint64_t *size) {
   memset(&faults.stat, 0, sizeof(faults.stat));
   faults.stat.st_uid = geteuid();
   faults.stat.st_nlink = 1;
@@ -1640,26 +1899,41 @@ static void test_validate_shm_fd_edges(void) {
 #if defined(__APPLE__)
   faults.stat.st_mode = 0;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_OK);
+  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_OK);
 #endif
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   faults.stat.st_uid = geteuid() + 1;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_PERMISSION);
+  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_PERMISSION);
   faults.stat.st_uid = geteuid();
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_PERMISSION);
+  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_PERMISSION);
+}
+
+static void check_validate_shm_fd_size_edges(int descriptor, uint64_t *size) {
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   faults.stat.st_size = -1;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_IO);
+  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_IO);
   faults.stat.st_size = 0;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_CORRUPT);
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_CORRUPT);
+  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_CORRUPT);
+  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_CORRUPT);
   CHECK(ftruncate(descriptor, (off_t)MPMC_SHM_PREFIX_BYTES) == 0);
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_OK);
+  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_OK);
+}
+
+static void test_validate_shm_fd_edges(void) {
+  uint64_t size = 0;
+  check_validate_shm_fd_kind_rejected();
+  int descriptor = make_temp_file();
+  CHECK(descriptor >= 0);
+  if (descriptor < 0) {
+    return;
+  }
+  check_validate_shm_fd_metadata(descriptor, &size);
+  check_validate_shm_fd_size_edges(descriptor, &size);
   close(descriptor);
 }
 
@@ -1667,7 +1941,8 @@ static void test_open_existing_cloexec_failure(void) {
   char name[TEST_BUFFER_BYTES];
   (void)snprintf(name, sizeof(name), "/mpmc-internals-%ld", (long)getpid());
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_EXCL
-  int descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, TEST_MODE_FILE_PRIVATE);
+  int descriptor =
+      shm_open(name, O_RDWR | O_CREAT | O_EXCL, TEST_MODE_FILE_PRIVATE);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     close(descriptor);

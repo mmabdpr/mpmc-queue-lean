@@ -1376,7 +1376,7 @@ static mpmc_shm_status mpmc_shm_format_into(char *out, size_t cap,
     __attribute__((format(printf, 3, 4)));
 static mpmc_shm_status mpmc_shm_format_into(char *out, size_t cap,
                                             const char *format, ...) {
-  va_list args;
+  va_list args = {0};
   va_start(args, format);
   int count = (vsnprintf)(out, cap, format, args);
   va_end(args);
