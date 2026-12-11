@@ -212,6 +212,24 @@ declarations. The audit allows only `propext`, `Quot.sound`, and
   their Cargo checks run only on the pinned Rust 1.89.0 lanes, whose check names
   still contain `stable`.
 
+## Tests
+
+Every test in every language follows Arrange-Act-Assert. Reviewers enforce
+this for new and changed tests.
+
+- **Arrange**: set up fixtures, inputs, and expected values. Do not invoke the
+  behavior under test or assert in this phase.
+- **Act**: invoke the behavior once, as one cohesive operation.
+- **Assert**: check outcomes only after the Act. Do not interleave assertions
+  with setup.
+
+Explicit `Arrange`/`Act`/`Assert` comments are optional when the phases are
+visually separated, and Given/When/Then naming is acceptable.
+
+Stress, property, and fault-injection loops that cannot follow AAA exactly must
+separate generation and setup from the exercised operation, assert outcomes at
+the end, and document the deliberate exception in the test file.
+
 ## Branches and reviews
 
 Follow [`AGENTS.md`](AGENTS.md): work on `dev/<topic>` from current `main`, keep
