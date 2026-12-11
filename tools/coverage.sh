@@ -15,6 +15,8 @@ out=${COVERAGE_OUT:-$root/.coverage}
 quality_tools=${QUALITY_TOOLS_DIR:-$root/.quality-tools}
 python_bin=${PYTHON:-python3}
 summary_tool="$root/tools/coverage_summary.py"
+suppressions="$root/tools/coverage/suppressions.txt"
+generated_policy="$root/tools/coverage/generated.txt"
 
 cc=
 cxx=
@@ -332,16 +334,24 @@ EOF
   "$python_bin" "$summary_tool" --label c --root "$root" \
     --lcov "${lcovs[@]}" \
     --include '^bindings/c/(include|src)/' \
+    --generated-policy "$generated_policy" \
+    --suppressions "$suppressions" \
     --require-data --min-lines 0 \
     --json "$out/c/summary.json" --text "$out/c/summary.txt"
   "$python_bin" "$summary_tool" --label c-unit --root "$root" \
     --lcov "${unit_lcovs[@]}" \
     --include '^bindings/c/(include|src)/' \
+    --generated-policy "$generated_policy" \
+    --suppressions "$suppressions" \
     --require-data --min-lines 0 \
     --json "$out/c/unit-summary.json" --text "$out/c/unit-summary.txt"
+  # The isolated process report compiles mpmc_shm.c without MPMC_SHM_TESTING,
+  # so the crash-hook suppression records do not exist in that lcov stream.
+  # It still applies the exact generated-file policy.
   "$python_bin" "$summary_tool" --label c-process --root "$root" \
     --lcov "$out/c/lcov/shm_process.info" \
     --include '^bindings/c/(include|src)/' \
+    --generated-policy "$generated_policy" \
     --require-data --min-lines 0 \
     --json "$out/c/process-summary.json" \
     --text "$out/c/process-summary.txt"
@@ -545,6 +555,7 @@ EOF
     run "$python_bin" "$root/tools/summarize_large_compare.py" --selftest
     run "$python_bin" "$root/tools/bench_large_compare.py" --selftest
     run "$python_bin" "$root/tools/coverage_summary.py" --selftest
+    run "$python_bin" "$root/tools/coverage_summary.py" --suppressions-selftest
     run "$root/tools/test_bench_summary.sh"
   )
   "$coverage_bin" combine --rcfile="$rc"
@@ -631,6 +642,7 @@ selftest() {
     --min-lines 100 --min-branches 100 \
     --json "$dir/full.json" --text "$dir/full.txt"
   "$python_bin" "$summary_tool" --selftest
+  "$python_bin" "$summary_tool" --suppressions-selftest
   log "selftest: ok"
 }
 

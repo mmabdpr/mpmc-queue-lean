@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Exact reviewed coverage suppressions.  One record per line:
+#
+#   path:line:kind:reason
+#
+# path    exact repository-relative first-party C path under bindings/c/include
+#         or bindings/c/src; no globs, ranges, test paths, or generated files
+# line    one positive decimal line number
+# kind    `line` removes that exact uncovered line; `branch` removes the one
+#         uncovered branch recorded at that line
+# reason  required, non-empty; state why the item is unreachable or why the
+#         tool cannot observe it, not that a test is missing
+#
+# A stale, duplicate, covered, or multi-branch record fails the coverage run.
+# Review rule: one exact line or branch per record, proven unreachable or
+# unobservable first.  Never replace several records with a pattern.
+bindings/c/src/mpmc_shm.c:477:branch:The crash-hook edge calls _exit; the child process terminates before LLVM can flush its profile, so no report can observe this edge.
+bindings/c/src/mpmc_shm.c:478:line:The _exit call terminates the process before LLVM can flush a profile, so the crash hook can never be reported as covered.
+bindings/c/src/mpmc_shm.c:479:line:The closing brace of the _exit block is unobservable for the same unflushed-profile reason as the _exit call itself.

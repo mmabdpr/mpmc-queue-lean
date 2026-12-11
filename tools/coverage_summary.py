@@ -4,9 +4,11 @@
 """Summarize lcov and Cobertura coverage for first-party source paths.
 
 The coverage runner feeds this tool per-language reports.  It unions repeated
-source records, filters paths with explicit regular expressions, prints a
-deterministic per-file table, and optionally fails when a threshold is not met.
-The same tool is the threshold gate used by the runner selftest.
+source records, applies exact reviewed suppressions and generated-file
+exclusions from the checked-in policy files, filters paths with explicit regular
+expressions, prints a deterministic per-file table, and optionally fails when a
+threshold is not met.  The same tool is the threshold gate used by the runner
+selftest.
 """
 
 from __future__ import annotations
@@ -28,6 +30,11 @@ _NO_BRANCH = "(none)"
 _COBERTURA_MATCH = re.compile(r"\((?P<covered>\d+)/(?P<total>\d+)\)")
 _DA_FIELDS = 2
 _BRDA_FIELDS = 4
+_FIRST_PARTY_C_PREFIXES = ("bindings/c/include/", "bindings/c/src/")
+_SUPPRESSION_KINDS = frozenset({"line", "branch"})
+_SUPPRESSION_FIELDS = 4
+_PATH_GLOB_CHARS = frozenset("*?[]{}")
+_DECIMAL_LINE = re.compile(r"[1-9][0-9]*")
 
 
 @dataclass
@@ -86,6 +93,24 @@ class Summary:
     def branch_percent(self) -> float:
         """Return branch coverage as a percentage."""
         return _percent(self.branches_covered, self.branches_total)
+
+
+@dataclass(frozen=True)
+class SuppressionRecord:
+    """One exact reviewed coverage suppression."""
+
+    path: str
+    line: int
+    kind: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class GeneratedExclusion:
+    """One exact generated source path excluded from coverage."""
+
+    path: str
+    reason: str
 
 
 def _percent(covered: int, total: int) -> float:
@@ -291,6 +316,224 @@ def summarize(records: dict[str, FileCoverage]) -> Summary:
     return Summary(lines_covered, lines_total, branches_covered, branches_total)
 
 
+def _is_exact_first_party_c_path(raw: str) -> bool:
+    """Return whether the path is an exact first-party C source path."""
+    if (
+        not raw
+        or raw.startswith("-")
+        or "\\" in raw
+        or any(character in _PATH_GLOB_CHARS for character in raw)
+    ):
+        return False
+    candidate = Path(raw)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        return False
+    return candidate.as_posix() == raw and raw.startswith(_FIRST_PARTY_C_PREFIXES)
+
+
+def _first_party_c_path(raw: str, root: Path) -> str | None:
+    """Return the exact repository-relative path, or None when invalid."""
+    if not _is_exact_first_party_c_path(raw):
+        return None
+    resolved = (root / Path(raw)).resolve()
+    if not resolved.is_file():
+        return None
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError:
+        return None
+    return raw
+
+
+def _parse_suppressions(
+    path: Path,
+    root: Path,
+) -> tuple[list[SuppressionRecord], list[str]]:
+    """Parse and validate the exact suppression policy file."""
+    records: list[SuppressionRecord] = []
+    errors: list[str] = []
+    seen: set[tuple[str, int, str]] = set()
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        text = raw.strip()
+        if not text or text.startswith("#"):
+            continue
+        fields = text.split(":", maxsplit=_SUPPRESSION_FIELDS - 1)
+        if len(fields) != _SUPPRESSION_FIELDS:
+            errors.append(f"{path}:{number}: expected path:line:kind:reason")
+            continue
+        raw_path, raw_line, kind, raw_reason = fields
+        reason = raw_reason.strip()
+        valid = True
+        if _first_party_c_path(raw_path, root) is None:
+            errors.append(
+                f"{path}:{number}: {raw_path!r} is not an existing exact "
+                "first-party C source or header path",
+            )
+            valid = False
+        line = _as_int(raw_line)
+        if _DECIMAL_LINE.fullmatch(raw_line) is None or line <= 0:
+            errors.append(
+                f"{path}:{number}: {raw_line!r} is not one positive decimal line",
+            )
+            valid = False
+        if kind not in _SUPPRESSION_KINDS:
+            errors.append(
+                f"{path}:{number}: unknown kind {kind!r}; expected line or branch",
+            )
+            valid = False
+        if not reason:
+            errors.append(f"{path}:{number}: a non-empty reason is required")
+            valid = False
+        if not valid:
+            continue
+        key = (raw_path, line, kind)
+        if key in seen:
+            errors.append(f"{path}:{number}: duplicate suppression record")
+            continue
+        seen.add(key)
+        records.append(SuppressionRecord(raw_path, line, kind, reason))
+    return records, errors
+
+
+def _parse_generated(
+    path: Path,
+    root: Path,
+) -> tuple[list[GeneratedExclusion], list[str]]:
+    """Parse and validate the exact generated-file exclusion policy."""
+    exclusions: list[GeneratedExclusion] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        text = raw.strip()
+        if not text or text.startswith("#"):
+            continue
+        raw_path, separator, raw_reason = text.partition(":")
+        reason = raw_reason.strip()
+        valid = True
+        if not separator or not reason:
+            errors.append(f"{path}:{number}: expected path:reason")
+            valid = False
+        if _first_party_c_path(raw_path, root) is None:
+            errors.append(
+                f"{path}:{number}: {raw_path!r} is not an existing exact "
+                "first-party C source or header path",
+            )
+            valid = False
+        if not valid:
+            continue
+        if raw_path in seen:
+            errors.append(f"{path}:{number}: duplicate generated exclusion")
+            continue
+        seen.add(raw_path)
+        exclusions.append(GeneratedExclusion(raw_path, reason))
+    return exclusions, errors
+
+
+def _apply_line_suppression(
+    coverage: FileCoverage,
+    suppression: SuppressionRecord,
+) -> str | None:
+    label = f"{suppression.path}:{suppression.line}"
+    hits = coverage.lines.get(suppression.line)
+    if hits is None:
+        return f"{label}: stale line suppression; line is not in the report"
+    if hits > 0:
+        return f"{label}: line is already covered; suppressions must target a miss"
+    del coverage.lines[suppression.line]
+    return None
+
+
+def _apply_branch_suppression(
+    coverage: FileCoverage,
+    suppression: SuppressionRecord,
+) -> str | None:
+    label = f"{suppression.path}:{suppression.line}"
+    uncovered = [
+        key
+        for key, taken in coverage.branches.items()
+        if key[0] == suppression.line and taken <= 0
+    ]
+    if not uncovered:
+        return f"{label}: stale branch suppression; no uncovered branch on this line"
+    if len(uncovered) > 1:
+        return (
+            f"{label}: branch suppression matches {len(uncovered)} uncovered "
+            "branches; one record must name exactly one"
+        )
+    del coverage.branches[uncovered[0]]
+    return None
+
+
+def _apply_suppressions(
+    records: dict[str, FileCoverage],
+    suppressions: Sequence[SuppressionRecord],
+) -> list[str]:
+    errors: list[str] = []
+    for suppression in suppressions:
+        coverage = records.get(suppression.path)
+        if coverage is None:
+            label = f"{suppression.path}:{suppression.line}"
+            errors.append(
+                f"{label}: stale {suppression.kind} suppression; "
+                "file is not in the report",
+            )
+            continue
+        if suppression.kind == "line":
+            error = _apply_line_suppression(coverage, suppression)
+        else:
+            error = _apply_branch_suppression(coverage, suppression)
+        if error is not None:
+            errors.append(error)
+    return errors
+
+
+def _exclude_generated(
+    records: dict[str, FileCoverage],
+    exclusions: Sequence[GeneratedExclusion],
+) -> list[str]:
+    errors: list[str] = []
+    for exclusion in exclusions:
+        if exclusion.path not in records:
+            errors.append(
+                f"{exclusion.path}: stale generated exclusion; "
+                "file is not in the report",
+            )
+            continue
+        del records[exclusion.path]
+    return errors
+
+
+def _apply_policy(
+    arguments: argparse.Namespace,
+    records: dict[str, FileCoverage],
+    root: Path,
+) -> list[str]:
+    errors: list[str] = []
+    if arguments.generated_policy:
+        try:
+            exclusions, parse_errors = _parse_generated(
+                Path(arguments.generated_policy),
+                root,
+            )
+        except OSError as error:
+            return [f"cannot read generated policy: {error}"]
+        errors.extend(parse_errors)
+        if not parse_errors:
+            errors.extend(_exclude_generated(records, exclusions))
+    if arguments.suppressions:
+        try:
+            suppressions, parse_errors = _parse_suppressions(
+                Path(arguments.suppressions),
+                root,
+            )
+        except OSError as error:
+            return [f"cannot read suppressions: {error}"]
+        errors.extend(parse_errors)
+        if not parse_errors:
+            errors.extend(_apply_suppressions(records, suppressions))
+    return errors
+
+
 def render_table(
     label: str,
     records: dict[str, FileCoverage],
@@ -430,6 +673,11 @@ def _threshold_from_args(arguments: argparse.Namespace) -> int:
         [Path(path) for path in arguments.cobertura],
         root,
     )
+    policy_errors = _apply_policy(arguments, records, root)
+    if policy_errors:
+        for error in policy_errors:
+            sys.stderr.write(f"coverage_summary: {error}\n")
+        return 1
     selected = selected_paths(records, arguments.include, arguments.exclude)
     overall = summarize(selected)
     _write_outputs(
@@ -448,6 +696,358 @@ def _threshold_from_args(arguments: argparse.Namespace) -> int:
     for error in errors:
         sys.stderr.write(f"coverage_summary: {error}\n")
     return 1 if errors else 0
+
+
+def _require(*, condition: bool, message: str) -> None:
+    """Raise a deterministic selftest failure when a check does not hold."""
+    if not condition:
+        formatted = f"coverage_summary suppressions selftest: {message}"
+        raise SystemExit(formatted)
+
+
+def _write_policy(root: Path, text: str) -> Path:
+    path = root / "policy.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _parse_fixture_policy(
+    root: Path,
+    text: str,
+) -> tuple[list[SuppressionRecord], list[str]]:
+    return _parse_suppressions(_write_policy(root, text), root)
+
+
+def _write_fixture_files(root: Path) -> None:
+    for relative in (
+        "bindings/c/src/widget.c",
+        "bindings/c/tests/widget.c",
+        "bindings/c/include/mpmc/detail/kernel.inc",
+        "bindings/c/include/mpmc/detail/kernel.inc.bak",
+        "bindings/c/include/mpmc/detail/other.inc",
+        "bindings/c/include/mpmc/detail/missing.inc",
+        "bindings/cpp/include/widget.hpp",
+        "Mpmc/Kernel.lean",
+    ):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+
+def _fixture_records(root: Path) -> dict[str, FileCoverage]:
+    report = root / "widget.info"
+    report.write_text(
+        f"SF:{root}/bindings/c/src/widget.c\n"
+        "DA:1,1\n"
+        "DA:2,0\n"
+        "DA:3,0\n"
+        "DA:4,1\n"
+        "BRDA:3,0,0,0\n"
+        "BRDA:3,0,1,4\n"
+        "end_of_record\n",
+        encoding="utf-8",
+    )
+    return parse_lcov(report, root)
+
+
+def _multiple_branch_records(root: Path) -> dict[str, FileCoverage]:
+    report = root / "multiple.info"
+    report.write_text(
+        f"SF:{root}/bindings/c/src/widget.c\n"
+        "DA:5,0\n"
+        "BRDA:5,0,0,0\n"
+        "BRDA:5,1,0,0\n"
+        "end_of_record\n",
+        encoding="utf-8",
+    )
+    return parse_lcov(report, root)
+
+
+def _generated_fixture_records(root: Path) -> dict[str, FileCoverage]:
+    report = root / "generated.info"
+    paths = (
+        root / "bindings/c/include/mpmc/detail/kernel.inc",
+        root / "bindings/c/include/mpmc/detail/kernel.inc.bak",
+        root / "bindings/c/include/mpmc/detail/other.inc",
+    )
+    report.write_text(
+        "".join(f"SF:{path}\nDA:1,0\nend_of_record\n" for path in paths),
+        encoding="utf-8",
+    )
+    return parse_lcov(report, root)
+
+
+def _assert_single_item_removal(root: Path) -> None:
+    records = _fixture_records(root)
+    suppressions, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/src/widget.c:2:line:line 2 is unreachable\n",
+    )
+    _require(condition=not errors, message=f"valid line policy rejected: {errors}")
+    apply_errors = _apply_suppressions(records, suppressions)
+    _require(
+        condition=not apply_errors,
+        message=f"valid line suppression failed: {apply_errors}",
+    )
+    coverage = records["bindings/c/src/widget.c"]
+    _require(
+        condition=sorted(coverage.lines) == [1, 3, 4],
+        message="line suppression did not remove exactly line 2",
+    )
+    _require(
+        condition=coverage.branches == {(3, 0, 0): 0, (3, 0, 1): 4},
+        message="line suppression changed branch records",
+    )
+
+    records = _fixture_records(root)
+    suppressions, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/src/widget.c:3:branch:the crash edge is unobservable\n",
+    )
+    _require(condition=not errors, message=f"valid branch policy rejected: {errors}")
+    apply_errors = _apply_suppressions(records, suppressions)
+    _require(
+        condition=not apply_errors,
+        message=f"valid branch suppression failed: {apply_errors}",
+    )
+    coverage = records["bindings/c/src/widget.c"]
+    _require(
+        condition=sorted(coverage.lines) == [1, 2, 3, 4],
+        message="branch suppression changed line records",
+    )
+    _require(
+        condition=coverage.branches == {(3, 0, 1): 4},
+        message="branch suppression did not remove exactly the uncovered branch",
+    )
+
+
+def _assert_threshold_after_policy(root: Path) -> None:
+    records = _fixture_records(root)
+    before = threshold_errors(
+        summarize(records),
+        100.0,
+        100.0,
+        require_data=True,
+    )
+    _require(condition=bool(before), message="fixture passed 100% before suppressions")
+    suppressions, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/src/widget.c:2:line:unreachable\n"
+        "bindings/c/src/widget.c:3:line:unreachable\n"
+        "bindings/c/src/widget.c:3:branch:unreachable\n",
+    )
+    _require(condition=not errors, message=f"valid threshold policy rejected: {errors}")
+    apply_errors = _apply_suppressions(records, suppressions)
+    _require(
+        condition=not apply_errors,
+        message=f"valid threshold suppression failed: {apply_errors}",
+    )
+    after = threshold_errors(
+        summarize(records),
+        100.0,
+        100.0,
+        require_data=True,
+    )
+    _require(
+        condition=not after,
+        message=f"100% gate failed after valid suppressions: {after}",
+    )
+
+
+def _assert_suppression_rejections(root: Path) -> None:
+    cases = (
+        ("bindings/c/src/widget.c:2:line:\n", "non-empty reason"),
+        ("bindings/c/src/widget.c:2:function:reason\n", "unknown kind"),
+        ("bindings/c/src/*.c:2:line:reason\n", "exact first-party C"),
+        ("bindings/c/tests/widget.c:2:line:reason\n", "exact first-party C"),
+        (
+            "bindings/cpp/include/widget.hpp:2:line:reason\n",
+            "exact first-party C",
+        ),
+        ("bindings/c/src/widget.c:1-3:line:reason\n", "positive decimal line"),
+        (
+            "bindings/c/src/widget.c:line:file-level\n",
+            "expected path:line:kind:reason",
+        ),
+        (
+            (
+                "bindings/c/src/widget.c:2:line:first\n"
+                "bindings/c/src/widget.c:2:line:second\n"
+            ),
+            "duplicate suppression",
+        ),
+    )
+    for text, expected in cases:
+        _, errors = _parse_fixture_policy(root, text)
+        _require(
+            condition=any(expected in error for error in errors),
+            message=f"invalid suppression was accepted: {text!r}",
+        )
+
+    stale_line, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/src/widget.c:99:line:stale\n",
+    )
+    _require(
+        condition=not errors, message=f"stale line policy rejected at parse: {errors}"
+    )
+    apply_errors = _apply_suppressions(_fixture_records(root), stale_line)
+    _require(
+        condition=any("stale line" in error for error in apply_errors),
+        message="stale line suppression was accepted",
+    )
+
+    stale_branch, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/src/widget.c:1:branch:no edge here\n",
+    )
+    _require(
+        condition=not errors, message=f"stale branch policy rejected at parse: {errors}"
+    )
+    apply_errors = _apply_suppressions(_fixture_records(root), stale_branch)
+    _require(
+        condition=any("no uncovered branch" in error for error in apply_errors),
+        message="stale branch suppression was accepted",
+    )
+
+    covered_line, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/src/widget.c:1:line:already covered\n",
+    )
+    _require(
+        condition=not errors, message=f"covered line policy rejected at parse: {errors}"
+    )
+    apply_errors = _apply_suppressions(_fixture_records(root), covered_line)
+    _require(
+        condition=any("already covered" in error for error in apply_errors),
+        message="covered line suppression was accepted",
+    )
+
+    stale_file, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/include/mpmc/detail/other.inc:1:line:not in report\n",
+    )
+    _require(
+        condition=not errors, message=f"stale file policy rejected at parse: {errors}"
+    )
+    apply_errors = _apply_suppressions(_fixture_records(root), stale_file)
+    _require(
+        condition=any("file is not in the report" in error for error in apply_errors),
+        message="suppression for an absent file was accepted",
+    )
+
+    multiple, errors = _parse_fixture_policy(
+        root,
+        "bindings/c/src/widget.c:5:branch:two edges\n",
+    )
+    _require(
+        condition=not errors,
+        message=f"multiple branch policy rejected at parse: {errors}",
+    )
+    apply_errors = _apply_suppressions(_multiple_branch_records(root), multiple)
+    _require(
+        condition=any("2 uncovered" in error for error in apply_errors),
+        message="branch suppression hiding two branches was accepted",
+    )
+
+
+def _assert_generated_policy(root: Path) -> None:
+    records = _generated_fixture_records(root)
+    policy = _write_policy(
+        root,
+        "bindings/c/include/mpmc/detail/kernel.inc:"
+        "generated by the kernel code generator\n",
+    )
+    exclusions, errors = _parse_generated(policy, root)
+    _require(condition=not errors, message=f"valid generated policy rejected: {errors}")
+    apply_errors = _exclude_generated(records, exclusions)
+    _require(
+        condition=not apply_errors,
+        message=f"valid generated exclusion failed: {apply_errors}",
+    )
+    _require(
+        condition=sorted(records)
+        == [
+            "bindings/c/include/mpmc/detail/kernel.inc.bak",
+            "bindings/c/include/mpmc/detail/other.inc",
+        ],
+        message="generated exclusion removed more than the exact kernel.inc path",
+    )
+
+    stale_policy = _write_policy(
+        root,
+        "bindings/c/include/mpmc/detail/missing.inc:generated\n",
+    )
+    stale_exclusions, errors = _parse_generated(stale_policy, root)
+    _require(
+        condition=not errors,
+        message=f"stale generated policy rejected at parse: {errors}",
+    )
+    apply_errors = _exclude_generated(
+        _generated_fixture_records(root),
+        stale_exclusions,
+    )
+    _require(
+        condition=any("stale generated exclusion" in error for error in apply_errors),
+        message="generated exclusion for an absent file was accepted",
+    )
+
+    cases = (
+        (
+            "bindings/c/include/mpmc/detail/*.inc:generated\n",
+            "exact first-party C",
+        ),
+        (
+            "bindings/c/include/mpmc/detail/kernel.inc:\n",
+            "expected path:reason",
+        ),
+        (
+            "bindings/cpp/include/widget.hpp:generated\n",
+            "exact first-party C",
+        ),
+        (
+            (
+                "bindings/c/include/mpmc/detail/kernel.inc:first\n"
+                "bindings/c/include/mpmc/detail/kernel.inc:second\n"
+            ),
+            "duplicate generated exclusion",
+        ),
+    )
+    for text, expected in cases:
+        _, errors = _parse_generated(_write_policy(root, text), root)
+        _require(
+            condition=any(expected in error for error in errors),
+            message=f"invalid generated policy was accepted: {text!r}",
+        )
+
+
+def _assert_repository_policy() -> None:
+    root = Path(__file__).resolve().parents[1]
+    _, errors = _parse_suppressions(
+        root / "tools/coverage/suppressions.txt",
+        root,
+    )
+    _require(
+        condition=not errors, message=f"checked-in suppressions are invalid: {errors}"
+    )
+    _, errors = _parse_generated(root / "tools/coverage/generated.txt", root)
+    _require(
+        condition=not errors,
+        message=f"checked-in generated policy is invalid: {errors}",
+    )
+
+
+def _suppressions_selftest() -> int:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        _write_fixture_files(root)
+        _assert_single_item_removal(root)
+        _assert_threshold_after_policy(root)
+        _assert_suppression_rejections(root)
+        _assert_generated_policy(root)
+    _assert_repository_policy()
+    sys.stdout.write("coverage_summary suppressions selftest: ok\n")
+    return 0
 
 
 def _selftest() -> int:
@@ -519,12 +1119,21 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--suppressions-selftest", action="store_true")
     parser.add_argument("--label", default="coverage")
     parser.add_argument("--root", default=".")
     parser.add_argument("--lcov", action="extend", nargs="+", default=[])
     parser.add_argument("--cobertura", action="extend", nargs="+", default=[])
     parser.add_argument("--include", action="append", default=[])
     parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument(
+        "--suppressions",
+        help="exact path:line:kind:reason suppression policy",
+    )
+    parser.add_argument(
+        "--generated-policy",
+        help="exact path:reason generated-file exclusion policy",
+    )
     parser.add_argument("--min-lines", type=float, default=0.0)
     parser.add_argument("--min-branches", type=float, default=0.0)
     parser.add_argument("--require-data", action="store_true")
@@ -534,10 +1143,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str]) -> int:
-    """Run the summarizer or its selftest."""
+    """Run the summarizer or one of its selftests."""
     arguments = build_parser().parse_args(argv)
     if arguments.selftest:
         return _selftest()
+    if arguments.suppressions_selftest:
+        return _suppressions_selftest()
     return _threshold_from_args(arguments)
 
 
