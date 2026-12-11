@@ -1915,8 +1915,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (1925, 8, 'no header providing "pthread_once_t" is directly included'),
     ),
     "bindings/c/tests/test_exhaustion_concurrent.c": (
-        (80, 3, 'no header providing "pthread_t" is directly included'),
-        (92, 7, 'no header providing "_Exit" is directly included'),
+        (83, 3, 'no header providing "pthread_t" is directly included'),
+        (95, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bindings/c/tests/test_mixed.c": (
         (51, 5, 'no header providing "abort" is directly included'),
@@ -2120,7 +2120,7 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (1925, 8, 'no header providing "pthread_once_t" is directly included'),
     ),
     "bindings/c/tests/test_exhaustion_concurrent.c": (
-        (80, 3, 'no header providing "pthread_t" is directly included'),
+        (83, 3, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/c/tests/test_mixed.c": (
         (108, 60, 'no header providing "pthread_t" is directly included'),

@@ -35,35 +35,41 @@ int main(void) {
     (void)fputs("ffi: create failed\n", stderr);
     return 1;
   }
+
+  bool pushed[CAPACITY] = {false, false, false, false};
   for (uint64_t i = 0; i < CAPACITY; ++i) {
-    if (!mpmc_push(queue, VALUE_BASE + i)) {
+    pushed[i] = mpmc_push(queue, VALUE_BASE + i);
+  }
+  const bool overflow_accepted = mpmc_push(queue, SENTINEL);
+  uint64_t values[CAPACITY] = {0, 0, 0, 0};
+  bool popped[CAPACITY] = {false, false, false, false};
+  for (uint64_t i = 0; i < CAPACITY; ++i) {
+    popped[i] = mpmc_pop(queue, &values[i]);
+  }
+  uint64_t empty_value = 0;
+  const bool empty_pop = mpmc_pop(queue, &empty_value);
+  mpmc_destroy(queue);
+
+  for (uint64_t i = 0; i < CAPACITY; ++i) {
+    if (!pushed[i]) {
       (void)fputs("ffi: push failed\n", stderr);
-      mpmc_destroy(queue);
       return 1;
     }
   }
-  if (mpmc_push(queue, SENTINEL)) {
+  if (overflow_accepted) {
     (void)fputs("ffi: full push succeeded\n", stderr);
-    mpmc_destroy(queue);
     return 1;
   }
   for (uint64_t i = 0; i < CAPACITY; ++i) {
-    uint64_t value = 0;
-    if (!mpmc_pop(queue, &value) || value != VALUE_BASE + i) {
+    if (!popped[i] || values[i] != VALUE_BASE + i) {
       (void)fputs("ffi: pop mismatch\n", stderr);
-      mpmc_destroy(queue);
       return 1;
     }
   }
-  {
-    uint64_t value = 0;
-    if (mpmc_pop(queue, &value)) {
-      (void)fputs("ffi: empty pop succeeded\n", stderr);
-      mpmc_destroy(queue);
-      return 1;
-    }
+  if (empty_pop) {
+    (void)fputs("ffi: empty pop succeeded\n", stderr);
+    return 1;
   }
-  mpmc_destroy(queue);
   puts("ffi: ok");
   return 0;
 }

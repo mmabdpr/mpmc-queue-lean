@@ -182,77 +182,114 @@ static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
 static void check_oracle_push_rejections(struct oracle_state *state,
                                          const uint64_t *values) {
   /* capacity 2, limit 10: the model expects OK, so FULL must be rejected. */
-  CHECK(oracle_push(state, (push_operation){2, 10, 7},
-                    (kernel_observation){MPMC_KERNEL_FULL, 0, 0}) != NULL);
-  CHECK(state->w == 0);
-  CHECK(state->r == 0);
-  CHECK(values[0] == 0);
+  const char *error = oracle_push(state, (push_operation){2, 10, 7},
+                                  (kernel_observation){MPMC_KERNEL_FULL, 0, 0});
+  const uint64_t write_index = state->w;
+  const uint64_t read_index = state->r;
+  const uint64_t first_value = values[0];
+
+  CHECK(error != NULL);
+  CHECK(write_index == 0);
+  CHECK(read_index == 0);
+  CHECK(first_value == 0);
 }
 
 static void check_oracle_push_ok(struct oracle_state *state,
                                  const uint64_t *values) {
   /* A matching OK advances the oracle. */
-  CHECK(oracle_push(state, (push_operation){2, 10, 7},
-                    (kernel_observation){MPMC_KERNEL_OK, 0, 0}) == NULL);
-  CHECK(state->w == 1);
-  CHECK(values[0] == 7);
+  const char *error = oracle_push(state, (push_operation){2, 10, 7},
+                                  (kernel_observation){MPMC_KERNEL_OK, 0, 0});
+  const uint64_t write_index = state->w;
+  const uint64_t first_value = values[0];
+
+  CHECK(error == NULL);
+  CHECK(write_index == 1);
+  CHECK(first_value == 7);
 }
 
 static void check_oracle_bad_sequence(struct oracle_state *state,
                                       const uint64_t *values) {
   /* A wrong sequence must not write the value or advance W. */
-  CHECK(oracle_push(state, (push_operation){2, 10, 9},
-                    (kernel_observation){MPMC_KERNEL_OK, 0, 2}) != NULL);
-  CHECK(state->w == 1);
-  CHECK(values[1] == 0);
+  const char *error = oracle_push(state, (push_operation){2, 10, 9},
+                                  (kernel_observation){MPMC_KERNEL_OK, 0, 2});
+  const uint64_t write_index = state->w;
+  const uint64_t second_value = values[1];
+
+  CHECK(error != NULL);
+  CHECK(write_index == 1);
+  CHECK(second_value == 0);
 }
 
 static void check_oracle_pop_rejections(struct oracle_state *state) {
   /* A pop status mismatch must not advance R. */
-  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_EMPTY, 0, 0}) !=
-        NULL);
-  CHECK(state->r == 0);
-
+  const char *empty_error =
+      oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_EMPTY, 0, 0});
+  const uint64_t read_after_empty = state->r;
   /* A wrong popped value must not advance R. */
-  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 9, 0}) !=
-        NULL);
-  CHECK(state->r == 0);
+  const char *value_error =
+      oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 9, 0});
+  const uint64_t read_after_value = state->r;
+
+  CHECK(empty_error != NULL);
+  CHECK(read_after_empty == 0);
+  CHECK(value_error != NULL);
+  CHECK(read_after_value == 0);
 }
 
 static void check_oracle_pop_ok(struct oracle_state *state) {
   /* A matching pop advances the oracle. */
-  CHECK(oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 7, 0}) ==
-        NULL);
-  CHECK(state->r == 1);
+  const char *error =
+      oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 7, 0});
+  const uint64_t read_index = state->r;
+
+  CHECK(error == NULL);
+  CHECK(read_index == 1);
 }
 
 static void check_oracle_boundaries(struct oracle_state *state) {
   /* The full and exhausted boundaries are checked before any mutation. */
   state->r = 0;
-  CHECK(oracle_push(state, (push_operation){1, 10, 11},
-                    (kernel_observation){MPMC_KERNEL_OK, 0, 1}) != NULL);
-  CHECK(state->w == 1);
+  const char *full_error =
+      oracle_push(state, (push_operation){1, 10, 11},
+                  (kernel_observation){MPMC_KERNEL_OK, 0, 1});
+  const uint64_t write_after_full = state->w;
   state->w = ORACLE_SEQUENCE;
-  CHECK(oracle_push(state, (push_operation){1, 10, 12},
-                    (kernel_observation){MPMC_KERNEL_OK, 0, 10}) != NULL);
-  CHECK(state->w == 10);
+  const char *exhausted_error =
+      oracle_push(state, (push_operation){1, 10, 12},
+                  (kernel_observation){MPMC_KERNEL_OK, 0, 10});
+  const uint64_t write_after_exhausted = state->w;
+
+  CHECK(full_error != NULL);
+  CHECK(write_after_full == 1);
+  CHECK(exhausted_error != NULL);
+  CHECK(write_after_exhausted == 10);
 }
 
 static void check_invalid_parse(void) {
+  bool accepted[6] = {true, true, true, true, true, true};
+  static const char *const invalid[] = {"",   "+1",  "-1",
+                                        " 1", "12x", "18446744073709551616"};
   uint64_t parsed = 0;
-  CHECK(!parse_push_value("", &parsed));
-  CHECK(!parse_push_value("+1", &parsed));
-  CHECK(!parse_push_value("-1", &parsed));
-  CHECK(!parse_push_value(" 1", &parsed));
-  CHECK(!parse_push_value("12x", &parsed));
-  CHECK(!parse_push_value("18446744073709551616", &parsed));
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    accepted[i] = parse_push_value(invalid[i], &parsed);
+  }
+
+  CHECK(!accepted[0]);
+  CHECK(!accepted[1]);
+  CHECK(!accepted[2]);
+  CHECK(!accepted[3]);
+  CHECK(!accepted[4]);
+  CHECK(!accepted[5]);
 }
 
 static void check_valid_parse(void) {
   uint64_t parsed = 0;
-  CHECK(parse_push_value("0", &parsed) && parsed == 0);
-  CHECK(parse_push_value("18446744073709551615", &parsed) &&
-        parsed == UINT64_MAX);
+  const bool zero_parsed = parse_push_value("0", &parsed);
+  const uint64_t zero = parsed;
+  const bool max_parsed = parse_push_value("18446744073709551615", &parsed);
+
+  CHECK(zero_parsed && zero == 0);
+  CHECK(max_parsed && parsed == UINT64_MAX);
 }
 
 static void run_oracle_selftest(void) {
@@ -271,11 +308,17 @@ static void run_oracle_selftest(void) {
 }
 
 /* Replay the operations after the two header lines.  Returns nonzero after
- * recording the first malformed line or oracle divergence. */
+ * recording the first malformed line or oracle divergence.
+ *
+ * AAA exception: this is a property/fault-injection-style replay loop.  The
+ * trace generates the operations, the kernel calls are the exercised
+ * operations, and the queue-size assertion is accumulated and checked once
+ * after the loop. */
 static int replay(FILE *file, mpmc_queue *queue, uint64_t capacity,
                   uint64_t limit, struct oracle_state *state,
                   uint64_t *operations) {
   char line[LINE_BYTES];
+  bool size_mismatch = false;
   while (fgets(line, sizeof(line), file) != NULL) {
     const size_t eol = strcspn(line, "\r\n");
     if (eol < sizeof(line)) {
@@ -329,8 +372,11 @@ static int replay(FILE *file, mpmc_queue *queue, uint64_t capacity,
       ++failures;
       return 1;
     }
-    CHECK(mpmc_size_approx_internal(queue) == state->w - state->r);
+    if (mpmc_size_approx_internal(queue) != state->w - state->r) {
+      size_mismatch = true;
+    }
   }
+  CHECK(!size_mismatch);
 
   if (ferror(file) != 0) {
     (void)fputs("trace: read error\n", stderr);
@@ -389,28 +435,33 @@ int main(int argc, char **argv) {
 
   const mpmc_new_geometry geometry = {capacity, limit};
   mpmc_queue *queue = mpmc_new(geometry);
-  CHECK(queue != NULL);
-  if (queue == NULL) {
-    (void)fclose(file);
-    return 1;
-  }
-
-  uint64_t *values = (uint64_t *)calloc((size_t)limit + 1, sizeof(uint64_t));
-  if (values == NULL) {
-    (void)fputs("trace: allocation failed\n", stderr);
-    (void)fclose(file);
-    mpmc_destroy(queue);
-    return 1;
-  }
-
-  struct oracle_state state = {0, 0, values};
+  const bool created = queue != NULL;
+  uint64_t *values = NULL;
+  bool allocation_failed = false;
+  struct oracle_state state = {0, 0, NULL};
   uint64_t operations = 0;
-  const int replay_failed =
-      replay(file, queue, capacity, limit, &state, &operations);
+  int replay_failed = 0;
+  if (created) {
+    values = (uint64_t *)calloc((size_t)limit + 1, sizeof(uint64_t));
+    allocation_failed = values == NULL;
+    if (!allocation_failed) {
+      state.values = values;
+      replay_failed = replay(file, queue, capacity, limit, &state, &operations);
+    }
+  }
 
   (void)fclose(file);
   free(values);
   mpmc_destroy(queue);
+
+  CHECK(created);
+  if (!created) {
+    return 1;
+  }
+  if (allocation_failed) {
+    (void)fputs("trace: allocation failed\n", stderr);
+    return 1;
+  }
 
   if (replay_failed != 0 || failures != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS

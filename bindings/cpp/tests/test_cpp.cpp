@@ -57,50 +57,74 @@ void report_failure(const char *file, int line, const char *expression) {
   }()
 
 void check_fifo(mpmc::queue &queue) {
+  bool pushed[4] = {false, false, false, false};
   for (std::uint64_t i = 0; i < 4; ++i) {
-    CHECK(queue.push(1000 + i));
+    pushed[i] = queue.push(1000 + i);
   }
-  CHECK(!queue.push(9999));
+  const bool overflow_rejected = !queue.push(9999);
+  std::uint64_t values[4] = {0, 0, 0, 0};
+  bool popped[4] = {false, false, false, false};
+  for (std::uint64_t i = 0; i < 4; ++i) {
+    popped[i] = queue.pop(values[i]);
+  }
+  std::uint64_t empty_value = 0;
+  const bool empty_pop = queue.pop(empty_value);
 
   for (std::uint64_t i = 0; i < 4; ++i) {
-    std::uint64_t value = 0;
-    CHECK(queue.pop(value));
-    CHECK(value == 1000 + i);
+    CHECK(pushed[i]);
   }
-  std::uint64_t value = 0;
-  CHECK(!queue.pop(value));
+  CHECK(overflow_rejected);
+  for (std::uint64_t i = 0; i < 4; ++i) {
+    CHECK(popped[i]);
+    CHECK(values[i] == 1000 + i);
+  }
+  CHECK(!empty_pop);
 }
 
 void check_move_construct(mpmc::queue &queue) {
   mpmc::queue moved(std::move(queue));
-  CHECK(moved.push(42));
+  const bool pushed = moved.push(42);
   std::uint64_t out = 0;
-  CHECK(moved.pop(out));
-  CHECK(out == 42);
+  const bool popped = moved.pop(out);
   // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
-  CHECK(!queue.push(1));
+  const bool moved_from_push = queue.push(1);
   std::uint64_t empty_out = 0;
-  CHECK(!queue.pop(empty_out));
+  const bool moved_from_pop = queue.pop(empty_out);
+
+  CHECK(pushed);
+  CHECK(popped);
+  CHECK(out == 42);
+  CHECK(!moved_from_push);
+  CHECK(!moved_from_pop);
 }
 
 void check_move_assign() {
   mpmc::queue queue_a(4);
   mpmc::queue queue_b(4);
-  CHECK(queue_a.push(11));
-  CHECK(queue_b.push(22));
+  const bool a_pushed = queue_a.push(11);
+  const bool b_pushed = queue_b.push(22);
   queue_a = std::move(queue_b); // destroys a's nonempty queue, takes b's
   std::uint64_t out = 0;
-  CHECK(queue_a.pop(out));
-  CHECK(out == 22);
+  const bool assigned_pop = queue_a.pop(out);
+  const std::uint64_t assigned_value = out;
   // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
-  CHECK(!queue_b.push(33)); // moved-from
+  const bool moved_from_push = queue_b.push(33); // moved-from
   /* Move through an alias so the deliberate self-move is not mistaken for a
    * typo by -Wself-move. */
   mpmc::queue &self = queue_a;
   queue_a = std::move(self); // self-move must leave a usable
-  CHECK(queue_a.push(44));
-  CHECK(queue_a.pop(out));
-  CHECK(out == 44);
+  const bool self_pushed = queue_a.push(44);
+  std::uint64_t self_out = 0;
+  const bool self_pop = queue_a.pop(self_out);
+
+  CHECK(a_pushed);
+  CHECK(b_pushed);
+  CHECK(assigned_pop);
+  CHECK(assigned_value == 22);
+  CHECK(!moved_from_push);
+  CHECK(self_pushed);
+  CHECK(self_pop);
+  CHECK(self_out == 44);
 }
 
 void check_invalid_geometry() {
