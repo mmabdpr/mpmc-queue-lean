@@ -1924,12 +1924,12 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (160, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
-        (38, 1, "included header types.h is not used directly"),
-        (199, 3, 'no header providing "pid_t" is directly included'),
-        (230, 39, 'no header providing "O_RDWR" is directly included'),
-        (295, 35, 'no header providing "O_CREAT" is directly included'),
-        (295, 45, 'no header providing "O_EXCL" is directly included'),
-        (386, 10, 'no header providing "ssize_t" is directly included'),
+        (44, 1, "included header types.h is not used directly"),
+        (226, 3, 'no header providing "pid_t" is directly included'),
+        (262, 45, 'no header providing "O_RDWR" is directly included'),
+        (345, 35, 'no header providing "O_CREAT" is directly included'),
+        (345, 45, 'no header providing "O_EXCL" is directly included'),
+        (447, 10, 'no header providing "ssize_t" is directly included'),
     ),
     # Unit-test harness that textually includes src/mpmc_shm.c and interposes
     # libc to fault-inject I/O failures.  Every finding is an LLVM 18 header
@@ -2126,14 +2126,14 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (114, 60, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
-        (214, 9, 'no header providing "WIFEXITED" is directly included'),
-        (214, 36, 'no header providing "WEXITSTATUS" is directly included'),
+        (243, 9, 'no header providing "WIFEXITED" is directly included'),
+        (243, 36, 'no header providing "WEXITSTATUS" is directly included'),
     ),
     # Same harness; only the <sys/vfs.h> superblock probes and the clockid_t
     # parameter stay unmapped under the glibc model.  Verified against the
     # reviewed baseline of four neighbouring files with the same toolchain.
     "bindings/c/tests/test_shm_internals.c": (
-        (135, 24, 'no header providing "clockid_t" is directly included'),
+        (141, 24, 'no header providing "clockid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
         (346, 9, 'no header providing "WIFEXITED" is directly included'),

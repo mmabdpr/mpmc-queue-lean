@@ -15,6 +15,11 @@
  * interposers fault-inject the same cold-path failures production reports, so
  * the tests stay deterministic on a healthy filesystem.  This file is never
  * part of a shipped artifact.
+ *
+ * AAA exception: the property and fault-injection tables run their probes as
+ * a batch, record each outcome in a local result, and assert every outcome
+ * once the probes finish.  Fixture builders assert their setup invariants
+ * before a scenario begins.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1
@@ -767,7 +772,7 @@ static int test_cell_lock_free(void) { return faults.cell_lock_free_value; }
 
 struct status_case {
   int error;
-  int expected;
+  mpmc_shm_status expected;
 };
 
 static void test_status_from_errno(void) {
@@ -795,43 +800,66 @@ static void test_status_from_errno(void) {
       {EAGAIN, MPMC_SHM_BUSY},
 #endif
   };
-  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-    CHECK(mpmc_shm_status_from_errno(cases[i].error) == cases[i].expected);
+  const size_t count = sizeof(cases) / sizeof(cases[0]);
+  mpmc_shm_status results[sizeof(cases) / sizeof(cases[0])];
+  for (size_t i = 0; i < count; ++i) {
+    results[i] = mpmc_shm_status_from_errno(cases[i].error);
+  }
+  for (size_t i = 0; i < count; ++i) {
+    CHECK(results[i] == cases[i].expected);
   }
 }
 
 static void test_checked_arithmetic(void) {
   uint64_t out = 0;
-  CHECK(mpmc_shm_add_u64(UINT64_MAX, 1, &out) == 0);
-  CHECK(mpmc_shm_add_u64(UINT64_MAX - 1, 1, &out) == 1);
-  CHECK(out == UINT64_MAX);
-  CHECK(mpmc_shm_mul_u64(0, UINT64_MAX, &out) == 1);
-  CHECK(out == 0);
-  CHECK(mpmc_shm_mul_u64(UINT64_MAX, 2, &out) == 0);
-  CHECK(mpmc_shm_mul_u64(UINT64_MAX, 1, &out) == 1);
-  CHECK(out == UINT64_MAX);
+  const int add_overflow = mpmc_shm_add_u64(UINT64_MAX, 1, &out);
+  const int add_fits = mpmc_shm_add_u64(UINT64_MAX - 1, 1, &out);
+  const uint64_t add_result = out;
+  const int mul_zero = mpmc_shm_mul_u64(0, UINT64_MAX, &out);
+  const uint64_t mul_zero_result = out;
+  const int mul_overflow = mpmc_shm_mul_u64(UINT64_MAX, 2, &out);
+  const int mul_fits = mpmc_shm_mul_u64(UINT64_MAX, 1, &out);
+  const uint64_t mul_result = out;
+  CHECK(add_overflow == 0);
+  CHECK(add_fits == 1);
+  CHECK(add_result == UINT64_MAX);
+  CHECK(mul_zero == 1);
+  CHECK(mul_zero_result == 0);
+  CHECK(mul_overflow == 0);
+  CHECK(mul_fits == 1);
+  CHECK(mul_result == UINT64_MAX);
 }
 
 static void test_sleep_and_clock(void) {
   mpmc_shm_sleep_ms(0);
   mpmc_shm_sleep_ms(TEST_SLEEP_MS);
-  CHECK(mpmc_shm_now_ms() != 0);
+  const bool clock_reads = mpmc_shm_now_ms() != 0;
   arm(FAULT_CLOCK, EINVAL);
-  CHECK(mpmc_shm_now_ms() == 0);
+  const bool clock_failure_is_zero = mpmc_shm_now_ms() == 0;
+  CHECK(clock_reads);
+  CHECK(clock_failure_is_zero);
 }
 
 static void test_random_bytes_failures(void) {
   uint8_t bytes[TEST_RANDOM_BYTES];
-  CHECK(mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 1);
-  CHECK(mpmc_shm_random_bytes(bytes, 0) == 1);
+  const bool filled = mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 1;
+  const bool empty_filled = mpmc_shm_random_bytes(bytes, 0) == 1;
   arm(FAULT_OPEN, EACCES);
-  CHECK(mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 0);
+  const bool open_failure = mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 0;
   arm(FAULT_READ, EINTR);
-  CHECK(mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 1);
+  const bool interrupted_read_retried =
+      mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 1;
   arm(FAULT_READ, EIO);
-  CHECK(mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 0);
+  const bool read_failure = mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 0;
   arm(FAULT_READ, 0);
-  CHECK(mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 0);
+  const bool short_read_failure =
+      mpmc_shm_random_bytes(bytes, sizeof(bytes)) == 0;
+  CHECK(filled);
+  CHECK(empty_filled);
+  CHECK(open_failure);
+  CHECK(interrupted_read_retried);
+  CHECK(read_failure);
+  CHECK(short_read_failure);
 }
 
 static void check_private_directory_metadata(void) {
@@ -840,17 +868,22 @@ static void check_private_directory_metadata(void) {
   metadata.st_uid = geteuid();
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFDIR
   metadata.st_mode = S_IFDIR | TEST_MODE_DIR_PRIVATE;
-  CHECK(mpmc_shm_dir_is_private(&metadata) == 1);
+  const bool private_dir = mpmc_shm_dir_is_private(&metadata) == 1;
   metadata.st_mode = S_IFDIR | TEST_MODE_DIR_SHARED;
-  CHECK(mpmc_shm_dir_is_private(&metadata) == 0);
+  const bool shared_dir = mpmc_shm_dir_is_private(&metadata) == 0;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFREG
   metadata.st_mode = S_IFREG | TEST_MODE_DIR_PRIVATE;
-  CHECK(mpmc_shm_dir_is_private(&metadata) == 0);
+  const bool regular_file = mpmc_shm_dir_is_private(&metadata) == 0;
   metadata.st_mode = S_IFDIR | 0000;
-  CHECK(mpmc_shm_dir_is_private(&metadata) == 0);
+  const bool unreadable_dir = mpmc_shm_dir_is_private(&metadata) == 0;
   metadata.st_mode = S_IFDIR | TEST_MODE_DIR_PRIVATE;
   metadata.st_uid = geteuid() + 1;
-  CHECK(mpmc_shm_dir_is_private(&metadata) == 0);
+  const bool foreign_owner = mpmc_shm_dir_is_private(&metadata) == 0;
+  CHECK(private_dir);
+  CHECK(shared_dir);
+  CHECK(regular_file);
+  CHECK(unreadable_dir);
+  CHECK(foreign_owner);
 }
 
 static void check_private_file_metadata(void) {
@@ -859,19 +892,25 @@ static void check_private_file_metadata(void) {
   metadata.st_uid = geteuid();
   metadata.st_nlink = 1;
   metadata.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
-  CHECK(mpmc_shm_file_is_private(&metadata) == 1);
+  const bool private_file = mpmc_shm_file_is_private(&metadata) == 1;
   metadata.st_nlink = 2;
-  CHECK(mpmc_shm_file_is_private(&metadata) == 0);
+  const bool linked_file = mpmc_shm_file_is_private(&metadata) == 0;
   metadata.st_nlink = 1;
   metadata.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
-  CHECK(mpmc_shm_file_is_private(&metadata) == 0);
+  const bool shared_file = mpmc_shm_file_is_private(&metadata) == 0;
   metadata.st_mode = S_IFDIR | TEST_MODE_FILE_PRIVATE;
-  CHECK(mpmc_shm_file_is_private(&metadata) == 0);
+  const bool directory = mpmc_shm_file_is_private(&metadata) == 0;
   metadata.st_mode = S_IFREG | TEST_MODE_FILE_READ_ONLY;
-  CHECK(mpmc_shm_file_is_private(&metadata) == 0);
+  const bool read_only = mpmc_shm_file_is_private(&metadata) == 0;
   metadata.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   metadata.st_uid = geteuid() + 1;
-  CHECK(mpmc_shm_file_is_private(&metadata) == 0);
+  const bool foreign_owner = mpmc_shm_file_is_private(&metadata) == 0;
+  CHECK(private_file);
+  CHECK(linked_file);
+  CHECK(shared_file);
+  CHECK(directory);
+  CHECK(read_only);
+  CHECK(foreign_owner);
 }
 
 static void test_private_metadata(void) {
@@ -886,13 +925,16 @@ static void test_filesystem_failure(void) {
   if (descriptor < 0) {
     return;
   }
-  CHECK(mpmc_shm_filesystem_is_local(descriptor) == 1);
+  const bool local_filesystem = mpmc_shm_filesystem_is_local(descriptor) == 1;
   arm(FAULT_FSTATFS, EIO);
-  CHECK(mpmc_shm_filesystem_is_local(descriptor) == 0);
+  const bool statfs_failure = mpmc_shm_filesystem_is_local(descriptor) == 0;
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_filesystem_is_local(descriptor) == 0);
+  const bool foreign_filesystem = mpmc_shm_filesystem_is_local(descriptor) == 0;
   close(descriptor);
+  CHECK(local_filesystem);
+  CHECK(statfs_failure);
+  CHECK(foreign_filesystem);
 }
 
 static int make_temp_file(void) {
@@ -906,20 +948,32 @@ static int make_temp_file(void) {
 
 static void check_exact_read_failures(int descriptor, uint8_t *buffer) {
   arm(FAULT_PREAD, EINTR);
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 1);
+  const bool interrupted_read =
+      mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 1;
   arm(FAULT_PREAD, EIO);
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+  const bool failed_read =
+      mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0;
   arm(FAULT_PREAD, 0);
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+  const bool short_read =
+      mpmc_shm_read_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0;
+  CHECK(interrupted_read);
+  CHECK(failed_read);
+  CHECK(short_read);
 }
 
 static void check_exact_write_failures(int descriptor, uint8_t *buffer) {
   arm(FAULT_PWRITE, EINTR);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 1);
+  const bool interrupted_write =
+      mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 1;
   arm(FAULT_PWRITE, EIO);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+  const bool failed_write =
+      mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0;
   arm(FAULT_PWRITE, 0);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0);
+  const bool short_write =
+      mpmc_shm_write_exact_at(descriptor, buffer, TEST_IO_BYTES, 0) == 0;
+  CHECK(interrupted_write);
+  CHECK(failed_write);
+  CHECK(short_write);
 }
 
 static void test_exact_io_failures(void) {
@@ -929,18 +983,28 @@ static void test_exact_io_failures(void) {
   if (descriptor < 0) {
     return;
   }
-  CHECK(pwrite(descriptor, buffer, sizeof(buffer), 0) ==
-        (ssize_t)sizeof(buffer));
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, 0, 0) == 1);
-  CHECK(mpmc_shm_read_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, 0, 0) == 1);
-  CHECK(mpmc_shm_write_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1);
+  const bool prefilled = pwrite(descriptor, buffer, sizeof(buffer), 0) ==
+                         (ssize_t)sizeof(buffer);
+  const bool zero_read = mpmc_shm_read_exact_at(descriptor, buffer, 0, 0) == 1;
+  const bool full_read =
+      mpmc_shm_read_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1;
+  const bool zero_write = mpmc_shm_write_exact_at(descriptor, buffer, 0, 0) == 1;
+  const bool full_write =
+      mpmc_shm_write_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1;
   check_exact_read_failures(descriptor, buffer);
   check_exact_write_failures(descriptor, buffer);
   close(descriptor);
-
-  CHECK(mpmc_shm_read_exact_at(-1, buffer, sizeof(buffer), 0) == 0);
-  CHECK(mpmc_shm_write_exact_at(-1, buffer, sizeof(buffer), 0) == 0);
+  const bool invalid_read =
+      mpmc_shm_read_exact_at(-1, buffer, sizeof(buffer), 0) == 0;
+  const bool invalid_write =
+      mpmc_shm_write_exact_at(-1, buffer, sizeof(buffer), 0) == 0;
+  CHECK(prefilled);
+  CHECK(zero_read);
+  CHECK(full_read);
+  CHECK(zero_write);
+  CHECK(full_write);
+  CHECK(invalid_read);
+  CHECK(invalid_write);
 }
 
 static void test_try_lock_outcomes(void) {
@@ -949,15 +1013,20 @@ static void test_try_lock_outcomes(void) {
   if (descriptor < 0) {
     return;
   }
-  CHECK(mpmc_shm_try_lock_exclusive(descriptor) == 0);
-  CHECK(mpmc_shm_try_lock_shared(descriptor) == 0);
+  const bool exclusive = mpmc_shm_try_lock_exclusive(descriptor) == 0;
+  const bool shared = mpmc_shm_try_lock_shared(descriptor) == 0;
   arm(FAULT_FLOCK, EINTR);
-  CHECK(mpmc_shm_try_lock_exclusive(descriptor) == 0);
+  const bool interrupted = mpmc_shm_try_lock_exclusive(descriptor) == 0;
   arm(FAULT_FLOCK, EWOULDBLOCK);
-  CHECK(mpmc_shm_try_lock_exclusive(descriptor) == -EWOULDBLOCK);
+  const bool busy = mpmc_shm_try_lock_exclusive(descriptor) == -EWOULDBLOCK;
   arm(FAULT_FLOCK, EBADF);
-  CHECK(mpmc_shm_try_lock_exclusive(descriptor) == -EBADF);
+  const bool invalid = mpmc_shm_try_lock_exclusive(descriptor) == -EBADF;
   close(descriptor);
+  CHECK(exclusive);
+  CHECK(shared);
+  CHECK(interrupted);
+  CHECK(busy);
+  CHECK(invalid);
 }
 
 static void test_lock_timeout_outcomes(void) {
@@ -967,49 +1036,76 @@ static void test_lock_timeout_outcomes(void) {
     return;
   }
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_EX
-  CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) == 0);
+  const bool lock_immediate =
+      mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) == 0;
   arm(FAULT_FLOCK, EWOULDBLOCK);
-  CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) ==
-        -ETIMEDOUT);
+  const bool lock_busy =
+      mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) ==
+      -ETIMEDOUT;
   arm(FAULT_FLOCK, EBADF);
-  CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) ==
-        -EBADF);
+  const bool lock_invalid =
+      mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) == -EBADF;
   arm(FAULT_FLOCK, EINTR);
-  CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) ==
-        -ETIMEDOUT);
+  const bool lock_interrupted_without_timeout =
+      mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) ==
+      -ETIMEDOUT;
   arm(FAULT_FLOCK, EINTR);
-  CHECK(mpmc_shm_lock_timeout(
-            (lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0);
+  const bool lock_retried_with_timeout =
+      mpmc_shm_lock_timeout(
+          (lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0;
   arm(FAULT_FLOCK, EWOULDBLOCK);
-  CHECK(mpmc_shm_lock_timeout(
-            (lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0);
+  const bool lock_retried_busy =
+      mpmc_shm_lock_timeout(
+          (lock_request){descriptor, LOCK_EX, TEST_LOCK_TIMEOUT_MS}) == 0;
   close(descriptor);
+  CHECK(lock_immediate);
+  CHECK(lock_busy);
+  CHECK(lock_invalid);
+  CHECK(lock_interrupted_without_timeout);
+  CHECK(lock_retried_with_timeout);
+  CHECK(lock_retried_busy);
 }
 
 static void test_name_validation(void) {
-  CHECK(mpmc_shm_validate_name(NULL) == MPMC_SHM_INVALID_NAME);
-  CHECK(mpmc_shm_validate_name("") == MPMC_SHM_INVALID_NAME);
-  CHECK(mpmc_shm_validate_name(".") == MPMC_SHM_INVALID_NAME);
-  CHECK(mpmc_shm_validate_name("..") == MPMC_SHM_INVALID_NAME);
-  CHECK(mpmc_shm_validate_name(".a") == MPMC_SHM_OK);
-  CHECK(mpmc_shm_validate_name("ab") == MPMC_SHM_OK);
-  CHECK(mpmc_shm_validate_name("a/b") == MPMC_SHM_INVALID_NAME);
-  CHECK(mpmc_shm_validate_name("a") == MPMC_SHM_OK);
+  const mpmc_shm_status null_name = mpmc_shm_validate_name(NULL);
+  const mpmc_shm_status empty_name = mpmc_shm_validate_name("");
+  const mpmc_shm_status dot_name = mpmc_shm_validate_name(".");
+  const mpmc_shm_status dotdot_name = mpmc_shm_validate_name("..");
+  const mpmc_shm_status hidden_name = mpmc_shm_validate_name(".a");
+  const mpmc_shm_status short_name = mpmc_shm_validate_name("ab");
+  const mpmc_shm_status slash_name = mpmc_shm_validate_name("a/b");
+  const mpmc_shm_status one_byte_name = mpmc_shm_validate_name("a");
+  CHECK(null_name == MPMC_SHM_INVALID_NAME);
+  CHECK(empty_name == MPMC_SHM_INVALID_NAME);
+  CHECK(dot_name == MPMC_SHM_INVALID_NAME);
+  CHECK(dotdot_name == MPMC_SHM_INVALID_NAME);
+  CHECK(hidden_name == MPMC_SHM_OK);
+  CHECK(short_name == MPMC_SHM_OK);
+  CHECK(slash_name == MPMC_SHM_INVALID_NAME);
+  CHECK(one_byte_name == MPMC_SHM_OK);
 }
 
 static void test_layout_edge_cases(void) {
   mpmc_shm_layout layout;
-  CHECK(mpmc_shm_compute_layout(2, 64, NULL) == MPMC_SHM_INVALID_CONFIG);
-  CHECK(mpmc_shm_compute_layout(0, 64, &layout) == MPMC_SHM_INVALID_CONFIG);
-  CHECK(mpmc_shm_compute_layout(1, 64, &layout) == MPMC_SHM_INVALID_CONFIG);
-  CHECK(mpmc_shm_compute_layout(3, 64, &layout) == MPMC_SHM_INVALID_CONFIG);
-  CHECK(mpmc_shm_compute_layout(2, 0, &layout) == MPMC_SHM_INVALID_CONFIG);
-  CHECK(mpmc_shm_compute_layout(2, MPMC_SHM_MAX_SLOT_SIZE + 1, &layout) ==
-        MPMC_SHM_INVALID_CONFIG);
-  CHECK(mpmc_shm_compute_layout(MPMC_SHM_MAX_SLOTS, 64, &layout) ==
-        MPMC_SHM_OK);
-  CHECK(mpmc_shm_compute_layout(MPMC_SHM_MAX_SLOTS, MPMC_SHM_MAX_SLOT_SIZE,
-                                &layout) == MPMC_SHM_INVALID_CONFIG);
+  const mpmc_shm_status null_layout = mpmc_shm_compute_layout(2, 64, NULL);
+  const mpmc_shm_status no_peers = mpmc_shm_compute_layout(0, 64, &layout);
+  const mpmc_shm_status one_peer = mpmc_shm_compute_layout(1, 64, &layout);
+  const mpmc_shm_status odd_peers = mpmc_shm_compute_layout(3, 64, &layout);
+  const mpmc_shm_status no_slot_bytes = mpmc_shm_compute_layout(2, 0, &layout);
+  const mpmc_shm_status huge_slot = mpmc_shm_compute_layout(
+      2, MPMC_SHM_MAX_SLOT_SIZE + 1, &layout);
+  const mpmc_shm_status max_slots =
+      mpmc_shm_compute_layout(MPMC_SHM_MAX_SLOTS, 64, &layout);
+  const mpmc_shm_status max_slots_and_slot = mpmc_shm_compute_layout(
+      MPMC_SHM_MAX_SLOTS, MPMC_SHM_MAX_SLOT_SIZE, &layout);
+  CHECK(null_layout == MPMC_SHM_INVALID_CONFIG);
+  CHECK(no_peers == MPMC_SHM_INVALID_CONFIG);
+  CHECK(one_peer == MPMC_SHM_INVALID_CONFIG);
+  CHECK(odd_peers == MPMC_SHM_INVALID_CONFIG);
+  CHECK(no_slot_bytes == MPMC_SHM_INVALID_CONFIG);
+  CHECK(huge_slot == MPMC_SHM_INVALID_CONFIG);
+  CHECK(max_slots == MPMC_SHM_OK);
+  CHECK(max_slots_and_slot == MPMC_SHM_INVALID_CONFIG);
 }
 
 static void test_validate_config_edges(void) {
@@ -1017,19 +1113,26 @@ static void test_validate_config_edges(void) {
   mpmc_shm_config config;
   zero_bytes(&config, sizeof(config));
   config.size = 0;
-  CHECK(mpmc_shm_validate_config(&config, &layout) == MPMC_SHM_INVALID_CONFIG);
+  const mpmc_shm_status no_size = mpmc_shm_validate_config(&config, &layout);
   config.size = (uint32_t)sizeof(config);
   config.peers = MPMC_SHM_PEERS_NONE;
-  CHECK(mpmc_shm_validate_config(&config, &layout) ==
-        MPMC_SHM_TRUST_NOT_DECLARED);
+  const mpmc_shm_status no_trust =
+      mpmc_shm_validate_config(&config, &layout);
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): a deliberately out-of-range peers value exercises the validation guard
   config.peers = (mpmc_shm_peers)TEST_INVALID_PEERS;
-  CHECK(mpmc_shm_validate_config(&config, &layout) == MPMC_SHM_INVALID_CONFIG);
+  const mpmc_shm_status invalid_peers =
+      mpmc_shm_validate_config(&config, &layout);
   config.peers = MPMC_SHM_PEERS_SAME_UID;
   config.slots = 2;
   config.slot_size = TEST_SLOT_SIZE;
-  CHECK(mpmc_shm_validate_config(&config, &layout) == MPMC_SHM_OK);
-  CHECK(mpmc_shm_validate_config(NULL, &layout) == MPMC_SHM_INVALID_CONFIG);
+  const mpmc_shm_status valid_config =
+      mpmc_shm_validate_config(&config, &layout);
+  const mpmc_shm_status null_config = mpmc_shm_validate_config(NULL, &layout);
+  CHECK(no_size == MPMC_SHM_INVALID_CONFIG);
+  CHECK(no_trust == MPMC_SHM_TRUST_NOT_DECLARED);
+  CHECK(invalid_peers == MPMC_SHM_INVALID_CONFIG);
+  CHECK(valid_config == MPMC_SHM_OK);
+  CHECK(null_config == MPMC_SHM_INVALID_CONFIG);
 }
 
 static void test_live_and_recovery_validation(void) {
@@ -1037,25 +1140,32 @@ static void test_live_and_recovery_validation(void) {
   zero_bytes(&record, sizeof(record));
   record.state = MPMC_SHM_LIVE_CREATING;
   record.checksum = mpmc_shm_live_checksum(&record);
-  CHECK(mpmc_shm_live_record_valid(&record) == 1);
+  const bool creating_valid = mpmc_shm_live_record_valid(&record) == 1;
   record.state = 0;
-  CHECK(mpmc_shm_live_record_valid(&record) == 0);
+  const bool zero_state_invalid = mpmc_shm_live_record_valid(&record) == 0;
   record.state = MPMC_SHM_LIVE_REMOVED + 1;
-  CHECK(mpmc_shm_live_record_valid(&record) == 0);
+  const bool out_of_range_invalid = mpmc_shm_live_record_valid(&record) == 0;
   record.state = MPMC_SHM_LIVE_COMMITTED;
-  CHECK(mpmc_shm_live_record_valid(&record) == 0);
+  const bool committed_invalid = mpmc_shm_live_record_valid(&record) == 0;
 
   mpmc_shm_recovery_witness witness;
   uint8_t live_nonce[MPMC_SHM_NONCE_BYTES] = {1};
   uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES] = {2};
   mpmc_shm_recovery_witness_set(&witness, live_nonce, anchor_nonce,
                                 TEST_WITNESS_EPOCH);
-  CHECK(mpmc_shm_recovery_witness_valid(&witness) == 1);
+  const bool witness_valid = mpmc_shm_recovery_witness_valid(&witness) == 1;
   witness.version = 0;
-  CHECK(mpmc_shm_recovery_witness_valid(&witness) == 0);
+  const bool version_invalid = mpmc_shm_recovery_witness_valid(&witness) == 0;
   witness.version = MPMC_SHM_RECOVERY_VERSION;
   witness.checksum ^= 1U;
-  CHECK(mpmc_shm_recovery_witness_valid(&witness) == 0);
+  const bool checksum_invalid = mpmc_shm_recovery_witness_valid(&witness) == 0;
+  CHECK(creating_valid);
+  CHECK(zero_state_invalid);
+  CHECK(out_of_range_invalid);
+  CHECK(committed_invalid);
+  CHECK(witness_valid);
+  CHECK(version_invalid);
+  CHECK(checksum_invalid);
 }
 
 static void test_recovery_witness_write_failure(void) {
@@ -1068,40 +1178,53 @@ static void test_recovery_witness_write_failure(void) {
   uint8_t live_nonce[MPMC_SHM_NONCE_BYTES] = {1};
   uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES] = {2};
   arm(FAULT_MMAP, ENOMEM);
-  CHECK(mpmc_shm_write_recovery_witness(descriptor, live_nonce, anchor_nonce,
-                                        TEST_WITNESS_EPOCH) == 0);
+  const bool write_failed =
+      mpmc_shm_write_recovery_witness(descriptor, live_nonce, anchor_nonce,
+                                      TEST_WITNESS_EPOCH) == 0;
   close(descriptor);
+  CHECK(write_failed);
 }
 
 static void test_atomic_backend_class(void) {
   faults.cell_lock_free_value = 0;
-  CHECK(mpmc_shm_atomic_backend_class() == MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
+  const mpmc_shm_atomic_backend unavailable = mpmc_shm_atomic_backend_class();
   faults.cell_lock_free_value = 1;
-  CHECK(mpmc_shm_atomic_backend_class() != MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
+  const mpmc_shm_atomic_backend available = mpmc_shm_atomic_backend_class();
+  CHECK(unavailable == MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
+  CHECK(available != MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
 }
 
 static void check_shm_fd_description(void) {
   uint64_t size = 0;
-  CHECK(mpmc_shm_validate_shm_fd(-1, &size) == MPMC_SHM_IO);
+  const mpmc_shm_status invalid_descriptor =
+      mpmc_shm_validate_shm_fd(-1, &size);
   int descriptor = open("/dev/null", O_RDONLY);
   CHECK(descriptor >= 0);
   if (descriptor < 0) {
+    CHECK(invalid_descriptor == MPMC_SHM_IO);
     return;
   }
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, &size) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status not_shared_memory =
+      mpmc_shm_validate_shm_fd(descriptor, &size);
   close(descriptor);
+  CHECK(invalid_descriptor == MPMC_SHM_IO);
+  CHECK(not_shared_memory == MPMC_SHM_PERMISSION);
 }
 
 static void check_cloexec_failures(int descriptor) {
-  CHECK(mpmc_shm_set_cloexec(descriptor) == 1);
-  CHECK(mpmc_shm_set_cloexec(-1) == 0);
+  const bool already_cloexec = mpmc_shm_set_cloexec(descriptor) == 1;
+  const bool invalid_descriptor = mpmc_shm_set_cloexec(-1) == 0;
   arm(FAULT_FCNTL, EBADF);
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_GETFD
   faults.fcntl_fail_command = F_GETFD;
-  CHECK(mpmc_shm_set_cloexec(descriptor) == 0);
+  const bool query_failure = mpmc_shm_set_cloexec(descriptor) == 0;
   arm(FAULT_FCNTL, EBADF);
   faults.fcntl_fail_command = F_SETFD;
-  CHECK(mpmc_shm_set_cloexec(descriptor) == 0);
+  const bool update_failure = mpmc_shm_set_cloexec(descriptor) == 0;
+  CHECK(already_cloexec);
+  CHECK(invalid_descriptor);
+  CHECK(query_failure);
+  CHECK(update_failure);
 }
 
 static void test_fd_helpers(void) {
@@ -1111,89 +1234,119 @@ static void test_fd_helpers(void) {
   if (descriptor < 0) {
     return;
   }
-  CHECK(mpmc_shm_map(descriptor, 0) == MAP_FAILED);
-  CHECK(mpmc_shm_map(descriptor, UINT64_MAX) == MAP_FAILED);
+  const bool zero_length = mpmc_shm_map(descriptor, 0) == MAP_FAILED;
+  const bool huge_length = mpmc_shm_map(descriptor, UINT64_MAX) == MAP_FAILED;
   check_cloexec_failures(descriptor);
-  CHECK(mpmc_shm_shm_fd_still_named(-1, "/none") == 0);
-  CHECK(mpmc_shm_open_existing("") == -1);
+  const bool unnamed_descriptor = mpmc_shm_shm_fd_still_named(-1, "/none") == 0;
+  const bool empty_name = mpmc_shm_open_existing("") == -1;
   close(descriptor);
+  CHECK(zero_length);
+  CHECK(huge_length);
+  CHECK(unnamed_descriptor);
+  CHECK(empty_name);
 }
 
 static void check_home_directory_sysconf_budget(char *path, size_t capacity) {
   faults.sysconf_value = 1;
   faults.sysconf_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, capacity) == 1);
+  const bool tiny_page_size = mpmc_shm_home_directory(path, capacity) == 1;
   faults.sysconf_value = (1U << (MPMC_SHM_MAP_MAX_SHIFT + 1U));
   faults.sysconf_remaining = 1;
   arm(FAULT_GETPWUID, ERANGE);
-  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  const bool huge_page_size = mpmc_shm_home_directory(path, capacity) == 0;
   faults.sysconf_value = MPMC_SHM_MIN_MAP_BYTES;
   faults.sysconf_remaining = 1;
   arm(FAULT_GETPWUID, ERANGE);
   faults.remaining[FAULT_GETPWUID] = MPMC_SHM_MAP_RETRIES;
-  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  const bool exhausted_retries = mpmc_shm_home_directory(path, capacity) == 0;
+  CHECK(tiny_page_size);
+  CHECK(huge_page_size);
+  CHECK(exhausted_retries);
 }
 
 static void check_home_directory_whoami_retries(char *path, size_t capacity) {
   arm(FAULT_GETPWUID, EIO);
-  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  const bool hard_failure = mpmc_shm_home_directory(path, capacity) == 0;
   arm(FAULT_GETPWUID, ERANGE);
-  CHECK(mpmc_shm_home_directory(path, capacity) == 1);
+  const bool retried = mpmc_shm_home_directory(path, capacity) == 1;
+  CHECK(hard_failure);
+  CHECK(retried);
 }
 
 static void check_home_directory_password_edges(char *path, size_t capacity) {
   faults.password.pw_dir = (char *)"";
   faults.password_empty = 1;
   faults.password_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  const bool empty_directory = mpmc_shm_home_directory(path, capacity) == 0;
   faults.password_empty = 0;
   faults.password_result_null = 1;
   faults.password_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  const bool missing_entry = mpmc_shm_home_directory(path, capacity) == 0;
   faults.password_result_null = 0;
   faults.password_dir_null = 1;
   faults.password_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, capacity) == 0);
+  const bool null_directory = mpmc_shm_home_directory(path, capacity) == 0;
   faults.password_dir_null = 0;
   faults.sysconf_value = -1;
   faults.sysconf_remaining = 1;
-  CHECK(mpmc_shm_home_directory(path, capacity) == 1);
+  const bool unknown_page_size = mpmc_shm_home_directory(path, capacity) == 1;
+  CHECK(empty_directory);
+  CHECK(missing_entry);
+  CHECK(null_directory);
+  CHECK(unknown_page_size);
 }
 
 static void test_home_directory(void) {
   char path[MPMC_SHM_PATH_MAX] = {0};
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 1);
-  CHECK(path[0] == '/');
-  CHECK(mpmc_shm_home_directory(path, 0) == 0);
+  const bool resolved = mpmc_shm_home_directory(path, sizeof(path)) == 1;
+  const bool rooted = path[0] == '/';
+  const bool zero_capacity = mpmc_shm_home_directory(path, 0) == 0;
   arm(FAULT_MALLOC, ENOMEM);
-  CHECK(mpmc_shm_home_directory(path, sizeof(path)) == 0);
+  const bool allocation_failed =
+      mpmc_shm_home_directory(path, sizeof(path)) == 0;
   check_home_directory_whoami_retries(path, sizeof(path));
   check_home_directory_sysconf_budget(path, sizeof(path));
   check_home_directory_password_edges(path, sizeof(path));
+  CHECK(resolved);
+  CHECK(rooted);
+  CHECK(zero_capacity);
+  CHECK(allocation_failed);
 }
 
 static void check_anchor_root_from_tmpdir(char *out, size_t capacity) {
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   test_env_unset("TEST_TMPDIR");
-  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 0);
+  const bool no_anchor = mpmc_shm_test_anchor_root(out, capacity) == 0;
   test_env_set("TEST_TMPDIR", "/tmp/x");
-  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 1);
-  CHECK(strcmp(out, "/tmp/x/mpmc-anchor") == 0);
-  CHECK(mpmc_shm_test_anchor_root(out, 4) == -1);
+  const bool tmpdir_anchor = mpmc_shm_test_anchor_root(out, capacity) == 1;
+  const bool tmpdir_path = strcmp(out, "/tmp/x/mpmc-anchor") == 0;
+  const bool short_buffer = mpmc_shm_test_anchor_root(out, 4) == -1;
+  CHECK(no_anchor);
+  CHECK(tmpdir_anchor);
+  CHECK(tmpdir_path);
+  CHECK(short_buffer);
 }
 
 static void check_anchor_root_from_override(char *out, size_t capacity) {
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "relative");
-  CHECK(mpmc_shm_test_anchor_root(out, capacity) == -1);
+  const bool relative_rejected =
+      mpmc_shm_test_anchor_root(out, capacity) == -1;
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/abs");
-  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 1);
-  CHECK(strcmp(out, "/abs") == 0);
-  CHECK(mpmc_shm_test_anchor_root(out, 4) == -1);
+  const bool override_accepted =
+      mpmc_shm_test_anchor_root(out, capacity) == 1;
+  const bool override_path = strcmp(out, "/abs") == 0;
+  const bool short_buffer = mpmc_shm_test_anchor_root(out, 4) == -1;
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "");
   test_env_set("TEST_TMPDIR", "");
-  CHECK(mpmc_shm_test_anchor_root(out, capacity) == 0);
+  const bool empty_environment =
+      mpmc_shm_test_anchor_root(out, capacity) == 0;
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   test_env_unset("TEST_TMPDIR");
+  CHECK(relative_rejected);
+  CHECK(override_accepted);
+  CHECK(override_path);
+  CHECK(short_buffer);
+  CHECK(empty_environment);
 }
 
 static void test_anchor_root_override(void) {
@@ -1205,15 +1358,24 @@ static void test_anchor_root_override(void) {
 static void test_anchor_dir_path_edges(void) {
   char dir[MPMC_SHM_PATH_MAX];
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
-  CHECK(mpmc_shm_anchor_dir_path(dir, sizeof(dir)) == MPMC_SHM_OK);
+  const mpmc_shm_status default_path =
+      mpmc_shm_anchor_dir_path(dir, sizeof(dir));
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "relative");
-  CHECK(mpmc_shm_anchor_dir_path(dir, sizeof(dir)) == MPMC_SHM_IO);
+  const mpmc_shm_status relative_path =
+      mpmc_shm_anchor_dir_path(dir, sizeof(dir));
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/tmp/mpmc-anchor-abs");
-  CHECK(mpmc_shm_anchor_dir_path(dir, sizeof(dir)) == MPMC_SHM_OK);
+  const mpmc_shm_status absolute_path =
+      mpmc_shm_anchor_dir_path(dir, sizeof(dir));
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
-  CHECK(mpmc_shm_anchor_dir_path(dir, 4) == MPMC_SHM_IO);
+  const mpmc_shm_status short_buffer = mpmc_shm_anchor_dir_path(dir, 4);
   arm(FAULT_MALLOC, ENOMEM);
-  CHECK(mpmc_shm_anchor_dir_path(dir, sizeof(dir)) == MPMC_SHM_IO);
+  const mpmc_shm_status allocation_failed =
+      mpmc_shm_anchor_dir_path(dir, sizeof(dir));
+  CHECK(default_path == MPMC_SHM_OK);
+  CHECK(relative_path == MPMC_SHM_IO);
+  CHECK(absolute_path == MPMC_SHM_OK);
+  CHECK(short_buffer == MPMC_SHM_IO);
+  CHECK(allocation_failed == MPMC_SHM_IO);
 }
 
 static void test_build_names_edges(void) {
@@ -1221,40 +1383,63 @@ static void test_build_names_edges(void) {
   mpmc_shm_names names;
   zero_bytes(&info, sizeof(info));
   zero_bytes(&names, sizeof(names));
-  CHECK(copy_text(info.anchor_path, sizeof(info.anchor_path),
-                  "/tmp/mpmc-anchor"));
-  CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_OK);
-  CHECK(names.shm[0] == '/');
+  const bool copied = copy_text(info.anchor_path, sizeof(info.anchor_path),
+                                "/tmp/mpmc-anchor");
+  const mpmc_shm_status built = mpmc_shm_build_names("name", &info, &names);
+  const bool rooted = names.shm[0] == '/';
 #if defined(__APPLE__)
   arm(FAULT_SYSCONF, EIO);
-  CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_UNSUPPORTED);
 #else
   arm(FAULT_OPEN, ENOENT);
-  CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_UNSUPPORTED);
+#endif
+  const mpmc_shm_status unsupported =
+      mpmc_shm_build_names("name", &info, &names);
+  CHECK(copied);
+  CHECK(built == MPMC_SHM_OK);
+  CHECK(rooted);
+#if defined(__APPLE__)
+  CHECK(unsupported == MPMC_SHM_UNSUPPORTED);
+#else
+  CHECK(unsupported == MPMC_SHM_UNSUPPORTED);
 #endif
 }
 
 static void test_namespace_discriminator_edges(void) {
   uint8_t discriminator[MPMC_SHM_DISCRIMINATOR_BYTES];
   size_t length = 0;
-  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
-                                         &length) == 1);
-  CHECK(length != 0);
-  CHECK(mpmc_shm_namespace_discriminator(discriminator, 0, &length) == 0);
+  const bool generated = mpmc_shm_namespace_discriminator(
+                             discriminator, sizeof(discriminator), &length) == 1;
+  const bool has_length = length != 0;
+  const bool zero_capacity = mpmc_shm_namespace_discriminator(
+                                 discriminator, 0, &length) == 0;
 #if defined(__APPLE__)
   arm(FAULT_SYSCONF, EIO);
-  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
-                                         &length) == 0);
+  const bool sysctl_failure = mpmc_shm_namespace_discriminator(
+                                  discriminator, sizeof(discriminator),
+                                  &length) == 0;
   arm_after(FAULT_SYSCONF, EIO);
-  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
-                                         &length) == 0);
+  const bool sysctl_retried = mpmc_shm_namespace_discriminator(
+                                  discriminator, sizeof(discriminator),
+                                  &length) == 0;
   faults.sysctl_zero_length_remaining = 1;
-  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
-                                         &length) == 0);
+  const bool zero_length = mpmc_shm_namespace_discriminator(
+                               discriminator, sizeof(discriminator),
+                               &length) == 0;
 #else
   arm(FAULT_OPEN, ENOENT);
-  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
-                                         &length) == 0);
+  const bool open_failure = mpmc_shm_namespace_discriminator(
+                                discriminator, sizeof(discriminator),
+                                &length) == 0;
+#endif
+  CHECK(generated);
+  CHECK(has_length);
+  CHECK(zero_capacity);
+#if defined(__APPLE__)
+  CHECK(sysctl_failure);
+  CHECK(sysctl_retried);
+  CHECK(zero_length);
+#else
+  CHECK(open_failure);
 #endif
 }
 
@@ -1288,49 +1473,62 @@ static int open_anchor_directory(const char *dir) {
 static int create_private_file(const char *dir, const char *name,
                                struct stat *metadata) {
   int descriptor = open_private_file(dir, name, TEST_MODE_FILE_PRIVATE);
+  int metadata_status = -1;
+  if (descriptor >= 0) {
+    metadata_status = fstat(descriptor, metadata);
+    close(descriptor);
+  }
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
-    CHECK(fstat(descriptor, metadata) == 0);
-    close(descriptor);
+    CHECK(metadata_status == 0);
   }
   return descriptor;
 }
 
 static int expect_sidecar_created(int dir_fd, const char *name) {
   int descriptor = mpmc_shm_open_sidecar(dir_fd, name);
-  CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     close(descriptor);
   }
+  CHECK(descriptor >= 0);
   return descriptor;
 }
 
 static void check_sidecar_open_rejections(int dir_fd) {
-  CHECK(mpmc_shm_open_sidecar(-1, "sidecar") == -EBADF);
+  const int invalid_directory = mpmc_shm_open_sidecar(-1, "sidecar");
   (void)expect_sidecar_created(dir_fd, "sidecar");
-  CHECK(mpmc_shm_open_sidecar(dir_fd, "missing/child") == -ENOENT);
+  const int nested_missing = mpmc_shm_open_sidecar(dir_fd, "missing/child");
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-fstat") == -EIO);
+  const int stat_failure = mpmc_shm_open_sidecar(dir_fd, "sidecar-fstat");
+  CHECK(invalid_directory == -EBADF);
+  CHECK(nested_missing == -ENOENT);
+  CHECK(stat_failure == -EIO);
 }
 
 static void check_sidecar_open_permission_edges(const char *dir, int dir_fd) {
   int loose = open_private_file(dir, "loose", TEST_MODE_FILE_SHARED);
-  CHECK(loose >= 0);
-  if (loose >= 0) {
+  const bool loose_created = loose >= 0;
+  if (loose_created) {
     close(loose);
   }
-  CHECK(mpmc_shm_open_sidecar(dir_fd, "loose") == -EPERM);
+  const int loose_rejected = mpmc_shm_open_sidecar(dir_fd, "loose");
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-local") == -EPERM);
+  const int foreign_rejected =
+      mpmc_shm_open_sidecar(dir_fd, "sidecar-local");
+  CHECK(loose_created);
+  CHECK(loose_rejected == -EPERM);
+  CHECK(foreign_rejected == -EPERM);
 }
 
 static void check_sidecar_open_stat_retry_edges(int dir_fd) {
   arm(FAULT_FSTATAT, EIO);
-  CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-fstatat") == -EIO);
+  const int stat_failure = mpmc_shm_open_sidecar(dir_fd, "sidecar-fstatat");
   arm(FAULT_FSTATAT, ENOENT);
   faults.remaining[FAULT_FSTATAT] = MPMC_SHM_SIDECAR_RETRIES;
-  CHECK(mpmc_shm_open_sidecar(dir_fd, "sidecar-enoent") == -EIO);
+  const int retry_exhausted = mpmc_shm_open_sidecar(dir_fd, "sidecar-enoent");
+  CHECK(stat_failure == -EIO);
+  CHECK(retry_exhausted == -EIO);
 }
 
 /* A stat that disagrees with the descriptor on the inode must not be trusted:
@@ -1381,37 +1579,50 @@ static int revalidate_sidecar(int descriptor, int dir_fd, const char *name) {
 static void check_revalidate_sidecar_failures(const char *dir, int descriptor,
                                               int dir_fd) {
   arm(FAULT_FSTAT, EIO);
-  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  const int stat_failure = revalidate_sidecar(descriptor, dir_fd, "sidecar");
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  const int foreign_failure = revalidate_sidecar(descriptor, dir_fd, "sidecar");
   int loose = open_private_file(dir, "loose", TEST_MODE_FILE_SHARED);
-  CHECK(loose >= 0);
-  if (loose >= 0) {
-    CHECK(revalidate_sidecar(loose, dir_fd, "loose") == 0);
+  const bool loose_created = loose >= 0;
+  int loose_failure = 0;
+  if (loose_created) {
+    loose_failure = revalidate_sidecar(loose, dir_fd, "loose");
     close(loose);
+  }
+  CHECK(stat_failure == 0);
+  CHECK(foreign_failure == 0);
+  CHECK(loose_created);
+  if (loose_created) {
+    CHECK(loose_failure == 0);
   }
 }
 
 static void check_revalidate_sidecar_stat_edges(int descriptor, int dir_fd) {
   arm(FAULT_FSTATAT, EIO);
-  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  const int stat_failure = revalidate_sidecar(descriptor, dir_fd, "sidecar");
   zero_bytes(&faults.fstatat, sizeof(faults.fstatat));
   faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
   faults.fstatat.st_uid = geteuid();
   faults.fstatat.st_nlink = 1;
   faults.fstatat_remaining = 1;
-  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  const int shared_metadata_failure =
+      revalidate_sidecar(descriptor, dir_fd, "sidecar");
   struct stat real_sidecar;
-  CHECK(fstat(descriptor, &real_sidecar) == 0);
+  const int metadata_status = fstat(descriptor, &real_sidecar);
   faults.fstatat = real_sidecar;
   faults.fstatat.st_ino ^= 1U;
   faults.fstatat_remaining = 1;
-  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  const int inode_failure = revalidate_sidecar(descriptor, dir_fd, "sidecar");
   faults.fstatat = real_sidecar;
   flip_device_id(&faults.fstatat.st_dev);
   faults.fstatat_remaining = 1;
-  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
+  const int device_failure = revalidate_sidecar(descriptor, dir_fd, "sidecar");
+  CHECK(stat_failure == 0);
+  CHECK(shared_metadata_failure == 0);
+  CHECK(metadata_status == 0);
+  CHECK(inode_failure == 0);
+  CHECK(device_failure == 0);
 }
 
 static void test_revalidate_sidecar_edges(void) {
@@ -1423,12 +1634,13 @@ static void test_revalidate_sidecar_edges(void) {
   if (dir_fd < 0 || descriptor < 0) {
     return;
   }
-  CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 1);
+  const bool accepted = revalidate_sidecar(descriptor, dir_fd, "sidecar") == 1;
   check_revalidate_sidecar_failures(dir, descriptor, dir_fd);
   check_revalidate_sidecar_stat_edges(descriptor, dir_fd);
   close(descriptor);
   close(dir_fd);
   (void)unlink(dir);
+  CHECK(accepted);
 }
 
 static int write_anchor(const char *dir, const uint8_t *bytes, size_t length) {
@@ -1477,12 +1689,13 @@ static int setup_anchor(mpmc_shm_anchor_info *info, char *dir, size_t capacity,
     return -1;
   }
   zero_bytes(info, sizeof(*info));
-  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), dir));
+  const bool copied = copy_text(info->dir_path, sizeof(info->dir_path), dir);
   info->dir_dev = dir_stat.st_dev;
   info->dir_ino = dir_stat.st_ino;
   info->anchor_dev = anchor_stat.st_dev;
   info->anchor_ino = anchor_stat.st_ino;
   copy_bytes(info->nonce, MPMC_SHM_NONCE_BYTES, nonce);
+  CHECK(copied);
   return dir_fd;
 }
 
@@ -1490,64 +1703,87 @@ static void test_open_anchor_dir_edges(void) {
   char dir[MPMC_SHM_PATH_MAX];
   CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
   int descriptor = mpmc_shm_open_anchor_dir(dir);
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
+  const bool opened = descriptor >= 0;
+  if (opened) {
     close(descriptor);
   }
-  CHECK(mpmc_shm_open_anchor_dir("/nonexistent-mpmc-anchor-dir") == -ENOENT);
+  const int missing = mpmc_shm_open_anchor_dir("/nonexistent-mpmc-anchor-dir");
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_open_anchor_dir(dir) == -EIO);
-  CHECK(chmod(dir, TEST_MODE_DIR_SHARED) == 0);
-  CHECK(mpmc_shm_open_anchor_dir(dir) == -EPERM);
-  CHECK(chmod(dir, TEST_MODE_DIR_PRIVATE) == 0);
+  const int stat_failure = mpmc_shm_open_anchor_dir(dir);
+  const int shared_chmod = chmod(dir, TEST_MODE_DIR_SHARED);
+  const int shared_dir = mpmc_shm_open_anchor_dir(dir);
+  const int private_chmod = chmod(dir, TEST_MODE_DIR_PRIVATE);
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_open_anchor_dir(dir) == -ENOTSUP);
+  const int foreign_filesystem = mpmc_shm_open_anchor_dir(dir);
   (void)unlink(dir);
+  CHECK(opened);
+  CHECK(missing == -ENOENT);
+  CHECK(stat_failure == -EIO);
+  CHECK(shared_chmod == 0);
+  CHECK(shared_dir == -EPERM);
+  CHECK(private_chmod == 0);
+  CHECK(foreign_filesystem == -ENOTSUP);
 }
 
 static void check_anchor_open_dir_rejections(const char *dir,
                                              mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
-  CHECK(copy_text(info->dir_path, sizeof(info->dir_path),
-                  "/nonexistent-mpmc-parent/child"));
-  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_NOT_FOUND);
+  const bool copied_missing = copy_text(info->dir_path, sizeof(info->dir_path),
+                                        "/nonexistent-mpmc-parent/child");
+  const mpmc_shm_status missing =
+      mpmc_shm_anchor_open_dir(info, &dir_fd);
   char file[MPMC_SHM_PATH_MAX];
-  CHECK(join_path(file, sizeof(file), dir, "file"));
+  const bool joined = join_path(file, sizeof(file), dir, "file");
   int descriptor =
       open(file, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_PRIVATE);
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
+  const bool created = descriptor >= 0;
+  if (created) {
     close(descriptor);
   }
-  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), file));
-  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_IO);
+  const bool copied_file = copy_text(info->dir_path, sizeof(info->dir_path),
+                                     file);
+  const mpmc_shm_status not_directory = mpmc_shm_anchor_open_dir(info, &dir_fd);
   (void)unlink(file);
+  CHECK(copied_missing);
+  CHECK(missing == MPMC_SHM_NOT_FOUND);
+  CHECK(joined);
+  CHECK(created);
+  CHECK(copied_file);
+  CHECK(not_directory == MPMC_SHM_IO);
 }
 
 static void check_anchor_open_dir_accepts(const char *dir,
                                           mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
-  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), dir));
-  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_OK);
+  const bool copied = copy_text(info->dir_path, sizeof(info->dir_path), dir);
+  const mpmc_shm_status result = mpmc_shm_anchor_open_dir(info, &dir_fd);
   if (dir_fd >= 0) {
     close(dir_fd);
   }
+  CHECK(copied);
+  CHECK(result == MPMC_SHM_OK);
 }
 
 static void check_anchor_open_dir_creates(const char *dir,
                                           mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
   arm_after(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status stat_failure =
+      mpmc_shm_anchor_open_dir(info, &dir_fd);
   char subdir[MPMC_SHM_PATH_MAX];
-  CHECK(join_path(subdir, sizeof(subdir), dir, "newdir"));
-  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), subdir));
-  CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_OK);
+  const bool joined = join_path(subdir, sizeof(subdir), dir, "newdir");
+  const bool copied = copy_text(info->dir_path, sizeof(info->dir_path), subdir);
+  const mpmc_shm_status created = mpmc_shm_anchor_open_dir(info, &dir_fd);
   if (dir_fd >= 0) {
     close(dir_fd);
   }
-  CHECK(rmdir(subdir) == 0);
+  const int removed = rmdir(subdir);
+  CHECK(stat_failure == MPMC_SHM_IO);
+  CHECK(joined);
+  CHECK(copied);
+  CHECK(created == MPMC_SHM_OK);
+  CHECK(removed == 0);
 }
 
 static void test_anchor_open_dir_edges(void) {
@@ -1565,14 +1801,19 @@ static void
 check_anchor_open_locked_bad_descriptor(const char *dir,
                                         mpmc_shm_anchor_info *info) {
   int descriptor = -1;
-  CHECK(mpmc_shm_anchor_open_locked(info, -1, &descriptor) == MPMC_SHM_IO);
+  const mpmc_shm_status invalid_directory =
+      mpmc_shm_anchor_open_locked(info, -1, &descriptor);
   arm(FAULT_FSTAT, EIO);
   int dir_fd = open_anchor_directory(dir);
+  mpmc_shm_status stat_failure = MPMC_SHM_OK;
+  if (dir_fd >= 0) {
+    stat_failure = mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
+    close(dir_fd);
+  }
+  CHECK(invalid_directory == MPMC_SHM_IO);
   CHECK(dir_fd >= 0);
   if (dir_fd >= 0) {
-    CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-          MPMC_SHM_IO);
-    close(dir_fd);
+    CHECK(stat_failure == MPMC_SHM_IO);
   }
 }
 
@@ -1580,20 +1821,26 @@ static void
 check_anchor_open_locked_mode_rejections(const char *dir,
                                          mpmc_shm_anchor_info *info) {
   char path[MPMC_SHM_PATH_MAX];
-  CHECK(join_path(path, sizeof(path), dir, "anchor"));
+  const bool joined = join_path(path, sizeof(path), dir, "anchor");
   int descriptor =
       open(path, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_SHARED);
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
+  const bool created = descriptor >= 0;
+  if (created) {
     close(descriptor);
   }
-  CHECK(chmod(path, TEST_MODE_FILE_SHARED) == 0);
+  const int chmod_status = chmod(path, TEST_MODE_FILE_SHARED);
   int dir_fd = open_anchor_directory(dir);
+  mpmc_shm_status permission = MPMC_SHM_OK;
+  if (dir_fd >= 0) {
+    permission = mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
+    close(dir_fd);
+  }
+  CHECK(joined);
+  CHECK(created);
+  CHECK(chmod_status == 0);
   CHECK(dir_fd >= 0);
   if (dir_fd >= 0) {
-    CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-          MPMC_SHM_PERMISSION);
-    close(dir_fd);
+    CHECK(permission == MPMC_SHM_PERMISSION);
   }
 }
 
@@ -1602,8 +1849,8 @@ check_anchor_open_locked_mode_rejections(const char *dir,
 static void check_anchor_open_locked_stat_edges(const char *dir,
                                                 mpmc_shm_anchor_info *info) {
   char path[MPMC_SHM_PATH_MAX];
-  CHECK(join_path(path, sizeof(path), dir, "anchor"));
-  CHECK(chmod(path, TEST_MODE_FILE_PRIVATE) == 0);
+  const bool joined = join_path(path, sizeof(path), dir, "anchor");
+  const int chmod_status = chmod(path, TEST_MODE_FILE_PRIVATE);
   int descriptor = -1;
   int dir_fd = open_anchor_directory(dir);
   CHECK(dir_fd >= 0);
@@ -1612,52 +1859,70 @@ static void check_anchor_open_locked_stat_edges(const char *dir,
   }
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-        MPMC_SHM_PERMISSION);
+  const mpmc_shm_status foreign_filesystem =
+      mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
   struct stat variant;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
-  CHECK(fstatat(dir_fd, "anchor", &variant, AT_SYMLINK_NOFOLLOW) == 0);
+  const int variant_status =
+      fstatat(dir_fd, "anchor", &variant, AT_SYMLINK_NOFOLLOW);
   arm(FAULT_FSTATAT, EIO);
-  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-        MPMC_SHM_MISMATCH);
+  const mpmc_shm_status stat_failure =
+      mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
   faults.fstatat = variant;
   faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
   faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-        MPMC_SHM_MISMATCH);
+  const mpmc_shm_status shared_mode =
+      mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
   faults.fstatat = variant;
   flip_device_id(&faults.fstatat.st_dev);
   faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-        MPMC_SHM_MISMATCH);
+  const mpmc_shm_status foreign_device =
+      mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
   close(dir_fd);
+  CHECK(joined);
+  CHECK(chmod_status == 0);
+  CHECK(foreign_filesystem == MPMC_SHM_PERMISSION);
+  CHECK(variant_status == 0);
+  CHECK(stat_failure == MPMC_SHM_MISMATCH);
+  CHECK(shared_mode == MPMC_SHM_MISMATCH);
+  CHECK(foreign_device == MPMC_SHM_MISMATCH);
 }
 
 /* A second holder of the exclusive lock must exhaust the deadline budget. */
 static void check_anchor_open_locked_timeout(const char *dir,
                                              mpmc_shm_anchor_info *info) {
   char path[MPMC_SHM_PATH_MAX];
-  CHECK(join_path(path, sizeof(path), dir, "anchor"));
+  const bool joined = join_path(path, sizeof(path), dir, "anchor");
   int dir_fd = open_anchor_directory(dir);
   int holder = open(path, O_RDWR | O_CLOEXEC);
-  CHECK(holder >= 0);
-  if (dir_fd >= 0 && holder >= 0) {
+  const bool holder_created = holder >= 0;
+  bool locked = false;
+  bool timed_out = false;
+  bool unlocked = false;
+  if (dir_fd >= 0 && holder_created) {
     int descriptor = -1;
-    CHECK(flock(holder, LOCK_EX) == 0);
+    locked = flock(holder, LOCK_EX) == 0;
     faults.clock_ms = 0;
     faults.clock_step = TEST_CLOCK_STEP_MS;
     faults.clock_remaining = TEST_CLOCK_TICKS;
-    CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-          MPMC_SHM_TIMEOUT);
+    timed_out = mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
+                MPMC_SHM_TIMEOUT;
     faults.clock_remaining = 0;
     // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
-    CHECK(flock(holder, LOCK_UN) == 0);
+    unlocked = flock(holder, LOCK_UN) == 0;
   }
-  if (holder >= 0) {
+  if (holder_created) {
     close(holder);
   }
   if (dir_fd >= 0) {
     close(dir_fd);
+  }
+  CHECK(joined);
+  CHECK(holder_created);
+  if (dir_fd >= 0 && holder_created) {
+    CHECK(locked);
+    CHECK(timed_out);
+    CHECK(unlocked);
   }
 }
 
@@ -1669,18 +1934,23 @@ static void check_anchor_open_locked_success(const char *dir,
     return;
   }
   struct stat anchor_stat;
-  CHECK(fstatat(dir_fd, "anchor", &anchor_stat, AT_SYMLINK_NOFOLLOW) == 0);
+  const int stat_status =
+      fstatat(dir_fd, "anchor", &anchor_stat, AT_SYMLINK_NOFOLLOW);
   faults.fstatat = anchor_stat;
   faults.fstatat.st_ino ^= 1U;
   faults.fstatat_remaining = 1;
   int descriptor = -1;
-  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) ==
-        MPMC_SHM_MISMATCH);
-  CHECK(mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor) == MPMC_SHM_OK);
+  const mpmc_shm_status mismatch =
+      mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
+  const mpmc_shm_status accepted =
+      mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
   if (descriptor >= 0) {
     close(descriptor);
   }
   close(dir_fd);
+  CHECK(stat_status == 0);
+  CHECK(mismatch == MPMC_SHM_MISMATCH);
+  CHECK(accepted == MPMC_SHM_OK);
 }
 
 static void test_anchor_open_locked_edges(void) {
@@ -1707,8 +1977,10 @@ static void check_anchor_nonce_accepted(void) {
   if (descriptor < 0) {
     return;
   }
-  CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_OK);
+  const mpmc_shm_status result =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
   close(descriptor);
+  CHECK(result == MPMC_SHM_OK);
 }
 
 static void check_anchor_nonce_zero_rejected(void) {
@@ -1717,12 +1989,16 @@ static void check_anchor_nonce_zero_rejected(void) {
   uint8_t zeros[MPMC_SHM_NONCE_BYTES] = {0};
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    CHECK(pwrite(descriptor, zeros, sizeof(zeros), 0) ==
-          (ssize_t)sizeof(zeros));
-    CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_CORRUPT);
-    close(descriptor);
+  if (descriptor < 0) {
+    return;
   }
+  const int pwrite_status =
+      pwrite(descriptor, zeros, sizeof(zeros), 0) == (ssize_t)sizeof(zeros);
+  const mpmc_shm_status result =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  close(descriptor);
+  CHECK(pwrite_status);
+  CHECK(result == MPMC_SHM_CORRUPT);
 }
 
 static void check_anchor_nonce_open_failure(void) {
@@ -1730,14 +2006,20 @@ static void check_anchor_nonce_open_failure(void) {
   fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    arm(FAULT_OPEN, EACCES);
-    CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
-    arm(FAULT_PWRITE, EIO);
-    CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
-    CHECK(ftruncate(descriptor, 0) == 0);
-    close(descriptor);
+  if (descriptor < 0) {
+    return;
   }
+  arm(FAULT_OPEN, EACCES);
+  const mpmc_shm_status open_failure =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  arm(FAULT_PWRITE, EIO);
+  const mpmc_shm_status write_failure =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  const int truncate_status = ftruncate(descriptor, 0);
+  close(descriptor);
+  CHECK(open_failure == MPMC_SHM_IO);
+  CHECK(write_failure == MPMC_SHM_IO);
+  CHECK(truncate_status == 0);
 }
 
 static void check_anchor_nonce_flush_failures(void) {
@@ -1745,14 +2027,20 @@ static void check_anchor_nonce_flush_failures(void) {
   fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    arm(FAULT_FTRUNCATE, EIO);
-    CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
-    CHECK(ftruncate(descriptor, 0) == 0);
-    arm(FAULT_FSYNC, EIO);
-    CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
-    close(descriptor);
+  if (descriptor < 0) {
+    return;
   }
+  arm(FAULT_FTRUNCATE, EIO);
+  const mpmc_shm_status truncate_failure =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  const int truncate_status = ftruncate(descriptor, 0);
+  arm(FAULT_FSYNC, EIO);
+  const mpmc_shm_status flush_failure =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  close(descriptor);
+  CHECK(truncate_failure == MPMC_SHM_IO);
+  CHECK(truncate_status == 0);
+  CHECK(flush_failure == MPMC_SHM_IO);
 }
 
 static void check_anchor_nonce_read_failures(void) {
@@ -1760,14 +2048,20 @@ static void check_anchor_nonce_read_failures(void) {
   fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
-    arm_after(FAULT_PREAD, EIO);
-    CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_IO);
-    CHECK(ftruncate(descriptor, 0) == 0);
-    faults.read_zero_remaining = 1;
-    CHECK(mpmc_shm_anchor_read_nonce(descriptor, nonce) == MPMC_SHM_CORRUPT);
-    close(descriptor);
+  if (descriptor < 0) {
+    return;
   }
+  arm_after(FAULT_PREAD, EIO);
+  const mpmc_shm_status read_failure =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  const int truncate_status = ftruncate(descriptor, 0);
+  faults.read_zero_remaining = 1;
+  const mpmc_shm_status zero_read =
+      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  close(descriptor);
+  CHECK(read_failure == MPMC_SHM_IO);
+  CHECK(truncate_status == 0);
+  CHECK(zero_read == MPMC_SHM_CORRUPT);
 }
 
 static void test_anchor_read_nonce_edges(void) {
@@ -1781,45 +2075,58 @@ static void test_anchor_read_nonce_edges(void) {
 static void check_anchor_resolve_root_edges(mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "relative");
-  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status relative = mpmc_shm_anchor_resolve(info, &dir_fd);
   static char long_root[TEST_LONG_ROOT_BYTES];
   long_root[0] = '/';
   fill_bytes('a', long_root + 1, TEST_LONG_ROOT_END - 1);
   long_root[TEST_LONG_ROOT_END] = '\0';
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", long_root);
-  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status too_long = mpmc_shm_anchor_resolve(info, &dir_fd);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/nonexistent-mpmc-parent/child");
-  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_NOT_FOUND);
+  const mpmc_shm_status missing = mpmc_shm_anchor_resolve(info, &dir_fd);
+  CHECK(relative == MPMC_SHM_IO);
+  CHECK(too_long == MPMC_SHM_IO);
+  CHECK(missing == MPMC_SHM_NOT_FOUND);
 }
 
 static void check_anchor_resolve_directory_rejected(mpmc_shm_anchor_info *info,
                                                     const char *dir) {
   char path[MPMC_SHM_PATH_MAX];
-  CHECK(join_path(path, sizeof(path), dir, "anchor"));
-  CHECK(mkdir(path, TEST_MODE_DIR_PRIVATE) == 0);
+  const bool joined = join_path(path, sizeof(path), dir, "anchor");
+  const int mkdir_status = mkdir(path, TEST_MODE_DIR_PRIVATE);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
   int dir_fd = -1;
-  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
-  CHECK(rmdir(path) == 0);
+  const mpmc_shm_status directory =
+      mpmc_shm_anchor_resolve(info, &dir_fd);
+  const int rmdir_status = rmdir(path);
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   (void)unlink(path);
+  CHECK(joined);
+  CHECK(mkdir_status == 0);
+  CHECK(directory == MPMC_SHM_IO);
+  CHECK(rmdir_status == 0);
 }
 
 static void check_anchor_resolve_contents(mpmc_shm_anchor_info *info,
                                           const char *dir) {
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
   uint8_t zeros[MPMC_SHM_NONCE_BYTES] = {0};
-  CHECK(write_anchor(dir, zeros, sizeof(zeros)) == 1);
+  const bool zero_anchor = write_anchor(dir, zeros, sizeof(zeros)) == 1;
   int dir_fd = -1;
-  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status zero_nonce =
+      mpmc_shm_anchor_resolve(info, &dir_fd);
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
   fill_bytes(TEST_PATTERN_B, nonce, sizeof(nonce));
-  CHECK(write_anchor(dir, nonce, sizeof(nonce)) == 1);
-  CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_OK);
+  const bool valid_anchor = write_anchor(dir, nonce, sizeof(nonce)) == 1;
+  const mpmc_shm_status resolved = mpmc_shm_anchor_resolve(info, &dir_fd);
   if (dir_fd >= 0) {
     close(dir_fd);
   }
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+  CHECK(zero_anchor);
+  CHECK(zero_nonce == MPMC_SHM_CORRUPT);
+  CHECK(valid_anchor);
+  CHECK(resolved == MPMC_SHM_OK);
 }
 
 static void test_anchor_resolve_edges(void) {
@@ -1836,18 +2143,24 @@ static void test_anchor_resolve_edges(void) {
  * anchor record. */
 static void check_revalidate_anchor_directory(mpmc_shm_anchor_info *info,
                                               const char *dir, int dir_fd) {
-  CHECK(chmod(dir, TEST_MODE_DIR_SHARED) == 0);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
-  CHECK(chmod(dir, TEST_MODE_DIR_PRIVATE) == 0);
+  const int shared_chmod = chmod(dir, TEST_MODE_DIR_SHARED);
+  const bool shared_rejected = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
+  const int private_chmod = chmod(dir, TEST_MODE_DIR_PRIVATE);
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_filesystem = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   flip_device_id(&info->dir_dev);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_device = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   flip_device_id(&info->dir_dev);
   info->dir_ino ^= 1U;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_inode = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   info->dir_ino ^= 1U;
+  CHECK(shared_chmod == 0);
+  CHECK(shared_rejected);
+  CHECK(private_chmod == 0);
+  CHECK(foreign_filesystem);
+  CHECK(foreign_device);
+  CHECK(foreign_inode);
 }
 
 static void check_revalidate_anchor_path_stat(mpmc_shm_anchor_info *info,
@@ -1856,45 +2169,59 @@ static void check_revalidate_anchor_path_stat(mpmc_shm_anchor_info *info,
   char saved[MPMC_SHM_PATH_MAX];
   copy_bytes(saved, sizeof(saved), info->dir_path);
   char missing[MPMC_SHM_PATH_MAX];
-  CHECK(join_path(missing, sizeof(missing), info->dir_path, "missing"));
-  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), missing));
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool joined = join_path(missing, sizeof(missing), info->dir_path,
+                                "missing");
+  const bool copied_missing =
+      copy_text(info->dir_path, sizeof(info->dir_path), missing);
+  const bool missing_rejected = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   copy_bytes(info->dir_path, sizeof(saved), saved);
   faults.path_stat = *dir_stat;
   faults.path_stat.st_mode = S_IFDIR | TEST_MODE_DIR_SHARED;
   faults.path_stat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool shared_mode = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.path_stat = *dir_stat;
   flip_device_id(&faults.path_stat.st_dev);
   faults.path_stat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_device = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.path_stat = *dir_stat;
   faults.path_stat.st_ino ^= 1U;
   faults.path_stat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_inode = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
+  CHECK(joined);
+  CHECK(copied_missing);
+  CHECK(missing_rejected);
+  CHECK(shared_mode);
+  CHECK(foreign_device);
+  CHECK(foreign_inode);
 }
 
 static void
 check_revalidate_anchor_anchor_stat(mpmc_shm_anchor_info *info, int dir_fd,
                                     const struct stat *anchor_stat) {
   arm(FAULT_FSTATAT, EIO);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool stat_failure = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.fstatat = *anchor_stat;
   faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
   faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool shared_mode = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.fstatat = *anchor_stat;
   flip_device_id(&faults.fstatat.st_dev);
   faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_device = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.fstatat = *anchor_stat;
   faults.fstatat.st_ino ^= 1U;
   faults.fstatat_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_inode = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   arm(FAULT_OPENAT, EACCES);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool open_failure = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   arm_after(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool stat_retry_failure = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
+  CHECK(stat_failure);
+  CHECK(shared_mode);
+  CHECK(foreign_device);
+  CHECK(foreign_inode);
+  CHECK(open_failure);
+  CHECK(stat_retry_failure);
 }
 
 struct anchor_fixture {
@@ -1909,36 +2236,45 @@ check_revalidate_anchor_stat_sequence(mpmc_shm_anchor_info *info, int dir_fd,
   faults.stat_sequence[1] = fixture->anchor;
   faults.stat_sequence[1].st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
   faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool shared_mode = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.stat_sequence[0] = fixture->directory;
   faults.stat_sequence[1] = fixture->anchor;
   faults.statfs_skip = 1;
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_filesystem = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.stat_sequence[0] = fixture->directory;
   faults.stat_sequence[1] = fixture->anchor;
   flip_device_id(&faults.stat_sequence[1].st_dev);
   faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_device = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   faults.stat_sequence[0] = fixture->directory;
   faults.stat_sequence[1] = fixture->anchor;
   faults.stat_sequence[1].st_ino ^= 1U;
   faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool foreign_inode = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
+  CHECK(shared_mode);
+  CHECK(foreign_filesystem);
+  CHECK(foreign_device);
+  CHECK(foreign_inode);
 }
 
 static void check_revalidate_anchor_nonce(mpmc_shm_anchor_info *info,
                                           const char *dir, int dir_fd,
                                           const uint8_t *nonce) {
   arm(FAULT_PREAD, EIO);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
+  const bool read_failure = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
   uint8_t other[MPMC_SHM_NONCE_BYTES];
   fill_bytes(TEST_PATTERN_D, other, sizeof(other));
-  CHECK(write_anchor(dir, other, sizeof(other)) == 1);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
-  CHECK(write_anchor(dir, nonce, MPMC_SHM_NONCE_BYTES) == 1);
-  CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 1);
+  const bool other_written = write_anchor(dir, other, sizeof(other)) == 1;
+  const bool other_rejected = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
+  const bool nonce_restored = write_anchor(dir, nonce, MPMC_SHM_NONCE_BYTES) == 1;
+  const bool accepted = mpmc_shm_revalidate_anchor(info, dir_fd) == 1;
+  CHECK(read_failure);
+  CHECK(other_written);
+  CHECK(other_rejected);
+  CHECK(nonce_restored);
+  CHECK(accepted);
 }
 
 static void test_revalidate_anchor_edges(void) {
@@ -1958,9 +2294,9 @@ static void test_revalidate_anchor_edges(void) {
   CHECK(fstat(dir_fd, &dir_stat) == 0);
   CHECK(fstatat(dir_fd, "anchor", &anchor_stat, AT_SYMLINK_NOFOLLOW) == 0);
 
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 1);
+  const bool initial_valid = mpmc_shm_revalidate_anchor(&info, dir_fd) == 1;
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_revalidate_anchor(&info, dir_fd) == 0);
+  const bool stat_failure = mpmc_shm_revalidate_anchor(&info, dir_fd) == 0;
   check_revalidate_anchor_directory(&info, dir, dir_fd);
   check_revalidate_anchor_path_stat(&info, dir_fd, &dir_stat);
   check_revalidate_anchor_anchor_stat(&info, dir_fd, &anchor_stat);
@@ -1970,6 +2306,8 @@ static void test_revalidate_anchor_edges(void) {
   close(dir_fd);
   (void)unlink(path);
   (void)unlink(dir);
+  CHECK(initial_valid);
+  CHECK(stat_failure);
 }
 
 static void check_live_record_roundtrip(const uint8_t *nonce,
@@ -1979,14 +2317,21 @@ static void check_live_record_roundtrip(const uint8_t *nonce,
   if (descriptor < 0) {
     return;
   }
-  CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 1);
+  const bool written = mpmc_shm_write_live_record(descriptor, nonce, fields) == 1;
   mpmc_shm_live_record record;
-  CHECK(mpmc_shm_read_live_record(descriptor, &record) == 1);
-  CHECK(record.state == MPMC_SHM_LIVE_COMMITTED);
-  CHECK(record.name_hash == TEST_MARKER_BYTE);
-  CHECK(mpmc_shm_read_live_record_ex(descriptor, &record) == 1);
-  CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 1);
+  const bool read = mpmc_shm_read_live_record(descriptor, &record) == 1;
+  const bool committed = record.state == MPMC_SHM_LIVE_COMMITTED;
+  const bool name_hash = record.name_hash == TEST_MARKER_BYTE;
+  const bool read_ex = mpmc_shm_read_live_record_ex(descriptor, &record) == 1;
+  const bool reader =
+      mpmc_shm_read_live_record_reader(descriptor, &record) == 1;
   close(descriptor);
+  CHECK(written);
+  CHECK(read);
+  CHECK(committed);
+  CHECK(name_hash);
+  CHECK(read_ex);
+  CHECK(reader);
 }
 
 static void check_live_record_write_failures(const uint8_t *nonce,
@@ -1997,13 +2342,20 @@ static void check_live_record_write_failures(const uint8_t *nonce,
     return;
   }
   arm(FAULT_PWRITE, EIO);
-  CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
+  const bool write_failure =
+      mpmc_shm_write_live_record(descriptor, nonce, fields) == 0;
   arm(FAULT_FTRUNCATE, EIO);
-  CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
+  const bool truncate_failure =
+      mpmc_shm_write_live_record(descriptor, nonce, fields) == 0;
   arm(FAULT_FSYNC, EIO);
-  CHECK(mpmc_shm_write_live_record(descriptor, nonce, fields) == 0);
-  CHECK(ftruncate(descriptor, 0) == 0);
+  const bool flush_failure =
+      mpmc_shm_write_live_record(descriptor, nonce, fields) == 0;
+  const int truncate_status = ftruncate(descriptor, 0);
   close(descriptor);
+  CHECK(write_failure);
+  CHECK(truncate_failure);
+  CHECK(flush_failure);
+  CHECK(truncate_status == 0);
 }
 
 static void check_live_record_reader_failures(const uint8_t *nonce,
@@ -2015,7 +2367,8 @@ static void check_live_record_reader_failures(const uint8_t *nonce,
   }
   mpmc_shm_live_record record;
   arm(FAULT_FLOCK, EBADF);
-  CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 0);
+  const bool lock_failure =
+      mpmc_shm_read_live_record_reader(descriptor, &record) == 0;
   mpmc_shm_live_record seeded;
   mpmc_shm_live_record_set(
       &seeded, nonce,
@@ -2023,9 +2376,12 @@ static void check_live_record_reader_failures(const uint8_t *nonce,
   faults.pread_bytes = (const uint8_t *)&seeded;
   faults.pread_size = sizeof(seeded);
   faults.pread_remaining = 1;
-  CHECK(mpmc_shm_read_live_record_reader(descriptor, &record) == 1);
+  const bool seeded_read =
+      mpmc_shm_read_live_record_reader(descriptor, &record) == 1;
   close(descriptor);
   (void)fields;
+  CHECK(lock_failure);
+  CHECK(seeded_read);
 }
 
 static void test_live_record_helpers(void) {
@@ -2034,18 +2390,26 @@ static void test_live_record_helpers(void) {
   live_record_fields fields = {MPMC_SHM_LIVE_COMMITTED, TEST_MARKER_BYTE};
   check_live_record_roundtrip(nonce, fields);
   mpmc_shm_live_record record;
-  CHECK(mpmc_shm_read_live_record(-1, &record) == 0);
+  const bool invalid_descriptor = mpmc_shm_read_live_record(-1, &record) == 0;
   check_live_record_write_failures(nonce, fields);
   check_live_record_reader_failures(nonce, fields);
+  CHECK(invalid_descriptor);
 }
 
 static void check_validate_shm_fd_kind_rejected(void) {
   uint64_t size = 0;
   int pipe_fds[2];
-  CHECK(pipe(pipe_fds) == 0);
-  CHECK(mpmc_shm_validate_shm_fd(pipe_fds[0], &size) == MPMC_SHM_PERMISSION);
-  close(pipe_fds[0]);
-  close(pipe_fds[1]);
+  const int pipe_status = pipe(pipe_fds);
+  mpmc_shm_status result = MPMC_SHM_OK;
+  if (pipe_status == 0) {
+    result = mpmc_shm_validate_shm_fd(pipe_fds[0], &size);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+  }
+  CHECK(pipe_status == 0);
+  if (pipe_status == 0) {
+    CHECK(result == MPMC_SHM_PERMISSION);
+  }
 }
 
 static void check_validate_shm_fd_metadata(int descriptor, uint64_t *size) {
@@ -2056,29 +2420,46 @@ static void check_validate_shm_fd_metadata(int descriptor, uint64_t *size) {
 #if defined(__APPLE__)
   faults.stat.st_mode = 0;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_OK);
+  const mpmc_shm_status missing_mode =
+      mpmc_shm_validate_shm_fd(descriptor, size);
 #endif
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   faults.stat.st_uid = geteuid() + 1;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status foreign_owner =
+      mpmc_shm_validate_shm_fd(descriptor, size);
   faults.stat.st_uid = geteuid();
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status shared_mode =
+      mpmc_shm_validate_shm_fd(descriptor, size);
+#if defined(__APPLE__)
+  CHECK(missing_mode == MPMC_SHM_OK);
+#endif
+  CHECK(foreign_owner == MPMC_SHM_PERMISSION);
+  CHECK(shared_mode == MPMC_SHM_PERMISSION);
 }
 
 static void check_validate_shm_fd_size_edges(int descriptor, uint64_t *size) {
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   faults.stat.st_size = -1;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_IO);
+  const mpmc_shm_status negative_size =
+      mpmc_shm_validate_shm_fd(descriptor, size);
   faults.stat.st_size = 0;
   faults.stat_remaining = 1;
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_CORRUPT);
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_CORRUPT);
-  CHECK(ftruncate(descriptor, (off_t)MPMC_SHM_PREFIX_BYTES) == 0);
-  CHECK(mpmc_shm_validate_shm_fd(descriptor, size) == MPMC_SHM_OK);
+  const mpmc_shm_status prefix_only =
+      mpmc_shm_validate_shm_fd(descriptor, size);
+  const mpmc_shm_status still_prefix_only =
+      mpmc_shm_validate_shm_fd(descriptor, size);
+  const int truncate_status = ftruncate(descriptor, (off_t)MPMC_SHM_PREFIX_BYTES);
+  const mpmc_shm_status full_prefix =
+      mpmc_shm_validate_shm_fd(descriptor, size);
+  CHECK(negative_size == MPMC_SHM_IO);
+  CHECK(prefix_only == MPMC_SHM_CORRUPT);
+  CHECK(still_prefix_only == MPMC_SHM_CORRUPT);
+  CHECK(truncate_status == 0);
+  CHECK(full_prefix == MPMC_SHM_OK);
 }
 
 static void test_validate_shm_fd_edges(void) {
@@ -2101,76 +2482,100 @@ static int create_exclusive_shm(const char *name) {
 
 static void test_open_existing_cloexec_failure(void) {
   char name[TEST_BUFFER_BYTES];
-  CHECK(format_unique_name(name, sizeof(name)));
+  const bool formatted = format_unique_name(name, sizeof(name));
   int descriptor = create_exclusive_shm(name);
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
+  const bool created = descriptor >= 0;
+  if (created) {
     close(descriptor);
   }
-  CHECK(mpmc_shm_open_existing(name) >= 0);
+  const bool reopened = mpmc_shm_open_existing(name) >= 0;
   arm(FAULT_FCNTL, EBADF);
   faults.fcntl_fail_command = F_SETFD;
-  CHECK(mpmc_shm_open_existing(name) == -1);
-  CHECK(errno == EBADF);
-  CHECK(shm_unlink(name) == 0);
+  const int cloexec_failure = mpmc_shm_open_existing(name);
+  const int stored_errno = errno;
+  const int unlinked = shm_unlink(name);
+  CHECK(formatted);
+  CHECK(created);
+  CHECK(reopened);
+  CHECK(cloexec_failure == -1);
+  CHECK(stored_errno == EBADF);
+  CHECK(unlinked == 0);
 }
 
 static void
 check_build_names_format_failures(const mpmc_shm_anchor_info *info) {
   mpmc_shm_names names;
+  mpmc_shm_status results[8];
+  int result_count = 0;
   for (int call = 0; call < 4; ++call) {
     arm(FAULT_FORMAT, 0);
     faults.format_skip = call;
     faults.format_result = -1;
-    CHECK(mpmc_shm_build_names("name", info, &names) == MPMC_SHM_IO);
+    results[result_count++] = mpmc_shm_build_names("name", info, &names);
     arm(FAULT_FORMAT, 0);
     faults.format_skip = call;
     faults.format_result = INT_MAX;
-    CHECK(mpmc_shm_build_names("name", info, &names) == MPMC_SHM_IO);
+    results[result_count++] = mpmc_shm_build_names("name", info, &names);
+  }
+  for (int index = 0; index < result_count; ++index) {
+    CHECK(results[index] == MPMC_SHM_IO);
   }
 }
 
 static void test_format_failure_edges(void) {
   mpmc_shm_anchor_info info;
   zero_bytes(&info, sizeof(info));
-  CHECK(copy_text(info.anchor_path, sizeof(info.anchor_path),
-                  "/tmp/mpmc-anchor"));
+  const bool copied = copy_text(info.anchor_path, sizeof(info.anchor_path),
+                                "/tmp/mpmc-anchor");
   check_build_names_format_failures(&info);
   char dir[MPMC_SHM_PATH_MAX];
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   arm(FAULT_FORMAT, 0);
   faults.format_skip = 0;
   faults.format_result = -1;
-  CHECK(mpmc_shm_anchor_dir_path(dir, sizeof(dir)) == MPMC_SHM_IO);
+  const mpmc_shm_status dir_path =
+      mpmc_shm_anchor_dir_path(dir, sizeof(dir));
   test_env_set("TEST_TMPDIR", "/tmp/x");
   char out[TEST_BUFFER_BYTES];
   arm(FAULT_FORMAT, 0);
   faults.format_skip = 0;
   faults.format_result = -1;
-  CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == -1);
+  const int anchor_root = mpmc_shm_test_anchor_root(out, sizeof(out));
   // A genuinely short buffer drives the truncation arm without injection.
   char small[TEST_SMALL_BUFFER_BYTES];
-  CHECK(mpmc_shm_test_anchor_root(small, sizeof(small)) == -1);
+  const int short_root = mpmc_shm_test_anchor_root(small, sizeof(small));
   test_env_unset("TEST_TMPDIR");
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/tmp/mpmc-anchor-format");
   int dir_fd = -1;
   arm(FAULT_FORMAT, 0);
   faults.format_skip = 0;
   faults.format_result = -1;
-  CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status resolved = mpmc_shm_anchor_resolve(&info, &dir_fd);
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+  CHECK(copied);
+  CHECK(dir_path == MPMC_SHM_IO);
+  CHECK(anchor_root == -1);
+  CHECK(short_root == -1);
+  CHECK(resolved == MPMC_SHM_IO);
 }
 
 static void test_path_helpers(void) {
   char buffer[TEST_BUFFER_BYTES];
-  CHECK(copy_text(buffer, sizeof(buffer), "anchor"));
-  CHECK(strcmp(buffer, "anchor") == 0);
-  CHECK(!copy_text(buffer, 4U, "anchor"));
-  CHECK(join_path(buffer, sizeof(buffer), "/tmp/root", "file"));
-  CHECK(strcmp(buffer, "/tmp/root/file") == 0);
-  CHECK(!join_path(buffer, 8U, "/tmp/root", "file"));
+  const bool copied = copy_text(buffer, sizeof(buffer), "anchor");
+  const bool copy_matches = strcmp(buffer, "anchor") == 0;
+  const bool short_copy = copy_text(buffer, 4U, "anchor");
+  const bool joined = join_path(buffer, sizeof(buffer), "/tmp/root", "file");
+  const bool join_matches = strcmp(buffer, "/tmp/root/file") == 0;
+  const bool short_join = join_path(buffer, 8U, "/tmp/root", "file");
   char tiny[TEST_SMALL_BUFFER_BYTES];
-  CHECK(make_temp_dir(tiny, sizeof(tiny)) == 0);
+  const int tiny_directory = make_temp_dir(tiny, sizeof(tiny));
+  CHECK(copied);
+  CHECK(copy_matches);
+  CHECK(!short_copy);
+  CHECK(joined);
+  CHECK(join_matches);
+  CHECK(!short_join);
+  CHECK(tiny_directory == 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3865,36 +4270,59 @@ static void test_prefix_validation_edges(void) {
   mpmc_shm_prefix prefix;
   fill_valid_prefix(&prefix, name, anchor_nonce, live_nonce, generation,
                     &layout);
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 1);
+  const bool valid = mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 1;
   /* The object may be larger than the claimed layout. */
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes + 1U) == 1);
+  const bool larger_object =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes + 1U) == 1;
 
   prefix.magic = 0;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool bad_magic =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.magic = MPMC_SHM_PREFIX_MAGIC;
   prefix.version = MPMC_SHM_PREFIX_VERSION + 1U;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool bad_version =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.version = MPMC_SHM_PREFIX_VERSION;
   prefix.prefix_bytes = MPMC_SHM_PREFIX_BYTES - 1U;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool short_prefix =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.prefix_bytes = MPMC_SHM_PREFIX_BYTES;
   prefix.name_len = 0;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool empty_name =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.name_len = MPMC_SHM_NAME_MAX + 1U;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool long_name =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.name_len = (uint32_t)strlen(name);
   prefix.header_bytes = MPMC_SHM_PREFIX_BYTES - 1U;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool short_header_bytes =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.header_bytes = (uint64_t)MPMC_SHM_HEADER_BYTES;
   prefix.total_bytes = prefix.header_bytes - 1U;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool short_total_bytes =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.total_bytes = layout.total_bytes;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes - 1U) == 0);
+  const bool object_short =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes - 1U) == 0;
   prefix.total_bytes = layout.total_bytes + 1U;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool total_too_large =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
   prefix.total_bytes = layout.total_bytes;
   prefix.header_bytes = layout.total_bytes + 1U;
-  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  const bool header_too_large =
+      mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0;
+  CHECK(valid);
+  CHECK(larger_object);
+  CHECK(bad_magic);
+  CHECK(bad_version);
+  CHECK(short_prefix);
+  CHECK(empty_name);
+  CHECK(long_name);
+  CHECK(short_header_bytes);
+  CHECK(short_total_bytes);
+  CHECK(object_short);
+  CHECK(total_too_large);
+  CHECK(header_too_large);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
@@ -3913,91 +4341,142 @@ static void test_prefix_identity_and_header_matching(void) {
   mpmc_shm_prefix prefix;
   fill_valid_prefix(&prefix, name, anchor_nonce, live_nonce, generation,
                     &layout);
-  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
-                                         live_nonce) == 1);
-  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce, NULL) ==
-        1);
+  const bool identity_valid = mpmc_shm_prefix_identity_matches(
+                                  &prefix, name, anchor_nonce, live_nonce) == 1;
+  const bool identity_without_live =
+      mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce, NULL) == 1;
   prefix.name_len = (uint32_t)name_len + 1U;
-  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
-                                         live_nonce) == 0);
+  const bool wrong_name_length = mpmc_shm_prefix_identity_matches(
+                                     &prefix, name, anchor_nonce, live_nonce) ==
+                                 0;
   prefix.name_len = (uint32_t)name_len;
   prefix.name[0] = (uint8_t)'x';
-  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
-                                         live_nonce) == 0);
+  const bool wrong_name = mpmc_shm_prefix_identity_matches(
+                              &prefix, name, anchor_nonce, live_nonce) == 0;
   prefix.name[0] = (uint8_t)name[0];
   prefix.anchor_nonce[0] ^= 1U;
-  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
-                                         live_nonce) == 0);
+  const bool wrong_anchor_nonce = mpmc_shm_prefix_identity_matches(
+                                      &prefix, name, anchor_nonce,
+                                      live_nonce) == 0;
   prefix.anchor_nonce[0] ^= 1U;
   prefix.live_nonce[0] ^= 1U;
-  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
-                                         live_nonce) == 0);
+  const bool wrong_live_nonce = mpmc_shm_prefix_identity_matches(
+                                    &prefix, name, anchor_nonce, live_nonce) ==
+                                0;
   prefix.live_nonce[0] ^= 1U;
 
   mpmc_shm_header header;
   fill_valid_header(&header, name, anchor_nonce, live_nonce, generation,
                     &layout);
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 1);
+  const bool header_matches =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 1;
   header.name_len = 0;
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  const bool header_empty_name =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 0;
   header.name_len = prefix.name_len;
   header.name[0] = (uint8_t)'x';
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  const bool header_wrong_name =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 0;
   header.name[0] = prefix.name[0];
   header.generation[0] ^= 1U;
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  const bool header_wrong_generation =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 0;
   header.generation[0] ^= 1U;
   header.anchor_nonce[0] ^= 1U;
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  const bool header_wrong_anchor =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 0;
   header.anchor_nonce[0] ^= 1U;
   header.live_nonce[0] ^= 1U;
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  const bool header_wrong_live =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 0;
   header.live_nonce[0] ^= 1U;
   header.total_bytes ^= 1U;
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  const bool header_wrong_total =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 0;
   header.total_bytes ^= 1U;
   header.header_bytes ^= 1U;
-  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  const bool header_wrong_header_bytes =
+      mpmc_shm_header_prefix_matches(&header, &prefix) == 0;
   header.header_bytes ^= 1U;
 
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 1);
+  const bool compute_matches =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 1;
   uint64_t *mutable_header_words = (uint64_t *)&header;
   (void)mutable_header_words;
   header.header_bytes ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_header_bytes =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.header_bytes ^= 1U;
   header.total_bytes ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_total =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.total_bytes ^= 1U;
   header.slots ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_slots =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.slots ^= 1U;
   header.slot_size ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_slot_size =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.slot_size ^= 1U;
   header.slot_stride ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_slot_stride =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.slot_stride ^= 1U;
   header.data_off ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_data_off =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.data_off ^= 1U;
   header.dataq_off ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_dataq_off =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.dataq_off ^= 1U;
   header.freeq_off ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_freeq_off =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.freeq_off ^= 1U;
   header.dataq_bytes ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_dataq_bytes =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.dataq_bytes ^= 1U;
   header.freeq_bytes ^= 1U;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_freeq_bytes =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.freeq_bytes ^= 1U;
   header.name_len = 0;
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_empty_name =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
   header.name_len = prefix.name_len;
   header.name[0] = (uint8_t)'x';
-  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  const bool compute_wrong_name =
+      mpmc_shm_compute_matches_header(&header, &layout, name) == 0;
+  CHECK(identity_valid);
+  CHECK(identity_without_live);
+  CHECK(wrong_name_length);
+  CHECK(wrong_name);
+  CHECK(wrong_anchor_nonce);
+  CHECK(wrong_live_nonce);
+  CHECK(header_matches);
+  CHECK(header_empty_name);
+  CHECK(header_wrong_name);
+  CHECK(header_wrong_generation);
+  CHECK(header_wrong_anchor);
+  CHECK(header_wrong_live);
+  CHECK(header_wrong_total);
+  CHECK(header_wrong_header_bytes);
+  CHECK(compute_matches);
+  CHECK(compute_wrong_header_bytes);
+  CHECK(compute_wrong_total);
+  CHECK(compute_wrong_slots);
+  CHECK(compute_wrong_slot_size);
+  CHECK(compute_wrong_slot_stride);
+  CHECK(compute_wrong_data_off);
+  CHECK(compute_wrong_dataq_off);
+  CHECK(compute_wrong_freeq_off);
+  CHECK(compute_wrong_dataq_bytes);
+  CHECK(compute_wrong_freeq_bytes);
+  CHECK(compute_empty_name);
+  CHECK(compute_wrong_name);
 }
 
 static void fill_valid_queue(mpmc_queue *queue) {
@@ -4018,36 +4497,37 @@ static void fill_valid_queue(mpmc_queue *queue) {
 static void test_queue_validation_edges(void) {
   _Alignas(MPMC_SLOT_BYTES) mpmc_queue queue;
   fill_valid_queue(&queue);
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 1);
-  CHECK(mpmc_shm_queue_valid(NULL, 2) == 0);
-  CHECK(mpmc_shm_queue_valid((const mpmc_queue *)((const uint8_t *)&queue + 1U),
-                             2) == 0);
+  const bool valid = mpmc_shm_queue_valid(&queue, 2) == 1;
+  const bool null_queue = mpmc_shm_queue_valid(NULL, 2) == 0;
+  const bool misaligned =
+      mpmc_shm_queue_valid((const mpmc_queue *)((const uint8_t *)&queue + 1U),
+                           2) == 0;
   queue.magic = 0;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_magic = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.magic = MPMC_MAGIC;
   queue.version = MPMC_VERSION + 1U;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_version = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.version = MPMC_VERSION;
   queue.abi_tag = MPMC_ABI_TAG + 1U;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_abi = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.abi_tag = MPMC_ABI_TAG;
   queue.cell_bytes = (uint32_t)sizeof(mpmc_cell) + 1U;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_cell_bytes = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.cell_bytes = (uint32_t)sizeof(mpmc_cell);
   queue.capacity = 4;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_capacity = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.capacity = 2;
   queue.mask = 3;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_mask = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.mask = 1;
   queue.slot_bytes = MPMC_SLOT_BYTES + 1U;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_slot_bytes = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.slot_bytes = MPMC_SLOT_BYTES;
   queue.header_bytes = MPMC_HEADER_BYTES + 1U;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_header_bytes = mpmc_shm_queue_valid(&queue, 2) == 0;
   queue.header_bytes = MPMC_HEADER_BYTES;
   queue.limit ^= 1U;
-  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  const bool bad_limit = mpmc_shm_queue_valid(&queue, 2) == 0;
 
   _Alignas(MPMC_SLOT_BYTES) uint8_t storage[2U * MPMC_HEADER_BYTES];
   mpmc_shm_layout layout;
@@ -4059,19 +4539,38 @@ static void test_queue_validation_edges(void) {
   mpmc_queue *freeq = (mpmc_queue *)(storage + MPMC_HEADER_BYTES);
   fill_valid_queue(dataq);
   fill_valid_queue(freeq);
-  CHECK(mpmc_shm_validate_queues(storage, &layout) == 1);
+  const bool queues_valid = mpmc_shm_validate_queues(storage, &layout) == 1;
   freeq->magic = 0;
-  CHECK(mpmc_shm_validate_queues(storage, &layout) == 0);
+  const bool freeq_rejected = mpmc_shm_validate_queues(storage, &layout) == 0;
   dataq->magic = 0;
   freeq->magic = MPMC_MAGIC;
-  CHECK(mpmc_shm_validate_queues(storage, &layout) == 0);
+  const bool dataq_rejected = mpmc_shm_validate_queues(storage, &layout) == 0;
+  CHECK(valid);
+  CHECK(null_queue);
+  CHECK(misaligned);
+  CHECK(bad_magic);
+  CHECK(bad_version);
+  CHECK(bad_abi);
+  CHECK(bad_cell_bytes);
+  CHECK(bad_capacity);
+  CHECK(bad_mask);
+  CHECK(bad_slot_bytes);
+  CHECK(bad_header_bytes);
+  CHECK(bad_limit);
+  CHECK(queues_valid);
+  CHECK(freeq_rejected);
+  CHECK(dataq_rejected);
 }
 
 static int create_named_shm(const char *name, uint64_t bytes) {
   int descriptor = mpmc_shm_create_exclusive(name);
+  int truncate_status = 0;
+  if (descriptor >= 0 && bytes != 0) {
+    truncate_status = ftruncate(descriptor, (off_t)bytes);
+  }
   CHECK(descriptor >= 0);
   if (descriptor >= 0 && bytes != 0) {
-    CHECK(ftruncate(descriptor, (off_t)bytes) == 0);
+    CHECK(truncate_status == 0);
   }
   return descriptor;
 }
@@ -4079,98 +4578,135 @@ static int create_named_shm(const char *name, uint64_t bytes) {
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
 static void test_shm_fd_still_named_edges(void) {
   char name[TEST_BUFFER_BYTES];
-  CHECK(format_unique_name(name, sizeof(name)));
+  const bool formatted = format_unique_name(name, sizeof(name));
   int descriptor = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
   CHECK(descriptor >= 0);
   if (descriptor < 0) {
     return;
   }
-  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 1);
+  const bool named = mpmc_shm_shm_fd_still_named(descriptor, name) == 1;
   /* The open descriptors vanish from the name; the second open fails. */
-  CHECK(shm_unlink(name) == 0);
-  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
+  const int unlinked = shm_unlink(name);
+  const bool unlinked_invisible =
+      mpmc_shm_shm_fd_still_named(descriptor, name) == 0;
   int again = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
-  CHECK(again >= 0);
-  struct stat opened;
-  struct stat named;
-  CHECK(fstat(descriptor, &opened) == 0);
-  CHECK(fstat(again, &named) == 0);
-  /* Both injected entries start from the open descriptor's metadata, so each
-   * case below differs in exactly the one field it is about.  Deriving the
-   * second entry from the first keeps the difference guaranteed: tmpfs hands
-   * the unlinked inode's successor to the recreated object, so flipping that
-   * successor's low bit can land exactly on the open descriptor's inode and
-   * make the injected pair identical. */
-  struct stat same_identity = opened;
-  /* Different device ids make the identity comparison fail at the first test. */
-  faults.stat_sequence[0] = same_identity;
-  faults.stat_sequence[1] = same_identity;
-  flip_device_id(&faults.stat_sequence[1].st_dev);
-  faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
-  /* Same device but a different inode fails the second comparison. */
-  faults.stat_sequence[0] = same_identity;
-  faults.stat_sequence[1] = same_identity;
-  faults.stat_sequence[1].st_ino ^= 1U;
-  faults.stat_sequence_remaining = 2;
-  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
-  arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
-  /* First fstat succeeds; the identity fstat of the reopened descriptor fails. */
-  arm_after(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
-  if (again >= 0) {
+  const bool again_created = again >= 0;
+  int opened_status = -1;
+  int named_status = -1;
+  bool foreign_device = false;
+  bool foreign_inode = false;
+  bool stat_failure = false;
+  bool stat_retry_failure = false;
+  if (again_created) {
+    struct stat opened;
+    struct stat named_entry;
+    opened_status = fstat(descriptor, &opened);
+    named_status = fstat(again, &named_entry);
+    /* Both injected entries start from the open descriptor's metadata, so each
+     * case below differs in exactly the one field it is about.  Deriving the
+     * second entry from the first keeps the difference guaranteed: tmpfs hands
+     * the unlinked inode's successor to the recreated object, so flipping that
+     * successor's low bit can land exactly on the open descriptor's inode and
+     * make the injected pair identical. */
+    const struct stat same_identity = opened;
+    /* Different device ids make the identity comparison fail at the first test. */
+    faults.stat_sequence[0] = same_identity;
+    faults.stat_sequence[1] = same_identity;
+    flip_device_id(&faults.stat_sequence[1].st_dev);
+    faults.stat_sequence_remaining = 2;
+    foreign_device = mpmc_shm_shm_fd_still_named(descriptor, name) == 0;
+    /* Same device but a different inode fails the second comparison. */
+    faults.stat_sequence[0] = same_identity;
+    faults.stat_sequence[1] = same_identity;
+    faults.stat_sequence[1].st_ino ^= 1U;
+    faults.stat_sequence_remaining = 2;
+    foreign_inode = mpmc_shm_shm_fd_still_named(descriptor, name) == 0;
+    arm(FAULT_FSTAT, EIO);
+    stat_failure = mpmc_shm_shm_fd_still_named(descriptor, name) == 0;
+    /* First fstat succeeds; the identity fstat of the reopened descriptor fails. */
+    arm_after(FAULT_FSTAT, EIO);
+    stat_retry_failure = mpmc_shm_shm_fd_still_named(descriptor, name) == 0;
     close(again);
   }
-  CHECK(shm_unlink(name) == 0);
+  const int final_unlink = shm_unlink(name);
   close(descriptor);
+  CHECK(formatted);
+  CHECK(named);
+  CHECK(unlinked == 0);
+  CHECK(unlinked_invisible);
+  CHECK(again_created);
+  if (again_created) {
+    CHECK(opened_status == 0);
+    CHECK(named_status == 0);
+    CHECK(foreign_device);
+    CHECK(foreign_inode);
+    CHECK(stat_failure);
+    CHECK(stat_retry_failure);
+  }
+  CHECK(final_unlink == 0);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
 static void test_create_exclusive_edges(void) {
   char name[TEST_BUFFER_BYTES];
-  CHECK(format_unique_name(name, sizeof(name)));
+  const bool formatted = format_unique_name(name, sizeof(name));
   int descriptor = mpmc_shm_create_exclusive(name);
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
+  const bool created = descriptor >= 0;
+  if (created) {
     close(descriptor);
   }
-  CHECK(mpmc_shm_create_exclusive(name) == -1);
-  CHECK(errno == EEXIST);
-  CHECK(shm_unlink(name) == 0);
+  const bool duplicate_rejected = mpmc_shm_create_exclusive(name) == -1;
+  const int duplicate_errno = errno;
+  const int unlinked = shm_unlink(name);
 
   mpmc_shm_test_arm_shm_open_eexist(1);
-  CHECK(mpmc_shm_create_exclusive(name) == -1);
-  CHECK(errno == EEXIST);
+  const bool eexist_rejected = mpmc_shm_create_exclusive(name) == -1;
+  const int eexist_errno = errno;
   mpmc_shm_test_arm_shm_open_eexist(0);
 
   arm(FAULT_FCNTL, EBADF);
   faults.fcntl_fail_command = F_SETFD;
-  CHECK(mpmc_shm_create_exclusive(name) == -1);
-  CHECK(errno == EBADF);
+  const bool cloexec_rejected = mpmc_shm_create_exclusive(name) == -1;
+  const int cloexec_errno = errno;
   int gone = shm_open(name, O_RDWR, 0);
-  CHECK(gone < 0);
+  const bool gone_absent = gone < 0;
   faults.fcntl_fail_command = -1;
 
   /* A failed identity check leaves the object in place. */
-  CHECK(format_unique_name(name, sizeof(name)));
+  const bool reformatted = format_unique_name(name, sizeof(name));
   arm(FAULT_FCNTL, EBADF);
   faults.fcntl_fail_command = F_SETFD;
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_create_exclusive(name) == -1);
-  CHECK(errno == EBADF);
+  const bool identity_rejected = mpmc_shm_create_exclusive(name) == -1;
+  const int identity_errno = errno;
   int present = shm_open(name, O_RDWR, 0);
-  CHECK(present >= 0);
-  if (present >= 0) {
+  const bool present_created = present >= 0;
+  if (present_created) {
     close(present);
   }
-  CHECK(shm_unlink(name) == 0);
+  const int final_unlink = shm_unlink(name);
+  CHECK(formatted);
+  CHECK(created);
+  CHECK(duplicate_rejected);
+  CHECK(duplicate_errno == EEXIST);
+  CHECK(unlinked == 0);
+  CHECK(eexist_rejected);
+  CHECK(eexist_errno == EEXIST);
+  CHECK(cloexec_rejected);
+  CHECK(cloexec_errno == EBADF);
+  CHECK(gone_absent);
+  CHECK(reformatted);
+  CHECK(identity_rejected);
+  CHECK(identity_errno == EBADF);
+  CHECK(present_created);
+  CHECK(final_unlink == 0);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
 static void test_create_probe_resize_validate_commit(void) {
   mpmc_shm_layout layout;
-  CHECK(mpmc_shm_compute_layout(2, TEST_SLOT_SIZE, &layout) == MPMC_SHM_OK);
+  const mpmc_shm_status layout_status =
+      mpmc_shm_compute_layout(2, TEST_SLOT_SIZE, &layout);
   uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES];
   uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
   uint8_t generation[MPMC_SHM_NONCE_BYTES];
@@ -4178,52 +4714,81 @@ static void test_create_probe_resize_validate_commit(void) {
   fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
   fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
   char name[TEST_BUFFER_BYTES];
-  CHECK(format_unique_name(name, sizeof(name)));
+  const bool formatted = format_unique_name(name, sizeof(name));
   mpmc_shm_names names;
   zero_bytes(&names, sizeof(names));
-  CHECK(copy_text(names.shm, sizeof(names.shm), name));
+  const bool copied = copy_text(names.shm, sizeof(names.shm), name);
 
-  CHECK(mpmc_shm_create_probe_absent(&names) == MPMC_SHM_OK);
+  const mpmc_shm_status absent = mpmc_shm_create_probe_absent(&names);
   int existing = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
-  CHECK(existing >= 0);
-  CHECK(mpmc_shm_create_probe_absent(&names) == MPMC_SHM_NAME_COLLISION);
+  const bool existing_created = existing >= 0;
+  const mpmc_shm_status collision = mpmc_shm_create_probe_absent(&names);
   if (existing >= 0) {
     close(existing);
   }
-  CHECK(shm_unlink(name) == 0);
+  const int unlinked_collision = shm_unlink(name);
   arm(FAULT_SHM_OPEN, EACCES);
-  CHECK(mpmc_shm_create_probe_absent(&names) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status permission = mpmc_shm_create_probe_absent(&names);
 
-  CHECK(format_unique_name(name, sizeof(name)));
-  CHECK(copy_text(names.shm, sizeof(names.shm), name));
+  const bool reformatted = format_unique_name(name, sizeof(name));
+  const bool recopied = copy_text(names.shm, sizeof(names.shm), name);
   int descriptor = create_named_shm(name, 0);
-  CHECK(descriptor >= 0);
+  mpmc_shm_status resize = MPMC_SHM_OK;
+  mpmc_shm_status resize_failure = MPMC_SHM_OK;
+  mpmc_shm_status validate = MPMC_SHM_OK;
+  mpmc_shm_status invalid_validate = MPMC_SHM_OK;
+  mpmc_shm_status commit = MPMC_SHM_OK;
+  mpmc_shm_status commit_failure = MPMC_SHM_OK;
+  int commit_unlink = -1;
   if (descriptor >= 0) {
-    CHECK(mpmc_shm_create_resize(descriptor, &layout) == MPMC_SHM_OK);
+    resize = mpmc_shm_create_resize(descriptor, &layout);
     arm(FAULT_FTRUNCATE, EIO);
-    CHECK(mpmc_shm_create_resize(descriptor, &layout) == MPMC_SHM_IO);
-    CHECK(mpmc_shm_create_validate(descriptor, &layout) == MPMC_SHM_OK);
-    CHECK(mpmc_shm_create_validate(-1, &layout) == MPMC_SHM_IO);
-    CHECK(mpmc_shm_create_commit_prefix(descriptor, name, anchor_nonce,
-                                        live_nonce, generation,
-                                        &layout) == MPMC_SHM_OK);
+    resize_failure = mpmc_shm_create_resize(descriptor, &layout);
+    validate = mpmc_shm_create_validate(descriptor, &layout);
+    invalid_validate = mpmc_shm_create_validate(-1, &layout);
+    commit = mpmc_shm_create_commit_prefix(descriptor, name, anchor_nonce,
+                                           live_nonce, generation, &layout);
     arm(FAULT_MMAP, ENOMEM);
-    CHECK(mpmc_shm_create_commit_prefix(descriptor, name, anchor_nonce,
-                                        live_nonce, generation,
-                                        &layout) == MPMC_SHM_IO);
-    CHECK(shm_unlink(name) == 0);
+    commit_failure = mpmc_shm_create_commit_prefix(
+        descriptor, name, anchor_nonce, live_nonce, generation, &layout);
+    commit_unlink = shm_unlink(name);
     close(descriptor);
   }
 
-  CHECK(format_unique_name(name, sizeof(name)));
+  const bool reformatted_short = format_unique_name(name, sizeof(name));
   int short_descriptor = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
-  CHECK(short_descriptor >= 0);
+  mpmc_shm_status short_validate = MPMC_SHM_OK;
   if (short_descriptor >= 0) {
-    CHECK(mpmc_shm_create_validate(short_descriptor, &layout) ==
-          MPMC_SHM_CORRUPT);
+    short_validate = mpmc_shm_create_validate(short_descriptor, &layout);
     close(short_descriptor);
   }
-  CHECK(shm_unlink(name) == 0);
+  const int final_unlink = shm_unlink(name);
+  CHECK(layout_status == MPMC_SHM_OK);
+  CHECK(formatted);
+  CHECK(copied);
+  CHECK(absent == MPMC_SHM_OK);
+  CHECK(existing_created);
+  CHECK(collision == MPMC_SHM_NAME_COLLISION);
+  CHECK(unlinked_collision == 0);
+  CHECK(permission == MPMC_SHM_PERMISSION);
+  CHECK(reformatted);
+  CHECK(recopied);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    CHECK(resize == MPMC_SHM_OK);
+    CHECK(resize_failure == MPMC_SHM_IO);
+    CHECK(validate == MPMC_SHM_OK);
+    CHECK(invalid_validate == MPMC_SHM_IO);
+    CHECK(commit == MPMC_SHM_OK);
+    CHECK(commit_failure == MPMC_SHM_IO);
+    CHECK(commit_unlink == 0);
+  }
+  CHECK(reformatted_short);
+  CHECK(short_descriptor >= 0);
+  if (short_descriptor >= 0) {
+    CHECK(short_validate == MPMC_SHM_CORRUPT);
+  }
+  CHECK(final_unlink == 0);
 }
 
 typedef struct internals_fixture {
@@ -4295,29 +4860,41 @@ static void test_connect_create_attach_lifecycle(void) {
   mpmc_test_name(name, sizeof(name), "internals", "lifecycle");
   mpmc_shm_config config =
       mpmc_test_config((mpmc_test_geometry){2, TEST_SLOT_SIZE});
-  mpmc_shm_status err = MPMC_SHM_OK;
-  mpmc_shm *first = mpmc_shm_connect(name, &config, &err);
-  CHECK(first != NULL);
-  CHECK(err == MPMC_SHM_OK);
-  mpmc_shm *second = mpmc_shm_connect(name, &config, &err);
-  CHECK(second != NULL);
-  CHECK(err == MPMC_SHM_OK);
-  if (first != NULL && second != NULL) {
-    CHECK(mpmc_shm_send(first, "x", 1) == MPMC_SHM_OK);
+  mpmc_shm_status first_err = MPMC_SHM_OK;
+  mpmc_shm *first = mpmc_shm_connect(name, &config, &first_err);
+  const bool first_created = first != NULL;
+  mpmc_shm_status second_err = MPMC_SHM_OK;
+  mpmc_shm *second = mpmc_shm_connect(name, &config, &second_err);
+  const bool second_created = second != NULL;
+  bool send_ok = false;
+  bool receive_ok = false;
+  bool payload_ok = false;
+  bool release_ok = false;
+  if (first_created && second_created) {
+    send_ok = mpmc_shm_send(first, "x", 1) == MPMC_SHM_OK;
     mpmc_shm_message message;
     zero_bytes(&message, sizeof(message));
-    CHECK(mpmc_shm_try_recv(second, &message) == MPMC_SHM_OK);
-    CHECK(message.len == 1 && message.data[0] == 'x');
-    CHECK(mpmc_shm_release(second, &message) == MPMC_SHM_OK);
+    receive_ok = mpmc_shm_try_recv(second, &message) == MPMC_SHM_OK;
+    payload_ok = message.len == 1 && message.data[0] == 'x';
+    release_ok = mpmc_shm_release(second, &message) == MPMC_SHM_OK;
   }
   mpmc_shm_close(second);
   mpmc_shm_close(first);
-  {
-    mpmc_shm_status remove_status = mpmc_shm_remove(name, &err);
-    CHECK(remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND);
-  }
+  mpmc_shm_status remove_err = MPMC_SHM_OK;
+  const mpmc_shm_status remove_status = mpmc_shm_remove(name, &remove_err);
+  const bool removed =
+      remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND;
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   (void)unlink(dir);
+  CHECK(first_created);
+  CHECK(first_err == MPMC_SHM_OK);
+  CHECK(second_created);
+  CHECK(second_err == MPMC_SHM_OK);
+  CHECK(send_ok);
+  CHECK(receive_ok);
+  CHECK(payload_ok);
+  CHECK(release_ok);
+  CHECK(removed);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
@@ -4332,26 +4909,31 @@ static void test_connect_reclaim_crash(void) {
   /* fork() returns the same 32-bit signed integer on every supported target;
    * the macOS include-cleaner model maps pid_t to no header. */
   int pid = fork();
-  CHECK(pid >= 0);
+  const bool forked = pid >= 0;
   if (pid == 0) {
     mpmc_shm_status err = MPMC_SHM_OK;
     mpmc_shm *channel = mpmc_shm_connect(name, &config, &err);
     _exit(channel == NULL ? 2 : 0);
   }
   int status = 0;
-  CHECK(waitpid(pid, &status, 0) == pid);
-  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  const bool child_waited = waitpid(pid, &status, 0) == pid;
+  const bool child_connected = WIFEXITED(status) && WEXITSTATUS(status) == 0;
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &config, &err);
-  CHECK(channel != NULL);
-  CHECK(err == MPMC_SHM_OK);
+  const bool reconnected = channel != NULL;
   mpmc_shm_close(channel);
-  {
-    mpmc_shm_status remove_status = mpmc_shm_remove(name, &err);
-    CHECK(remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND);
-  }
+  mpmc_shm_status remove_err = MPMC_SHM_OK;
+  const mpmc_shm_status remove_status = mpmc_shm_remove(name, &remove_err);
+  const bool removed =
+      remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND;
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   (void)unlink(dir);
+  CHECK(forked);
+  CHECK(child_waited);
+  CHECK(child_connected);
+  CHECK(reconnected);
+  CHECK(err == MPMC_SHM_OK);
+  CHECK(removed);
 }
 
 static void test_create_handle_edges(void) {
@@ -4363,30 +4945,38 @@ static void test_create_handle_edges(void) {
   CHECK(shm_fd >= 0);
   mpmc_shm *channel = NULL;
   arm(FAULT_CALLOC, ENOMEM);
-  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                               &fixture.names, &fixture.anchor,
-                               fixture.anchor.nonce, fixture.anchor.nonce,
-                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status allocation_failure =
+      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                             &fixture.names, &fixture.anchor,
+                             fixture.anchor.nonce, fixture.anchor.nonce,
+                             fixture.anchor.nonce, &channel);
   arm(FAULT_FLOCK, EIO);
-  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                               &fixture.names, &fixture.anchor,
-                               fixture.anchor.nonce, fixture.anchor.nonce,
-                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status lock_failure =
+      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                             &fixture.names, &fixture.anchor,
+                             fixture.anchor.nonce, fixture.anchor.nonce,
+                             fixture.anchor.nonce, &channel);
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                               &fixture.names, &fixture.anchor,
-                               fixture.anchor.nonce, fixture.anchor.nonce,
-                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status live_stat_failure =
+      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                             &fixture.names, &fixture.anchor,
+                             fixture.anchor.nonce, fixture.anchor.nonce,
+                             fixture.anchor.nonce, &channel);
   /* The live stat succeeds and the shared-memory stat fails. */
   arm_after(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                               &fixture.names, &fixture.anchor,
-                               fixture.anchor.nonce, fixture.anchor.nonce,
-                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status shared_stat_failure =
+      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                             &fixture.names, &fixture.anchor,
+                             fixture.anchor.nonce, fixture.anchor.nonce,
+                             fixture.anchor.nonce, &channel);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
   fixture_close(&fixture);
+  CHECK(allocation_failure == MPMC_SHM_IO);
+  CHECK(lock_failure == MPMC_SHM_IO);
+  CHECK(live_stat_failure == MPMC_SHM_IO);
+  CHECK(shared_stat_failure == MPMC_SHM_IO);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
@@ -4399,25 +4989,35 @@ static void test_create_rollback_edges(void) {
   CHECK(shm_fd >= 0);
   void *base = mmap(NULL, fixture.layout.total_bytes, PROT_READ | PROT_WRITE,
                     MAP_SHARED, shm_fd, 0);
-  CHECK(base != MAP_FAILED);
+  const bool mapped = base != MAP_FAILED;
   mpmc_shm_create_rollback(shm_fd, base, &fixture.names, &fixture.layout);
   int gone = shm_open(fixture.names.shm, O_RDWR, 0);
-  CHECK(gone < 0);
+  const bool removed = gone < 0;
   int anonymous = make_temp_file();
-  CHECK(anonymous >= 0);
-  if (anonymous >= 0) {
+  const bool anonymous_created = anonymous >= 0;
+  if (anonymous_created) {
     close(anonymous);
   }
   mpmc_shm_create_rollback(-1, MAP_FAILED, &fixture.names, &fixture.layout);
   int again = create_named_shm(fixture.names.shm, 0);
-  CHECK(again >= 0);
-  if (again >= 0) {
-    CHECK(shm_unlink(fixture.names.shm) == 0);
+  const bool again_created = again >= 0;
+  int again_unlink = -1;
+  int again_descriptor = -1;
+  if (again_created) {
+    again_unlink = shm_unlink(fixture.names.shm);
     mpmc_shm_create_rollback(again, MAP_FAILED, &fixture.names,
                              &fixture.layout);
-    CHECK(fcntl(again, F_GETFD) == -1);
+    again_descriptor = fcntl(again, F_GETFD);
   }
   fixture_close(&fixture);
+  CHECK(mapped);
+  CHECK(removed);
+  CHECK(anonymous_created);
+  CHECK(again_created);
+  if (again_created) {
+    CHECK(again_unlink == 0);
+    CHECK(again_descriptor == -1);
+  }
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
@@ -4428,90 +5028,104 @@ static void test_create_fresh_edges(void) {
   mpmc_test_name(name, sizeof(name), "internals", "freshok");
   internals_fixture fixture;
   CHECK(fixture_open(&fixture, name) == 1);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor, &channel) == MPMC_SHM_OK);
-  CHECK(channel != NULL);
-  if (channel != NULL) {
+  const mpmc_shm_status created =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
+  const bool channel_created = channel != NULL;
+  if (channel_created) {
     fixture.live_fd = -1;
     mpmc_shm_close(channel);
   }
   fixture_close(&fixture);
+  CHECK(created == MPMC_SHM_OK);
+  CHECK(channel_created);
 
   mpmc_test_name(name, sizeof(name), "internals", "fresheio");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_OPEN, EIO);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status open_failure =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   fixture_close(&fixture);
+  CHECK(open_failure == MPMC_SHM_IO);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshcoll");
   CHECK(fixture_open(&fixture, name) == 1);
   int collision = create_named_shm(fixture.names.shm, MPMC_SHM_PREFIX_BYTES);
   CHECK(collision >= 0);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor,
-                              &channel) == MPMC_SHM_NAME_COLLISION);
+  const mpmc_shm_status name_collision =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   if (collision >= 0) {
     close(collision);
   }
   fixture_close(&fixture);
+  CHECK(name_collision == MPMC_SHM_NAME_COLLISION);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshperm");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_SHM_OPEN, EACCES);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor,
-                              &channel) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status permission =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   fixture_close(&fixture);
+  CHECK(permission == MPMC_SHM_PERMISSION);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshwrite");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_PWRITE, EIO);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status write_failure =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   fixture_close(&fixture);
+  CHECK(write_failure == MPMC_SHM_IO);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshreval");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor, &channel) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status mismatch =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   fixture_close(&fixture);
+  CHECK(mismatch == MPMC_SHM_MISMATCH);
 
   mpmc_test_name(name, sizeof(name), "internals", "fresheex");
   CHECK(fixture_open(&fixture, name) == 1);
   mpmc_shm_test_arm_shm_open_eexist(1);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor,
-                              &channel) == MPMC_SHM_NAME_COLLISION);
+  const mpmc_shm_status eexist =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   mpmc_shm_test_arm_shm_open_eexist(0);
   fixture_close(&fixture);
+  CHECK(eexist == MPMC_SHM_NAME_COLLISION);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshexp");
   CHECK(fixture_open(&fixture, name) == 1);
   arm_after(FAULT_SHM_OPEN, EACCES);
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor,
-                              &channel) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status retry_permission =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   fixture_close(&fixture);
+  CHECK(retry_permission == MPMC_SHM_PERMISSION);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshinit");
   CHECK(fixture_open(&fixture, name) == 1);
   faults.cell_lock_free_value = 0;
-  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                              &fixture.layout, name, fixture.anchor.nonce,
-                              &fixture.anchor,
-                              &channel) == MPMC_SHM_UNSUPPORTED);
+  const mpmc_shm_status unsupported =
+      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                            &fixture.layout, name, fixture.anchor.nonce,
+                            &fixture.anchor, &channel);
   faults.cell_lock_free_value = 1;
   fixture_close(&fixture);
+  CHECK(unsupported == MPMC_SHM_UNSUPPORTED);
 }
 
 static mpmc_shm_status attempt_once(internals_fixture *fixture,
@@ -4555,20 +5169,22 @@ static void test_initialize_object_edges(void) {
     return;
   }
   uint8_t *base = storage;
-  CHECK(mpmc_shm_initialize_object(base, &layout, name, anchor_nonce,
-                                   live_nonce, generation) == MPMC_SHM_OK);
+  const mpmc_shm_status initialized =
+      mpmc_shm_initialize_object(base, &layout, name, anchor_nonce, live_nonce,
+                                 generation);
   /* A misaligned data queue fails the first in-place initializer. */
   layout.dataq_off = 1;
-  CHECK(mpmc_shm_initialize_object(base, &layout, name, anchor_nonce,
-                                   live_nonce,
-                                   generation) == MPMC_SHM_UNSUPPORTED);
+  const mpmc_shm_status misaligned_dataq = mpmc_shm_initialize_object(
+      base, &layout, name, anchor_nonce, live_nonce, generation);
   /* The data queue initializes, then the misaligned free queue fails. */
   layout.dataq_off = 0;
   layout.freeq_off = 1;
-  CHECK(mpmc_shm_initialize_object(base, &layout, name, anchor_nonce,
-                                   live_nonce,
-                                   generation) == MPMC_SHM_UNSUPPORTED);
+  const mpmc_shm_status misaligned_freeq = mpmc_shm_initialize_object(
+      base, &layout, name, anchor_nonce, live_nonce, generation);
   (void)munmap(storage, extent);
+  CHECK(initialized == MPMC_SHM_OK);
+  CHECK(misaligned_dataq == MPMC_SHM_UNSUPPORTED);
+  CHECK(misaligned_freeq == MPMC_SHM_UNSUPPORTED);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
@@ -4578,18 +5194,18 @@ static void test_create_attempt_edges(void) {
   int shm_fd = -1;
 
   mpmc_test_name(name, sizeof(name), "internals", "attresize");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool resize_fixture = fixture_open(&fixture, name) == 1;
   arm(FAULT_FTRUNCATE, EIO);
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status resize_status = attempt_once(&fixture, name, &shm_fd);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attreserve");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool reserve_fixture = fixture_open(&fixture, name) == 1;
   mpmc_shm_test_arm_fallocate_failure(1);
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_NO_SPACE);
+  const mpmc_shm_status reserve_status = attempt_once(&fixture, name, &shm_fd);
   mpmc_shm_test_arm_fallocate_failure(0);
   if (shm_fd >= 0) {
     close(shm_fd);
@@ -4597,51 +5213,51 @@ static void test_create_attempt_edges(void) {
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attwitness");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool witness_fixture = fixture_open(&fixture, name) == 1;
   arm(FAULT_MMAP, ENOMEM);
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status witness_status = attempt_once(&fixture, name, &shm_fd);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attvalidate");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool validate_fixture = fixture_open(&fixture, name) == 1;
   zero_bytes(&faults.stat, sizeof(faults.stat));
   faults.stat.st_size = MPMC_SHM_HEADER_BYTES;
   faults.stat.st_uid = geteuid();
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   faults.stat_remaining = 1;
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status validate_status = attempt_once(&fixture, name, &shm_fd);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attcommit");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool commit_fixture = fixture_open(&fixture, name) == 1;
   arm_after(FAULT_MMAP, ENOMEM);
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status commit_status = attempt_once(&fixture, name, &shm_fd);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attmap");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool map_fixture = fixture_open(&fixture, name) == 1;
   faults.skip[FAULT_MMAP] = 2;
   faults.remaining[FAULT_MMAP] = 1;
   faults.error[FAULT_MMAP] = ENOMEM;
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status map_status = attempt_once(&fixture, name, &shm_fd);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attinit");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool init_fixture = fixture_open(&fixture, name) == 1;
   faults.cell_lock_free_value = 0;
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_UNSUPPORTED);
+  const mpmc_shm_status init_status = attempt_once(&fixture, name, &shm_fd);
   faults.cell_lock_free_value = 1;
   if (shm_fd >= 0) {
     close(shm_fd);
@@ -4649,9 +5265,9 @@ static void test_create_attempt_edges(void) {
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attdata");
-  CHECK(fixture_open(&fixture, name) == 1);
+  const bool data_fixture = fixture_open(&fixture, name) == 1;
   mpmc_shm_test_data_fallocate_failure = 1;
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_NO_SPACE);
+  const mpmc_shm_status data_status = attempt_once(&fixture, name, &shm_fd);
   mpmc_shm_test_data_fallocate_failure = 0;
   if (shm_fd >= 0) {
     close(shm_fd);
@@ -4659,44 +5275,66 @@ static void test_create_attempt_edges(void) {
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attok");
-  CHECK(fixture_open(&fixture, name) == 1);
-  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_OK);
+  const bool ok_fixture = fixture_open(&fixture, name) == 1;
+  const mpmc_shm_status ok_status = attempt_once(&fixture, name, &shm_fd);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
   fixture_close(&fixture);
+
+  CHECK(resize_fixture);
+  CHECK(resize_status == MPMC_SHM_IO);
+  CHECK(reserve_fixture);
+  CHECK(reserve_status == MPMC_SHM_NO_SPACE);
+  CHECK(witness_fixture);
+  CHECK(witness_status == MPMC_SHM_IO);
+  CHECK(validate_fixture);
+  CHECK(validate_status == MPMC_SHM_CORRUPT);
+  CHECK(commit_fixture);
+  CHECK(commit_status == MPMC_SHM_IO);
+  CHECK(map_fixture);
+  CHECK(map_status == MPMC_SHM_IO);
+  CHECK(init_fixture);
+  CHECK(init_status == MPMC_SHM_UNSUPPORTED);
+  CHECK(data_fixture);
+  CHECK(data_status == MPMC_SHM_NO_SPACE);
+  CHECK(ok_fixture);
+  CHECK(ok_status == MPMC_SHM_OK);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
 static void test_handle_validation_and_release(void) {
   mpmc_shm handle;
   zero_bytes(&handle, sizeof(handle));
-  CHECK(mpmc_shm_handle_valid(NULL) == 0);
-  CHECK(mpmc_shm_handle_valid(&handle) == 0);
+  const bool null_valid = mpmc_shm_handle_valid(NULL) == 0;
+  const bool zero_valid = mpmc_shm_handle_valid(&handle) == 0;
   handle.magic = MPMC_SHM_HANDLE_MAGIC;
-  CHECK(mpmc_shm_handle_valid(&handle) == 1);
+  const bool magic_valid = mpmc_shm_handle_valid(&handle) == 1;
   handle.magic = 0;
 
   mpmc_shm_handle_release(NULL);
   mpmc_shm *channel = calloc(1, sizeof(*channel));
-  CHECK(channel != NULL);
-  if (channel != NULL) {
+  const bool empty_allocated = channel != NULL;
+  if (empty_allocated) {
     mpmc_shm_handle_release(channel);
   }
   int descriptor = make_temp_file();
-  CHECK(descriptor >= 0);
-  if (descriptor >= 0) {
+  const bool descriptor_created = descriptor >= 0;
+  bool channel_allocated = false;
+  bool mapped = false;
+  bool descriptor_released = false;
+  if (descriptor_created) {
     channel = calloc(1, sizeof(*channel));
-    CHECK(channel != NULL);
-    if (channel != NULL) {
+    channel_allocated = channel != NULL;
+    if (channel_allocated) {
       void *base = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      CHECK(base != MAP_FAILED);
+      mapped = base != MAP_FAILED;
       channel->base = base;
       channel->map_bytes = MPMC_SHM_HEADER_BYTES;
       channel->live_fd = descriptor;
       mpmc_shm_handle_release(channel);
-      CHECK(fcntl(descriptor, F_GETFD) == -1);
+      descriptor_released = fcntl(descriptor, F_GETFD) == -1;
     } else {
       close(descriptor);
     }
@@ -4704,57 +5342,87 @@ static void test_handle_validation_and_release(void) {
   /* A non-null base with a zero extent must not unmap; a null base with a
    * nonzero extent must not unmap either, though both take the same guard. */
   channel = calloc(1, sizeof(*channel));
-  CHECK(channel != NULL);
-  if (channel != NULL) {
+  const bool zero_extent_allocated = channel != NULL;
+  if (zero_extent_allocated) {
     channel->base = (uint8_t *)&handle;
     channel->map_bytes = 0;
     channel->live_fd = -1;
     mpmc_shm_handle_release(channel);
   }
   channel = calloc(1, sizeof(*channel));
-  CHECK(channel != NULL);
-  if (channel != NULL) {
+  const bool null_base_allocated = channel != NULL;
+  if (null_base_allocated) {
     channel->base = NULL;
     channel->map_bytes = MPMC_SHM_HEADER_BYTES;
     channel->live_fd = -1;
     mpmc_shm_handle_release(channel);
   }
+  CHECK(null_valid);
+  CHECK(zero_valid);
+  CHECK(magic_valid);
+  CHECK(empty_allocated);
+  CHECK(descriptor_created);
+  if (descriptor_created) {
+    CHECK(channel_allocated);
+    if (channel_allocated) {
+      CHECK(mapped);
+      CHECK(descriptor_released);
+    }
+  }
+  CHECK(zero_extent_allocated);
+  CHECK(null_base_allocated);
 }
 
 static void test_atfork_and_epoch_edges(void) {
-  uint64_t before = mpmc_shm_current_epoch();
-  CHECK(before != 0);
+  const uint64_t before = mpmc_shm_current_epoch();
+  const bool epoch_nonzero = before != 0;
   mpmc_shm_atfork_child();
-  CHECK(mpmc_shm_current_epoch() == before + 1U);
-  CHECK(mpmc_shm_fork_epoch() != NULL);
+  const bool epoch_advanced = mpmc_shm_current_epoch() == before + 1U;
+  const bool fork_epoch_set = mpmc_shm_fork_epoch() != NULL;
   /* Exercise the registration seam directly so both arms are observable. */
   test_atfork_should_fail = 1;
   mpmc_shm_atfork_error = 0;
   mpmc_shm_register_atfork();
-  CHECK(mpmc_shm_atfork_error != 0);
-  CHECK(mpmc_shm_current_epoch() == 0);
-  CHECK(mpmc_shm_fork_epoch() == NULL);
+  const bool registration_failed = mpmc_shm_atfork_error != 0;
+  const bool epoch_cleared = mpmc_shm_current_epoch() == 0;
+  const bool fork_epoch_cleared = mpmc_shm_fork_epoch() == NULL;
   test_atfork_should_fail = 0;
   mpmc_shm_register_atfork();
-  CHECK(mpmc_shm_atfork_error == 0);
-  CHECK(mpmc_shm_current_epoch() != 0);
+  const bool registration_succeeded = mpmc_shm_atfork_error == 0;
+  const bool epoch_restored = mpmc_shm_current_epoch() != 0;
+  CHECK(epoch_nonzero);
+  CHECK(epoch_advanced);
+  CHECK(fork_epoch_set);
+  CHECK(registration_failed);
+  CHECK(epoch_cleared);
+  CHECK(fork_epoch_cleared);
+  CHECK(registration_succeeded);
+  CHECK(epoch_restored);
 }
 
 static void test_create_nonce_edges(void) {
   uint8_t generation[MPMC_SHM_NONCE_BYTES];
   uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
-  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 1);
+  const bool created = mpmc_shm_create_nonces(generation, live_nonce) == 1;
   arm(FAULT_OPEN, EIO);
-  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  const bool open_failure =
+      mpmc_shm_create_nonces(generation, live_nonce) == 0;
   arm_after(FAULT_OPEN, EIO);
-  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  const bool retried_open_failure =
+      mpmc_shm_create_nonces(generation, live_nonce) == 0;
   faults.read_zero_remaining = 1;
-  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  const bool zero_read = mpmc_shm_create_nonces(generation, live_nonce) == 0;
   faults.read_zero_remaining = 2;
   faults.skip[FAULT_READ] = 1;
-  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  const bool skipped_zero_read =
+      mpmc_shm_create_nonces(generation, live_nonce) == 0;
   faults.read_zero_remaining = 0;
   faults.skip[FAULT_READ] = 0;
+  CHECK(created);
+  CHECK(open_failure);
+  CHECK(retried_open_failure);
+  CHECK(zero_read);
+  CHECK(skipped_zero_read);
 }
 
 /* Build a named shared-memory object whose prefix, header, queues, and live
@@ -4847,61 +5515,84 @@ static void test_reclaim_validation_edges(void) {
   const mpmc_shm_header saved_header = *header;
 
   /* No complete witness: the bounded retry also fails closed. */
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status no_witness =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+  const mpmc_shm_status with_witness =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
 
   prefix->magic = 0;
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status bad_prefix_magic =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   prefix->magic = MPMC_SHM_PREFIX_MAGIC;
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status stat_failure =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, live_nonce,
                          fixture.names.public_hash ^ UINT64_C(1));
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status hash_mismatch =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, other_nonce, fixture.names.public_hash);
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status nonce_mismatch =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
 
   /* A header that is not published is reclaimed on prefix authentication. */
   header->magic = 0;
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+  const mpmc_shm_status unpublished_header =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   header->magic = MPMC_SHM_MAGIC ^ UINT64_C(1);
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status bad_header_magic =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   *header = saved_header;
   header->version = MPMC_SHM_VERSION + 1U;
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+  const mpmc_shm_status bad_version =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   *header = saved_header;
   header->abi = MPMC_SHM_ABI + 1U;
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+  const mpmc_shm_status bad_abi =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   *header = saved_header;
   header->name[0] ^= 1U;
-  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                  fixture.live_fd, &fixture.names, name,
-                                  fixture.anchor.nonce) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status bad_name =
+      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                fixture.live_fd, &fixture.names, name,
+                                fixture.anchor.nonce);
   *header = saved_header;
   fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
+
+  CHECK(no_witness == MPMC_SHM_MISMATCH);
+  CHECK(with_witness == MPMC_SHM_OK);
+  CHECK(bad_prefix_magic == MPMC_SHM_CORRUPT);
+  CHECK(stat_failure == MPMC_SHM_MISMATCH);
+  CHECK(hash_mismatch == MPMC_SHM_MISMATCH);
+  CHECK(nonce_mismatch == MPMC_SHM_MISMATCH);
+  CHECK(unpublished_header == MPMC_SHM_OK);
+  CHECK(bad_header_magic == MPMC_SHM_CORRUPT);
+  CHECK(bad_version == MPMC_SHM_OK);
+  CHECK(bad_abi == MPMC_SHM_OK);
+  CHECK(bad_name == MPMC_SHM_CORRUPT);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
@@ -4925,14 +5616,14 @@ static void test_reclaim_existing_edges(void) {
   }
   const reclaim_fds fds = {fixture.dir_fd, fd};
   arm(FAULT_MMAP, ENOMEM);
-  CHECK(mpmc_shm_reclaim_existing(
-            fds, fixture.layout.total_bytes, &fixture.names, &fixture.layout,
-            name, fixture.anchor.nonce, fixture.live_fd) == MPMC_SHM_IO);
+  const mpmc_shm_status mmap_failure = mpmc_shm_reclaim_existing(
+      fds, fixture.layout.total_bytes, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, fixture.live_fd);
   /* The name no longer refers to the inspected inode. */
-  CHECK(shm_unlink(fixture.names.shm) == 0);
-  CHECK(mpmc_shm_reclaim_existing(
-            fds, fixture.layout.total_bytes, &fixture.names, &fixture.layout,
-            name, fixture.anchor.nonce, fixture.live_fd) == MPMC_SHM_MISMATCH);
+  const bool unlinked = shm_unlink(fixture.names.shm) == 0;
+  const mpmc_shm_status missing_name = mpmc_shm_reclaim_existing(
+      fds, fixture.layout.total_bytes, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, fixture.live_fd);
   fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
@@ -4944,10 +5635,10 @@ static void test_reclaim_existing_edges(void) {
     fixture_close(&fixture);
     return;
   }
-  CHECK(mpmc_shm_reclaim_existing((reclaim_fds){fixture.dir_fd, fd},
-                                  fixture.layout.total_bytes, &fixture.names,
-                                  &fixture.layout, name, fixture.anchor.nonce,
-                                  fixture.live_fd) == MPMC_SHM_OK);
+  const mpmc_shm_status reclaimed = mpmc_shm_reclaim_existing(
+      (reclaim_fds){fixture.dir_fd, fd}, fixture.layout.total_bytes,
+      &fixture.names, &fixture.layout, name, fixture.anchor.nonce,
+      fixture.live_fd);
   fixture_object_close(&fixture, fd, base);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
@@ -4956,17 +5647,23 @@ static void test_reclaim_existing_edges(void) {
     return;
   }
   arm(FAULT_SHM_UNLINK, ENOENT);
-  CHECK(mpmc_shm_reclaim_existing((reclaim_fds){fixture.dir_fd, fd},
-                                  fixture.layout.total_bytes, &fixture.names,
-                                  &fixture.layout, name, fixture.anchor.nonce,
-                                  fixture.live_fd) == MPMC_SHM_OK);
+  const mpmc_shm_status missing_unlink = mpmc_shm_reclaim_existing(
+      (reclaim_fds){fixture.dir_fd, fd}, fixture.layout.total_bytes,
+      &fixture.names, &fixture.layout, name, fixture.anchor.nonce,
+      fixture.live_fd);
   arm(FAULT_SHM_UNLINK, EACCES);
-  CHECK(mpmc_shm_reclaim_existing((reclaim_fds){fixture.dir_fd, fd},
-                                  fixture.layout.total_bytes, &fixture.names,
-                                  &fixture.layout, name, fixture.anchor.nonce,
-                                  fixture.live_fd) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status permission_unlink = mpmc_shm_reclaim_existing(
+      (reclaim_fds){fixture.dir_fd, fd}, fixture.layout.total_bytes,
+      &fixture.names, &fixture.layout, name, fixture.anchor.nonce,
+      fixture.live_fd);
   fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
+  CHECK(mmap_failure == MPMC_SHM_IO);
+  CHECK(unlinked);
+  CHECK(missing_name == MPMC_SHM_MISMATCH);
+  CHECK(reclaimed == MPMC_SHM_OK);
+  CHECK(missing_unlink == MPMC_SHM_OK);
+  CHECK(permission_unlink == MPMC_SHM_PERMISSION);
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
@@ -5001,114 +5698,137 @@ static void test_attach_validation_edges(void) {
   mpmc_shm_layout wrong_layout = fixture.layout;
   wrong_layout.slots ^= 1U;
 
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_OK);
-  CHECK(memcmp(live_out, live_nonce, MPMC_SHM_NONCE_BYTES) == 0);
-  CHECK(memcmp(generation_out, generation, MPMC_SHM_NONCE_BYTES) == 0);
+  const mpmc_shm_status valid_attach =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
+  const bool live_nonce_matched =
+      memcmp(live_out, live_nonce, MPMC_SHM_NONCE_BYTES) == 0;
+  const bool generation_matched =
+      memcmp(generation_out, generation, MPMC_SHM_NONCE_BYTES) == 0;
 
   prefix->magic = 0;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status bad_prefix_magic =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   prefix->magic = MPMC_SHM_PREFIX_MAGIC;
 
-  CHECK(ftruncate(fixture.live_fd, 0) == 0);
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_MISMATCH);
+  const bool truncated = ftruncate(fixture.live_fd, 0) == 0;
+  const mpmc_shm_status truncated_live =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
   arm(FAULT_FSTAT, EIO);
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status stat_failure =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, live_nonce,
                          fixture.names.public_hash ^ UINT64_C(1));
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status hash_mismatch =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, other_nonce, fixture.names.public_hash);
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status nonce_mismatch =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
 
   header->magic = 0;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_BUSY);
+  const mpmc_shm_status unpublished_header =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   header->magic = MPMC_SHM_MAGIC ^ UINT64_C(1);
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status bad_header_magic =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->version = MPMC_SHM_VERSION + 1U;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  const mpmc_shm_status bad_version =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->abi = MPMC_SHM_ABI + 1U;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  const mpmc_shm_status bad_abi =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->kernel_abi = mpmc_shm_kernel_abi() + 1U;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  const mpmc_shm_status bad_kernel_abi =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->kernel_abi64 = mpmc_shm_kernel_abi64() + 1U;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  const mpmc_shm_status bad_kernel_abi64 =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->mode_flags = 1U;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  const mpmc_shm_status bad_mode_flags =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->atomic_abi = 0;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  const mpmc_shm_status bad_atomic_abi =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->name[0] ^= 1U;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status bad_name =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &wrong_layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_MISMATCH);
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 mismatch_nonce, live_out,
-                                 generation_out) == MPMC_SHM_MISMATCH);
+  const mpmc_shm_status wrong_layout_status =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &wrong_layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status mismatch_nonce_attach =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               mismatch_nonce, live_out, generation_out);
   __atomic_store_n(&header->removed, UINT64_C(1), __ATOMIC_RELEASE);
-  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                                 &fixture.names, &fixture.layout, name,
-                                 fixture.anchor.nonce, live_out,
-                                 generation_out) == MPMC_SHM_BUSY);
+  const mpmc_shm_status removed_attach =
+      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                               &fixture.names, &fixture.layout, name,
+                               fixture.anchor.nonce, live_out, generation_out);
   __atomic_store_n(&header->removed, UINT64_C(0), __ATOMIC_RELEASE);
 
   fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
+  CHECK(valid_attach == MPMC_SHM_OK);
+  CHECK(live_nonce_matched);
+  CHECK(generation_matched);
+  CHECK(bad_prefix_magic == MPMC_SHM_CORRUPT);
+  CHECK(truncated);
+  CHECK(truncated_live == MPMC_SHM_MISMATCH);
+  CHECK(stat_failure == MPMC_SHM_MISMATCH);
+  CHECK(hash_mismatch == MPMC_SHM_MISMATCH);
+  CHECK(nonce_mismatch == MPMC_SHM_MISMATCH);
+  CHECK(unpublished_header == MPMC_SHM_BUSY);
+  CHECK(bad_header_magic == MPMC_SHM_CORRUPT);
+  CHECK(bad_version == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(bad_abi == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(bad_kernel_abi == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(bad_kernel_abi64 == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(bad_mode_flags == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(bad_atomic_abi == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(bad_name == MPMC_SHM_CORRUPT);
+  CHECK(wrong_layout_status == MPMC_SHM_MISMATCH);
+  CHECK(mismatch_nonce_attach == MPMC_SHM_MISMATCH);
+  CHECK(removed_attach == MPMC_SHM_BUSY);
 }
 
 static mpmc_shm_status attach_once(internals_fixture *fixture, const char *name,
@@ -5131,9 +5851,10 @@ static void test_attach_holders_edges(void) {
 
   mpmc_test_name(name, sizeof(name), "internals", "attachabsent");
   CHECK(fixture_open(&fixture, name) == 1);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_BUSY);
+  const mpmc_shm_status absent_status = attach_once(&fixture, name, &channel);
   arm(FAULT_SHM_OPEN, EACCES);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_PERMISSION);
+  const mpmc_shm_status absent_permission =
+      attach_once(&fixture, name, &channel);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachstat");
@@ -5141,7 +5862,7 @@ static void test_attach_holders_edges(void) {
   int raw = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
   CHECK(raw >= 0);
   arm(FAULT_FSTAT, EIO);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status stat_failure = attach_once(&fixture, name, &channel);
   if (raw >= 0) {
     close(raw);
   }
@@ -5156,7 +5877,7 @@ static void test_attach_holders_edges(void) {
   faults.stat.st_uid = geteuid();
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   faults.stat_remaining = 1;
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status short_object = attach_once(&fixture, name, &channel);
   if (raw >= 0) {
     close(raw);
   }
@@ -5169,146 +5890,172 @@ static void test_attach_holders_edges(void) {
   uint8_t *base = NULL;
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool header_mmap_failure = false;
+  bool unpublished_header = false;
+  bool payload_mmap_failure = false;
+  if (base != NULL) {
+    arm(FAULT_MMAP, ENOMEM);
+    const mpmc_shm_status mmap_status = attach_once(&fixture, name, &channel);
+    /* An unpublished header is a retryable busy state. */
+    mpmc_shm_header *header =
+        (mpmc_shm_header *)(base + MPMC_SHM_HEADER_OFFSET);
+    header->magic = 0;
+    const mpmc_shm_status unpublished_status =
+        attach_once(&fixture, name, &channel);
+    header->magic = MPMC_SHM_MAGIC;
+    /* The header page maps, the payload mapping fails. */
+    faults.skip[FAULT_MMAP] = 1;
+    faults.remaining[FAULT_MMAP] = 1;
+    faults.error[FAULT_MMAP] = ENOMEM;
+    const mpmc_shm_status payload_status = attach_once(&fixture, name, &channel);
+    header_mmap_failure = mmap_status == MPMC_SHM_IO;
+    unpublished_header = unpublished_status == MPMC_SHM_BUSY;
+    payload_mmap_failure = payload_status == MPMC_SHM_IO;
+    fixture_object_close(&fixture, fd, base);
   }
-  arm(FAULT_MMAP, ENOMEM);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
-  /* An unpublished header is a retryable busy state. */
-  mpmc_shm_header *header = (mpmc_shm_header *)(base + MPMC_SHM_HEADER_OFFSET);
-  header->magic = 0;
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_BUSY);
-  header->magic = MPMC_SHM_MAGIC;
-  /* The header page maps, the payload mapping fails. */
-  faults.skip[FAULT_MMAP] = 1;
-  faults.remaining[FAULT_MMAP] = 1;
-  faults.error[FAULT_MMAP] = ENOMEM;
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachqueues");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool queue_corrupt = false;
+  if (base != NULL) {
+    zero_bytes(base + fixture.layout.dataq_off, MPMC_HEADER_BYTES);
+    queue_corrupt = attach_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT;
+    fixture_object_close(&fixture, fd, base);
   }
-  zero_bytes(base + fixture.layout.dataq_off, MPMC_HEADER_BYTES);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachlock");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool blocker_opened = false;
+  bool blocker_locked = false;
+  bool blocker_wait = false;
+  bool blocker_unlocked = false;
+  if (base != NULL) {
+    int blocker = mpmc_shm_open_sidecar(fixture.dir_fd, fixture.names.live);
+    blocker_opened = blocker >= 0;
+    if (blocker >= 0) {
+      blocker_locked = flock(blocker, LOCK_EX) == 0;
+      blocker_wait = attach_once(&fixture, name, &channel) == MPMC_SHM_BUSY;
+      blocker_unlocked = flock(blocker, LOCK_UN) == 0;
+      close(blocker);
+    }
+    fixture_object_close(&fixture, fd, base);
   }
-  int blocker = mpmc_shm_open_sidecar(fixture.dir_fd, fixture.names.live);
-  CHECK(blocker >= 0);
-  if (blocker >= 0) {
-    CHECK(flock(blocker, LOCK_EX) == 0);
-    CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_BUSY);
-    CHECK(flock(blocker, LOCK_UN) == 0);
-    close(blocker);
-  }
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachlockerr");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool lock_failure = false;
+  if (base != NULL) {
+    arm(FAULT_FLOCK, EIO);
+    lock_failure = attach_once(&fixture, name, &channel) == MPMC_SHM_IO;
+    fixture_object_close(&fixture, fd, base);
   }
-  arm(FAULT_FLOCK, EIO);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachreval");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool revalidate_mismatch = false;
+  if (base != NULL) {
+    faults.skip[FAULT_FSTAT] = 2;
+    faults.remaining[FAULT_FSTAT] = 1;
+    faults.error[FAULT_FSTAT] = EIO;
+    revalidate_mismatch =
+        attach_once(&fixture, name, &channel) == MPMC_SHM_MISMATCH;
+    fixture_object_close(&fixture, fd, base);
   }
-  faults.skip[FAULT_FSTAT] = 2;
-  faults.remaining[FAULT_FSTAT] = 1;
-  faults.error[FAULT_FSTAT] = EIO;
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_MISMATCH);
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachrenamed");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool renamed_mismatch = false;
+  if (base != NULL) {
+    arm_after(FAULT_SHM_OPEN, ENOENT);
+    renamed_mismatch =
+        attach_once(&fixture, name, &channel) == MPMC_SHM_MISMATCH;
+    fixture_object_close(&fixture, fd, base);
   }
-  arm_after(FAULT_SHM_OPEN, ENOENT);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_MISMATCH);
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachcalloc");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool calloc_failure = false;
+  if (base != NULL) {
+    arm(FAULT_CALLOC, ENOMEM);
+    calloc_failure = attach_once(&fixture, name, &channel) == MPMC_SHM_IO;
+    fixture_object_close(&fixture, fd, base);
   }
-  arm(FAULT_CALLOC, ENOMEM);
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachfstat");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool live_stat_failure = false;
+  bool shm_stat_failure = false;
+  if (base != NULL) {
+    faults.skip[FAULT_FSTAT] = TEST_FSTAT_SKIP_LIVE;
+    faults.remaining[FAULT_FSTAT] = 1;
+    faults.error[FAULT_FSTAT] = EIO;
+    live_stat_failure = attach_once(&fixture, name, &channel) == MPMC_SHM_IO;
+    faults.skip[FAULT_FSTAT] = TEST_FSTAT_SKIP_SHM;
+    faults.remaining[FAULT_FSTAT] = 1;
+    faults.error[FAULT_FSTAT] = EIO;
+    shm_stat_failure = attach_once(&fixture, name, &channel) == MPMC_SHM_IO;
+    fixture_object_close(&fixture, fd, base);
   }
-  faults.skip[FAULT_FSTAT] = TEST_FSTAT_SKIP_LIVE;
-  faults.remaining[FAULT_FSTAT] = 1;
-  faults.error[FAULT_FSTAT] = EIO;
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
-  faults.skip[FAULT_FSTAT] = TEST_FSTAT_SKIP_SHM;
-  faults.remaining[FAULT_FSTAT] = 1;
-  faults.error[FAULT_FSTAT] = EIO;
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attachok");
   CHECK(fixture_open(&fixture, name) == 1);
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool attach_ok = false;
+  bool channel_created = false;
+  if (base != NULL) {
+    attach_ok = attach_once(&fixture, name, &channel) == MPMC_SHM_OK;
+    channel_created = channel != NULL;
+    if (channel_created) {
+      fixture.live_fd = -1;
+      mpmc_shm_close(channel);
+    }
+    fixture_object_close(&fixture, fd, base);
   }
-  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_OK);
-  CHECK(channel != NULL);
-  if (channel != NULL) {
-    fixture.live_fd = -1;
-    mpmc_shm_close(channel);
-  }
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
+
+  CHECK(absent_status == MPMC_SHM_BUSY);
+  CHECK(absent_permission == MPMC_SHM_PERMISSION);
+  CHECK(stat_failure == MPMC_SHM_IO);
+  CHECK(short_object == MPMC_SHM_CORRUPT);
+  CHECK(header_mmap_failure);
+  CHECK(unpublished_header);
+  CHECK(payload_mmap_failure);
+  CHECK(queue_corrupt);
+  CHECK(blocker_opened);
+  CHECK(blocker_locked);
+  CHECK(blocker_wait);
+  CHECK(blocker_unlocked);
+  CHECK(lock_failure);
+  CHECK(revalidate_mismatch);
+  CHECK(renamed_mismatch);
+  CHECK(calloc_failure);
+  CHECK(live_stat_failure);
+  CHECK(shm_stat_failure);
+  CHECK(attach_ok);
+  CHECK(channel_created);
 }
 
 static mpmc_shm_status create_or_reclaim_once(internals_fixture *fixture,
@@ -5332,9 +6079,10 @@ static void test_create_or_reclaim_edges(void) {
 
   mpmc_test_name(name, sizeof(name), "internals", "corcreate");
   CHECK(fixture_open(&fixture, name) == 1);
-  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_OK);
-  CHECK(channel != NULL);
-  if (channel != NULL) {
+  const mpmc_shm_status create_status =
+      create_or_reclaim_once(&fixture, name, &channel);
+  const bool created_channel = channel != NULL;
+  if (created_channel) {
     fixture.live_fd = -1;
     mpmc_shm_close(channel);
   }
@@ -5343,8 +6091,8 @@ static void test_create_or_reclaim_edges(void) {
   mpmc_test_name(name, sizeof(name), "internals", "corperm");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_SHM_OPEN, EACCES);
-  CHECK(create_or_reclaim_once(&fixture, name, &channel) ==
-        MPMC_SHM_PERMISSION);
+  const mpmc_shm_status permission_status =
+      create_or_reclaim_once(&fixture, name, &channel);
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "corstat");
@@ -5352,7 +6100,8 @@ static void test_create_or_reclaim_edges(void) {
   int raw = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
   CHECK(raw >= 0);
   arm(FAULT_FSTAT, EIO);
-  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  const mpmc_shm_status stat_status =
+      create_or_reclaim_once(&fixture, name, &channel);
   if (raw >= 0) {
     close(raw);
   }
@@ -5367,7 +6116,8 @@ static void test_create_or_reclaim_edges(void) {
   faults.stat.st_uid = geteuid();
   faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
   faults.stat_remaining = 1;
-  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status short_status =
+      create_or_reclaim_once(&fixture, name, &channel);
   if (raw >= 0) {
     close(raw);
   }
@@ -5377,7 +6127,8 @@ static void test_create_or_reclaim_edges(void) {
   CHECK(fixture_open(&fixture, name) == 1);
   raw = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
   CHECK(raw >= 0);
-  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
+  const mpmc_shm_status invalid_status =
+      create_or_reclaim_once(&fixture, name, &channel);
   if (raw >= 0) {
     close(raw);
   }
@@ -5390,18 +6141,28 @@ static void test_create_or_reclaim_edges(void) {
   uint8_t *base = NULL;
   CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
         1);
-  if (base == NULL) {
-    fixture_close(&fixture);
-    return;
+  bool reclaim_status = false;
+  bool reclaimed_channel = false;
+  if (base != NULL) {
+    reclaim_status = create_or_reclaim_once(&fixture, name, &channel) ==
+                     MPMC_SHM_OK;
+    reclaimed_channel = channel != NULL;
+    if (reclaimed_channel) {
+      fixture.live_fd = -1;
+      mpmc_shm_close(channel);
+    }
+    fixture_object_close(&fixture, fd, base);
   }
-  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_OK);
-  CHECK(channel != NULL);
-  if (channel != NULL) {
-    fixture.live_fd = -1;
-    mpmc_shm_close(channel);
-  }
-  fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
+
+  CHECK(create_status == MPMC_SHM_OK);
+  CHECK(created_channel);
+  CHECK(permission_status == MPMC_SHM_PERMISSION);
+  CHECK(stat_status == MPMC_SHM_IO);
+  CHECK(short_status == MPMC_SHM_CORRUPT);
+  CHECK(invalid_status == MPMC_SHM_CORRUPT);
+  CHECK(reclaim_status);
+  CHECK(reclaimed_channel);
 }
 
 int main(void) {

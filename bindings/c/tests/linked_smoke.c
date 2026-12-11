@@ -14,18 +14,13 @@ enum { SENTINEL = 7 };
 
 int main(void) {
   mpmc_queue *queue = mpmc_create(4);
-  if (queue == NULL) {
-    return 1;
-  }
-  if (!mpmc_push(queue, SENTINEL)) {
-    mpmc_destroy(queue);
-    return 2;
-  }
   uint64_t value = 0;
-  if (!mpmc_pop(queue, &value) || value != SENTINEL) {
+  const bool pushed = queue != NULL && mpmc_push(queue, SENTINEL);
+  const bool popped =
+      pushed && mpmc_pop(queue, &value) && value == SENTINEL;
+  const int status = queue == NULL ? 1 : (!pushed ? 2 : (!popped ? 3 : 0));
+  if (queue != NULL) {
     mpmc_destroy(queue);
-    return 3;
   }
-  mpmc_destroy(queue);
-  return 0;
+  return status;
 }

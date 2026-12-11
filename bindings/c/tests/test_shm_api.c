@@ -12,6 +12,11 @@
  * Public C shared-memory API tests: validation, single-process FIFO,
  * zero-length/full/empty/wraparound, config mismatch, two live handles,
  * remove drain, and basic anchor/lifecycle behavior.
+ *
+ * AAA exception: the wraparound test repeats the fill/overflow/drain scenario
+ * for WRAP_ROUNDS rounds. Each round records its outcome in a result struct
+ * and test_wraparound checks the accumulated result once the loop is done, so
+ * the exercised operation is never interleaved with assertions.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -53,184 +58,226 @@ static void cleanup_name(const char *name) {
 static mpmc_shm *connect_checked(const char *name, const mpmc_shm_config *cfg,
                                  mpmc_shm_status *err) {
   mpmc_shm *channel = mpmc_shm_connect(name, cfg, err);
+  const mpmc_shm_status status = *err;
   CHECK(channel != NULL);
-  CHECK(*err == MPMC_SHM_OK);
+  CHECK(status == MPMC_SHM_OK);
   return channel;
 }
 
 static void check_invalid_connect_names(const mpmc_shm_config *cfg,
                                         mpmc_shm_status *err) {
   static const char *const names[] = {NULL, "", ".", "..", "a/b"};
-  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-    CHECK(mpmc_shm_connect(names[i], cfg, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_NAME);
+  enum { INVALID_NAMES = sizeof(names) / sizeof(names[0]) };
+  mpmc_shm *handles[INVALID_NAMES];
+  mpmc_shm_status statuses[INVALID_NAMES];
+  for (size_t i = 0; i < INVALID_NAMES; ++i) {
+    handles[i] = mpmc_shm_connect(names[i], cfg, err);
+    statuses[i] = *err;
   }
-  {
-    char long_name[MPMC_SHM_NAME_MAX + 2];
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-    memset(long_name, 'a', sizeof(long_name));
-    long_name[sizeof(long_name) - 1] = '\0';
-    CHECK(mpmc_shm_connect(long_name, cfg, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_NAME);
+  char long_name[MPMC_SHM_NAME_MAX + 2];
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(long_name, 'a', sizeof(long_name));
+  long_name[sizeof(long_name) - 1] = '\0';
+  mpmc_shm *long_handle = mpmc_shm_connect(long_name, cfg, err);
+  const mpmc_shm_status long_status = *err;
+  for (size_t i = 0; i < INVALID_NAMES; ++i) {
+    CHECK(handles[i] == NULL);
+    CHECK(statuses[i] == MPMC_SHM_INVALID_NAME);
   }
+  CHECK(long_handle == NULL);
+  CHECK(long_status == MPMC_SHM_INVALID_NAME);
 }
 
 static void check_max_name_accepted(const mpmc_shm_config *cfg,
                                     mpmc_shm_status *err) {
   char max_name[MPMC_SHM_NAME_MAX + 1];
-  int prefix =
+  const int prefix =
       snprintf(max_name, sizeof(max_name), "shm-max-%ld-", (long)getpid());
-  CHECK(prefix > 0 && (size_t)prefix < sizeof(max_name));
-  if (prefix <= 0 || (size_t)prefix >= sizeof(max_name)) {
-    return;
+  const int prefix_ok = prefix > 0 && (size_t)prefix < sizeof(max_name);
+  mpmc_shm *max_ch = NULL;
+  mpmc_shm_status connect_status = MPMC_SHM_INVALID_CONFIG;
+  if (prefix_ok) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+    memset(max_name + prefix, 'x', sizeof(max_name) - 1 - (size_t)prefix);
+    max_name[MPMC_SHM_NAME_MAX] = '\0';
+    max_ch = mpmc_shm_connect(max_name, cfg, err);
+    connect_status = *err;
   }
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-  memset(max_name + prefix, 'x', sizeof(max_name) - 1 - (size_t)prefix);
-  max_name[MPMC_SHM_NAME_MAX] = '\0';
-  mpmc_shm *max_ch = mpmc_shm_connect(max_name, cfg, err);
+  CHECK(prefix_ok);
   CHECK(max_ch != NULL);
-  if (max_ch == NULL) {
-    return;
+  if (max_ch != NULL) {
+    CHECK(connect_status == MPMC_SHM_OK);
+    mpmc_shm_close(max_ch);
+    (void)mpmc_shm_remove(max_name, NULL);
   }
-  CHECK(*err == MPMC_SHM_OK);
-  mpmc_shm_close(max_ch);
-  (void)mpmc_shm_remove(max_name, NULL);
 }
 
 static void check_invalid_config_sizes(const mpmc_shm_config *base,
                                        const char *name, mpmc_shm_status *err) {
-  {
-    mpmc_shm_config bad = *base;
-    bad.size = 0;
-    CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_CONFIG);
-  }
-  {
-    mpmc_shm_config bad = *base;
-    bad.size = (uint32_t)sizeof(bad) - 1U;
-    CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_CONFIG);
-  }
-  {
-    mpmc_shm_config bad = *base;
-    bad.slot_size = 0;
-    CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_CONFIG);
-  }
-  {
-    mpmc_shm_config bad = *base;
-    bad.slot_size = MPMC_SHM_MAX_SLOT_SIZE + 1;
-    CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_CONFIG);
-  }
+  mpmc_shm_config zero_size = *base;
+  zero_size.size = 0;
+  const mpmc_shm *zero_size_channel = mpmc_shm_connect(name, &zero_size, err);
+  const mpmc_shm_status zero_size_status = *err;
+  mpmc_shm_config short_size = *base;
+  short_size.size = (uint32_t)sizeof(short_size) - 1U;
+  const mpmc_shm *short_size_channel = mpmc_shm_connect(name, &short_size, err);
+  const mpmc_shm_status short_size_status = *err;
+  mpmc_shm_config zero_slot = *base;
+  zero_slot.slot_size = 0;
+  const mpmc_shm *zero_slot_channel = mpmc_shm_connect(name, &zero_slot, err);
+  const mpmc_shm_status zero_slot_status = *err;
+  mpmc_shm_config large_slot = *base;
+  large_slot.slot_size = MPMC_SHM_MAX_SLOT_SIZE + 1;
+  const mpmc_shm *large_slot_channel =
+      mpmc_shm_connect(name, &large_slot, err);
+  const mpmc_shm_status large_slot_status = *err;
+  CHECK(zero_size_channel == NULL);
+  CHECK(zero_size_status == MPMC_SHM_INVALID_CONFIG);
+  CHECK(short_size_channel == NULL);
+  CHECK(short_size_status == MPMC_SHM_INVALID_CONFIG);
+  CHECK(zero_slot_channel == NULL);
+  CHECK(zero_slot_status == MPMC_SHM_INVALID_CONFIG);
+  CHECK(large_slot_channel == NULL);
+  CHECK(large_slot_status == MPMC_SHM_INVALID_CONFIG);
 }
 
 static void check_invalid_peers(const mpmc_shm_config *base, const char *name,
                                 mpmc_shm_status *err) {
-  {
-    mpmc_shm_config bad = *base;
-    bad.peers = MPMC_SHM_PEERS_NONE;
-    CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-    CHECK(*err == MPMC_SHM_TRUST_NOT_DECLARED);
-  }
-  {
-    mpmc_shm_config bad = *base;
-    bad.peers = INVALID_PEERS;
-    CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_CONFIG);
-  }
+  mpmc_shm_config no_peers = *base;
+  no_peers.peers = MPMC_SHM_PEERS_NONE;
+  const mpmc_shm *no_peers_channel = mpmc_shm_connect(name, &no_peers, err);
+  const mpmc_shm_status no_peers_status = *err;
+  mpmc_shm_config invalid_peers = *base;
+  invalid_peers.peers = INVALID_PEERS;
+  const mpmc_shm *invalid_peers_channel =
+      mpmc_shm_connect(name, &invalid_peers, err);
+  const mpmc_shm_status invalid_peers_status = *err;
+  CHECK(no_peers_channel == NULL);
+  CHECK(no_peers_status == MPMC_SHM_TRUST_NOT_DECLARED);
+  CHECK(invalid_peers_channel == NULL);
+  CHECK(invalid_peers_status == MPMC_SHM_INVALID_CONFIG);
 }
 
 static void check_invalid_slot_counts(const mpmc_shm_config *base,
                                       const char *name, mpmc_shm_status *err) {
-  {
-    static const uint64_t bad_slots[] = {0, 1, 3, 6, (UINT64_C(1) << 25U)};
-    for (size_t i = 0; i < sizeof(bad_slots) / sizeof(bad_slots[0]); ++i) {
-      mpmc_shm_config bad = *base;
-      bad.slots = bad_slots[i];
-      CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-      CHECK(*err == MPMC_SHM_INVALID_CONFIG);
-    }
-  }
-  {
+  static const uint64_t bad_slots[] = {0, 1, 3, 6, (UINT64_C(1) << 25U)};
+  enum { BAD_SLOT_COUNT = sizeof(bad_slots) / sizeof(bad_slots[0]) };
+  const mpmc_shm *channels[BAD_SLOT_COUNT];
+  mpmc_shm_status statuses[BAD_SLOT_COUNT];
+  for (size_t i = 0; i < BAD_SLOT_COUNT; ++i) {
     mpmc_shm_config bad = *base;
-    bad.slots = MPMC_SHM_MAX_SLOTS;
-    bad.slot_size = MPMC_SHM_MAX_SLOT_SIZE;
-    CHECK(mpmc_shm_connect(name, &bad, err) == NULL);
-    CHECK(*err == MPMC_SHM_INVALID_CONFIG);
+    bad.slots = bad_slots[i];
+    channels[i] = mpmc_shm_connect(name, &bad, err);
+    statuses[i] = *err;
   }
+  mpmc_shm_config too_big = *base;
+  too_big.slots = MPMC_SHM_MAX_SLOTS;
+  too_big.slot_size = MPMC_SHM_MAX_SLOT_SIZE;
+  const mpmc_shm *too_big_channel = mpmc_shm_connect(name, &too_big, err);
+  const mpmc_shm_status too_big_status = *err;
+  for (size_t i = 0; i < BAD_SLOT_COUNT; ++i) {
+    CHECK(channels[i] == NULL);
+    CHECK(statuses[i] == MPMC_SHM_INVALID_CONFIG);
+  }
+  CHECK(too_big_channel == NULL);
+  CHECK(too_big_status == MPMC_SHM_INVALID_CONFIG);
 }
 
 static void check_remove_errors(mpmc_shm_status *err) {
-  CHECK(mpmc_shm_remove("bad/name", err) == MPMC_SHM_INVALID_NAME);
-  CHECK(*err == MPMC_SHM_INVALID_NAME);
   char missing[NAME_BYTES];
   mpmc_test_name(missing, sizeof(missing), "shm-api", "missing");
-  CHECK(mpmc_shm_remove(missing, err) == MPMC_SHM_NOT_FOUND);
-  CHECK(*err == MPMC_SHM_NOT_FOUND);
+  const mpmc_shm_status bad_name = mpmc_shm_remove("bad/name", err);
+  const mpmc_shm_status bad_name_status = *err;
+  const mpmc_shm_status absent = mpmc_shm_remove(missing, err);
+  const mpmc_shm_status absent_status = *err;
+  CHECK(bad_name == MPMC_SHM_INVALID_NAME);
+  CHECK(bad_name_status == MPMC_SHM_INVALID_NAME);
+  CHECK(absent == MPMC_SHM_NOT_FOUND);
+  CHECK(absent_status == MPMC_SHM_NOT_FOUND);
 }
 
 static void check_accessors(void) {
-  CHECK(mpmc_shm_strerror(MPMC_SHM_OK) != NULL);
-  CHECK(strcmp(mpmc_shm_strerror(MPMC_SHM_OK), "ok") == 0);
+  const char *ok_text = mpmc_shm_strerror(MPMC_SHM_OK);
+  const char *ok_text_again = mpmc_shm_strerror(MPMC_SHM_OK);
   mpmc_shm_status unknown_status = MPMC_SHM_OK;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&unknown_status, UNKNOWN_STATUS_BYTE, sizeof(unknown_status));
-  CHECK(mpmc_shm_strerror(unknown_status) != NULL);
-  CHECK(mpmc_shm_capacity(NULL) == 0);
-  CHECK(mpmc_shm_slot_size(NULL) == 0);
-  CHECK(mpmc_shm_generation(NULL).lo == 0);
-  CHECK(mpmc_shm_generation(NULL).hi == 0);
+  const char *unknown_text = mpmc_shm_strerror(unknown_status);
+  const uint64_t null_capacity = mpmc_shm_capacity(NULL);
+  const uint64_t null_slot_size = mpmc_shm_slot_size(NULL);
+  const mpmc_shm_nonce null_generation = mpmc_shm_generation(NULL);
+  CHECK(ok_text != NULL);
+  CHECK(strcmp(ok_text_again, "ok") == 0);
+  CHECK(unknown_text != NULL);
+  CHECK(null_capacity == 0);
+  CHECK(null_slot_size == 0);
+  CHECK(null_generation.lo == 0);
+  CHECK(null_generation.hi == 0);
 }
 
 static void test_validation(void) {
   mpmc_shm_status err = MPMC_SHM_OK;
   const volatile uint64_t *epoch = mpmc_shm_fork_epoch();
-  CHECK(epoch != NULL);
-  CHECK(epoch == NULL || *epoch != 0);
   mpmc_shm_config cfg =
       mpmc_test_config((mpmc_test_geometry){SLOTS_SMALL, SLOT_BYTES_64});
   char name[NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-api", "validation");
 
+  const mpmc_shm *null_config = mpmc_shm_connect(name, NULL, &err);
+  const mpmc_shm_status null_config_status = err;
   check_invalid_connect_names(&cfg, &err);
   check_max_name_accepted(&cfg, &err);
-
-  CHECK(mpmc_shm_connect(name, NULL, &err) == NULL);
-  CHECK(err == MPMC_SHM_INVALID_CONFIG);
-
   check_invalid_config_sizes(&cfg, name, &err);
   check_invalid_peers(&cfg, name, &err);
   check_invalid_slot_counts(&cfg, name, &err);
   check_remove_errors(&err);
   check_accessors();
+
+  CHECK(epoch != NULL);
+  CHECK(epoch == NULL || *epoch != 0);
+  CHECK(null_config == NULL);
+  CHECK(null_config_status == MPMC_SHM_INVALID_CONFIG);
 }
 
 static void check_hello_send_recv(mpmc_shm *channel, mpmc_shm_message *msg) {
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(msg, 0, sizeof(*msg));
-  CHECK_STATUS(mpmc_shm_send(channel, "hello", 5), MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_try_recv(channel, msg), MPMC_SHM_OK);
-  CHECK(msg->owner == channel);
-  CHECK(msg->len == 5);
-  CHECK(msg->data != NULL);
+  const mpmc_shm_status sent = mpmc_shm_send(channel, "hello", 5);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, msg);
+  const int owner_ok = msg->owner == channel;
+  const int length_ok = msg->len == 5;
+  const int data_present = msg->data != NULL;
+  int payload_ok = 0;
   if (msg->data != NULL) {
-    CHECK(memcmp(msg->data, "hello", 5) == 0);
+    payload_ok = memcmp(msg->data, "hello", 5) == 0;
+  }
+  CHECK_STATUS(sent, MPMC_SHM_OK);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(owner_ok);
+  CHECK(length_ok);
+  CHECK(data_present);
+  if (msg->data != NULL) {
+    CHECK(payload_ok);
   }
 }
 
 static void check_release_clears(mpmc_shm *channel, mpmc_shm_message *msg) {
-  CHECK_STATUS(mpmc_shm_release(channel, msg), MPMC_SHM_OK);
-  CHECK(msg->owner == NULL);
-  CHECK(msg->data == NULL);
+  const mpmc_shm_status released = mpmc_shm_release(channel, msg);
+  const int owner_cleared = msg->owner == NULL;
+  const int data_cleared = msg->data == NULL;
+  CHECK_STATUS(released, MPMC_SHM_OK);
+  CHECK(owner_cleared);
+  CHECK(data_cleared);
 }
 
 static void check_empty_recv(mpmc_shm *channel) {
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_EMPTY);
-  CHECK(msg.owner == NULL);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &msg);
+  const int owner_cleared = msg.owner == NULL;
+  CHECK_STATUS(received, MPMC_SHM_EMPTY);
+  CHECK(owner_cleared);
 }
 
 static void check_ephemeral_restart(const char *name,
@@ -240,19 +287,23 @@ static void check_ephemeral_restart(const char *name,
   if (channel == NULL) {
     return;
   }
-  mpmc_shm_nonce gen2 = mpmc_shm_generation(channel);
-  CHECK(gen2.lo != gen1.lo || gen2.hi != gen1.hi);
-  CHECK_STATUS(mpmc_shm_send(channel, "x", 1), MPMC_SHM_OK);
-  {
-    mpmc_shm_message msg;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-    memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-    CHECK(msg.len == 1 && msg.data[0] == 'x');
-    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
-  }
+  const mpmc_shm_nonce gen2 = mpmc_shm_generation(channel);
+  const int generation_changed = gen2.lo != gen1.lo || gen2.hi != gen1.hi;
+  const mpmc_shm_status sent = mpmc_shm_send(channel, "x", 1);
+  mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(&msg, 0, sizeof(msg));
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &msg);
+  const int payload_ok = msg.len == 1 && msg.data[0] == 'x';
+  const mpmc_shm_status released = mpmc_shm_release(channel, &msg);
   mpmc_shm_close(channel);
-  CHECK_STATUS(mpmc_shm_remove(name, err), MPMC_SHM_NOT_FOUND);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, err);
+  CHECK(generation_changed);
+  CHECK_STATUS(sent, MPMC_SHM_OK);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(payload_ok);
+  CHECK_STATUS(released, MPMC_SHM_OK);
+  CHECK_STATUS(removed, MPMC_SHM_NOT_FOUND);
 }
 
 static void test_basic_and_lifecycle(void) {
@@ -266,10 +317,9 @@ static void test_basic_and_lifecycle(void) {
   if (channel == NULL) {
     return;
   }
-  CHECK(mpmc_shm_capacity(channel) == 8);
-  CHECK(mpmc_shm_slot_size(channel) == 64);
-  mpmc_shm_nonce gen1 = mpmc_shm_generation(channel);
-  CHECK((gen1.lo | gen1.hi) != 0);
+  const uint64_t capacity = mpmc_shm_capacity(channel);
+  const uint64_t slot_size = mpmc_shm_slot_size(channel);
+  const mpmc_shm_nonce gen1 = mpmc_shm_generation(channel);
 
   {
     mpmc_shm_message msg;
@@ -279,86 +329,124 @@ static void test_basic_and_lifecycle(void) {
   check_empty_recv(channel);
 
   mpmc_shm_close(channel);
-  CHECK_STATUS(mpmc_shm_remove(name, &err), MPMC_SHM_NOT_FOUND);
-  CHECK(err == MPMC_SHM_NOT_FOUND);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, &err);
+  const mpmc_shm_status removed_status = err;
 
   /* Ephemeral across the no-participant gap: a fresh generation. */
   check_ephemeral_restart(name, &cfg, gen1, &err);
+
+  CHECK(capacity == 8);
+  CHECK(slot_size == 64);
+  CHECK((gen1.lo | gen1.hi) != 0);
+  CHECK_STATUS(removed, MPMC_SHM_NOT_FOUND);
+  CHECK(removed_status == MPMC_SHM_NOT_FOUND);
 }
 
 static void fill_slots(mpmc_shm *channel, uint64_t count) {
+  mpmc_shm_status sent[SLOTS_SMALL];
   for (uint64_t i = 0; i < count; ++i) {
     char payload[SLOT_BYTES_32];
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(payload, (int)('a' + i), sizeof(payload));
-    CHECK_STATUS(mpmc_shm_send(channel, payload, sizeof(payload)), MPMC_SHM_OK);
+    sent[i] = mpmc_shm_send(channel, payload, sizeof(payload));
+  }
+  for (uint64_t i = 0; i < count; ++i) {
+    CHECK_STATUS(sent[i], MPMC_SHM_OK);
   }
 }
 
 static void check_full_rejection(mpmc_shm *channel) {
-  CHECK_STATUS(mpmc_shm_send(channel, "x", 1), MPMC_SHM_NO_BUFFER);
+  const mpmc_shm_status sent = mpmc_shm_send(channel, "x", 1);
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
-  CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
-               MPMC_SHM_NO_BUFFER);
-}
-
-static void check_payload_message(const mpmc_shm_message *msg, uint64_t index) {
-  CHECK(msg->len == 32);
-  CHECK(msg->data[0] == (uint8_t)('a' + index));
-  CHECK(msg->data[31] == (uint8_t)('a' + index));
+  const mpmc_shm_status reserved =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  CHECK_STATUS(sent, MPMC_SHM_NO_BUFFER);
+  CHECK_STATUS(reserved, MPMC_SHM_NO_BUFFER);
 }
 
 static void drain_payload_slots(mpmc_shm *channel, uint64_t count) {
+  mpmc_shm_status received[SLOTS_SMALL];
+  int length_ok[SLOTS_SMALL];
+  int head_ok[SLOTS_SMALL];
+  int tail_ok[SLOTS_SMALL];
+  mpmc_shm_status released[SLOTS_SMALL];
   for (uint64_t i = 0; i < count; ++i) {
     mpmc_shm_message msg;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-    check_payload_message(&msg, i);
-    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+    received[i] = mpmc_shm_try_recv(channel, &msg);
+    length_ok[i] = msg.len == 32;
+    head_ok[i] = msg.len == 32 && msg.data[0] == (uint8_t)('a' + i);
+    tail_ok[i] = msg.len == 32 && msg.data[31] == (uint8_t)('a' + i);
+    released[i] = mpmc_shm_release(channel, &msg);
+  }
+  for (uint64_t i = 0; i < count; ++i) {
+    CHECK_STATUS(received[i], MPMC_SHM_OK);
+    CHECK(length_ok[i]);
+    CHECK(head_ok[i]);
+    CHECK(tail_ok[i]);
+    CHECK_STATUS(released[i], MPMC_SHM_OK);
   }
 }
 
 static void check_zero_length(mpmc_shm *channel) {
-  CHECK_STATUS(mpmc_shm_send(channel, NULL, 0), MPMC_SHM_OK);
+  const mpmc_shm_status sent = mpmc_shm_send(channel, NULL, 0);
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-  CHECK(msg.len == 0);
-  CHECK(msg.data != NULL);
-  CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &msg);
+  const int length_ok = msg.len == 0;
+  const int data_present = msg.data != NULL;
+  const mpmc_shm_status released = mpmc_shm_release(channel, &msg);
+  CHECK_STATUS(sent, MPMC_SHM_OK);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(length_ok);
+  CHECK(data_present);
+  CHECK_STATUS(released, MPMC_SHM_OK);
 }
 
 static void send_values(mpmc_shm *channel, uint64_t count) {
+  mpmc_shm_status sent[SLOTS_SMALL];
   for (uint64_t i = 0; i < count; ++i) {
-    CHECK_STATUS(mpmc_shm_send(channel, &i, sizeof(i)), MPMC_SHM_OK);
+    sent[i] = mpmc_shm_send(channel, &i, sizeof(i));
+  }
+  for (uint64_t i = 0; i < count; ++i) {
+    CHECK_STATUS(sent[i], MPMC_SHM_OK);
   }
 }
 
 static void drain_values(mpmc_shm *channel, uint64_t count) {
+  mpmc_shm_status received[SLOTS_SMALL];
+  uint64_t values[SLOTS_SMALL];
+  mpmc_shm_status released[SLOTS_SMALL];
   for (uint64_t i = 0; i < count; ++i) {
     mpmc_shm_message msg;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-    uint64_t value = 0;
+    received[i] = mpmc_shm_try_recv(channel, &msg);
+    values[i] = 0;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-    memcpy(&value, msg.data, sizeof(value));
-    CHECK(value == i);
-    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+    memcpy(&values[i], msg.data, sizeof(values[i]));
+    released[i] = mpmc_shm_release(channel, &msg);
+  }
+  for (uint64_t i = 0; i < count; ++i) {
+    CHECK_STATUS(received[i], MPMC_SHM_OK);
+    CHECK(values[i] == i);
+    CHECK_STATUS(released[i], MPMC_SHM_OK);
   }
 }
 
 static void check_too_large_then_refill(mpmc_shm *channel) {
-  CHECK_STATUS(mpmc_shm_send(channel, "123456789012345678901234567890123", 33),
-               MPMC_SHM_TOO_LARGE);
+  const mpmc_shm_status too_large =
+      mpmc_shm_send(channel, "123456789012345678901234567890123", 33);
   send_values(channel, 4);
-  CHECK_STATUS(mpmc_shm_send(channel, &(uint64_t){0}, sizeof(uint64_t)),
-               MPMC_SHM_NO_BUFFER);
+  const mpmc_shm_status overflow =
+      mpmc_shm_send(channel, &(uint64_t){0}, sizeof(uint64_t));
   drain_values(channel, 4);
+  CHECK_STATUS(too_large, MPMC_SHM_TOO_LARGE);
+  CHECK_STATUS(overflow, MPMC_SHM_NO_BUFFER);
 }
 
 static void check_publish_too_large(mpmc_shm *channel) {
@@ -367,12 +455,17 @@ static void check_publish_too_large(mpmc_shm *channel) {
   mpmc_shm_ticket ticket;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
-  CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
-               MPMC_SHM_OK);
-  CHECK(buffer != NULL);
-  CHECK(capacity == 32);
-  CHECK_STATUS(mpmc_shm_publish(channel, &ticket, 33), MPMC_SHM_TOO_LARGE);
-  CHECK(ticket.owner == NULL);
+  const mpmc_shm_status reserved =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  const int buffer_present = buffer != NULL;
+  const int capacity_ok = capacity == 32;
+  const mpmc_shm_status published = mpmc_shm_publish(channel, &ticket, 33);
+  const int owner_cleared = ticket.owner == NULL;
+  CHECK_STATUS(reserved, MPMC_SHM_OK);
+  CHECK(buffer_present);
+  CHECK(capacity_ok);
+  CHECK_STATUS(published, MPMC_SHM_TOO_LARGE);
+  CHECK(owner_cleared);
 }
 
 static void check_reserve_cancel(mpmc_shm *channel) {
@@ -381,10 +474,13 @@ static void check_reserve_cancel(mpmc_shm *channel) {
   mpmc_shm_ticket ticket;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
-  CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
-               MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_cancel(channel, &ticket), MPMC_SHM_OK);
-  CHECK(ticket.owner == NULL);
+  const mpmc_shm_status reserved =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  const mpmc_shm_status cancelled = mpmc_shm_cancel(channel, &ticket);
+  const int owner_cleared = ticket.owner == NULL;
+  CHECK_STATUS(reserved, MPMC_SHM_OK);
+  CHECK_STATUS(cancelled, MPMC_SHM_OK);
+  CHECK(owner_cleared);
 }
 
 static void test_full_empty_zero_and_tokens(void) {
@@ -454,40 +550,63 @@ static void check_invalid_publish(struct shm_pair pair) {
   mpmc_shm_ticket ticket;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&ticket, 0, sizeof(ticket));
-  CHECK_STATUS(mpmc_shm_try_reserve(pair.first, &buffer, &capacity, &ticket),
-               MPMC_SHM_OK);
-  mpmc_shm_ticket original = ticket;
-  CHECK_STATUS(mpmc_shm_publish(pair.second, &ticket, 0), MPMC_SHM_INVALID);
-  CHECK(ticket.owner == original.owner && ticket.slot == original.slot);
+  const mpmc_shm_status reserved =
+      mpmc_shm_try_reserve(pair.first, &buffer, &capacity, &ticket);
+  const mpmc_shm_ticket original = ticket;
+  const mpmc_shm_status wrong_owner = mpmc_shm_publish(pair.second, &ticket, 0);
+  const int owner_preserved =
+      ticket.owner == original.owner && ticket.slot == original.slot;
   ticket.slot = 4; /* out of range for four slots */
-  CHECK_STATUS(mpmc_shm_publish(pair.first, &ticket, 0), MPMC_SHM_INVALID);
-  CHECK(ticket.owner == pair.first);
-  CHECK(ticket.slot == 4);
+  const mpmc_shm_status out_of_range =
+      mpmc_shm_publish(pair.first, &ticket, 0);
+  const int rejected_owner = ticket.owner == pair.first;
+  const int rejected_slot = ticket.slot == 4;
   ticket = original;
-  CHECK_STATUS(mpmc_shm_publish(pair.first, &ticket, 0), MPMC_SHM_OK);
+  const mpmc_shm_status published = mpmc_shm_publish(pair.first, &ticket, 0);
+  CHECK_STATUS(reserved, MPMC_SHM_OK);
+  CHECK_STATUS(wrong_owner, MPMC_SHM_INVALID);
+  CHECK(owner_preserved);
+  CHECK_STATUS(out_of_range, MPMC_SHM_INVALID);
+  CHECK(rejected_owner);
+  CHECK(rejected_slot);
+  CHECK_STATUS(published, MPMC_SHM_OK);
 }
 
 static void check_invalid_release(struct shm_pair pair) {
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK_STATUS(mpmc_shm_try_recv(pair.second, &msg), MPMC_SHM_OK);
-  mpmc_shm_message original = msg;
-  CHECK_STATUS(mpmc_shm_release(pair.first, &msg), MPMC_SHM_INVALID);
-  CHECK(msg.owner == original.owner);
-  CHECK_STATUS(mpmc_shm_release(pair.second, &msg), MPMC_SHM_OK);
-  CHECK(msg.owner == NULL);
-  CHECK(msg.data == NULL);
+  const mpmc_shm_status received = mpmc_shm_try_recv(pair.second, &msg);
+  const mpmc_shm_message original = msg;
+  const mpmc_shm_status wrong_owner = mpmc_shm_release(pair.first, &msg);
+  const int owner_preserved = msg.owner == original.owner;
+  const mpmc_shm_status released = mpmc_shm_release(pair.second, &msg);
+  const int owner_cleared = msg.owner == NULL;
+  const int data_cleared = msg.data == NULL;
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK_STATUS(wrong_owner, MPMC_SHM_INVALID);
+  CHECK(owner_preserved);
+  CHECK_STATUS(released, MPMC_SHM_OK);
+  CHECK(owner_cleared);
+  CHECK(data_cleared);
 }
 
 static void check_null_calls(struct shm_pair pair) {
-  CHECK_STATUS(mpmc_shm_send(NULL, "x", 1), MPMC_SHM_INVALID);
-  CHECK_STATUS(mpmc_shm_try_reserve(NULL, NULL, NULL, NULL), MPMC_SHM_INVALID);
-  CHECK_STATUS(mpmc_shm_publish(NULL, NULL, 0), MPMC_SHM_INVALID);
-  CHECK_STATUS(mpmc_shm_cancel(NULL, NULL), MPMC_SHM_INVALID);
-  CHECK_STATUS(mpmc_shm_try_recv(NULL, NULL), MPMC_SHM_INVALID);
-  CHECK_STATUS(mpmc_shm_release(NULL, NULL), MPMC_SHM_INVALID);
-  CHECK_STATUS(mpmc_shm_send(pair.first, NULL, 1), MPMC_SHM_INVALID);
+  const mpmc_shm_status null_send = mpmc_shm_send(NULL, "x", 1);
+  const mpmc_shm_status null_reserve =
+      mpmc_shm_try_reserve(NULL, NULL, NULL, NULL);
+  const mpmc_shm_status null_publish = mpmc_shm_publish(NULL, NULL, 0);
+  const mpmc_shm_status null_cancel = mpmc_shm_cancel(NULL, NULL);
+  const mpmc_shm_status null_recv = mpmc_shm_try_recv(NULL, NULL);
+  const mpmc_shm_status null_release = mpmc_shm_release(NULL, NULL);
+  const mpmc_shm_status null_payload = mpmc_shm_send(pair.first, NULL, 1);
+  CHECK_STATUS(null_send, MPMC_SHM_INVALID);
+  CHECK_STATUS(null_reserve, MPMC_SHM_INVALID);
+  CHECK_STATUS(null_publish, MPMC_SHM_INVALID);
+  CHECK_STATUS(null_cancel, MPMC_SHM_INVALID);
+  CHECK_STATUS(null_recv, MPMC_SHM_INVALID);
+  CHECK_STATUS(null_release, MPMC_SHM_INVALID);
+  CHECK_STATUS(null_payload, MPMC_SHM_INVALID);
 }
 
 static void test_invalid_tokens(void) {
@@ -510,33 +629,47 @@ static void test_invalid_tokens(void) {
   cleanup_name(name);
 }
 
-static void send_wrap_round(mpmc_shm *channel, uint64_t round) {
+struct wrap_results {
+  int send_failed;
+  int overflow_failed;
+  int recv_failed;
+  int value_mismatch;
+  int release_failed;
+  int invalid_recv_failed;
+};
+
+static void run_wrap_round(mpmc_shm *channel, uint64_t round,
+                           struct wrap_results *results) {
   for (uint64_t i = 0; i < WRAP_VALUES; ++i) {
     uint64_t value = round * WRAP_VALUES + i;
-    CHECK_STATUS(mpmc_shm_send(channel, &value, sizeof(value)), MPMC_SHM_OK);
+    if (mpmc_shm_send(channel, &value, sizeof(value)) != MPMC_SHM_OK) {
+      results->send_failed = 1;
+    }
   }
-}
-
-static void drain_wrap_round(mpmc_shm *channel, uint64_t round) {
+  if (mpmc_shm_send(channel, &(uint64_t){0}, sizeof(uint64_t)) !=
+      MPMC_SHM_NO_BUFFER) {
+    results->overflow_failed = 1;
+  }
   for (uint64_t i = 0; i < WRAP_VALUES; ++i) {
     mpmc_shm_message msg;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
+    if (mpmc_shm_try_recv(channel, &msg) != MPMC_SHM_OK) {
+      results->recv_failed = 1;
+    }
     uint64_t value = 0;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memcpy(&value, msg.data, sizeof(value));
-    CHECK(value == round * WRAP_VALUES + i);
-    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+    if (value != round * WRAP_VALUES + i) {
+      results->value_mismatch = 1;
+    }
+    if (mpmc_shm_release(channel, &msg) != MPMC_SHM_OK) {
+      results->release_failed = 1;
+    }
   }
-}
-
-static void run_wrap_round(mpmc_shm *channel, uint64_t round) {
-  send_wrap_round(channel, round);
-  CHECK_STATUS(mpmc_shm_send(channel, &(uint64_t){0}, sizeof(uint64_t)),
-               MPMC_SHM_NO_BUFFER);
-  drain_wrap_round(channel, round);
-  CHECK_STATUS(mpmc_shm_try_recv(channel, NULL), MPMC_SHM_INVALID);
+  if (mpmc_shm_try_recv(channel, NULL) != MPMC_SHM_INVALID) {
+    results->invalid_recv_failed = 1;
+  }
 }
 
 static void test_wraparound(void) {
@@ -549,54 +682,79 @@ static void test_wraparound(void) {
   if (channel == NULL) {
     return;
   }
+  struct wrap_results results = {0, 0, 0, 0, 0, 0};
   for (uint64_t round = 0; round < WRAP_ROUNDS; ++round) {
-    run_wrap_round(channel, round);
+    run_wrap_round(channel, round, &results);
   }
   mpmc_shm_close(channel);
   cleanup_name(name);
+  CHECK(!results.send_failed);
+  CHECK(!results.overflow_failed);
+  CHECK(!results.recv_failed);
+  CHECK(!results.value_mismatch);
+  CHECK(!results.release_failed);
+  CHECK(!results.invalid_recv_failed);
 }
 
 static void check_config_rejections(const char *name,
                                     const mpmc_shm_config *cfg8,
                                     const mpmc_shm_config *cfg128,
                                     mpmc_shm_status *err) {
-  CHECK(mpmc_shm_connect(name, cfg8, err) == NULL);
-  CHECK(*err == MPMC_SHM_MISMATCH);
-  CHECK(mpmc_shm_connect(name, cfg128, err) == NULL);
-  CHECK(*err == MPMC_SHM_MISMATCH);
+  const mpmc_shm *eight = mpmc_shm_connect(name, cfg8, err);
+  const mpmc_shm_status eight_status = *err;
+  const mpmc_shm *large = mpmc_shm_connect(name, cfg128, err);
+  const mpmc_shm_status large_status = *err;
+  CHECK(eight == NULL);
+  CHECK(eight_status == MPMC_SHM_MISMATCH);
+  CHECK(large == NULL);
+  CHECK(large_status == MPMC_SHM_MISMATCH);
 }
 
 static void check_second_handle(const char *name, const mpmc_shm_config *cfg4,
                                 mpmc_shm *first, mpmc_shm_status *err) {
   mpmc_shm *second = mpmc_shm_connect(name, cfg4, err);
-  CHECK(second != NULL);
-  if (second == NULL) {
-    return;
-  }
-  CHECK(mpmc_shm_capacity(second) == 4);
-  CHECK(mpmc_shm_slot_size(second) == 64);
-  CHECK_STATUS(mpmc_shm_send(first, "ok", 2), MPMC_SHM_OK);
-  {
+  uint64_t capacity = 0;
+  uint64_t slot_size = 0;
+  mpmc_shm_status sent = MPMC_SHM_INVALID;
+  mpmc_shm_status received = MPMC_SHM_INVALID;
+  int payload_ok = 0;
+  mpmc_shm_status released = MPMC_SHM_INVALID;
+  if (second != NULL) {
+    capacity = mpmc_shm_capacity(second);
+    slot_size = mpmc_shm_slot_size(second);
+    sent = mpmc_shm_send(first, "ok", 2);
     mpmc_shm_message msg;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(second, &msg), MPMC_SHM_OK);
-    CHECK(msg.len == 2 && memcmp(msg.data, "ok", 2) == 0);
-    CHECK_STATUS(mpmc_shm_release(second, &msg), MPMC_SHM_OK);
+    received = mpmc_shm_try_recv(second, &msg);
+    payload_ok = msg.len == 2 && memcmp(msg.data, "ok", 2) == 0;
+    released = mpmc_shm_release(second, &msg);
+    mpmc_shm_close(second);
   }
-  mpmc_shm_close(second);
+  CHECK(second != NULL);
+  if (second != NULL) {
+    CHECK(capacity == 4);
+    CHECK(slot_size == 64);
+    CHECK_STATUS(sent, MPMC_SHM_OK);
+    CHECK_STATUS(received, MPMC_SHM_OK);
+    CHECK(payload_ok);
+    CHECK_STATUS(released, MPMC_SHM_OK);
+  }
 }
 
 static void check_fresh_after_removal(const char *name,
                                       const mpmc_shm_config *cfg,
                                       mpmc_shm_status *err) {
   mpmc_shm *channel = mpmc_shm_connect(name, cfg, err);
-  CHECK(channel != NULL);
-  if (channel == NULL) {
-    return;
+  uint64_t capacity = 0;
+  if (channel != NULL) {
+    capacity = mpmc_shm_capacity(channel);
+    mpmc_shm_close(channel);
   }
-  CHECK(mpmc_shm_capacity(channel) == 8);
-  mpmc_shm_close(channel);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    CHECK(capacity == 8);
+  }
 }
 
 static void test_config_mismatch(void) {
@@ -616,11 +774,12 @@ static void test_config_mismatch(void) {
   check_config_rejections(name, &cfg8, &cfg128, &err);
   check_second_handle(name, &cfg4, ch1, &err);
   mpmc_shm_close(ch1);
-  CHECK_STATUS(mpmc_shm_remove(name, &err), MPMC_SHM_NOT_FOUND);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, &err);
 
   /* With no live holders, a different config creates a fresh channel. */
   check_fresh_after_removal(name, &cfg8, &err);
   cleanup_name(name);
+  CHECK_STATUS(removed, MPMC_SHM_NOT_FOUND);
 }
 
 struct late_reservation {
@@ -630,8 +789,12 @@ struct late_reservation {
 };
 
 static void send_three(mpmc_shm *channel) {
+  mpmc_shm_status sent[SLOTS_SMALL];
   for (uint64_t i = 0; i < 3; ++i) {
-    CHECK_STATUS(mpmc_shm_send(channel, &i, sizeof(i)), MPMC_SHM_OK);
+    sent[i] = mpmc_shm_send(channel, &i, sizeof(i));
+  }
+  for (uint64_t i = 0; i < 3; ++i) {
+    CHECK_STATUS(sent[i], MPMC_SHM_OK);
   }
 }
 
@@ -639,39 +802,53 @@ static struct late_reservation reserve_late(mpmc_shm *channel) {
   struct late_reservation late;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&late, 0, sizeof(late));
-  CHECK_STATUS(
-      mpmc_shm_try_reserve(channel, &late.buffer, &late.capacity, &late.ticket),
-      MPMC_SHM_OK);
-  CHECK(late.buffer != NULL && late.capacity == 64);
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-  memcpy(late.buffer, "late", 4);
+  const mpmc_shm_status reserved = mpmc_shm_try_reserve(
+      channel, &late.buffer, &late.capacity, &late.ticket);
+  const int reservation_ok = late.buffer != NULL && late.capacity == 64;
+  if (reservation_ok) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+    memcpy(late.buffer, "late", 4);
+  }
+  CHECK_STATUS(reserved, MPMC_SHM_OK);
+  CHECK(reservation_ok);
   return late;
 }
 
 static void check_removal_blocks(mpmc_shm *channel, const char *name,
                                  mpmc_shm_status *err) {
-  CHECK_STATUS(mpmc_shm_remove(name, err), MPMC_SHM_OK);
-  CHECK(*err == MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_send(channel, &(uint64_t){9}, sizeof(uint64_t)),
-               MPMC_SHM_REMOVED);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, err);
+  const mpmc_shm_status removed_status = *err;
+  const mpmc_shm_status sent =
+      mpmc_shm_send(channel, &(uint64_t){9}, sizeof(uint64_t));
   void *buffer = NULL;
   uint64_t capacity = 0;
   mpmc_shm_ticket ticket;
-  CHECK_STATUS(mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket),
-               MPMC_SHM_REMOVED);
+  const mpmc_shm_status reserved =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  CHECK_STATUS(removed, MPMC_SHM_OK);
+  CHECK(removed_status == MPMC_SHM_OK);
+  CHECK_STATUS(sent, MPMC_SHM_REMOVED);
+  CHECK_STATUS(reserved, MPMC_SHM_REMOVED);
 }
 
 static void drain_three(mpmc_shm *channel) {
+  mpmc_shm_status received[SLOTS_SMALL];
+  uint64_t values[SLOTS_SMALL];
+  mpmc_shm_status released[SLOTS_SMALL];
   for (uint64_t i = 0; i < 3; ++i) {
     mpmc_shm_message msg;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
-    CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-    uint64_t value = SENTINEL;
+    received[i] = mpmc_shm_try_recv(channel, &msg);
+    values[i] = SENTINEL;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-    memcpy(&value, msg.data, sizeof(value));
-    CHECK(value == i);
-    CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+    memcpy(&values[i], msg.data, sizeof(values[i]));
+    released[i] = mpmc_shm_release(channel, &msg);
+  }
+  for (uint64_t i = 0; i < 3; ++i) {
+    CHECK_STATUS(received[i], MPMC_SHM_OK);
+    CHECK(values[i] == i);
+    CHECK_STATUS(released[i], MPMC_SHM_OK);
   }
 }
 
@@ -681,24 +858,30 @@ static void check_removed_empty(mpmc_shm *channel) {
   memset(&msg, 0, sizeof(msg));
   /* Empty plus retirement is a nonterminal observation: a reservation
    * admitted before removal may still publish. */
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_REMOVED);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &msg);
+  CHECK_STATUS(received, MPMC_SHM_REMOVED);
 }
 
 static void check_late_message(mpmc_shm *channel) {
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-  CHECK(msg.len == 4 && memcmp(msg.data, "late", 4) == 0);
-  CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &msg);
+  const int payload_ok = msg.len == 4 && memcmp(msg.data, "late", 4) == 0;
+  const mpmc_shm_status released = mpmc_shm_release(channel, &msg);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(payload_ok);
+  CHECK_STATUS(released, MPMC_SHM_OK);
 }
 
 static void check_removed_twice(mpmc_shm *channel) {
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_REMOVED);
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_REMOVED);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &msg);
+  const mpmc_shm_status received_again = mpmc_shm_try_recv(channel, &msg);
+  CHECK_STATUS(received, MPMC_SHM_REMOVED);
+  CHECK_STATUS(received_again, MPMC_SHM_REMOVED);
 }
 
 static void test_two_handles_and_remove_drain(void) {
@@ -718,34 +901,48 @@ static void test_two_handles_and_remove_drain(void) {
   check_removal_blocks(pair.first, name, &err);
   drain_three(pair.second);
   check_removed_empty(pair.second);
-  CHECK_STATUS(mpmc_shm_publish(pair.first, &late.ticket, 4), MPMC_SHM_OK);
+  const mpmc_shm_status published =
+      mpmc_shm_publish(pair.first, &late.ticket, 4);
   check_late_message(pair.second);
   check_removed_twice(pair.second);
 
   close_pair(pair);
-  CHECK_STATUS(mpmc_shm_remove(name, &err), MPMC_SHM_NOT_FOUND);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, &err);
+  CHECK_STATUS(published, MPMC_SHM_OK);
+  CHECK_STATUS(removed, MPMC_SHM_NOT_FOUND);
 }
 
 static void check_min_sends(mpmc_shm *channel) {
-  CHECK(mpmc_shm_capacity(channel) == 2);
-  CHECK(mpmc_shm_slot_size(channel) == 1);
-  CHECK_STATUS(mpmc_shm_send(channel, "a", 1), MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_send(channel, NULL, 0), MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_send(channel, "b", 1), MPMC_SHM_NO_BUFFER);
+  const uint64_t capacity = mpmc_shm_capacity(channel);
+  const uint64_t slot_size = mpmc_shm_slot_size(channel);
+  const mpmc_shm_status first = mpmc_shm_send(channel, "a", 1);
+  const mpmc_shm_status zero = mpmc_shm_send(channel, NULL, 0);
+  const mpmc_shm_status overflow = mpmc_shm_send(channel, "b", 1);
+  CHECK(capacity == 2);
+  CHECK(slot_size == 1);
+  CHECK_STATUS(first, MPMC_SHM_OK);
+  CHECK_STATUS(zero, MPMC_SHM_OK);
+  CHECK_STATUS(overflow, MPMC_SHM_NO_BUFFER);
 }
 
 static void drain_min_messages(mpmc_shm *channel) {
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-  CHECK(msg.len == 1 && msg.data[0] == 'a');
-  CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+  const mpmc_shm_status first = mpmc_shm_try_recv(channel, &msg);
+  const int first_payload_ok = msg.len == 1 && msg.data[0] == 'a';
+  const mpmc_shm_status first_release = mpmc_shm_release(channel, &msg);
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &msg), MPMC_SHM_OK);
-  CHECK(msg.len == 0 && msg.data != NULL);
-  CHECK_STATUS(mpmc_shm_release(channel, &msg), MPMC_SHM_OK);
+  const mpmc_shm_status second = mpmc_shm_try_recv(channel, &msg);
+  const int second_payload_ok = msg.len == 0 && msg.data != NULL;
+  const mpmc_shm_status second_release = mpmc_shm_release(channel, &msg);
+  CHECK_STATUS(first, MPMC_SHM_OK);
+  CHECK(first_payload_ok);
+  CHECK_STATUS(first_release, MPMC_SHM_OK);
+  CHECK_STATUS(second, MPMC_SHM_OK);
+  CHECK(second_payload_ok);
+  CHECK_STATUS(second_release, MPMC_SHM_OK);
 }
 
 static void test_min_geometry(void) {
@@ -759,9 +956,10 @@ static void test_min_geometry(void) {
   }
   check_min_sends(channel);
   drain_min_messages(channel);
-  CHECK_STATUS(mpmc_shm_send(channel, "c", 2), MPMC_SHM_TOO_LARGE);
+  const mpmc_shm_status too_large = mpmc_shm_send(channel, "c", 2);
   mpmc_shm_close(channel);
   cleanup_name(name);
+  CHECK_STATUS(too_large, MPMC_SHM_TOO_LARGE);
 }
 
 int main(void) {
