@@ -350,6 +350,7 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 | `tools/package_rust.sh`          | Integration     | Packaging step in the Linux, macOS, and release workflows.                               |
 | `tools/package_smoke.sh`         | Executable test | Packaging integration test in the Linux and macOS workflows.                             |
 | `tools/quality.sh`               | Gate runner     | The Quality workflow runs it directly.                                                   |
+| `tools/quality/gcc_compile.sh`   | Gate runner     | `tools/quality.sh` runs it; it compiles first-party C/C++ with a pinned GCC 13 image.    |
 | `tools/quality/install_tools.sh` | Gate runner     | The Quality workflow setup step runs it directly.                                        |
 | `tools/test_bench_summary.sh`    | Executable test | Fixture assertions in `tools/coverage.sh python` and CI.                                 |
 | `tools/test_csharp.sh`           | Executable test | Bazel NUnit suite in the Linux and macOS workflows.                                      |

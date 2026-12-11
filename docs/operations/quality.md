@@ -52,6 +52,28 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
 - The inventory includes the generated
   `bindings/c/include/mpmc/detail/kernel.inc`; the generator emits the
   canonical 80-column layout itself, so the file has no formatter exception.
+- `tools/quality/gcc_compile.sh` compiles the tracked first-party C and C++
+  sources and harnesses, excluding the CBMC proof harnesses owned by
+  `tools/verify_cbmc.sh`, with
+  `-Werror -Wall -Wextra -O2 -D_FORTIFY_SOURCE=1 -DNDEBUG`. It fails on any
+  diagnostic, names the file, and catches `unknown-pragmas`,
+  `format-truncation`, and `restrict` that a clang-only run misses. C++17 and
+  C++20 translation units are grouped the way their Bazel targets select a
+  standard.
+- The image is pinned by its multi-arch index digest; the runtime selects the
+  host architecture (amd64 or arm64), the per-arch config digest is checked
+  against the pin, and the installed compiler must report GCC 13.x. On aarch64
+  the lane skips the Clang-only shared-memory atomics and `__yield()` benchmark
+  TUs with a visible message.
+- The lane approximates the hosted GCC 13 build rather than mirroring it: the
+  image ships GCC 13.5.0 against the hosted 13.3.0 pin, it omits `-Wpedantic`
+  and the Bazel strict warning set (`-Wshadow`, `-Wundef`, `-Wcast-qual`,
+  `-Wformat=2`, `-Wimplicit-fallthrough`, `-Wdouble-promotion`), and it does
+  not run the Bazel link or test steps.
+- A host without a container runtime reports a visible skip and the final gate
+  summary says so; the hosted build remains the backstop. Podman is the
+  default runtime, and an explicit `MPMC_CONTAINER_RUNTIME` may name podman or
+  docker (image IDs are compared with the `sha256:` prefix normalized).
 - It runs the Rust advisory and REUSE gates, then checks shell, Actions, YAML,
   Starlark, Markdown, text, Python (including `PY` heredocs and `python3 -c`
   arguments in tracked shell inputs and workflows), TOML, every tracked CMake

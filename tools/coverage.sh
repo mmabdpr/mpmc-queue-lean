@@ -600,6 +600,7 @@ tools/pack_csharp.sh|integration|invoked by tools/package_smoke.sh and the C# pa
 tools/package_rust.sh|integration|exercised by the Linux, macOS, and release workflows
 tools/package_smoke.sh|executable test|packaging integration test run by the Linux and macOS workflows
 tools/quality.sh|gate runner|executed by the Quality workflow
+tools/quality/gcc_compile.sh|gate runner|executed by tools/quality.sh and therefore the Quality workflow
 tools/quality/install_tools.sh|gate runner|executed by the Quality workflow setup step
 tools/test_bench_summary.sh|executable test|fixture assertions run in the Python coverage lane and CI
 tools/test_csharp.sh|executable test|runs the Bazel NUnit suite in the Linux and macOS workflows
