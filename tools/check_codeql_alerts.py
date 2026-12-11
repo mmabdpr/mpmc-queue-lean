@@ -42,15 +42,17 @@ import contextlib
 import io
 import json
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from unittest import mock
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 DEFAULT_TOOL = "CodeQL"
 CODEQL_CLI_VERSION = "2.27.6"
@@ -2022,6 +2024,38 @@ def _expect_analysis_failure(
         failures.append(f"{label}: expected a {needle!r} failure, got {gaps}")
 
 
+def _check(
+    failures: list[str],
+    condition: bool,  # noqa: FBT001 - internal self-test helper
+    message: str,
+) -> None:
+    """Append ``message`` unless ``condition`` holds."""
+    if not condition:
+        failures.append(message)
+
+
+def _expect_alert_query_error(
+    failures: list[str], label: str, action: Callable[[], object]
+) -> None:
+    """Append a self-test failure unless ``action`` fails closed."""
+    try:
+        action()
+    except AlertQueryError:
+        return
+    failures.append(f"{label}: expected AlertQueryError")
+
+
+def _expect_system_exit(
+    failures: list[str], label: str, action: Callable[[], object]
+) -> None:
+    """Append a self-test failure unless ``action`` exits through the parser."""
+    try:
+        action()
+    except SystemExit:
+        return
+    failures.append(f"{label}: expected SystemExit")
+
+
 def _selftest_provenance(failures: list[str]) -> None:
     """Exercise the provenance document set and its rejection paths."""
     clean = _provenance_documents()
@@ -2428,49 +2462,49 @@ def _selftest_gate_rejections(
         "pending SARIF at gate",
         clean,
         1,
-        Fetchers(sarif=pending_status),
+        replace(clean_fetchers, sarif=pending_status),
     )
     _run_gate_case(
         failures,
         "bad analysis at gate",
         clean,
         1,
-        Fetchers(analyses=bad_analyses),
+        replace(clean_fetchers, analyses=bad_analyses),
     )
     _run_gate_case(
         failures,
         "SARIF API failure",
         clean,
         1,
-        Fetchers(sarif=failing_status),
+        replace(clean_fetchers, sarif=failing_status),
     )
     _run_gate_case(
         failures,
         "analyses API failure",
         clean,
         1,
-        Fetchers(analyses=failing_analyses),
+        replace(clean_fetchers, analyses=failing_analyses),
     )
     _run_gate_case(
         failures,
         "alerts API failure",
         clean,
         1,
-        Fetchers(alerts=failing_alerts),
+        replace(clean_fetchers, alerts=failing_alerts),
     )
     _run_gate_case(
         failures,
         "matching alert",
         clean,
         1,
-        Fetchers(alerts=matching_alerts),
+        replace(clean_fetchers, alerts=matching_alerts),
     )
     _run_gate_case(
         failures,
         "displaced alert",
         clean,
         1,
-        Fetchers(alerts=displaced_alerts),
+        replace(clean_fetchers, alerts=displaced_alerts),
     )
     _run_gate_case(failures, "dismissed alert", clean, 0, clean_fetchers)
 
@@ -3246,6 +3280,887 @@ def _release_selftest(failures: list[str]) -> None:
     _release_api_rejections(failures, harness)
 
 
+def _parsing_selftest(failures: list[str]) -> None:
+    """Exercise optional field helpers and fail-closed job parsing."""
+    _check(
+        failures,
+        _optional_string({}, "value", "probe") == "",
+        "optional string did not default to empty",
+    )
+    _expect_alert_query_error(
+        failures,
+        "non-string optional field",
+        lambda: _optional_string({"value": 1}, "value", "probe"),
+    )
+    _check(
+        failures,
+        _optional_integer({}, "value", "probe") == 0,
+        "optional integer did not default to zero",
+    )
+    _expect_alert_query_error(
+        failures,
+        "non-integer optional field",
+        lambda: _optional_integer({"value": "1"}, "value", "probe"),
+    )
+    _expect_alert_query_error(
+        failures,
+        "boolean optional field",
+        lambda: _optional_integer({"value": True}, "value", "probe"),
+    )
+    _expect_alert_query_error(
+        failures,
+        "malformed single object",
+        lambda: parse_single_object("{bad", "probe"),
+    )
+    jobs_text = (
+        ' \n{"jobs": [{"name": "Analyze csharp", "status": "completed",'
+        ' "conclusion": "success"}]}'
+    )
+    jobs = parse_jobs(jobs_text)
+    _check(
+        failures,
+        len(jobs) == 1 and jobs[0].name == "Analyze csharp",
+        f"job parsing returned {jobs}",
+    )
+    _expect_alert_query_error(
+        failures, "malformed job page", lambda: parse_jobs("{bad")
+    )
+    _expect_alert_query_error(
+        failures, "job page without jobs", lambda: parse_jobs("{}")
+    )
+    _expect_alert_query_error(
+        failures, "empty job response", lambda: parse_jobs(" \n ")
+    )
+    _check(
+        failures,
+        _branch_name("refs/tags/v1") == "",
+        "a non-branch ref produced a branch name",
+    )
+    _check(
+        failures,
+        _selftest_error("[]") is None,
+        "an accepted alert page was reported as malformed",
+    )
+
+
+def _gh_selftest(failures: list[str]) -> None:
+    """Exercise gh process failures, success, and every fetch wrapper."""
+    success = mock.Mock(returncode=0, stdout="payload")
+    with mock.patch.object(subprocess, "run", return_value=success):
+        _check(failures, _run_gh(["gh"]) == "payload", "gh success output was lost")
+    with mock.patch.object(subprocess, "run", side_effect=OSError("probe")):
+        _expect_alert_query_error(failures, "gh OSError", lambda: _run_gh(["gh"]))
+    with mock.patch.object(
+        subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 1)
+    ):
+        _expect_alert_query_error(failures, "gh timeout", lambda: _run_gh(["gh"]))
+    failed = mock.Mock(returncode=2, stdout="", stderr=" boom\n")
+    with mock.patch.object(subprocess, "run", return_value=failed):
+        _expect_alert_query_error(failures, "gh nonzero exit", lambda: _run_gh(["gh"]))
+
+    module = sys.modules[__name__]
+    expected_wrappers = 6
+    with mock.patch.object(module, "_run_gh", return_value="payload") as runner:
+        _check(
+            failures,
+            fetch_alert_json("owner/repo", _SELFTEST_REF) == "payload",
+            "alert fetch wrapper lost its payload",
+        )
+        _check(
+            failures,
+            fetch_sarif_json("owner/repo", _sarif_id("csharp")) == "payload",
+            "SARIF fetch wrapper lost its payload",
+        )
+        _check(
+            failures,
+            fetch_sarif_analysis_json("owner/repo", _sarif_id("csharp")) == "payload",
+            "SARIF analysis fetch wrapper lost its payload",
+        )
+        _check(
+            failures,
+            fetch_run_attempt_json("owner/repo", _SELFTEST_RUN_ID, 1) == "payload",
+            "run fetch wrapper lost its payload",
+        )
+        _check(
+            failures,
+            fetch_run_jobs_json("owner/repo", _SELFTEST_RUN_ID, 1) == "payload",
+            "jobs fetch wrapper lost its payload",
+        )
+        _check(
+            failures,
+            fetch_ref_analyses_json("owner/repo", _SELFTEST_REF) == "payload",
+            "ref analyses fetch wrapper lost its payload",
+        )
+        _check(
+            failures,
+            runner.call_count == expected_wrappers,
+            "a fetch wrapper did not call the gh runner",
+        )
+
+
+def _provenance_loading_selftest(failures: list[str]) -> None:
+    """Exercise missing, empty, malformed, and unreadable provenance dirs."""
+    with tempfile.TemporaryDirectory(prefix="codeql-load-selftest-") as temp:
+        directory = Path(temp)
+        _expect_alert_query_error(
+            failures,
+            "missing provenance directory",
+            lambda: load_provenances(directory / "missing"),
+        )
+        _expect_alert_query_error(
+            failures, "empty provenance directory", lambda: load_provenances(directory)
+        )
+        stray = directory / "stray.txt"
+        stray.write_text("not provenance\n", encoding="utf-8")
+        _expect_alert_query_error(
+            failures,
+            "non-JSON provenance artifact",
+            lambda: load_provenances(directory),
+        )
+        stray.unlink()
+        nested = directory / "nested"
+        nested.mkdir()
+        (nested / "csharp.json").write_text(
+            json.dumps(_provenance_fixture("csharp")), encoding="utf-8"
+        )
+        loaded = load_provenances(directory)
+        _check(
+            failures,
+            len(loaded) == 1 and loaded[0].artifact_dir == "nested",
+            f"nested provenance loading returned {loaded}",
+        )
+        with mock.patch.object(Path, "read_text", side_effect=OSError("probe")):
+            _expect_alert_query_error(
+                failures,
+                "unreadable provenance document",
+                lambda: load_provenances(directory),
+            )
+
+
+def _gate_extra_selftest(failures: list[str]) -> None:
+    """Exercise gate load failures and the gate-case mismatch report."""
+    with tempfile.TemporaryDirectory(prefix="codeql-gate-selftest-") as temp:
+        missing = Path(temp) / "missing"
+        status = run_gate(
+            GateSpec(
+                repo="owner/repo",
+                identity=_SELFTEST_IDENTITY,
+                tool=DEFAULT_TOOL,
+                provenance_dir=missing,
+            ),
+            _clean_fetchers(),
+        )
+    _check(failures, status == 1, "gate accepted a missing provenance directory")
+    scratch: list[str] = []
+    _run_gate_case(
+        scratch, "meta gate mismatch", _provenance_documents(), 1, _clean_fetchers()
+    )
+    _check(failures, bool(scratch), "gate case mismatch was not reported")
+
+    def failing_sarif(_repo: str, _sarif_id_value: str) -> str:
+        """Raise a simulated SARIF status API failure."""
+        msg = "simulated SARIF status API failure"
+        raise AlertQueryError(msg)
+
+    with (
+        tempfile.TemporaryDirectory(prefix="codeql-record-error-") as temp,
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        status = record_provenance(
+            ProvenanceRequest(
+                path=Path(temp) / "provenance.json",
+                language="csharp",
+                sarif_id=_sarif_id("csharp"),
+                repo="owner/repo",
+                identity=_SELFTEST_IDENTITY,
+                tool=DEFAULT_TOOL,
+            ),
+            replace(_clean_fetchers(), sarif=failing_sarif),
+        )
+    _check(
+        failures,
+        status == 1,
+        "record provenance accepted a failing SARIF query",
+    )
+
+
+def _evidence_failure_selftest(failures: list[str]) -> None:
+    """Exercise run identity and job status rejection fields."""
+    base = RunEvidence(
+        id=_SELFTEST_RUN_ID,
+        attempt=_SELFTEST_RUN_ATTEMPT,
+        head_branch="main",
+        sha=_SELFTEST_SHA,
+        event="push",
+        status="completed",
+        conclusion="success",
+        workflow_path=EXPECTED_WORKFLOW,
+        started_at=_SELFTEST_CREATED,
+        updated_at="2026-01-01T00:20:00Z",
+    )
+    cases = (
+        (
+            "wrong run id",
+            replace(base, id=_SELFTEST_RUN_ID + 1),
+            _SELFTEST_IDENTITY,
+            "workflow run id",
+        ),
+        (
+            "non-branch identity",
+            base,
+            replace(_SELFTEST_IDENTITY, ref="refs/tags/v1"),
+            "not a branch ref",
+        ),
+        (
+            "wrong event",
+            replace(base, event="pull_request"),
+            _SELFTEST_IDENTITY,
+            "event",
+        ),
+        (
+            "wrong run status",
+            replace(base, status="queued"),
+            _SELFTEST_IDENTITY,
+            "status is 'queued'",
+        ),
+        (
+            "wrong workflow path",
+            replace(base, workflow_path=".github/workflows/other.yml"),
+            _SELFTEST_IDENTITY,
+            "workflow run path",
+        ),
+    )
+    for label, evidence, identity, needle in cases:
+        gaps = run_evidence_failures(evidence, identity)
+        _check(
+            failures,
+            any(needle in gap for gap in gaps),
+            f"{label}: expected {needle!r}, got {gaps}",
+        )
+    clean_jobs = [
+        JobEvidence(
+            name=f"Analyze {language}", status="completed", conclusion="success"
+        )
+        for language in EXPECTED_CATEGORIES
+    ]
+    queued = [
+        replace(job, status="queued") if job.name == "Analyze csharp" else job
+        for job in clean_jobs
+    ]
+    gaps = job_evidence_failures(queued)
+    _check(
+        failures,
+        any("status is 'queued'" in gap for gap in gaps),
+        f"queued analyze job was accepted: {gaps}",
+    )
+
+
+def _inventory_unit_selftest(failures: list[str]) -> None:
+    """Exercise tracked-file, Bazel, execution-log, and inventory helpers."""
+    module = sys.modules[__name__]
+    tracked = mock.Mock(returncode=0, stdout=b"a.c\0._sidecar.c\0")
+    with mock.patch.object(subprocess, "run", return_value=tracked):
+        _check(
+            failures,
+            tracked_cpp_files() == ["a.c"],
+            "tracked C/C++ filtering did not drop AppleDouble files",
+        )
+    with mock.patch.object(subprocess, "run", side_effect=OSError("probe")):
+        _expect_alert_query_error(failures, "git ls-files OSError", tracked_cpp_files)
+    failed_git = mock.Mock(returncode=1, stdout=b"")
+    with mock.patch.object(subprocess, "run", return_value=failed_git):
+        _expect_alert_query_error(failures, "git ls-files failure", tracked_cpp_files)
+
+    bazel = mock.Mock(returncode=0, stdout="query output")
+    with mock.patch.object(subprocess, "run", return_value=bazel):
+        _check(
+            failures,
+            _run_bazel("bazel", ["aquery"]) == "query output",
+            "Bazel output was lost",
+        )
+    with mock.patch.object(subprocess, "run", side_effect=OSError("probe")):
+        _expect_alert_query_error(
+            failures, "Bazel OSError", lambda: _run_bazel("bazel", ["aquery"])
+        )
+    failed_bazel = mock.Mock(returncode=2, stderr="")
+    with mock.patch.object(subprocess, "run", return_value=failed_bazel):
+        _expect_alert_query_error(
+            failures, "Bazel failure", lambda: _run_bazel("bazel", ["aquery"])
+        )
+
+    with mock.patch.object(module, "_run_bazel", return_value="  Inputs: [a.c]\n"):
+        _check(
+            failures,
+            covered_source_paths("bazel") == {"a.c"},
+            "compile inputs were not returned",
+        )
+    with mock.patch.object(module, "_run_bazel", return_value=""):
+        _expect_alert_query_error(
+            failures,
+            "empty aquery",
+            lambda: covered_source_paths("bazel"),
+        )
+
+    objects = parse_execution_log('{"mnemonic": "CppCompile"}   ')
+    _check(
+        failures,
+        len(objects) == 1,
+        "execution-log trailing whitespace was rejected",
+    )
+    _expect_alert_query_error(
+        failures, "non-object execution log", lambda: parse_execution_log("[]")
+    )
+    _expect_alert_query_error(
+        failures, "empty execution log", lambda: parse_execution_log(" \n ")
+    )
+
+    with tempfile.TemporaryDirectory(prefix="codeql-paths-selftest-") as temp:
+        root = Path(temp)
+        (root / "src").mkdir()
+        (root / "src" / "a.h").write_text("", encoding="utf-8")
+        _check(
+            failures,
+            _first_party_paths({"src/a.h"}, repo_root=root) == {"src/a.h"},
+            "first-party source path was not returned",
+        )
+        _check(
+            failures,
+            _first_party_paths({"header.h"}, repo_root=root) == set(),
+            "a bare header became a first-party source",
+        )
+        _check(
+            failures,
+            _first_party_paths({"bazel-out/x.h"}, None, root) == set(),
+            "a virtual include without an execution root was accepted",
+        )
+        _check(
+            failures,
+            _first_party_paths({"bazel-out/../src/a.h"}, root, root) == {"src/a.h"},
+            "a repository-internal virtual include was not resolved",
+        )
+        _check(
+            failures,
+            _first_party_paths({"bazel-out/.."}, root, root) == set(),
+            "the repository root became a first-party source",
+        )
+
+    _execution_log_unit_selftest(failures)
+
+
+def _execution_log_unit_selftest(failures: list[str]) -> None:
+    """Exercise execution-log parsing, depfiles, and inventory exit paths."""
+    module = sys.modules[__name__]
+    with tempfile.TemporaryDirectory(prefix="codeql-execution-unit-") as temp:
+        root = Path(temp)
+        log = root / "execution.json"
+        _expect_alert_query_error(
+            failures,
+            "missing execution log",
+            lambda: execution_log_coverage(root / "missing.json", root, []),
+        )
+        log.write_text(json.dumps({"mnemonic": "Other"}), encoding="utf-8")
+        covered, problems = execution_log_coverage(log, root, [])
+        _check(
+            failures,
+            not covered and any("no CppCompile" in problem for problem in problems),
+            f"non-compile execution log produced {covered} {problems}",
+        )
+        log.write_text(
+            json.dumps(
+                {
+                    "mnemonic": "CppCompile",
+                    "targetLabel": "//x",
+                    "inputs": [],
+                    "listedOutputs": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        _, problems = execution_log_coverage(log, root, [])
+        _check(
+            failures,
+            any("no depfile" in problem for problem in problems),
+            f"depfile-less compile action produced {problems}",
+        )
+        log.write_text(
+            json.dumps(
+                {
+                    "mnemonic": "CppCompile",
+                    "targetLabel": "//x",
+                    "inputs": [],
+                    "listedOutputs": ["bazel-out/missing.d"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        _, problems = execution_log_coverage(log, root, [])
+        _check(
+            failures,
+            any("cannot read depfile" in problem for problem in problems),
+            f"unreadable depfile produced {problems}",
+        )
+
+    with (
+        mock.patch.object(module, "tracked_cpp_files", return_value=[]),
+        mock.patch.object(module, "inventory_failures", return_value=[]),
+    ):
+        with mock.patch.object(
+            module, "execution_log_coverage", return_value=(set(), [])
+        ):
+            log_status = run_inventory("bazel", Path("log.json"), Path("root"))
+        with mock.patch.object(module, "covered_source_paths", return_value=set()):
+            aquery_status = run_inventory("bazel")
+    _check(
+        failures,
+        log_status == 0 and aquery_status == 0,
+        f"clean inventory exits were {log_status} and {aquery_status}",
+    )
+    _check(
+        failures,
+        run_inventory("bazel", Path("log.json")) == 1,
+        "execution log without an execution root was accepted",
+    )
+    with mock.patch.object(
+        module, "tracked_cpp_files", side_effect=AlertQueryError("probe")
+    ):
+        _check(
+            failures,
+            run_inventory("bazel") == 1,
+            "inventory did not fail closed on a tracked-file error",
+        )
+    with (
+        mock.patch.object(module, "tracked_cpp_files", return_value=["src/a.c"]),
+        mock.patch.object(module, "covered_source_paths", return_value=set()),
+        mock.patch.object(module, "inventory_failures", return_value=["forced"]),
+    ):
+        _check(
+            failures,
+            run_inventory("bazel") == 1,
+            "inventory accepted an uncovered tracked source",
+        )
+
+
+def _selftest_failure_paths(failures: list[str]) -> None:
+    """Exercise the self-test's own mismatch and error-reporting branches."""
+    module = sys.modules[__name__]
+    scratch: list[str] = []
+    _expect_alert_query_error(scratch, "meta accepted", lambda: None)
+    _check(
+        failures,
+        bool(scratch),
+        "alert-query helper accepted a non-raising action",
+    )
+    scratch = []
+    _expect_system_exit(scratch, "meta no exit", lambda: None)
+    _check(
+        failures,
+        bool(scratch),
+        "system-exit helper accepted a non-exiting action",
+    )
+    scratch = []
+    _expect_provenance_failure(
+        scratch, "meta provenance", _provenance_documents(), "needle"
+    )
+    _check(
+        failures,
+        bool(scratch),
+        "provenance expectation helper accepted a clean set",
+    )
+    scratch = []
+    _expect_analysis_failure(
+        scratch, "meta analysis", [_analysis_fixture("csharp")], "needle"
+    )
+    _check(
+        failures,
+        bool(scratch),
+        "analysis expectation helper accepted clean evidence",
+    )
+
+    wrong_provenance = _provenance("python")
+    with (
+        mock.patch.object(module, "provenance_failures", return_value=["bad"]),
+        mock.patch.object(module, "parse_provenance", return_value=wrong_provenance),
+    ):
+        scratch = []
+        _selftest_provenance(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "provenance self-test did not report forced mismatches",
+    )
+
+    with mock.patch.object(module, "analysis_evidence_failures", return_value=["bad"]):
+        scratch = []
+        _selftest_analysis_evidence(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "analysis self-test did not report forced mismatches",
+    )
+
+    complete = SarifStatus(processing_status="complete", errors=())
+    with (
+        mock.patch.object(module, "parse_sarif_status", return_value=complete),
+        mock.patch.object(module, "sarif_status_failures", return_value=["bad"]),
+    ):
+        scratch = []
+        _selftest_sarif_status(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "SARIF status self-test did not report forced mismatches",
+    )
+
+    with mock.patch.object(module, "record_provenance", return_value=1):
+        scratch = []
+        _selftest_record_provenance(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "record self-test did not report a failed recording",
+    )
+
+    def write_and_accept(request: ProvenanceRequest, _fetchers: Fetchers) -> int:
+        """Write a placeholder provenance file and report success."""
+        request.path.parent.mkdir(parents=True, exist_ok=True)
+        request.path.write_text("{}", encoding="utf-8")
+        return 0
+
+    wrong_recorded = _provenance("python")
+    with (
+        mock.patch.object(module, "record_provenance", side_effect=write_and_accept),
+        mock.patch.object(module, "parse_provenance", return_value=wrong_recorded),
+    ):
+        scratch = []
+        _selftest_record_provenance(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "record self-test did not report wrong or pending provenance",
+    )
+
+    scratch = []
+    _run_gate_case(
+        scratch,
+        "meta gate mismatch",
+        _provenance_documents(),
+        1,
+        _clean_fetchers(),
+    )
+    _check(failures, bool(scratch), "gate mismatch was not reported")
+
+    _forced_component_mismatches(failures)
+
+    _nested_selftest_failure_paths(failures)
+
+
+def _forced_component_mismatches(failures: list[str]) -> None:
+    """Exercise forced inventory, execution-log, and release mismatches."""
+    module = sys.modules[__name__]
+    with (
+        mock.patch.object(module, "parse_aquery_inputs", return_value=set()),
+        mock.patch.object(
+            module,
+            "inventory_failures",
+            side_effect=[["bad"], [], [], [], [], [], []],
+        ),
+    ):
+        scratch: list[str] = []
+        _inventory_selftest(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "inventory self-test did not report forced mismatches",
+    )
+
+    coverage_results: Iterator[tuple[set[str], list[str]]] = iter(
+        [
+            (set(), []),
+            (set(), ["forced problem"]),
+            (set(), []),
+            (set(), []),
+        ]
+    )
+    with (
+        mock.patch.object(
+            module,
+            "execution_log_coverage",
+            side_effect=lambda *_args, **_kwargs: next(coverage_results),
+        ),
+        mock.patch.object(module, "inventory_failures", return_value=[]),
+        mock.patch.object(module, "parse_execution_log", return_value=[]),
+    ):
+        scratch = []
+        _execution_log_selftest(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "execution-log self-test did not report forced problems",
+    )
+
+    harness = _release_harness()
+    scratch = []
+    _expect_release_rejected(
+        scratch, harness, ReleaseScenario("accepted clean release", "needle")
+    )
+    _check(
+        failures,
+        bool(scratch),
+        "release expectation helper accepted a clean attempt",
+    )
+    with mock.patch.object(ReleaseHarness, "run", return_value=(1, "nothing")):
+        scratch = []
+        _expect_release_rejected(
+            scratch, harness, ReleaseScenario("missing text", "needle")
+        )
+    _check(
+        failures,
+        bool(scratch),
+        "release expectation helper accepted a wrong failure text",
+    )
+    with mock.patch.object(ReleaseHarness, "run", return_value=(1, "x")):
+        scratch = []
+        _release_selftest(scratch)
+    _check(
+        failures,
+        bool(scratch),
+        "release self-test did not report forced mismatches",
+    )
+
+
+def _nested_selftest_failure_paths(failures: list[str]) -> None:
+    """Exercise the outer self-test's own failure reporting."""
+    module = sys.modules[__name__]
+    with (
+        mock.patch.object(module, "parse_alerts", side_effect=AlertQueryError("probe")),
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        status = selftest()
+    _check(
+        failures,
+        status == 1,
+        "self-test accepted a malformed alert fixture",
+    )
+    with (
+        mock.patch.object(module, "open_alerts", return_value=[]),
+        mock.patch.object(module, "_selftest_error", return_value=None),
+        mock.patch.object(module, "parse_analyses", return_value=[]),
+        mock.patch.object(module, "_selftest_failure_paths", return_value=None),
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        status = selftest()
+    _check(
+        failures,
+        status == 1,
+        "self-test hid its accumulated failures",
+    )
+    runpy.run_path(str(Path(__file__)), run_name="_check_codeql_alerts_selftest_import")
+
+
+def _cli_selftest(failures: list[str]) -> None:
+    """Exercise positive integers, target validation, dispatch, and main."""
+    module = sys.modules[__name__]
+    parser = build_parser()
+    record_status = 7
+    release_status = 8
+    gate_status = 9
+    main_status = 3
+
+    for value in (None, 0, -1):
+
+        def check_positive(probe: int | None = value) -> None:
+            positive(parser, "--run-id", probe)
+
+        _expect_system_exit(
+            failures,
+            f"positive({value!r})",
+            check_positive,
+        )
+    positive_value = 7
+    _check(
+        failures,
+        positive(parser, "--run-id", positive_value) == positive_value,
+        "positive integer was not returned",
+    )
+    identity_run_id = 9
+    identity_attempt = 2
+    identity = run_identity(
+        parser,
+        argparse.Namespace(run_id=identity_run_id, run_attempt=identity_attempt),
+        _SELFTEST_REF,
+        _SELFTEST_SHA,
+    )
+    _check(
+        failures,
+        identity.run_id == identity_run_id and identity.run_attempt == identity_attempt,
+        f"run identity was {identity}",
+    )
+
+    def namespace(**overrides: object) -> argparse.Namespace:
+        """Return a complete target namespace with overrides."""
+        values: dict[str, object] = {
+            "record_provenance": None,
+            "provenance_dir": None,
+            "release": False,
+            "repo": "owner/repo",
+            "ref": _SELFTEST_REF,
+            "sha": _SELFTEST_SHA,
+            "tool": DEFAULT_TOOL,
+            "language": "csharp",
+            "sarif_id": "sarif",
+            "run_id": 1,
+            "run_attempt": 1,
+        }
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    invalid = (
+        (
+            "record and provenance dir",
+            namespace(record_provenance="p", provenance_dir="d"),
+        ),
+        ("release and record", namespace(release=True, record_provenance="p")),
+        ("missing repo", namespace(repo=None)),
+        ("missing ref", namespace(ref=None)),
+        ("missing sha", namespace(sha=None)),
+        ("repo without slash", namespace(repo="owner")),
+        ("repo with empty part", namespace(repo="/name")),
+        ("ref without prefix", namespace(ref="main")),
+        ("ref with space", namespace(ref="refs/heads/a b")),
+        ("bad commit id", namespace(sha="ABC")),
+        ("empty tool", namespace(tool="")),
+    )
+    for label, arguments in invalid:
+
+        def check_target(probe: argparse.Namespace = arguments) -> None:
+            validated_target(parser, probe)
+
+        _expect_system_exit(
+            failures,
+            label,
+            check_target,
+        )
+    target = validated_target(parser, namespace())
+    _check(
+        failures,
+        target
+        == Target(
+            repo="owner/repo",
+            ref=_SELFTEST_REF,
+            sha=_SELFTEST_SHA,
+            tool=DEFAULT_TOOL,
+        ),
+        f"validated target was {target}",
+    )
+
+    def stop_parser() -> mock.Mock:
+        """Return a parser stub whose error path exits the parser."""
+        stub = mock.Mock()
+        stub.error.side_effect = SystemExit(2)
+        return stub
+
+    _expect_system_exit(
+        failures,
+        "record without language",
+        lambda: dispatch(
+            stop_parser(),
+            namespace(record_provenance="provenance.json", language=None),
+            target,
+        ),
+    )
+    _expect_system_exit(
+        failures,
+        "record without SARIF id",
+        lambda: dispatch(
+            stop_parser(),
+            namespace(record_provenance="provenance.json", sarif_id=None),
+            target,
+        ),
+    )
+    with mock.patch.object(
+        module, "record_provenance", return_value=record_status
+    ) as record:
+        status = dispatch(
+            stop_parser(),
+            namespace(record_provenance="provenance.json"),
+            target,
+        )
+    _check(
+        failures,
+        status == record_status and record.call_count == 1,
+        "record dispatch did not return the recorder's status",
+    )
+    _expect_system_exit(
+        failures,
+        "release without provenance dir",
+        lambda: dispatch(
+            stop_parser(), namespace(release=True, provenance_dir=None), target
+        ),
+    )
+    with mock.patch.object(
+        module, "run_release", return_value=release_status
+    ) as release:
+        status = dispatch(
+            stop_parser(),
+            namespace(release=True, provenance_dir="provenance"),
+            target,
+        )
+    _check(
+        failures,
+        status == release_status and release.call_count == 1,
+        "release dispatch did not return the release status",
+    )
+    with mock.patch.object(module, "run_gate", return_value=gate_status) as gate:
+        status = dispatch(stop_parser(), namespace(provenance_dir="provenance"), target)
+    _check(
+        failures,
+        status == gate_status and gate.call_count == 1,
+        "gate dispatch did not return the gate status",
+    )
+    no_op = mock.Mock()
+    _check(
+        failures,
+        dispatch(no_op, namespace(), target) == 1 and no_op.error.called,
+        "dispatch without a mode did not reject the command line",
+    )
+
+    with mock.patch.object(module, "selftest", return_value=0) as run_selftest:
+        _check(
+            failures,
+            main(["--selftest"]) == 0 and run_selftest.call_count == 1,
+            "main did not run the self-test",
+        )
+    with mock.patch.object(module, "run_inventory", return_value=1):
+        _check(
+            failures,
+            main(["--inventory"]) == 1,
+            "main did not run the inventory",
+        )
+    with (
+        mock.patch.object(module, "validated_target", return_value=target),
+        mock.patch.object(module, "dispatch", return_value=main_status) as run_dispatch,
+    ):
+        _check(
+            failures,
+            main(
+                [
+                    "--repo",
+                    "owner/repo",
+                    "--ref",
+                    _SELFTEST_REF,
+                    "--sha",
+                    _SELFTEST_SHA,
+                ]
+            )
+            == main_status
+            and run_dispatch.call_count == 1,
+            "main did not dispatch a validated target",
+        )
+
+
 def selftest() -> int:
     """Exercise parsing, filtering, reporting, and fail-closed behavior."""
     try:
@@ -3286,6 +4201,18 @@ def selftest() -> int:
     _evidence_selftest(failures)
     _release_selftest(failures)
     _inventory_selftest(failures)
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        _parsing_selftest(failures)
+        _gh_selftest(failures)
+        _provenance_loading_selftest(failures)
+        _gate_extra_selftest(failures)
+        _evidence_failure_selftest(failures)
+        _inventory_unit_selftest(failures)
+        _cli_selftest(failures)
+        _selftest_failure_paths(failures)
     if failures:
         for failure in failures:
             print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
