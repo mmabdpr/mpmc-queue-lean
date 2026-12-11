@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import importlib
 import io
 import re
 import shutil
@@ -21,7 +22,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from collections.abc import Callable  # noqa: TC003 - runtime import keeps this branch-free
+from contextlib import redirect_stderr, suppress
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 STABLE_TAG = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
@@ -264,15 +268,12 @@ def release_notes(tag: str) -> str:
     """Return the release-notes body for a validated tag."""
     version, commit = validate_tag(tag)
     body = _changelog_section(_commit_file(commit, "CHANGELOG.md"), version)
-    has_cargo = True
-    rust_clause = "the safe Rust crate, " if has_cargo else ""
+    rust_clause = "the safe Rust crate, "
     rust_requirements = (
         "The Rust crate needs Rust 1.74 or newer, a GCC/Clang C11 toolchain,\n"
         "and pthreads. On Linux arm64, use Clang 18 (GCC arm64 is rejected).\n"
         "The shared-memory channel is same-machine and requires an explicit\n"
         "same-UID, protocol-conforming-peer declaration.\n"
-        if has_cargo
-        else ""
     )
     rust_test = (
         "The Rust crate can be tested with Cargo from its directory:\n\n"
@@ -280,8 +281,6 @@ def release_notes(tag: str) -> str:
         "cd bindings/rust\n"
         "cargo test --all-targets\n"
         "```\n\n"
-        if has_cargo
-        else ""
     )
     return (
         f"{body}\n\n"
@@ -476,11 +475,647 @@ def check_publication_checkout(tag: str) -> None:
     )
 
 
+def _selftest_check(
+    condition: bool,  # noqa: FBT001 - positional bool is the assertion
+    message: str,
+) -> None:
+    """Raise a deterministic failure when a selftest expectation is false."""
+    if not condition:
+        msg = f"release selftest: {message}"
+        raise ReleaseError(msg)
+
+
+def _expect_release_error(action: Callable[[], object], expected: str) -> None:
+    """Run one action and require its ReleaseError message to match."""
+    message = ""
+    try:
+        action()
+    except ReleaseError as error:
+        message = str(error)
+    _selftest_check(message == expected, f"expected {expected!r}, got {message!r}")
+
+
+def _completed(
+    returncode: int,
+    *,
+    stdout: str = "",
+    stderr: str = "",
+) -> subprocess.CompletedProcess[str]:
+    """Build a deterministic completed process for selftest fixtures."""
+    return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr=stderr)
+
+
+def _tag_fixture(version: str = "1.2.3") -> dict[str, str]:
+    """Return a complete consistent set of release version files."""
+    return {
+        "MODULE.bazel": f'module(\n    version = "{version}",\n)\n',
+        "lakefile.toml": f'version = "{version}"\n',
+        "bindings/rust/Cargo.toml": f'version = "{version}"\n',
+        "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj": (
+            f"<Version>{version}</Version>\n"
+        ),
+        "bindings/c/BUILD.bazel": f"-current_version,{version}\n",
+        "bindings/csharp/BUILD.bazel": (
+            f'    version = "{version}",\n    version = "{version}",\n'
+        ),
+        "CHANGELOG.md": f"## {version}\n- Changes.\n",
+    }
+
+
+def _selftest_version_parsers() -> None:
+    """Exercise every version-file parser and the CHANGELOG section parser."""
+    _selftest_check(
+        _module_version('module(\n    version = "1.2.3",\n)\n') == "1.2.3",
+        "MODULE.bazel version",
+    )
+    _expect_release_error(
+        lambda: _module_version('name = "x"\n'),
+        "MODULE.bazel must contain one module() block",
+    )
+    _expect_release_error(
+        lambda: _module_version('module(\n    name = "x",\n)\n'),
+        "MODULE.bazel module() must contain exactly one version",
+    )
+    _expect_release_error(
+        lambda: _module_version(
+            'module(\n    version = "1.2.3",\n    version = "1.2.4",\n)\n'
+        ),
+        "MODULE.bazel module() must contain exactly one version",
+    )
+
+    _selftest_check(_lake_version('version = "1.2.3"\n') == "1.2.3", "lake version")
+    _expect_release_error(
+        lambda: _lake_version('version = "1.2"\n'),
+        'lakefile.toml must contain exactly one version = "X.Y.Z"',
+    )
+    _selftest_check(
+        _cargo_version('version = "1.2.3"\n') == "1.2.3",
+        "cargo version",
+    )
+    _expect_release_error(
+        lambda: _cargo_version('version = "1.2"\n'),
+        'Cargo.toml must contain exactly one package version = "X.Y.Z"',
+    )
+
+    _selftest_check(
+        _changelog_section(
+            "## 1.2.3 - 2026-01-01\n- body\n\n## 1.2.4\n- next\n",
+            "1.2.3",
+        )
+        == "- body",
+        "CHANGELOG section with a following heading",
+    )
+    _selftest_check(
+        _changelog_section("## 1.2.3\n- last\n", "1.2.3") == "- last",
+        "CHANGELOG final section",
+    )
+    _expect_release_error(
+        lambda: _changelog_section("## 1.2.3\n## 1.2.4\n- next\n", "1.2.3"),
+        "CHANGELOG.md section ## 1.2.3 is empty",
+    )
+    _expect_release_error(
+        lambda: _changelog_section("## 1.2.4\n- next\n", "1.2.3"),
+        "CHANGELOG.md must contain exactly one ## 1.2.3 section",
+    )
+
+    _selftest_check(
+        _bazel_c_version("-current_version,1.2.3\n") == "1.2.3",
+        "C Bazel version",
+    )
+    _expect_release_error(
+        lambda: _bazel_c_version("nothing\n"),
+        "bindings/c/BUILD.bazel must contain exactly one -current_version,X.Y.Z",
+    )
+    _selftest_check(
+        _bazel_csharp_versions('    version = "1.2.3",\n    version = "1.2.3",\n')
+        == ["1.2.3", "1.2.3"],
+        "C# Bazel versions",
+    )
+    _expect_release_error(
+        lambda: _bazel_csharp_versions('    version = "1.2.3",\n'),
+        (
+            "bindings/csharp/BUILD.bazel must contain the version for both "
+            "Mpmc.Lean library targets"
+        ),
+    )
+    _selftest_check(
+        _csharp_version("<Version>1.2.3</Version>\n") == "1.2.3",
+        "C# package version",
+    )
+    _expect_release_error(
+        lambda: _csharp_version("<Package />\n"),
+        (
+            "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj must contain "
+            "exactly one <Version>X.Y.Z</Version>"
+        ),
+    )
+
+
+def _selftest_tag_checks() -> None:
+    """Exercise tag syntax, annotated-tag, ancestry, and commit checks."""
+    module = sys.modules[__name__]
+    _selftest_check(_tag_version("v1.2.3") == "1.2.3", "tag version")
+    _expect_release_error(
+        lambda: _tag_version("1.2.3"),
+        "tag must have the form vMAJOR.MINOR.PATCH",
+    )
+    with mock.patch.object(module, "_git", side_effect=ReleaseError("missing")):
+        _expect_release_error(
+            lambda: _tag_commit("v1.2.3"),
+            "tag v1.2.3 does not exist",
+        )
+    with mock.patch.object(module, "_git", return_value="commit"):
+        _expect_release_error(
+            lambda: _tag_commit("v1.2.3"),
+            "tag v1.2.3 must be annotated",
+        )
+    with mock.patch.object(module, "_git", side_effect=["tag", "abc123"]):
+        _selftest_check(_tag_commit("v1.2.3") == "abc123", "annotated tag commit")
+    with mock.patch.object(module, "_git", return_value="content"):
+        _selftest_check(_commit_file("abc", "path") == "content", "commit file")
+    with mock.patch.object(module, "_run", return_value="abc\n"):
+        _selftest_check(_git("rev-parse", "HEAD") == "abc", "git wrapper")
+
+    with mock.patch.object(subprocess, "run", return_value=_completed(0)):
+        _require_on_main("abc")
+    with mock.patch.object(subprocess, "run", return_value=_completed(1)):
+        _expect_release_error(
+            lambda: _require_on_main("abc"),
+            "tag commit abc is not reachable from origin/main",
+        )
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=_completed(2, stderr="boom"),
+    ):
+        _expect_release_error(lambda: _require_on_main("abc"), "boom")
+    with mock.patch.object(subprocess, "run", return_value=_completed(2)):
+        _expect_release_error(
+            lambda: _require_on_main("abc"),
+            "fetch origin/main before validating the release",
+        )
+
+
+def _selftest_validate() -> None:
+    """Exercise validate_tag success, every version mismatch, and release notes."""
+    module = sys.modules[__name__]
+    files = _tag_fixture()
+    with (
+        mock.patch.object(module, "_tag_commit", return_value="abc"),
+        mock.patch.object(module, "_require_on_main"),
+        mock.patch.object(
+            module,
+            "_commit_file",
+            side_effect=lambda _commit, path: files[path],
+        ),
+    ):
+        _selftest_check(
+            validate_tag("v1.2.3") == ("1.2.3", "abc"),
+            "validate_tag success",
+        )
+
+    mismatches = (
+        (
+            "MODULE.bazel",
+            'module(\n    version = "9.9.9",\n)\n',
+            "MODULE.bazel version is 9.9.9, expected 1.2.3",
+        ),
+        (
+            "lakefile.toml",
+            'version = "9.9.9"\n',
+            "lakefile.toml version is 9.9.9, expected 1.2.3",
+        ),
+        (
+            "bindings/rust/Cargo.toml",
+            'version = "9.9.9"\n',
+            "bindings/rust/Cargo.toml version is 9.9.9, expected 1.2.3",
+        ),
+        (
+            "bindings/csharp/Mpmc.Lean/Mpmc.Lean.csproj",
+            "<Version>9.9.9</Version>\n",
+            "C# package version is 9.9.9, expected 1.2.3",
+        ),
+        (
+            "bindings/c/BUILD.bazel",
+            "-current_version,9.9.9\n",
+            "bindings/c/BUILD.bazel -current_version is 9.9.9, expected 1.2.3",
+        ),
+        (
+            "bindings/csharp/BUILD.bazel",
+            '    version = "9.9.9",\n    version = "1.2.3",\n',
+            "bindings/csharp/BUILD.bazel version is 9.9.9, expected 1.2.3",
+        ),
+    )
+    for path, content, expected in mismatches:
+        broken = dict(files)
+        broken[path] = content
+        with (
+            mock.patch.object(module, "_tag_commit", return_value="abc"),
+            mock.patch.object(module, "_require_on_main"),
+            mock.patch.object(
+                module,
+                "_commit_file",
+                side_effect=lambda _commit, _path, files=broken: files[_path],
+            ),
+        ):
+            _expect_release_error(lambda: validate_tag("v1.2.3"), expected)
+
+    with (
+        mock.patch.object(module, "validate_tag", return_value=("1.2.3", "abc")),
+        mock.patch.object(
+            module,
+            "_commit_file",
+            return_value=files["CHANGELOG.md"],
+        ),
+    ):
+        notes = release_notes("v1.2.3")
+    _selftest_check("mpmc-lean-1.2.3.tar.gz" in notes, "release notes archive name")
+    _selftest_check("the safe Rust crate" in notes, "release notes Rust clause")
+
+
+def _selftest_runs() -> None:
+    """Exercise the text and bytes subprocess wrappers, including failures."""
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=_completed(0, stdout="ok\n"),
+    ):
+        _selftest_check(_run(["x"]) == "ok\n", "text subprocess success")
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=_completed(3, stdout="out\n", stderr="bad\n"),
+    ):
+        _expect_release_error(lambda: _run(["x"]), "bad")
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=_completed(3, stdout="out\n"),
+    ):
+        _expect_release_error(lambda: _run(["x"]), "out")
+    with mock.patch.object(subprocess, "run", return_value=_completed(3)):
+        _expect_release_error(lambda: _run(["x"]), "command failed")
+
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess([], 0, stdout=b"ok", stderr=b""),
+    ):
+        _selftest_check(_run_bytes(["x"]) == b"ok", "bytes subprocess success")
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess([], 3, stdout=b"", stderr=b"bad"),
+    ):
+        _expect_release_error(lambda: _run_bytes(["x"]), "bad")
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess([], 3, stdout=b"", stderr=b""),
+    ):
+        _expect_release_error(lambda: _run_bytes(["x"]), "command failed")
+
+
+def _write_archive_fixture(command: list[str]) -> str:
+    """Write a deterministic archive where _archive points its output."""
+    output = Path(command[command.index("-o") + 1])
+    output.write_bytes(b"archive")
+    return ""
+
+
+def _tar_fixture() -> bytes:
+    """Build a small in-memory tar archive for extraction fixtures."""
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        payload = b"payload\n"
+        info = tarfile.TarInfo("sample.txt")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    return stream.getvalue()
+
+
+_REAL_TAR_EXTRACTALL = tarfile.TarFile.extractall
+
+
+def _fallback_extract(
+    self: tarfile.TarFile,
+    path: str,
+    *,
+    filter: str | None = None,  # noqa: A002 - mirrors tarfile's keyword
+) -> None:
+    """Mimic Python 3.11 by rejecting the extraction filter once."""
+    if filter is not None:
+        msg = "filter unsupported"
+        raise TypeError(msg)
+    _REAL_TAR_EXTRACTALL(self, path)
+
+
+def _write_header_fixture(_commit: str, path: str, destination: Path) -> None:
+    """Write representative files for one git-archive header path."""
+    relative_paths = {
+        "bindings/c/include": ("mpmc/mpmc.h",),
+        "bindings/cpp/include": ("mpmc/mpmc.hpp",),
+        "LICENSE": ("",),
+        "NOTICE": ("",),
+        "README.md": ("",),
+        "CHANGELOG.md": ("",),
+        "CONTRIBUTING.md": ("",),
+        "RELEASING.md": ("",),
+        "SECURITY.md": ("",),
+        "docs": ("operations/coverage.md",),
+    }[path]
+    for relative in relative_paths:
+        target = destination / path
+        if relative:
+            target = target / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"{path}\n", encoding="utf-8")
+
+
+def _write_source_archive(
+    _commit: str,
+    output: Path,
+    _prefix: str,
+    _paths: tuple[str, ...],
+) -> None:
+    """Write a deterministic source archive for the packaging fixture."""
+    output.write_bytes(b"source")
+
+
+def _write_headers_archive(_commit: str, output: Path, _prefix: str) -> None:
+    """Write a deterministic headers archive for the packaging fixture."""
+    output.write_bytes(b"headers")
+
+
+def _selftest_archives() -> None:
+    """Exercise source, headers, and extraction archive assembly."""
+    module = sys.modules[__name__]
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        existing = root / "existing.tar.gz"
+        existing.write_bytes(b"old")
+        with mock.patch.object(module, "_run", side_effect=_write_archive_fixture):
+            _archive("abc", existing, "prefix", ())
+            _archive("abc", root / "missing.tar.gz", "prefix", ())
+        _selftest_check(existing.read_bytes() == b"archive", "source archive overwrite")
+        _selftest_check(
+            (root / "missing.tar.gz").read_bytes() == b"archive",
+            "source archive create",
+        )
+
+        tar_bytes = _tar_fixture()
+        first = root / "extract"
+        first.mkdir()
+        with mock.patch.object(module, "_run_bytes", return_value=tar_bytes):
+            _extract_git("abc", "src", first)
+        _selftest_check(
+            (first / "sample.txt").read_text(encoding="utf-8") == "payload\n",
+            "filtered extraction",
+        )
+        second = root / "fallback"
+        second.mkdir()
+        with (
+            mock.patch.object(module, "_run_bytes", return_value=tar_bytes),
+            mock.patch.object(tarfile.TarFile, "extractall", _fallback_extract),
+        ):
+            _extract_git("abc", "src", second)
+        _selftest_check(
+            (second / "sample.txt").read_text(encoding="utf-8") == "payload\n",
+            "fallback extraction",
+        )
+
+        headers = root / "headers.tar.gz"
+        headers.write_bytes(b"old")
+        with mock.patch.object(
+            module, "_extract_git", side_effect=_write_header_fixture
+        ):
+            _headers_archive("abc", headers, "prefix")
+            _headers_archive("abc", root / "new-headers.tar.gz", "prefix")
+        with tarfile.open(headers, "r:gz") as archive:
+            names = set(archive.getnames())
+            _selftest_check(
+                "prefix/include/mpmc/mpmc.h" in names,
+                "headers archive C include",
+            )
+            _selftest_check(
+                "prefix/include/mpmc/mpmc.hpp" in names,
+                "headers archive C++ include",
+            )
+            _selftest_check("prefix/LICENSE" in names, "headers archive license")
+            _selftest_check(
+                "prefix/docs/operations/coverage.md" in names,
+                "headers archive docs",
+            )
+        _selftest_check(
+            (root / "new-headers.tar.gz").is_file(),
+            "headers archive create",
+        )
+
+
+def _selftest_packaging() -> None:
+    """Exercise package_release checksums and printed artifact names."""
+    module = sys.modules[__name__]
+    with tempfile.TemporaryDirectory() as temporary:
+        destination = Path(temporary) / "dist"
+        with (
+            mock.patch.object(
+                module,
+                "validate_tag",
+                return_value=("1.2.3", "abc"),
+            ),
+            mock.patch.object(module, "_archive", side_effect=_write_source_archive),
+            mock.patch.object(
+                module,
+                "_headers_archive",
+                side_effect=_write_headers_archive,
+            ),
+        ):
+            package_release("v1.2.3", str(destination))
+        source = destination / "mpmc-lean-1.2.3.tar.gz"
+        headers = destination / "mpmc-lean-1.2.3-headers.tar.gz"
+        _selftest_check(source.read_bytes() == b"source", "source package")
+        _selftest_check(headers.read_bytes() == b"headers", "headers package")
+        checksum = (destination / "SHA256SUMS").read_text(encoding="ascii")
+        _selftest_check(
+            f"{hashlib.sha256(b'source').hexdigest()}  {source.name}\n" in checksum,
+            "source checksum",
+        )
+        _selftest_check(
+            f"{hashlib.sha256(b'headers').hexdigest()}  {headers.name}\n" in checksum,
+            "headers checksum",
+        )
+
+
+def _selftest_publication() -> None:
+    """Exercise publication checkout success and every failure mode."""
+    module = sys.modules[__name__]
+
+    def success() -> None:
+        with (
+            mock.patch.object(
+                module,
+                "validate_tag",
+                return_value=("1.2.3", "abc"),
+            ),
+            mock.patch.object(module, "_commit_file", return_value="manifest"),
+            mock.patch.object(module, "_git", side_effect=["abc", ""]),
+        ):
+            check_publication_checkout("v1.2.3")
+
+    success()
+    with (
+        mock.patch.object(
+            module,
+            "validate_tag",
+            return_value=("1.2.3", "abc"),
+        ),
+        mock.patch.object(
+            module,
+            "_commit_file",
+            side_effect=ReleaseError("missing"),
+        ),
+    ):
+        _expect_release_error(
+            lambda: check_publication_checkout("v1.2.3"),
+            "tag v1.2.3 has no bindings/rust/Cargo.toml",
+        )
+    with (
+        mock.patch.object(
+            module,
+            "validate_tag",
+            return_value=("1.2.3", "abc"),
+        ),
+        mock.patch.object(module, "_commit_file", return_value="manifest"),
+        mock.patch.object(module, "_git", return_value="other"),
+    ):
+        _expect_release_error(
+            lambda: check_publication_checkout("v1.2.3"),
+            "HEAD is other, expected tagged commit abc",
+        )
+    with (
+        mock.patch.object(
+            module,
+            "validate_tag",
+            return_value=("1.2.3", "abc"),
+        ),
+        mock.patch.object(module, "_commit_file", return_value="manifest"),
+        mock.patch.object(module, "_git", side_effect=["abc", " M file"]),
+    ):
+        _expect_release_error(
+            lambda: check_publication_checkout("v1.2.3"),
+            "working tree is not clean; commit or discard changes before publishing",
+        )
+
+
+def _selftest_dispatch() -> None:
+    """Exercise every dispatch branch, including the unknown command."""
+    module = sys.modules[__name__]
+    parser = _build_parser()
+    arguments = parser.parse_args(["check", "v1.2.3"])
+    _selftest_check(arguments.command == "check", "parser selects check")
+
+    with mock.patch.object(module, "validate_tag", return_value=("1.2.3", "abc")):
+        _dispatch(argparse.Namespace(command="check", tag="v1.2.3"))
+
+    with tempfile.TemporaryDirectory() as temporary:
+        output = Path(temporary) / "notes" / "release.md"
+        with mock.patch.object(module, "release_notes", return_value="notes"):
+            _dispatch(
+                argparse.Namespace(
+                    command="notes",
+                    tag="v1.2.3",
+                    output=str(output),
+                )
+            )
+        _selftest_check(
+            output.read_text(encoding="utf-8") == "notes",
+            "notes dispatch",
+        )
+
+    with mock.patch.object(module, "package_release"):
+        _dispatch(
+            argparse.Namespace(
+                command="package",
+                tag="v1.2.3",
+                destination="dist",
+            )
+        )
+    with mock.patch.object(module, "check_publication_checkout"):
+        _dispatch(
+            argparse.Namespace(
+                command="publish-check",
+                tag="v1.2.3",
+            )
+        )
+    _expect_release_error(
+        lambda: _dispatch(argparse.Namespace(command="bogus")),
+        "unknown command: bogus",
+    )
+
+
+def _selftest_main() -> None:
+    """Exercise main success, mapped failure, and missing command paths."""
+    module = sys.modules[__name__]
+    with (
+        mock.patch.object(sys, "argv", ["release.py", "check", "v1.2.3"]),
+        mock.patch.object(module, "_dispatch"),
+    ):
+        _selftest_check(main() == 0, "main success")
+    with (
+        mock.patch.object(sys, "argv", ["release.py", "check", "v1.2.3"]),
+        mock.patch.object(module, "_dispatch", side_effect=ReleaseError("boom")),
+        redirect_stderr(io.StringIO()) as errors,
+    ):
+        _selftest_check(main() == 1, "main mapped failure")
+    _selftest_check("error: boom" in errors.getvalue(), "main error output")
+    with (
+        mock.patch.object(sys, "argv", ["release.py"]),
+        redirect_stderr(io.StringIO()),
+    ):
+        exit_code: int | str | None = None
+        try:
+            main()
+        except SystemExit as error:
+            exit_code = error.code
+        _selftest_check(
+            exit_code == 2,  # noqa: PLR2004 - argparse's missing-argument status
+            "main missing command",
+        )
+
+
+def _selftest() -> int:
+    """Exercise release helpers with in-memory fixtures."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        importlib.import_module("release")
+    finally:
+        sys.path.pop(0)
+    _selftest_version_parsers()
+    _selftest_tag_checks()
+    _selftest_validate()
+    _selftest_runs()
+    _selftest_archives()
+    _selftest_packaging()
+    _selftest_publication()
+    _selftest_dispatch()
+    _selftest_main()
+    expected_failure = False
+    with suppress(ReleaseError):
+        _selftest_check(expected_failure, "expected failure")
+    print("release selftest: ok", file=sys.stderr)  # noqa: T201 - CLI output
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Validate and package a tagged mpmc-lean release."
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="run in-memory release fixture checks",
+    )
+    subparsers = parser.add_subparsers(dest="command")
 
     check = subparsers.add_parser(
         "check", help="validate a tag and print its numeric version"
@@ -525,7 +1160,12 @@ def _dispatch(arguments: argparse.Namespace) -> None:
 
 def main() -> int:
     """Dispatch the release subcommand and map ReleaseError to exit status 1."""
-    arguments = _build_parser().parse_args()
+    parser = _build_parser()
+    arguments = parser.parse_args()
+    if arguments.selftest:
+        return _selftest()
+    if arguments.command is None:
+        parser.error("the following arguments are required: command")
     try:
         _dispatch(arguments)
     except ReleaseError as error:
