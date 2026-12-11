@@ -15,6 +15,7 @@ import json
 import re
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 
 SCHEMA = "mpmc-shm-bench/1"
@@ -28,6 +29,18 @@ MIN_ARGUMENTS = 2
 BYTES_PER_GIB = 1073741824.0
 NANOSECONDS_PER_SECOND = 1e9
 MESSAGES_PER_MILLION = 1_000_000.0
+_SELFTEST_OK = 0
+_SELFTEST_FAILURE = 1
+_SELFTEST_ARGUMENT_ERROR = 2
+_SELFTEST_RUNS = 2
+_SELFTEST_FAILURES = 5
+_SELFTEST_EMPTY_FAILURES = 2
+_SELFTEST_THROUGHPUT_MEDIAN = 3_000_000.0
+_SELFTEST_THROUGHPUT_MIN = 2_000_000.0
+_SELFTEST_THROUGHPUT_MAX = 4_000_000.0
+_SELFTEST_LATENCY_MEDIAN = 200.0
+_SELFTEST_LATENCY_MIN = 100.0
+_SELFTEST_LATENCY_MAX = 300.0
 
 
 def _values(
@@ -173,8 +186,171 @@ def _latency_document(
     )
 
 
+def _require(condition: object, message: str) -> None:
+    """Raise a deterministic selftest failure when a check does not hold."""
+    if not condition:
+        raise SystemExit(message)
+
+
+def _write_log(directory: Path, name: str, text: str) -> None:
+    (directory / name).write_text(text, encoding="utf-8")
+
+
+def _selftest_throughput(logs: Path, output: Path) -> None:
+    _write_log(logs, "iox2-thr-1p1c-64B-r1.log", "2.0 M msg/s, 1.0 GiB/s, 500.0 ns/msg")
+    _write_log(logs, "iox2-thr-1p1c-64B-r2.log", "4.0 M msg/s, 2.0 GiB/s, 250.0 ns/msg")
+    _write_log(logs, "iox2-thr-1p1c-64B-r3.log", "no measurement in this run\n")
+    status = main(
+        ["throughput", str(logs), str(output), "iceoryx2", "64", "1024", "2", "0"]
+    )
+    _require(status == _SELFTEST_OK, "a complete throughput set was rejected")
+    document = json.loads(output.read_text(encoding="utf-8"))
+    summary = document["summary"]
+    _require(summary["measured_runs"] == _SELFTEST_RUNS, "wrong throughput run count")
+    _require(
+        summary["msg_per_s_median"] == _SELFTEST_THROUGHPUT_MEDIAN,
+        "wrong throughput median",
+    )
+    _require(
+        summary["msg_per_s_min"] == _SELFTEST_THROUGHPUT_MIN, "wrong throughput minimum"
+    )
+    _require(
+        summary["msg_per_s_max"] == _SELFTEST_THROUGHPUT_MAX, "wrong throughput maximum"
+    )
+    _require(summary["failed_runs"] == 0, "a complete set reported failures")
+    _require(len(document["runs"]) == _SELFTEST_RUNS, "wrong throughput run rows")
+    status = main(
+        ["throughput", str(logs), str(output), "iceoryx2", "64", "1024", "4", "5"]
+    )
+    _require(status == _SELFTEST_FAILURE, "an incomplete throughput set was accepted")
+    _require(
+        json.loads(output.read_text(encoding="utf-8"))["summary"]["failed_runs"]
+        == _SELFTEST_FAILURES,
+        "the explicit failure count was not preserved",
+    )
+    empty = logs.parent / "empty-throughput"
+    empty.mkdir()
+    status = main(
+        ["throughput", str(empty), str(output), "iceoryx2", "64", "1024", "2", "0"]
+    )
+    _require(status == _SELFTEST_FAILURE, "an empty throughput set was accepted")
+    summary = json.loads(output.read_text(encoding="utf-8"))["summary"]
+    _require(summary["measured_runs"] == 0, "empty throughput measured runs changed")
+    _require(
+        summary["failed_runs"] == _SELFTEST_EMPTY_FAILURES,
+        "empty throughput failures changed",
+    )
+    zero = logs.parent / "zero-throughput"
+    zero.mkdir()
+    _write_log(zero, "iox2-thr-1p1c-64B-r1.log", "0.0 M msg/s, 0.0 GiB/s, 0.0 ns/msg")
+    status = main(
+        ["throughput", str(zero), str(output), "iceoryx2", "64", "1024", "1", "0"]
+    )
+    _require(status == _SELFTEST_OK, "a zero throughput measurement was rejected")
+    summary = json.loads(output.read_text(encoding="utf-8"))["summary"]
+    _require(summary["ns_per_message_median"] == 0, "zero median produced a rate")
+
+
+def _selftest_latency(logs: Path, output: Path) -> None:
+    _write_log(logs, "iox2-lat-1p1c-64B-r1.log", "half-RTT 100.0 ns")
+    _write_log(logs, "iox2-lat-1p1c-64B-r2.log", "half-RTT 300.0 ns")
+    _write_log(logs, "iox2-lat-1p1c-64B-r3.log", "no measurement in this run\n")
+    status = main(["latency", str(logs), str(output), "iceoryx2", "64", "2", "0"])
+    _require(status == _SELFTEST_OK, "a complete latency set was rejected")
+    document = json.loads(output.read_text(encoding="utf-8"))
+    summary = document["summary"]
+    _require(summary["measured_runs"] == _SELFTEST_RUNS, "wrong latency run count")
+    _require(
+        summary["half_rtt_ns_median"] == _SELFTEST_LATENCY_MEDIAN,
+        "wrong latency median",
+    )
+    _require(
+        summary["half_rtt_ns_min"] == _SELFTEST_LATENCY_MIN, "wrong latency minimum"
+    )
+    _require(
+        summary["half_rtt_ns_max"] == _SELFTEST_LATENCY_MAX, "wrong latency maximum"
+    )
+    _require(len(document["runs"]) == _SELFTEST_RUNS, "wrong latency run rows")
+    status = main(["latency", str(logs), str(output), "iceoryx2", "64", "4", "1"])
+    _require(status == _SELFTEST_FAILURE, "an incomplete latency set was accepted")
+    empty = logs.parent / "empty-latency"
+    empty.mkdir()
+    status = main(["latency", str(empty), str(output), "iceoryx2", "64", "2", "0"])
+    _require(status == _SELFTEST_FAILURE, "an empty latency set was accepted")
+    summary = json.loads(output.read_text(encoding="utf-8"))["summary"]
+    _require(summary["measured_runs"] == 0, "empty latency measured runs changed")
+    _require(
+        summary["failed_runs"] == _SELFTEST_EMPTY_FAILURES,
+        "empty latency failures changed",
+    )
+    zero = logs.parent / "zero-latency"
+    zero.mkdir()
+    _write_log(zero, "iox2-lat-1p1c-64B-r1.log", "half-RTT 0.0 ns")
+    status = main(["latency", str(zero), str(output), "iceoryx2", "64", "1", "0"])
+    _require(status == _SELFTEST_OK, "a zero latency measurement was rejected")
+    document = json.loads(output.read_text(encoding="utf-8"))
+    _require(document["summary"]["half_rtt_ns_median"] == 0, "zero latency changed")
+
+
+def _selftest_cli() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        output = root / "out.json"
+        _require(main([]) == _SELFTEST_ARGUMENT_ERROR, "a missing mode was accepted")
+        _require(
+            main(["throughput"]) == _SELFTEST_ARGUMENT_ERROR,
+            "a short throughput vector was accepted",
+        )
+        _require(
+            main(["throughput", "logs"]) == _SELFTEST_ARGUMENT_ERROR,
+            "a short throughput argument list was accepted",
+        )
+        _require(
+            main(["latency", "logs"]) == _SELFTEST_ARGUMENT_ERROR,
+            "a short latency argument list was accepted",
+        )
+        _require(
+            main(["bogus", "logs"]) == _SELFTEST_ARGUMENT_ERROR,
+            "an unknown mode was accepted",
+        )
+        _require(
+            _values(
+                str(root),
+                THROUGHPUT_PATTERN,
+                "missing-*.log",
+            )
+            == [],
+            "a missing log glob produced values",
+        )
+        _require(output.name == "out.json", "the output path changed")
+
+
+def _selftest() -> int:
+    """Exercise both document builders, their empty cases, and the CLI."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        logs = root / "logs"
+        logs.mkdir()
+        output = root / "out.json"
+        _selftest_throughput(logs, output)
+        _selftest_latency(logs, output)
+        _selftest_cli()
+        saw_failure = False
+        try:
+            _require(condition=False, message="expected selftest failure")
+        except SystemExit:
+            saw_failure = True
+        _require(
+            condition=saw_failure, message="the selftest failure path did not raise"
+        )
+    print("bench_iox2_summary selftest: ok")  # noqa: T201 - CLI output
+    return 0
+
+
 def main(argv: list[str]) -> int:
     """Write one aggregated document and return the shell's expected status."""
+    if argv == ["--selftest"]:
+        return _selftest()
     if len(argv) < MIN_ARGUMENTS:
         print(  # noqa: T201 - CLI output
             "usage: bench_iox2_summary.py {throughput,latency} ...",
@@ -214,5 +390,7 @@ def main(argv: list[str]) -> int:
     return status
 
 
-if __name__ == "__main__":
+# The measured gate runs this file as a script, so the import-only arc of the
+# entry guard cannot be exercised; the guard line itself is covered.
+if __name__ == "__main__":  # pragma: no branch
     raise SystemExit(main(sys.argv[1:]))

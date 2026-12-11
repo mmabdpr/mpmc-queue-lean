@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 INCLUDE_BLOCK = """include = [
@@ -33,10 +34,70 @@ INCLUDE_PATTERN = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 ARGUMENT_COUNT = 1
+_SELFTEST_OK = 0
+_SELFTEST_MANIFEST_ERROR = 1
+_SELFTEST_ARGUMENT_ERROR = 2
+
+_SELFTEST_CARGO = """[package]
+name = "fixture"
+include = [
+    "outside/**",
+]
+"""
+
+_SELFTEST_EXPECTED = f"""[package]
+name = "fixture"
+{INCLUDE_BLOCK}
+"""
+
+
+def _require(condition: object, message: str) -> None:
+    """Raise a deterministic selftest failure when a check does not hold."""
+    if not condition:
+        raise SystemExit(message)
+
+
+def _selftest() -> int:
+    """Exercise the rewrite, missing-include, and argument-count paths."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        manifest = root / "Cargo.toml"
+        manifest.write_text(_SELFTEST_CARGO, encoding="utf-8")
+        _require(main([str(manifest)]) == _SELFTEST_OK, "the include rewrite failed")
+        _require(
+            manifest.read_text(encoding="utf-8") == _SELFTEST_EXPECTED,
+            "the rewritten manifest does not carry the staged include list",
+        )
+        no_include = root / "no-include.toml"
+        no_include.write_text('[package]\nname = "fixture"\n', encoding="utf-8")
+        _require(
+            main([str(no_include)]) == _SELFTEST_MANIFEST_ERROR,
+            "a manifest without an include list was accepted",
+        )
+        _require(
+            main([]) == _SELFTEST_ARGUMENT_ERROR,
+            "a missing manifest argument was accepted",
+        )
+        _require(
+            main(["first", "second"]) == _SELFTEST_ARGUMENT_ERROR,
+            "extra manifest arguments were accepted",
+        )
+        saw_failure = False
+        try:
+            _require(condition=False, message="expected selftest failure")
+        except SystemExit:
+            saw_failure = True
+        _require(
+            condition=saw_failure, message="the selftest failure path did not raise"
+        )
+    print("package_rust_cargo selftest: ok")  # noqa: T201 - CLI output
+    return 0
 
 
 def main(argv: list[str]) -> int:
     """Replace the include list in the one named Cargo.toml."""
+    if argv == ["--selftest"]:
+        return _selftest()
     if len(argv) != ARGUMENT_COUNT:
         print(  # noqa: T201 - CLI output
             "package_rust_cargo: expected exactly one Cargo.toml path",
@@ -53,5 +114,7 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-if __name__ == "__main__":
+# The measured gate runs this file as a script, so the import-only arc of the
+# entry guard cannot be exercised; the guard line itself is covered.
+if __name__ == "__main__":  # pragma: no branch
     raise SystemExit(main(sys.argv[1:]))
