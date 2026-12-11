@@ -55,11 +55,16 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
 - `tools/quality/gcc_compile.sh` compiles the tracked first-party C and C++
   sources and harnesses, excluding the CBMC proof harnesses owned by
   `tools/verify_cbmc.sh`, with
-  `-Werror -Wall -Wextra -O2 -D_FORTIFY_SOURCE=1 -DNDEBUG` under a
-  digest- and content-pinned GCC 13 image. It fails on any diagnostic, names
-  the file, and catches `unknown-pragmas`, `format-truncation`, and `restrict`
-  that a clang-only run misses. C++17 and C++20 translation units are grouped
-  the way their Bazel targets select a standard.
+  `-Werror -Wall -Wextra -O2 -D_FORTIFY_SOURCE=1 -DNDEBUG`. It fails on any
+  diagnostic, names the file, and catches `unknown-pragmas`,
+  `format-truncation`, and `restrict` that a clang-only run misses. C++17 and
+  C++20 translation units are grouped the way their Bazel targets select a
+  standard.
+- The image is pinned by its multi-arch index digest; the runtime selects the
+  host architecture (amd64 or arm64), the per-arch config digest is checked
+  against the pin, and the installed compiler must report GCC 13.x. On aarch64
+  the lane skips the Clang-only shared-memory atomics and `__yield()` benchmark
+  TUs with a visible message.
 - The lane approximates the hosted GCC 13 build rather than mirroring it: the
   image ships GCC 13.5.0 against the hosted 13.3.0 pin, it omits `-Wpedantic`
   and the Bazel strict warning set (`-Wshadow`, `-Wundef`, `-Wcast-qual`,
