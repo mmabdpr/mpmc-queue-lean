@@ -22,13 +22,19 @@ JSON, TOML, or XML schema is enforced.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
+import io
 import json
+import runpy
 import subprocess
 import sys
+import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -828,10 +834,7 @@ def validate_targets(root: ET.Element, label: str) -> None:
         msg = f"{label} must contain a <Target> element"
         raise ConfigError(msg)
     for target in targets:
-        name = _xml_attribute(target, "Name", f"{label} <Target>")
-        if not name:
-            msg = f"{label} <Target> Name must not be empty"
-            raise ConfigError(msg)
+        _xml_attribute(target, "Name", f"{label} <Target>")
 
 
 def validate_slnx(root: ET.Element, label: str) -> None:
@@ -963,6 +966,7 @@ _JSONC_VALID = """{
      spanning two lines. */
   "list": [1, 2, 3,],
   "object": {"key": "value",},
+  "escaped": "a\\\"b\\\\c",
 }
 """
 
@@ -973,6 +977,7 @@ _JSONC_INVALID = {
     "missing object value": '{"key": ,}',
     "duplicate key": '{"key": 1, "key": 2}',
     "non-finite number": '{"key": NaN}',
+    "stray slash": '{"key": /}',
 }
 
 _MARKDOWNLINT_VALID = '{"config": {"default": true, "MD060": {"style": "compact"}}}'
@@ -1051,29 +1056,156 @@ def _quality_fixture(
     )
 
 
+def _expect(
+    condition: bool,  # noqa: FBT001 - the condition is the reported value
+    message: str,
+    failures: list[str],
+) -> None:
+    """Record ``message`` when ``condition`` is false."""
+    if not condition:
+        failures.append(message)
+
+
+def _check_global_text(text: str) -> None:
+    """Validate one `global.json` fixture from its JSON text."""
+    validate_global_json(json.loads(text), GLOBAL_JSON)
+
+
+def _check_clippy_text(text: str) -> None:
+    """Validate one `clippy.toml` fixture from its TOML text."""
+    validate_clippy(tomllib.loads(text))
+
+
+def _check_markdownlint_text(text: str) -> None:
+    """Validate one Markdownlint fixture from its JSON text."""
+    validate_markdownlint_config(json.loads(text))
+
+
+def _check_xml_root_text(text: str, label: str, suffix: str) -> None:
+    """Validate one XML root fixture from its text."""
+    # S314 is a false positive here: the input is a fixed self-test literal.
+    validate_xml_root(ET.fromstring(text), label, suffix)  # noqa: S314 - fixture
+
+
+def _check_xml_shape(
+    validator: Callable[[ET.Element, str], None],
+    text: str,
+    label: str,
+) -> None:
+    """Run one XML shape validator over a text fixture."""
+    # S314 is a false positive here: the input is a fixed self-test literal.
+    validator(ET.fromstring(text), label)  # noqa: S314 - fixture
+
+
+def _expect_accepted(
+    label: str,
+    action: Callable[[], object],
+    failures: list[str],
+) -> None:
+    """Record a failure when a valid fixture raises a parse or config error."""
+    try:
+        action()
+    except (OSError, ValueError, ConfigError, ET.ParseError) as error:
+        failures.append(f"{label} rejected: {error}")
+
+
+def _expect_rejected(
+    label: str,
+    action: Callable[[], object],
+    failures: list[str],
+) -> None:
+    """Record a failure when an invalid fixture is accepted."""
+    try:
+        action()
+    except (OSError, ValueError, ConfigError, ET.ParseError):
+        return
+    failures.append(f"invalid {label} accepted")
+
+
+def _selftest_harness() -> list[str]:
+    """Prove that the self-test expectation helpers report both outcomes."""
+    failures: list[str] = []
+    _expect_accepted("accepted probe", lambda: None, failures)
+    _expect_rejected(
+        "invalid probe",
+        lambda: validate_global_json(None, GLOBAL_JSON),
+        failures,
+    )
+    _expect(
+        not failures,
+        "self-test harness rejected a valid probe",
+        failures,
+    )
+    rejected: list[str] = []
+    _expect_rejected("accepted probe", lambda: None, rejected)
+    _expect(
+        rejected == ["invalid accepted probe accepted"],
+        "self-test harness missed an accepted invalid fixture",
+        failures,
+    )
+    accepted: list[str] = []
+    _expect_accepted(
+        "rejected probe",
+        lambda: validate_global_json(None, GLOBAL_JSON),
+        accepted,
+    )
+    _expect(
+        len(accepted) == 1 and accepted[0].startswith("rejected probe rejected: "),
+        "self-test harness missed a rejected valid fixture",
+        failures,
+    )
+    conditions: list[str] = []
+    _expect(False, "probe condition", conditions)  # noqa: FBT003 - probe literal
+    _expect(True, "probe condition", conditions)  # noqa: FBT003 - probe literal
+    _expect(
+        conditions == ["probe condition"],
+        "self-test harness mishandled conditions",
+        failures,
+    )
+    return failures
+
+
+def _captured(action: Callable[[], int]) -> tuple[int, str, str]:
+    """Run ``action`` while capturing its standard output and error."""
+    out = io.StringIO()
+    err = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = action()
+    return code, out.getvalue(), err.getvalue()
+
+
+def _write_fixture(directory: Path, name: str, text: str) -> Path:
+    """Write one self-test fixture and return its path."""
+    path = directory / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 def _selftest_global_json() -> list[str]:
     """Return every failure of the `global.json` validation self-test."""
     failures: list[str] = []
-    try:
-        validate_global_json(json.loads(_GLOBAL_VALID), GLOBAL_JSON)
-    except (ValueError, ConfigError) as error:
-        failures.append(f"valid global.json rejected: {error}")
+    _expect_accepted(
+        "valid global.json",
+        lambda: validate_global_json(json.loads(_GLOBAL_VALID), GLOBAL_JSON),
+        failures,
+    )
     for label, text in _GLOBAL_INVALID.items():
-        try:
-            validate_global_json(json.loads(text), GLOBAL_JSON)
-        except (ValueError, ConfigError):
-            continue
-        failures.append(f"invalid global.json accepted: {label}")
+        _expect_rejected(
+            f"global.json ({label})",
+            functools.partial(_check_global_text, text),
+            failures,
+        )
     return failures
 
 
 def _selftest_quality_package() -> list[str]:
     """Return every failure of the quality package validation self-test."""
     failures: list[str] = []
-    try:
-        validate_quality_package(_QUALITY_PACKAGE_VALID, _QUALITY_LOCK_VALID)
-    except (ValueError, ConfigError) as error:
-        failures.append(f"valid quality package rejected: {error}")
+    _expect_accepted(
+        "valid quality package",
+        lambda: validate_quality_package(_QUALITY_PACKAGE_VALID, _QUALITY_LOCK_VALID),
+        failures,
+    )
     invalid_packages = {
         "lockfile pin mismatch": _quality_fixture(lock_pin="0.24.1"),
         "installed version mismatch": _quality_fixture(installed="0.24.1"),
@@ -1087,21 +1219,46 @@ def _selftest_quality_package() -> list[str]:
         "Prettier moving package pin": _quality_fixture(
             package=PRETTIER_PACKAGE, package_pin="^3.10.2"
         ),
+        "missing package pin": (
+            {
+                "name": QUALITY_PACKAGE_NAME,
+                "private": True,
+                "devDependencies": {
+                    PRETTIER_PACKAGE: _FORMATTER_PINS[PRETTIER_PACKAGE]
+                },
+            },
+            _QUALITY_LOCK_VALID,
+        ),
+        "empty package pin": (
+            {
+                "name": QUALITY_PACKAGE_NAME,
+                "private": True,
+                "devDependencies": {**_FORMATTER_PINS, MARKDOWNLINT_PACKAGE: ""},
+            },
+            _QUALITY_LOCK_VALID,
+        ),
+        "wrong package name": (
+            {
+                "name": "other",
+                "private": True,
+                "devDependencies": dict(_FORMATTER_PINS),
+            },
+            _QUALITY_LOCK_VALID,
+        ),
     }
     for label, (package, lock) in invalid_packages.items():
-        try:
-            validate_quality_package(package, lock)
-        except (ValueError, ConfigError):
-            continue
-        failures.append(f"invalid quality package accepted: {label}")
+        _expect_rejected(
+            f"quality package ({label})",
+            functools.partial(validate_quality_package, package, lock),
+            failures,
+        )
     not_private = dict(_QUALITY_PACKAGE_VALID)
     not_private["private"] = False
-    try:
-        validate_quality_package(not_private, _QUALITY_LOCK_VALID)
-    except (ValueError, ConfigError):
-        pass
-    else:
-        failures.append("non-private quality package accepted")
+    _expect_rejected(
+        "non-private quality package",
+        lambda: validate_quality_package(not_private, _QUALITY_LOCK_VALID),
+        failures,
+    )
     return failures
 
 
@@ -1113,35 +1270,25 @@ def _selftest_xml_roots() -> list[str]:
         ("<Solution />", "fixture.slnx", ".slnx"),
         ('<Project xmlns="urn:example" />', "fixture.props", ".props"),
         ("<configuration />", "NuGet.config", ".config"),
+        ("<Project />", "fixture.xml", ".xml"),
     )
     for text, label, suffix in valid:
-        try:
-            validate_xml_root(
-                # S314 is a false positive: these are fixed, in-process
-                # self-test literals that never contain entity declarations.
-                ET.fromstring(text),  # noqa: S314 - fixed self-test literal
-                label,
-                suffix,
-            )
-        except (ValueError, ConfigError) as error:
-            failures.append(f"valid XML root rejected: {error}")
+        _expect_accepted(
+            f"valid XML root ({label})",
+            functools.partial(_check_xml_root_text, text, label, suffix),
+            failures,
+        )
     invalid = (
         ("project root with props suffix", "<Target />", ".props"),
         ("project root with solution suffix", "<Project />", ".slnx"),
         ("project root with NuGet config suffix", "<Project />", ".config"),
     )
     for label, text, suffix in invalid:
-        try:
-            validate_xml_root(
-                # S314 is a false positive: fixed, in-process self-test
-                # literals without entity declarations.
-                ET.fromstring(text),  # noqa: S314 - fixed self-test literal
-                label,
-                suffix,
-            )
-        except ConfigError:
-            continue
-        failures.append(f"invalid XML root accepted: {label}")
+        _expect_rejected(
+            f"XML root ({label})",
+            functools.partial(_check_xml_root_text, text, label, suffix),
+            failures,
+        )
     return failures
 
 
@@ -1169,10 +1316,9 @@ def _selftest_toml_schemas() -> list[str]:
     """Return every failure of the targeted TOML schema self-test."""
     failures: list[str] = []
     pyproject: dict[str, Any] = tomllib.loads(_PYPROJECT_VALID)
-    try:
-        validate_pyproject(pyproject)
-    except (ValueError, ConfigError) as error:
-        failures.append(f"valid pyproject.toml rejected: {error}")
+    _expect_accepted(
+        "valid pyproject.toml", lambda: validate_pyproject(pyproject), failures
+    )
     pyproject_cases: dict[str, Callable[[dict[str, Any]], None]] = {
         "missing tool table": lambda data: data.pop("tool"),
         "wrong target version": lambda data: data["tool"]["ruff"].update(
@@ -1181,12 +1327,18 @@ def _selftest_toml_schemas() -> list[str]:
         "string line length": lambda data: data["tool"]["ruff"].update(
             {"line-length": "88"}
         ),
+        "wrong line length": lambda data: data["tool"]["ruff"].update(
+            {"line-length": 100}
+        ),
         "narrowed select": lambda data: data["tool"]["ruff"]["lint"].update(
             {"select": ["E", "F"]}
         ),
         "unreviewed ignore": lambda data: data["tool"]["ruff"]["lint"]["ignore"].append(
             "S603"
         ),
+        "narrowed extend-exclude": lambda data: data["tool"]["ruff"][
+            "extend-exclude"
+        ].remove("target"),
         "ruff extend-ignore suppression": lambda data: data["tool"]["ruff"].update(
             {"extend-ignore": ["S603"]}
         ),
@@ -1212,32 +1364,50 @@ def _selftest_toml_schemas() -> list[str]:
             "lint"
         ].update({"extend-per-file-ignores": {"tools/**": ["T201"]}}),
         "non-strict mypy": lambda data: data["tool"]["mypy"].update({"strict": False}),
+        "non-boolean mypy strict": lambda data: data["tool"]["mypy"].update(
+            {"strict": "yes"}
+        ),
+        "wrong mypy files": lambda data: data["tool"]["mypy"].update(
+            {"files": ["src"]}
+        ),
+        "wrong mypy python version": lambda data: data["tool"]["mypy"].update(
+            {"python_version": "3.12"}
+        ),
         "wrong formatter quote": lambda data: data["tool"]["ruff"]["format"].update(
             {"quote-style": "single"}
+        ),
+        "non-list select": lambda data: data["tool"]["ruff"]["lint"].update(
+            {"select": "ALL"}
         ),
     }
     for label, mutate in pyproject_cases.items():
         fixture = json.loads(json.dumps(pyproject))
         mutate(fixture)
-        try:
-            validate_pyproject(fixture)
-        except (ValueError, ConfigError):
-            continue
-        failures.append(f"invalid pyproject.toml accepted: {label}")
-    try:
-        validate_clippy(tomllib.loads('msrv = "1.74"\n'))
-    except (ValueError, ConfigError) as error:
-        failures.append(f"valid clippy.toml rejected: {error}")
+        _expect_rejected(
+            f"pyproject.toml ({label})",
+            functools.partial(validate_pyproject, fixture),
+            failures,
+        )
+    _expect_rejected(
+        "pyproject.toml (non-table root)",
+        lambda: validate_pyproject([pyproject]),
+        failures,
+    )
+    _expect_accepted(
+        "valid clippy.toml",
+        lambda: validate_clippy(tomllib.loads('msrv = "1.74"\n')),
+        failures,
+    )
     for label, text in {
         "missing msrv": "avoid-breaking-exported-api = true\n",
         "non-string msrv": "msrv = 1.74\n",
         "moved msrv": 'msrv = "1.75"\n',
     }.items():
-        try:
-            validate_clippy(tomllib.loads(text))
-        except (ValueError, ConfigError):
-            continue
-        failures.append(f"invalid clippy.toml accepted: {label}")
+        _expect_rejected(
+            f"clippy.toml ({label})",
+            functools.partial(_check_clippy_text, text),
+            failures,
+        )
     _selftest_analyzer_schema(failures)
     return failures
 
@@ -1245,17 +1415,19 @@ def _selftest_toml_schemas() -> list[str]:
 def _selftest_analyzer_schema(failures: list[str]) -> None:
     """Exercise the analyzer manifest schema and the prefix selector form."""
     analyzer: dict[str, Any] = _analyzer_set_fixture()
-    try:
-        validate_analyzer_set(analyzer, ANALYZER_SET)
-    except (ValueError, ConfigError) as error:
-        failures.append(f"valid analyzer-set.toml rejected: {error}")
+    _expect_accepted(
+        "valid analyzer-set.toml",
+        lambda: validate_analyzer_set(analyzer, ANALYZER_SET),
+        failures,
+    )
     prefixed = json.loads(json.dumps(analyzer))
     prefixed["language"][0].pop("extensions")
     prefixed["language"][0]["prefixes"] = [".github/workflows/"]
-    try:
-        validate_analyzer_set(prefixed, ANALYZER_SET)
-    except (ValueError, ConfigError) as error:
-        failures.append(f"a directory-prefix selector was rejected: {error}")
+    _expect_accepted(
+        "directory-prefix selector",
+        lambda: validate_analyzer_set(prefixed, ANALYZER_SET),
+        failures,
+    )
     analyzer_cases: dict[str, Callable[[dict[str, Any]], None]] = {
         "wrong schema version": lambda data: data.update({"schema_version": 2}),
         "unknown kind": lambda data: data["language"][0].update({"kind": "other"}),
@@ -1269,15 +1441,25 @@ def _selftest_analyzer_schema(failures: list[str]) -> None:
             dict(data["exclusion"][0])
         ),
         "missing exclusion reason": lambda data: data["exclusion"][0].pop("reason"),
+        "empty exclusion reason": lambda data: data["exclusion"][0].update(
+            {"reason": ""}
+        ),
+        "empty language name": lambda data: data["language"][0].update({"name": ""}),
+        "numeric language name": lambda data: data["language"][0].update({"name": 5}),
+        "non-table language entry": lambda data: data["language"].append("text"),
+        "empty language list": lambda data: data.update({"language": []}),
+        "non-list language": lambda data: data.update({"language": {}}),
+        "empty exclusion list": lambda data: data.update({"exclusion": []}),
+        "non-list exclusion": lambda data: data.update({"exclusion": {}}),
     }
     for label, mutate in analyzer_cases.items():
         fixture = json.loads(json.dumps(analyzer))
         mutate(fixture)
-        try:
-            validate_analyzer_set(fixture, ANALYZER_SET)
-        except (ValueError, ConfigError):
-            continue
-        failures.append(f"invalid analyzer-set.toml accepted: {label}")
+        _expect_rejected(
+            f"analyzer-set.toml ({label})",
+            functools.partial(validate_analyzer_set, fixture, ANALYZER_SET),
+            failures,
+        )
 
 
 def _analyzer_set_fixture() -> dict[str, Any]:
@@ -1297,14 +1479,40 @@ def _analyzer_set_fixture() -> dict[str, Any]:
     }
 
 
+_DIRECTORY_PROPS_VALID = (
+    "<Project><PropertyGroup>"
+    "<TargetFramework>net11.0</TargetFramework>"
+    "<LangVersion>15.0</LangVersion><Nullable>enable</Nullable>"
+    "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+    "<AnalysisLevel>latest-all</AnalysisLevel>"
+    "<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>"
+    "<NuGetAudit>true</NuGetAudit>"
+    "<NuGetAuditMode>all</NuGetAuditMode>"
+    "<NuGetAuditLevel>low</NuGetAuditLevel>"
+    "<WarningsAsErrors>NU1900;NU1901;NU1902;NU1903;NU1904;NU1905"
+    "</WarningsAsErrors>"
+    "</PropertyGroup></Project>"
+)
+
+
+def _validate_xml_fixture(root: ET.Element, name: str, suffix: str) -> None:
+    """Apply the root and shape checks to one self-test XML fixture."""
+    validate_xml_root(root, name, suffix)
+    validate_xml_structure(root, name, suffix, name)
+
+
 def _xml_fixture_validators() -> dict[str, tuple[ET.Element, str]]:
     """Return one valid ElementTree fixture per authored XML shape."""
     return {
         "csproj": (
             ET.fromstring(  # noqa: S314 - fixed self-test literal
-                '<Project Sdk="Microsoft.NET.Sdk">'
-                "<PropertyGroup><TargetFramework>net11.0</TargetFramework>"
-                "</PropertyGroup></Project>"
+                '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                "<TargetFramework>net11.0</TargetFramework>"
+                "<OutputType>Exe</OutputType><IsPackable>false</IsPackable>"
+                "</PropertyGroup><ItemGroup>"
+                '<ProjectReference Include="Fixture.csproj" />'
+                '<PackageReference Include="Fixture" Version="1.0.0" />'
+                "</ItemGroup></Project>"
             ),
             "fixture.csproj",
         ),
@@ -1316,20 +1524,7 @@ def _xml_fixture_validators() -> dict[str, tuple[ET.Element, str]]:
             "fixture.props",
         ),
         "directory props": (
-            ET.fromstring(  # noqa: S314 - fixed self-test literal
-                "<Project><PropertyGroup>"
-                "<TargetFramework>net11.0</TargetFramework>"
-                "<LangVersion>15.0</LangVersion><Nullable>enable</Nullable>"
-                "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
-                "<AnalysisLevel>latest-all</AnalysisLevel>"
-                "<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>"
-                "<NuGetAudit>true</NuGetAudit>"
-                "<NuGetAuditMode>all</NuGetAuditMode>"
-                "<NuGetAuditLevel>low</NuGetAuditLevel>"
-                "<WarningsAsErrors>NU1900;NU1901;NU1902;NU1903;NU1904;NU1905"
-                "</WarningsAsErrors>"
-                "</PropertyGroup></Project>"
-            ),
+            ET.fromstring(_DIRECTORY_PROPS_VALID),  # noqa: S314 - fixed literal
             "Directory.Build.props",
         ),
         "targets": (
@@ -1357,29 +1552,23 @@ def _xml_fixture_validators() -> dict[str, tuple[ET.Element, str]]:
             ),
             "NuGet.config",
         ),
+        "generic xml": (
+            ET.fromstring("<Project />"),  # noqa: S314 - fixed literal
+            "fixture.xml",
+        ),
     }
 
 
 def _selftest_xml_shapes() -> list[str]:
     """Return every failure of the per-class XML shape self-test."""
     failures: list[str] = []
-    validators = {
-        ".csproj": validate_csproj,
-        ".props": validate_props,
-        ".targets": validate_targets,
-        ".slnx": validate_slnx,
-        ".config": validate_nuget_config,
-    }
     for label, (root, name) in _xml_fixture_validators().items():
-        validator = validators[_suffix_for(name)]
-        try:
-            validate_xml_root(root, name, _suffix_for(name))
-            if name == "Directory.Build.props":
-                validate_directory_build_props(root, name)
-            else:
-                validator(root, name)
-        except (ValueError, ConfigError) as error:
-            failures.append(f"valid XML shape rejected ({label}): {error}")
+        suffix = _suffix_for(name)
+        _expect_accepted(
+            f"valid XML shape ({label})",
+            functools.partial(_validate_xml_fixture, root, name, suffix),
+            failures,
+        )
     invalid = {
         "csproj without SDK": (
             validate_csproj,
@@ -1400,6 +1589,49 @@ def _selftest_xml_shapes() -> list[str]:
                 "</PropertyGroup></Project>"
             ),
         ),
+        "csproj with empty target framework": (
+            validate_csproj,
+            (
+                '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                "<TargetFramework> </TargetFramework>"
+                "</PropertyGroup></Project>"
+            ),
+        ),
+        "csproj with foreign SDK": (
+            validate_csproj,
+            (
+                '<Project Sdk="Other.Sdk"><PropertyGroup>'
+                "<TargetFramework>net11.0</TargetFramework>"
+                "</PropertyGroup></Project>"
+            ),
+        ),
+        "csproj with unknown output type": (
+            validate_csproj,
+            (
+                '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                "<TargetFramework>net11.0</TargetFramework>"
+                "<OutputType>Module</OutputType>"
+                "</PropertyGroup></Project>"
+            ),
+        ),
+        "csproj with unknown is-packable": (
+            validate_csproj,
+            (
+                '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                "<TargetFramework>net11.0</TargetFramework>"
+                "<IsPackable>maybe</IsPackable>"
+                "</PropertyGroup></Project>"
+            ),
+        ),
+        "csproj with foreign project reference": (
+            validate_csproj,
+            (
+                '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                "<TargetFramework>net11.0</TargetFramework></PropertyGroup>"
+                '<ItemGroup><ProjectReference Include="Fixture.dll" />'
+                "</ItemGroup></Project>"
+            ),
+        ),
         "csproj reference without version": (
             validate_csproj,
             (
@@ -1413,6 +1645,10 @@ def _selftest_xml_shapes() -> list[str]:
             validate_props,
             "<Project />",
         ),
+        "props with only an item group": (
+            validate_directory_build_props,
+            "<Project><ItemGroup /></Project>",
+        ),
         "directory props without audit": (
             validate_directory_build_props,
             (
@@ -1421,6 +1657,20 @@ def _selftest_xml_shapes() -> list[str]:
                 "<LangVersion>15.0</LangVersion><Nullable>enable</Nullable>"
                 "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
                 "</PropertyGroup></Project>"
+            ),
+        ),
+        "directory props without warnings": (
+            validate_directory_build_props,
+            _DIRECTORY_PROPS_VALID.replace(
+                "<WarningsAsErrors>NU1900;NU1901;NU1902;NU1903;NU1904;NU1905"
+                "</WarningsAsErrors>",
+                "",
+            ),
+        ),
+        "directory props with incomplete warnings": (
+            validate_directory_build_props,
+            _DIRECTORY_PROPS_VALID.replace(
+                "NU1900;NU1901;NU1902;NU1903;NU1904;NU1905", "NU1900"
             ),
         ),
         "directory props with contradictory override": (
@@ -1446,9 +1696,24 @@ def _selftest_xml_shapes() -> list[str]:
             validate_targets,
             "<Project><Target /></Project>",
         ),
+        "targets without a target": (
+            validate_targets,
+            "<Project />",
+        ),
         "slnx with non-project path": (
             validate_slnx,
             '<Solution><Project Path="Fixture.dll" /></Solution>',
+        ),
+        "slnx without project": (
+            validate_slnx,
+            "<Solution />",
+        ),
+        "slnx with duplicate paths": (
+            validate_slnx,
+            (
+                '<Solution><Project Path="Fixture.csproj" />'
+                '<Project Path="Fixture.csproj" /></Solution>'
+            ),
         ),
         "NuGet config without audit sources": (
             validate_nuget_config,
@@ -1468,6 +1733,26 @@ def _selftest_xml_shapes() -> list[str]:
                 "</auditSources></configuration>"
             ),
         ),
+        "NuGet config without add": (
+            validate_nuget_config,
+            (
+                "<configuration><packageSources><clear /></packageSources>"
+                "<auditSources><clear />"
+                '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                "</auditSources></configuration>"
+            ),
+        ),
+        "NuGet config with duplicate keys": (
+            validate_nuget_config,
+            (
+                "<configuration><packageSources><clear />"
+                '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                "</packageSources><auditSources><clear />"
+                '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                "</auditSources></configuration>"
+            ),
+        ),
         "NuGet config with insecure source": (
             validate_nuget_config,
             (
@@ -1480,14 +1765,11 @@ def _selftest_xml_shapes() -> list[str]:
         ),
     }
     for label, (validator, text) in invalid.items():
-        try:
-            validator(
-                ET.fromstring(text),  # noqa: S314 - fixed self-test literal
-                label,
-            )
-        except (ValueError, ConfigError):
-            continue
-        failures.append(f"invalid XML shape accepted: {label}")
+        _expect_rejected(
+            f"XML shape ({label})",
+            functools.partial(_check_xml_shape, validator, text, label),
+            failures,
+        )
     return failures
 
 
@@ -1496,6 +1778,246 @@ def _suffix_for(name: str) -> str:
     if name.endswith(".props"):
         return ".props"
     return "." + name.rsplit(".", 1)[-1]
+
+
+def _selftest_files() -> list[str]:
+    """Exercise the tracked-file readers against valid and broken fixtures."""
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        base = Path(directory)
+
+        _expect_accepted(
+            "global.json file",
+            lambda: check_json(_write_fixture(base, "global.json", _GLOBAL_VALID)),
+            failures,
+        )
+        _expect_rejected(
+            "global.json file",
+            lambda: check_json(_write_fixture(base, "global.json", '{"sdk": false}')),
+            failures,
+        )
+        _expect_accepted(
+            "generic JSON file",
+            lambda: check_json(_write_fixture(base, "fixture.json", "{}")),
+            failures,
+        )
+        _expect_accepted(
+            "quality package file",
+            lambda: check_json(ROOT / QUALITY_PACKAGE),
+            failures,
+        )
+        _expect_accepted(
+            "Markdownlint JSONC file",
+            lambda: check_jsonc(
+                _write_fixture(base, MARKDOWNLINT_CONFIG, _MARKDOWNLINT_VALID)
+            ),
+            failures,
+        )
+        _expect_accepted(
+            "generic JSONC file",
+            lambda: check_jsonc(_write_fixture(base, "fixture.jsonc", "{}")),
+            failures,
+        )
+        _expect_rejected(
+            "JSONC file",
+            lambda: check_jsonc(_write_fixture(base, "broken.jsonc", '{"key": 1,,}')),
+            failures,
+        )
+        _expect_accepted(
+            "pyproject.toml file",
+            lambda: check_toml(ROOT / PYPROJECT),
+            failures,
+        )
+        _expect_accepted(
+            "clippy.toml file",
+            lambda: check_toml(ROOT / CLIPPY_CONFIG),
+            failures,
+        )
+        _expect_accepted(
+            "analyzer-set.toml file",
+            lambda: check_toml(ROOT / ANALYZER_SET),
+            failures,
+        )
+        _expect_rejected(
+            ".taplo.toml file",
+            lambda: check_toml(_write_fixture(base, TAPLO_CONFIG, "[fixture]\n")),
+            failures,
+        )
+        _expect_accepted(
+            "generic TOML file",
+            lambda: check_toml(_write_fixture(base, "fixture.toml", "value = 1\n")),
+            failures,
+        )
+        _expect_rejected(
+            "TOML file",
+            lambda: check_toml(_write_fixture(base, "broken.toml", "value =\n")),
+            failures,
+        )
+        _expect_accepted(
+            "generic XML file",
+            lambda: check_xml(_write_fixture(base, "fixture.xml", "<Project />")),
+            failures,
+        )
+        _expect_rejected(
+            "XML file",
+            lambda: check_xml(_write_fixture(base, "broken.csproj", "<Project")),
+            failures,
+        )
+        counts = {"json": 0, "jsonc": 0, "toml": 0, "xml": 0}
+        fixtures = {
+            "count.json": "{}",
+            "count.jsonc": "{}",
+            "count.toml": "value = 1\n",
+            "count.xml": "<fixture />",
+        }
+        for name, text in fixtures.items():
+            error = _check_file(_write_fixture(base, name, text), counts)
+            _expect(error is None, f"_check_file rejected {name}: {error}", failures)
+        error = _check_file(_write_fixture(base, "MODULE.bazel.lock", "{}"), counts)
+        _expect(
+            error is None,
+            f"_check_file rejected the Bazel lockfile: {error}",
+            failures,
+        )
+        unknown = _check_file(_write_fixture(base, "fixture.txt", "text"), counts)
+        _expect(
+            unknown is None,
+            f"_check_file rejected an unknown suffix: {unknown}",
+            failures,
+        )
+        _expect(
+            counts == {"json": 2, "jsonc": 1, "toml": 1, "xml": 1},
+            f"_check_file counted {counts}",
+            failures,
+        )
+        for name, text in {
+            "broken.json": "{",
+            "broken.toml": "value =",
+            "broken.xml": "<broken",
+        }.items():
+            error = _check_file(_write_fixture(base, name, text), counts)
+            _expect(error is not None, f"_check_file accepted {name}", failures)
+        missing = _check_file(base / "missing.json", counts)
+        _expect(missing is not None, "_check_file ignored a missing file", failures)
+        good = _write_fixture(base, "tracked.json", "{}")
+        broken = _write_fixture(base, "tracked-broken.json", "{")
+        module = sys.modules[__name__]
+        with mock.patch.object(module, "tracked_files", return_value=[good, broken]):
+            errors, tracked_counts = _validate_tracked_files()
+        _expect(
+            len(errors) == 1,
+            "_validate_tracked_files missed a violation",
+            failures,
+        )
+        _expect(
+            tracked_counts == {"json": 1, "jsonc": 0, "toml": 0, "xml": 0},
+            f"_validate_tracked_files counted {tracked_counts}",
+            failures,
+        )
+    _expect(bool(tracked_files()), "git ls-files returned no tracked files", failures)
+    with mock.patch.object(subprocess, "run", side_effect=OSError("probe")):
+        _expect_rejected("git ls-files OSError", tracked_files, failures)
+    with mock.patch.object(
+        subprocess, "run", return_value=mock.Mock(returncode=1, stderr=b"probe")
+    ):
+        _expect_rejected("git ls-files failure", tracked_files, failures)
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=mock.Mock(returncode=0, stdout=b"", stderr=b""),
+    ):
+        _expect_rejected("empty git ls-files", tracked_files, failures)
+    listed = mock.Mock(returncode=0, stdout=b"a.json\0\0b.toml\0", stderr=b"")
+    with mock.patch.object(subprocess, "run", return_value=listed):
+        names = tracked_files()
+    _expect(
+        names == [ROOT / "a.json", ROOT / "b.toml"],
+        f"git ls-files name filtering failed: {names}",
+        failures,
+    )
+    return failures
+
+
+def _selftest_cli() -> list[str]:
+    """Exercise the CLI entry points and their reporting paths."""
+    failures: list[str] = []
+    module = sys.modules[__name__]
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        base = Path(directory)
+        valid_props = _write_fixture(
+            base, "Directory.Build.props", _DIRECTORY_PROPS_VALID
+        )
+        broken_props = _write_fixture(base, "Broken.Build.props", "<Project />")
+        code, out, _ = _captured(lambda: main(["--directory-props", str(valid_props)]))
+        _expect(
+            code == 0 and "reviewed .NET build policy" in out,
+            "the valid --directory-props path failed",
+            failures,
+        )
+        code, _, err = _captured(lambda: main(["--directory-props", str(broken_props)]))
+        _expect(
+            code == 1 and "config:" in err,
+            "the invalid --directory-props path failed",
+            failures,
+        )
+    counts = {"json": 1, "jsonc": 2, "toml": 3, "xml": 4}
+    tracked = mock.Mock(return_value=([], counts))
+    with (
+        mock.patch.object(module, "_selftest_failures", return_value=[]),
+        mock.patch.object(module, "_validate_tracked_files", tracked),
+    ):
+        code, out, _ = _captured(lambda: main([]))
+        _expect(
+            code == 0
+            and "config: validated 1 JSON, 2 JSONC, 3 TOML, 4 XML files" in out,
+            "the successful full run failed",
+            failures,
+        )
+        tracked.return_value = (["probe: bad"], counts)
+        code, _, err = _captured(lambda: main([]))
+        _expect(
+            code == 1 and "probe: bad" in err,
+            "the invalid full run failed",
+            failures,
+        )
+        tracked.side_effect = ConfigError("probe failure")
+        code, _, err = _captured(lambda: main([]))
+        _expect(
+            code == 1 and "config: probe failure" in err,
+            "the tracked-file enumeration error path failed",
+            failures,
+        )
+    with mock.patch.object(module, "_selftest_failures", return_value=["probe"]):
+        code, _, err = _captured(lambda: main([]))
+        _expect(
+            code == 1 and "config: selftest failed: probe" in err,
+            "the main self-test failure path failed",
+            failures,
+        )
+        code, _, err = _captured(selftest)
+        _expect(
+            code == 1 and "selftest: probe" in err,
+            "the self-test failure path failed",
+            failures,
+        )
+    return failures
+
+
+def _load_import(path: str) -> None:
+    """Load one module file without running its CLI entry point."""
+    runpy.run_path(path, run_name="_check_config_selftest_import")
+
+
+def _selftest_importable() -> list[str]:
+    """Prove that the module can be loaded without invoking the CLI."""
+    failures: list[str] = []
+    _expect_accepted("importable module", lambda: _load_import(__file__), failures)
+    _expect_rejected(
+        "missing module",
+        lambda: _load_import(str(ROOT / "missing-check-config-selftest.py")),
+        failures,
+    )
+    return failures
 
 
 def _selftest_quality() -> list[str]:
@@ -1512,29 +2034,34 @@ def _selftest_quality() -> list[str]:
 def _selftest_failures() -> list[str]:
     """Return every failure of the configuration self-test."""
     failures: list[str] = []
-    try:
-        parse_jsonc(_JSONC_VALID)
-        if "https://example.invalid//path" not in strip_jsonc(_JSONC_VALID):
-            failures.append("comment stripping altered a JSON string")
-    except ValueError as error:
-        failures.append(f"valid JSONC rejected: {error}")
+    _expect_accepted("valid JSONC", lambda: parse_jsonc(_JSONC_VALID), failures)
+    _expect(
+        "https://example.invalid//path" in strip_jsonc(_JSONC_VALID),
+        "comment stripping altered a JSON string",
+        failures,
+    )
     for label, text in _JSONC_INVALID.items():
-        try:
-            parse_jsonc(text)
-        except ValueError:
-            continue
-        failures.append(f"invalid JSONC accepted: {label}")
-    try:
-        validate_markdownlint_config(json.loads(_MARKDOWNLINT_VALID))
-    except (ValueError, ConfigError) as error:
-        failures.append(f"valid Markdownlint config rejected: {error}")
+        _expect_rejected(
+            f"JSONC ({label})",
+            functools.partial(parse_jsonc, text),
+            failures,
+        )
+    _expect_accepted(
+        "valid Markdownlint config",
+        lambda: validate_markdownlint_config(json.loads(_MARKDOWNLINT_VALID)),
+        failures,
+    )
     for label, text in _MARKDOWNLINT_INVALID.items():
-        try:
-            validate_markdownlint_config(json.loads(text))
-        except (ValueError, ConfigError):
-            continue
-        failures.append(f"invalid Markdownlint config accepted: {label}")
+        _expect_rejected(
+            f"Markdownlint config ({label})",
+            functools.partial(_check_markdownlint_text, text),
+            failures,
+        )
     failures.extend(_selftest_quality())
+    failures.extend(_selftest_files())
+    failures.extend(_selftest_cli())
+    failures.extend(_selftest_importable())
+    failures.extend(_selftest_harness())
     return failures
 
 
