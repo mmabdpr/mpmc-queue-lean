@@ -96,6 +96,21 @@ is_yaml_file() {
   return 1
 }
 
+# The suppression scan covers exactly the first-party C/C++ inventory that
+# tools/clang_tidy.py analyzes: its FIRST_PARTY_PREFIXES and FILTER_SUFFIXES
+# selectors, so a third-party or SDK path never enters the gate and no
+# first-party source escapes it.
+is_first_party_c_source() {
+  case "$1" in
+    bindings/* | examples/* | bench/* | verification/* | tests/*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *.c | *.cc | *.cpp | *.cxx | *.h | *.hh | *.hpp | *.hxx | *.inc) return 0 ;;
+  esac
+  return 1
+}
+
 # Representative-path self-test: any .bazel file (not only the two conventional
 # BUILD.bazel/WORKSPACE.bazel names) is a Starlark input, while other suffixes
 # stay out.
@@ -126,6 +141,27 @@ for non_yaml_fixture in .clang-format.bak nested/.clang-tidy-extra notes.txt \
   tools/quality.sh; do
   if is_yaml_file "$non_yaml_fixture"; then
     echo "quality: YAML selector accepted $non_yaml_fixture" >&2
+    exit 1
+  fi
+done
+
+# Representative-path self-test: the suppression scan selects first-party C and
+# C++ sources and headers at any depth, while non-C/C++, out-of-prefix, and
+# lookalike paths stay out.
+for c_fixture in bindings/c/src/mpmc_shm.c bindings/c/include/mpmc.h \
+  bindings/c/include/mpmc/detail/kernel.inc examples/cpp/example_format.h \
+  bench/shm/bench_common.h tests/consumer/main.cpp \
+  verification/cbmc/kernel_fifo.c; do
+  if ! is_first_party_c_source "$c_fixture"; then
+    echo "quality: C/C++ selector rejected $c_fixture" >&2
+    exit 1
+  fi
+done
+for non_c_fixture in bindings/c/src/mpmc_shm.cmake bindings/rust/src/lib.rs \
+  docs/operations/quality.md tools/clang_tidy.py \
+  external/bindings/c/src/a.c nested/tests/consumer/main.c; do
+  if is_first_party_c_source "$non_c_fixture"; then
+    echo "quality: C/C++ selector accepted $non_c_fixture" >&2
     exit 1
   fi
 done
@@ -227,6 +263,52 @@ fi
 printf '== analyzer set\n'
 python3 tools/check_analyzer_set.py --selftest
 python3 tools/check_analyzer_set.py
+
+# Analyzer suppressions must be exact and line-local, because a block- or
+# file-scoped disable makes the analyzer gate fail open for a whole region: a
+# new real diagnostic inside it is silently hidden.  A `NOLINTBEGIN`/
+# `NOLINTEND` region fails here, and so does a bare `NOLINT`, which suppresses
+# every check family and, written alone on a line, is the file-scoped form
+# reviewers reach for.  An own-line `NOLINT(<checks>)` carries the same
+# file-level intent.  A trailing `NOLINT(<checks>)` on a reviewed code line and
+# every `NOLINTNEXTLINE` form stay permitted: each names its check and sits on
+# the exact line it suppresses.  The scan is line-based and anchors on the
+# `//`/`/*` that opens a comment, so prose that merely mentions `NOLINT` inside
+# a wrapped block comment is not mistaken for a directive.
+block_disable_scan() {
+  local file pattern status=0 offenders
+  local -a first_party_sources=()
+  pattern='NOLINTBEGIN|NOLINTEND'
+  pattern+='|(//|/\*)[[:space:]]*NOLINT([^(N]|$)'
+  pattern+='|^[[:space:]]*(//|/\*)[[:space:]]*NOLINT\('
+  for file in "${tracked_files[@]}"; do
+    if is_first_party_c_source "$file"; then
+      first_party_sources+=("$file")
+    fi
+  done
+  if ((${#first_party_sources[@]} == 0)); then
+    echo "quality: no first-party C/C++ sources to scan for block disables" >&2
+    return 1
+  fi
+  offenders=$(grep -nHE -e "$pattern" -- "${first_party_sources[@]}") || status=$?
+  if ((status == 1)); then
+    return 0
+  fi
+  if ((status != 0)); then
+    echo "quality: suppression scan failed to read first-party C/C++ sources" >&2
+    return 1
+  fi
+  printf '%s\n' "$offenders"
+  echo "quality: block- and file-scoped analyzer disables are forbidden;" >&2
+  echo "quality: fix the code or add one reasoned NOLINTNEXTLINE(<check>)" >&2
+  return 1
+}
+
+printf '== analyzer suppressions\n'
+if ! output=$(block_disable_scan 2>&1); then
+  printf '%s\n' "$output"
+  exit 1
+fi
 
 printf '== dependency advisories\n'
 # Every audit reads a committed lockfile.  cargo-audit 0.23.0 reads the
