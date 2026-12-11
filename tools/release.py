@@ -23,7 +23,7 @@ import sys
 import tarfile
 import tempfile
 from collections.abc import Callable  # noqa: TC003 - runtime import keeps this branch-free
-from contextlib import redirect_stderr, suppress
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -1099,9 +1099,10 @@ def _selftest() -> int:
     _selftest_publication()
     _selftest_dispatch()
     _selftest_main()
-    expected_failure = False
-    with suppress(ReleaseError):
-        _selftest_check(expected_failure, "expected failure")
+    _expect_release_error(
+        lambda: _selftest_check(False, "x"),  # noqa: FBT003 - probe literal
+        "release selftest: x",
+    )
     print("release selftest: ok", file=sys.stderr)  # noqa: T201 - CLI output
     return 0
 
